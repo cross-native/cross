@@ -19,6 +19,8 @@ mir::ManagedAssembly run_machine_pipeline(
     if (diagnostics.errors() != 0 || !machine::verify(module, diagnostics)) {
         return {};
     }
+    if (!backend.finalize_machine(module, hir_module, subtarget, options, diagnostics) ||
+        !machine::verify(module, diagnostics)) return {};
     if (!backend.verify_machine(module, subtarget, options, diagnostics) ||
         !audit_standalone(module, hir_module, diagnostics)) {
         return {};

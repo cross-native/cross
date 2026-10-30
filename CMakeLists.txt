@@ -249,6 +249,10 @@ add_library(cross_native_backend
     src/backend/native/machine_pass.cpp
     src/backend/native/machine_pipeline.cpp
     src/backend/native/machine_transform.cpp
+    src/backend/native/machine_liveness.cpp
+    src/backend/native/register_allocation.cpp
+    src/backend/native/register_file.cpp
+    src/backend/native/register_verifier.cpp
     src/backend/native/standalone_audit.cpp
     src/target/aarch64/abi.cpp
     src/target/aarch64/backend.cpp
@@ -256,7 +260,6 @@ add_library(cross_native_backend
     src/target/aarch64/frame.cpp
     src/target/aarch64/machine.cpp
     src/target/aarch64/selection.cpp
-    src/target/aarch64/spill.cpp
     src/target/backend.cpp
     src/target/mips/backend.cpp
     src/target/mips/machine_description.cpp
@@ -1720,6 +1723,27 @@ if(BUILD_TESTING)
     target_link_libraries(cross_machine_transform_test
         PRIVATE cross_native_backend)
     cross_component(cross_machine_transform_test)
+
+    add_test(NAME cross_register_reservations
+        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as>
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/register-reservations
+            -P "${CMAKE_SOURCE_DIR}/test/backend/native/register_reservations.cmake")
+    set_tests_properties(cross_register_reservations PROPERTIES
+        LABELS "check.compile;arch.aarch64;arch.mips;arch.x86_64;feature.model;feature.register-allocation")
+
+    add_test(NAME cross_distinct_storage
+        COMMAND "${CMAKE_COMMAND}" -DAS=$<TARGET_FILE:cross_as>
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/distinct-storage
+            -P "${CMAKE_SOURCE_DIR}/test/backend/native/distinct_storage.cmake")
+    set_tests_properties(cross_distinct_storage PROPERTIES
+        LABELS "check.compile;arch.aarch64;arch.mips;feature.model;feature.register-allocation")
+
+    add_executable(cross_register_allocation_test test/backend/native/register_allocation_test.cpp)
+    target_link_libraries(cross_register_allocation_test PRIVATE cross_native_backend)
+    cross_component(cross_register_allocation_test)
+    add_test(NAME cross_register_allocation_core COMMAND $<TARGET_FILE:cross_register_allocation_test>)
+    set_tests_properties(cross_register_allocation_core PROPERTIES
+        LABELS "check.unit;arch.independent;feature.ir;feature.register-allocation")
 
     add_executable(cross_abi_rules_test test/model/abi_rules_test.cpp)
     target_link_libraries(cross_abi_rules_test PRIVATE cross_native_backend)
@@ -3683,6 +3707,46 @@ if(BUILD_TESTING)
         set_tests_properties(cross_aarch64_codegen_interop_${runtime_level} PROPERTIES
             LABELS "check.runtime;arch.aarch64;backend.native;feature.codegen;feature.abi;feature.interop;endian.little;opt.${runtime_level}")
     endforeach()
+    foreach(ra_variant O0 O2 few)
+        set(ra_flags "")
+        set(ra_level -${ra_variant})
+        if(ra_variant STREQUAL "few")
+            set(ra_flags "-mprofile=ra-few")
+            set(ra_level -O2)
+        endif()
+        add_test(NAME cross_aarch64_allocator_${ra_variant}
+            COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as>
+                -DLD=$<TARGET_FILE:cross_ld> -DCLANG=${CROSS_TEST_CLANG} -DPYTHON=${Python3_EXECUTABLE}
+                -DOPT_LEVEL=${ra_level} -DFLAGS=${ra_flags}
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-allocator/${ra_variant}
+                -P "${aarch64_codegen}/allocator/runtime.cmake")
+        set_tests_properties(cross_aarch64_allocator_${ra_variant} PROPERTIES
+            LABELS "check.runtime;arch.aarch64;backend.native;feature.register-allocation;feature.abi;feature.model;endian.little")
+    endforeach()
+
+    foreach(ra_repro phi_temp_width_std phi_temp_width phi_temp_reuse phi_temp_reuse_rotation
+                     phi_temp_store_overflow preserved_x16_frame_scratch)
+        set(ra_levels O2)
+        set(ra_few "")
+        if(ra_repro STREQUAL "phi_temp_reuse_rotation")
+            set(ra_levels Oz)
+            set(ra_few --few)
+        elseif(ra_repro STREQUAL "phi_temp_store_overflow")
+            set(ra_few --few)
+        elseif(ra_repro STREQUAL "preserved_x16_frame_scratch")
+            set(ra_levels O0 O2)
+        endif()
+        foreach(ra_level IN LISTS ra_levels)
+            add_test(NAME cross_aarch64_allocator_${ra_repro}_${ra_level}
+                COMMAND "${Python3_EXECUTABLE}" "${aarch64_codegen}/allocator/regressions/run.py"
+                    --cc $<TARGET_FILE:cross_cc> --assembler $<TARGET_FILE:cross_as> --linker $<TARGET_FILE:cross_ld>
+                    --host-cxx ${CMAKE_CXX_COMPILER} --source ${ra_repro}.x --level ${ra_level} ${ra_few}
+                    --output ${CMAKE_CURRENT_BINARY_DIR}/aarch64-allocator/${ra_repro}-${ra_level})
+            set_tests_properties(cross_aarch64_allocator_${ra_repro}_${ra_level} PROPERTIES
+                LABELS "check.runtime;arch.aarch64;backend.native;feature.register-allocation;feature.abi;feature.model;feature.frame;endian.little;opt.${ra_level}")
+        endforeach()
+    endforeach()
+
     foreach(differential_abi aapcs64 x)
         foreach(differential_level O0 O2)
             add_test(NAME cross_aarch64_codegen_differential_${differential_abi}_${differential_level}

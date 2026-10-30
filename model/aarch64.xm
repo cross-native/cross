@@ -1206,9 +1206,10 @@ profile "aarch64-elf" {
 # Nintendo Switch homebrew: devkitA64's -march=armv8-a+crc+crypto and
 # -mtune=cortex-a57 for the Tegra X1's Cortex-A57, and position-independent
 # executables. Whether Horizon reserves x18, and where code finds the
-# thread pointer, are not settled: the profile reserves no register and
+# thread pointer, are not settled: the profile reserves x18 until then and
 # describes no thread-local storage model.
 profile "switch" {
+    reserved_registers = ["x18"];
     target = "aarch64-none-elf";
     abi = "x";
     mangling = "cross";

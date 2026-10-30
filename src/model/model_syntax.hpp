@@ -30,13 +30,14 @@ struct ModelEntrySource {
 };
 
 struct ModelValue {
-    enum class Kind { Text, Integer, Boolean, List } kind{Kind::Text};
+    enum class Kind { Text, Integer, Boolean, List, Groups } kind{Kind::Text};
     std::string text;
     // The magnitude of an integer; `negative` gives its sign.
     std::uint64_t integer{};
     bool negative{};
     bool boolean{};
     std::vector<std::string> list;
+    std::vector<std::vector<std::string>> groups;
 };
 
 struct ModelProperty {

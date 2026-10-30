@@ -8,7 +8,8 @@
 #include "target/aarch64/frame.hpp"
 #include "target/aarch64/machine.hpp"
 #include "target/aarch64/selection.hpp"
-#include "target/aarch64/spill.hpp"
+#include "backend/native/register_allocation.hpp"
+#include "backend/native/register_verifier.hpp"
 #include "target/backend.hpp"
 #include "target/subtarget.hpp"
 
@@ -17,10 +18,6 @@
 
 namespace cross::aarch64 {
 namespace {
-
-// x9-x15 stage operands; an indirect call's target goes in x17, which no
-// ABI passes a value in, and x16 is the frame scratch (frame.hpp).
-const SpillPolicy spill_policy{{9, 10, 11, 12, 13, 14, 15}, 17};
 
 bool manual_location(const std::optional<std::string>& location) {
     return location && *location != "auto";
@@ -95,13 +92,77 @@ public:
         machine::Module result;
         auto selected = select_module(managed_module, hir_module, subtarget, options, diagnostics);
         for (auto& function : selected) {
-            if (!assign_frame_homes(function.function, spill_policy, diagnostics)) continue;
             const auto& entity = hir_module.function(function.function.source);
             const auto* abi = abi_model(entity.abi);
-            if (!abi || !finalize_frame(function, entity, *abi, options, diagnostics)) continue;
+            auto file = allocation_register_file(subtarget, options, *abi);
+            native::AllocationPolicy policy;
+            policy.enabled = options.register_allocation;
+            policy.is_phi = [](const machine::Instruction& instruction) { return instruction.opcode == Opcode::Phi; };
+            if (options.rematerialize) policy.is_rematerializable = [](const machine::Instruction& instruction) {
+                return instruction.opcode == Opcode::MovImmediate || instruction.opcode == Opcode::Adrp ||
+                       instruction.opcode == Opcode::AdrpGot || instruction.opcode == Opcode::Adr;
+            };
+            policy.call_split = [](std::size_t uses, std::size_t calls) { return uses + 1 >= 2 * calls; };
+            policy.save_cost = [](const native::DenseSet& saved, std::uint16_t unit) {
+                return (unit > 0 && saved.contains(unit - 1U)) || saved.contains(unit + 1U) ? 0U : 1U;
+            };
+            const auto own = function_preservation(file, subtarget, options, entity);
+            std::uint64_t upper_frame = 32;
+            for (const auto& slot : function.function.stack_slots) upper_frame += slot.size + slot.alignment;
+            for (auto mode : function.function.virtual_registers) upper_frame += (mode.bits + 7U) / 8U + 16U;
+            for (auto bits : own.preserved_bits) upper_frame += (bits + 7U) / 8U + 16U;
+            std::uint32_t incoming_offset = 0;
+            for (const auto& incoming : function.incoming_arguments) incoming_offset = std::max(incoming_offset, incoming.second);
+            upper_frame += incoming_offset;
+            if (upper_frame > 4095) file.reserved.insert(frame_scratch);
+            std::optional<SelectedFunction> original;
+            if (!file.reserved.contains(frame_scratch)) original = function;
+            if (!native::allocate_registers(function.function, file, own, policy, diagnostics).valid) continue;
+            if (!finalize_frame(function, entity, *abi, own, options, diagnostics)) continue;
+            const auto far = [&](const machine::Instruction& instruction) {
+                return std::find(instruction.clobbers.begin(), instruction.clobbers.end(), gpr(frame_scratch, 64)) != instruction.clobbers.end();
+            };
+            const bool needs_scratch = std::any_of(function.function.blocks.begin(), function.function.blocks.end(), [&](const auto& block) {
+                return std::any_of(block.instructions.begin(), block.instructions.end(), far);
+            });
+            if (needs_scratch && !file.reserved.contains(frame_scratch)) {
+                function = std::move(*original);
+                file.reserved.insert(frame_scratch);
+                if (!native::allocate_registers(function.function, file, own, policy, diagnostics).valid ||
+                    !finalize_frame(function, entity, *abi, own, options, diagnostics)) continue;
+            }
             result.functions.push_back(std::move(function.function));
         }
         return result;
+    }
+
+    bool finalize_machine(machine::Module& module, const hir::Module& hir_module,
+                          const Subtarget& subtarget, const CompilerOptions& options,
+                          Diagnostics& diagnostics) const override {
+        const auto is_phi = [](const machine::Instruction& instruction) { return instruction.opcode == Opcode::Phi; };
+        for (auto& function : module.functions) {
+            const auto file = allocation_register_file(subtarget, options, *abi_model(function.abi));
+            const auto own = function_preservation(file, subtarget, options, hir_module.function(function.source));
+            if (!native::verify_allocation(function, file, own, is_phi, diagnostics)) return false;
+            if (!native::materialize_phi_copies(function, file, is_phi,
+                    [](machine::Register a, machine::Register b, const machine::Instruction& near) {
+                        a.mode = b.mode = machine::i64;
+                        std::vector<machine::Instruction> code;
+                        for (int step = 0; step < 3; ++step) {
+                            machine::Instruction instruction;
+                            instruction.opcode = Opcode::Eor;
+                            instruction.location = near.location;
+                            instruction.defs = {step == 1 ? b : a};
+                            instruction.uses = {a, b};
+                            instruction.operands = {machine::RegisterOperand{a}, machine::RegisterOperand{b}};
+                            code.push_back(std::move(instruction));
+                        }
+                        return code;
+                    }, diagnostics)) return false;
+            (void)mark_frame_accesses(function, *abi_model(function.abi), options, diagnostics);
+            native::physicalize_registers(function);
+        }
+        return diagnostics.errors() == 0;
     }
 
     bool verify_machine(const machine::Module& module, const Subtarget&, const CompilerOptions&,

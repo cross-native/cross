@@ -5,7 +5,7 @@ X(FrameAdjust, "aarch64.frame.adjust")
 X(FrameCopy, "aarch64.frame.copy")
 X(FrameSave, "aarch64.frame.save")
 X(FrameRestore, "aarch64.frame.restore")
-// PHIs, which the spill stage turns into copies on the incoming edges.
+// PHIs, which register allocation turns into copies on the incoming edges.
 X(Phi, "aarch64.phi")
 // A constant: movz or movn and movk, or orr from the zero register.
 X(MovImmediate, "aarch64.mov.immediate")

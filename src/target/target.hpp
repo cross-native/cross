@@ -269,6 +269,7 @@ struct AbiEntry {
     // Preserved views, including exceptions to call_clobbers: a call keeps
     // only their bits, such as d8 of AArch64's v8.
     std::vector<std::string> call_preserved_views;
+    std::vector<std::string> reserved_registers;
     AbiRegisterFailure argument_register_failure{AbiRegisterFailure::Stack};
     AbiRegisterFailure result_register_failure{AbiRegisterFailure::Error};
     AbiStackLayout stack_layout{AbiStackLayout::Packed};
@@ -524,6 +525,7 @@ struct InstructionEntry {
     // Relations of the immediate operands that the form needs.
     std::vector<InstructionConstraint> constraints{};
     std::vector<AssemblyLiteral> assembly_literals{};
+    std::vector<std::vector<unsigned>> distinct{};
 
     InstructionEntry() = default;
 
@@ -1045,6 +1047,8 @@ const AbiEntry* find_abi(const TargetInfo& target, std::string_view name,
                          std::string_view triple);
 const AbiEntry* find_abi(const TargetInfo& target, AbiId id);
 const RegisterEntry* find_register(const TargetInfo& target, std::string_view name);
+[[nodiscard]] bool register_reserved(const TargetInfo& target, const CompilerOptions& options,
+                                     const AbiEntry& abi, std::string_view name);
 // Whether `abi` carries an argument or result in the register `name` names
 // or in one sharing its storage.
 bool abi_carries_register(const TargetInfo& target, const AbiEntry& abi,

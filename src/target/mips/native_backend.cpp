@@ -3319,6 +3319,10 @@ private:
             }
             integer_colors.push_back({id});
         }
+        std::erase_if(integer_colors, [&](machine::PhysicalRegisterId color) {
+            return register_reserved(subtarget_.target(), options_, *abi_model(function.abi),
+                                     gpr_name(color));
+        });
         return integer_colors;
     }
 
@@ -3342,6 +3346,10 @@ private:
         add_colors(6, 19, 1);
         if (!paired_fprs(subtarget_)) add_colors(release6(subtarget_) ? 3 : 1, 5, 2);
         add_colors(20, 31, 1);
+        std::erase_if(floating_colors, [&](machine::PhysicalRegisterId color) {
+            return register_reserved(subtarget_.target(), options_, *abi_model(current_.abi),
+                                     fpr_name(color));
+        });
         return floating_colors;
     }
 
@@ -4365,6 +4373,12 @@ private:
                                    function.virtual_registers[id].bits)) {
                 continue;
             }
+            for (unsigned number = 0; number < 32; number += 2) {
+                if (register_reserved(subtarget_.target(), options_, *abi_model(function.abi),
+                                      fpr_name({fpr_physical_base + number + 1}))) {
+                    hard_forbidden_colors[id].insert(fpr_physical_base + number);
+                }
+            }
             for (auto* constraints :
                  {&forbidden_colors[id], &hard_forbidden_colors[id]}) {
                 for (const auto color : LiveSet(*constraints)) {
@@ -5321,7 +5335,8 @@ private:
                 }
             }
         }
-        if (can_rename_floating_result) {
+        if (can_rename_floating_result &&
+            !register_reserved(subtarget_.target(), options_, *abi_model(function.abi), "f0")) {
             const machine::PhysicalRegisterId f0{fpr_physical_base};
             for (std::uint32_t id = 0; id < count; ++id) {
                 const auto& preferences = preferred_physical_colors[id];

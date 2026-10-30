@@ -86,8 +86,8 @@ expect(pic load_globals "adrp x${r}, :got:g_word\n.*ldr x${r}, \\[x${r}, :got_lo
 expect(pic load_globals "ldrh w${r}, \\[x${r}, :lo12:[^]]*g_half\\]")
 # Frames: a frame record and the outgoing area; none for a leaf without
 # frame storage.
-expect(O2 index_scaled "^\nindex_scaled:\n\tstp x29, x30, \\[sp, #-16\\]!\n\tmov x29, sp\n\tsub sp, sp, #${r}\n")
-expect(O2 index_scaled "add sp, sp, #${r}\n\tldp x29, x30, \\[sp\\], #16\n\tret\n")
+reject(O2 index_scaled "stp|ldp|\\[sp")
+expect(O2 index_scaled "ldr w0, \\[x0, x1, lsl #2\\]\n\tret\n")
 expect(O0 leaf "^\nleaf:\n[^\n]*\n?\tret\n$")
 expect(O2 large_frame "sub sp, sp, #69632\n\tsub sp, sp, #${r}\n")
 # aapcs64 passes the ninth and tenth arguments on the stack.
@@ -95,15 +95,16 @@ expect(O2 call_c_ten "str x${r}, \\[sp\\]\n.*str x${r}, \\[sp, #8\\]\n.*bl c_ten
 # x passes the seventeenth and eighteenth in x19 and x20, which the caller
 # saves for its own caller.
 expect(O2 call_x_eighteen "stp x29, x30, \\[sp, #-32\\]!\n\tmov x29, sp\n\tstp x19, x20, \\[sp, #16\\]\n")
-expect(O2 call_x_eighteen "ldr w19, [^\n]*\n\tldr w20, [^\n]*\n\tbl x_eighteen\n")
+expect(O2 call_x_eighteen "add w19, w${r}, #1\n\tadd w20, w${r}, #2\n")
+expect(O2 call_x_eighteen "bl x_eighteen\n")
 expect(O2 call_x_eighteen "ldp x19, x20, \\[sp, #16\\]\n\tldp x29, x30, \\[sp\\], #32\n\tret\n")
 # A record result in memory: the caller passes its address in x8, and the
 # callee takes it at entry; the argument travels by reference in x0.
-expect(O2 call_c_block "ldr x0, [^\n]*\n\tldr x8, [^\n]*\n\tbl c_block\n")
-expect(O2 c_block "^\nc_block:\n[^\n]*\n[^\n]*\n[^\n]*\n[^\n]*\n\tstr x8, \\[sp")
-# Indirect calls go through x17; tail calls leave the frame first.
-expect(O2 call_pointer "blr x17\n")
-expect(O2 tail_pointer "ldp x29, x30, \\[sp\\], #16\n\tbr x17\n")
+expect(O2 call_c_block "add x0, sp, #${r}\n\tadd x8, sp, #${r}\n\tbl c_block\n")
+expect(O2 c_block "str x${r}, \\[x8\\]")
+# Indirect targets have allocated registers; tail calls leave the frame first.
+expect(O2 call_pointer "blr x${r}\n")
+expect(O2 tail_pointer "ldp x29, x30, \\[sp\\], #16\n\tbr x${r}\n")
 expect(O2 tail_direct "ldp x29, x30, \\[sp\\], #16\n\tb tail_target\n")
 reject(O2 tail_direct "\tret\n")
 # A function that never returns keeps no incoming register under -O2.
@@ -120,10 +121,10 @@ if(NOT sections MATCHES "\\.section \"?\\.text\\.index_scaled\"?,\"ax\",@progbit
     message(FATAL_ERROR "-ffunction-sections and -fdata-sections sections missing\n${sections}")
 endif()
 # Call-frame information follows the frame program.
-expect(unwind index_scaled
+expect(unwind tail_direct
        "\\.cfi_startproc\n\tstp x29, x30, \\[sp, #-16\\]!\n\\.cfi_def_cfa_offset 16\n\\.cfi_offset 29, -16\n\\.cfi_offset 30, -8\n\tmov x29, sp\n\\.cfi_def_cfa_register 29\n")
 expect(unwind call_x_eighteen "\\.cfi_offset 19, -16\n\\.cfi_offset 20, -8\n")
-expect(unwind index_scaled "\tldp x29, x30, \\[sp\\], #16\n\\.cfi_def_cfa 31, 0\n")
+expect(unwind tail_direct "\tldp x29, x30, \\[sp\\], #16\n\\.cfi_def_cfa 31, 0\n")
 
 # Assemblers agree on the output, and cc -c reproduces the Cross as object.
 find_program(PYTHON NAMES python3 python)

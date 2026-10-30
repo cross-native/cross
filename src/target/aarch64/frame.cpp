@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <set>
+#include <unordered_map>
 #include <string>
 
 namespace cross::aarch64 {
@@ -49,13 +50,13 @@ unsigned access_bytes(Opcode opcode) {
 
 class FrameLowering {
 public:
-    FrameLowering(SelectedFunction& selected, const hir::Function& entity, const AbiEntry& abi,
+    FrameLowering(SelectedFunction& selected, const hir::Function& entity, const AbiEntry& abi, const native::CallPreservation& own,
                   const CompilerOptions& options, Diagnostics& diagnostics)
         : selected_(selected), function_(selected.function), entity_(entity), abi_(abi),
-          options_(options), diagnostics_(diagnostics) {}
+          options_(options), diagnostics_(diagnostics), own_(own) {}
 
     bool run() {
-        const auto saves = saved_registers();
+        auto saves = saved_registers();
         const bool calls = makes_calls();
         const bool slots = std::any_of(function_.stack_slots.begin(), function_.stack_slots.end(),
                                        [](const machine::StackSlot& slot) {
@@ -66,6 +67,14 @@ public:
             options_.elide_noreturn_saves && options_.unwind_model == UnwindModel::None &&
             !options_.unwind_tables && !options_.asynchronous_unwind_tables &&
             !returns_twice_or_interrupt(entity_) && !selected_.returns;
+        if (function_.frame.elide_incoming_saves) {
+            saves.clear();
+            function_.callee_saved_registers.clear();
+            while (!function_.stack_slots.empty() &&
+                   function_.stack_slots.back().kind == machine::StackSlotKind::CalleeSave) {
+                function_.stack_slots.pop_back();
+            }
+        }
         const bool record = !function_.frame.elide_incoming_saves && (calls || slots || !saves.empty());
         const auto locals = place_slots();
         if (locals > 0xffffffU) {
@@ -73,9 +82,12 @@ public:
                                "the AArch64 frame of this function exceeds 16 MiB");
             return false;
         }
-        const auto save_area = record ? 16U + align_up(8U * static_cast<std::uint32_t>(
-                                                             saves.size()), 16U)
-                                      : 0U;
+        std::uint32_t save_bytes = 0;
+        for (auto reg : saves) {
+            const auto bytes = (reg.mode.bits + 7U) / 8U;
+            save_bytes = align_up(save_bytes, bytes) + bytes;
+        }
+        const auto save_area = record ? 16U + align_up(save_bytes, 16U) : 0U;
         const auto size = locals + save_area;
         function_.frame.local_size = locals;
         function_.frame.has_frame_pointer = record;
@@ -91,16 +103,22 @@ public:
             const auto fp_slot = save_slot(fp, locals);
             const auto lr_slot = save_slot(lr, locals + 8U);
             std::vector<std::pair<Register, machine::StackSlotId>> pieces;
-            for (std::size_t index = 0; index < saves.size(); ++index) {
-                const auto reg = gpr(saves[index], 64);
-                pieces.emplace_back(
-                    reg, save_slot(reg, locals + 16U + 8U * static_cast<std::uint32_t>(index)));
-                function_.callee_saved_registers.push_back({saves[index]});
+            std::uint32_t save_offset = locals + 16U;
+            for (auto reg : saves) {
+                save_offset = align_up(save_offset, (reg.mode.bits + 7U) / 8U);
+                pieces.emplace_back(reg, save_slot(reg, save_offset));
+                save_offset += (reg.mode.bits + 7U) / 8U;
             }
             // stp x29, x30, [sp, #-S]!; mov x29, sp; the saves above them.
-            program.prologue.push_back(transfer(
-                FrameOperation::Save, -static_cast<std::int32_t>(save_area),
-                FrameUpdate::BeforeMemory, {{fp, 0, fp_slot}, {lr, 8, lr_slot}}));
+            if (save_area <= 512) {
+                program.prologue.push_back(transfer(
+                    FrameOperation::Save, -static_cast<std::int32_t>(save_area),
+                    FrameUpdate::BeforeMemory, {{fp, 0, fp_slot}, {lr, 8, lr_slot}}));
+            } else {
+                adjust(program.prologue, -static_cast<std::int64_t>(save_area));
+                program.prologue.push_back(transfer(FrameOperation::Save, 0, FrameUpdate::None,
+                                                     {{fp, 0, fp_slot}, {lr, 8, lr_slot}}));
+            }
             program.prologue.push_back(copy(fp, sp));
             for (const auto& group : pairs(pieces)) {
                 program.prologue.push_back(transfer(FrameOperation::Save, 0, FrameUpdate::None, group));
@@ -111,9 +129,15 @@ public:
                 program.epilogue.push_back(
                     transfer(FrameOperation::Restore, 0, FrameUpdate::None, group));
             }
-            program.epilogue.push_back(transfer(
-                FrameOperation::Restore, static_cast<std::int32_t>(save_area),
-                FrameUpdate::AfterMemory, {{fp, 0, fp_slot}, {lr, 8, lr_slot}}));
+            if (save_area <= 504) {
+                program.epilogue.push_back(transfer(
+                    FrameOperation::Restore, static_cast<std::int32_t>(save_area),
+                    FrameUpdate::AfterMemory, {{fp, 0, fp_slot}, {lr, 8, lr_slot}}));
+            } else {
+                program.epilogue.push_back(transfer(FrameOperation::Restore, 0, FrameUpdate::None,
+                                                     {{fp, 0, fp_slot}, {lr, 8, lr_slot}}));
+                adjust(program.epilogue, save_area);
+            }
         } else if (locals != 0) {
             adjust(program.prologue, -static_cast<std::int64_t>(locals));
             if (!function_.frame.elide_incoming_saves) adjust(program.epilogue, locals);
@@ -124,43 +148,26 @@ public:
         }
         function_.frame.program = std::move(program);
         function_.frame.finalized = true;
-        mark_far_accesses();
-        return true;
+        if (mark_frame_accesses(function_, abi_, options_, diagnostics_) && !function_.frame.elide_incoming_saves && own_.preserved_bits[frame_scratch] &&
+            std::none_of(saves.begin(), saves.end(), [](auto reg) { return reg.id == frame_scratch; })) {
+            const auto reg = gpr(frame_scratch, own_.preserved_bits[frame_scratch]);
+            (void)save_slot(reg, 0);
+            function_.callee_saved_registers.push_back({frame_scratch});
+            return run();
+        }
+        return diagnostics_.errors() == 0;
     }
 
 private:
     // Registers that the function's ABI preserves and its body writes.
-    std::vector<std::uint32_t> saved_registers() const {
-        const auto named = [](const std::vector<std::string>& names, std::uint32_t number) {
-            return std::any_of(names.begin(), names.end(), [&](const std::string& name) {
-                return physical_register(name) == number;
-            });
-        };
-        std::set<std::uint32_t> written;
-        const auto add = [&](const Register& value) {
-            if (value.kind == machine::RegisterKind::Physical) {
-                written.insert(value.id);
-            } else if (value.id < function_.virtual_register_assignments.size() &&
-                       function_.virtual_register_assignments[value.id]) {
-                written.insert(function_.virtual_register_assignments[value.id]->value);
-            }
-        };
-        for (const auto& block : function_.blocks) {
-            for (const auto& instruction : block.instructions) {
-                for (const auto& value : instruction.defs) add(value);
-                for (const auto& value : instruction.clobbers) add(value);
-            }
+    std::vector<Register> saved_registers() const {
+        std::vector<Register> result;
+        for (const auto& slot : function_.stack_slots) {
+            if (slot.kind == machine::StackSlotKind::CalleeSave && slot.saved_register &&
+                (slot.saved_register->id < frame_pointer ||
+                 (slot.saved_register->id >= first_vector && slot.saved_register->id < flags))) result.push_back(*slot.saved_register);
         }
-        std::vector<std::uint32_t> result;
-        for (const auto number : written) {
-            if (number >= frame_pointer) continue;
-            if (named(abi_.call_clobbers, number) || named(entity_.clobbers, number) ||
-                std::ranges::find(selected_.result_registers, number) !=
-                    selected_.result_registers.end()) {
-                continue;
-            }
-            result.push_back(number);
-        }
+        std::sort(result.begin(), result.end(), [](auto a, auto b) { return a.id < b.id; });
         return result;
     }
 
@@ -199,20 +206,32 @@ private:
         std::stable_sort(placed.begin(), placed.end(), [](const auto* left, const auto* right) {
             return left->size < right->size;
         });
+        std::unordered_map<std::uint32_t, std::int32_t> colors;
         for (auto* slot : placed) {
+            if (slot->frame_color && colors.contains(*slot->frame_color)) {
+                slot->frame_offset = colors.at(*slot->frame_color);
+                continue;
+            }
             offset = align_up(offset, slot->alignment);
             slot->frame_offset = static_cast<std::int32_t>(offset);
+            if (slot->frame_color) colors.emplace(*slot->frame_color, *slot->frame_offset);
             offset += slot->size;
         }
         return align_up(offset, 16);
     }
 
     machine::StackSlotId save_slot(const Register& reg, std::uint32_t offset) {
+        for (auto& slot : function_.stack_slots) {
+            if (slot.kind == machine::StackSlotKind::CalleeSave && slot.saved_register == reg) {
+                slot.frame_offset = static_cast<std::int32_t>(offset);
+                return slot.id;
+            }
+        }
         machine::StackSlot slot;
         slot.id = {static_cast<std::uint32_t>(function_.stack_slots.size())};
         slot.kind = machine::StackSlotKind::CalleeSave;
-        slot.size = 8;
-        slot.alignment = 8;
+        slot.size = (reg.mode.bits + 7U) / 8U;
+        slot.alignment = slot.size;
         slot.frame_offset = static_cast<std::int32_t>(offset);
         slot.location = function_.location;
         slot.name = "$save." + register_name(reg.id, 64);
@@ -226,12 +245,19 @@ private:
     std::vector<std::vector<machine::FrameTransfer>> pairs(
         const std::vector<std::pair<Register, machine::StackSlotId>>& pieces) const {
         std::vector<std::vector<machine::FrameTransfer>> result;
-        for (std::size_t index = 0; index < pieces.size(); index += 2) {
-            std::vector<machine::FrameTransfer> group;
-            for (std::size_t item = index; item < std::min(index + 2, pieces.size()); ++item) {
-                group.push_back({pieces[item].first, static_cast<std::int32_t>(16U + 8U * item),
-                                 pieces[item].second});
-            }
+        for (std::size_t index = 0; index < pieces.size();) {
+            const auto offset = [&](std::size_t item) {
+                return *function_.stack_slots[pieces[item].second.value].frame_offset -
+                    static_cast<std::int32_t>(function_.frame.local_size);
+            };
+            std::vector<machine::FrameTransfer> group{{pieces[index].first, offset(index), pieces[index].second}};
+            const bool pair = index + 1 < pieces.size() && pieces[index].first.mode == pieces[index + 1].first.mode &&
+                (pieces[index].first.id < first_vector) == (pieces[index + 1].first.id < first_vector) &&
+                offset(index + 1) == offset(index) + (pieces[index].first.mode.bits + 7) / 8 &&
+                offset(index) % ((pieces[index].first.mode.bits + 7) / 8) == 0 &&
+                offset(index) / ((pieces[index].first.mode.bits + 7) / 8) <= 63;
+            if (pair) group.push_back({pieces[index + 1].first, offset(index + 1), pieces[index + 1].second});
+            index += pair ? 2 : 1;
             result.push_back(std::move(group));
         }
         return result;
@@ -277,31 +303,6 @@ private:
         }
     }
 
-    // A frame-slot access whose final offset no immediate holds computes
-    // its address in the frame scratch register, which it then clobbers.
-    void mark_far_accesses() {
-        const auto scratch = gpr(frame_scratch, 64);
-        for (auto& block : function_.blocks) {
-            for (auto& instruction : block.instructions) {
-                const auto bytes = access_bytes(decode_opcode(instruction.opcode));
-                if (instruction.kind != machine::InstructionKind::Target || bytes == 0) continue;
-                for (const auto& operand : instruction.operands) {
-                    const auto* stack = std::get_if<machine::StackSlotOperand>(&operand);
-                    if (!stack) continue;
-                    const auto offset = static_cast<std::int64_t>(
-                                            *function_.stack_slots[stack->slot.value].frame_offset) +
-                                        stack->offset;
-                    const bool near = (offset >= -256 && offset <= 255) ||
-                                      (offset >= 0 && offset % bytes == 0 &&
-                                       offset / bytes <= 4095);
-                    if (!near && std::find(instruction.clobbers.begin(), instruction.clobbers.end(),
-                                           scratch) == instruction.clobbers.end()) {
-                        instruction.clobbers.push_back(scratch);
-                    }
-                }
-            }
-        }
-    }
 
     SelectedFunction& selected_;
     machine::Function& function_;
@@ -309,13 +310,52 @@ private:
     const AbiEntry& abi_;
     const CompilerOptions& options_;
     Diagnostics& diagnostics_;
+    const native::CallPreservation& own_;
 };
 
 } // namespace
 
-bool finalize_frame(SelectedFunction& selected, const hir::Function& entity, const AbiEntry& abi,
+bool mark_frame_accesses(machine::Function& function, const AbiEntry& abi,
+    const CompilerOptions& options, Diagnostics& diagnostics) {
+    const auto scratch = gpr(frame_scratch, 64);
+    std::vector<std::optional<machine::StackSlotId>> homes(function.virtual_registers.size());
+    for (const auto& slot : function.stack_slots) if (slot.spill_for) homes[slot.spill_for->value] = slot.id;
+    bool far = false;
+    for (auto& block : function.blocks) for (auto& instruction : block.instructions) {
+        const auto check = [&](const machine::StackSlotOperand& stack, unsigned bytes, bool predicted = false) {
+            const auto offset = static_cast<std::int64_t>(*function.stack_slots[stack.slot.value].frame_offset) + stack.offset;
+            const bool near = (offset >= -256 && offset <= 255) ||
+                (offset >= 0 && offset % bytes == 0 && offset / bytes <= 4095);
+            if (near) return;
+            far = true;
+            if (std::find(instruction.clobbers.begin(), instruction.clobbers.end(), scratch) != instruction.clobbers.end()) return;
+            if (!predicted && register_reserved(*target_for_triple(options.target), options, abi, "x16")) {
+                diagnostics.error(instruction.location, "large AArch64 frame access requires reserved register x16");
+            }
+            instruction.clobbers.push_back(scratch);
+        };
+        auto bytes = access_bytes(decode_opcode(instruction.opcode));
+        if (instruction.kind == machine::InstructionKind::Copy && (instruction.may_load || instruction.may_store)) {
+            const auto reg = instruction.defs.empty() ? instruction.uses.front() : instruction.defs.front();
+            bytes = reg.mode.bits <= 8 ? 1U : reg.mode.bits <= 16 ? 2U : reg.mode.bits <= 32 ? 4U : 8U;
+        }
+        if (bytes) for (const auto& operand : instruction.operands) {
+            if (const auto* stack = std::get_if<machine::StackSlotOperand>(&operand)) check(*stack, bytes);
+        }
+        if (instruction.opcode == Opcode::Phi) {
+            for (const auto* regs : {&instruction.defs, &instruction.uses}) for (auto reg : *regs) {
+                if (reg.kind == machine::RegisterKind::Virtual && !function.virtual_register_assignments[reg.id] && homes[reg.id])
+                    check({*homes[reg.id], 0, reg.mode}, (reg.mode.bits + 7U) / 8U, true);
+            }
+            for (const auto& slot : function.stack_slots) if (slot.name == "$phi.cycle") check({slot.id, 0, machine::i8}, 1, true);
+        }
+    }
+    return far;
+}
+
+bool finalize_frame(SelectedFunction& selected, const hir::Function& entity, const AbiEntry& abi, const native::CallPreservation& own,
                     const CompilerOptions& options, Diagnostics& diagnostics) {
-    return FrameLowering(selected, entity, abi, options, diagnostics).run();
+    return FrameLowering(selected, entity, abi, own, options, diagnostics).run();
 }
 
 } // namespace cross::aarch64

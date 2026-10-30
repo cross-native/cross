@@ -3456,6 +3456,17 @@ write may zero or preserve other bits. A type must fit the selected view and
 must satisfy its register-class constraints. Conversions not defined by the
 location contract occur in compiler-selected temporary storage.
 
+### Register reservation
+
+A profile or ABI model may reserve registers with `reserved_registers`.
+The invocation option `-ffixed-REG` adds the register named by `REG` to that
+set. A reservation applies to all views of its physical storage and excludes
+that storage from automatic register assignment. It does not alter the
+function's ABI transport or an explicit register binding or instruction
+operand. Unknown register names are errors. If target lowering requires a
+reserved temporary and cannot use another register, it shall diagnose the
+operation.
+
 ### Value type and register class
 
 A value's numeric type and its physical register class are independent.

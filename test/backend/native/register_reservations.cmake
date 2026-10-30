@@ -1,0 +1,155 @@
+# Copyright (C) 2026 Cross contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+file(MAKE_DIRECTORY "${OUTPUT}")
+file(WRITE "${OUTPUT}/reserve.xm" [=[
+profile "ra-reserved" {
+    target = "aarch64-none-elf";
+    reserved_registers = ["w9", "x18"];
+}
+]=])
+file(WRITE "${OUTPUT}/simple.x" "global u64 sum(in u64 a, in u64 b) { return (a + b) * (a - b); }\n")
+foreach(level O0 O2)
+    execute_process(COMMAND "${CC}" -S -${level} "--model=${OUTPUT}/reserve.xm"
+                    -mprofile=ra-reserved -ffixed-x10 "${OUTPUT}/simple.x" -o -
+                    RESULT_VARIABLE status OUTPUT_VARIABLE assembly ERROR_VARIABLE errors)
+    if(NOT status EQUAL 0 OR assembly MATCHES "[wx](9|10|18)[, \\n]")
+        message(FATAL_ERROR "reserved AArch64 storage was used: ${errors}\n${assembly}")
+    endif()
+endforeach()
+foreach(target aarch64-none-elf x86_64-unknown-linux-gnu mips-unknown-elf)
+    execute_process(COMMAND "${CC}" -target ${target} -ffixed-no_such_register
+                    -S "${OUTPUT}/simple.x" -o -
+                    RESULT_VARIABLE status OUTPUT_QUIET ERROR_VARIABLE errors)
+    if(status EQUAL 0 OR NOT errors MATCHES "unknown reserved register")
+        message(FATAL_ERROR "unknown reservation accepted: ${target}: ${errors}")
+    endif()
+endforeach()
+file(WRITE "${OUTPUT}/distinct.xm" [=[
+instruction "ra-distinct" {
+    architecture = "aarch64";
+    mnemonic = "radistinct";
+    operands = ["rd:x", "rn:x"];
+    encoding = "10101010000 rn:5 00000011111 rd:5";
+    reads = ["rn"];
+    writes = ["rd"];
+    distinct = [["rd", "rn"]];
+    builtin = false;
+}
+]=])
+file(WRITE "${OUTPUT}/good.s" "radistinct x1, x2\n")
+file(WRITE "${OUTPUT}/bad.s" "radistinct x1, x1\n")
+execute_process(COMMAND "${AS}" -target aarch64-none-elf "--model=${OUTPUT}/distinct.xm"
+                "${OUTPUT}/good.s" -o "${OUTPUT}/good.o"
+                RESULT_VARIABLE status ERROR_VARIABLE errors)
+if(NOT status EQUAL 0)
+    message(FATAL_ERROR "distinct model rejected: ${errors}")
+endif()
+execute_process(COMMAND "${AS}" -target aarch64-none-elf "--model=${OUTPUT}/distinct.xm"
+                "${OUTPUT}/bad.s" -o "${OUTPUT}/bad.o"
+                RESULT_VARIABLE status ERROR_VARIABLE errors)
+if(status EQUAL 0 OR NOT errors MATCHES "distinct registers")
+    message(FATAL_ERROR "equal distinct operands accepted: ${errors}")
+endif()
+
+# Keep enough independent values alive across a call to exercise preserved
+# palettes as well as volatile ones on both existing allocators.
+set(pressure "global volatile u32 data[32];\n[[abi(\"@ABI@\")]] global u32 touch();\nglobal u32 pressure() {\n")
+foreach(index RANGE 0 29)
+    string(APPEND pressure "  const u32 v${index} = data[${index}];\n")
+endforeach()
+string(APPEND pressure "  const u32 called = touch();\n  return called")
+foreach(index RANGE 0 29)
+    string(APPEND pressure " + v${index}")
+endforeach()
+string(APPEND pressure ";\n}\n")
+file(WRITE "${OUTPUT}/legacy.xm" [=[
+profile "ra-mips" {
+    target = "mips-unknown-elf";
+    abi = "o32";
+    reserved_registers = ["s1"];
+}
+profile "ra-x86" {
+    target = "x86_64-unknown-linux-gnu";
+    abi = "sysv_abi";
+    reserved_registers = ["r13d"];
+}
+]=])
+foreach(architecture mips x86)
+    if(architecture STREQUAL "mips")
+        set(abi o32)
+        set(target mips-unknown-elf)
+        set(fixed s0)
+        set(used "[$]s0")
+        set(forbidden "[$]s[01]")
+    else()
+        set(abi sysv_abi)
+        set(target x86_64-unknown-linux-gnu)
+        set(fixed r12d)
+        set(used "%r12")
+        set(forbidden "%r1[23]")
+    endif()
+    string(REPLACE "@ABI@" "${abi}" source "${pressure}")
+    file(WRITE "${OUTPUT}/${architecture}.x" "${source}")
+    execute_process(COMMAND "${CC}" -target ${target} -mabi=${abi} -O2 -S "${OUTPUT}/${architecture}.x" -o -
+                    RESULT_VARIABLE status OUTPUT_VARIABLE assembly ERROR_VARIABLE errors)
+    if(NOT status EQUAL 0 OR NOT assembly MATCHES "${used}")
+        message(FATAL_ERROR "${architecture} fixture did not exercise its palette: ${errors}\n${assembly}")
+    endif()
+    execute_process(COMMAND "${CC}" "--model=${OUTPUT}/legacy.xm" -mprofile=ra-${architecture}
+                    -ffixed-${fixed} -O2 -S "${OUTPUT}/${architecture}.x" -o -
+                    RESULT_VARIABLE status OUTPUT_VARIABLE assembly ERROR_VARIABLE errors)
+    if(NOT status EQUAL 0 OR assembly MATCHES "${forbidden}")
+        message(FATAL_ERROR "${architecture} reservation violated: ${errors}\n${assembly}")
+    endif()
+endforeach()
+
+foreach(staging_case x86 x86_r11 x86_xmm3 mips)
+    if(staging_case STREQUAL "x86")
+        set(target x86_64-unknown-linux-gnu)
+        set(reg eax)
+    elseif(staging_case STREQUAL "x86_r11")
+        set(target x86_64-unknown-linux-gnu)
+        set(reg r11)
+    elseif(staging_case STREQUAL "x86_xmm3")
+        set(target x86_64-unknown-linux-gnu)
+        set(reg xmm3)
+    else()
+        set(target mips-unknown-elf)
+        set(reg t0)
+    endif()
+    execute_process(COMMAND "${CC}" -target ${target} -ffixed-${reg} -O2 -S "${OUTPUT}/simple.x" -o -
+                    RESULT_VARIABLE status OUTPUT_QUIET ERROR_VARIABLE errors)
+    if(status EQUAL 0 OR NOT errors MATCHES "fixed staging registers")
+        message(FATAL_ERROR "${target} ignored staging reservation: ${errors}")
+    endif()
+endforeach()
+
+# A conservative PHI-cycle estimate must not reject encodable wide accesses.
+set(wide "global volatile u64 wide_data[700];\nglobal u64 wide(in u64 n) {\n")
+foreach(index RANGE 0 699)
+    string(APPEND wide "  u64 s${index} = wide_data[${index}];\n")
+endforeach()
+string(APPEND wide "  for (u64 k = 0u64; k < n; ++k) {\n")
+foreach(index RANGE 0 699)
+    math(EXPR next "(${index} + 1) % 700")
+    string(APPEND wide "    s${index} = s${index} + s${next};\n")
+endforeach()
+string(APPEND wide "  }\n  return 0u64")
+foreach(index RANGE 0 699)
+    string(APPEND wide " + s${index}")
+endforeach()
+string(APPEND wide ";\n}\n")
+file(WRITE "${OUTPUT}/wide.x" "${wide}")
+execute_process(COMMAND "${CC}" -target aarch64-none-elf -mabi=aapcs64 -O2
+                -ffixed-x16 -fcheck-machine-writes -S "${OUTPUT}/wide.x" -o -
+                RESULT_VARIABLE status OUTPUT_VARIABLE assembly ERROR_VARIABLE errors)
+if(NOT status EQUAL 0 OR assembly MATCHES "[wx]16[, \n]")
+    message(FATAL_ERROR "encodable wide PHI homes incorrectly require x16: ${errors}")
+endif()
+set(frame_repro "${CMAKE_CURRENT_LIST_DIR}/../../target/aarch64/codegen/allocator/regressions")
+execute_process(COMMAND "${CC}" -target aarch64-none-elf "--model=${frame_repro}/models.xm"
+                -ffixed-x16 -O2 -S "${frame_repro}/preserved_x16_frame_scratch.x" -o -
+                RESULT_VARIABLE status OUTPUT_QUIET ERROR_VARIABLE errors)
+if(status EQUAL 0 OR NOT errors MATCHES "large AArch64 frame access requires reserved register x16")
+    message(FATAL_ERROR "a required reserved x16 was not diagnosed: ${errors}")
+endif()

@@ -120,6 +120,7 @@ struct ProfileEntry {
     std::string canonical_name;
     std::string source;  // "file:line" of the declaration
     std::vector<std::string> default_for;
+    std::vector<std::string> reserved_registers;
     std::optional<std::string> target;
     std::optional<std::string> abi;
     std::optional<std::string> mangling;
@@ -266,6 +267,7 @@ struct ModelInstruction {
     // Register operands that the form writes only in part or only on a
     // condition, keeping the rest of their value.
     std::vector<unsigned> keeps;
+    std::vector<std::vector<unsigned>> distinct;
     // The name of its built-in, "$::_NAME": `builtin`, or once the table is
     // complete the mnemonic's; empty with `builtin = false`.
     std::string builtin;

@@ -69,6 +69,12 @@ public:
         const CompilerOptions& options,
         Diagnostics& diagnostics) const = 0;
 
+    [[nodiscard]] virtual bool finalize_machine(
+        machine::Module&, const hir::Module&, const Subtarget&,
+        const CompilerOptions&, Diagnostics&) const {
+        return true;
+    }
+
     [[nodiscard]] virtual bool verify_machine(
         const machine::Module&, const Subtarget&, const CompilerOptions&,
         Diagnostics&) const {

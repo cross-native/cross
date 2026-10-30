@@ -3,17 +3,27 @@
 #pragma once
 
 // AArch64 Machine IR vocabulary: opcodes, physical register numbers, and
-// condition codes, shared by selection, the spill stage, frame lowering,
+// condition codes, shared by selection, register allocation, frame lowering,
 // and the assembly printer.
 
 #include "middle/machine_ir.hpp"
+#include "backend/native/register_file.hpp"
 
 #include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
 
+namespace cross { class Subtarget; }
+
 namespace cross::aarch64 {
+
+[[nodiscard]] native::RegisterFile allocation_register_file(const Subtarget& subtarget,
+    const CompilerOptions& options, const AbiEntry& abi);
+[[nodiscard]] native::CallPreservation function_preservation(const native::RegisterFile& file,
+    const Subtarget& subtarget, const CompilerOptions& options, const hir::Function& entity);
+[[nodiscard]] native::CallPreservation preservation(const native::RegisterFile& file,
+    const Subtarget& subtarget, const CompilerOptions& options, const AbiEntry& abi);
 
 enum class Opcode : std::uint16_t {
     None,

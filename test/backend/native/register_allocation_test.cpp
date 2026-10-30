@@ -1,0 +1,413 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "backend/native/machine_liveness.hpp"
+#include "backend/native/register_file.hpp"
+#include "backend/native/register_verifier.hpp"
+#include "backend/native/register_allocation.hpp"
+#include "model/model.hpp"
+#include "target/aarch64/machine.hpp"
+#include "target/subtarget.hpp"
+#include <sstream>
+
+#include <iostream>
+
+using namespace cross;
+namespace {
+auto reg(unsigned id) { return machine::Register::virtual_register({id}, machine::i64); }
+auto phys(unsigned id) { return machine::Register::physical_register({id}, machine::i64); }
+auto is_phi = [](const machine::Instruction& i) { return i.opcode.value == 1; };
+bool expect(bool value, const char* message) {
+    if (!value) std::cerr << message << '\n';
+    return value;
+}
+bool liveness_test() {
+    machine::Function f;
+    f.virtual_registers.assign(5, machine::i64);
+    f.virtual_register_assignments.resize(5);
+    f.blocks.resize(4);
+    for (unsigned i = 0; i < 4; ++i) f.blocks[i].id = {i * 10};
+    f.blocks[0].successors = {{10}, {20}};
+    f.blocks[1].successors = {{30}};
+    f.blocks[2].successors = {{30}};
+    f.blocks[3].successors = {{30}};
+    machine::Instruction phi;
+    phi.opcode = 1;
+    phi.defs = {reg(2)};
+    phi.uses = {reg(0), reg(1), reg(3)};
+    phi.operands = {machine::BlockOperand{{10}}, machine::RegisterOperand{reg(0)},
+                    machine::BlockOperand{{20}}, machine::RegisterOperand{reg(1)},
+                    machine::BlockOperand{{30}}, machine::RegisterOperand{reg(3)}};
+    machine::Instruction step;
+    step.opcode = 2;
+    step.defs = {reg(3)};
+    step.uses = {reg(2), reg(4)};
+    f.blocks[3].instructions = {phi, step};
+    auto live = native::virtual_liveness(f, is_phi);
+    bool ok = expect(live.blocks[1].out.contains(0) && !live.blocks[1].out.contains(1), "left PHI edge");
+    ok &= expect(live.blocks[2].out.contains(1) && !live.blocks[2].out.contains(0), "right PHI edge");
+    ok &= expect(live.blocks[3].out.contains(3) && live.blocks[3].in.contains(4) &&
+                 !live.blocks[3].in.contains(2), "loop and PHI definition");
+    step.defs = {phys(2)};
+    step.uses = {phys(1)};
+    f.blocks[0].instructions = {step};
+    f.blocks[1].instructions = {step};
+    auto units = native::unit_liveness(f, 8, is_phi);
+    ok &= expect(units.blocks[0].in.contains(1) && !units.blocks[0].in.contains(2), "physical liveness");
+    native::DenseSet bits(130), other(130);
+    bits.insert(0); bits.insert(64); bits.insert(129); other.insert(64);
+    bits.subtract(other);
+    ok &= expect(bits.count() == 2 && bits.contains(129) && !bits.intersects(other), "dense bitset word boundaries");
+    return ok;
+}
+bool register_file_test() {
+    const auto* target = target_for_triple("aarch64-none-elf");
+    const auto* abi = model_registry().find_abi("aarch64", "aapcs64", "aarch64-none-elf");
+    if (!target || !abi) return expect(false, "shipped register model");
+    CompilerOptions options;
+    options.fixed_registers = {"w18"};
+    auto identity = [](std::string_view name) -> std::optional<machine::PhysicalRegisterId> {
+        if (auto id = aarch64::physical_register(name)) return machine::PhysicalRegisterId{*id};
+        return std::nullopt;
+    };
+    auto file = native::build_register_file(*target, options, *abi, identity);
+    auto preservation = native::call_preservation(file, *target, *abi, false, identity);
+    bool ok = expect(file.reserved.contains(18) && file.reserved.contains(29), "alias and compiler reservations");
+    ok &= expect(preservation.preserved_bits[40] == 64 &&
+                 preservation.preserves({40}, 64) && !preservation.preserves({40}, 128), "d8 has an eight-byte preserved view");
+    auto narrow = *abi;
+    narrow.banks.front().register_bits = 32;
+    narrow.reserved_registers = {"x9"};
+    file = native::build_register_file(*target, options, narrow, identity);
+    preservation = native::call_preservation(file, *target, narrow, false, identity);
+    ok &= expect(file.reserved.contains(9) && preservation.preserved_bits[19] == 32, "ABI reservations and narrow GPR save view");
+    return ok;
+}
+bool verifier_test() {
+    native::RegisterFile file;
+    file.units = {{{0}, 64, "integer"}, {{1}, 64, "integer"}};
+    file.reserved = native::DenseSet(2);
+    file.classes = {{{{0}, {1}}}};
+    file.class_rules = {{machine::VirtualRegisterClass::Integer, 1, 64, 0}};
+    native::CallPreservation own{{0, 0}};
+    machine::Function f;
+    f.virtual_registers.assign(2, machine::i64);
+    f.virtual_register_classes.assign(2, machine::VirtualRegisterClass::Integer);
+    f.virtual_register_assignments = {machine::PhysicalRegisterId{0}, machine::PhysicalRegisterId{1}};
+    f.blocks.resize(1);
+    machine::Instruction a, b, use;
+    a.opcode = 2; a.defs = {reg(0)};
+    b.opcode = 2; b.defs = {reg(1)};
+    use.opcode = 2; use.uses = {reg(0), reg(1)};
+    f.blocks[0].instructions = {a, b, use};
+    const auto verify = [&] {
+        std::ostringstream errors;
+        Diagnostics diagnostics(errors);
+        return native::verify_allocation(f, file, own, is_phi, diagnostics);
+    };
+    bool ok = expect(verify(), "valid allocation");
+    f.virtual_register_assignments[1] = machine::PhysicalRegisterId{0};
+    ok &= expect(!verify(), "reject overlapping live assignments");
+    f.virtual_register_assignments[1] = machine::PhysicalRegisterId{1};
+    file.reserved.insert(1);
+    ok &= expect(!verify(), "reject reserved assignment");
+    file.reserved.erase(1);
+    b.clobbers = {phys(0)};
+    f.blocks[0].instructions[1] = b;
+    ok &= expect(!verify(), "reject a clobber of a live value");
+    b.clobbers.clear();
+    b.kind = machine::InstructionKind::Call;
+    b.clobbers = {phys(0)};
+    f.blocks[0].instructions[1] = b;
+    ok &= expect(!verify(), "reject unsplit call crossing");
+    f.blocks[0].instructions[1].live_across_call = {reg(0)};
+    ok &= expect(!verify(), "reject call split without materialized home accesses");
+    return ok;
+}
+native::RegisterFile tiny_file(unsigned colors) {
+    native::RegisterFile file;
+    native::RegisterClass cls;
+    for (unsigned i = 0; i < colors; ++i) {
+        file.units.push_back({{i}, 64, "integer"});
+        cls.order.push_back({static_cast<std::uint16_t>(i)});
+    }
+    file.classes.push_back(cls);
+    file.class_rules = {{machine::VirtualRegisterClass::Integer, 1, 64, 0}};
+    file.reserved = native::DenseSet(colors);
+    return file;
+}
+machine::Function pressure_function(unsigned width, bool call) {
+    machine::Function f;
+    f.entry = {0}; f.symbol = "pressure"; f.abi = {0}; f.layout = {{0}};
+    f.virtual_registers.assign(width * 2 - 1, machine::i64);
+    f.virtual_register_classes.assign(f.virtual_registers.size(), machine::VirtualRegisterClass::Integer);
+    f.virtual_register_assignments.resize(f.virtual_registers.size());
+    f.rematerialized_immediates.resize(f.virtual_registers.size());
+    f.blocks.resize(1); f.blocks[0].id = {0};
+    for (unsigned id = 0; id < width; ++id) {
+        machine::Instruction constant;
+        constant.opcode = 2; constant.defs = {reg(id)};
+        constant.operands = {machine::ImmediateOperand{id + 1, 0, machine::i64, false}};
+        f.blocks[0].instructions.push_back(constant);
+    }
+    if (call) {
+        machine::Instruction boundary;
+        boundary.kind = machine::InstructionKind::Call;
+        boundary.operands = {machine::SymbolOperand{"callee", 0, true, std::nullopt, std::nullopt, std::nullopt}};
+        boundary.clobbers = {phys(0), phys(1)};
+        boundary.has_side_effects = true;
+        f.blocks[0].instructions.push_back(boundary);
+    }
+    auto previous = reg(0);
+    for (unsigned id = 1; id < width; ++id) {
+        machine::Instruction add;
+        add.opcode = 3; add.defs = {reg(width + id - 1)};
+        add.uses = {previous, reg(id)};
+        add.operands = {machine::RegisterOperand{previous}, machine::RegisterOperand{reg(id)}};
+        f.blocks[0].instructions.push_back(add);
+        previous = add.defs.front();
+    }
+    machine::Instruction ret;
+    ret.kind = machine::InstructionKind::Return; ret.uses = {previous};
+    f.blocks[0].instructions.push_back(ret);
+    return f;
+}
+bool allocation_test() {
+    auto file = tiny_file(3);
+    native::CallPreservation own{{0, 0, 64}};
+    native::AllocationPolicy policy;
+    policy.is_phi = is_phi;
+    policy.call_split = [](std::size_t, std::size_t) { return true; };
+    std::ostringstream errors;
+    Diagnostics diagnostics(errors);
+    auto f = pressure_function(8, true);
+    const auto allocation = native::allocate_registers(f, file, own, policy, diagnostics);
+    bool ok = expect(allocation.valid && f.virtual_registers.size() > 15 &&
+                     !f.stack_slots.empty(), "explicit high-pressure spilling");
+    ok &= expect(native::verify_allocation(f, file, own, is_phi, diagnostics), "verify pressure and call splits");
+    ok &= expect(f.callee_saved_registers.size() == 1 && std::any_of(f.stack_slots.begin(), f.stack_slots.end(),
+                 [](const auto& slot) { return slot.saved_register && slot.saved_register->id == 2 && slot.size == 8; }),
+                 "preserved colors acquire eight-byte saves");
+    auto narrow = pressure_function(8, true);
+    const native::CallPreservation narrow_own{{0, 0, 32}};
+    const auto narrow_result = native::allocate_registers(narrow, file, narrow_own, policy, diagnostics);
+    ok &= expect(narrow_result.valid && std::any_of(narrow.stack_slots.begin(), narrow.stack_slots.end(),
+                 [](const auto& slot) { return slot.saved_register && slot.saved_register->mode.bits == 32 && slot.size == 4; }),
+                 "narrow preserved GPR views save four bytes");
+    bool split = false;
+    for (const auto& instruction : f.blocks[0].instructions) split |= !instruction.live_across_call.empty();
+    ok &= expect(split, "volatile colors live across calls are split");
+    auto missing_reload = f;
+    for (auto& block : missing_reload.blocks) {
+        for (std::size_t point = 0; point < block.instructions.size(); ++point) {
+            if (!block.instructions[point].live_across_call.empty()) {
+                block.instructions.erase(std::next(block.instructions.begin(), static_cast<std::ptrdiff_t>(point + 1)));
+                break;
+            }
+        }
+    }
+    ok &= expect(!native::verify_allocation(missing_reload, file, own, is_phi, diagnostics),
+                 "reject call-split metadata without its reload");
+    f = pressure_function(3, false);
+    policy.enabled = false;
+    policy.is_rematerializable = [](const auto& instruction) { return instruction.opcode.value == 2; };
+    const auto remat = native::allocate_registers(f, file, own, policy, diagnostics);
+    ok &= expect(remat.valid && std::count_if(f.blocks[0].instructions.begin(), f.blocks[0].instructions.end(),
+        [](const auto& instruction) { return instruction.opcode.value == 2; }) == 3, "O0 rematerializes pure definitions at uses");
+    ok &= expect(native::verify_allocation(f, file, own, is_phi, diagnostics), "verify explicit O0 ranges");
+    if (!ok) std::cerr << errors.str();
+    return ok;
+}
+bool constraint_test() {
+    auto file = tiny_file(3);
+    native::CallPreservation own{{0, 0, 0}};
+    native::AllocationPolicy policy; policy.is_phi = is_phi;
+    auto f = pressure_function(2, false);
+    using C = machine::OperandConstraint;
+    bool ok = true;
+    native::AllocationProblem problem;
+    std::size_t result;
+    f = pressure_function(2, false);
+    file.subsets = {native::DenseSet(3)}; file.subsets[0].insert(2);
+    f.blocks[0].instructions[2].constraints = {{C::Role::Def, 0, C::Kind::Subset, 0, {}},
+                                            {C::Role::Def, 0, C::Kind::Early, 0, {}}};
+    problem = native::build_allocation_problem(f, file, policy);
+    result = native::color_registers(f, file, own, policy, problem);
+    ok &= expect(!result && f.virtual_register_assignments[2] == machine::PhysicalRegisterId{2} &&
+                  f.virtual_register_assignments[0] != f.virtual_register_assignments[2] &&
+                  f.virtual_register_assignments[1] != f.virtual_register_assignments[2], "subset and early definition");
+    const auto structural = [](const auto& function) {
+        std::ostringstream errors; Diagnostics diagnostics(errors);
+        return machine::verify(function, diagnostics);
+    };
+    f = pressure_function(2, false);
+    ok &= expect(structural(f), "structural fixture is valid");
+    f.blocks[0].instructions[2].constraints = {{C::Role::Def, 1, C::Kind::Early, 0, {}}};
+    ok &= expect(!structural(f), "reject constraint index beyond definitions");
+    f.blocks[0].instructions[2].constraints = {{C::Role::Use, 0, C::Kind::Early, 0, {}}};
+    ok &= expect(!structural(f), "reject early input constraint");
+    f.blocks[0].instructions[2].constraints = {{C::Role::Def, 0, C::Kind::Fixed, 0, {0}},
+                                             {C::Role::Def, 0, C::Kind::Fixed, 0, {1}}};
+    ok &= expect(!structural(f), "reject contradictory fixed operands");
+    return ok;
+}
+bool phi_cycle_test(bool homes) {
+    auto file = tiny_file(3);
+    machine::Function f;
+    f.entry = {0}; f.blocks.resize(2);
+    f.blocks[0].id = {0}; f.blocks[0].successors = {{1}};
+    f.blocks[1].id = {1}; f.blocks[1].predecessors = {{0}};
+    f.virtual_registers.assign(5, machine::i64);
+    f.virtual_register_assignments.resize(5);
+    if (homes) {
+        for (unsigned i = 0; i < 5; ++i) {
+            machine::StackSlot slot;
+            slot.id = {i}; slot.kind = machine::StackSlotKind::Spill; slot.size = 8; slot.alignment = 8;
+            slot.frame_offset = i == 0 || i == 3 ? 0 : i == 1 || i == 2 ? 8 : 16;
+            if (i < 4) {
+                slot.spill_for = machine::VirtualRegisterId{i};
+                slot.frame_color = static_cast<unsigned>(*slot.frame_offset) / 8;
+            } else slot.name = "$phi.cycle";
+            f.stack_slots.push_back(slot);
+        }
+        f.virtual_register_assignments[4] = machine::PhysicalRegisterId{0};
+        machine::Instruction scratch; scratch.kind = machine::InstructionKind::Scratch; scratch.defs = {reg(4)};
+        f.blocks[0].instructions.push_back(scratch);
+    } else {
+        f.virtual_register_assignments = {machine::PhysicalRegisterId{0}, machine::PhysicalRegisterId{1},
+            machine::PhysicalRegisterId{1}, machine::PhysicalRegisterId{0}, std::nullopt};
+    }
+    machine::Instruction branch; branch.kind = machine::InstructionKind::Branch;
+    branch.operands = {machine::BlockOperand{{1}}}; f.blocks[0].instructions.push_back(branch);
+    for (unsigned i = 0; i < 2; ++i) {
+        machine::Instruction phi; phi.opcode = 1; phi.defs = {reg(i)}; phi.uses = {reg(i + 2)};
+        phi.operands = {machine::BlockOperand{{0}}, machine::RegisterOperand{reg(i + 2)}};
+        f.blocks[1].instructions.push_back(phi);
+    }
+    std::ostringstream errors; Diagnostics diagnostics(errors);
+    const auto swapped = [](machine::Register a, machine::Register b, const machine::Instruction&) {
+        std::vector<machine::Instruction> code;
+        for (unsigned i = 0; i < 3; ++i) {
+            machine::Instruction op; op.opcode = 4; op.defs = {i == 1 ? b : a}; op.uses = {a, b}; code.push_back(op);
+        }
+        return code;
+    };
+    bool ok = expect(native::materialize_phi_copies(f, file, is_phi, swapped, diagnostics), "materialize PHI cycle");
+    std::uint64_t registers[3] = {30, 20, 0}, memory[4] = {30, 20, 0, 0};
+    for (const auto& instruction : f.blocks[0].instructions) {
+        if (instruction.opcode.value == 4) registers[instruction.defs.front().id] = registers[instruction.uses[0].id] ^ registers[instruction.uses[1].id];
+        if (instruction.kind != machine::InstructionKind::Copy) continue;
+        if (instruction.operands.empty()) registers[instruction.defs[0].id] = registers[instruction.uses[0].id];
+        else {
+            const auto slot = std::get<machine::StackSlotOperand>(instruction.operands.front()).slot.value;
+            const auto index = static_cast<unsigned>(*f.stack_slots[slot].frame_offset) / 8;
+            if (instruction.may_load) registers[instruction.defs[0].id] = memory[index];
+            else memory[index] = registers[instruction.uses[0].id];
+        }
+    }
+    ok &= expect(homes ? memory[0] == 20 && memory[1] == 30 : registers[0] == 20 && registers[1] == 30,
+                 homes ? "PHI home cycles respect frame-color aliases" : "PHI register cycles swap without a fixed scratch");
+    return ok;
+}
+bool mixed_phi_cycle_test(bool wide_reader) {
+    auto file = tiny_file(3);
+    machine::Function f;
+    f.entry = {0}; f.blocks.resize(2);
+    f.blocks[0].id = {0}; f.blocks[0].successors = {{1}};
+    f.blocks[1].id = {1}; f.blocks[1].predecessors = {{0}};
+    const auto a = wide_reader ? machine::i8 : machine::i64;
+    const auto b = machine::i16;
+    const auto c = wide_reader ? machine::i64 : machine::i16;
+    f.virtual_registers = {a, b, c, a, b, c, machine::i64};
+    f.virtual_register_classes.assign(7, machine::VirtualRegisterClass::Integer);
+    f.virtual_register_assignments = {machine::PhysicalRegisterId{0}, machine::PhysicalRegisterId{1}, std::nullopt,
+        machine::PhysicalRegisterId{1}, std::nullopt, machine::PhysicalRegisterId{0}, machine::PhysicalRegisterId{2}};
+    for (unsigned id : {2U, 4U, 6U}) {
+        machine::StackSlot slot;
+        slot.id = {static_cast<unsigned>(f.stack_slots.size())}; slot.kind = machine::StackSlotKind::Spill;
+        slot.size = id == 6 ? 16 : (f.virtual_registers[id].bits + 7U) / 8U;
+        slot.alignment = slot.size; slot.frame_offset = id == 6 ? 16 : 0;
+        if (id == 6) slot.name = "$phi.cycle";
+        else slot.spill_for = machine::VirtualRegisterId{id};
+        f.stack_slots.push_back(slot);
+    }
+    const auto value = [&](unsigned id) { return machine::Register::virtual_register({id}, f.virtual_registers[id]); };
+    machine::Instruction scratch; scratch.kind = machine::InstructionKind::Scratch; scratch.defs = {value(6)};
+    machine::Instruction branch; branch.kind = machine::InstructionKind::Branch; branch.operands = {machine::BlockOperand{{1}}};
+    f.blocks[0].instructions = {scratch, branch};
+    for (unsigned i = 0; i < 3; ++i) {
+        machine::Instruction phi; phi.opcode = 1; phi.defs = {value(i)}; phi.uses = {value(i + 3)};
+        phi.operands = {machine::BlockOperand{{0}}, machine::RegisterOperand{value(i + 3)}};
+        f.blocks[1].instructions.push_back(phi);
+    }
+    native::AllocationPolicy policy; policy.is_phi = is_phi;
+    const auto problem = native::build_allocation_problem(f, file, policy);
+    bool ok = expect(std::find(problem.values[6].neighbors.begin(), problem.values[6].neighbors.end(), 0) != problem.values[6].neighbors.end(),
+                     "scratch interferes with successor PHI destinations");
+    std::ostringstream errors; Diagnostics diagnostics(errors);
+    auto scratch_destination = f;
+    scratch_destination.virtual_register_assignments[6] = machine::PhysicalRegisterId{0};
+    ok &= expect(!native::materialize_phi_copies(scratch_destination, file, is_phi, {}, diagnostics),
+                 "independent copy check rejects a scratch PHI destination");
+    ok &= expect(native::materialize_phi_copies(f, file, is_phi, {}, diagnostics), "mixed-width cycle preserves reader and home widths");
+    if (!ok) std::cerr << errors.str();
+    return ok;
+}
+
+bool home_verifier_test() {
+    auto file = tiny_file(2);
+    native::CallPreservation own{{0, 0}};
+    machine::Function f; f.blocks.resize(1);
+    for (unsigned i = 0; i < 2; ++i) {
+        machine::StackSlot slot; slot.id = {i}; slot.kind = machine::StackSlotKind::Spill;
+        slot.size = 8; slot.frame_offset = static_cast<int>(i * 8);
+        f.stack_slots.push_back(slot);
+        machine::Instruction store; store.kind = machine::InstructionKind::Copy; store.may_store = true;
+        store.uses = {phys(i)}; store.operands = {machine::StackSlotOperand{{i}, 0, machine::i64}};
+        f.blocks[0].instructions.push_back(store);
+    }
+    for (unsigned i = 0; i < 2; ++i) {
+        machine::Instruction reload; reload.kind = machine::InstructionKind::Copy; reload.may_load = true;
+        reload.defs = {phys(i)}; reload.operands = {machine::StackSlotOperand{{i}, 0, machine::i64}};
+        f.blocks[0].instructions.push_back(reload);
+    }
+    std::ostringstream errors; Diagnostics diagnostics(errors);
+    bool ok = expect(native::verify_allocation(f, file, own, is_phi, diagnostics), "disjoint live spill homes are valid");
+    f.stack_slots[1].frame_offset = 0;
+    ok &= expect(!native::verify_allocation(f, file, own, is_phi, diagnostics), "independent liveness rejects shared live frame storage");
+    return ok;
+}
+
+bool parallel_verifier_test() {
+    machine::Function f;
+    machine::StackSlot home; home.id = {0}; home.size = 2; home.frame_offset = 0;
+    f.stack_slots.push_back(home);
+    machine::StackSlot temp; temp.id = {1}; temp.size = 8; temp.frame_offset = 16;
+    f.stack_slots.push_back(temp);
+    auto narrow = phys(0); narrow.mode = machine::i16;
+    const machine::StackSlotOperand destination{{0}, 0, machine::i16};
+    std::vector<native::ParallelMove> moves{{destination, narrow}};
+    machine::Instruction store; store.kind = machine::InstructionKind::Copy; store.may_store = true;
+    store.uses = {phys(0)}; store.operands = {machine::StackSlotOperand{{0}, 0, machine::i64}};
+    std::ostringstream errors; Diagnostics diagnostics(errors);
+    bool ok = expect(!native::verify_parallel_copies(f, moves, {store}, {}, diagnostics), "verifier rejects a store wider than its home");
+    moves = {{phys(0), phys(1)}, {phys(1), phys(0)}};
+    machine::Instruction save = store; save.uses = {phys(0)};
+    save.operands = {machine::StackSlotOperand{{1}, 0, machine::i64}};
+    machine::Instruction overwrite = save; overwrite.uses = {phys(1)};
+    machine::Instruction copy; copy.kind = machine::InstructionKind::Copy; copy.defs = {phys(0)}; copy.uses = {phys(1)};
+    machine::Instruction reload; reload.kind = machine::InstructionKind::Copy; reload.may_load = true; reload.defs = {phys(1)};
+    reload.operands = save.operands;
+    ok &= expect(!native::verify_parallel_copies(f, moves, {save, copy, overwrite, reload}, {}, diagnostics), "verifier rejects cycle temporary reuse");
+    save.uses.front().mode = machine::i32;
+    save.operands = {machine::StackSlotOperand{{1}, 0, machine::i32}};
+    ok &= expect(!native::verify_parallel_copies(f, moves, {save, copy, reload}, {}, diagnostics), "verifier rejects narrow cycle saves");
+    return ok;
+}
+
+bool preservation_test() {
+    native::CallPreservation p{{64, 32, 0, 64}};
+    return expect(p.preserves({0}, 64) && !p.preserves({1}, 64) &&
+                  p.preserves({1}, 32) && !p.preserves({2}, 64), "preserved view widths");
+}
+}
+int main() { return liveness_test() && preservation_test() && register_file_test() && verifier_test() && allocation_test() && constraint_test() && phi_cycle_test(false) && phi_cycle_test(true) && mixed_phi_cycle_test(false) && mixed_phi_cycle_test(true) && parallel_verifier_test() && home_verifier_test() ? 0 : 1; }

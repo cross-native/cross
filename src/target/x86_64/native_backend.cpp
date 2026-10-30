@@ -9687,13 +9687,19 @@ private:
                 }
             }
         }
+        const auto reserved_color = [&](machine::PhysicalRegisterId color) {
+            const auto* view = canonical_storage_view(color);
+            return view && register_reserved(subtarget_.target(), options_,
+                                             *abi_model(current_.abi), view->storage_name);
+        };
         const auto collect_colors =
             [&](std::initializer_list<std::string_view> names,
                 bool clobbered) {
                 std::vector<machine::PhysicalRegisterId> result;
                 for (const auto name : names) {
                     const auto* view = find_register_view(name);
-                    if (view && function_may_clobber(*view) == clobbered &&
+                    if (view && !reserved_color({view->storage_id}) &&
+                        function_may_clobber(*view) == clobbered &&
                         (!current_.frame.cfa_anchor_register ||
                          current_.frame.cfa_anchor_register->value !=
                              view->storage_id)) {
@@ -9831,6 +9837,8 @@ private:
                 }
             }
         }
+        std::erase_if(integer_colors, reserved_color);
+        std::erase_if(floating_colors, reserved_color);
         auto preserved_integer_colors =
             options_.optimize_for == OptimizationGoal::Size ||
                     options_.optimize_for == OptimizationGoal::MinimumSize
@@ -10092,7 +10100,7 @@ private:
                 [&](std::uint32_t value,
                     machine::PhysicalRegisterId color,
                     bool propagating = false) {
-                    if (value >= count || !eligible[value] ||
+                    if (value >= count || !eligible[value] || reserved_color(color) ||
                         current_.virtual_register_assignments[value]) {
                         return false;
                     }
@@ -27251,6 +27259,9 @@ private:
             case machine::InstructionKind::Trap:
                 emit_terminator(function, value, instruction_value,
                                 next_block);
+                break;
+            case machine::InstructionKind::Scratch:
+                diagnostics_.error(instruction_value.location, "unmaterialized allocation scratch");
                 break;
             case machine::InstructionKind::Copy:
                 emit_copy(function, instruction_value);

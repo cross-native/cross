@@ -267,6 +267,10 @@ bool common_option(int argc, char** argv, int& index, CompilerOptions& options,
         options.model_files.emplace_back(value);
         return true;
     }
+    if (argument.starts_with("-ffixed-")) {
+        options.fixed_registers.emplace_back(argument.substr(8));
+        return true;
+    }
     if (parse_warning_spelling(argument, options, diagnostics)) return true;
     if (parse_registered_spelling(argument, options)) return true;
     if (argument == "-I" || argument.starts_with("-I")) {
@@ -676,6 +680,9 @@ std::span<const OptionDefinition> common_option_definitions() {
          std::uint64_t{256}, {}, 1, 512,
          OptionCategory::Semantic, false, OptionImplementation::Implemented,
          "maximum evaluator call depth"},
+        {"f.check-machine-writes", {}, OptionValueKind::Boolean, false, {}, 0, 0,
+         OptionCategory::CodeGeneration, false, OptionImplementation::Implemented,
+         "audit AArch64 emitted register writes against Machine IR"},
         {"f.function-sections", {}, OptionValueKind::Boolean, false, {}, 0,
          0, OptionCategory::CodeGeneration, false,
          OptionImplementation::Implemented, "one section per function"},
@@ -1560,6 +1567,7 @@ void print_cc_help() {
   -g0                   emit no debugging information
   -fOPTION/-fno-OPTION  set a registered common boolean option
   -fOPTION=VALUE        set a registered common valued option
+  -ffixed-REG           reserve every view of REG from automatic allocation
   -WNAME/-Wno-NAME      enable or disable a warning or warning group, such as
                         -Wall, -Wextra, or -Wunused-variable
   -Werror, -Werror=NAME make every warning, or one, an error

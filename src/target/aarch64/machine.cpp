@@ -3,6 +3,8 @@
 #include "target/aarch64/machine.hpp"
 
 #include "target/operand_encoders.hpp"
+#include "target/aarch64/abi.hpp"
+#include "target/subtarget.hpp"
 
 #include <array>
 #include <charconv>
@@ -18,6 +20,48 @@ constexpr auto names = std::array<std::string_view, static_cast<std::size_t>(Opc
 };
 
 } // namespace
+
+native::RegisterFile allocation_register_file(const Subtarget& subtarget,
+    const CompilerOptions& options, const AbiEntry& abi) {
+    auto file = native::build_register_file(subtarget.target(), options, abi,
+        [](std::string_view name) -> std::optional<machine::PhysicalRegisterId> {
+            if (auto id = physical_register(name)) return machine::PhysicalRegisterId{*id};
+            return std::nullopt;
+        });
+    native::RegisterClass gprs;
+    for (unsigned id : {9U, 10U, 11U, 12U, 13U, 14U, 15U, 16U, 17U, 8U,
+                        0U, 1U, 2U, 3U, 4U, 5U, 6U, 7U, 18U, 19U, 20U, 21U,
+                        22U, 23U, 24U, 25U, 26U, 27U, 28U}) {
+        gprs.order.push_back({static_cast<std::uint16_t>(id)});
+    }
+    file.classes.push_back(std::move(gprs));
+    file.class_rules.push_back({machine::VirtualRegisterClass::Integer, 1, 64, 0});
+    const auto own = preservation(file, subtarget, options, abi);
+    native::DenseSet tail_targets(file.units.size());
+    for (unsigned unit = 0; unit < frame_pointer; ++unit) {
+        if (!own.preserved_bits[unit]) tail_targets.insert(unit);
+    }
+    file.subsets.push_back(std::move(tail_targets));
+    return file;
+}
+
+native::CallPreservation preservation(const native::RegisterFile& file,
+    const Subtarget& subtarget, const CompilerOptions& options, const AbiEntry& abi) {
+    return native::call_preservation(file, subtarget.target(), abi, options.position_independent,
+        [](std::string_view name) -> std::optional<machine::PhysicalRegisterId> {
+            if (auto id = physical_register(name)) return machine::PhysicalRegisterId{*id};
+            return std::nullopt;
+        });
+}
+
+native::CallPreservation function_preservation(const native::RegisterFile& file,
+    const Subtarget& subtarget, const CompilerOptions& options, const hir::Function& entity) {
+    auto own = preservation(file, subtarget, options, *abi_model(entity.abi));
+    for (const auto& name : entity.clobbers) {
+        if (auto unit = physical_register(name)) own.preserved_bits[*unit] = 0;
+    }
+    return own;
+}
 
 Opcode decode_opcode(machine::TargetOpcodeId opcode) noexcept {
     if (opcode.value >= static_cast<std::uint32_t>(Opcode::Count)) return Opcode::None;
@@ -40,6 +84,7 @@ machine::Register flags_register() {
 std::optional<std::uint32_t> physical_register(std::string_view name) {
     if (name == "sp" || name == "wsp") return stack_pointer;
     if (name == "nzcv") return flags;
+    if (name == "xzr" || name == "wzr") return zero_register;
     if (name.size() < 2) return std::nullopt;
     const auto kind = name.front();
     unsigned number{};
@@ -60,6 +105,10 @@ std::string register_name(std::uint32_t number, unsigned bits) {
     const bool wide = bits > 32;
     if (number == stack_pointer) return wide ? "sp" : "wsp";
     if (number == zero_register) return wide ? "xzr" : "wzr";
+    if (number >= first_vector && number < flags) {
+        const auto view = bits > 64 ? 'q' : bits > 32 ? 'd' : bits > 16 ? 's' : bits > 8 ? 'h' : 'b';
+        return std::string(1, view) + std::to_string(number - first_vector);
+    }
     return (wide ? "x" : "w") + std::to_string(number);
 }
 

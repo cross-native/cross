@@ -248,6 +248,7 @@ enum class InstructionKind {
     Return,
     Unreachable,
     Trap,
+    Scratch,
 };
 
 // A narrow register may cross a wider ABI result boundary without first
@@ -280,6 +281,16 @@ struct ValueProjection {
 // register). Branch operands contain their target block(s): one for Branch,
 // two for ConditionalBranch. A target opcode may use the same operands but is
 // otherwise interpreted solely by its target lowering/emitter.
+struct OperandConstraint {
+    enum class Role : std::uint8_t { Def, Use };
+    enum class Kind : std::uint8_t { Fixed, Subset, Early };
+    Role role{Role::Def};
+    std::uint16_t index{};
+    Kind kind{Kind::Fixed};
+    std::uint16_t subset{};
+    PhysicalRegisterId unit;
+};
+
 struct Instruction {
     InstructionKind kind{InstructionKind::Target};
     TargetOpcodeId opcode;
@@ -290,6 +301,8 @@ struct Instruction {
     std::vector<Register> defs;
     std::vector<Register> uses;
     std::vector<Register> clobbers;
+    std::vector<OperandConstraint> constraints;
+    std::vector<Register> call_preserved_views;
     // Virtual registers whose assigned physical storage must survive this
     // call. A volatile allocation is split through its spill home immediately
     // around the call; preserved allocations need no emitted move.

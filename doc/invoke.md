@@ -103,6 +103,19 @@ models built into `cc`; the readable shipped definitions are in `model/`.
 directory in which to find `--model` names. [models.md](models.md) describes
 the model format, which is unversioned and may change before 1.0.
 
+`-ffixed-REG` reserves the storage named by the target register view `REG`
+from automatic register assignment, including its aliases. It is repeatable;
+its reservations add to `reserved_registers` in the selected profile and the
+function's ABI model. An unknown register is an error. It does not change ABI
+transport or explicit register operands. If an operation requires a reserved
+compiler temporary and cannot use another register, compilation fails.
+For example, `-ffixed-x18` reserves both `x18` and `w18` on AArch64.
+The MIPS and x86-64 backends diagnose reservations of their fixed staging
+registers.
+
+`-fcheck-machine-writes` audits AArch64 emitted register writes against
+Machine IR definitions and clobbers. It is disabled by default.
+
 ## Optimization
 
 `-O0` (the default), `-Og`, `-O1`, `-O2`, `-O3`, `-Os`, and `-Oz` select

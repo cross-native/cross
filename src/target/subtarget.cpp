@@ -260,6 +260,15 @@ std::optional<CpuSelection> parse_cpu_selection(
 bool normalize_subtarget_options(const TargetInfo& target,
                                  CompilerOptions& options,
                                  Diagnostics& diagnostics) {
+    for (const auto* names : {&options.fixed_registers, &options.reserved_registers}) {
+        for (const auto& name : *names) {
+            if (!find_register(target, name)) {
+                diagnostics.command_error("unknown reserved register '" + name +
+                                          "' for target '" + std::string(target.architecture) + "'");
+                return false;
+            }
+        }
+    }
     const auto* table = subtarget_table_for(target);
     if (!table) {
         diagnostics.command_error(

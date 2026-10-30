@@ -800,7 +800,7 @@ variants of AAPCS64.
 | `switch` | `aarch64-none-elf` | `-march=armv8-a+crc+crypto -mtune=cortex-a57`, with `-fpie` | `x` |
 
 The `switch` profile follows devkitA64's options for Nintendo Switch
-homebrew. It reserves no register and describes no thread-local storage.
+homebrew. It reserves `x18` and describes no thread-local storage.
 
 ABIs:
 
@@ -883,11 +883,12 @@ frame slots of local objects. `-ffunction-sections`, `-fdata-sections`,
 `[[section]]`, `[[weak]]`, and `[[visibility]]` apply as on the other ELF
 targets.
 
-There is no register allocator: at every optimization level each value
-lives in a frame slot, and each instruction loads its operands into `x9` to
-`x15` and stores its result, so the code is correct but large and slow. An
-indirect call branches through `x17`, and a frame slot that a load or store
-cannot reach from `sp` is reached through `x16`. Members of packed records
+`-fregister-allocation` assigns integer values to general registers, with
+spill homes and reloads when needed. With allocation disabled, values use
+frame homes and short-lived register temporaries. An indirect call uses an
+allocated general register. A frame slot that a load or store cannot reach
+from `sp` is reached through `x16`; reserving `x16` diagnoses an access that
+needs it. Members of packed records
 are loaded and stored as aligned ones are, which needs memory that permits
 unaligned accesses: not the memory of an AArch64 CPU whose MMU is off.
 

@@ -1,0 +1,23 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+#include "backend/native/register_file.hpp"
+
+namespace cross::native {
+
+using CopyLocation = std::variant<machine::Register, machine::StackSlotOperand>;
+struct ParallelMove { CopyLocation to, from; };
+struct ParallelSwap {
+    std::size_t instruction{}, count{};
+    machine::Register left, right;
+};
+[[nodiscard]] bool verify_parallel_copies(const machine::Function& function,
+    const std::vector<ParallelMove>& moves, const std::vector<machine::Instruction>& code,
+    const std::vector<ParallelSwap>& swaps, Diagnostics& diagnostics);
+
+[[nodiscard]] bool verify_allocation(const machine::Function& function,
+    const RegisterFile& file, const CallPreservation& own,
+    const InstructionPredicate& is_phi, Diagnostics& diagnostics);
+
+} // namespace cross::native

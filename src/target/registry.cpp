@@ -410,4 +410,20 @@ std::optional<std::string> address_space_type_error(const TargetInfo& target,
         std::string(target.architecture) + "'";
 }
 
+bool register_reserved(const TargetInfo& target, const CompilerOptions& options,
+                       const AbiEntry& abi, std::string_view name) {
+    if (options.fixed_registers.empty() && options.reserved_registers.empty() &&
+        abi.reserved_registers.empty()) return false;
+    const auto* view = find_register(target, name);
+    if (!view) return false;
+    for (const auto* names : {&options.fixed_registers, &options.reserved_registers,
+                              &abi.reserved_registers}) {
+        for (const auto& reserved : *names) {
+            const auto* other = find_register(target, reserved);
+            if (other && other->storage == view->storage) return true;
+        }
+    }
+    return false;
+}
+
 } // namespace cross

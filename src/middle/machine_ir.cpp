@@ -115,6 +115,31 @@ bool verify_instruction(const Instruction& instruction, const Function& function
         ok = verify_register(reg, function, defined_virtuals, false, diagnostics,
                              instruction.location) && ok;
     }
+    using Constraint = OperandConstraint;
+    for (const auto& constraint : instruction.constraints) {
+        const auto& values = constraint.role == Constraint::Role::Def ? instruction.defs : instruction.uses;
+        if (constraint.index >= values.size() ||
+            (constraint.kind == Constraint::Kind::Early && constraint.role != Constraint::Role::Def)) {
+            ok = fail(diagnostics, instruction.location, "invalid machine operand constraint");
+            continue;
+        }
+        for (const auto& other : instruction.constraints) {
+            if (constraint.role == other.role && constraint.index == other.index &&
+                constraint.kind == Constraint::Kind::Fixed && other.kind == Constraint::Kind::Fixed &&
+                constraint.unit != other.unit) {
+                ok = fail(diagnostics, instruction.location, "contradictory machine operand constraints");
+            }
+        }
+    }
+    for (const auto& reg : instruction.call_preserved_views) {
+        if (reg.kind != RegisterKind::Physical) {
+            ok = fail(diagnostics, instruction.location, "machine register effect requires physical storage");
+        }
+        ok = verify_register(reg, function, defined_virtuals, false, diagnostics, instruction.location) && ok;
+    }
+    if (!instruction.call_preserved_views.empty() && instruction.kind != InstructionKind::Call) {
+        ok = fail(diagnostics, instruction.location, "preserved views require a machine call");
+    }
     for (const Register& reg : instruction.live_across_call) {
         if (reg.kind != RegisterKind::Virtual) {
             ok = fail(diagnostics, instruction.location,
@@ -158,10 +183,19 @@ bool verify_instruction(const Instruction& instruction, const Function& function
         }
     };
     switch (instruction.kind) {
+    case InstructionKind::Scratch:
+        if (instruction.defs.size() != 1 || !instruction.uses.empty() || !instruction.operands.empty() ||
+            instruction.may_load || instruction.may_store || instruction.has_side_effects) {
+            ok = fail(diagnostics, instruction.location, "invalid allocated scratch declaration");
+        }
+        break;
     case InstructionKind::Copy:
-        if (instruction.defs.size() != 1 || instruction.uses.size() != 1) {
-            ok = fail(diagnostics, instruction.location,
-                      "machine copy requires exactly one definition and one use");
+        if (!(instruction.defs.size() == 1 && instruction.uses.size() == 1) &&
+            !(instruction.operands.size() == 1 &&
+              std::holds_alternative<StackSlotOperand>(instruction.operands.front()) &&
+              ((instruction.defs.size() == 1 && instruction.uses.empty() && instruction.may_load && !instruction.may_store) ||
+               (instruction.uses.size() == 1 && instruction.defs.empty() && instruction.may_store && !instruction.may_load)))) {
+            ok = fail(diagnostics, instruction.location, "invalid machine register or stack copy");
         }
         break;
     case InstructionKind::Call:

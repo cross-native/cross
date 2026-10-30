@@ -90,7 +90,7 @@ std::string_view control_name(InstructionControlEffect control) {
 
 constexpr std::string_view instruction_properties[] = {
     "architecture", "mnemonic", "operands", "encoding", "features", "excludes",
-    "reads", "writes", "keeps", "hazards", "control", "condition", "delay_slot",
+    "reads", "writes", "keeps", "distinct", "hazards", "control", "condition", "delay_slot",
     "likely", "privileged", "volatile", "hazard_uses", "hazard_writes", "latency",
     "issue", "builtin", "alias", "macro", "expands", "otherwise", "constraints"};
 
@@ -641,6 +641,33 @@ public:
         return !reader_.failed();
     }
 
+    bool distinct() {
+        const auto* property = reader_.find("distinct");
+        if (!property) return true;
+        if (property->value.kind == ModelValue::Kind::List && property->value.list.empty()) return true;
+        if (property->value.kind != ModelValue::Kind::Groups) {
+            return fail(property->line, "distinct must be a list of register operand lists");
+        }
+        for (const auto& group : property->value.groups) {
+            if (group.size() < 2) return fail(property->line, "distinct groups require at least two operands");
+            std::vector<unsigned> indices;
+            for (const auto& name : group) {
+                const auto* operand = find_operand(name);
+                if (!operand || (operand->type.kind != OperandKind::Register &&
+                                 operand->type.kind != OperandKind::Memory)) {
+                    return fail(property->line, "distinct names unknown register operand '" + name + "'");
+                }
+                const auto index = static_cast<unsigned>(operand - entry_.operands.data());
+                if (std::find(indices.begin(), indices.end(), index) != indices.end()) {
+                    return fail(property->line, "distinct repeats operand '" + name + "'");
+                }
+                indices.push_back(index);
+            }
+            entry_.distinct.push_back(std::move(indices));
+        }
+        return true;
+    }
+
     bool hazard_facts() {
         // Resource names first, so that the facts can refer to them.
         std::vector<std::tuple<std::string, unsigned, std::optional<unsigned>,
@@ -986,6 +1013,9 @@ std::string builtin_unavailability(const ModelInstruction& entry) {
         }
     }
     if (!transfers) {
+        if (!entry.distinct.empty()) {
+            return "its register operands must be distinct, which managed instruction built-ins do not arrange";
+        }
         for (const auto& constraint : entry.constraints) {
             for (const auto& term : constraint.terms) {
                 if (entry.operands[term.operand].type.kind == OperandKind::Register) {
@@ -1172,6 +1202,13 @@ void add_builtin_forms(const TargetInfo& target, std::string_view name,
                     if (effect.kind != ModelEffect::Kind::Operand) {
                         form.implicit_writes.push_back(effect.name);
                     }
+                }
+                for (const auto& group : entry.distinct) {
+                    std::vector<unsigned> mapped;
+                    for (auto operand_index : group) {
+                        if (positions[operand_index]) mapped.push_back(*positions[operand_index]);
+                    }
+                    if (mapped.size() > 1) form.distinct.push_back(std::move(mapped));
                 }
                 form.control = entry.control;
                 form.branch_condition = entry.branch_condition;
@@ -1657,7 +1694,7 @@ std::optional<ModelInstruction> make_instruction(std::string name, unsigned line
     const bool encoded = entry.macro.empty() && !expansion;
     if (!encoded) {
         for (const auto property :
-             {"encoding", "reads", "writes", "keeps", "hazards", "control", "condition",
+             {"encoding", "reads", "writes", "keeps", "distinct", "hazards", "control", "condition",
               "delay_slot", "likely", "privileged", "volatile", "hazard_uses", "hazard_writes",
               "builtin", "constraints"}) {
             if (reader.find(property)) {
@@ -1684,7 +1721,7 @@ std::optional<ModelInstruction> make_instruction(std::string name, unsigned line
     }
     if (!maker.features("features", entry.features) || !maker.features("excludes", entry.excludes) ||
         !maker.effects("reads", entry.reads) || !maker.effects("writes", entry.writes) ||
-        !maker.keeps()) {
+        !maker.keeps() || !maker.distinct()) {
         return std::nullopt;
     }
     for (const auto& hazard : reader.list("hazards")) {

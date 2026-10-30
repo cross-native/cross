@@ -18,6 +18,7 @@
 #include <list>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -2318,6 +2319,25 @@ void MipsTarget::instruction(Assembler& as, Statement& statement) {
             as.error((*values)[constraint.terms.back().operand].location,
                      "the operands of '" + name + "' must satisfy " + constraint.text);
             return;
+        }
+    }
+    const auto storage = [&](unsigned index) {
+        const auto& operand = entry.operands[index];
+        const auto first = operand.type.kind == OperandKind::Memory ? (*values)[index].base : (*values)[index].value;
+        const auto span = type_id(operand) == OperandTypeId::Fpr64 && options_.fpr != FprMode::Fp64 ? 2U : 1U;
+        return std::tuple{operand.type.register_class, first, span};
+    };
+    for (const auto& group : entry.distinct) {
+        for (std::size_t i = 0; i < group.size(); ++i) {
+            for (std::size_t j = 0; j < i; ++j) {
+                const auto [left_bank, left, left_span] = storage(group[i]);
+                const auto [right_bank, right, right_span] = storage(group[j]);
+                if (left_bank == right_bank && left < right + right_span && right < left + left_span) {
+                    as.error((*values)[group[i]].location,
+                             "the operands of '" + name + "' must use distinct registers");
+                    return;
+                }
+            }
         }
     }
     (void)emit(as, *chosen, *values);

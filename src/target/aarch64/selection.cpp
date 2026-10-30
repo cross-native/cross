@@ -2066,7 +2066,26 @@ private:
                 results.emplace_back(view, &piece);
             }
         }
-        if (item.must_tail) tail_call_ = true;
+        if (item.must_tail) {
+            tail_call_ = true;
+            if (std::holds_alternative<machine::RegisterOperand>(call.operands.front())) {
+                using C = machine::OperandConstraint;
+                call.constraints.push_back({C::Role::Use, 0, C::Kind::Subset, 0, {}});
+            }
+        }
+        const auto [cached, inserted] = call_preservations_.try_emplace(abi->id.value);
+        if (inserted) {
+            const auto registers = allocation_register_file(subtarget_, options_, *abi);
+            cached->second = preservation(registers, subtarget_, options_, *abi);
+        }
+        auto kept = cached->second;
+        for (const auto& name : signature->clobbers) {
+            if (auto unit = physical_register(name)) kept.preserved_bits[*unit] = 0;
+        }
+        for (std::size_t unit = 0; unit < kept.preserved_bits.size(); ++unit) {
+            if (kept.preserved_bits[unit]) call.call_preserved_views.push_back(
+                machine::Register::physical_register({static_cast<std::uint32_t>(unit)}, {kept.preserved_bits[unit]}));
+        }
         emit(std::move(call));
         if (results.empty()) return;
         if (aggregate_result) {
@@ -2248,6 +2267,7 @@ private:
     SelectedFunction result_;
     const mir::ManagedFunction* source_{};
     const AbiEntry* abi_{};
+    std::unordered_map<std::uint32_t, native::CallPreservation> call_preservations_;
     std::optional<SignatureLayout> layout_;
     std::vector<std::optional<Register>> registers_;
     std::vector<std::uint32_t> uses_;

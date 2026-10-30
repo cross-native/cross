@@ -1,0 +1,66 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+#include "backend/native/machine_liveness.hpp"
+#include "target/target.hpp"
+
+namespace cross::native {
+
+struct RegisterUnit {
+    machine::PhysicalRegisterId id;
+    std::uint16_t bits{};
+    std::string_view register_class;
+    bool compiler_owned{};
+    bool writable{true};
+};
+struct RegisterCandidate {
+    std::uint16_t first{};
+    friend bool operator==(RegisterCandidate, RegisterCandidate) = default;
+};
+struct RegisterClass {
+    std::vector<RegisterCandidate> order;
+};
+struct ClassRule {
+    machine::VirtualRegisterClass kind;
+    std::uint16_t minimum_bits{}, maximum_bits{};
+    std::uint16_t register_class{};
+};
+struct CallPreservation {
+    std::vector<std::uint16_t> preserved_bits;
+    [[nodiscard]] bool preserves(RegisterCandidate candidate, unsigned bits) const;
+};
+struct RegisterFile {
+    // Indexed by target physical identity; gaps have zero bits.
+    std::vector<RegisterUnit> units;
+    std::vector<RegisterClass> classes;
+    std::vector<ClassRule> class_rules;
+    std::vector<DenseSet> subsets;
+    DenseSet reserved;
+    [[nodiscard]] std::optional<std::uint16_t> class_for(
+        machine::VirtualRegisterClass kind, unsigned bits) const;
+    template <typename Visitor> void each_unit(RegisterCandidate candidate, Visitor&& visitor) const {
+        visitor(candidate.first);
+    }
+    [[nodiscard]] bool intersects(const DenseSet& set, RegisterCandidate candidate) const {
+        return set.contains(candidate.first);
+    }
+    void insert_units(DenseSet& set, RegisterCandidate candidate) const {
+        set.insert(candidate.first);
+    }
+    [[nodiscard]] bool overlaps(RegisterCandidate a, RegisterCandidate b) const {
+        return a == b;
+    }
+    [[nodiscard]] DenseSet candidate_units(RegisterCandidate candidate) const;
+    [[nodiscard]] bool available(RegisterCandidate candidate) const;
+
+};
+using RegisterIdentity = std::function<std::optional<machine::PhysicalRegisterId>(std::string_view)>;
+[[nodiscard]] RegisterFile build_register_file(const TargetInfo& target,
+    const CompilerOptions& options, const AbiEntry& abi, const RegisterIdentity& identity);
+[[nodiscard]] CallPreservation call_preservation(const RegisterFile& file,
+    const TargetInfo& target, const AbiEntry& abi, bool pic, const RegisterIdentity& identity);
+[[nodiscard]] CallPreservation instruction_preservation(const RegisterFile& file,
+    const machine::Instruction& call);
+
+} // namespace cross::native

@@ -1,0 +1,880 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "backend/native/register_allocation.hpp"
+#include "backend/native/register_verifier.hpp"
+
+#include <algorithm>
+#include <numeric>
+#include <tuple>
+#include <bit>
+#include <unordered_map>
+#include <unordered_set>
+
+namespace cross::native {
+namespace {
+using machine::Register;
+using machine::RegisterKind;
+using machine::Instruction;
+using machine::InstructionKind;
+using Constraint = machine::OperandConstraint;
+bool virtual_reg(Register reg) { return reg.kind == RegisterKind::Virtual; }
+std::optional<std::size_t> virtual_identity(Register reg) {
+    return virtual_reg(reg) ? std::optional<std::size_t>(reg.id) : std::nullopt;
+}
+void unique(std::vector<std::uint32_t>& items) {
+    std::sort(items.begin(), items.end());
+    items.erase(std::unique(items.begin(), items.end()), items.end());
+}
+
+struct LoopInfo {
+    std::vector<std::uint64_t> weights;
+    std::vector<DenseSet> dominators;
+};
+LoopInfo loops(const machine::Function& function, const MachineLiveness& live) {
+    const auto count = function.blocks.size();
+    LoopInfo result;
+    result.weights.assign(count, 1);
+    DenseSet all(count);
+    for (std::size_t b = 0; b < count; ++b) all.insert(b);
+    result.dominators.assign(count, all);
+    const auto entry = live.index(function.entry);
+    result.dominators[entry] = DenseSet(count);
+    result.dominators[entry].insert(entry);
+    bool changed;
+    do {
+        changed = false;
+        for (std::size_t b = 0; b < count; ++b) {
+            if (b == entry) continue;
+            auto dom = all;
+            if (function.blocks[b].predecessors.empty()) dom = DenseSet(count);
+            for (auto predecessor : function.blocks[b].predecessors) {
+                const auto& other = result.dominators[live.index(predecessor)];
+                dom.intersect(other);
+            }
+            dom.insert(b);
+            changed |= dom != result.dominators[b];
+            result.dominators[b] = std::move(dom);
+        }
+    } while (changed);
+    for (std::size_t header = 0; header < count; ++header) {
+        DenseSet body(count);
+        std::vector<std::size_t> pending;
+        for (auto predecessor : function.blocks[header].predecessors) {
+            const auto b = live.index(predecessor);
+            if (result.dominators[b].contains(header)) pending.push_back(b);
+        }
+        if (pending.empty()) continue;
+        body.insert(header);
+        while (!pending.empty()) {
+            const auto b = pending.back(); pending.pop_back();
+            if (body.contains(b)) continue;
+            body.insert(b);
+            for (auto predecessor : function.blocks[b].predecessors) pending.push_back(live.index(predecessor));
+        }
+        body.each([&](std::size_t b) { result.weights[b] = std::min<std::uint64_t>(1048576, result.weights[b] * 16); });
+    }
+    return result;
+}
+}
+
+AllocationProblem build_allocation_problem(const machine::Function& function,
+    const RegisterFile& file, const AllocationPolicy& policy,
+    const std::vector<bool>& spilled, const std::vector<bool>& unspillable) {
+    AllocationProblem result;
+    const auto count = function.virtual_registers.size();
+    result.live = compute_liveness(function, count, [&](Register reg) -> std::optional<std::size_t> {
+        if (!virtual_reg(reg) || (reg.id < spilled.size() && spilled[reg.id])) return std::nullopt;
+        return reg.id;
+    }, policy.is_phi);
+    const auto physical = unit_liveness(function, file.units.size(), policy.is_phi);
+    const auto loop = loops(function, result.live);
+    result.values.resize(count);
+    for (std::uint32_t id = 0; id < count; ++id) {
+        auto& value = result.values[id];
+        value.forbidden = file.reserved;
+        value.unspillable = id < unspillable.size() && unspillable[id];
+        if (id < spilled.size() && spilled[id]) continue;
+        const auto cls = file.class_for(function.virtual_register_classes[id], function.virtual_registers[id].bits);
+        if (cls) value.candidates = file.classes[*cls].order;
+    }
+    const auto edge = [&](Register a, Register b) {
+        if (a.kind == b.kind && a.id == b.id) return;
+        if ((virtual_reg(a) && result.values[a.id].candidates.empty()) ||
+            (virtual_reg(b) && result.values[b.id].candidates.empty())) return;
+        if (virtual_reg(a) && virtual_reg(b)) {
+            result.values[a.id].neighbors.push_back(b.id);
+            result.values[b.id].neighbors.push_back(a.id);
+        } else if (virtual_reg(a)) result.values[a.id].forbidden.insert(b.id);
+        else if (virtual_reg(b)) result.values[b.id].forbidden.insert(a.id);
+    };
+    const auto affinity = [&](Register a, Register b, bool backedge) {
+        if (virtual_reg(a) && virtual_reg(b)) {
+            result.values[a.id].affinities.push_back(b.id);
+            result.values[b.id].affinities.push_back(a.id);
+            if (backedge) {
+                result.values[a.id].backedges.push_back(b.id);
+                result.values[b.id].backedges.push_back(a.id);
+            }
+        } else if (virtual_reg(a)) result.values[a.id].endpoints.push_back(static_cast<std::uint16_t>(b.id));
+        else if (virtual_reg(b)) result.values[b.id].endpoints.push_back(static_cast<std::uint16_t>(a.id));
+    };
+    for (std::size_t b = 0; b < function.blocks.size(); ++b) {
+        const auto& block = function.blocks[b];
+        std::vector<DenseSet> physical_after(block.instructions.size(), DenseSet(file.units.size()));
+        walk_liveness(block, physical.blocks[b], [](Register reg) -> std::optional<std::size_t> {
+            return !virtual_reg(reg) ? std::optional<std::size_t>(reg.id) : std::nullopt;
+        }, policy.is_phi, [&](std::size_t i, const LiveSet&, const LiveSet& after) { after.each([&](std::size_t unit) { physical_after[i].insert(unit); }); });
+        walk_liveness(block, result.live.blocks[b], virtual_identity, policy.is_phi,
+            [&](std::size_t index, const LiveSet& before, const LiveSet& after) {
+                const auto& instruction = block.instructions[index];
+                const bool phi = policy.is_phi(instruction);
+                const bool copy = instruction.kind == InstructionKind::Copy;
+                const auto source = copy && instruction.uses.size() == 1
+                    ? std::optional<Register>(instruction.uses.front()) : std::nullopt;
+                for (const auto* operands : {&instruction.defs, &instruction.uses}) {
+                    for (auto reg : *operands) if (virtual_reg(reg)) {
+                        auto& value = result.values[reg.id];
+                        value.active = true;
+                        value.weight += loop.weights[b];
+                        if (operands == &instruction.uses) ++value.uses;
+                    }
+                }
+                before.each([&](std::size_t id) { ++result.values[id].length; });
+                if (!phi) for (std::size_t i = 0; i < instruction.uses.size(); ++i) {
+                    for (std::size_t j = 0; j < i; ++j) edge(instruction.uses[i], instruction.uses[j]);
+                }
+                for (std::size_t i = 0; i < instruction.defs.size(); ++i) {
+                    const auto def = instruction.defs[i];
+                    for (std::size_t j = 0; j < i; ++j) edge(def, instruction.defs[j]);
+                    after.each([&](std::size_t id) {
+                        const auto other = Register::virtual_register({static_cast<std::uint32_t>(id)}, function.virtual_registers[id]);
+                        if (def == other || (source && *source == other && !virtual_reg(def))) return;
+                        if (instruction.kind == InstructionKind::Call && !virtual_reg(def)) return;
+                        edge(def, other);
+                    });
+                    if (virtual_reg(def)) {
+                        physical_after[index].each([&](std::size_t unit) {
+                            if (!source || virtual_reg(*source) || source->id != unit) result.values[def.id].forbidden.insert(unit);
+                        });
+                    }
+                }
+                auto across = after;
+                for (auto def : instruction.defs) if (virtual_reg(def)) across.erase(def.id);
+                if (instruction.kind == InstructionKind::Call) {
+                    const auto call = result.calls.size();
+                    result.calls.push_back({b, index, instruction_preservation(file, instruction)});
+                    across.each([&](std::size_t id) {
+                        result.values[id].calls.push_back(call);
+                        result.values[id].forbidden.unite(physical_after[index]);
+                    });
+                } else {
+                    for (auto clobber : instruction.clobbers) {
+                        across.each([&](std::size_t id) { result.values[id].forbidden.insert(clobber.id); });
+                        for (auto use : instruction.uses) edge(use, clobber);
+                    }
+                }
+                if (source && instruction.defs.size() == 1) affinity(instruction.defs.front(), *source, false);
+                if (phi && !instruction.defs.empty()) {
+                    for (std::size_t i = 0; i + 1 < instruction.operands.size(); i += 2) {
+                        const auto predecessor = std::get<machine::BlockOperand>(instruction.operands[i]).target;
+                        const auto incoming = std::get<machine::RegisterOperand>(instruction.operands[i + 1]).value;
+                        affinity(instruction.defs.front(), incoming,
+                                 loop.dominators[result.live.index(predecessor)].contains(b));
+                    }
+                }
+                if (instruction.kind == InstructionKind::Scratch) {
+                    for (auto successor : block.successors) {
+                        for (const auto& successor_phi : function.blocks[result.live.index(successor)].instructions) {
+                            if (!policy.is_phi(successor_phi)) break;
+                            for (auto def : successor_phi.defs) edge(instruction.defs.front(), def);
+                        }
+                    }
+                }
+                for (const auto& constraint : instruction.constraints) {
+                    const auto reg = (constraint.role == Constraint::Role::Def ? instruction.defs : instruction.uses)[constraint.index];
+                    if (constraint.kind == Constraint::Kind::Early) {
+                        for (auto use : instruction.uses) edge(reg, use);
+                    } else if (virtual_reg(reg)) {
+                        std::erase_if(result.values[reg.id].candidates, [&](auto color) {
+                            if (constraint.kind == Constraint::Kind::Fixed) return color.first != constraint.unit.value;
+                            return !file.subsets[constraint.subset].contains(color.first);
+                        });
+                    }
+                }
+            });
+    }
+    for (auto& value : result.values) {
+        unique(value.neighbors); unique(value.affinities); unique(value.backedges);
+        value.unspillable |= value.active && value.length <= 1 && !value.candidates.empty();
+    }
+    return result;
+}
+
+std::size_t color_registers(machine::Function& function, const RegisterFile& file,
+    const CallPreservation& own, const AllocationPolicy& policy, const AllocationProblem& problem) {
+    const auto count = problem.values.size();
+    function.virtual_register_assignments.assign(count, std::nullopt);
+    std::vector<std::optional<RegisterCandidate>> assigned(count);
+    std::vector<DenseSet> blocked(count, DenseSet(file.units.size()));
+    std::vector<std::uint32_t> order;
+    for (std::uint32_t id = 0; id < count; ++id) {
+        if (problem.values[id].active && !problem.values[id].candidates.empty()) order.push_back(id);
+    }
+    std::stable_sort(order.begin(), order.end(), [&](auto a, auto b) {
+        const auto& x = problem.values[a]; const auto& y = problem.values[b];
+        if (x.unspillable != y.unspillable) return x.unspillable;
+        const auto wx = static_cast<long double>(x.weight) / static_cast<long double>(x.length + 1);
+        const auto wy = static_cast<long double>(y.weight) / static_cast<long double>(y.length + 1);
+        return wx != wy ? wx > wy : x.neighbors.size() > y.neighbors.size();
+    });
+    DenseSet saves(file.units.size());
+    const auto legal = [&](std::uint32_t id, RegisterCandidate color) {
+        const auto& value = problem.values[id];
+        return file.available(color) && !value.forbidden.contains(color.first) &&
+            !blocked[id].contains(color.first) &&
+            std::find(value.candidates.begin(), value.candidates.end(), color) != value.candidates.end();
+    };
+    const auto assign = [&](std::uint32_t id, RegisterCandidate color) {
+        assigned[id] = color;
+        function.virtual_register_assignments[id] = machine::PhysicalRegisterId{color.first};
+        for (auto neighbor : problem.values[id].neighbors) blocked[neighbor].insert(color.first);
+        if (own.preserved_bits[color.first]) saves.insert(color.first);
+    };
+    for (auto id : order) {
+        const auto& value = problem.values[id];
+        if (assigned[id]) continue;
+        const auto rank = [&](RegisterCandidate color) {
+            std::uint64_t split = 0, affinity_cost = 1, backedge_cost = 0;
+            for (auto call : value.calls) if (!problem.calls[call].preservation.preserves(color, function.virtual_registers[id].bits)) ++split;
+            const bool allowed = !split || !policy.call_split || policy.call_split(value.uses, value.calls.size()) || value.unspillable;
+            if (std::find(value.endpoints.begin(), value.endpoints.end(), color.first) != value.endpoints.end()) affinity_cost = 0;
+            for (auto partner : value.affinities) if (assigned[partner] == color) affinity_cost = 0;
+            for (auto partner : value.backedges) {
+                if (assigned[partner] && assigned[partner] != color) ++backedge_cost;
+                else if (!assigned[partner] && !legal(partner, color)) ++backedge_cost;
+            }
+            unsigned save = 0;
+            if (own.preserved_bits[color.first] && !saves.contains(color.first)) {
+                save = policy.save_cost ? policy.save_cost(saves, color.first) : 1;
+            }
+            return std::tuple{!allowed, split != 0, affinity_cost, backedge_cost, save};
+        };
+        using Rank = decltype(rank(RegisterCandidate{}));
+        std::optional<std::pair<RegisterCandidate, Rank>> best;
+        for (auto color : value.candidates) {
+            if (!legal(id, color)) continue;
+            const auto cost = rank(color);
+            if (!std::get<0>(cost) && (!best || cost < best->second)) best = std::pair{color, cost};
+        }
+        if (!best) continue;
+        const auto color = best->first;
+        assign(id, color);
+        for (auto partner : value.backedges) {
+            if (!assigned[partner] && legal(partner, color)) assign(partner, color);
+        }
+    }
+
+    std::size_t uncolored = 0;
+    for (auto id : order) if (!assigned[id]) ++uncolored;
+    for (const auto& call : problem.calls) function.blocks[call.block].instructions[call.instruction].live_across_call.clear();
+    for (auto id : order) {
+        if (!assigned[id]) continue;
+        for (auto call_index : problem.values[id].calls) {
+            const auto& call = problem.calls[call_index];
+            if (!call.preservation.preserves(*assigned[id], function.virtual_registers[id].bits)) {
+                function.blocks[call.block].instructions[call.instruction].live_across_call.push_back(
+                    Register::virtual_register({id}, function.virtual_registers[id]));
+            }
+        }
+    }
+    return uncolored;
+}
+
+namespace {
+class Allocator {
+public:
+    Allocator(machine::Function& function, const RegisterFile& file, const CallPreservation& own,
+              const AllocationPolicy& policy, Diagnostics& diagnostics)
+        : function_(function), file_(file), own_(own), policy_(policy), diagnostics_(diagnostics) {}
+    AllocationResult run();
+private:
+    bool is_phi(const Instruction& instruction) const { return policy_.is_phi(instruction); }
+    std::size_t index_of(machine::BlockId id) const {
+        for (std::size_t index = 0; index < function_.blocks.size(); ++index) {
+            if (function_.blocks[index].id == id) return index;
+        }
+        return function_.blocks.size();
+    }
+
+    bool has_phi(const machine::Block& block) {
+        return !block.instructions.empty() && is_phi(block.instructions.front());
+    }
+
+    // The position of the `occurrence`-th entry equal to `id`.
+    template <typename Items, typename Match>
+    static std::optional<std::size_t> nth(const Items& items, std::size_t occurrence, Match match) {
+        for (std::size_t index = 0; index < items.size(); ++index) {
+            if (match(items[index]) && occurrence-- == 0) return index;
+        }
+        return std::nullopt;
+    }
+
+    // How many entries before `position` of a block's predecessors equal
+    // the one at `position`.
+    static std::size_t occurrence(const machine::Block& block, std::size_t position) {
+        return static_cast<std::size_t>(std::count(block.predecessors.begin(),
+                                                   block.predecessors.begin() +
+                                                       static_cast<std::ptrdiff_t>(position),
+                                                   block.predecessors[position]));
+    }
+
+    // A conditional edge into a block with PHIs gets a block of its own,
+    // where the edge's copies go.
+    bool split_critical_edges() {
+        std::uint32_t next_id = 0;
+        for (const auto& block : function_.blocks) next_id = std::max(next_id, block.id.value + 1U);
+        for (std::size_t target = 0; target < function_.blocks.size(); ++target) {
+            if (!has_phi(function_.blocks[target])) continue;
+            for (std::size_t slot = 0; slot < function_.blocks[target].predecessors.size(); ++slot) {
+                const auto predecessor_id = function_.blocks[target].predecessors[slot];
+                const auto predecessor = index_of(predecessor_id);
+                const auto& terminator = function_.blocks[predecessor].instructions.back();
+                if (terminator.kind == machine::InstructionKind::IndirectBranch) {
+                    diagnostics_.error(terminator.location,
+                                       "register allocation does not support a "
+                                       "computed goto to a block that merges values");
+                    return false;
+                }
+                if (terminator.kind != machine::InstructionKind::ConditionalBranch) continue;
+                const auto target_id = function_.blocks[target].id;
+                const auto nth_edge = occurrence(function_.blocks[target], slot);
+                machine::Block edge;
+                edge.id = {next_id++};
+                edge.location = terminator.location;
+                edge.label = "edge." + std::to_string(edge.id.value);
+                edge.reachable = true;
+                edge.predecessors = {predecessor_id};
+                edge.successors = {target_id};
+                Instruction branch;
+                branch.kind = machine::InstructionKind::Branch;
+                branch.location = terminator.location;
+                branch.inline_site = terminator.inline_site;
+                branch.operands.push_back(machine::BlockOperand{target_id});
+                edge.instructions.push_back(std::move(branch));
+                // Retarget the edge in the predecessor, the target's
+                // predecessors, and its PHIs.
+                auto& from = function_.blocks[predecessor];
+                auto& last = from.instructions.back();
+                if (const auto position = nth(last.operands, nth_edge, [&](const machine::Operand& operand) {
+                        const auto* block = std::get_if<machine::BlockOperand>(&operand);
+                        return block && block->target == target_id;
+                    })) {
+                    std::get<machine::BlockOperand>(last.operands[*position]).target = edge.id;
+                }
+                if (const auto position = nth(from.successors, nth_edge,
+                                              [&](machine::BlockId id) { return id == target_id; })) {
+                    from.successors[*position] = edge.id;
+                }
+                auto& into = function_.blocks[target];
+                into.predecessors[slot] = edge.id;
+                for (auto& instruction : into.instructions) {
+                    if (!is_phi(instruction)) break;
+                    if (const auto position = nth(instruction.operands, nth_edge,
+                                                  [&](const machine::Operand& operand) {
+                                                      const auto* block = std::get_if<machine::BlockOperand>(&operand);
+                                                      return block && block->target == predecessor_id;
+                                                  })) {
+                        std::get<machine::BlockOperand>(instruction.operands[*position]).target = edge.id;
+                    }
+                }
+                const auto after = std::find(function_.layout.begin(), function_.layout.end(),
+                                             predecessor_id);
+                function_.layout.insert(after == function_.layout.end() ? after : after + 1,
+                                        edge.id);
+                function_.blocks.push_back(std::move(edge));
+            }
+        }
+        return true;
+    }
+
+
+    machine::StackSlotId home(Register value) {
+        if (value.id >= homes_.size()) homes_.resize(value.id + 1);
+        if (homes_[value.id]) return *homes_[value.id];
+        machine::StackSlot slot;
+        slot.id = {static_cast<std::uint32_t>(function_.stack_slots.size())};
+        slot.kind = machine::StackSlotKind::Spill;
+        slot.size = std::bit_ceil(static_cast<unsigned>((value.mode.bits + 7) / 8));
+        slot.alignment = std::min(slot.size, 16U);
+        slot.location = function_.location;
+        slot.name = "$v" + std::to_string(value.id);
+        slot.spill_for = machine::VirtualRegisterId{value.id};
+        function_.stack_slots.push_back(slot);
+        homes_[value.id] = slot.id;
+        return slot.id;
+    }
+    Register fresh(Register model) {
+        const auto id = static_cast<std::uint32_t>(function_.virtual_registers.size());
+        const auto kind = function_.virtual_register_classes[model.id];
+        function_.virtual_registers.push_back(model.mode);
+        function_.virtual_register_classes.push_back(kind);
+        function_.virtual_register_assignments.push_back(std::nullopt);
+        function_.rematerialized_immediates.push_back(std::nullopt);
+        spilled_.push_back(false);
+        unspillable_.push_back(true);
+        return Register::virtual_register({id}, model.mode);
+    }
+    Instruction access(bool load, Register reg, machine::StackSlotId slot, const Instruction& near) {
+        Instruction result;
+        result.kind = InstructionKind::Copy;
+        result.location = near.location;
+        result.inline_site = near.inline_site;
+        result.operands.push_back(machine::StackSlotOperand{slot, 0, reg.mode});
+        (load ? result.defs : result.uses).push_back(reg);
+        result.may_load = load;
+        result.may_store = !load;
+        result.has_side_effects = !load;
+        return result;
+    }
+    static void replace(Instruction& instruction, Register from, Register to, bool definition) {
+        auto& registers = definition ? instruction.defs : instruction.uses;
+        std::replace(registers.begin(), registers.end(), from, to);
+        for (auto& operand : instruction.operands) {
+            if (auto* reg = std::get_if<machine::RegisterOperand>(&operand); reg && reg->value == from) reg->value = to;
+        }
+    }
+    void rewrite_spills(const std::vector<bool>& newly_spilled);
+    void add_phi_scratches();
+    void materialize_splits();
+    void finish();
+    void color_homes();
+    machine::Function& function_;
+    const RegisterFile& file_;
+    const CallPreservation& own_;
+    const AllocationPolicy& policy_;
+    Diagnostics& diagnostics_;
+    std::vector<bool> spilled_, unspillable_;
+    std::unordered_map<std::uint32_t, Instruction> recipes_;
+    std::unordered_set<std::uint32_t> phi_scratch_blocks_;
+    AllocationResult result_;
+    std::vector<std::optional<machine::StackSlotId>> homes_;
+};
+
+void Allocator::rewrite_spills(const std::vector<bool>& newly_spilled) {
+    const auto selected = [&](Register reg) { return virtual_reg(reg) && reg.id < newly_spilled.size() && newly_spilled[reg.id]; };
+    for (auto& block : function_.blocks) {
+        std::vector<Instruction> code;
+        for (auto instruction : block.instructions) {
+            if (is_phi(instruction)) { code.push_back(std::move(instruction)); continue; }
+            if (instruction.defs.size() == 1 && selected(instruction.defs.front()) &&
+                recipes_.contains(instruction.defs.front().id)) continue;
+            if (instruction.kind == InstructionKind::Copy && instruction.defs.size() == 1 && instruction.uses.size() == 1) {
+                if (selected(instruction.defs[0]) && !virtual_reg(instruction.uses[0])) {
+                    code.push_back(access(false, instruction.uses[0], home(instruction.defs[0]), instruction));
+                    continue;
+                }
+                if (selected(instruction.uses[0]) && !virtual_reg(instruction.defs[0]) &&
+                    !recipes_.contains(instruction.uses[0].id)) {
+                    code.push_back(access(true, instruction.defs[0], home(instruction.uses[0]), instruction));
+                    continue;
+                }
+            }
+            std::vector<Register> uses;
+            for (auto use : instruction.uses) if (selected(use) && std::find(uses.begin(), uses.end(), use) == uses.end()) uses.push_back(use);
+            for (auto use : uses) {
+                const auto reload = fresh(use);
+                if (const auto recipe = recipes_.find(use.id); recipe != recipes_.end()) {
+                    auto rematerialized = recipe->second;
+                    rematerialized.location = instruction.location;
+                    rematerialized.inline_site = instruction.inline_site;
+                    replace(rematerialized, use, reload, true);
+                    code.push_back(std::move(rematerialized));
+                } else code.push_back(access(true, reload, home(use), instruction));
+                replace(instruction, use, reload, false);
+            }
+            std::vector<Instruction> stores;
+            const auto defs = instruction.defs;
+            for (auto def : defs) if (selected(def)) {
+                const auto temporary = fresh(def);
+                replace(instruction, def, temporary, true);
+                stores.push_back(access(false, temporary, home(def), instruction));
+            }
+            code.push_back(std::move(instruction));
+            code.insert(code.end(), std::make_move_iterator(stores.begin()), std::make_move_iterator(stores.end()));
+        }
+        block.instructions = std::move(code);
+    }
+    add_phi_scratches();
+}
+
+void Allocator::add_phi_scratches() {
+    std::vector<std::pair<machine::BlockId, Register>> requests;
+    for (const auto& block : function_.blocks) {
+        for (const auto& phi : block.instructions) {
+            if (!is_phi(phi)) continue;
+            const bool memory = std::any_of(phi.defs.begin(), phi.defs.end(), [&](auto reg) { return spilled_[reg.id]; }) ||
+                std::any_of(phi.uses.begin(), phi.uses.end(), [&](auto reg) { return virtual_reg(reg) && spilled_[reg.id]; });
+            if (!memory) continue;
+            for (auto use : phi.uses) if (virtual_reg(use) && spilled_[use.id]) (void)home(use);
+            for (auto def : phi.defs) if (spilled_[def.id]) (void)home(def);
+            for (auto predecessor : block.predecessors) {
+                if (phi_scratch_blocks_.insert(predecessor.value).second) requests.emplace_back(predecessor, phi.defs.front());
+            }
+        }
+    }
+    for (const auto& [predecessor, model] : requests) {
+        auto& from = function_.blocks[index_of(predecessor)];
+        Instruction scratch;
+        scratch.kind = InstructionKind::Scratch;
+        scratch.location = from.location;
+        scratch.defs = {fresh(model)};
+        scratch.constraints.push_back({Constraint::Role::Def, 0, Constraint::Kind::Early, 0, {}});
+        from.instructions.insert(from.instructions.end() - 1, std::move(scratch));
+    }
+    if (!phi_scratch_blocks_.empty() && std::none_of(function_.stack_slots.begin(), function_.stack_slots.end(),
+        [](const auto& slot) { return slot.name == "$phi.cycle"; })) {
+        machine::StackSlot slot;
+        slot.id = {static_cast<std::uint32_t>(function_.stack_slots.size())};
+        slot.kind = machine::StackSlotKind::Spill;
+        slot.name = "$phi.cycle";
+        slot.size = 16; slot.alignment = 16;
+        function_.stack_slots.push_back(std::move(slot));
+    }
+}
+
+void Allocator::materialize_splits() {
+    for (auto& block : function_.blocks) {
+        std::unordered_set<std::uint32_t> valid_homes;
+        std::vector<Instruction> code;
+        for (auto instruction : block.instructions) {
+            for (auto def : instruction.defs) if (virtual_reg(def)) valid_homes.erase(def.id);
+            if (instruction.kind != InstructionKind::Call) { code.push_back(std::move(instruction)); continue; }
+            const auto values = instruction.live_across_call;
+            for (auto value : values) {
+                const auto physical = Register::physical_register(*function_.virtual_register_assignments[value.id], value.mode);
+                if (valid_homes.insert(value.id).second) code.push_back(access(false, physical, home(value), instruction));
+            }
+            const auto near = instruction;
+            code.push_back(std::move(instruction));
+            for (auto value : values) {
+                const auto physical = Register::physical_register(*function_.virtual_register_assignments[value.id], value.mode);
+                code.push_back(access(true, physical, home(value), near));
+            }
+        }
+        block.instructions = std::move(code);
+    }
+}
+
+void Allocator::color_homes() {
+    machine::Function memory;
+    memory.entry = function_.entry;
+    memory.virtual_registers.assign(function_.stack_slots.size(), machine::i64);
+    const auto home_register = [&](Register reg) -> std::optional<Register> {
+        if (!virtual_reg(reg) || function_.virtual_register_assignments[reg.id] ||
+            reg.id >= homes_.size() || !homes_[reg.id]) return std::nullopt;
+        return Register::virtual_register({homes_[reg.id]->value}, machine::i64);
+    };
+    std::vector<bool> used(function_.stack_slots.size());
+    for (const auto& original : function_.blocks) {
+        machine::Block block;
+        block.id = original.id; block.successors = original.successors;
+        for (const auto& old : original.instructions) {
+            Instruction instruction;
+            instruction.opcode = old.opcode;
+            if (is_phi(old)) {
+                for (auto def : old.defs) if (auto reg = home_register(def)) {
+                    instruction.defs.push_back(*reg); used[reg->id] = true;
+                }
+                for (std::size_t i = 0; i + 1 < old.operands.size(); i += 2) {
+                    const auto source = std::get<machine::RegisterOperand>(old.operands[i + 1]).value;
+                    if (auto reg = home_register(source)) {
+                        instruction.operands.push_back(old.operands[i]);
+                        instruction.operands.push_back(machine::RegisterOperand{*reg});
+                        instruction.uses.push_back(*reg); used[reg->id] = true;
+                    }
+                }
+            } else {
+                for (const auto& operand : old.operands) {
+                    const auto* stack = std::get_if<machine::StackSlotOperand>(&operand);
+                    if (!stack || function_.stack_slots[stack->slot.value].kind != machine::StackSlotKind::Spill) continue;
+                    used[stack->slot.value] = true;
+                    const auto reg = Register::virtual_register({stack->slot.value}, machine::i64);
+                    if (old.may_load) instruction.uses.push_back(reg);
+                    if (old.may_store) instruction.defs.push_back(reg);
+                }
+            }
+            block.instructions.push_back(std::move(instruction));
+        }
+        memory.blocks.push_back(std::move(block));
+    }
+    const auto live = virtual_liveness(memory, policy_.is_phi);
+    std::vector<std::vector<std::size_t>> neighbors(used.size());
+    for (std::size_t b = 0; b < memory.blocks.size(); ++b) {
+        walk_liveness(memory.blocks[b], live.blocks[b], virtual_identity, policy_.is_phi,
+            [&](std::size_t i, const LiveSet&, const LiveSet& after) {
+                const auto& instruction = memory.blocks[b].instructions[i];
+                for (const auto* values : {&instruction.defs, &instruction.uses}) {
+                    if (is_phi(instruction) && values == &instruction.uses) continue;
+                    for (auto a : *values) for (auto c : *values) if (a.id != c.id) neighbors[a.id].push_back(c.id);
+                }
+                for (auto def : instruction.defs) after.each([&](std::size_t other) {
+                    if (other != def.id) { neighbors[def.id].push_back(other); neighbors[other].push_back(def.id); }
+                });
+            });
+    }
+    for (auto& adjacent : neighbors) {
+        std::sort(adjacent.begin(), adjacent.end());
+        adjacent.erase(std::unique(adjacent.begin(), adjacent.end()), adjacent.end());
+    }
+    std::vector<std::size_t> colors, blocked(used.size());
+    for (auto& slot : function_.stack_slots) {
+        if (slot.kind != machine::StackSlotKind::Spill || slot.name == "$phi.cycle") continue;
+        slot.elided = !used[slot.id.value];
+        if (slot.elided) continue;
+        for (auto other : neighbors[slot.id.value]) {
+            if (auto color = function_.stack_slots[other].frame_color) blocked[*color] = slot.id.value + 1U;
+        }
+        std::size_t color = 0;
+        for (; color < colors.size(); ++color) {
+            const auto& first = function_.stack_slots[colors[color]];
+            if (slot.size == first.size && slot.alignment == first.alignment && blocked[color] != slot.id.value + 1U) break;
+        }
+        if (color == colors.size()) colors.push_back(slot.id.value);
+        slot.frame_color = static_cast<std::uint32_t>(color);
+    }
+}
+
+void Allocator::finish() {
+    auto kept = own_;
+    for (std::size_t unit = 0; unit < file_.units.size(); ++unit) kept.preserved_bits[unit] = file_.units[unit].bits;
+    const auto physical = [&](Register reg) -> std::optional<std::uint32_t> {
+        if (!virtual_reg(reg)) return reg.id;
+        if (function_.virtual_register_assignments[reg.id]) return function_.virtual_register_assignments[reg.id]->value;
+        return std::nullopt;
+    };
+    for (const auto& block : function_.blocks) for (const auto& instruction : block.instructions) {
+        if (instruction.kind == InstructionKind::Call) {
+            const auto call = instruction_preservation(file_, instruction);
+            for (std::size_t unit = 0; unit < kept.preserved_bits.size(); ++unit) {
+                kept.preserved_bits[unit] = std::min(kept.preserved_bits[unit], call.preserved_bits[unit]);
+            }
+            continue;
+        }
+        const bool noop = instruction.kind == InstructionKind::Copy && instruction.defs.size() == 1 && instruction.uses.size() == 1 &&
+            physical(instruction.defs.front()) == physical(instruction.uses.front());
+        if (noop) continue;
+        for (const auto* registers : {&instruction.defs, &instruction.clobbers}) for (auto reg : *registers) {
+            if (auto unit = physical(reg); unit && *unit < file_.units.size()) {
+                kept.preserved_bits[*unit] = 0;
+            }
+        }
+    }
+    function_.callee_saved_registers.clear();
+    for (std::size_t unit = 0; unit < file_.units.size(); ++unit) {
+        const auto bits = own_.preserved_bits[unit];
+        if (kept.preserved_bits[unit] < bits) {
+            machine::StackSlot save;
+            save.id = {static_cast<std::uint32_t>(function_.stack_slots.size())};
+            save.kind = machine::StackSlotKind::CalleeSave;
+            save.size = (bits + 7U) / 8U;
+            save.alignment = std::min(std::bit_ceil(save.size), 16U);
+            save.saved_register = Register::physical_register({static_cast<std::uint32_t>(unit)}, {bits});
+            save.location = function_.location;
+            function_.stack_slots.push_back(std::move(save));
+            function_.callee_saved_registers.push_back({static_cast<std::uint32_t>(unit)});
+            kept.preserved_bits[unit] = bits;
+        }
+    }
+    color_homes();
+}
+
+AllocationResult Allocator::run() {
+    if (!split_critical_edges()) { result_.valid = false; return result_; }
+    const auto initial = function_.virtual_registers.size();
+    spilled_.assign(initial, false); unspillable_.assign(initial, false);
+    std::unordered_set<std::uint32_t> phi_inputs;
+    for (const auto& block : function_.blocks) for (const auto& instruction : block.instructions) {
+        if (is_phi(instruction)) for (auto use : instruction.uses) if (virtual_reg(use)) phi_inputs.insert(use.id);
+    }
+    if (policy_.is_rematerializable) machine::for_each_instruction(function_, [&](const Instruction& instruction) {
+        if (instruction.defs.size() == 1 && virtual_reg(instruction.defs[0]) && instruction.uses.empty() &&
+            instruction.clobbers.empty() && !instruction.patch && !instruction.may_load && !instruction.may_store && !instruction.has_side_effects &&
+            !phi_inputs.contains(instruction.defs[0].id) && policy_.is_rematerializable(instruction)) {
+            recipes_.emplace(instruction.defs[0].id, instruction);
+        }
+    });
+    if (!policy_.enabled) {
+        std::fill(spilled_.begin(), spilled_.end(), true);
+        rewrite_spills(spilled_);
+    }
+    for (std::size_t round = 0; round <= initial + 1; ++round) {
+        const auto problem = build_allocation_problem(function_, file_, policy_, spilled_, unspillable_);
+        const auto uncolored = color_registers(function_, file_, own_, policy_, problem);
+        if (!uncolored) {
+            materialize_splits();
+            finish();
+            return result_;
+        }
+        std::vector<bool> newly_spilled(spilled_.size());
+        bool progress = false;
+        for (std::size_t id = 0; id < problem.values.size(); ++id) {
+            const auto& value = problem.values[id];
+            if (!value.active || value.candidates.empty() || function_.virtual_register_assignments[id]) continue;
+            if (unspillable_[id]) {
+                diagnostics_.error(function_.location, "register constraints leave too few registers for an instruction");
+                result_.valid = false; return result_;
+            }
+            spilled_[id] = newly_spilled[id] = true;
+            progress = true;
+        }
+        if (!progress) break;
+        rewrite_spills(newly_spilled);
+    }
+    diagnostics_.error(function_.location, "register allocation did not converge");
+    result_.valid = false;
+    return result_;
+}
+} // namespace
+
+AllocationResult allocate_registers(machine::Function& function, const RegisterFile& file,
+    const CallPreservation& own, const AllocationPolicy& policy, Diagnostics& diagnostics) {
+    return Allocator(function, file, own, policy, diagnostics).run();
+}
+
+bool materialize_phi_copies(machine::Function& function, const RegisterFile&,
+    const InstructionPredicate& is_phi, const RegisterSwap& swap, Diagnostics& diagnostics) {
+    const auto same_location = [&](const CopyLocation& a, const CopyLocation& b) {
+        if (a.index() != b.index()) return false;
+        if (const auto* reg = std::get_if<Register>(&a)) return reg->id == std::get<Register>(b).id;
+        const auto& left = std::get<machine::StackSlotOperand>(a);
+        const auto& right = std::get<machine::StackSlotOperand>(b);
+        return *function.stack_slots[left.slot.value].frame_offset + left.offset ==
+               *function.stack_slots[right.slot.value].frame_offset + right.offset;
+    };
+    std::vector<std::optional<machine::StackSlotId>> homes(function.virtual_registers.size());
+    std::unordered_map<std::uint32_t, std::size_t> blocks;
+    for (const auto& slot : function.stack_slots) if (slot.spill_for) homes[slot.spill_for->value] = slot.id;
+    for (std::size_t b = 0; b < function.blocks.size(); ++b) blocks.emplace(function.blocks[b].id.value, b);
+    const auto location = [&](Register reg) -> CopyLocation {
+        if (!virtual_reg(reg)) return reg;
+        if (auto color = function.virtual_register_assignments[reg.id]) return Register::physical_register(*color, reg.mode);
+        return machine::StackSlotOperand{*homes[reg.id], 0, reg.mode};
+    };
+    for (auto& block : function.blocks) {
+        if (std::none_of(block.instructions.begin(), block.instructions.end(), is_phi)) continue;
+        for (auto predecessor : block.predecessors) {
+            auto& from = function.blocks[blocks.at(predecessor.value)];
+            std::vector<ParallelMove> moves;
+            for (const auto& phi : block.instructions) {
+                if (!is_phi(phi)) continue;
+                for (std::size_t i = 0; i + 1 < phi.operands.size(); i += 2) {
+                    if (std::get<machine::BlockOperand>(phi.operands[i]).target == predecessor) {
+                        moves.push_back({location(phi.defs.front()), location(std::get<machine::RegisterOperand>(phi.operands[i + 1]).value)});
+                    }
+                }
+            }
+            const auto parallel = moves;
+            std::erase_if(moves, [&](const auto& move) { return same_location(move.to, move.from); });
+            std::optional<Register> scratch;
+            for (const auto& instruction : from.instructions) {
+                if (instruction.kind == InstructionKind::Scratch) scratch = std::get<Register>(location(instruction.defs.front()));
+            }
+            const auto temporary = std::find_if(function.stack_slots.begin(), function.stack_slots.end(),
+                [](const auto& slot) { return slot.name == "$phi.cycle"; });
+            std::vector<Instruction> code;
+            std::vector<ParallelSwap> swaps;
+            const auto& near = from.instructions.back();
+            const auto append = [&](const CopyLocation& to, const CopyLocation& source) {
+                Instruction copy;
+                copy.kind = InstructionKind::Copy;
+                copy.location = near.location;
+                copy.inline_site = near.inline_site;
+                if (const auto* reg = std::get_if<Register>(&to)) copy.defs.push_back(*reg);
+                else { copy.operands.push_back(std::get<machine::StackSlotOperand>(to)); copy.may_store = true; copy.has_side_effects = true; }
+                if (const auto* reg = std::get_if<Register>(&source)) copy.uses.push_back(*reg);
+                else { copy.operands.push_back(std::get<machine::StackSlotOperand>(source)); copy.may_load = true; }
+                code.push_back(std::move(copy));
+            };
+            const auto transfer = [&](const CopyLocation& to, const CopyLocation& source) {
+                if (std::holds_alternative<machine::StackSlotOperand>(to) &&
+                    std::holds_alternative<machine::StackSlotOperand>(source)) {
+                    auto work = *scratch;
+                    work.mode = std::get<machine::StackSlotOperand>(source).mode;
+                    append(work, source);
+                    work.mode = std::get<machine::StackSlotOperand>(to).mode;
+                    append(to, work);
+                } else append(to, source);
+            };
+            while (!moves.empty()) {
+                auto ready = std::find_if(moves.begin(), moves.end(), [&](const auto& move) {
+                    return std::none_of(moves.begin(), moves.end(), [&](const auto& other) {
+                        return &move != &other && same_location(move.to, other.from);
+                    });
+                });
+                if (ready != moves.end()) {
+                    transfer(ready->to, ready->from);
+                    moves.erase(ready);
+                    continue;
+                }
+                auto first = moves.begin();
+                if (!scratch) {
+                    const auto a = std::get<Register>(first->to), b = std::get<Register>(first->from);
+                    if (!swap) {
+                        diagnostics.error(near.location, "parallel copy cycle needs a target register swap");
+                        return false;
+                    }
+                    auto instructions = swap(a, b, near);
+                    auto left_reg = a, right_reg = b; left_reg.mode = right_reg.mode = machine::i64;
+                    swaps.push_back({code.size(), instructions.size(), left_reg, right_reg});
+                    code.insert(code.end(), std::make_move_iterator(instructions.begin()), std::make_move_iterator(instructions.end()));
+                    const auto left = first->to, right = first->from;
+                    moves.erase(first);
+                    for (auto& move : moves) {
+                        const auto mode = std::visit([](const auto& place) { return place.mode; }, move.from);
+                        if (same_location(move.from, left)) move.from = right;
+                        else if (same_location(move.from, right)) move.from = left;
+                        std::visit([&](auto& place) { place.mode = mode; }, move.from);
+                    }
+                    std::erase_if(moves, [&](const auto& move) { return same_location(move.to, move.from); });
+                } else {
+                    auto saved = first->to;
+                    machine::IntegerMode mode{};
+                    for (const auto& move : moves) {
+                        if (!same_location(move.from, saved)) continue;
+                        const auto reader = std::holds_alternative<Register>(move.from) ? std::get<Register>(move.from).mode
+                            : std::get<machine::StackSlotOperand>(move.from).mode;
+                        if (reader.bits > mode.bits) mode = reader;
+                    }
+                    std::visit([&](auto& place) { place.mode = mode; }, saved);
+                    const CopyLocation temp = machine::StackSlotOperand{temporary->id, 0, mode};
+                    transfer(temp, saved);
+                    for (auto& move : moves) if (same_location(move.from, saved)) {
+                        const auto read_mode = std::visit([](const auto& place) { return place.mode; }, move.from);
+                        move.from = machine::StackSlotOperand{temporary->id, 0, read_mode};
+                    }
+                }
+            }
+            if (!verify_parallel_copies(function, parallel, code, swaps, diagnostics)) return false;
+            std::erase_if(from.instructions, [](const auto& instruction) { return instruction.kind == InstructionKind::Scratch; });
+            from.instructions.insert(from.instructions.end() - 1, std::make_move_iterator(code.begin()), std::make_move_iterator(code.end()));
+        }
+        std::erase_if(block.instructions, is_phi);
+    }
+    return true;
+}
+
+void physicalize_registers(machine::Function& function) {
+    const auto physical = [&](Register& reg) {
+        if (virtual_reg(reg)) {
+            reg.kind = RegisterKind::Physical;
+            reg.id = function.virtual_register_assignments[reg.id]->value;
+        }
+    };
+    for (auto& block : function.blocks) for (auto& instruction : block.instructions) {
+        for (auto* registers : {&instruction.defs, &instruction.uses, &instruction.clobbers}) for (auto& reg : *registers) physical(reg);
+        for (auto& operand : instruction.operands) if (auto* reg = std::get_if<machine::RegisterOperand>(&operand)) physical(reg->value);
+        instruction.live_across_call.clear();
+    }
+}
+
+} // namespace cross::native

@@ -39,6 +39,7 @@ bool may_return(const Function& function) {
         case InstructionKind::IndirectBranch:
         case InstructionKind::Target:
         case InstructionKind::Copy:
+        case InstructionKind::Scratch:
         case InstructionKind::Call:
             return true;
         case InstructionKind::Branch:

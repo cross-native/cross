@@ -3,6 +3,7 @@
 #include "target/x86_64/backend.hpp"
 
 #include "middle/machine_ir.hpp"
+#include "model/model.hpp"
 #include "target/backend.hpp"
 #include "target/subtarget.hpp"
 #include "target/x86_64/dynamic_abi_plan.hpp"
@@ -24,6 +25,17 @@ public:
         const hir::Module& hir_module, const Subtarget& subtarget,
         const CompilerOptions& options,
         Diagnostics& diagnostics) const override {
+        for (const auto& function : hir_module.functions) {
+            if (!function.definition || function.naked || function.ownership == hir::BodyOwnership::Discarded) continue;
+            const auto* abi = model_registry().find_abi(function.abi);
+            for (const auto name : {"rax", "rcx", "rdx", "r8", "r9", "r10", "r11",
+                                     "xmm0", "xmm1", "xmm2", "xmm3", "xmm4"}) {
+                if (register_reserved(subtarget.target(), options, *abi, name)) {
+                    diagnostics.error(function.location, "reserved register '" + std::string(name) +
+                        "' is required by the emitter's fixed staging registers");
+                }
+            }
+        }
         if (resolved_bool(options, "m.red-zone") &&
             subtarget.object_format() == ObjectFormat::Coff) {
             diagnostics.command_error(

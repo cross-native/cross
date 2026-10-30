@@ -128,6 +128,8 @@ struct CompilerOptions {
     std::string mangling{"default"};
     std::string profile{"default"};
     std::vector<std::string> target_features;
+    std::vector<std::string> fixed_registers;
+    std::vector<std::string> reserved_registers;
     std::vector<OptionAssignment> command_options;
     std::unordered_map<std::string, ResolvedOption> resolved_options;
     std::vector<std::filesystem::path> inputs;

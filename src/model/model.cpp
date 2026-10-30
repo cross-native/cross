@@ -1380,8 +1380,25 @@ private:
             advance();
             while (current_.kind != ModelTokenKind::RightBracket &&
                    current_.kind != ModelTokenKind::End) {
-                if (current_.kind != ModelTokenKind::String &&
-                    current_.kind != ModelTokenKind::Identifier) {
+                if (current_.kind == ModelTokenKind::LeftBracket) {
+                    if (!result.list.empty()) {
+                        fail(current_.line, "model list mixes strings and lists");
+                        return std::nullopt;
+                    }
+                    auto group = parse_value();
+                    if (!group || group->kind != ModelValue::Kind::List) {
+                        fail(current_.line, "model groups contain lists of strings");
+                        return std::nullopt;
+                    }
+                    result.kind = ModelValue::Kind::Groups;
+                    result.groups.push_back(std::move(group->list));
+                    if (current_.kind == ModelTokenKind::RightBracket) break;
+                    if (!expect(ModelTokenKind::Comma, "',' between list items")) return std::nullopt;
+                    continue;
+                }
+                if (result.kind == ModelValue::Kind::Groups ||
+                    (current_.kind != ModelTokenKind::String &&
+                     current_.kind != ModelTokenKind::Identifier)) {
                     fail(current_.line,
                          "model lists contain only strings or identifiers");
                     return std::nullopt;
@@ -1691,7 +1708,7 @@ private:
                  "elf_abi_tag", "features", "private_carrier_bits",
                  "natural_alignment_limit",
                  "call_clobbers", "pic_call_clobbers",
-                 "call_preserved_views", "argument_register_failure",
+                 "call_preserved_views", "reserved_registers", "argument_register_failure",
                  "result_register_failure", "stack_layout",
                  "argument_stack_base", "stack_alignment",
                  "stack_slot_bytes", "return_address_bytes",
@@ -1801,6 +1818,9 @@ private:
                 return std::nullopt;
             }
             result.natural_alignment_limit = *value;
+        }
+        if (const auto value = list_property(properties, "reserved_registers")) {
+            result.reserved_registers = *value;
         }
         if (const auto value = list_property(properties, "call_clobbers")) {
             result.call_clobbers = *value;
@@ -2596,6 +2616,13 @@ private:
                 }
             }
         }
+        for (const auto& name : abi.reserved_registers) {
+            if (!find_register(target, name)) {
+                fail(property_line(properties, "reserved_registers"),
+                     model + " reserved_registers names unknown register '" + name + "'");
+                return false;
+            }
+        }
         // A preserved view is part of a register that a call keeps, once.
         std::unordered_set<std::string_view> preserved_storage;
         for (const auto& name : abi.call_preserved_views) {
@@ -2972,6 +2999,7 @@ private:
             return property.value.integer;
         case ModelValue::Kind::Text: return property.value.text;
         case ModelValue::Kind::List:
+        case ModelValue::Kind::Groups:
             fail(property.line,
                  "compiler option property '" + name +
                      "' cannot have a list value");
@@ -3031,6 +3059,9 @@ private:
         if (const auto value = list_property(properties, "default_for")) {
             result.default_for = *value;
         }
+        if (const auto value = list_property(properties, "reserved_registers")) {
+            result.reserved_registers = *value;
+        }
         result.target = text_property(properties, "target");
         result.abi = text_property(properties, "abi");
         result.mangling = text_property(properties, "mangling");
@@ -3041,7 +3072,7 @@ private:
         if (!floating_environment(properties, result.floating_environment) ||
             !collect_option_properties(
                 properties,
-                {"default_for", "target", "abi", "mangling", "optimization",
+                {"default_for", "reserved_registers", "target", "abi", "mangling", "optimization",
                  "debug", "data_bases", "fp_traps", "fp_denormal_operand",
                  "fp_denormal_result", "constructors", "destructors"},
                 result.options)) {
@@ -4535,6 +4566,7 @@ bool configure_models(CompilerOptions& options, Diagnostics& diagnostics) {
         return false;
     }
     if (profile) {
+        options.reserved_registers = profile->reserved_registers;
         options.profile = profile->canonical_name;
         options.floating_environment = profile->floating_environment;
         if (!options.abi_explicit && profile->abi) options.abi = *profile->abi;

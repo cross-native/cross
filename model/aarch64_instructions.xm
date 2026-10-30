@@ -2299,6 +2299,7 @@ instruction "strb/w-8-pre" {
     encoding = "00 111 0 00 00 0 address.offset:9 11 address.base:5 rt:5";
     reads = ["rt", "memory"];
     writes = ["memory"];
+    distinct = [["rt", "address"]];
 }
 
 instruction "strb/w-8-post" {
@@ -2308,6 +2309,7 @@ instruction "strb/w-8-post" {
     encoding = "00 111 0 00 00 0 address.offset:9 01 address.base:5 rt:5";
     reads = ["rt", "memory"];
     writes = ["memory"];
+    distinct = [["rt", "address"]];
 }
 
 instruction "strb/w-8-register" {
@@ -2353,6 +2355,7 @@ instruction "ldrb/w-8-pre" {
     encoding = "00 111 0 00 01 0 address.offset:9 11 address.base:5 rt:5";
     reads = ["memory"];
     writes = ["rt"];
+    distinct = [["rt", "address"]];
 }
 
 instruction "ldrb/w-8-post" {
@@ -2362,6 +2365,7 @@ instruction "ldrb/w-8-post" {
     encoding = "00 111 0 00 01 0 address.offset:9 01 address.base:5 rt:5";
     reads = ["memory"];
     writes = ["rt"];
+    distinct = [["rt", "address"]];
 }
 
 instruction "ldrb/w-8-register" {
@@ -2407,6 +2411,7 @@ instruction "ldrsb/x-8-pre" {
     encoding = "00 111 0 00 10 0 address.offset:9 11 address.base:5 rt:5";
     reads = ["memory"];
     writes = ["rt"];
+    distinct = [["rt", "address"]];
 }
 
 instruction "ldrsb/x-8-post" {
@@ -2416,6 +2421,7 @@ instruction "ldrsb/x-8-post" {
     encoding = "00 111 0 00 10 0 address.offset:9 01 address.base:5 rt:5";
     reads = ["memory"];
     writes = ["rt"];
+    distinct = [["rt", "address"]];
 }
 
 instruction "ldrsb/x-8-register" {
@@ -2461,6 +2467,7 @@ instruction "ldrsb/w-8-pre" {
     encoding = "00 111 0 00 11 0 address.offset:9 11 address.base:5 rt:5";
     reads = ["memory"];
     writes = ["rt"];
+    distinct = [["rt", "address"]];
 }
 
 instruction "ldrsb/w-8-post" {
@@ -2470,6 +2477,7 @@ instruction "ldrsb/w-8-post" {
     encoding = "00 111 0 00 11 0 address.offset:9 01 address.base:5 rt:5";
     reads = ["memory"];
     writes = ["rt"];
+    distinct = [["rt", "address"]];
 }
 
 instruction "ldrsb/w-8-register" {
@@ -2515,6 +2523,7 @@ instruction "strh/w-16-pre" {
     encoding = "01 111 0 00 00 0 address.offset:9 11 address.base:5 rt:5";
     reads = ["rt", "memory"];
     writes = ["memory"];
+    distinct = [["rt", "address"]];
 }
 
 instruction "strh/w-16-post" {
@@ -2524,6 +2533,7 @@ instruction "strh/w-16-post" {
     encoding = "01 111 0 00 00 0 address.offset:9 01 address.base:5 rt:5";
     reads = ["rt", "memory"];
     writes = ["memory"];
+    distinct = [["rt", "address"]];
 }
 
 instruction "strh/w-16-register" {
@@ -2569,6 +2579,7 @@ instruction "ldrh/w-16-pre" {
     encoding = "01 111 0 00 01 0 address.offset:9 11 address.base:5 rt:5";
     reads = ["memory"];
     writes = ["rt"];
+    distinct = [["rt", "address"]];
 }
 
 instruction "ldrh/w-16-post" {
@@ -2578,6 +2589,7 @@ instruction "ldrh/w-16-post" {
     encoding = "01 111 0 00 01 0 address.offset:9 01 address.base:5 rt:5";
     reads = ["memory"];
     writes = ["rt"];
+    distinct = [["rt", "address"]];
 }
 
 instruction "ldrh/w-16-register" {
@@ -2623,6 +2635,7 @@ instruction "ldrsh/x-16-pre" {
     encoding = "01 111 0 00 10 0 address.offset:9 11 address.base:5 rt:5";
     reads = ["memory"];
     writes = ["rt"];
+    distinct = [["rt", "address"]];
 }
 
 instruction "ldrsh/x-16-post" {
@@ -2632,6 +2645,7 @@ instruction "ldrsh/x-16-post" {
     encoding = "01 111 0 00 10 0 address.offset:9 01 address.base:5 rt:5";
     reads = ["memory"];
     writes = ["rt"];
+    distinct = [["rt", "address"]];
 }
 
 instruction "ldrsh/x-16-register" {
@@ -2677,6 +2691,7 @@ instruction "ldrsh/w-16-pre" {
     encoding = "01 111 0 00 11 0 address.offset:9 11 address.base:5 rt:5";
     reads = ["memory"];
     writes = ["rt"];
+    distinct = [["rt", "address"]];
 }
 
 instruction "ldrsh/w-16-post" {
@@ -2686,6 +2701,7 @@ instruction "ldrsh/w-16-post" {
     encoding = "01 111 0 00 11 0 address.offset:9 01 address.base:5 rt:5";
     reads = ["memory"];
     writes = ["rt"];
+    distinct = [["rt", "address"]];
 }
 
 instruction "ldrsh/w-16-register" {
@@ -2731,6 +2747,7 @@ instruction "str/w-32-pre" {
     encoding = "10 111 0 00 00 0 address.offset:9 11 address.base:5 rt:5";
     reads = ["rt", "memory"];
     writes = ["memory"];
+    distinct = [["rt", "address"]];
 }
 
 instruction "str/w-32-post" {
@@ -2740,6 +2757,7 @@ instruction "str/w-32-post" {
     encoding = "10 111 0 00 00 0 address.offset:9 01 address.base:5 rt:5";
     reads = ["rt", "memory"];
     writes = ["memory"];
+    distinct = [["rt", "address"]];
 }
 
 instruction "str/w-32-register" {
@@ -2785,6 +2803,7 @@ instruction "ldr/w-32-pre" {
     encoding = "10 111 0 00 01 0 address.offset:9 11 address.base:5 rt:5";
     reads = ["memory"];
     writes = ["rt"];
+    distinct = [["rt", "address"]];
 }
 
 instruction "ldr/w-32-post" {
@@ -2794,6 +2813,7 @@ instruction "ldr/w-32-post" {
     encoding = "10 111 0 00 01 0 address.offset:9 01 address.base:5 rt:5";
     reads = ["memory"];
     writes = ["rt"];
+    distinct = [["rt", "address"]];
 }
 
 instruction "ldr/w-32-register" {
@@ -2839,6 +2859,7 @@ instruction "ldrsw/x-32-pre" {
     encoding = "10 111 0 00 10 0 address.offset:9 11 address.base:5 rt:5";
     reads = ["memory"];
     writes = ["rt"];
+    distinct = [["rt", "address"]];
 }
 
 instruction "ldrsw/x-32-post" {
@@ -2848,6 +2869,7 @@ instruction "ldrsw/x-32-post" {
     encoding = "10 111 0 00 10 0 address.offset:9 01 address.base:5 rt:5";
     reads = ["memory"];
     writes = ["rt"];
+    distinct = [["rt", "address"]];
 }
 
 instruction "ldrsw/x-32-register" {
@@ -2893,6 +2915,7 @@ instruction "str/x-64-pre" {
     encoding = "11 111 0 00 00 0 address.offset:9 11 address.base:5 rt:5";
     reads = ["rt", "memory"];
     writes = ["memory"];
+    distinct = [["rt", "address"]];
 }
 
 instruction "str/x-64-post" {
@@ -2902,6 +2925,7 @@ instruction "str/x-64-post" {
     encoding = "11 111 0 00 00 0 address.offset:9 01 address.base:5 rt:5";
     reads = ["rt", "memory"];
     writes = ["memory"];
+    distinct = [["rt", "address"]];
 }
 
 instruction "str/x-64-register" {
@@ -2947,6 +2971,7 @@ instruction "ldr/x-64-pre" {
     encoding = "11 111 0 00 01 0 address.offset:9 11 address.base:5 rt:5";
     reads = ["memory"];
     writes = ["rt"];
+    distinct = [["rt", "address"]];
 }
 
 instruction "ldr/x-64-post" {
@@ -2956,6 +2981,7 @@ instruction "ldr/x-64-post" {
     encoding = "11 111 0 00 01 0 address.offset:9 01 address.base:5 rt:5";
     reads = ["memory"];
     writes = ["rt"];
+    distinct = [["rt", "address"]];
 }
 
 instruction "ldr/x-64-register" {
@@ -3812,6 +3838,7 @@ instruction "stp/w-32-pre" {
     encoding = "00 101 0 011 0 address.offset:7 rt2:5 address.base:5 rt:5";
     reads = ["rt", "rt2", "memory"];
     writes = ["memory"];
+    distinct = [["rt", "address"], ["rt2", "address"]];
 }
 
 instruction "stp/w-32-post" {
@@ -3821,6 +3848,7 @@ instruction "stp/w-32-post" {
     encoding = "00 101 0 001 0 address.offset:7 rt2:5 address.base:5 rt:5";
     reads = ["rt", "rt2", "memory"];
     writes = ["memory"];
+    distinct = [["rt", "address"], ["rt2", "address"]];
 }
 
 instruction "stnp/w-32" {
@@ -3839,6 +3867,7 @@ instruction "ldp/w-32" {
     encoding = "00 101 0 010 1 address.offset:7 rt2:5 address.base:5 rt:5";
     reads = ["memory"];
     writes = ["rt", "rt2"];
+    distinct = [["rt", "rt2"]];
 }
 
 instruction "ldp/w-32-pre" {
@@ -3848,6 +3877,7 @@ instruction "ldp/w-32-pre" {
     encoding = "00 101 0 011 1 address.offset:7 rt2:5 address.base:5 rt:5";
     reads = ["memory"];
     writes = ["rt", "rt2"];
+    distinct = [["rt", "rt2"], ["rt", "address"], ["rt2", "address"]];
 }
 
 instruction "ldp/w-32-post" {
@@ -3857,6 +3887,7 @@ instruction "ldp/w-32-post" {
     encoding = "00 101 0 001 1 address.offset:7 rt2:5 address.base:5 rt:5";
     reads = ["memory"];
     writes = ["rt", "rt2"];
+    distinct = [["rt", "rt2"], ["rt", "address"], ["rt2", "address"]];
 }
 
 instruction "ldnp/w-32" {
@@ -3875,6 +3906,7 @@ instruction "ldpsw/x-32" {
     encoding = "01 101 0 010 1 address.offset:7 rt2:5 address.base:5 rt:5";
     reads = ["memory"];
     writes = ["rt", "rt2"];
+    distinct = [["rt", "rt2"]];
 }
 
 instruction "ldpsw/x-32-pre" {
@@ -3884,6 +3916,7 @@ instruction "ldpsw/x-32-pre" {
     encoding = "01 101 0 011 1 address.offset:7 rt2:5 address.base:5 rt:5";
     reads = ["memory"];
     writes = ["rt", "rt2"];
+    distinct = [["rt", "rt2"], ["rt", "address"], ["rt2", "address"]];
 }
 
 instruction "ldpsw/x-32-post" {
@@ -3893,6 +3926,7 @@ instruction "ldpsw/x-32-post" {
     encoding = "01 101 0 001 1 address.offset:7 rt2:5 address.base:5 rt:5";
     reads = ["memory"];
     writes = ["rt", "rt2"];
+    distinct = [["rt", "rt2"], ["rt", "address"], ["rt2", "address"]];
 }
 
 instruction "stp/x-64" {
@@ -3911,6 +3945,7 @@ instruction "stp/x-64-pre" {
     encoding = "10 101 0 011 0 address.offset:7 rt2:5 address.base:5 rt:5";
     reads = ["rt", "rt2", "memory"];
     writes = ["memory"];
+    distinct = [["rt", "address"], ["rt2", "address"]];
 }
 
 instruction "stp/x-64-post" {
@@ -3920,6 +3955,7 @@ instruction "stp/x-64-post" {
     encoding = "10 101 0 001 0 address.offset:7 rt2:5 address.base:5 rt:5";
     reads = ["rt", "rt2", "memory"];
     writes = ["memory"];
+    distinct = [["rt", "address"], ["rt2", "address"]];
 }
 
 instruction "stnp/x-64" {
@@ -3938,6 +3974,7 @@ instruction "ldp/x-64" {
     encoding = "10 101 0 010 1 address.offset:7 rt2:5 address.base:5 rt:5";
     reads = ["memory"];
     writes = ["rt", "rt2"];
+    distinct = [["rt", "rt2"]];
 }
 
 instruction "ldp/x-64-pre" {
@@ -3947,6 +3984,7 @@ instruction "ldp/x-64-pre" {
     encoding = "10 101 0 011 1 address.offset:7 rt2:5 address.base:5 rt:5";
     reads = ["memory"];
     writes = ["rt", "rt2"];
+    distinct = [["rt", "rt2"], ["rt", "address"], ["rt2", "address"]];
 }
 
 instruction "ldp/x-64-post" {
@@ -3956,6 +3994,7 @@ instruction "ldp/x-64-post" {
     encoding = "10 101 0 001 1 address.offset:7 rt2:5 address.base:5 rt:5";
     reads = ["memory"];
     writes = ["rt", "rt2"];
+    distinct = [["rt", "rt2"], ["rt", "address"], ["rt2", "address"]];
 }
 
 instruction "ldnp/x-64" {
@@ -4015,6 +4054,7 @@ instruction "ldp/s-32" {
     features = ["fp"];
     reads = ["memory"];
     writes = ["rt", "rt2"];
+    distinct = [["rt", "rt2"]];
 }
 
 instruction "ldp/s-32-pre" {
@@ -4025,6 +4065,7 @@ instruction "ldp/s-32-pre" {
     features = ["fp"];
     reads = ["memory"];
     writes = ["rt", "rt2"];
+    distinct = [["rt", "rt2"]];
 }
 
 instruction "ldp/s-32-post" {
@@ -4035,6 +4076,7 @@ instruction "ldp/s-32-post" {
     features = ["fp"];
     reads = ["memory"];
     writes = ["rt", "rt2"];
+    distinct = [["rt", "rt2"]];
 }
 
 instruction "ldnp/s-32" {
@@ -4095,6 +4137,7 @@ instruction "ldp/d-64" {
     features = ["fp"];
     reads = ["memory"];
     writes = ["rt", "rt2"];
+    distinct = [["rt", "rt2"]];
 }
 
 instruction "ldp/d-64-pre" {
@@ -4105,6 +4148,7 @@ instruction "ldp/d-64-pre" {
     features = ["fp"];
     reads = ["memory"];
     writes = ["rt", "rt2"];
+    distinct = [["rt", "rt2"]];
 }
 
 instruction "ldp/d-64-post" {
@@ -4115,6 +4159,7 @@ instruction "ldp/d-64-post" {
     features = ["fp"];
     reads = ["memory"];
     writes = ["rt", "rt2"];
+    distinct = [["rt", "rt2"]];
 }
 
 instruction "ldnp/d-64" {
@@ -4175,6 +4220,7 @@ instruction "ldp/q-128" {
     features = ["fp"];
     reads = ["memory"];
     writes = ["rt", "rt2"];
+    distinct = [["rt", "rt2"]];
 }
 
 instruction "ldp/q-128-pre" {
@@ -4185,6 +4231,7 @@ instruction "ldp/q-128-pre" {
     features = ["fp"];
     reads = ["memory"];
     writes = ["rt", "rt2"];
+    distinct = [["rt", "rt2"]];
 }
 
 instruction "ldp/q-128-post" {
@@ -4195,6 +4242,7 @@ instruction "ldp/q-128-post" {
     features = ["fp"];
     reads = ["memory"];
     writes = ["rt", "rt2"];
+    distinct = [["rt", "rt2"]];
 }
 
 instruction "ldnp/q-128" {
@@ -4217,6 +4265,7 @@ instruction "stxrb/w-00" {
     reads = ["rt", "memory"];
     writes = ["rs", "memory"];
     volatile = true;
+    distinct = [["rs", "rt"], ["rs", "address"]];
 }
 
 instruction "stlxrb/w-00" {
@@ -4227,6 +4276,7 @@ instruction "stlxrb/w-00" {
     reads = ["rt", "memory"];
     writes = ["rs", "memory"];
     volatile = true;
+    distinct = [["rs", "rt"], ["rs", "address"]];
 }
 
 instruction "ldxrb/w-00" {
@@ -4277,6 +4327,7 @@ instruction "stxrh/w-01" {
     reads = ["rt", "memory"];
     writes = ["rs", "memory"];
     volatile = true;
+    distinct = [["rs", "rt"], ["rs", "address"]];
 }
 
 instruction "stlxrh/w-01" {
@@ -4287,6 +4338,7 @@ instruction "stlxrh/w-01" {
     reads = ["rt", "memory"];
     writes = ["rs", "memory"];
     volatile = true;
+    distinct = [["rs", "rt"], ["rs", "address"]];
 }
 
 instruction "ldxrh/w-01" {
@@ -4337,6 +4389,7 @@ instruction "stxr/w-10" {
     reads = ["rt", "memory"];
     writes = ["rs", "memory"];
     volatile = true;
+    distinct = [["rs", "rt"], ["rs", "address"]];
 }
 
 instruction "stlxr/w-10" {
@@ -4347,6 +4400,7 @@ instruction "stlxr/w-10" {
     reads = ["rt", "memory"];
     writes = ["rs", "memory"];
     volatile = true;
+    distinct = [["rs", "rt"], ["rs", "address"]];
 }
 
 instruction "ldxr/w-10" {
@@ -4397,6 +4451,7 @@ instruction "stxr/x-11" {
     reads = ["rt", "memory"];
     writes = ["rs", "memory"];
     volatile = true;
+    distinct = [["rs", "rt"], ["rs", "address"]];
 }
 
 instruction "stlxr/x-11" {
@@ -4407,6 +4462,7 @@ instruction "stlxr/x-11" {
     reads = ["rt", "memory"];
     writes = ["rs", "memory"];
     volatile = true;
+    distinct = [["rs", "rt"], ["rs", "address"]];
 }
 
 instruction "ldxr/x-11" {

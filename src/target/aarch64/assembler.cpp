@@ -1694,6 +1694,25 @@ void Aarch64Target::instruction(Assembler& as, Statement& statement) {
             return;
         }
     }
+    const auto storage = [&](unsigned index) {
+        const auto& operand = entry.operands[index];
+        const auto number = operand.type.kind == OperandKind::Memory ? values[index].base : values[index].value;
+        auto bank = operand.type.register_class;
+        if (bank == "integer" && number == 31 && (operand.type.kind == OperandKind::Memory ||
+            type_id(operand) == OperandTypeId::XSp || type_id(operand) == OperandTypeId::WSp)) bank = "stack";
+        return std::pair{bank, number};
+    };
+    for (const auto& group : entry.distinct) {
+        for (std::size_t i = 0; i < group.size(); ++i) {
+            for (std::size_t j = 0; j < i; ++j) {
+                if (storage(group[i]) == storage(group[j])) {
+                    as.error(values[group[i]].location,
+                             "the operands of '" + name + "' must use distinct registers");
+                    return;
+                }
+            }
+        }
+    }
     emit(as, entry, values);
 }
 

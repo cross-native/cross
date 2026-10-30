@@ -5,6 +5,7 @@
 #include "backend/native/debug_info.hpp"
 #include "backend/native/frame_cfi.hpp"
 #include "target/aarch64/frame.hpp"
+#include "target/aarch64/abi.hpp"
 #include "target/aarch64/machine.hpp"
 #include "target/assembly_format.hpp"
 
@@ -155,7 +156,47 @@ private:
         if (debug_) debug_->row(out_, instruction.location, instruction.inline_site);
     }
 
-    void line(const std::string& text) { out_ << '\t' << text << '\n'; }
+    void check_writes(std::string_view text) {
+        const auto end = text.find(' ');
+        const auto mnemonic = text.substr(0, end);
+        native::DenseSet actual(zero_register + 1U);
+        const auto reg_at = [&](std::size_t at) {
+            while (at < text.size() && text[at] == ' ') ++at;
+            const auto stop = text.find_first_of(", ]", at);
+            return physical_register(text.substr(at, stop == std::string_view::npos ? stop : stop - at));
+        };
+        constexpr std::string_view first_def[] = {
+            "mov", "movz", "movn", "movk", "adr", "adrp", "add", "sub", "neg", "mul", "madd", "msub",
+            "sdiv", "udiv", "and", "orr", "eor", "mvn", "lsl", "lsr", "asr", "lslv", "lsrv", "asrv",
+            "ror", "rorv", "clz", "rbit", "rev", "rev16", "sxtb", "sxth", "sxtw", "uxtb", "uxth",
+            "cset", "csel", "ldr", "ldrb", "ldrsb", "ldrh", "ldrsh", "ldrsw", "ldur", "ldurb",
+            "ldursb", "ldurh", "ldursh", "ldursw"};
+        constexpr std::string_view no_def[] = {"str", "strb", "strh", "stur", "sturb", "sturh", "stp", "ret", "b", "br", "brk", "nop"};
+        if (std::find(std::begin(first_def), std::end(first_def), mnemonic) != std::end(first_def) || mnemonic == "ldp") {
+            if (auto unit = reg_at(end + 1)) actual.insert(*unit);
+            if (mnemonic == "ldp") if (auto unit = reg_at(text.find(',') + 1)) actual.insert(*unit);
+        } else if (mnemonic == "cmp" || mnemonic == "cmn" || mnemonic == "tst") actual.insert(flags);
+        else if (mnemonic == "bl" || mnemonic == "blr") actual.insert(link_register);
+        else if (!mnemonic.starts_with("b.") && std::find(std::begin(no_def), std::end(no_def), mnemonic) == std::end(no_def)) {
+            diagnostics_.error(emitted_->location, "AArch64 write audit has no effects for '" + std::string(mnemonic) + "'");
+        }
+        if (text.ends_with('!') || text.find("],") != std::string_view::npos) {
+            if (auto unit = reg_at(text.find('[') + 1)) actual.insert(*unit);
+        }
+        actual.each([&](std::size_t unit) {
+            const auto declares = [&](const std::vector<Register>& registers) {
+                return std::any_of(registers.begin(), registers.end(), [&](Register reg) { return physical(reg) == unit; });
+            };
+            if (!audit_reserved_.contains(unit) && !declares(emitted_->defs) && !declares(emitted_->clobbers)) {
+                diagnostics_.error(emitted_->location, "AArch64 emission writes undeclared register in '" + std::string(text) + "'");
+            }
+        });
+    }
+
+    void line(const std::string& text) {
+        if (audit_writes_) check_writes(text);
+        out_ << '\t' << text << '\n';
+    }
 
     // `add rd, base, #offset` for offsets up to 24 bits.
     void add_offset(const std::string& rd, const std::string& base, std::int64_t offset) {
@@ -393,8 +434,10 @@ private:
     // --- Frames ---
 
     void emit_frame(const Instruction& instruction) {
+        const auto* parent = emitted_;
+        emitted_ = &instruction;
         const auto& effect = *instruction.frame_effect;
-        const auto reg = [](const Register& value) { return register_name(value.id, 64); };
+        const auto reg = [](const Register& value) { return register_name(value.id, value.mode.bits); };
         switch (effect.operation) {
         case machine::FrameOperation::AdjustStack:
             add_offset("sp", "sp", effect.stack_delta);
@@ -425,6 +468,7 @@ private:
         if (cfi_) {
             cfi_frame_.transition(out_, cfi_state_, cfi_frame_.after(cfi_state_, effect));
         }
+        emitted_ = parent;
     }
 
     void emit_epilogue() {
@@ -440,8 +484,20 @@ private:
     }
 
     void emit_control(const Instruction& instruction, std::optional<machine::BlockId> next) {
+        emitted_ = &instruction;
         switch (instruction.kind) {
         case machine::InstructionKind::Copy: {
+            if (instruction.defs.empty() || instruction.uses.empty()) {
+                const bool load = !instruction.defs.empty();
+                const auto value = load ? instruction.defs.front() : instruction.uses.front();
+                const auto bytes = value.mode.bits <= 8 ? 1U : value.mode.bits <= 16 ? 2U : value.mode.bits <= 32 ? 4U : 8U;
+                const auto data = register_name(physical(value), bytes > 4 ? 64 : 32);
+                memory(instruction, load ? (bytes == 1 ? "ldrb" : bytes == 2 ? "ldrh" : "ldr")
+                                         : (bytes == 1 ? "strb" : bytes == 2 ? "strh" : "str"),
+                       load ? (bytes == 1 ? "ldurb" : bytes == 2 ? "ldurh" : "ldur")
+                            : (bytes == 1 ? "sturb" : bytes == 2 ? "sturh" : "stur"), data, 0, bytes);
+                return;
+            }
             const auto to = physical(instruction.defs.front());
             const auto from = physical(instruction.uses.front());
             if (to != from) {
@@ -491,6 +547,9 @@ private:
             return;
         case machine::InstructionKind::Unreachable: return;
         case machine::InstructionKind::Trap: line("brk #1000"); return;
+        case machine::InstructionKind::Scratch:
+            diagnostics_.error(instruction.location, "unmaterialized allocation scratch");
+            return;
         case machine::InstructionKind::Target: emit_target(instruction); return;
         }
     }
@@ -505,6 +564,8 @@ private:
     bool emit_function(const machine::Function& function) {
         function_ = &function;
         const auto& entity = hir_.function(function.source);
+        emitted_ = nullptr;
+        if (audit_writes_) audit_reserved_ = allocation_register_file(subtarget_, options_, *abi_model(entity.abi)).reserved;
         stem_ = hir::label_stem(entity);
         const auto symbol_name = assembly_symbol(format_, function.symbol);
         const auto section =
@@ -627,6 +688,9 @@ private:
     native::CfiState cfi_body_;
     bool cfi_{};
     const machine::Function* function_{};
+    const Instruction* emitted_{};
+    bool audit_writes_{resolved_bool(options_, "f.check-machine-writes")};
+    native::DenseSet audit_reserved_;
     std::string stem_;
     std::ostringstream out_;
     // A [[musttail]] transfer left the function; the return after it emits

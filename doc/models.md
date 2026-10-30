@@ -308,6 +308,7 @@ abi "example-regs" {
 | `call_clobbers` | list | `[]` | no |
 | `pic_call_clobbers` | list | `[]` | no |
 | `call_preserved_views` | list | `[]` | no |
+| `reserved_registers` | list | `[]` | no |
 | `elf_abi_tag` | text | none | no |
 | `features` | list | `[]` | no |
 | `private_carrier_bits` | integer | none | no |
@@ -1114,6 +1115,7 @@ profile "x86_64-kernel" {
 | Property | Type | Default | Required |
 | --- | --- | --- | --- |
 | `default_for` | list | `[]` | no |
+| `reserved_registers` | list | `[]` | no |
 | `target` | text | none | no |
 | `abi` | text | none | no |
 | `mangling` | text | none | no |
@@ -1126,6 +1128,15 @@ profile "x86_64-kernel" {
 | `fp_traps` | list | `[]` | no |
 | `fp_denormal_operand` | text | `ieee` | no |
 | `fp_denormal_result` | text | `ieee` | no |
+
+`reserved_registers`, in a profile or ABI entry, lists target register views.
+Every view of the same storage is reserved from automatic register assignment.
+The effective set is the union of the profile, the function's ABI entry,
+`-ffixed-REG` options, and registers the target reserves for compiler use.
+Unknown register names are errors. A reservation does not change ABI argument
+or result transport, explicit register bindings, or instruction operands that
+require a particular register. A backend that cannot implement an operation
+without a reserved temporary shall diagnose that operation.
 
 `default_for` lists target-triple patterns in which `*` matches any
 sequence of characters; the profile is the default for the triples it
@@ -1221,6 +1232,7 @@ instruction "addu" {
 | `features` | list | `[]` | The form exists on a CPU with any one of these features, or on every CPU of the architecture without any. |
 | `excludes` | list | `[]` | A CPU with any one of these features lacks the form. |
 | `reads`, `writes` | list | `[]` | The operands, registers, and other resources that the form reads and writes ([Effects](#effects)). |
+| `distinct` | list of lists | `[]` | Each group names at least two different register operands whose physical storage shall differ pairwise; a memory operand names its base register. |
 | `keeps` | list | `[]` | Register operands that the form writes only in part or only on a condition, keeping the rest of their value. |
 | `hazards` | list | `[]` | The target's hazard classes of the form. |
 | `control` | text | none | A control transfer: `jump`, `branch`, `exit`, or `trap`. |
@@ -1380,12 +1392,17 @@ operands under the same features are an error, unless both are branches
 that compare and branch alike, such as forms whose register constraints
 choose an encoding, and the first stands for both.
 
+`distinct = [["rt", "rn"], ["rt", "rt2"]]` requires `rt` to differ
+from `rn` and `rt2`; it imposes no relation between `rn` and `rt2`.
+Each name shall identify a register or memory operand of the instruction.
+A group with fewer than two names, a repeated name, or an unknown name is an
+error. Assemblers check these relations on physical operands.
+
 No built-in is given by a macro or an expansion; by a form whose operand
 types cannot be built-in operands; by a `jump` or `branch` without a label
 operand, with effects other than reading the registers it compares, or, for
 a `branch`, without a `condition`; by a form other than a branch whose
-constraints name its registers, which register allocation does not
-arrange; or by a form with `builtin = false`. A built-in of a branch is a
+`constraints` or `distinct` groups name its registers; or by a form with `builtin = false`. A built-in of a branch is a
 comparison and a branch to a label, whatever instruction does them, so its
 register constraints do not apply. Calling a name that no form gives is an
 error that says why, and so is `builtin = "NAME"` on such a form.
