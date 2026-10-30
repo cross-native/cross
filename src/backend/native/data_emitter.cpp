@@ -128,7 +128,11 @@ public:
         // GCC's top-level assembly is emitted before its generated functions
         // and inherits the final section. Leave embedded patch data in the
         // ordinary text section so subsequent compiler output remains code.
-        if (emitted_object) out_ << ".text\n";
+        if (emitted_object) {
+            std::string error;
+            out_ << *assembly_section_directive(format_, {".text", AssemblySectionKind::Code},
+                                                error, options_.group_sections.get()) << '\n';
+        }
         return out_.str();
     }
 
@@ -356,7 +360,7 @@ private:
         const auto directive = assembly_section_directive(
             format_, {section, kind, entity.section.has_value(),
                       object.retain || retained_sections_.contains(section)},
-            error);
+            error, options_.group_sections.get());
         if (!directive) {
             diagnostics_.error(object.location, error);
             return false;

@@ -36,11 +36,13 @@
 #include "target/subtarget.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cctype>
 #include <cstddef>
 #include <filesystem>
 #include <iomanip>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <sstream>
@@ -994,6 +996,8 @@ std::string dependency_text(
         for (const auto& input : dependencies)
             for (const auto& path : input)
                 if (seen.insert(dependency_identity(path)).second) group.push_back(path);
+        for (const auto& path : options.response_files)
+            if (seen.insert(dependency_identity(path)).second) group.push_back(path);
     }
     std::ostringstream output;
     for (std::size_t index = 0; index < rules.size(); ++index) {
@@ -1005,13 +1009,22 @@ std::string dependency_text(
                                           : spelling.spelling);
             }
         } else {
-            auto target = options.inputs[index].stem();
-            target += ".o";
-            if (compiler && options.dependency_mode == DependencyMode::Alongside &&
-                options.output && !standard_output(options.output) &&
-                options.emit != EmitKind::Preprocess)
-                target = *options.output;
-            output << make_escape(target.generic_string());
+            // The files that cc writes: its output, unless a script writes
+            // only declared outputs, and the declared outputs.
+            std::vector<std::filesystem::path> targets;
+            if (!compiler || options.emit != EmitKind::Link || options.named_outputs.empty()) {
+                auto target = options.inputs[index].stem();
+                target += ".o";
+                if (compiler && options.dependency_mode == DependencyMode::Alongside &&
+                    options.output && !standard_output(options.output) &&
+                    options.emit != EmitKind::Preprocess)
+                    target = *options.output;
+                targets.push_back(std::move(target));
+            }
+            if (compiler)
+                for (const auto& named : options.named_outputs) targets.push_back(named.second);
+            for (std::size_t target = 0; target < targets.size(); ++target)
+                output << (target != 0 ? " " : "") << make_escape(targets[target].generic_string());
         }
         output << ':';
         for (const auto& path : rules[index])
@@ -1094,6 +1107,105 @@ int run_cpp(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& op
     return 0;
 }
 
+// One compilation group of a cc command and what compiling it builds. The
+// group's closures borrow these members, so a group never moves.
+struct CompilationGroup {
+    std::string name;
+    CompilerOptions options;
+    std::vector<const SourceFile*> units;
+    Program program;
+    std::optional<hir::Module> macro_layout;
+    LayoutQuery macro_size;
+    LayoutQuery macro_align;
+    GenericPointerResolver pointer_resolver;
+    EvaluationLayoutInstaller install_layout;
+    std::optional<hir::Module> hir;
+    LayoutQuery size_of;
+    LayoutQuery align_of;
+};
+
+// The labels at the start of a named group's sections, which the table
+// refers to: each section opened once before the group's code.
+std::string group_preamble(const GroupSections& sections) {
+    std::string result;
+    for (std::size_t index = 0; index < sections.directives.size(); ++index)
+        result += sections.directives[index] + "\n.Lcross.group." +
+                  std::to_string(sections.unique) + '.' + std::to_string(index) + ":\n";
+    return result;
+}
+
+// The .cross.groups section, in the object's byte order: a header (version,
+// group count, entry count, string offset), each group's name offset, then
+// for each section of a named group its group index and an address-sized
+// word relocated against the section's start, then the names.
+std::string group_table(const std::vector<std::unique_ptr<CompilationGroup>>& groups,
+                        unsigned address_bytes) {
+    std::vector<const CompilationGroup*> named;
+    std::size_t entries = 0;
+    for (const auto& group : groups) {
+        if (group->name.empty()) continue;
+        named.push_back(group.get());
+        entries += group->options.group_sections->directives.size();
+    }
+    const auto align = [&](std::size_t offset) {
+        return (offset + address_bytes - 1) / address_bytes * address_bytes;
+    };
+    const auto entry_bytes = align(4) + address_bytes;
+    std::ostringstream table;
+    table << ".section .cross.groups,\"e\",@progbits\n.p2align "
+          << std::countr_zero(address_bytes) << "\n.4byte 1\n.4byte " << named.size()
+          << "\n.4byte " << entries << "\n.4byte "
+          << align(16 + 4 * named.size()) + entries * entry_bytes << '\n';
+    std::size_t name_offset = 0;
+    for (const auto* group : named) {
+        table << ".4byte " << name_offset << '\n';
+        name_offset += group->name.size() + 1;
+    }
+    table << ".p2align " << std::countr_zero(address_bytes) << '\n';
+    for (std::size_t index = 0; index < named.size(); ++index) {
+        const auto& sections = *named[index]->options.group_sections;
+        for (std::size_t section = 0; section < sections.directives.size(); ++section) {
+            table << ".4byte " << index << '\n';
+            if (address_bytes > 4) table << ".zero " << address_bytes - 4 << '\n';
+            table << (address_bytes == 8 ? ".8byte" : ".4byte") << " .Lcross.group."
+                  << sections.unique << '.' << section << '\n';
+        }
+    }
+    for (const auto* group : named) table << ".asciz \"" << group->name << "\"\n";
+    return table.str();
+}
+
+// A global symbol may be defined by one group only, as by one object.
+bool check_group_symbols(const std::vector<std::unique_ptr<CompilationGroup>>& groups,
+                         Diagnostics& diagnostics) {
+    struct Definition { const CompilationGroup* group; SourceLocation location; };
+    std::unordered_map<std::string, Definition> defined;
+    const auto define = [&](const CompilationGroup& group, const std::string& symbol,
+                            SourceLocation location) {
+        const auto [found, inserted] = defined.try_emplace(symbol, Definition{&group, location});
+        if (inserted || found->second.group == &group) return;
+        const auto spelling = [](const CompilationGroup& owner) {
+            return owner.name.empty() ? std::string("the default group") : "group '" + owner.name + "'";
+        };
+        diagnostics.error(location, "global symbol '" + symbol + "' is defined in " + spelling(group) +
+                                        " and in " + spelling(*found->second.group));
+        diagnostics.note(found->second.location, "first defined here");
+    };
+    for (const auto& group : groups) {
+        const auto& module = *group->hir;
+        for (const auto& function : module.functions)
+            if (function.linkage == Linkage::Global && (function.definition || function.alias_target))
+                define(*group, function.link_symbol, function.location);
+        for (const auto& object : module.objects)
+            if (object.linkage == Linkage::Global && (object.definition || object.alias_target))
+                define(*group, object.link_symbol, object.location);
+        for (const auto& label : module.labels)
+            if (label.is_global && label.definition)
+                define(*group, label.link_symbol, label.location);
+    }
+    return diagnostics.errors() == 0;
+}
+
 int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& options) {
     if (!parse_cc_options(argc, argv, options, diagnostics)) return 1;
     if (options.show_help) { print_cc_help(); return 0; }
@@ -1127,19 +1239,17 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
             options.target + "' is not implemented; use --print-targets to list compiled-in targets");
         return 1;
     }
-    if (options.emit == EmitKind::Link &&
-        options.dependency_mode != DependencyMode::Only) {
-        diagnostics.command_error("cc does not link; use -S, -c, or -E");
-        return 1;
-    }
+    // Without -E, -S, -c, or an output file, cc runs the inputs as a script:
+    // it analyzes them and runs their $::eval items, emitting no code.
+    const bool script = options.emit == EmitKind::Link;
     if (const auto& architecture = target_for_triple(options.target)->architecture;
         !target_backend_for(*target_for_triple(options.target)) &&
-        options.emit != EmitKind::Preprocess &&
+        options.emit != EmitKind::Preprocess && !script &&
         options.dependency_mode != DependencyMode::Only) {
         diagnostics.command_error(
             "code generation for " + std::string(architecture) +
             " is not implemented: for target '" + options.target +
-            "', cc supports only -E, -M, and the --print-* queries");
+            "', cc supports only -E, -M, scripts, and the --print-* queries");
         return 1;
     }
     if (options.debug_info && (options.emit == EmitKind::LlvmTextDebug ||
@@ -1187,356 +1297,474 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
                 caller, locals, options, *subtarget, diagnostics);
         };
     };
-    Program program;
-    program.canonical_callable_abi = canonical_abi;
-    program.abi_named_type = [&](std::string_view abi_name, std::string_view type_name)
-        -> std::optional<BuiltinType> {
-        const auto* abi = find_abi(*target, abi_name, options.target);
-        if (!abi) return std::nullopt;
-        for (const auto& [name, kind] : abi->named_types)
-            if (name == type_name) return kind;
-        return std::nullopt;
-    };
-    program.address_bits = subtarget->abi_info().address_bits;
-    if (options.constructor_table) program.constructor_abi = options.constructor_table->abi;
-    if (options.destructor_table) program.destructor_abi = options.destructor_table->abi;
-    program.evaluation_limits = {
-        options.eval_byte_limit, options.eval_memory_limit,
-        options.eval_step_limit, options.eval_depth_limit,
-        options.generic_instance_limit, options.generic_depth_limit,
-        options.eval_opportunistic_step_limit};
-    program.evaluation_layout = {
-        target->data_layout.byte_order == ByteOrder::Big
-            ? EvaluationByteOrder::Big : EvaluationByteOrder::Little,
-        subtarget->abi_info().natural_alignment_limit != 0
-            ? subtarget->abi_info().natural_alignment_limit
-            : target->data_layout.natural_alignment_limit,
-        target->data_layout.f80_storage_bytes,
-        target->data_layout.f80_alignment,
-        target->data_layout.code_addresses,
-        options.wrapv,
-        options.floating_environment,
-        subtarget->nan_encoding()};
-    // Macro execution precedes source declarations. Scalar layout queries
-    // nevertheless use the same target-owned context as later required folds.
-    auto macro_layout = hir::build_constant_context(program, options, *target, diagnostics);
-    const LayoutQuery macro_size = [&](const TypePtr& type) {
-        return hir::layout_size(macro_layout, macro_layout.intern_type(type), *target);
-    };
-    const LayoutQuery macro_align = [&](const TypePtr& type) {
-        return hir::layout_alignment(macro_layout, macro_layout.intern_type(type), *target);
-    };
-    std::vector<const SourceFile*> compilation_units;
-    for (const auto* source : preprocessed_sources) {
-        auto sections = split_source_units(sources, *source);
-        compilation_units.insert(compilation_units.end(), sections.begin(), sections.end());
+
+    // The groups, in the order of their first inputs. Each is a compilation
+    // group of its own; their sections share one object.
+    std::vector<std::unique_ptr<CompilationGroup>> groups;
+    std::vector<std::string> unit_names;
+    for (std::size_t input = 0; input < preprocessed_sources.size(); ++input) {
+        const auto& name = options.input_groups[input];
+        auto found = std::find_if(groups.begin(), groups.end(),
+                                  [&](const auto& group) { return group->name == name; });
+        if (found == groups.end()) {
+            groups.push_back(std::make_unique<CompilationGroup>());
+            groups.back()->name = name;
+            found = std::prev(groups.end());
+        }
+        for (const auto* unit : split_source_units(sources, *preprocessed_sources[input])) {
+            (*found)->units.push_back(unit);
+            unit_names.push_back(unit->source_unit_at(1));
+        }
     }
-    for (const auto* unit : compilation_units)
-        program.source_units.push_back(unit->source_unit_at(1));
-    const auto group_definitions = std::make_shared<GroupTypeDefinitions>();
-    for (const auto* preprocessed_source : compilation_units) {
-        auto tokens = Lexer(*preprocessed_source, diagnostics).lex();
-        // One expansion path for every source unit. An unused syntax
-        // declaration cannot change procedural token-splice semantics.
-        // Parser-driven exposure keeps nested raw input behind its owner.
-        if (!validate_embeds(*preprocessed_source, diagnostics)) return 1;
-        std::shared_ptr<SyntaxExecution> execution;
-        for (std::size_t at = 0; at < tokens.size(); ++at) {
-            const bool invocation = at + 2 < tokens.size() &&
-                tokens[at].kind == TokenKind::Identifier &&
-                !is_reserved_identifier(tokens[at].text) && tokens[at + 1].is("!") &&
-                (tokens[at + 2].is("(") || tokens[at + 2].is("[") || tokens[at + 2].is("{"));
-            // A role attribute list begins with "[["; starting the head scan
-            // at every token would be quadratic in a long statement.
-            if (!tokens[at].is("syntax") && !invocation &&
-                !(tokens[at].is("[[") && expansion_function_head(tokens, at))) continue;
-            // Ordinary units need no expansion environment or meta budget.
-            // This scan only enables the engine; it registers nothing.
-            execution = std::make_shared<SyntaxExecution>(sources, diagnostics,
-                program.address_bits, macro_size, macro_align,
-                program.evaluation_limits, program.evaluation_layout,
-                install_expansion_evaluation, options.mangling, canonical_abi);
-            break;
-        }
-        if (diagnostics.errors() != 0) return 1;
-        Parser parser(std::move(tokens), diagnostics, std::move(execution),
-                      program.address_bits);
-        parser.share_group_definitions(group_definitions, preprocessed_source->source_unit_at(1));
-        auto unit = parser.parse();
-        for (auto& record : unit.records) {
-            if (!record.repeated) program.records.push_back(std::move(record));
-        }
-        for (auto& enumeration : unit.enumerations) {
-            program.enumerations.push_back(std::move(enumeration));
-        }
-        for (auto& assertion : unit.static_assertions) {
-            program.static_assertions.push_back(std::move(assertion));
-        }
-        for (auto& type : unit.required_types) program.required_types.push_back(std::move(type));
-        for (auto& label : unit.global_labels) {
-            program.global_labels.push_back(std::move(label));
-        }
-        for (auto& function : unit.functions) program.functions.push_back(std::move(function));
-        for (auto& object : unit.objects) program.objects.push_back(std::move(object));
+    std::uint32_t named_groups = 0;
+    for (auto& group : groups) {
+        group->options = options;
+        group->options.group = group->name;
+        if (group->name.empty()) continue;
+        group->options.group_sections = std::make_shared<GroupSections>();
+        group->options.group_sections->unique = ++named_groups;
     }
-    if (diagnostics.errors() != 0) return 1;
-    // The checkers that $::format names are Cross source built into cc. While
-    // -Wformat, which controls them, is on, a declaration that names one adds
-    // that source as one more unit.
-    if (diagnostics.enabled(Warning::Format) &&
-        std::any_of(program.functions.begin(), program.functions.end(), [](const auto& function) {
-            return std::any_of(function->attributes.begin(), function->attributes.end(),
-                [](const Attribute& attribute) {
-                    return attribute.name == "check" && attribute.arguments.size() == 1 &&
-                        attribute.arguments.front().starts_with("$::format::");
-                });
-        })) {
-        const std::string text = "namespace implementation {\n" + shipped_checker_source() + "}\n";
-        const auto* library = sources.add("shipped:format.x", text);
-        auto tokens = Lexer(*library, diagnostics).lex();
-        auto identity = std::make_shared<FreshIdentifier>();
-        identity->expansion = sources.next_expansion();
-        identity->prefix = std::string(tokens[1].text);
-        identity->source_unit = library->source_unit_at(1);
-        auto origin = token_origin(tokens[1].location);
-        origin.fresh = identity;
-        // A private namespace uses the same identity as a source gensym.
-        library = sources.add("shipped:format.x", text, {},
-            {{tokens[1].location.offset, tokens[1].location.offset + tokens[1].text.size(), origin}});
-        tokens = Lexer(*library, diagnostics).lex();
-        program.checker_library_namespace = std::move(identity);
-        Parser parser(std::move(tokens), diagnostics,
-                      std::make_shared<SyntaxExecution>(sources, diagnostics,
-                          program.address_bits, macro_size, macro_align,
-                          program.evaluation_limits, program.evaluation_layout,
-                          install_expansion_evaluation, options.mangling, canonical_abi),
-                      program.address_bits);
-        program.checker_library_unit = library->source_unit_at(1);
-        parser.share_group_definitions(group_definitions, program.checker_library_unit);
-        auto unit = parser.parse();
-        for (auto& record : unit.records) program.records.push_back(std::move(record));
-        for (auto& enumeration : unit.enumerations) program.enumerations.push_back(std::move(enumeration));
-        for (auto& function : unit.functions) program.functions.push_back(std::move(function));
-        for (auto& object : unit.objects) program.objects.push_back(std::move(object));
-        program.source_units.push_back(program.checker_library_unit);
-        if (diagnostics.errors() != 0) return 1;
-    }
-    if (!hir::validate_source_address_spaces(
-            program, options, *target, diagnostics)) return 1;
-    if (options.verbose) std::cerr << "cc: expanding generics and compile-time evaluation\n";
-    const GenericPointerResolver pointer_resolver =
-        [&](std::unique_ptr<Expr>& expression, const TypePtr& destination,
-            const FunctionDecl* caller, std::span<const NameKey> locals) {
-            return data::normalize_generic_pointer_async(program, expression, destination,
-                caller, locals, options, *subtarget, diagnostics);
-        };
-    program.evaluation_pointer_resolver = [&](std::unique_ptr<Expr>& expression,
-        const TypePtr& destination, const FunctionDecl* caller, std::span<const NameKey> locals) -> ContinuationTask<bool> {
-        // An automatic attempt may defer to runtime without speculative diagnostics.
-        std::ostringstream output;
-        Diagnostics quiet(output);
-        co_return co_await data::normalize_generic_pointer_async(program, expression, destination,
-            caller, locals, options, *subtarget, quiet);
-    };
-    install_early_evaluation_layout(program, options, target, *subtarget);
-    const EvaluationLayoutInstaller install_layout = [&](Program& current) {
-        auto layout = std::make_shared<hir::Module>(
-            hir::build_record_layout_context(current, options, *target, diagnostics));
-        if (diagnostics.errors() != 0) return;
-        auto completed = std::make_shared<CompletedEvaluationLayoutView>();
-        install_evaluation_layout_queries(current, target, *subtarget, [&, layout, completed](
-            TypePtr type, EvaluationLayoutKind kind = EvaluationLayoutKind::Complete) -> ContinuationTask<std::shared_ptr<hir::Module>> {
-            const auto prepare = current.evaluation_prepare_layout;
-            if (prepare && !(co_await prepare.async(type, kind))) co_return nullptr;
-            // Published records use the settled view. A separate completed
-            // demand-driven view is reusable only in its exact private scope.
-            if (hir::layout_view_covers(*layout, current, type)) co_return layout;
-            if (const auto cached = completed->find(current, type)) co_return cached;
-            std::ostringstream output;
-            Diagnostics quiet(output);
-            auto seed = completed->seed(current);
-            const bool extended = seed.has_value();
-            auto required = std::make_shared<hir::Module>(co_await hir::build_required_layout_context_async(
-                current, options, *target, quiet, type, kind, std::move(seed).value_or(hir::Module{}), completed->proofs));
-            if (quiet.errors()) co_return nullptr;
-            completed->retain(current, type, required, extended);
-            co_return required;
-        });
-    };
-    if (!expand_semantics(program, diagnostics, options.evaluate_calls,
-                          options.mangling, options.abi, pointer_resolver,
-                          canonical_abi, install_layout)) return 1;
-    const auto* backend = target_backend_for(*target);
-    if (options.verbose) std::cerr << "cc: building HIR\n";
-    auto hir_module = hir::build(program, options, *target, diagnostics);
-    if (diagnostics.errors() != 0) return 1;
-    const LayoutQuery size_of = [&](const TypePtr& type) {
-        return hir::layout_size(hir_module, hir_module.intern_type(type),
-                                *target);
-    };
-    const LayoutQuery align_of = [&](const TypePtr& type) {
-        return hir::layout_alignment(
-            hir_module, hir_module.intern_type(type), *target);
-    };
-    if (!finalize_target_constants(program, diagnostics, size_of, align_of)) {
+    if (named_groups != 0 && !script && subtarget->object_format() != ObjectFormat::Elf) {
+        diagnostics.command_error("compilation groups in one output require an ELF target");
         return 1;
     }
-    if (options.verbose) {
-        std::cerr << "cc: validating target HIR and ABI contracts\n";
-    }
-    // Continue into body lowering after target-HIR diagnostics so independent
-    // function-body errors can be reported in the same invocation.
-    (void)backend->validate_hir(
-        hir_module, *subtarget, options, diagnostics);
-    if (options.verbose) std::cerr << "cc: lowering static data IR\n";
-    auto data_module = data::lower(hir_module, *subtarget, diagnostics);
-    data::place_data_bases(hir_module, data_module, options);
-    if (options.verbose) std::cerr << "cc: lowering raw MIR\n";
-    auto raw_mir = backend->lower_raw(
-        hir_module, *subtarget, diagnostics);
-    if (options.verbose) std::cerr << "cc: lowering managed SSA MIR\n";
-    auto managed_mir = mir::lower_managed(
-        hir_module, *subtarget, options, diagnostics);
-    if (diagnostics.errors() != 0) return 1;
-    mir::optimize(
-        managed_mir, hir_module, *subtarget, options, diagnostics,
-        &data_module);
-    if (!mir::verify(managed_mir, hir_module, diagnostics)) return 1;
-    if (options.verbose) {
-        std::cerr << "cc: validating target ABI plans and managed legality\n";
-    }
-    if (!backend->prepare_managed(
-            managed_mir, hir_module, *subtarget, options, diagnostics)) {
+    if (groups.size() > 1 && options.debug_info) {
+        diagnostics.command_error("-g is not implemented for several compilation groups");
         return 1;
     }
-    mir::discard_unreferenced_functions(managed_mir, hir_module, data_module);
-    // A discarded initializer may have named the only references to
-    // functions, and a discarded function to objects.
-    while (options.ipa_reference_addressable &&
-           mir::discard_write_only_objects(managed_mir, hir_module,
-                                           data_module, raw_mir, options)) {
-        mir::discard_unreferenced_functions(managed_mir, hir_module,
-                                            data_module);
-    }
-    if (!mir::check_patch_owners(managed_mir, hir_module, diagnostics)) return 1;
-    if (options.verbose) std::cerr << "cc: emitting raw machine assembly\n";
-    native::DebugInfo debug(options, hir_module, managed_mir,
-                            program.enumerations, *subtarget);
-    auto raw_assembly = backend->emit_raw_assembly_with_debug(
-        raw_mir, managed_mir, hir_module, *subtarget, options, debug,
-        diagnostics);
-    if (diagnostics.errors() != 0) return 1;
-    const codegen::ModuleView patch_data_module{
-        hir_module, data_module, managed_mir, raw_mir, raw_assembly};
-    raw_assembly.module_assembly += native::emit_patch_data_assembly(
-        patch_data_module, *subtarget, options, diagnostics);
-    if (diagnostics.errors() != 0) return 1;
-    const codegen::ModuleView codegen_module{
-        hir_module, data_module, managed_mir, raw_mir, raw_assembly};
-    if (!codegen::verify(codegen_module, diagnostics)) return 1;
-    if (!codegen_module.fully_lowered()) {
-        diagnose_codegen_ownership_gaps(hir_module, diagnostics);
+    if ((named_groups != 0 || groups.size() > 1) && (options.emit == EmitKind::LlvmTextDebug ||
+                                                     options.emit == EmitKind::GimpleTextDebug ||
+                                                     options.emit == EmitKind::GimpleRtlTextDebug)) {
+        diagnostics.command_error("-emit-llvm and -emit-gimple do not implement compilation groups");
         return 1;
     }
 
-    const auto output = options.output.value_or(default_output(options));
-    if (options.emit == EmitKind::LlvmTextDebug) {
+    // $::io::write: standard output at once, a declared output when the
+    // command succeeds.
+    std::unordered_map<std::string, std::string> written;
+    const auto write_named = [&](std::string_view name, std::string_view bytes, std::string& error) {
+        if (name == "-") return write_output("-", bytes, error);
+        if (std::none_of(options.named_outputs.begin(), options.named_outputs.end(),
+                         [&](const auto& output) { return output.first == name; })) {
+            error = "output '" + std::string(name) + "' is not declared; declare it with -o " +
+                    std::string(name) + "=FILE";
+            return false;
+        }
+        written[std::string(name)] += bytes;
+        return true;
+    };
+    const auto write_named_outputs = [&] {
+        if (diagnostics.errors() != 0) return;
+        for (const auto& [name, file] : options.named_outputs) {
+            std::string error;
+            if (!write_file(file, written[name], error)) diagnostics.command_error(error);
+        }
+    };
+
+    // Parses, expands, and lays out one group, through its static assertions.
+    const auto analyze = [&](CompilationGroup& group) {
+        auto& program = group.program;
+        const auto& group_options = group.options;
+        program.canonical_callable_abi = canonical_abi;
+        program.abi_named_type = [&](std::string_view abi_name, std::string_view type_name)
+            -> std::optional<BuiltinType> {
+            const auto* abi = find_abi(*target, abi_name, options.target);
+            if (!abi) return std::nullopt;
+            for (const auto& [name, kind] : abi->named_types)
+                if (name == type_name) return kind;
+            return std::nullopt;
+        };
+        program.evaluation_write = write_named;
+        program.address_bits = subtarget->abi_info().address_bits;
+        if (options.constructor_table) program.constructor_abi = options.constructor_table->abi;
+        if (options.destructor_table) program.destructor_abi = options.destructor_table->abi;
+        program.evaluation_limits = {
+            options.eval_byte_limit, options.eval_memory_limit,
+            options.eval_step_limit, options.eval_depth_limit,
+            options.generic_instance_limit, options.generic_depth_limit,
+            options.eval_opportunistic_step_limit};
+        program.evaluation_layout = {
+            target->data_layout.byte_order == ByteOrder::Big
+                ? EvaluationByteOrder::Big : EvaluationByteOrder::Little,
+            subtarget->abi_info().natural_alignment_limit != 0
+                ? subtarget->abi_info().natural_alignment_limit
+                : target->data_layout.natural_alignment_limit,
+            target->data_layout.f80_storage_bytes,
+            target->data_layout.f80_alignment,
+            target->data_layout.code_addresses,
+            options.wrapv,
+            options.floating_environment,
+            subtarget->nan_encoding()};
+        // Macro execution precedes source declarations. Scalar layout queries
+        // nevertheless use the same target-owned context as later required folds.
+        group.macro_layout = hir::build_constant_context(program, group_options, *target, diagnostics);
+        group.macro_size = [&group, target](const TypePtr& type) {
+            return hir::layout_size(*group.macro_layout, group.macro_layout->intern_type(type), *target);
+        };
+        group.macro_align = [&group, target](const TypePtr& type) {
+            return hir::layout_alignment(*group.macro_layout, group.macro_layout->intern_type(type), *target);
+        };
+        // Units order emission by their command-line positions in every group.
+        program.source_units = unit_names;
+        const auto group_definitions = std::make_shared<GroupTypeDefinitions>();
+        for (const auto* preprocessed_source : group.units) {
+            auto tokens = Lexer(*preprocessed_source, diagnostics).lex();
+            // One expansion path for every source unit. An unused syntax
+            // declaration cannot change procedural token-splice semantics.
+            // Parser-driven exposure keeps nested raw input behind its owner.
+            if (!validate_embeds(*preprocessed_source, diagnostics)) return false;
+            std::shared_ptr<SyntaxExecution> execution;
+            for (std::size_t at = 0; at < tokens.size(); ++at) {
+                const bool invocation = at + 2 < tokens.size() &&
+                    tokens[at].kind == TokenKind::Identifier &&
+                    !is_reserved_identifier(tokens[at].text) && tokens[at + 1].is("!") &&
+                    (tokens[at + 2].is("(") || tokens[at + 2].is("[") || tokens[at + 2].is("{"));
+                // A role attribute list begins with "[["; starting the head scan
+                // at every token would be quadratic in a long statement.
+                if (!tokens[at].is("syntax") && !invocation &&
+                    !(tokens[at].is("[[") && expansion_function_head(tokens, at))) continue;
+                // Ordinary units need no expansion environment or meta budget.
+                // This scan only enables the engine; it registers nothing.
+                execution = std::make_shared<SyntaxExecution>(sources, diagnostics,
+                    program.address_bits, group.macro_size, group.macro_align,
+                    program.evaluation_limits, program.evaluation_layout,
+                    install_expansion_evaluation, options.mangling, canonical_abi);
+                break;
+            }
+            if (diagnostics.errors() != 0) return false;
+            Parser parser(std::move(tokens), diagnostics, std::move(execution),
+                          program.address_bits);
+            parser.share_group_definitions(group_definitions, preprocessed_source->source_unit_at(1));
+            auto unit = parser.parse();
+            for (auto& record : unit.records) {
+                if (!record.repeated) program.records.push_back(std::move(record));
+            }
+            for (auto& enumeration : unit.enumerations) {
+                program.enumerations.push_back(std::move(enumeration));
+            }
+            for (auto& assertion : unit.static_assertions) {
+                program.static_assertions.push_back(std::move(assertion));
+            }
+            for (auto& item : unit.eval_items) program.eval_items.push_back(std::move(item));
+            for (auto& type : unit.required_types) program.required_types.push_back(std::move(type));
+            for (auto& label : unit.global_labels) {
+                program.global_labels.push_back(std::move(label));
+            }
+            for (auto& function : unit.functions) program.functions.push_back(std::move(function));
+            for (auto& object : unit.objects) program.objects.push_back(std::move(object));
+        }
+        if (diagnostics.errors() != 0) return false;
+        // The checkers that $::format names are Cross source built into cc. While
+        // -Wformat, which controls them, is on, a declaration that names one adds
+        // that source as one more unit.
+        if (diagnostics.enabled(Warning::Format) &&
+            std::any_of(program.functions.begin(), program.functions.end(), [](const auto& function) {
+                return std::any_of(function->attributes.begin(), function->attributes.end(),
+                    [](const Attribute& attribute) {
+                        return attribute.name == "check" && attribute.arguments.size() == 1 &&
+                            attribute.arguments.front().starts_with("$::format::");
+                    });
+            })) {
+            const std::string text = "namespace implementation {\n" + shipped_checker_source() + "}\n";
+            const auto* library = sources.add("shipped:format.x", text);
+            auto tokens = Lexer(*library, diagnostics).lex();
+            auto identity = std::make_shared<FreshIdentifier>();
+            identity->expansion = sources.next_expansion();
+            identity->prefix = std::string(tokens[1].text);
+            identity->source_unit = library->source_unit_at(1);
+            auto origin = token_origin(tokens[1].location);
+            origin.fresh = identity;
+            // A private namespace uses the same identity as a source gensym.
+            library = sources.add("shipped:format.x", text, {},
+                {{tokens[1].location.offset, tokens[1].location.offset + tokens[1].text.size(), origin}});
+            tokens = Lexer(*library, diagnostics).lex();
+            program.checker_library_namespace = std::move(identity);
+            Parser parser(std::move(tokens), diagnostics,
+                          std::make_shared<SyntaxExecution>(sources, diagnostics,
+                              program.address_bits, group.macro_size, group.macro_align,
+                              program.evaluation_limits, program.evaluation_layout,
+                              install_expansion_evaluation, options.mangling, canonical_abi),
+                          program.address_bits);
+            program.checker_library_unit = library->source_unit_at(1);
+            parser.share_group_definitions(group_definitions, program.checker_library_unit);
+            auto unit = parser.parse();
+            for (auto& record : unit.records) program.records.push_back(std::move(record));
+            for (auto& enumeration : unit.enumerations) program.enumerations.push_back(std::move(enumeration));
+            for (auto& function : unit.functions) program.functions.push_back(std::move(function));
+            for (auto& object : unit.objects) program.objects.push_back(std::move(object));
+            program.source_units.push_back(program.checker_library_unit);
+            if (diagnostics.errors() != 0) return false;
+        }
+        if (!hir::validate_source_address_spaces(
+                program, group_options, *target, diagnostics)) return false;
+        if (options.verbose) std::cerr << "cc: expanding generics and compile-time evaluation\n";
+        group.pointer_resolver =
+            [&](std::unique_ptr<Expr>& expression, const TypePtr& destination,
+                const FunctionDecl* caller, std::span<const NameKey> locals) {
+                return data::normalize_generic_pointer_async(program, expression, destination,
+                    caller, locals, group_options, *subtarget, diagnostics);
+            };
+        program.evaluation_pointer_resolver = [&](std::unique_ptr<Expr>& expression,
+            const TypePtr& destination, const FunctionDecl* caller, std::span<const NameKey> locals) -> ContinuationTask<bool> {
+            // An automatic attempt may defer to runtime without speculative diagnostics.
+            std::ostringstream output;
+            Diagnostics quiet(output);
+            co_return co_await data::normalize_generic_pointer_async(program, expression, destination,
+                caller, locals, group_options, *subtarget, quiet);
+        };
+        install_early_evaluation_layout(program, group_options, target, *subtarget);
+        group.install_layout = [&](Program& current) {
+            auto layout = std::make_shared<hir::Module>(
+                hir::build_record_layout_context(current, group_options, *target, diagnostics));
+            if (diagnostics.errors() != 0) return;
+            auto completed = std::make_shared<CompletedEvaluationLayoutView>();
+            install_evaluation_layout_queries(current, target, *subtarget, [&, layout, completed](
+                TypePtr type, EvaluationLayoutKind kind = EvaluationLayoutKind::Complete) -> ContinuationTask<std::shared_ptr<hir::Module>> {
+                const auto prepare = current.evaluation_prepare_layout;
+                if (prepare && !(co_await prepare.async(type, kind))) co_return nullptr;
+                // Published records use the settled view. A separate completed
+                // demand-driven view is reusable only in its exact private scope.
+                if (hir::layout_view_covers(*layout, current, type)) co_return layout;
+                if (const auto cached = completed->find(current, type)) co_return cached;
+                std::ostringstream output;
+                Diagnostics quiet(output);
+                auto seed = completed->seed(current);
+                const bool extended = seed.has_value();
+                auto required = std::make_shared<hir::Module>(co_await hir::build_required_layout_context_async(
+                    current, group_options, *target, quiet, type, kind, std::move(seed).value_or(hir::Module{}), completed->proofs));
+                if (quiet.errors()) co_return nullptr;
+                completed->retain(current, type, required, extended);
+                co_return required;
+            });
+        };
+        if (!expand_semantics(program, diagnostics, options.evaluate_calls,
+                              options.mangling, options.abi, group.pointer_resolver,
+                              canonical_abi, group.install_layout)) return false;
+        if (options.verbose) std::cerr << "cc: building HIR\n";
+        group.hir = hir::build(program, group_options, *target, diagnostics);
+        if (diagnostics.errors() != 0) return false;
+        group.size_of = [&group, target](const TypePtr& type) {
+            return hir::layout_size(*group.hir, group.hir->intern_type(type), *target);
+        };
+        group.align_of = [&group, target](const TypePtr& type) {
+            return hir::layout_alignment(*group.hir, group.hir->intern_type(type), *target);
+        };
+        return finalize_target_constants(program, diagnostics, group.size_of, group.align_of);
+    };
+
+    // Lowers one analyzed group to target assembly: its module directives
+    // and its code and data.
+    const auto generate = [&](CompilationGroup& group, std::string& header,
+                              std::string& body, std::string& stack_usage) {
+        auto& hir_module = *group.hir;
+        const auto& group_options = group.options;
+        const auto* backend = target_backend_for(*target);
+        if (options.verbose) {
+            std::cerr << "cc: validating target HIR and ABI contracts\n";
+        }
+        // Continue into body lowering after target-HIR diagnostics so independent
+        // function-body errors can be reported in the same invocation.
+        (void)backend->validate_hir(
+            hir_module, *subtarget, group_options, diagnostics);
+        if (options.verbose) std::cerr << "cc: lowering static data IR\n";
+        auto data_module = data::lower(hir_module, *subtarget, diagnostics);
+        data::place_data_bases(hir_module, data_module, group_options);
+        if (options.verbose) std::cerr << "cc: lowering raw MIR\n";
+        auto raw_mir = backend->lower_raw(
+            hir_module, *subtarget, diagnostics);
+        if (options.verbose) std::cerr << "cc: lowering managed SSA MIR\n";
+        auto managed_mir = mir::lower_managed(
+            hir_module, *subtarget, group_options, diagnostics);
+        if (diagnostics.errors() != 0) return false;
+        mir::optimize(
+            managed_mir, hir_module, *subtarget, group_options, diagnostics,
+            &data_module);
+        if (!mir::verify(managed_mir, hir_module, diagnostics)) return false;
+        if (options.verbose) {
+            std::cerr << "cc: validating target ABI plans and managed legality\n";
+        }
+        if (!backend->prepare_managed(
+                managed_mir, hir_module, *subtarget, group_options, diagnostics)) {
+            return false;
+        }
+        mir::discard_unreferenced_functions(managed_mir, hir_module, data_module);
+        // A discarded initializer may have named the only references to
+        // functions, and a discarded function to objects.
+        while (options.ipa_reference_addressable &&
+               mir::discard_write_only_objects(managed_mir, hir_module,
+                                               data_module, raw_mir, group_options)) {
+            mir::discard_unreferenced_functions(managed_mir, hir_module,
+                                                data_module);
+        }
+        if (!mir::check_patch_owners(managed_mir, hir_module, diagnostics)) return false;
+        if (options.verbose) std::cerr << "cc: emitting raw machine assembly\n";
+        native::DebugInfo debug(group_options, hir_module, managed_mir,
+                                group.program.enumerations, *subtarget);
+        auto raw_assembly = backend->emit_raw_assembly_with_debug(
+            raw_mir, managed_mir, hir_module, *subtarget, group_options, debug,
+            diagnostics);
+        if (diagnostics.errors() != 0) return false;
+        const codegen::ModuleView patch_data_module{
+            hir_module, data_module, managed_mir, raw_mir, raw_assembly};
+        raw_assembly.module_assembly += native::emit_patch_data_assembly(
+            patch_data_module, *subtarget, group_options, diagnostics);
+        if (diagnostics.errors() != 0) return false;
+        const codegen::ModuleView codegen_module{
+            hir_module, data_module, managed_mir, raw_mir, raw_assembly};
+        if (!codegen::verify(codegen_module, diagnostics)) return false;
+        if (!codegen_module.fully_lowered()) {
+            diagnose_codegen_ownership_gaps(hir_module, diagnostics);
+            return false;
+        }
+
+        if (options.emit == EmitKind::LlvmTextDebug) {
 #if CROSS_ENABLE_LLVM_TEXT
-        if (options.verbose) {
-            std::cerr << "cc: serializing debug/compatibility LLVM IR\n";
-        }
-        debug::LlvmTextSerializer serializer(options, diagnostics);
-        const auto ir = serializer.serialize(codegen_module);
-        if (diagnostics.errors() != 0) return 1;
-        std::string error;
-        if (!write_output(output, ir, error)) diagnostics.command_error(error);
+            if (options.verbose) {
+                std::cerr << "cc: serializing debug/compatibility LLVM IR\n";
+            }
+            debug::LlvmTextSerializer serializer(group_options, diagnostics);
+            body = serializer.serialize(codegen_module);
 #else
-        diagnostics.command_error(
-            "LLVM text serialization is unavailable in this build; "
-            "configure with -DCROSS_ENABLE_LLVM_TEXT=ON");
+            diagnostics.command_error(
+                "LLVM text serialization is unavailable in this build; "
+                "configure with -DCROSS_ENABLE_LLVM_TEXT=ON");
 #endif
-    } else if (options.emit == EmitKind::GimpleTextDebug ||
-               options.emit == EmitKind::GimpleRtlTextDebug) {
+            return diagnostics.errors() == 0;
+        }
+        if (options.emit == EmitKind::GimpleTextDebug ||
+            options.emit == EmitKind::GimpleRtlTextDebug) {
 #if CROSS_ENABLE_GCC_GIMPLE_TEXT
-        if (options.verbose) {
-            std::cerr << "cc: serializing GCC GIMPLE backend-validation input\n";
-        }
-        const auto start = options.emit == EmitKind::GimpleRtlTextDebug
-            ? debug::GimpleStart::Rtl
-            : debug::GimpleStart::Gimple;
-        debug::GimpleTextSerializer serializer(options, diagnostics, start);
-        const auto source = serializer.serialize(codegen_module);
-        if (diagnostics.errors() != 0) return 1;
-        std::string error;
-        if (!write_output(output, source, error)) diagnostics.command_error(error);
+            if (options.verbose) {
+                std::cerr << "cc: serializing GCC GIMPLE backend-validation input\n";
+            }
+            const auto start = options.emit == EmitKind::GimpleRtlTextDebug
+                ? debug::GimpleStart::Rtl
+                : debug::GimpleStart::Gimple;
+            debug::GimpleTextSerializer serializer(group_options, diagnostics, start);
+            body = serializer.serialize(codegen_module);
 #else
-        diagnostics.command_error(
-            "GCC GIMPLE serialization is unavailable in this build; "
-            "configure with -DCROSS_ENABLE_GCC_GIMPLE_TEXT=ON");
+            diagnostics.command_error(
+                "GCC GIMPLE serialization is unavailable in this build; "
+                "configure with -DCROSS_ENABLE_GCC_GIMPLE_TEXT=ON");
 #endif
-    } else {
+            return diagnostics.errors() == 0;
+        }
         if (options.verbose) {
             std::cerr << "cc: selecting native " << backend->architecture()
                       << " Machine IR and emitting target assembly\n";
         }
         auto managed = backend->emit_managed_assembly(
-            managed_mir, hir_module, *subtarget, options, debug, diagnostics);
+            managed_mir, hir_module, *subtarget, group_options, debug, diagnostics);
         auto functions = std::move(managed.functions);
         functions.insert(functions.end(), raw_assembly.functions.begin(),
                          raw_assembly.functions.end());
-        if (options.stack_usage && diagnostics.errors() == 0) {
+        if (options.stack_usage && diagnostics.errors() == 0)
+            stack_usage += native::stack_usage_report(hir_module, group_options, functions);
+        header = std::move(managed.header);
+        body = debug.finish(native::emit_module_assembly(codegen_module, std::move(functions),
+                                                         *subtarget, group_options, diagnostics));
+        return diagnostics.errors() == 0;
+    };
+
+    for (auto& group : groups)
+        if (!analyze(*group)) return 1;
+    if (groups.size() > 1 && !check_group_symbols(groups, diagnostics)) return 1;
+
+    // $::eval items run in command-line order of their units, then in
+    // source order.
+    std::unordered_map<std::string_view, std::size_t> positions;
+    for (const auto& name : unit_names) positions.emplace(name, positions.size());
+    struct Item { std::size_t position; CompilationGroup* group; std::size_t index; };
+    std::vector<Item> items;
+    for (auto& group : groups) {
+        for (std::size_t index = 0; index < group->program.eval_items.size(); ++index) {
+            const auto location = group->program.eval_items[index].location;
+            const auto found = location.file
+                ? positions.find(location.file->source_unit_at(location.line)) : positions.end();
+            items.push_back({found == positions.end() ? positions.size() : found->second,
+                             group.get(), index});
+        }
+    }
+    std::stable_sort(items.begin(), items.end(),
+                     [](const Item& left, const Item& right) { return left.position < right.position; });
+    for (const auto& item : items)
+        if (!run_eval_item(item.group->program, item.index, diagnostics,
+                           item.group->size_of, item.group->align_of)) return 1;
+    if (script) {
+        write_named_outputs();
+        return diagnostics.errors() == 0 ? 0 : 1;
+    }
+
+    std::string header;
+    std::string assembly;
+    std::string stack_usage;
+    for (std::size_t index = 0; index < groups.size(); ++index) {
+        std::string group_header;
+        std::string body;
+        if (!generate(*groups[index], group_header, body, stack_usage)) return 1;
+        // Every group's module directives are the same; they precede all code.
+        if (index == 0) header = std::move(group_header);
+        if (const auto& sections = groups[index]->options.group_sections)
+            assembly += group_preamble(*sections);
+        assembly += body;
+    }
+    if (named_groups != 0) assembly += group_table(groups, subtarget->abi_info().address_bits / 8);
+    assembly = std::move(header) + std::move(assembly);
+
+    const auto output = options.output.value_or(default_output(options));
+    if (options.emit == EmitKind::LlvmTextDebug || options.emit == EmitKind::GimpleTextDebug ||
+        options.emit == EmitKind::GimpleRtlTextDebug) {
+        std::string error;
+        if (!write_output(output, assembly, error)) diagnostics.command_error(error);
+        write_named_outputs();
+        return diagnostics.errors() == 0 ? 0 : 1;
+    }
+    if (options.stack_usage) {
+        std::string error;
+        if (!write_file(output_file(options).replace_extension(".su"), stack_usage, error))
+            diagnostics.command_error(error);
+    }
+    if (subtarget->object_format() == ObjectFormat::MachO) {
+        assembly += ".subsections_via_symbols\n";
+    }
+    if (diagnostics.errors() != 0) return 1;
+    if (options.emit == EmitKind::Assembly) {
+        std::string error;
+        if (!write_output(output, assembly, error)) {
+            diagnostics.command_error(error);
+        }
+    } else if (target->integrated_assembler) {
+        // The target's own assembler reads the assembly in process;
+        // -save-temps keeps it beside the object.
+        auto listing = output;
+        listing.replace_extension(".s");
+        if (options.save_temps && listing != output) {
             std::string error;
-            if (!write_file(output_file(options).replace_extension(".su"),
-                            native::stack_usage_report(hir_module, options, functions),
+            if (!write_file(listing, assembly, error)) diagnostics.command_error(error);
+        }
+        if (options.verbose) {
+            std::cerr << "cc: assembling " << target_backend_for(*target)->architecture()
+                      << " assembly in process\n";
+        }
+        const auto* source = sources.add(listing, std::move(assembly));
+        assembler::Options assembler_options;
+        assembler_options.compiler_output = true;
+        const auto object = target->integrated_assembler(
+            {source}, *subtarget, assembler_options, sources, diagnostics);
+        if (object) {
+            std::string error;
+            if (!write_file(output,
+                            std::string_view(reinterpret_cast<const char*>(object->data()),
+                                             object->size()),
                             error)) {
                 diagnostics.command_error(error);
             }
         }
-        auto assembly = std::move(managed.header) +
-            native::emit_module_assembly(codegen_module, std::move(functions),
-                                         *subtarget, options, diagnostics);
-        assembly = debug.finish(std::move(assembly));
-        if (subtarget->object_format() == ObjectFormat::MachO) {
-            assembly += ".subsections_via_symbols\n";
-        }
-        if (diagnostics.errors() != 0) return 1;
-        if (options.emit == EmitKind::Assembly) {
-            std::string error;
-            if (!write_output(output, assembly, error)) {
-                diagnostics.command_error(error);
-            }
-        } else if (target->integrated_assembler) {
-            // The target's own assembler reads the assembly in process;
-            // -save-temps keeps it beside the object.
-            auto listing = output;
-            listing.replace_extension(".s");
-            if (options.save_temps && listing != output) {
-                std::string error;
-                if (!write_file(listing, assembly, error)) diagnostics.command_error(error);
-            }
-            if (options.verbose) {
-                std::cerr << "cc: assembling " << backend->architecture()
-                          << " assembly in process\n";
-            }
-            const auto* source = sources.add(listing, std::move(assembly));
-            assembler::Options assembler_options;
-            assembler_options.compiler_output = true;
-            const auto object = target->integrated_assembler(
-                {source}, *subtarget, assembler_options, sources, diagnostics);
-            if (object) {
-                std::string error;
-                if (!write_file(output,
-                                std::string_view(reinterpret_cast<const char*>(object->data()),
-                                                 object->size()),
-                                error)) {
-                    diagnostics.command_error(error);
-                }
-            }
-        } else {
-            diagnostics.command_error("target '" + options.target +
-                                      "' has no in-process assembler for object output");
-        }
+    } else {
+        diagnostics.command_error("target '" + options.target +
+                                  "' has no in-process assembler for object output");
     }
+    write_named_outputs();
     return diagnostics.errors() == 0 ? 0 : 1;
 }
 

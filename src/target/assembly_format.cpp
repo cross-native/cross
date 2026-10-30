@@ -142,7 +142,7 @@ std::optional<std::string> macho_directive(
 
 std::optional<std::string> assembly_section_directive(
     ObjectFormat format, const AssemblySectionRequest& request,
-    std::string& error) {
+    std::string& error, GroupSections* sections) {
     error.clear();
     if (request.name.empty()) {
         error = "section name cannot be empty";
@@ -150,17 +150,22 @@ std::optional<std::string> assembly_section_directive(
     }
     const bool grouped = !request.group.empty();
     switch (format) {
-    case ObjectFormat::Elf:
-        if (!grouped && !request.retain) {
+    case ObjectFormat::Elf: {
+        if (!grouped && !request.retain && !sections) {
             if (request.name == ".text") return ".text";
             if (request.name == ".data") return ".data";
             if (request.name == ".bss") return ".bss";
         }
-        return ".section " + quoted(request.name) + ",\"" +
+        auto directive = ".section " + quoted(request.name) + ",\"" +
                elf_flags(request) + (grouped ? "G" : "") + "\"," +
                std::string(elf_type(request)) +
                (grouped ? ',' + std::string(request.group) + ",comdat"
                         : std::string{});
+        if (!sections) return directive;
+        directive += ",unique," + std::to_string(sections->unique);
+        if (sections->seen.insert(directive).second) sections->directives.push_back(directive);
+        return directive;
+    }
     case ObjectFormat::Coff:
         if (request.kind == AssemblySectionKind::ThreadData ||
             request.kind == AssemblySectionKind::ThreadZeroFill) {
@@ -192,7 +197,7 @@ std::optional<std::string> assembly_section_directive(
 
 std::optional<std::string> function_data_section_directive(
     ObjectFormat format, std::string_view link_name, bool own_section,
-    std::string_view group, std::string& error) {
+    std::string_view group, std::string& error, GroupSections* sections) {
     const std::string name =
         std::string(format == ObjectFormat::Coff ? ".rdata" : ".rodata") +
         (own_section ? (format == ObjectFormat::Coff ? "$" : ".") + std::string(link_name)
@@ -200,7 +205,7 @@ std::optional<std::string> function_data_section_directive(
     return assembly_section_directive(
         format, {name, AssemblySectionKind::ReadOnlyData, false, false,
                  own_section ? group : std::string_view{}, true},
-        error);
+        error, sections);
 }
 
 std::optional<std::string> assembly_symbol_directives(

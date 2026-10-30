@@ -125,7 +125,7 @@ public:
     RawLowerer(const hir::Module& hir_module, const Subtarget& subtarget,
                Diagnostics& diagnostics)
         : hir_(hir_module), subtarget_(subtarget), target_(subtarget.target()),
-          diagnostics_(diagnostics) {}
+          diagnostics_(diagnostics), next_patch_id_(hir_module.first_patch_identity) {}
 
     mir::RawModule run() {
         for (const auto& function : hir_.functions) {
@@ -4185,7 +4185,7 @@ private:
                       entity.retain || hir_.retained_code_sections.contains(section),
                       entity.mergeable ? std::string_view(symbol)
                                        : std::string_view{}},
-            section_error);
+            section_error, options_.group_sections.get());
         if (!directive) {
             diagnostics_.error(function.location, section_error);
             return;

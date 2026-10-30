@@ -99,6 +99,14 @@ bool trivial_dot_assignment(const script::Assignment& assignment) {
            value(*condition.operands[1], 0) && value(*choice.operands[2], 1);
 }
 
+// An image holds allocated bytes; empty sections, notes, and the target's
+// processor-specific metadata (MIPS .reginfo, .MIPS.abiflags) stay outside
+// images, as orphans of the ELF output.
+bool image_content(const InputSection& section) {
+    return section.alloc() && section.size != 0 && section.type != elf::sht_note &&
+           !(section.type >= 0x70000000U && section.type <= 0x7fffffffU);
+}
+
 } // namespace
 
 static bool matches_file(const script::InputPattern& pattern, const InputFile& file) {
@@ -222,7 +230,7 @@ bool Link::place_sections() {
     if (diagnostics_.errors() != 0) return false;
     std::vector<InputSection*> orphans;
     for (auto* section : candidates) {
-        if (!assigned.contains(section) && (!script_.images || !section->alloc())) orphans.push_back(section);
+        if (!assigned.contains(section) && (!script_.images || !image_content(*section))) orphans.push_back(section);
     }
     place_orphans(orphans);
     propagate_load_regions();
@@ -237,7 +245,7 @@ bool Link::check_unplaced() {
         }
     }
     for (const auto* section : included_sections()) {
-        if (section->alloc() && !placed.contains(section)) {
+        if (image_content(*section) && !placed.contains(section)) {
             diagnostics_.command_error(section->location(0) + ": allocated input section is not placed");
         }
     }

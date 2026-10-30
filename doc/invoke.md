@@ -1,14 +1,15 @@
 # Using cc, cpp, as, and ld
 
 ```text
-cc [options] input.x ...
+cc [options] [GROUP=]input.x ...
 cpp [options] input.x ...
 as [options] input.s ...
 ld [options] file ...
 ```
 
 `cc` preprocesses and compiles Cross source (`.x`) to assembly or object
-files. `cpp` only preprocesses, writing Cross to standard output or to `-o`.
+files, or runs it as a script ([Scripts](#scripts)). `cpp` only preprocesses,
+writing Cross to standard output or to `-o`.
 `as` assembles hand-written assembly into an object file
 ([Assembling](#assembling)) -- GNU-syntax MIPS and AArch64, or AT&T-syntax
 x86-64 -- and `ld` links MIPS and AArch64 objects into a static executable
@@ -31,6 +32,7 @@ accept it joined or separate (`-oout.s`, `-o out.s`).
 `-o FILE` names the output, and `-o -` writes it to standard output, which an
 object file (`-c`) cannot use; files written beside the output, such as those
 of `-fstack-usage` and `-MD`, then take the names they have without `-o`.
+Without `-S` or `-E`, `-o FILE` writes an object, as `-c` does.
 `-c` assembles the output in process with the assembler of `as`, for every
 target and object format. `-save-temps` keeps the assembly beside the object,
 named like it with `.s`. `cc` never runs another program: not a C compiler,
@@ -48,14 +50,14 @@ stack of its callees; a naked function counts what its own instructions
 push. `dynamic` marks a function that also allocates variable-length arrays,
 whose sizes the bytes do not include.
 
-`cc` does not link: running it without `-S`, `-c`, or `-E` is an error, and
-linker options such as `-e`, `-L`, and `-l` are rejected. Link the objects with
-`ld` or another linker, and with your own startup code and libraries. Nothing
-is added implicitly, and `main` has no special meaning: choose the entry
-symbol with the linker.
+`cc` does not link: linker options such as `-e`, `-L`, and `-l` are
+rejected. Link the objects with `ld` or another linker, and with your own
+startup code and libraries. Nothing is added implicitly, and `main` has no
+special meaning: choose the entry symbol with the linker.
 
 All inputs of one command form a single compilation group with one output, named
-after the first input when `-o` is absent. Definitions without `static` or
+after the first input when `-o` is absent, unless the command names groups
+([Compilation groups](#compilation-groups)). Definitions without `static` or
 `global` are shared within the group but not exported to the linker. Each
 input sees the types it declares or includes, and a type that several inputs
 define with the same tokens, as through a shared header, is one type. Compile
@@ -72,6 +74,54 @@ absolute input paths a location-independent spelling. Two separately compiled
 files with the same spelling get the same internal names, so a `global`
 entity named with `$::meta::gensym` gets the same link name in both objects;
 give such files different spellings, for example with `-ffile-prefix-map`.
+
+### Compilation groups
+
+```sh
+cc -c app=main.x app=menu.x lib=@lib.lst util.x -o program.o
+```
+
+An input `GROUP=PATH`, where `GROUP` is an identifier, belongs to the
+compilation group `GROUP`; inputs without a group form the default group. To
+name a file whose name contains `=`, write a path that does not begin with an
+identifier, such as `./a=b.x`. Each group is compiled as a separate command
+would compile it: definitions that are not `global` are private to the group,
+so a file compiled into two groups gives each its own copies, and calls
+between groups use the `global` entities' link names, without inlining. A
+`global` entity defined in two groups is an error.
+
+One object holds every group. The sections of a group keep their usual names
+but are distinct from the same-named sections of the other groups (in
+assembly, GNU `as`'s `.section NAME,FLAGS,TYPE,unique,N`), and a
+`.cross.groups` section lists the sections of each named group
+([targets.md](targets.md#object-formats)), which `ld` reads; the default
+group's sections are those it does not list. Named groups need an ELF
+target; `-g` takes one group, and `-emit-llvm` and `-emit-gimple` only the
+default group.
+
+`@FILE` reads arguments from a response file, as GCC does: they are separated
+by whitespace, single or double quotes group characters, a backslash escapes
+the next character (within double quotes only `"`, `\`, `$`, `` ` ``, and a
+newline), and a response file may name others. Paths are relative to the
+working directory, not to the response file. `GROUP=@FILE` reads input paths
+into the group `GROUP`. `-M` and `-MD` list the response files with the
+inputs.
+
+### Scripts
+
+Without `-S`, `-c`, `-E`, or `-o FILE`, `cc` analyzes its inputs, runs their
+`$::eval` items ([language.md](language.md#scripts-and-generated-files)), and
+writes nothing else; the exit status is nonzero when an error occurs. A
+script writes with `$::io::write`: the output `"-"` is standard output, and
+`-o NAME=FILE` declares any other output `NAME`. A declared output receives
+the bytes written to its name, in order, when the command succeeds, and is
+written even when nothing writes to it; writing to an undeclared name is an
+error. Declared outputs work the same with `-S` and `-c`, and `-MD` names them
+as targets.
+
+```sh
+cc tables.x -o table=table.h         # runs tables.x, writes table.h
+```
 
 ## Targets, ABIs, and profiles
 
@@ -272,7 +322,8 @@ apply to every input; all `-imacros` files are processed before the `-include`
 files. `-M`, `-MM`, `-MD`, `-MMD`, `-MF`, `-MT`, and `-MQ` write Make
 dependencies, including files read by `$::embed`; `-MF -` writes them to
 standard output. `cpp` writes one rule per input and `cc` one rule for its
-output, whose prerequisites are the files of every input. `-MP` adds an
+output and the outputs it declares with `-o NAME=FILE`, whose prerequisites
+are the files of every input and the response files. `-MP` adds an
 empty rule for each prerequisite other than an input, so that Make does not
 fail when a header is deleted.
 
@@ -616,7 +667,9 @@ a group belong to the default group. An object's non-allocated, excluded
 over a `NAME=FILE` input prefix; sections absent from that table belong to
 the default group. A relocatable link preserves the table. Each input section
 is placed by its first match in script order. A surviving allocated input
-section that no description places is an error naming the section.
+section that no description places is an error naming the section; empty
+sections, notes, and processor-specific metadata sections such as MIPS
+`.reginfo` and `.MIPS.abiflags` stay outside images, in the ELF output only.
 
 The other statements, also allowed outside images except counter assignments,
 are `NAME = EXPRESSION;`, `global NAME = EXPRESSION;`, and

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "common/options.hpp"
 #include "target/subtarget.hpp"
 
 #include <optional>
@@ -52,17 +53,18 @@ struct AssemblySymbolRequest {
 // logical name uses Cross/ELF-style defaults (for example `.text` or
 // `.rodata.foo`); Mach-O translation is performed here.  A custom Mach-O name
 // may be either a section name or a native `segment,section[,attributes]`
-// spelling.
+// spelling. With `sections`, an ELF section is that group's own (`unique`),
+// and its directive is recorded there.
 [[nodiscard]] std::optional<std::string> assembly_section_directive(
     ObjectFormat format, const AssemblySectionRequest& request,
-    std::string& error);
+    std::string& error, GroupSections* sections = nullptr);
 
 // The read-only section of a function's jump tables and literals: for a
 // function in a section of its own, `.rodata.LINK` (COFF `.rdata$LINK`) in
 // the COMDAT group `group`, if any; otherwise `.rodata` (`.rdata`).
 [[nodiscard]] std::optional<std::string> function_data_section_directive(
     ObjectFormat format, std::string_view link_name, bool own_section,
-    std::string_view group, std::string& error);
+    std::string_view group, std::string& error, GroupSections* sections = nullptr);
 
 // Returns complete binding/visibility directives without a trailing newline.
 // An empty result is valid for a local symbol on formats without a local

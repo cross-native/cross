@@ -7,11 +7,13 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -118,6 +120,15 @@ struct InitTableOptions {
     std::string abi;
 };
 
+// The sections of one of several compilation groups that one object holds:
+// the assembler's `unique` ID that keeps them apart from same-named sections
+// of the other groups, and each section's directive once, in first-use order.
+struct GroupSections {
+    std::uint32_t unique{};
+    std::vector<std::string> directives;
+    std::unordered_set<std::string> seen;
+};
+
 struct CompilerOptions {
     EmitKind emit{EmitKind::Link};
     std::string optimization{"O0"};
@@ -133,6 +144,16 @@ struct CompilerOptions {
     std::vector<OptionAssignment> command_options;
     std::unordered_map<std::string, ResolvedOption> resolved_options;
     std::vector<std::filesystem::path> inputs;
+    // cc: the compilation group that NAME=PATH gives each input, empty for
+    // the default group; the response files read, for -M; and the outputs
+    // that -o NAME=FILE declares for $::io::write.
+    std::vector<std::string> input_groups;
+    std::vector<std::filesystem::path> response_files;
+    std::vector<std::pair<std::string, std::filesystem::path>> named_outputs;
+    // The group being compiled when a command compiles several groups into
+    // one object: its name, empty for the default group, and its sections.
+    std::string group;
+    std::shared_ptr<GroupSections> group_sections;
     std::optional<std::filesystem::path> output;
     std::vector<std::filesystem::path> include_paths;
     std::vector<std::filesystem::path> system_include_paths;

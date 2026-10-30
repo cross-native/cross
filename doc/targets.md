@@ -109,6 +109,20 @@ narrower than an address converts to an object pointer by its signedness, so
 an address in range, `0` through the largest address; otherwise the conversion
 is an error. At run time a wider integer keeps its low address bits.
 
+An object of several compilation groups ([invoke.md](invoke.md#compilation-groups))
+has a section `.cross.groups` that lists the sections of each named group. It
+is `SHT_PROGBITS` with only `SHF_EXCLUDE` set, so linkers that do not read it
+drop it, aligned to the address size, and in the object's byte order:
+
+| Part | Contents |
+| --- | --- |
+| Header | `u32` version 1, `u32` count of named groups, `u32` count of entries, `u32` offset of the names from the section start. |
+| Groups | One `u32` per group: the offset of its name within the names. |
+| Entries | Each aligned to the address size: a `u32` group index, padding to the address size, and an address-sized word with the target's absolute relocation (`R_X86_64_64`, `R_MIPS_32` or `R_MIPS_64`, `R_AARCH64_ABS64`) against a symbol at offset 0 of one section of that group. |
+| Names | Each group's name, ended by a zero byte. |
+
+A section that no entry names belongs to the default group.
+
 ## x86-64
 
 | Triple | Format | Default ABI |

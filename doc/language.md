@@ -582,6 +582,7 @@ global u64 lookup(const u8 *name) {
 | `[[eval_only]]` | The function only runs during compilation and has no symbol. |
 | `[[runtime_only]]` | The function never runs during compilation. |
 | `$::static_assert(condition, "message");` | Compile-time assertion. |
+| `$::eval(expr);` at file scope | Run `expr` once during compilation, for its effects. |
 
 Compile-time code uses the target's type sizes and arithmetic. It cannot
 change static storage, access volatile storage, call through pointers,
@@ -612,6 +613,43 @@ static u32 history[count];
 $::static_assert(weights[2] == 4 && sizeof(history) == 20, "constant objects");
 static const u8 *const heaviest = &weights[4];
 $::static_assert(heaviest - weights == 4 && heaviest != weights, "addresses");
+```
+
+### Scripts and generated files
+
+A file-scope `$::eval(expr);` item runs `expr` once during compilation, after
+every declaration is known; the items of a command run in the command-line
+order of their files, then in source order. An item acts through
+`$::io::write(name, bytes)`, which writes a string or `$::meta::bytes`
+unchanged to standard output when `name` is `"-"`, and otherwise to the file
+that the command declares with `-o name=FILE`. Only items and `eval_only`
+functions may call it, and it runs only within an item, never when `cc` folds
+a call. Without `-S`, `-c`, `-E`, or `-o FILE`, `cc` runs a file as a script
+and emits no code ([invoke.md](invoke.md#scripts)): `cc hello.x` prints
+`hello`.
+
+```x
+[[eval_only]] static void print(const u8 *text) {
+    $::io::write("-", text);
+}
+
+$::eval(print("hello\n"));
+```
+
+`cc table.x -o table=table.bin` writes a 256-byte table that a build can
+embed or load:
+
+```x
+[[eval_only]] static void table() {
+    $::meta::buffer data = $::meta::alloc(256);
+    u8 *bytes = $::meta::data(data);
+    for (uptr i = 0; i < 256; ++i) {
+        bytes[i] = (u8)((i * i) >> 8);
+    }
+    $::io::write("table", $::meta::freeze(data, 256));
+}
+
+$::eval(table());
 ```
 
 ## Generics

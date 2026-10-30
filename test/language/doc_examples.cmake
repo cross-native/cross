@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 # Compile every ```x example in README.md and doc/*.md. Files named by
-# $::embed are supplied as small stand-ins.
+# $::embed are supplied as small stand-ins, and outputs that $::io::write
+# names are declared.
 foreach(required CC SOURCE_DIR OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} is required")
@@ -37,11 +38,23 @@ foreach(document IN LISTS documents)
             file(WRITE "${OUTPUT}/${asset}" "example\n")
         endforeach()
 
+        set(names)
+        string(REGEX MATCHALL "\\$::io::write\\(\"[A-Za-z_][A-Za-z0-9_]*\"" writes "${example}")
+        foreach(write IN LISTS writes)
+            string(REGEX REPLACE "^.*\\(\"([^\"]+)\"$" "\\1" output "${write}")
+            list(APPEND names "${output}")
+        endforeach()
+        list(REMOVE_DUPLICATES names)
+        set(outputs)
+        foreach(output IN LISTS names)
+            list(APPEND outputs -o "${output}=${OUTPUT}/${name}-${index}-${output}.out")
+        endforeach()
+
         set(input "${OUTPUT}/${name}-${index}.x")
         file(WRITE "${input}" "${example}\n")
         execute_process(
             COMMAND "${CC}" -S -O2 -target x86_64-unknown-linux-gnu
-                    "${input}" -o "${OUTPUT}/${name}-${index}.s"
+                    "${input}" -o "${OUTPUT}/${name}-${index}.s" ${outputs}
             RESULT_VARIABLE status OUTPUT_VARIABLE out ERROR_VARIABLE err)
         if(NOT status EQUAL 0)
             message(SEND_ERROR "${name}.md example ${index} failed\n${out}${err}")

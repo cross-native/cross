@@ -52,6 +52,26 @@ int main() {
                 unwind && unwind->unwind_model == cross::UnwindModel::Platform && unwind->unwind_tables &&
                 debug_frames && !debug_frames->elide_noreturn_saves,
                 "frame option defaults, presets, or overrides failed") && ok;
+    // NAME=PATH inputs, -o NAME=FILE outputs, and -o FILE as object output.
+    const auto grouped = parse({"cc", "app=a.x", "./b=c.x", "lib=d.x", "-o", "table=t.h",
+                                "-otext=x.txt", "-o", "out.o"});
+    ok = expect(grouped && grouped->inputs.size() == 3 &&
+                    grouped->inputs[1] == "./b=c.x" && grouped->inputs[2] == "d.x" &&
+                    grouped->input_groups == std::vector<std::string>{"app", "", "lib"} &&
+                    grouped->named_outputs.size() == 2 &&
+                    grouped->named_outputs[1].first == "text" &&
+                    grouped->named_outputs[1].second == "x.txt" &&
+                    grouped->output == "out.o" && grouped->emit == cross::EmitKind::Object,
+                "groups or named outputs did not parse") && ok;
+    const auto script = parse({"cc", "a.x", "-o", "table=t.h"});
+    ok = expect(script && !script->output && script->emit == cross::EmitKind::Link,
+                "a declared output selected object output") && ok;
+    std::string output_error;
+    ok = expect(!parse({"cc", "a.x", "-o", "t=1", "-o", "t=2"}, &output_error) &&
+                    output_error.find("output 't' is declared twice") != std::string::npos &&
+                    !parse({"cc", "app="}, &output_error) &&
+                    output_error.find("missing input after 'app='") != std::string::npos,
+                "duplicate output or empty grouped input was accepted") && ok;
     const auto gimple = parse({"cc", "-emit-gimple"});
     const auto gimple_rtl = parse({"cc", "-emit-gimple=rtl"});
     ok = expect(gimple &&

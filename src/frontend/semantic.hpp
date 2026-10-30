@@ -124,6 +124,11 @@ bool finalize_target_constants(Program& program, Diagnostics& diagnostics,
 ContinuationTask<bool> finalize_target_constants_async(Program& program,
     Diagnostics& diagnostics, LayoutQuery size_of, LayoutQuery align_of);
 
+// Runs the file-scope $::eval item `index` of a finalized program, whose
+// effects (program.evaluation_write) run only here.
+bool run_eval_item(Program& program, std::size_t index, Diagnostics& diagnostics,
+                   const LayoutQuery& size_of, const LayoutQuery& align_of);
+
 // Evaluates one required integer expression once target layout callbacks are
 // available. HIR uses this for bit-field widths and static patch-sink indices
 // because record layout owns the allocation policy and can resolve dependent

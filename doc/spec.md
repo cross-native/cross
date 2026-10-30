@@ -69,7 +69,9 @@ These rules override any less-specific text:
 11. **No host ambient state.** Translation-time code has no implicit access to
     files, environment variables, clocks, randomness, processes, networks, or
     compiler-private state. `$::embed` is the sole core operation that reads one
-    explicitly named, dependency-tracked host file.
+    explicitly named, dependency-tracked host file, and `$::io::write` the sole
+    operation with an effect: it writes standard output or an output that the
+    command declares, and only while an evaluation item runs.
 
 ### Terms
 
@@ -77,7 +79,7 @@ These rules override any less-specific text:
 | --- | --- |
 | primary input | One `.x` file named to `cc`, including textually included files. |
 | source unit | One primary input after preprocessing; bounds `static` visibility. |
-| compilation group | Source units producing one combined output; bounds dynamic ABI and undecorated-definition visibility. |
+| compilation group | The source units of one `cc` command, or of one group that the command names; bounds dynamic ABI and undecorated-definition visibility. |
 | visible implementation | A compatible definition resolvable for a direct call in the compilation group. |
 | normal return | Return through the managed Cross epilogue, including fallthrough from `void`; excludes traps, non-local transfers, and raw returns. |
 | translation-time value | A typed value known by `cc` without executing the output program. |
@@ -115,6 +117,7 @@ These rules explain most Cross code:
 | `$::name` | Use a compiler-owned feature. Cross itself provides no ordinary function or library name. |
 | `[[name(args)]]` | Apply a contextual compiler attribute; attribute names omit `$::`. |
 | `$::eval(x)` / `$::runtime(x)` | Require translation-time evaluation / keep the operand as runtime code. Ordinary calls choose automatically. |
+| `$::eval(f());` at file scope | Run `f()` once during translation, for its effects, such as `$::io::write`. |
 | `transform! { tokens }` | Give one explicit token tree to a user procedural macro and splice its result at that position. |
 | `syntax flow::unless;` | Activate a declared syntax prefix for subsequent source in this lexical scope. |
 | `$::embed("asset.bin")` | Read one declared file into translation-only bytes; materialize them in an eligible static byte array. |
@@ -1725,8 +1728,10 @@ Dependencies come from the textual include graph and active, declared
 emit dependencies instead of source; `-MD` and
 `-MMD` emit source and a dependency file; `-MF`, `-MT`, and `-MQ` select the
 file and target spelling. Spaces and `#` are escaped and `$` is doubled for
-Make. `cpp` emits one rule per input; `cc` emits one rule per output whose
-prerequisites are every input, included file, and embedded file of the group.
+Make. `cpp` emits one rule per input; `cc` emits one rule whose targets are its
+output and the outputs it declares for `$::io::write`, and whose
+prerequisites are every input, response file, included file, and embedded
+file of the command.
 `-MP` adds a phony target for each prerequisite other than a primary input.
 Because there are no implicit system directories, `-MM` is equivalent to
 `-M`, and `-MMD` to `-MD`.
@@ -1838,7 +1843,8 @@ initialization”) or modify either; escape a translation-time pointer; access
 volatile or atomic storage; use a machine instruction, patch site,
 runtime-only, unresolved, or indirect call, raw label, or explicitly located
 local; depend on emitted object addresses; or use any host service other than
-the declared `$::embed` file read.
+the declared `$::embed` file read and, in an evaluation item, `$::io::write`
+(see “Evaluation items and output”).
 
 Translation-time evaluation compares addresses by what the program fixes,
 never by emitted addresses. Pointers into one object, its one-past position
@@ -1895,6 +1901,47 @@ expansion is an error; an opportunistic attempt may defer to runtime, and it
 does after `-feval-opportunistic-step-limit=N` evaluated instructions (default
 100000) when that is smaller than the step budget.
 `-fno-eval-calls` disables only opportunistic ordinary-call evaluation.
+
+#### Evaluation items and output
+
+At file or namespace scope, `$::eval(expression);` is an *evaluation item*.
+It takes no attributes and declares nothing. Its expression is evaluated
+during translation as the operand of `$::eval` is, may have type `void`, and
+its value is discarded. Names in it are looked up from the item's position
+with its namespace and active imports, and it is evaluated after every
+declaration of its compilation group is complete, so it may call a function
+defined later:
+
+```x
+$::eval(report());
+
+[[eval_only]] static void report() {
+    $::io::write("-", "generated\n");
+}
+```
+
+The items of a command run once each, after every source unit of every
+compilation group of the command has been analyzed without error: primary
+inputs in command-line order, whatever their groups, and the items of one
+input in source order. An item that a procedural macro or syntax expansion
+produces runs at its invocation's position. An item whose evaluation fails is an error, and
+later items do not run.
+
+`$::io::write(name, bytes)` has type `void`. Each argument is a
+translation-time string or `$::meta::bytes`; a string's terminating zero is
+not part of its contents. It appends the bytes, unchanged, to the output
+`name`: `"-"` is standard output, and any other name is an output that the
+command declares (see “`cc`: Cross compiler driver”); writing to an
+undeclared name is an error.
+
+An effectful built-in may be called only in the expression of an evaluation
+item and in the body of an eval-only function, including an implicitly
+eval-only translation-only helper; an ordinary function whose body calls one
+is an error at its definition. An effect runs only while an evaluation item is
+evaluated: reaching one in another evaluation, such as a required call of an
+eval-only function from runtime code, a static initializer, a constant
+expression, a procedural expansion, or an opportunistic evaluation, is an
+error. Opportunistic evaluation therefore never runs an effect.
 
 ### Contexts, hygiene, and identities
 
@@ -4501,7 +4548,7 @@ leading `OLD` with `NEW` (when several mappings match, the last one applies);
 `$::source::file`, source-unit identities,
 implementation-internal symbol names, and debugging information use that
 spelling, never a path the compiler resolved, and record `.` as the
-compilation directory. Source units of separate groups with the same
+compilation directory. Source units of separate commands with the same
 identity have the same implementation-internal names, including the link
 names of `global` entities named with `$::meta::gensym`. Within a source
 unit and section, definitions are emitted in definition order, and source
@@ -4510,8 +4557,12 @@ changes no other unit's symbols or the layout of its definitions, apart from
 the effects of group-wide optimization such as inlining and cloning; a later
 unit's position within a shared section may move.
 
-All inputs of one `cc` command form one compilation group with one output;
-objects produced by separate commands belong to separate groups.
+The inputs of one `cc` command form one compilation group, unless the command
+names groups (see “`cc`: Cross compiler driver”): then the inputs of each
+named group, and the inputs without a group, form one compilation group each,
+and one output holds them all. Objects produced by separate commands belong
+to separate groups. A `global` entity may be defined in only one group of a
+command, and no call is inlined from one group into another.
 At the end of a group:
 
 1. a visible compatible definition resolves the reference and may use a
@@ -4661,7 +4712,7 @@ standalone `cpp` mode.
 ### `cc`: Cross compiler driver
 
 ```text
-cc [options] input.x ...
+cc [options] [group=]input.x ... [[group=]@file ...]
 ```
 
 The required core options are:
@@ -4671,6 +4722,7 @@ The required core options are:
 -S              emit assembly
 -c              emit object code
 -o file         select the output
+-o name=file    declare the output name of $::io::write
 -I/-D/-U        pass preprocessing controls
 -target triple  select the target
 -march=name     select target instruction compatibility
@@ -4747,9 +4799,27 @@ constraints. The output identifies the target/profile default and currently
 selected entry. The model syntax and lookup order are defined in
 [models.md](models.md).
 
+An argument `name=path` whose `name` is an identifier puts the input `path` in
+the compilation group `name`; inputs without a name form the default group.
+`@file` reads arguments from `file` as GCC does: whitespace separates them,
+single and double quotes group characters, a backslash escapes the next
+character, a response file may name further response files, and paths are
+relative to the working directory. `name=@file` reads input paths from `file`
+into the group `name`. One output holds every group: the sections of each
+group are its own, distinct from same-named sections of the other groups, and
+the object lists the sections of each named group for the linker.
+
+`-o name=file` declares the output `name` for `$::io::write`; `file` receives
+the bytes written to `name`, in order, when the command succeeds, and is
+written even when nothing writes to it. A plain `-o file` without `-S` or `-E`
+selects object output, as `-c` does.
+
 `cc` does not link. It writes preprocessed Cross, assembly, or object files
 that the target's assemblers and linkers accept; the user links them with the
 startup objects, libraries, linker scripts, and entry symbol they choose.
+Without `-E`, `-S`, `-c`, or a plain `-o file`, `cc` translates its inputs
+through semantic analysis, runs their evaluation items, and writes no other
+output; its exit status reports whether an error occurred.
 Linker options such as `-e`, `-L`, and `-l`, and options conventionally named
 `-nostdlib`, `-nodefaultlibs`, `-nostartfiles`, `-ffreestanding`, and
 `-fno-builtin`, have no Cross contract and are rejected with an explanatory
@@ -4852,6 +4922,7 @@ external_item
     | function_definition
     | global_label_declaration
     | static_assert_declaration
+    | eval_item
     | syntax_declaration
     | syntax_activation
     | syntax_region
@@ -4997,6 +5068,8 @@ qualified_label_name
 static_assert_declaration
     = "$::static_assert" "(" constant_expression ","
       string_literal ")" ";" ;
+eval_item
+    = "$::eval" "(" assignment_expression ")" ";" ;
 
 statement
     = { attribute_specifier } unattributed_statement ;

@@ -45,6 +45,7 @@ inline std::span<const CoreBuiltinEntry> core_expression_builtins() {
         {"$::quote", K::Intrinsic, "procedural quotation"},
         {"$::unquote", K::Intrinsic, "procedural interpolation"},
         {"$::embed", K::Intrinsic, "translation intrinsic"},
+        {"$::io::write", K::Intrinsic, "translation-time output"},
         {"$::meta::len", K::Intrinsic, "translation intrinsic"},
         {"$::meta::at", K::Intrinsic, "translation intrinsic"},
         {"$::meta::slice", K::Intrinsic, "translation intrinsic"},

@@ -1929,6 +1929,15 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/target/mips/assembler/linkers.cmake")
     set_tests_properties(cross_mips_assembler_linkers PROPERTIES
         LABELS "feature.assembler;arch.mips;backend.native;check.compile;endian.big;endian.little")
+    # cc groups linked by an image script into a main image and an overlay.
+    add_test(NAME cross_mips_linker_images_groups
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DLD=$<TARGET_FILE:cross_ld>
+                -DSOURCE_DIR=${CMAKE_SOURCE_DIR}/test/linker/images_groups
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/image-linker/groups
+                -P "${CMAKE_SOURCE_DIR}/test/linker/images_groups/check.cmake")
+    set_tests_properties(cross_mips_linker_images_groups PROPERTIES
+        LABELS "feature.linker;feature.images;feature.groups;arch.mips;check.compile;endian.big")
     find_program(CROSS_IMAGE_TEST_PYTHON NAMES python3 python)
     if(CROSS_IMAGE_TEST_PYTHON)
         foreach(image_target mips aarch64)
@@ -9316,6 +9325,26 @@ if(BUILD_TESTING)
         set_tests_properties(cross_group_types_${level} PROPERTIES
             LABELS "check.runtime;diagnostics;arch.x86_64;arch.mips;backend.native;feature.linkage;feature.types;feature.debug;opt.${level}")
     endforeach()
+    # Named compilation groups in one object and their .cross.groups table.
+    add_test(NAME cross_compilation_groups
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                -DPYTHON=${Python3_EXECUTABLE}
+                -DSOURCE_DIR=${CMAKE_SOURCE_DIR}/test/language/groups
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/compilation-groups
+                -P "${CMAKE_SOURCE_DIR}/test/language/groups/groups.cmake")
+    set_tests_properties(cross_compilation_groups PROPERTIES
+        LABELS "check.runtime;diagnostics;arch.x86_64;arch.mips;arch.aarch64;backend.native;feature.linkage;feature.driver;feature.object;endian.big;endian.little")
+    # File-scope $::eval items, $::io::write, and cc as a script.
+    add_test(NAME cross_eval_items
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE_DIR=${CMAKE_SOURCE_DIR}/test/frontend/eval_items
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/eval-items
+                -P "${CMAKE_SOURCE_DIR}/test/frontend/eval_items/eval_items.cmake")
+    set_tests_properties(cross_eval_items PROPERTIES
+        LABELS "check.compile;diagnostics;arch.x86_64;frontend;feature.evaluation;feature.driver")
     add_test(NAME cross_source_unit_static
         COMMAND $<TARGET_FILE:cross_cc> -S -O2
                 "${CMAKE_SOURCE_DIR}/test/language/static_one.x"

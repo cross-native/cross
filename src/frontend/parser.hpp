@@ -376,6 +376,7 @@ private:
     EvaluationTask<std::optional<std::string>> global_label_owner_async(std::size_t first);
     bool parse_static_assertion(Statement* block_statement = nullptr);
     EvaluationTask<bool> parse_static_assertion_async(Statement* block_statement = nullptr);
+    EvaluationTask<void> parse_eval_item_async(Program& program);
     EvaluationTask<std::unique_ptr<Statement>> parse_using_declaration_async(bool file_scope);
     void apply_import(std::string name, TokenIdentity declaration, bool file_scope);
     EvaluationTask<std::unique_ptr<FunctionDecl>>

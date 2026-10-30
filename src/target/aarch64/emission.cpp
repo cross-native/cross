@@ -582,7 +582,7 @@ private:
             {section, AssemblySectionKind::Code, entity.section.has_value(),
              entity.retain || hir_.retained_code_sections.contains(section),
              entity.mergeable ? std::string_view(symbol_name) : std::string_view{}},
-            error);
+            error, options_.group_sections.get());
         if (!directive) {
             diagnostics_.error(function.location, error);
             return false;

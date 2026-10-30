@@ -4,9 +4,11 @@
 
 #include <algorithm>
 #include <charconv>
+#include <fstream>
 #include <functional>
 #include <iostream>
 #include <limits>
+#include <sstream>
 #include <string_view>
 #include <unordered_map>
 
@@ -363,6 +365,106 @@ std::optional<OptionValue> coerce_value(const OptionDefinition& definition,
     }
     reason = "has an invalid registered type";
     return std::nullopt;
+}
+
+// The NAME and VALUE of an argument NAME=VALUE whose NAME is an identifier,
+// as in the cc input app=a.x and the output -o table=table.h.
+std::optional<std::pair<std::string_view, std::string_view>> named_argument(
+    std::string_view argument) {
+    const auto equals = argument.find('=');
+    if (equals == 0 || equals == std::string_view::npos) return std::nullopt;
+    const auto name = argument.substr(0, equals);
+    const auto identifier = [](char ch, bool first) {
+        return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '_' ||
+               (!first && ch >= '0' && ch <= '9');
+    };
+    for (std::size_t index = 0; index < name.size(); ++index)
+        if (!identifier(name[index], index == 0)) return std::nullopt;
+    return std::pair{name, argument.substr(equals + 1)};
+}
+
+// The arguments of a response file in GCC's syntax (libiberty's buildargv):
+// whitespace separates them, quotes group, and a backslash escapes the next
+// character outside quotes and `$`, `` ` ``, `"`, `\`, or a newline inside
+// double quotes; a backslash-newline continues the argument.
+std::vector<std::string> response_arguments(std::string_view text) {
+    std::vector<std::string> result;
+    const auto space = [](char ch) {
+        return ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' || ch == '\v' || ch == '\f';
+    };
+    std::size_t at = 0;
+    while (true) {
+        while (at < text.size() && space(text[at])) ++at;
+        if (at == text.size()) return result;
+        std::string argument;
+        char quote = 0;
+        for (; at < text.size() && (quote || !space(text[at])); ++at) {
+            const char ch = text[at];
+            const bool escapes = ch == '\\' && at + 1 < text.size() &&
+                (quote == 0 || (quote == '"' &&
+                 std::string_view("$`\"\\\n").find(text[at + 1]) != std::string_view::npos));
+            if (escapes) {
+                if (text[++at] != '\n') argument += text[at];
+            } else if (quote && ch == quote) {
+                quote = 0;
+            } else if (!quote && (ch == '\'' || ch == '"')) {
+                quote = ch;
+            } else {
+                argument += ch;
+            }
+        }
+        result.push_back(std::move(argument));
+    }
+}
+
+// One command-line argument after response files are expanded. An entry of
+// a NAME=@FILE response file is an input of group NAME whatever its spelling.
+struct ExpandedArgument {
+    std::string text;
+    std::optional<std::string> group;
+};
+
+bool expand_response_files(const std::vector<std::string>& arguments,
+                           const std::optional<std::string>& group,
+                           std::vector<std::filesystem::path>& open,
+                           std::vector<ExpandedArgument>& result,
+                           CompilerOptions& options, Diagnostics& diagnostics) {
+    for (const auto& argument : arguments) {
+        std::string_view file;
+        std::optional<std::string> file_group = group;
+        if (argument.starts_with('@')) {
+            file = std::string_view(argument).substr(1);
+        } else if (const auto named = named_argument(argument);
+                   !group && named && named->second.starts_with('@')) {
+            file = named->second.substr(1);
+            file_group = std::string(named->first);
+        } else {
+            result.push_back({argument, group});
+            continue;
+        }
+        // Paths are relative to the working directory, as in GCC.
+        const std::filesystem::path path(file);
+        std::error_code error;
+        const auto identity = std::filesystem::weakly_canonical(path, error);
+        if (std::find(open.begin(), open.end(), identity) != open.end()) {
+            diagnostics.command_error("response file '" + path.string() + "' includes itself");
+            return false;
+        }
+        std::ifstream input(path, std::ios::binary);
+        std::ostringstream text;
+        text << input.rdbuf();
+        if (!input || std::filesystem::is_directory(path, error)) {
+            diagnostics.command_error("cannot read response file '" + path.string() + "'");
+            return false;
+        }
+        options.response_files.push_back(path);
+        open.push_back(identity);
+        const bool expanded = expand_response_files(response_arguments(text.str()),
+            file_group, open, result, options, diagnostics);
+        open.pop_back();
+        if (!expanded) return false;
+    }
+    return true;
 }
 
 } // namespace
@@ -1321,8 +1423,49 @@ std::string option_type_text(const OptionDefinition& definition) {
 
 bool parse_cc_options(int argc, char** argv, CompilerOptions& options,
                       Diagnostics& diagnostics) {
+    std::vector<ExpandedArgument> expanded;
+    {
+        std::vector<std::filesystem::path> open;
+        if (!expand_response_files({argv + std::min(argc, 1), argv + argc}, std::nullopt,
+                                   open, expanded, options, diagnostics)) return false;
+    }
+    std::vector<char*> pointers{argc > 0 ? argv[0] : nullptr};
+    for (auto& argument : expanded) pointers.push_back(argument.text.data());
+    pointers.push_back(nullptr);
+    argc = static_cast<int>(expanded.size() + 1);
+    argv = pointers.data();
+    const auto add_input = [&](std::string_view path, std::string_view group) {
+        if (path.empty() && !group.empty()) {
+            diagnostics.command_error("missing input after '" + std::string(group) + "='");
+            return;
+        }
+        options.inputs.emplace_back(path);
+        options.input_groups.emplace_back(group);
+    };
     for (int index = 1; index < argc; ++index) {
         const std::string_view argument = argv[index];
+        if (const auto& group = expanded[static_cast<std::size_t>(index - 1)].group) {
+            add_input(argument, *group);
+            continue;
+        }
+        if (argument == "-o" || argument.starts_with("-o")) {
+            std::string value;
+            if (!take_value(argc, argv, index, "-o", value, diagnostics)) continue;
+            if (const auto named = named_argument(value)) {
+                const auto [name, file] = *named;
+                if (file.empty()) {
+                    diagnostics.command_error("missing file after '-o " + std::string(name) + "='");
+                } else if (std::any_of(options.named_outputs.begin(), options.named_outputs.end(),
+                               [&](const auto& output) { return output.first == name; })) {
+                    diagnostics.command_error("output '" + std::string(name) + "' is declared twice");
+                } else {
+                    options.named_outputs.emplace_back(name, file);
+                }
+            } else {
+                options.output = value;
+            }
+            continue;
+        }
         if (argument == "-S") { options.emit = EmitKind::Assembly; continue; }
         if (argument == "-c") { options.emit = EmitKind::Object; continue; }
         if (argument == "-E") { options.emit = EmitKind::Preprocess; continue; }
@@ -1403,8 +1546,12 @@ bool parse_cc_options(int argc, char** argv, CompilerOptions& options,
                                       std::string(argument) + "'");
             continue;
         }
-        options.inputs.emplace_back(argument);
+        if (const auto named = named_argument(argument)) add_input(named->second, named->first);
+        else add_input(argument, {});
     }
+    // An output file without -S, -c, or -E is an object; with none of them,
+    // cc evaluates its inputs as a script.
+    if (options.emit == EmitKind::Link && options.output) options.emit = EmitKind::Object;
     if (options.dependency_mode == DependencyMode::None &&
         (options.dependency_file || !options.dependency_targets.empty() ||
          options.dependency_phony_targets))
@@ -1543,7 +1690,10 @@ void print_version() {
 }
 
 void print_cc_help() {
-    std::cout << R"(Usage: cc [options] input.x ...
+    std::cout << R"(Usage: cc [options] [GROUP=]input.x ... [GROUP=]@FILE ...
+  (without -E, -S, -c, or -o FILE, cc runs the inputs' $::eval items only)
+  GROUP=PATH            compile PATH in compilation group GROUP
+  @FILE                 read arguments from FILE (GROUP=@FILE: inputs of GROUP)
   -E                    preprocess only
   -S                    emit target assembly
   -c                    emit object code
@@ -1551,6 +1701,7 @@ void print_cc_help() {
   -emit-gimple          serialize GCC GIMPLE SSA for GIMPLE + RTL passes
   -emit-gimple=rtl      serialize optimized GIMPLE SSA for GCC RTL passes
   -o FILE               write output to FILE (- for standard output)
+  -o NAME=FILE          declare output NAME of $::io::write as FILE
   -I DIR/-isystem DIR   add ordered source search directories
   -include FILE         process FILE before each input
   -imacros FILE         keep only the macros FILE defines

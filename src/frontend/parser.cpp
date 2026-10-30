@@ -746,7 +746,8 @@ std::vector<Token> Parser::specifier_input_tokens(std::size_t first, std::size_t
 EvaluationTask<void> Parser::prepare_header_async(const std::vector<Token>* shared_specifiers) {
     if (!syntax_ || preparing_header_ || parsing_public_fragment_) co_return;
     const auto next_token = co_await current_async();
-    if (next_token.is("namespace") || next_token.is("using") || next_token.is("$::static_assert")) co_return;
+    if (next_token.is("namespace") || next_token.is("using") || next_token.is("$::static_assert") ||
+        next_token.is("$::eval")) co_return;
     // Only discovery-visible procedural fragments can change header-wide
     // bindings. An ordinary syntax expression alone must not make otherwise
     // settled captures opaque. This probe shares discovery's boundaries and
@@ -4185,7 +4186,8 @@ EvaluationTask<std::vector<std::string>> Parser::preview_generic_types_async(boo
         // A static assertion has no declarator, so no generic header either.
         if (tokens_[cursor].kind == TokenKind::End || tokens_[cursor].is(";") ||
             tokens_[cursor].is("{") || tokens_[cursor].is("=") ||
-            tokens_[cursor].is(",") || tokens_[cursor].is("$::static_assert")) break;
+            tokens_[cursor].is(",") || tokens_[cursor].is("$::static_assert") ||
+            tokens_[cursor].is("$::eval")) break;
         if (tokens_[cursor].is("struct") || tokens_[cursor].is("union") ||
             tokens_[cursor].is("enum")) {
             // A written tag definition is part of the result specifier, not
@@ -5237,6 +5239,7 @@ EvaluationTask<void> Parser::parse_external_node_splice_async(
     append(program.enumerations, parsed.enumerations);
     append(program.global_labels, parsed.global_labels);
     append(program.static_assertions, parsed.static_assertions);
+    append(program.eval_items, parsed.eval_items);
     append(required_types_, child->required_types_);
     // Nested source scopes survive with their original provenance. A direct
     // import instead belongs to the destination item scope, recorded below.
@@ -5789,6 +5792,11 @@ EvaluationTask<void> Parser::parse_external_impl_async(Program& program, std::st
     if ((co_await current_async()).is("$::static_assert")) {
         if (!attributes.empty()) (co_await error_here_async("attributes are not valid on $::static_assert"));
         (void)co_await parse_static_assertion_async();
+        co_return;
+    }
+    if ((co_await current_async()).is("$::eval")) {
+        if (!attributes.empty()) (co_await error_here_async("attributes are not valid on a $::eval item"));
+        co_await parse_eval_item_async(program);
         co_return;
     }
     if ((co_await consume_async("namespace"))) {
@@ -6746,6 +6754,17 @@ EvaluationTask<bool> Parser::parse_static_assertion_async(Statement* block_state
     else
         static_assertions_.push_back(std::move(assertion));
     co_return true;
+}
+
+EvaluationTask<void> Parser::parse_eval_item_async(Program& program) {
+    const auto location = (co_await current_async()).location;
+    (co_await consume_async("$::eval"));
+    (co_await expect_async("("));
+    auto expression = co_await parse_assignment_async();
+    (co_await expect_async(")"));
+    (co_await expect_async(";", "after $::eval item"));
+    if (expression)
+        program.eval_items.push_back({location, active_namespace_, std::move(expression)});
 }
 
 void Parser::parse_parameter_list(std::vector<ParameterDecl>& parameters, bool& variadic) {

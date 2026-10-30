@@ -524,6 +524,14 @@ struct StaticAssertDecl {
     std::vector<std::pair<NameKey, TypePtr>> local_types{};
 };
 
+// A file- or namespace-scope `$::eval(expression);` item, run for its
+// effects after the declarations are complete.
+struct EvalItem {
+    SourceLocation location;
+    std::string source_namespace;
+    std::unique_ptr<Expr> expression;
+};
+
 struct TypeRequirement {
     TypePtr type;
     TypePtr compatible_with;
@@ -961,6 +969,11 @@ struct Program {
     std::vector<std::shared_ptr<const FunctionScopeIdentity>> translation_only_record_scopes;
     std::vector<EnumDecl> enumerations;
     std::vector<StaticAssertDecl> static_assertions;
+    std::vector<EvalItem> eval_items;
+    // Writes the bytes of $::io::write to the output `name`; false with
+    // `error` set when the command declares no such output.
+    std::function<bool(std::string_view name, std::string_view bytes, std::string& error)>
+        evaluation_write;
     std::vector<RequiredType> required_types;
     std::vector<GlobalLabelDecl> global_labels;
     std::vector<std::unique_ptr<FunctionDecl>> functions;

@@ -12418,10 +12418,11 @@ private:
                  !base->writable ? AssemblySectionKind::ReadOnlyData
                                  : AssemblySectionKind::WritableData,
                  false, false, group},
-                error);
+                error, options_.group_sections.get());
         } else {
             directive = function_data_section_directive(
-                format_, function.symbol, split, group, error);
+                format_, function.symbol, split, group, error,
+                options_.group_sections.get());
         }
         if (!directive) {
             diagnostics_.error(function.location, error);
@@ -23912,7 +23913,7 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
                   entity.retain || hir_.retained_code_sections.contains(section),
                   entity.mergeable ? std::string_view(symbol)
                                    : std::string_view{}},
-        section_error);
+        section_error, options_.group_sections.get());
     if (!directive) {
         diagnostics_.error(function.location, section_error);
         return;

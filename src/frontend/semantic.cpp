@@ -1664,6 +1664,7 @@ TypePtr translation_intrinsic_type(const Expr& expression, bool procedural, Type
         return builtin_type(BuiltinType::Bool);
     if (auto call = call_reflection_result_type(expression.left->text)) return call;
     if (expression.left->text == "$::embed") return bytes_type();
+    if (expression.left->text == "$::io::write") return builtin_type(BuiltinType::Void);
     if (expression.left->text == "$::meta::len")
         return builtin_type(BuiltinType::Uptr);
     if (expression.left->text == "$::meta::alloc")
@@ -3353,6 +3354,21 @@ bool expand_generics(Program& program, Diagnostics& diagnostics,
         auto condition = std::move(program.static_assertions[index].condition);
         rewrite_generic_expr(condition, owner ? owner : &context, program, diagnostics, state, mangling);
         program.static_assertions[index].condition = std::move(condition);
+        state.locals = std::move(saved_locals);
+        state.local_types = std::move(saved_types);
+    }
+    for (std::size_t index = 0; index < program.eval_items.size(); ++index) {
+        FunctionDecl context;
+        context.source_namespace = program.eval_items[index].source_namespace;
+        const auto location = program.eval_items[index].location;
+        if (location.file) context.source_unit = location.file->source_unit_at(location.line);
+        auto saved_locals = std::move(state.locals);
+        auto saved_types = std::move(state.local_types);
+        state.locals.clear();
+        state.local_types.clear();
+        auto expression = std::move(program.eval_items[index].expression);
+        rewrite_generic_expr(expression, &context, program, diagnostics, state, mangling);
+        program.eval_items[index].expression = std::move(expression);
         state.locals = std::move(saved_locals);
         state.local_types = std::move(saved_types);
     }
@@ -6854,9 +6870,11 @@ public:
     bool intrinsic(const Expr& call) {
         if (!call.left || call.left->kind != Expr::Kind::Name) return false;
         const auto& name = call.left->text;
-        if (!name.starts_with("$::meta::") && !name.starts_with("$::syntax::")) return false;
+        if (!name.starts_with("$::meta::") && !name.starts_with("$::syntax::") &&
+            name != "$::io::write") return false;
         using A = Argument;
-        if (name == "$::syntax::input" || name == "$::syntax::span") arguments(call, {A::Match});
+        if (name == "$::io::write") arguments(call, {A::StringOrBytes, A::StringOrBytes});
+        else if (name == "$::syntax::input" || name == "$::syntax::span") arguments(call, {A::Match});
         else if (name == "$::syntax::context") arguments(call, {A::MatchOrNode});
         else if (name == "$::syntax::error" || name == "$::syntax::warning" || name == "$::syntax::note" ||
                  name == "$::meta::error" || name == "$::meta::warning" || name == "$::meta::note")
@@ -7824,6 +7842,8 @@ public:
         checking_ = true;
         checker_warning_ = warning;
     }
+    // Makes this evaluator run a file-scope $::eval item, whose effects run.
+    void allow_effects() { effects_ = true; }
 
     Evaluator(Program& program, Diagnostics& reporter,
               const FunctionDecl* current_function = nullptr,
@@ -8867,6 +8887,12 @@ public:
             co_return std::nullopt;
         }
         co_return value;
+    }
+
+    // The value of a file-scope $::eval item, which may be void.
+    EvaluationTask<std::optional<EvalValue>> required_item_async(const Expr& source) {
+        if (!(co_await validate_required_tree_async(source))) co_return std::nullopt;
+        co_return co_await expression_async(source);
     }
 
     EvaluationTask<std::optional<std::string>> required_bytes_async(const Expr& source,
@@ -11277,6 +11303,23 @@ private:
                 if (!type || type->kind != Type::Kind::Tokens) {
                     fail(argument.location, name + " requires $::meta::tokens");
                     co_return false;
+                }
+                co_return true;
+            }
+            if (name == "$::io::write") {
+                if (node.arguments.size() != 2) {
+                    fail(node.location, "$::io::write requires an output name and bytes");
+                    co_return false;
+                }
+                for (const auto& argument : node.arguments) {
+                    if (!(co_await validate_required_tree_async(*argument))) co_return false;
+                    const auto type = expression_type(*argument);
+                    const bool string = type && type->kind == Type::Kind::Pointer && type->pointee &&
+                        type->pointee->kind == Type::Kind::Builtin && type->pointee->builtin == BuiltinType::U8;
+                    if (!string && !(type && type->kind == Type::Kind::Bytes)) {
+                        fail(argument->location, "$::io::write requires a translation-time string or $::meta::bytes");
+                        co_return false;
+                    }
                 }
                 co_return true;
             }
@@ -15668,6 +15711,40 @@ private:
         co_return PreparedCall{function, std::move(arguments), expression.location};
     }
 
+    // An effect runs only while a file-scope $::eval item is evaluated, never
+    // in folding or another required evaluation.
+    EvaluationTask<std::optional<EvalValue>> io_write_async(const Expr& expression) {
+        if (!effects_) {
+            fail(expression.location, "$::io::write runs only while a file-scope $::eval item is evaluated");
+            co_return std::nullopt;
+        }
+        if (expression.arguments.size() != 2) {
+            fail(expression.location, "$::io::write requires an output name and bytes");
+            co_return std::nullopt;
+        }
+        std::string parts[2];
+        for (std::size_t at = 0; at < 2; ++at) {
+            const auto value = co_await this->expression_async(*expression.arguments[at]);
+            if (!value) co_return std::nullopt;
+            if (value->bytes) {
+                parts[at] = value->bytes->substr(value->byte_offset, value->byte_length);
+            } else if (value->string && value->offset < value->string->size()) {
+                parts[at] = value->string->substr(value->offset, value->string->size() - value->offset - 1);
+            } else {
+                fail(expression.arguments[at]->location,
+                     "$::io::write requires a translation-time string or $::meta::bytes");
+                co_return std::nullopt;
+            }
+        }
+        if (!charge_meta_bytes(parts[1].size(), expression.location)) co_return std::nullopt;
+        std::string error = "translation-time output is unavailable";
+        if (!program_.evaluation_write || !program_.evaluation_write(parts[0], parts[1], error)) {
+            fail(expression.arguments[0]->location, error);
+            co_return std::nullopt;
+        }
+        co_return EvalValue{UInt128{}, builtin_type(BuiltinType::Void)};
+    }
+
     EvaluationTask<std::optional<EvalValue>> intrinsic_call_expression_async(const Expr& expression) {
         if (const auto issue = source_patch_intrinsic_error(expression, program_, current_function_,
                 [&](const Expr& operand, bool decay) { return expression_type(operand, decay); })) {
@@ -15771,6 +15848,7 @@ private:
             fail(expression.location, "atomic operations are not permitted during translation-time evaluation");
             co_return std::nullopt;
         }
+        if (name == "$::io::write") co_return co_await io_write_async(expression);
         if (!procedural_ && (name.starts_with("$::syntax::") ||
             name == "$::meta::parse" || name == "$::meta::call_site" || name == "$::meta::gensym" ||
             name == "$::meta::token" || name == "$::meta::group" || name == "$::meta::span" ||
@@ -17231,6 +17309,8 @@ private:
     // Running a [[checker]] function: its warnings report under its warning.
     bool checking_{};
     std::optional<Warning> checker_warning_;
+    // Evaluating a file-scope $::eval item, whose effects may run.
+    bool effects_{};
     std::unordered_set<const FunctionDecl*> source_validated_;
     // Prepared aliases, expression type operands and retained proofs belong to
     // this evaluator's enclosing expansion, never the published declaration.
@@ -19329,7 +19409,8 @@ private:
     }
 
     // Every name outside function bodies that may refer to a function: in
-    // object, enumerator, and assertion initializers and in attributes.
+    // object, enumerator, and assertion initializers, $::eval items, and
+    // attributes.
     void file_scope_references() {
         for (const auto& object : program_.objects) {
             const auto name_space = namespace_prefix(object->name);
@@ -19347,6 +19428,7 @@ private:
         for (const auto& enumeration : program_.enumerations)
             for (const auto& enumerator : enumeration.enumerators) anywhere(enumerator.initializer.get());
         for (const auto& assertion : program_.static_assertions) anywhere(assertion.condition.get());
+        for (const auto& item : program_.eval_items) anywhere(item.expression.get());
         for (const auto& function : program_.functions) {
             for (const auto& assertion : function->deferred_static_assertions)
                 anywhere(assertion.condition.get());
@@ -20144,6 +20226,11 @@ EvaluationTask<bool> expand_evaluation_impl_async(Program& program, Diagnostics&
                 const auto [expression, direct_callee] = pending.back();
                 pending.pop_back();
                 if (!expression) continue;
+                if (expression->kind == Expr::Kind::Call && expression->left &&
+                    expression->left->kind == Expr::Kind::Name &&
+                    expression->left->text == "$::io::write" && !evaluation_only(*function))
+                    diagnostics.error(expression->location,
+                        "$::io::write can be called only in an eval_only function or a file-scope $::eval item");
                 if (expression->kind == Expr::Kind::Name && !direct_callee &&
                     std::none_of(scopes.rbegin(), scopes.rend(),
                         [key = name_key(*expression)](const auto& scope) {
@@ -21584,6 +21671,21 @@ ContinuationTask<bool> finalize_target_constants_async(Program& program, Diagnos
 bool finalize_target_constants(Program& program, Diagnostics& diagnostics,
                                const LayoutQuery& size_of, const LayoutQuery& align_of) {
     return finalize_target_constants_async(program, diagnostics, size_of, align_of).run();
+}
+
+ContinuationTask<bool> run_eval_item_async(Program& program, std::size_t index,
+    Diagnostics& diagnostics, LayoutQuery size_of, LayoutQuery align_of) {
+    const auto& item = program.eval_items[index];
+    const auto errors = diagnostics.errors();
+    Evaluator evaluator(program, diagnostics, nullptr, item.source_namespace, &size_of, &align_of);
+    evaluator.allow_effects();
+    if (!(co_await evaluator.required_item_async(*item.expression))) evaluator.diagnose(item.location);
+    co_return diagnostics.errors() == errors;
+}
+
+bool run_eval_item(Program& program, std::size_t index, Diagnostics& diagnostics,
+                   const LayoutQuery& size_of, const LayoutQuery& align_of) {
+    return run_eval_item_async(program, index, diagnostics, size_of, align_of).run();
 }
 
 bool validate_expansion_function_declaration(const FunctionDecl& function,

@@ -890,7 +890,7 @@ public:
                    const CompilerOptions& options, Diagnostics& diagnostics)
         : hir_(module), subtarget_(subtarget), target_(subtarget.target()),
           options_(options), diagnostics_(diagnostics),
-          bounds_trap_(options.bounds_trap) {}
+          bounds_trap_(options.bounds_trap), next_patch_id_(module.first_patch_identity) {}
 
     ManagedModule run() {
         for (auto& function : hir_.functions) {

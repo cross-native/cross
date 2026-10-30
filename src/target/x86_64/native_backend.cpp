@@ -12408,7 +12408,7 @@ private:
         const auto section = function_data_section_directive(
             format_, function.symbol, !entity.section && own_section(entity),
             entity.mergeable ? assembly_symbol(function.symbol) : std::string{},
-            error);
+            error, options_.group_sections.get());
         if (!section) {
             diagnostics_.error(function.location, error);
             return;
@@ -27454,7 +27454,7 @@ private:
                       entity.section.has_value(),
                       entity.retain || hir_.retained_code_sections.contains(section),
                       group},
-            section_error);
+            section_error, options_.group_sections.get());
         if (!directive) {
             diagnostics_.error(function.location, section_error);
             return;

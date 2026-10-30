@@ -85,6 +85,13 @@ std::string model_entity_name(std::string_view qualified_name, const FreshIdenti
     return result;
 }
 
+// The internal symbol of a compilation-group entity. A named group's symbols
+// carry its name, so several groups in one object keep them apart.
+std::string group_symbol(const CompilerOptions& options, std::string_view name) {
+    return "__cross_group_" + (options.group.empty() ? std::string{} : options.group + '.') +
+           sanitize(name);
+}
+
 std::string resolved_link_name(const FunctionDecl& function,
                                const CompilerOptions& options, const FreshRanks& ranks) {
     if (const auto exact = decode_attribute_string(function.attribute("link_name"));
@@ -112,7 +119,7 @@ std::string resolved_link_name(const FunctionDecl& function,
         return "__cross_static_" + std::to_string(stable_hash(function.source_unit)) + '_' +
                sanitize(model_name);
     }
-    return "__cross_group_" + sanitize(model_name);
+    return group_symbol(options, model_name);
 }
 
 const Attribute* object_attribute(const ObjectDecl& object, std::string_view name) {
@@ -141,7 +148,7 @@ std::string resolved_link_name(const ObjectDecl& object,
         return "__cross_static_" + std::to_string(stable_hash(object.source_unit)) + '_' +
                sanitize(model_name);
     }
-    return "__cross_group_" + sanitize(model_name);
+    return group_symbol(options, model_name);
 }
 
 std::vector<std::string> decoded_clobbers(const FunctionDecl& function) {
@@ -248,6 +255,7 @@ public:
                                    : 64U;
         module_.natural_alignment_limit =
             abi ? abi->natural_alignment_limit : 0U;
+        if (options_.group_sections) module_.first_patch_identity = options_.group_sections->unique << 20;
         for (unsigned kind = static_cast<unsigned>(BuiltinType::Void);
              kind <= static_cast<unsigned>(BuiltinType::Label); ++kind) {
             (void)intern_type(builtin_type(static_cast<BuiltinType>(kind)));

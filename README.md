@@ -44,9 +44,10 @@ build/bin/cc -S -O2 example.x -o example.s
 build/bin/cc -c -O2 -target x86_64-unknown-linux-gnu example.x -o example.o
 ```
 
-`cc` produces assembly or object files and does not link; `ld` links MIPS
-and AArch64 objects with a linker script. Without `-target`, `cc` compiles for
-the host it was built on.
+`cc` produces assembly or object files, or runs a file's `$::eval` items as a
+script ([doc/invoke.md](doc/invoke.md#scripts)), and does not link; `ld` links
+MIPS and AArch64 objects with a linker script. Without `-target`, `cc`
+compiles for the host it was built on.
 
 ## Documentation
 
