@@ -161,6 +161,25 @@ const Attribute* function_entity_attribute(const Program& program,
     return nullptr;
 }
 
+bool same_object_entity(const ObjectDecl& left, const ObjectDecl& right) {
+    return left.name == right.name && left.fresh == right.fresh && left.linkage == right.linkage &&
+        (left.linkage != Linkage::Static || left.source_unit == right.source_unit);
+}
+
+const Attribute* object_entity_attribute(const Program& program, const ObjectDecl& object,
+                                         std::string_view name) {
+    const auto own = [&](const ObjectDecl& declaration) -> const Attribute* {
+        for (const auto& attribute : declaration.attributes)
+            if (attribute.name == name) return &attribute;
+        return nullptr;
+    };
+    if (const auto* attribute = own(object)) return attribute;
+    for (const auto& declaration : program.objects)
+        if (same_object_entity(object, *declaration))
+            if (const auto* attribute = own(*declaration)) return attribute;
+    return nullptr;
+}
+
 template <typename Visitor>
 void visit_initializer_children(Expr& expression, Visitor&& visitor) {
     for (auto& entry : expression.initializer_entries) {
@@ -931,8 +950,7 @@ const char* constant_object_error(const Program& program, const ObjectDecl& obje
     }
     if (!constant) return "is not const";
     for (const auto& declaration : program.objects) {
-        if (declaration->name != object.name || declaration->linkage != object.linkage ||
-            (object.linkage == Linkage::Static && declaration->source_unit != object.source_unit)) continue;
+        if (!same_object_entity(*declaration, object)) continue;
         for (const auto& attribute : declaration->attributes) {
             if (attribute.name == "weak" || attribute.name == "weakref") return "is weak";
             if (attribute.name == "alias") return "is an alias";
@@ -1131,6 +1149,9 @@ struct GenericExpansionState {
     std::vector<PendingInterface> pending_interfaces;
     std::size_t validated_declarations{};
     std::unordered_set<const FunctionDecl*> rewritten_functions;
+    // Objects whose type bounds and initializer are rewritten (true) or
+    // being rewritten (false).
+    std::unordered_map<const ObjectDecl*, bool> prepared_objects;
     unsigned depth{};
     GenericPointerResolver pointer_resolver;
     GenericAbiCanonicalizer canonical_abi;
@@ -2112,12 +2133,6 @@ EvaluationTask<void> rewrite_generic_type_bounds_async(TypePtr type, const Funct
         } else diagnostics.error(bound_expression->location,
             "fixed array bound must be a positive integer representable in 32 bits");
     }
-}
-
-void rewrite_generic_type_bounds(const TypePtr& type, const FunctionDecl* caller, Program& program,
-    Diagnostics& diagnostics, GenericExpansionState& state, std::string_view mangling,
-    SourceLocation location = {}) {
-    rewrite_generic_type_bounds_async(type, caller, program, diagnostics, state, mangling, location).run();
 }
 
 void collect_function_types(const FunctionDecl& function, GenericExpansionState& state) {
@@ -3222,10 +3237,59 @@ void rewrite_generic_expr(std::unique_ptr<Expr>& expression,
     rewrite_generic_expr_async(expression, caller, program, diagnostics, state, mangling).run();
 }
 
+// Rewrites an object's type bounds and initializer once. An evaluator that
+// reads a constant object before the object pass reaches it rewrites it
+// first, as a call prepares its callee, so that every reader of the phase
+// computes the value the object keeps.
+EvaluationTask<bool> prepare_generic_object_async(ObjectDecl& object, Program& program,
+    Diagnostics& diagnostics, GenericExpansionState& state, std::string_view mangling) {
+    if (const auto found = state.prepared_objects.find(&object); found != state.prepared_objects.end())
+        co_return found->second;
+    state.prepared_objects.emplace(&object, false);
+    const auto errors = diagnostics.errors();
+    auto* owner = object_lexical_function(program, object);
+    struct RestoreBindings {
+        GenericExpansionState& state;
+        decltype(GenericExpansionState::locals) locals;
+        decltype(GenericExpansionState::local_types) types;
+        ~RestoreBindings() {
+            state.locals = std::move(locals);
+            state.local_types = std::move(types);
+        }
+    } restore_bindings{state, std::move(state.locals), std::move(state.local_types)};
+    state.locals.clear();
+    state.local_types.clear();
+    if (owner) collect_function_types(*owner, state);
+    FunctionDecl type_context;
+    type_context.source_namespace = namespace_prefix(object.name);
+    type_context.source_unit = object.source_unit;
+    co_await rewrite_generic_type_bounds_async(object.type, owner ? owner : &type_context,
+        program, diagnostics, state, mangling, object.location);
+    if (object.initializer) {
+        FunctionDecl context;
+        context.name = object.name;
+        context.source_namespace = namespace_prefix(object.name);
+        context.source_unit = object.source_unit;
+        co_await rewrite_generic_expr_async(object.initializer, owner ? owner : &context, program,
+                                            diagnostics, state, mangling);
+    }
+    state.prepared_objects[&object] = true;
+    co_return diagnostics.errors() == errors;
+}
+
+// Starts an evaluation phase for its lifetime and another after it, so that
+// the values constant objects take in it serve only its own evaluators.
+struct EvaluationPhase {
+    Program& program;
+    explicit EvaluationPhase(Program& owner) : program(owner) { ++program.evaluation_phase; }
+    ~EvaluationPhase() { ++program.evaluation_phase; }
+};
+
 bool expand_generics(Program& program, Diagnostics& diagnostics,
                      std::string_view mangling,
                      const GenericPointerResolver& pointer_resolver,
                      const GenericAbiCanonicalizer& canonical_abi) {
+    EvaluationPhase phase{program};
     GenericExpansionState state;
     state.pointer_resolver = pointer_resolver;
     state.canonical_abi = canonical_abi;
@@ -3237,10 +3301,17 @@ bool expand_generics(Program& program, Diagnostics& diagnostics,
     struct RestorePreparation {
         Program& program;
         decltype(Program::evaluation_prepare_type) previous;
-        ~RestorePreparation() { program.evaluation_prepare_type = std::move(previous); }
-    } restore_preparation{program, std::move(previous_prepare)};
+        decltype(Program::evaluation_prepare_object) previous_object;
+        ~RestorePreparation() {
+            program.evaluation_prepare_type = std::move(previous);
+            program.evaluation_prepare_object = std::move(previous_object);
+        }
+    } restore_preparation{program, std::move(previous_prepare), std::move(program.evaluation_prepare_object)};
     program.evaluation_prepare_type = [&](const TypePtr& type, EvaluationLayoutKind kind) -> EvaluationTask<bool> {
         co_return co_await prepare_generic_layout_type_async(type, kind, program, diagnostics, state, mangling);
+    };
+    program.evaluation_prepare_object = [&](ObjectDecl& object) -> EvaluationTask<bool> {
+        co_return co_await prepare_generic_object_async(object, program, diagnostics, state, mangling);
     };
     if (!evaluate_enumerations(program, diagnostics, 0,
             [&](std::unique_ptr<Expr>& initializer) -> EvaluationTask<void> {
@@ -3261,30 +3332,8 @@ bool expand_generics(Program& program, Diagnostics& diagnostics,
         if (!function->generic_parameters.empty()) continue;
         rewrite_generic_function(*function, program, diagnostics, state, mangling);
     }
-    for (std::size_t index = 0; index < program.objects.size(); ++index) {
-        auto* object = program.objects[index].get();
-        auto* owner = object_lexical_function(program, *object);
-        auto saved_locals = std::move(state.locals);
-        auto saved_types = std::move(state.local_types);
-        state.locals.clear();
-        state.local_types.clear();
-        if (owner) collect_function_types(*owner, state);
-        FunctionDecl type_context;
-        type_context.source_namespace = namespace_prefix(object->name);
-        type_context.source_unit = object->source_unit;
-        rewrite_generic_type_bounds(object->type, owner ? owner : &type_context,
-            program, diagnostics, state, mangling, object->location);
-        if (object->initializer) {
-            FunctionDecl context;
-            context.name = object->name;
-            context.source_namespace = namespace_prefix(object->name);
-            context.source_unit = object->source_unit;
-            rewrite_generic_expr(object->initializer, owner ? owner : &context, program,
-                                 diagnostics, state, mangling);
-        }
-        state.locals = std::move(saved_locals);
-        state.local_types = std::move(saved_types);
-    }
+    for (std::size_t index = 0; index < program.objects.size(); ++index)
+        (void)prepare_generic_object_async(*program.objects[index], program, diagnostics, state, mangling).run();
     // Assertions are required expressions too. Instantiating one can append
     // assertions from the substituted body, so drain the growing list before
     // removing generic definitions. Do not hold a vector element reference
@@ -3771,6 +3820,7 @@ private:
         adapter->name = "$adapter." + std::to_string(stable_hash(source.source_unit)) + '.' +
                         std::to_string(ordinals_[source.source_unit]++);
         adapter->source_unit = source.source_unit;
+        adapter->adapted_function = &source;
         adapter->return_type = clone_type(signature.result);
         adapter->linkage = Linkage::Static;
         adapter->variadic = signature.variadic;
@@ -4574,7 +4624,17 @@ struct EvalValue {
 } // namespace
 
 struct EvaluationConstantValues {
-    std::unordered_map<const ObjectDecl*, EvalValue> values;
+    struct Value {
+        EvalValue value;
+        // The evaluation phase that last used the value.
+        std::uint64_t phase{};
+        // A value of literals alone, which outlives its phase.
+        bool literal{};
+    };
+    // The values of Program::evaluation_phase `phase`, and literal values of
+    // earlier phases; only values whose pointers are all relocatable.
+    std::unordered_map<const ObjectDecl*, Value> values;
+    std::uint64_t phase{};
     // The objects whose initializers some evaluator is evaluating.
     std::unordered_set<const ObjectDecl*> active;
 };
@@ -10508,8 +10568,13 @@ private:
         std::vector<NameKey> locals;
         for (auto index = frame_base_; index < scopes_.size(); ++index)
             for (const auto& [name, cell] : scopes_[index]) locals.push_back(name);
+        // Outside a function, names resolve in the source unit that spells them.
+        FunctionDecl unit;
+        unit.source_namespace = current_namespace_;
+        if (source->location.file) unit.source_unit = source->location.file->source_unit_at(source->location.line);
+        const auto* caller = current_function_ ? current_function_ : &unit;
         const auto resolver = *pointer_resolver_;
-        if (!(co_await resolver.async(source, destination, current_function_, locals))) {
+        if (!(co_await resolver.async(source, destination, caller, locals))) {
             fail(source->location, "address operation failed during translation-time evaluation");
             co_return std::nullopt;
         }
@@ -10520,7 +10585,7 @@ private:
             null->kind = Expr::Kind::Integer;
             null->location = source->location;
             null->text = "0uptr";
-            if (!(co_await resolver.async(null, destination, current_function_, locals)) ||
+            if (!(co_await resolver.async(null, destination, caller, locals)) ||
                 !null->evaluated_address || null->evaluated_address->kind != AddressConstant::Kind::Absolute) {
                 fail(source->location, "target null pointer representation is unavailable during translation-time evaluation");
                 co_return std::nullopt;
@@ -11555,11 +11620,10 @@ private:
                 (node.text == "+" || node.text == "-") &&
                 ((node.left && meta_pointer_source(*node.left)) ||
                  (node.right && meta_pointer_source(*node.right)));
-            const bool meta_pointer_pair = node.kind == Expr::Kind::Binary &&
+            // Evaluation decides which addresses compare.
+            const bool pointer_pair = node.kind == Expr::Kind::Binary &&
                 left && right && left->kind == Type::Kind::Pointer &&
                 right->kind == Type::Kind::Pointer &&
-                ((node.left && meta_pointer_source(*node.left)) ||
-                 (node.right && meta_pointer_source(*node.right))) &&
                 (node.text == "-" || node.text == "==" || node.text == "!=" ||
                  node.text == "<" || node.text == "<=" ||
                  node.text == ">" || node.text == ">=");
@@ -11568,7 +11632,7 @@ private:
                                      left->kind != Type::Kind::Vector) ||
                             !right || !is_integer(right))
                          : (!pointer_operation && !meta_pointer_operation &&
-                            !meta_pointer_pair && !vector_operation && !value_conditional && !label_comparison && !null_comparison &&
+                            !pointer_pair && !vector_operation && !value_conditional && !label_comparison && !null_comparison &&
                             (!scalar || (floating_operands && !floating_operator)))) {
                 fail(node.location, "unsupported operation in required scalar expression");
                 co_return false;
@@ -11988,12 +12052,22 @@ private:
             fail(location, "translation-time condition requires a scalar value");
             return false;
         }
-        if (value.address && value.address->kind != AddressConstant::Kind::Absolute) {
-            fail(location, "emitted object addresses cannot be inspected during translation-time evaluation");
+        if (!address_truth_known(value, location) || !floating_truth_permitted(value, location)) return false;
+        return !value.meta_pointer || live_meta_pointer(value, location);
+    }
+
+    // Whether evaluation knows if a pointer is null: the address of an
+    // object or function is not, unless a weak declaration lets linking
+    // leave it null.
+    bool address_truth_known(const EvalValue& value, SourceLocation location) {
+        if (!value.address || value.address->kind == AddressConstant::Kind::Absolute) return true;
+        const auto place = address_place(value, location);
+        if (!place) return false;
+        if (place_may_be_null(*place)) {
+            fail(location, weak_null_error(*place));
             return false;
         }
-        if (!floating_truth_permitted(value, location)) return false;
-        return !value.meta_pointer || live_meta_pointer(value, location);
+        return true;
     }
 
     EvaluationTask<std::optional<EvalValue>> new_object_async(TypePtr type, SourceLocation location,
@@ -12371,10 +12445,7 @@ private:
             co_return value;
         }
         if (type->kind == Type::Kind::Builtin && type->builtin == BuiltinType::Bool && value.pointer()) {
-            if (value.address && value.address->kind != AddressConstant::Kind::Absolute) {
-                fail(location, "emitted object addresses cannot be inspected during translation-time evaluation");
-                co_return std::nullopt;
-            }
+            if (!address_truth_known(value, location)) co_return std::nullopt;
             co_return EvalValue{UInt128{value.truthy()}, clone_type(type)};
         }
         if (value.syntax_match || type->kind == Type::Kind::SyntaxMatch) {
@@ -12920,14 +12991,89 @@ private:
         co_return co_await convert_async(*value, type, location);
     }
 
-    // Whether an expression names a generic function or record instance.
-    static bool generic_syntax(const Expr& root) {
+    // Whether a constant object's value depends on literals alone: an
+    // arithmetic scalar or array of them with literal bounds, initialized by
+    // numeric literals, strings for u8 arrays, operators, conversions to
+    // arithmetic types, conditions, braces, or a relocation-free image. No
+    // declaration, binding, layout, or lifting changes such a value.
+    static bool literal_constant(const ObjectDecl& object) {
+        const auto arithmetic = [](const TypePtr& type) {
+            return (is_integer(type) || is_floating(type)) && !is_nominal(type);
+        };
+        bool bytes{};
+        for (auto type = object.type;; type = type->element) {
+            if (!type || type->array_bound || type->vector_bound || !type->alignment_requests.empty())
+                return false;
+            if (type->kind == Type::Kind::Array) continue;
+            if (!arithmetic(type)) return false;
+            bytes = type->builtin == BuiltinType::U8;
+            break;
+        }
+        std::vector<const Expr*> pending{object.initializer.get()};
+        while (!pending.empty()) {
+            const auto* node = pending.back();
+            pending.pop_back();
+            if (!node) return false;
+            switch (node->kind) {
+            case Expr::Kind::Integer:
+            case Expr::Kind::Floating:
+            case Expr::Kind::Character:
+                // A materialized enumerator keeps its enumeration's type.
+                if (node->type && !arithmetic(node->type)) return false;
+                break;
+            case Expr::Kind::String:
+                if (!bytes) return false;
+                break;
+            case Expr::Kind::ByteSequence:
+                if (!node->object_relocations.empty()) return false;
+                break;
+            case Expr::Kind::Cast:
+                if (!arithmetic(node->type)) return false;
+                pending.push_back(node->left.get());
+                break;
+            case Expr::Kind::Parenthesized:
+                pending.push_back(node->left.get());
+                break;
+            case Expr::Kind::Unary:
+            case Expr::Kind::Binary:
+                if (!operator_arity(node->text, node->kind == Expr::Kind::Unary ? 1 : 2) &&
+                    node->text != "&&" && node->text != "||") return false;
+                pending.push_back(node->left.get());
+                if (node->kind == Expr::Kind::Binary) pending.push_back(node->right.get());
+                break;
+            case Expr::Kind::Conditional:
+                pending.push_back(node->left.get());
+                pending.push_back(node->right.get());
+                pending.push_back(node->third.get());
+                break;
+            case Expr::Kind::AggregateInitializer:
+                for (const auto& entry : node->initializer_entries) {
+                    pending.push_back(entry.value.get());
+                    for (const auto& designator : entry.designators)
+                        if (designator.kind != Expr::InitializerDesignator::Kind::Index) return false;
+                        else pending.push_back(designator.index.get());
+                }
+                break;
+            default:
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // Whether an expression names a generic function or record instance,
+    // applies an operator that a binding may replace, or calls a function
+    // whose body may need either.
+    static bool unprepared_syntax(const Expr& root) {
         std::vector<const Expr*> pending{&root};
         while (!pending.empty()) {
             const auto* node = pending.back();
             pending.pop_back();
             if (!node) continue;
-            if (!node->generic_arguments.empty() || node->deferred_generic_signature) return true;
+            if (!node->generic_arguments.empty() || node->deferred_generic_signature ||
+                node->kind == Expr::Kind::Call) return true;
+            if ((node->kind == Expr::Kind::Unary || node->kind == Expr::Kind::Binary) &&
+                operator_arity(node->text, node->kind == Expr::Kind::Unary ? 1 : 2)) return true;
             pending.push_back(node->left.get());
             pending.push_back(node->right.get());
             pending.push_back(node->third.get());
@@ -12937,31 +13083,63 @@ private:
         return false;
     }
 
-    // The value of a constant object, evaluated once from its initializer in
-    // the object's own scope. A cycle through initializers is an error.
+    // The value of a constant object, evaluated once in each evaluation phase
+    // from its initializer, in the object's own scope and without the
+    // reader's invocation. A cycle through initializers is an error.
     EvaluationTask<const EvalValue*> constant_value_async(const ObjectDecl& object, SourceLocation location) {
+        if (constant_phase_ != program_.evaluation_phase) {
+            constant_values_.clear();
+            constant_phase_ = program_.evaluation_phase;
+        }
         if (const auto found = constant_values_.find(&object); found != constant_values_.end())
             co_return &found->second;
-        if (const auto& shared = program_.evaluation_constant_values)
-            if (const auto found = shared->values.find(&object); found != shared->values.end())
-                co_return &found->second;
+        if (!program_.evaluation_constant_values)
+            program_.evaluation_constant_values = std::make_shared<EvaluationConstantValues>();
+        const auto shared = program_.evaluation_constant_values;
+        if (shared->phase != program_.evaluation_phase) {
+            std::erase_if(shared->values, [](const auto& entry) { return !entry.second.literal; });
+            shared->phase = program_.evaluation_phase;
+        }
+        const auto found = shared->values.find(&object);
+        // A later declaration of the object may still make it unreadable.
+        if (found != shared->values.end() && found->second.phase == program_.evaluation_phase)
+            co_return &found->second.value;
         if (const auto* reason = constant_object_error(program_, object)) {
             fail(location, "runtime/static storage cannot be read during translation-time evaluation: '" +
                 object.name + "' " + reason);
             co_return nullptr;
         }
-        const auto shared = program_.evaluation_constant_values;
-        auto& active = shared ? shared->active : active_constants_;
-        if (!active.insert(&object).second) {
-            fail(location, "the initializer of constant object '" + object.name + "' depends on its own value");
+        if (found != shared->values.end()) {
+            found->second.phase = program_.evaluation_phase;
+            co_return &found->second.value;
+        }
+        const auto cycle = "the initializer of constant object '" + object.name + "' depends on its own value";
+        if (!shared->active.insert(&object).second) {
+            fail(location, cycle);
             co_return nullptr;
         }
+        struct Active {
+            EvaluationConstantValues& constants;
+            const ObjectDecl* object;
+            ~Active() { constants.active.erase(object); }
+        } active{*shared, &object};
         if (++depth_ > program_.evaluation_limits.depth) {
             fail_resource(location, "translation-time recursion depth exceeded " +
                 std::to_string(program_.evaluation_limits.depth));
             --depth_;
-            active.erase(&object);
             co_return nullptr;
+        }
+        const auto phase = program_.evaluation_phase;
+        if (program_.evaluation_prepare_object) {
+            const auto errors = diagnostics_.errors();
+            const auto prepare = program_.evaluation_prepare_object;
+            const bool prepared = co_await prepare.async(const_cast<ObjectDecl&>(object));
+            if (!prepared) {
+                fail(location, diagnostics_.errors() != errors
+                    ? "the initializer of constant object '" + object.name + "' is invalid" : cycle);
+                --depth_;
+                co_return nullptr;
+            }
         }
         // A file-scope object's names resolve in its own source unit.
         auto* owner = object_lexical_function(program_, object);
@@ -12973,15 +13151,20 @@ private:
         const auto previous_base = frame_base_;
         const auto* previous_function = current_function_;
         auto previous_namespace = std::move(current_namespace_);
+        const bool previous_procedural = std::exchange(procedural_, false);
+        auto previous_macro_context = std::move(macro_context_);
+        auto previous_call_context = std::move(call_context_);
+        auto previous_syntax_parse = std::exchange(syntax_parse_, {});
         frame_base_ = scopes_.size();
         current_function_ = owner ? owner : &unit;
         current_namespace_ = current_function_->source_namespace;
         push_source_types(owner_scope.local_types);
         call_stack_.push_back({object.name, location, true});
-        // An expansion prepares the generic code that the initializer names.
+        // An expansion prepares the generic code and operator bindings of the
+        // initializer in a copy.
         std::unique_ptr<Expr> prepared;
         std::optional<EvalValue> value;
-        if (program_.evaluation_prepare_expression && generic_syntax(*object.initializer)) {
+        if (program_.evaluation_prepare_expression && unprepared_syntax(*object.initializer)) {
             prepared = clone_expr(*object.initializer);
             const auto prepare = program_.evaluation_prepare_expression;
             if (!(co_await prepare.async(prepared, current_function_, owner_scope.local_types))) prepared.reset();
@@ -12991,19 +13174,25 @@ private:
         }
         call_stack_.pop_back();
         pop_scope();
+        syntax_parse_ = std::move(previous_syntax_parse);
+        call_context_ = std::move(previous_call_context);
+        macro_context_ = std::move(previous_macro_context);
+        procedural_ = previous_procedural;
         current_namespace_ = std::move(previous_namespace);
         current_function_ = previous_function;
         frame_base_ = previous_base;
         --depth_;
-        active.erase(&object);
         if (!value) co_return nullptr;
-        // A value with only relocatable addresses serves later evaluators too.
+        // A value with only relocatable addresses serves the other evaluators
+        // of its phase.
         const bool relocatable = std::all_of(value->object->pointers.begin(), value->object->pointers.end(),
             [](const EvalBuffer::PointerObject& slot) {
                 return slot.value->address || slot.value->label_address || slot.value->string ||
                     (slot.value->meta_pointer && slot.value->meta_pointer->constant_object);
             });
-        if (shared && relocatable) co_return &shared->values.emplace(&object, std::move(*value)).first->second;
+        if (relocatable && phase == program_.evaluation_phase)
+            co_return &shared->values.emplace(&object, EvaluationConstantValues::Value{
+                std::move(*value), phase, literal_constant(object)}).first->second.value;
         co_return &constant_values_.emplace(&object, std::move(*value)).first->second;
     }
 
@@ -14189,6 +14378,298 @@ private:
         co_return base;
     }
 
+    // Where a pointer points, which comparison uses instead of an emitted
+    // address: a position in an object, a function, a string literal, or
+    // translation-time storage, or an absolute address.
+    struct AddressPlace {
+        enum class Kind { Absolute, Object, Function, String, Storage } kind{Kind::Absolute};
+        UInt128 absolute;
+        bool null{};
+        const ObjectDecl* object{};
+        const FunctionDecl* function{};
+        const void* backing{};
+        std::uint64_t offset{};
+        // The extent of a string literal or translation-time storage.
+        std::uint64_t size{};
+    };
+
+    std::optional<AddressPlace> address_place(const EvalValue& value, SourceLocation location) {
+        AddressPlace place;
+        if (value.meta_pointer && value.meta_pointer->constant_object) {
+            place.kind = AddressPlace::Kind::Object;
+            place.object = value.meta_pointer->constant_object;
+            place.offset = value.meta_pointer->view_offset + value.meta_pointer->position;
+        } else if (value.meta_pointer) {
+            if (!live_meta_pointer(value, location)) return std::nullopt;
+            const auto& pointer = *value.meta_pointer;
+            place.kind = AddressPlace::Kind::Storage;
+            place.backing = pointer.immutable ? static_cast<const void*>(pointer.immutable.get())
+                                              : static_cast<const void*>(pointer.mutable_buffer.get());
+            place.offset = pointer.view_offset + pointer.position;
+            place.size = pointer.immutable ? pointer.immutable->size() : pointer.mutable_buffer->data.size();
+        } else if (value.string) {
+            place.kind = AddressPlace::Kind::String;
+            place.backing = value.string.get();
+            place.offset = value.offset;
+            place.size = value.string->size();
+        } else if (value.address && value.address->kind != AddressConstant::Kind::Absolute) {
+            if (value.address->addend < 0 ||
+                (value.address->kind == AddressConstant::Kind::Function && value.address->addend != 0)) {
+                fail(location, "translation-time pointer is outside its object");
+                return std::nullopt;
+            }
+            place.kind = value.address->kind == AddressConstant::Kind::Object
+                ? AddressPlace::Kind::Object : AddressPlace::Kind::Function;
+            place.object = value.address->object;
+            place.function = value.address->function;
+            place.offset = static_cast<std::uint64_t>(value.address->addend);
+        } else if (value.address) {
+            place.absolute = value.address->absolute;
+            place.null = value.address->absolute == value.null_address;
+        } else {
+            // A null pointer constant, or the bits of an unnormalized pointer.
+            place.absolute = value.integer;
+            place.null = value.integer == (value.pointer() ? value.null_address : UInt128{});
+        }
+        return place;
+    }
+
+    // The declaration of an object's entity that defines it.
+    const ObjectDecl& object_definition(const ObjectDecl& object) const {
+        if (object.initializer) return object;
+        for (const auto& declaration : program_.objects)
+            if (declaration->initializer && same_object_entity(*declaration, object)) return *declaration;
+        return object;
+    }
+
+    // Whether an entity's address may be null, or another entity's: a weak,
+    // alias, or fixed-address declaration says so.
+    bool place_may_be_null(const AddressPlace& place) const {
+        const auto weak = [&](std::string_view name) {
+            return place.kind == AddressPlace::Kind::Object
+                ? object_entity_attribute(program_, *place.object, name)
+                : place.kind == AddressPlace::Kind::Function
+                ? function_entity_attribute(program_, *place.function, name) : nullptr;
+        };
+        return weak("weak") || weak("weakref");
+    }
+    bool place_may_share(const AddressPlace& place) const {
+        if (place_may_be_null(place)) return true;
+        if (place.kind == AddressPlace::Kind::Object)
+            return object_entity_attribute(program_, *place.object, "alias") ||
+                object_entity_attribute(program_, *place.object, "address");
+        return place.kind == AddressPlace::Kind::Function &&
+            function_entity_attribute(program_, *place.function, "alias");
+    }
+
+    std::string place_name(const AddressPlace& place) const {
+        return place.kind == AddressPlace::Kind::Object ? "'" + place.object->name + "'"
+            : place.kind == AddressPlace::Kind::Function ? "'" + place.function->name + "'"
+            : std::string("the object");
+    }
+    std::string weak_null_error(const AddressPlace& place) const {
+        return "whether the address of weak " + place_name(place) +
+            " is null depends on linking, not translation-time evaluation";
+    }
+
+    // An adapter's address is the function it adapts at the adapter's
+    // interface; two adapters are distinct functions.
+    static bool same_function_place(const FunctionDecl& left, const FunctionDecl& right) {
+        if (left.adapted_function && right.adapted_function) return same_function_entity(left, right);
+        return same_function_entity(left.adapted_function ? *left.adapted_function : left,
+                                    right.adapted_function ? *right.adapted_function : right);
+    }
+
+    bool same_place(const AddressPlace& left, const AddressPlace& right) const {
+        if (left.kind != right.kind) return false;
+        switch (left.kind) {
+        case AddressPlace::Kind::Absolute: return true;
+        case AddressPlace::Kind::Object: return same_object_entity(*left.object, *right.object);
+        case AddressPlace::Kind::Function: return same_function_place(*left.function, *right.function);
+        case AddressPlace::Kind::String:
+        case AddressPlace::Kind::Storage: return left.backing == right.backing;
+        }
+        return false;
+    }
+
+    // The number of `element`s from byte `to` to byte `from` of an object of
+    // `type` when both lie in one array of `element`, the array's one-past
+    // position included; an object outside an array is an array of one.
+    EvaluationTask<std::optional<std::int64_t>> array_distance_async(TypePtr type, const TypePtr& element,
+                                                                     std::uint64_t from, std::uint64_t to) {
+        const auto same_element = [&](const TypePtr& candidate) {
+            auto x = clone_type(candidate), y = clone_type(element);
+            x->is_const = x->is_volatile = y->is_const = y->is_volatile = false;
+            return same_type(x, y);
+        };
+        while (type) {
+            const auto size = co_await meta_object_size_async(type);
+            if (!size || *size == 0 || from > *size || to > *size) co_return std::nullopt;
+            if (from == to) co_return 0;
+            if (same_element(type)) {
+                if (from % *size != 0 || to % *size != 0) co_return std::nullopt;
+                co_return (static_cast<std::int64_t>(from) - static_cast<std::int64_t>(to)) /
+                    static_cast<std::int64_t>(*size);
+            }
+            const auto low = std::min(from, to), high = std::max(from, to);
+            if (type->kind == Type::Kind::Array) {
+                const auto stride = *size / type->lanes;
+                if (same_element(type->element)) {
+                    if (from % stride != 0 || to % stride != 0) co_return std::nullopt;
+                    co_return (static_cast<std::int64_t>(from) - static_cast<std::int64_t>(to)) /
+                        static_cast<std::int64_t>(stride);
+                }
+                // Both in one element; a boundary is also the end of the element before it.
+                const auto start = low / stride * stride;
+                if (high > start + stride) co_return std::nullopt;
+                from -= start;
+                to -= start;
+                type = type->element;
+                continue;
+            }
+            if (type->kind != Type::Kind::Record) co_return std::nullopt;
+            const auto record = program_.record_definition(type->nominal_key());
+            if (!record || !program_.evaluation_member_layout) co_return std::nullopt;
+            TypePtr inner;
+            for (const auto& member : record->members) {
+                if (!member.initialized()) continue;
+                const auto layout = co_await program_.evaluation_member_layout.async(type, member.member_name());
+                const auto extent = co_await meta_object_size_async(member.type);
+                if (!layout || layout->bit_width || !extent) continue;
+                if (layout->offset <= low && high <= layout->offset + *extent) {
+                    from -= layout->offset;
+                    to -= layout->offset;
+                    inner = member.type;
+                    break;
+                }
+            }
+            type = inner;
+        }
+        co_return std::nullopt;
+    }
+
+    // Compares two addresses, or subtracts them, by the rules of the
+    // translation-time sandbox, never by emitted addresses.
+    EvaluationTask<std::optional<EvalValue>> compare_addresses_async(const EvalValue& left, const EvalValue& right,
+        std::string_view operation, SourceLocation location) {
+        const auto storage = [](const EvalValue& value) {
+            return value.meta_pointer && !value.meta_pointer->constant_object;
+        };
+        if (storage(left) && storage(right))
+            co_return co_await compare_meta_pointers_async(left, right, operation, location);
+        auto a = address_place(left, location);
+        if (!a) co_return std::nullopt;
+        auto b = address_place(right, location);
+        if (!b) co_return std::nullopt;
+        // A null pointer constant converts to the other operand's null.
+        if (!left.pointer() && a->null) a->absolute = right.null_address;
+        if (!right.pointer() && b->null) b->absolute = left.null_address;
+        using Kind = AddressPlace::Kind;
+        if (same_place(*a, *b)) {
+            auto from = a->kind == Kind::Absolute ? mask_to(a->absolute, program_.address_bits) : UInt128{a->offset};
+            auto to = b->kind == Kind::Absolute ? mask_to(b->absolute, program_.address_bits) : UInt128{b->offset};
+            if (operation == "-") {
+                const auto element = left.type && left.type->pointee ? left.type->pointee : nullptr;
+                const auto stride = element ? co_await meta_object_size_async(element) : std::nullopt;
+                std::optional<std::int64_t> distance;
+                if (stride && *stride != 0 && a->kind == Kind::Object) {
+                    const auto& definition = object_definition(*a->object);
+                    auto type = definition.type;
+                    if (type && type->kind == Type::Kind::Array && !type->lanes && type->element &&
+                        !constant_object_error(program_, definition))
+                        if (const auto* value = co_await constant_value_async(definition, location)) {
+                            const auto element_size = co_await meta_object_size_async(type->element);
+                            if (element_size && *element_size != 0) {
+                                type = clone_type(type);
+                                type->lanes = static_cast<std::uint32_t>(value->object->data.size() / *element_size);
+                            }
+                        }
+                    distance = co_await array_distance_async(type, element, a->offset, b->offset);
+                } else if (stride && *stride != 0 && a->kind != Kind::Function) {
+                    const bool negative = from < to;
+                    const auto magnitude = negative ? subtract(to, from) : subtract(from, to);
+                    const bool inside = a->kind == Kind::Absolute || (a->offset <= a->size && b->offset <= b->size);
+                    if (inside && magnitude.high == 0 && magnitude.low % *stride == 0)
+                        distance = static_cast<std::int64_t>(magnitude.low / *stride) * (negative ? -1 : 1);
+                }
+                if (!distance) {
+                    fail(location, "translation-time pointer subtraction requires positions in one array");
+                    co_return std::nullopt;
+                }
+                const auto magnitude = UInt128{static_cast<std::uint64_t>(*distance < 0 ? -*distance : *distance)};
+                co_return EvalValue{*distance < 0 ? mask_to(negate(magnitude), program_.address_bits) : magnitude,
+                                    builtin_type(BuiltinType::Iptr)};
+            }
+            if (a->kind == Kind::Function && operation != "==" && operation != "!=") {
+                fail(location, "function addresses have no translation-time order");
+                co_return std::nullopt;
+            }
+            const bool result = operation == "==" ? from == to : operation == "!=" ? from != to
+                : operation == "<" ? from < to : operation == "<=" ? !(to < from)
+                : operation == ">" ? to < from : !(from < to);
+            co_return EvalValue{UInt128{result}, builtin_type(BuiltinType::Bool)};
+        }
+        if (operation != "==" && operation != "!=") {
+            fail(location, std::string(operation == "-" ? "the difference" : "the order") +
+                " of addresses of distinct objects depends on their emitted layout");
+            co_return std::nullopt;
+        }
+        const auto unequal = EvalValue{UInt128{operation == "!="}, builtin_type(BuiltinType::Bool)};
+        if (a->null || b->null) {
+            const auto& entity = a->null ? *b : *a;
+            if (place_may_be_null(entity)) {
+                fail(location, weak_null_error(entity));
+                co_return std::nullopt;
+            }
+            co_return unequal;
+        }
+        if (a->kind == Kind::Absolute || b->kind == Kind::Absolute) {
+            fail(location, "emitted object addresses cannot be inspected during translation-time evaluation");
+            co_return std::nullopt;
+        }
+        for (const auto* place : {&*a, &*b})
+            if (place_may_share(*place)) {
+                fail(location, "the address of " + place_name(*place) + " may be another entity's, which "
+                    "translation-time evaluation cannot tell");
+                co_return std::nullopt;
+            }
+        if (a->kind == Kind::Function || b->kind == Kind::Function) co_return unequal;
+        const auto literal = [&](const AddressPlace& place) {
+            return place.kind == Kind::String ||
+                (place.kind == Kind::Object && object_definition(*place.object).literal);
+        };
+        if (literal(*a) && literal(*b)) {
+            fail(location, "string literals may share storage, so translation-time evaluation does not "
+                "compare the addresses of two of them");
+            co_return std::nullopt;
+        }
+        for (auto* place : {&*a, &*b}) {
+            if (place->kind == Kind::Object) {
+                const auto& definition = object_definition(*place->object);
+                auto size = co_await meta_object_size_async(definition.type);
+                if (!size && !constant_object_error(program_, definition))
+                    if (const auto* value = co_await constant_value_async(definition, location))
+                        size = value->object->data.size();
+                if (!size) {
+                    fail(location, "the extent of " + place_name(*place) + " is unknown in the compilation group, so "
+                        "its address does not compare with another object's");
+                    co_return std::nullopt;
+                }
+                place->size = *size;
+            }
+            if (place->offset > place->size) {
+                fail(location, "translation-time pointer is outside its object");
+                co_return std::nullopt;
+            }
+            if (place->offset == place->size) {
+                fail(location, "the one-past pointer of an object and the address of another object compare "
+                    "by their emitted layout, which translation-time evaluation cannot inspect");
+                co_return std::nullopt;
+            }
+        }
+        co_return unequal;
+    }
+
     EvaluationTask<std::optional<EvalValue>> compare_meta_pointers_async(const EvalValue& left,
                                                    const EvalValue& right,
                                                    std::string_view operation,
@@ -14682,38 +15163,15 @@ private:
             } else fail(expression.location, "unsupported operation on a code label");
             co_return std::nullopt;
         }
-        if (left->meta_pointer && right->meta_pointer &&
-            (expression.text == "-" || expression.text == "==" ||
-             expression.text == "!=" || expression.text == "<" ||
-             expression.text == "<=" || expression.text == ">" ||
-             expression.text == ">="))
-            co_return (co_await compare_meta_pointers_async(*left, *right, expression.text,
-                                         expression.location));
-        if ((operation == "==" || operation == "!=") && (left->pointer() || right->pointer())) {
-            const auto null = [](const EvalValue& value) {
-                return value.address ? value.address->kind == AddressConstant::Kind::Absolute &&
-                    value.address->absolute == value.null_address : !value.pointer() && is_integer(value.type) &&
-                    value.integer == UInt128{};
-            };
-            if (null(*left) || null(*right)) {
-                const auto& pointer = null(*left) ? *right : *left;
-                if (pointer.meta_pointer && !live_meta_pointer(pointer, expression.location))
-                    co_return std::nullopt;
-                if (!pointer.address || pointer.address->kind == AddressConstant::Kind::Absolute) {
-                    const bool equal = null(*left) && null(*right);
-                    co_return EvalValue{UInt128{operation == "==" ? equal : !equal}, builtin_type(BuiltinType::Bool)};
-                }
-            }
-            if (left->address && right->address && left->address->kind == AddressConstant::Kind::Absolute &&
-                right->address->kind == AddressConstant::Kind::Absolute) {
-                const bool equal = left->address->absolute == right->address->absolute;
-                co_return EvalValue{UInt128{operation == "==" ? equal : !equal}, builtin_type(BuiltinType::Bool)};
-            }
-        }
         if (right->tokens || right->bytes || right->buffer || right->object) {
             fail(expression.location, "meta values do not support scalar operators");
             co_return std::nullopt;
         }
+        const bool comparison = operation == "==" || operation == "!=" || operation == "<" ||
+            operation == "<=" || operation == ">" || operation == ">=";
+        if ((comparison && (left->pointer() || right->pointer())) ||
+            (operation == "-" && left->pointer() && right->pointer()))
+            co_return co_await compare_addresses_async(*left, *right, operation, expression.location);
         if (expression.text == "index") {
             if (left->address)
                 if (auto view = co_await constant_pointer_async(*left, expression.location)) left = std::move(view);
@@ -16805,11 +17263,10 @@ private:
     std::optional<std::string> failure_reason_;
     std::vector<CallFrame> call_stack_;
     std::vector<CallFrame> failure_trace_;
-    // The values of the constant objects this evaluator has read, and the
-    // objects whose initializers it is evaluating, unless the program shares
-    // them.
+    // The values of the constant objects this evaluator has read in the
+    // evaluation phase `constant_phase_` that the program cannot share.
     std::unordered_map<const ObjectDecl*, EvalValue> constant_values_;
-    std::unordered_set<const ObjectDecl*> active_constants_;
+    std::uint64_t constant_phase_{};
     // The storage of the record value read last, which an assignment from
     // an lvalue compares with its destination.
     struct RecordRead {
@@ -17257,11 +17714,48 @@ bool contains_relocation_candidate(const Expr& expression,
         const auto element = type->kind == Type::Kind::Array ? qualified_element_type(type) : type->pointee;
         return offset ? pointer_type(element) : element;
     };
+    // Whether `node` is a pointer, in the forms whose type is plain.
+    const auto pointer_valued = [&](const auto& self, const Expr* node) -> bool {
+        while (node->kind == Expr::Kind::Parenthesized && node->left) node = node->left.get();
+        switch (node->kind) {
+        case Expr::Kind::String: return true;
+        case Expr::Kind::Cast:
+        case Expr::Kind::Address: return node->type && node->type->kind == Type::Kind::Pointer;
+        case Expr::Kind::Unary:
+            if (node->text == "&") return true;
+            break;
+        case Expr::Kind::Binary:
+            if ((node->text == "+" || node->text == "-") && node->left && node->right) {
+                const bool left = self(self, node->left.get()), right = self(self, node->right.get());
+                return node->text == "+" ? left != right : left && !right;
+            }
+            break;
+        case Expr::Kind::Name:
+            if (const auto selected = value_namespace(program, nullptr, *node, source_namespace))
+                for (const auto& object : program.objects)
+                    if (object->name == *selected && object->type)
+                        return object->type->kind == Type::Kind::Array || object->type->kind == Type::Kind::Pointer;
+            return false;
+        default: break;
+        }
+        std::vector<const Expr*> indices;
+        const auto type = constant_part(constant_part, node, indices);
+        return type && (type->kind == Type::Kind::Array || type->kind == Type::Kind::Pointer);
+    };
     std::vector<const Expr*> pending{&expression};
     while (!pending.empty()) {
         const auto* node = pending.back();
         pending.pop_back();
         if (!node) continue;
+        // A comparison or a logical operation, or the difference of two
+        // pointers, gives an integer that is never an address.
+        if ((node->kind == Expr::Kind::Unary && node->text == "!") ||
+            (node->kind == Expr::Kind::Binary &&
+             (node->text == "==" || node->text == "!=" || node->text == "<" || node->text == "<=" ||
+              node->text == ">" || node->text == ">=" || node->text == "&&" || node->text == "||" ||
+              (node->text == "-" && node->left && node->right &&
+               pointer_valued(pointer_valued, node->left.get()) &&
+               pointer_valued(pointer_valued, node->right.get()))))) continue;
         // Unevaluated layout operands and already classified addresses are opaque.
         if (node->kind == Expr::Kind::Sizeof || node->kind == Expr::Kind::Alignof ||
             node->kind == Expr::Kind::Offsetof ||
@@ -19590,15 +20084,9 @@ void mark_program_initializer_bases(Program& program) {
 EvaluationTask<bool> expand_evaluation_impl_async(Program& program, Diagnostics& diagnostics,
                        bool opportunistic) {
     mark_program_initializer_bases(program);
-    // The evaluators of this phase share the values of the constant objects
-    // they read; later phases read the folded initializers.
-    struct ShareConstants {
-        Program& program;
-        explicit ShareConstants(Program& owner) : program(owner) {
-            program.evaluation_constant_values = std::make_shared<EvaluationConstantValues>();
-        }
-        ~ShareConstants() { program.evaluation_constant_values.reset(); }
-    } share_constants{program};
+    // Initializers spell lifted strings, compound literals, and adapters
+    // here; the passes after this one erase functions and fold initializers.
+    EvaluationPhase phase{program};
     const auto epoch = program.evaluation_resource_errors;
     const auto stopped = [&] { return program.evaluation_resource_errors != epoch; };
     const bool typed_warnings = TypedWarnings::wanted(program, diagnostics);
@@ -20960,6 +21448,8 @@ bool expand_semantics(Program& program, Diagnostics& diagnostics,
         return false;
     }
     lift_string_literals(program);
+    // Later evaluators read the initializers as they stay.
+    ++program.evaluation_phase;
     return true;
 }
 

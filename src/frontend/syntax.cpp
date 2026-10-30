@@ -490,6 +490,11 @@ std::vector<Token> SyntaxExecution::prepare(const SourceFile& source) {
 
 void SyntaxExecution::publish_declarations(const Program& program,
     std::span<const RecordDecl> pending_records, std::span<const EnumDecl> pending_enumerations) {
+    const auto published = [&] {
+        return declarations_.functions.size() + declarations_.objects.size() +
+            declarations_.records.size() + declarations_.enumerations.size();
+    };
+    const auto before = published();
     for (const auto& function : program.functions)
         if (published_functions_.insert(function.get()).second)
             declarations_.functions.push_back(copy_evaluation_declaration(*function));
@@ -510,6 +515,9 @@ void SyntaxExecution::publish_declarations(const Program& program,
     };
     for (const auto& enumeration : program.enumerations) publish_enumeration(enumeration);
     for (const auto& enumeration : pending_enumerations) publish_enumeration(enumeration);
+    // A new declaration can complete a type or change what a name in an
+    // initializer means: constant objects read before it start anew.
+    if (published() != before) ++declarations_.evaluation_phase;
 }
 
 const FunctionDecl* SyntaxExecution::define_function(const std::vector<Token>& tokens, std::size_t& index, std::string_view name_space,

@@ -453,10 +453,11 @@ and that no declaration makes `weak`, an `alias`, located at a fixed `address`,
 or `noinit`. Translation-time evaluation may read a constant object, any
 subobject of it, and it through any pointer that designates it; the value read
 is the one its initializer gives. The function, object, label, and string
-addresses in that value remain relocatable: evaluation may copy and store them,
-and a static initializer may use them, but evaluation cannot depend on their
-emitted values. An initializer that depends on the value of its own object,
-directly or through other constant objects, is an error.
+addresses in that value remain relocatable: evaluation may copy, store, and
+compare them (see “The translation-time sandbox”), and a static initializer
+may use them, but evaluation cannot depend on their emitted values. An
+initializer that depends on the value of its own object, directly or through
+other constant objects, is an error.
 
 ```x
 static const u32 widths[] = { 8, 16, 32 };
@@ -945,6 +946,10 @@ do not by themselves require that feature.
 | Character | One character/escape, type `u32`; multicharacter is invalid. |
 | UTF-8 string | `const u8[N]`, including zero terminator; adjacent strings concatenate. |
 
+A string literal designates a constant array object. Whether distinct string
+literals share storage, including one whose contents end another's, is
+unspecified.
+
 A decimal floating literal has a decimal point, an exponent, or a floating
 suffix; the digits on either side of its point may be omitted, but not on
 both, so `.5`, `1.`, and `1e3` are floating literals. C's numeric suffixes
@@ -1137,9 +1142,11 @@ first element through one past its last element. The one-past pointer may be
 formed, compared, and subtracted but not dereferenced. Subtracting two pointers
 to versions of one object type that may differ in `const`, `volatile`, and
 `restrict` qualification, as comparison also permits, requires positions in
-the same array and yields `iptr`; relational pointer comparison has defined
-ordering only within that array. Equality also compares null pointers and
-addresses outside a common array.
+the same array and yields `iptr`. Relational pointer comparison orders the
+positions in one object, its one-past position included, by address, as for
+its array elements and record members; it has no defined order between
+distinct objects. Equality also compares null pointers and the addresses of
+distinct objects.
 
 Unary `*` requires a pointer to an object or function type, not `void`. Forming
 an incomplete object designator does not read its representation; for example,
@@ -1832,6 +1839,28 @@ volatile or atomic storage; use a machine instruction, patch site,
 runtime-only, unresolved, or indirect call, raw label, or explicitly located
 local; depend on emitted object addresses; or use any host service other than
 the declared `$::embed` file read.
+
+Translation-time evaluation compares addresses by what the program fixes,
+never by emitted addresses. Pointers into one object, its one-past position
+included, compare by their positions under `==`, `!=`, `<`, `<=`, `>`, and
+`>=`, and subtract as at run time. Pointers into distinct objects compare
+unequal, as do pointers to distinct functions; two label values compare equal
+when they name one label; and a pointer to an object or function compares
+unequal to a null pointer, so it is true as a condition. A comparison that the
+layout or linking decides is an error: an order or a difference between
+distinct objects; equality between the one-past pointer of one object and a
+pointer into another; two distinct string literals, which may share storage;
+two distinct labels, which may share a code address; an address-derived
+pointer and the address of an object or function; and the address of an
+entity that a declaration makes `weak`, an `alias`, or located at a fixed
+`address`, or of an object whose size the compilation group does not know,
+compared with another entity, or for a weak entity with null.
+
+```x
+static const u32 table[4] = { 1, 2, 3, 4 };
+static const u32 *const last = &table[3];
+$::static_assert(last - table == 3 && last > &table[0], "one object");
+```
 
 Source legality is separate from execution effects. Every concrete body is
 source-checked: uncalled definitions, untaken branches, and unevaluated

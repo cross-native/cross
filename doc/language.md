@@ -590,9 +590,11 @@ execute machine instructions, or read host files other than through
 defined with an initializer whose type is `const` (for an array, its
 elements), neither volatile nor atomic, and not `weak`, an `alias`, at a fixed
 `address`, or `noinit`. It reads them, their parts, and them through
-pointers, so a compile-time function can work from a constant table; the
-addresses such an object holds can be copied into other static data but not
-inspected. The `-feval-*-limit` options bound its work, and
+pointers, so a compile-time function can work from a constant table. It can
+copy addresses into other static data and compare them: positions in one
+object compare by offset and distinct objects compare unequal, but a
+comparison that the emitted layout decides, such as the order of two objects,
+is an error. The `-feval-*-limit` options bound its work, and
 `-fno-eval-calls` disables the optional evaluation of ordinary calls.
 
 ```x
@@ -608,6 +610,8 @@ static const u8 count = sizeof(weights);
 global u32 score = weighted(2);   // 28, computed by cc
 static u32 history[count];
 $::static_assert(weights[2] == 4 && sizeof(history) == 20, "constant objects");
+static const u8 *const heaviest = &weights[4];
+$::static_assert(heaviest - weights == 4 && heaviest != weights, "addresses");
 ```
 
 ## Generics

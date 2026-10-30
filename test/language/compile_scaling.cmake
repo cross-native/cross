@@ -139,3 +139,43 @@ $::static_assert($::eval(chain_size()) == sizeof(uptr), \"local layout chain\");
 # of comparing it with every earlier entry.
 string(REPEAT "1u8, " 199999 bytes)
 compile(flat_initializer -O0 "global u8 bytes[200000] = {${bytes}1u8};\n")
+
+# Readers of a constant object in one evaluation phase share its value, and a
+# value of literals alone serves every phase: enumerators, bounds, generic
+# arguments, assertions, initializers, and macro expansions in separate
+# declarations do not each evaluate a large table again. A table that calls
+# a function is evaluated once per phase.
+set(literal_entries "")
+foreach(index RANGE 0 4095)
+    string(APPEND literal_entries "${index}u32, ")
+endforeach()
+set(computed_entries "")
+foreach(index RANGE 0 1023)
+    string(APPEND computed_entries "twice(${index}u32), ")
+endforeach()
+set(readers "")
+foreach(index RANGE 0 999)
+    string(APPEND readers "enum e${index} { v${index} = table[${index}] };\n\
+global u8 b${index}[table[${index}] + 1u32];\n\
+$::static_assert(table[${index}] == ${index}u32 * scale, \"entry\");\n\
+global const u32 r${index} = table[${index}];\n")
+endforeach()
+set(generic_readers "")
+set(macro_readers "")
+foreach(index RANGE 0 249)
+    string(APPEND generic_readers "global u32 g${index}() { return pick<table[${index}]>(); }\n")
+endforeach()
+foreach(index RANGE 0 999)
+    string(APPEND macro_readers "static const u32 m${index} = last_entry!();\n")
+endforeach()
+compile(literal_table_readers -O2 "static const u32 scale = 1u32;\n\
+static const u32 table[4096] = { ${literal_entries}};\n\
+static u32 pick<u32 N>() { return N; }\n${readers}${generic_readers}")
+compile(literal_table_macro_readers -O2 "static const u32 table[4096] = { ${literal_entries}};\n\
+[[macro]]\nstatic $::meta::tokens last_entry($::meta::tokens input) {\n\
+    if (table[4095] == 4095u32) return $::quote { 1u32 };\n    return $::quote { 0u32 };\n}\n\
+${macro_readers}")
+compile(computed_table_readers -O2 "static const u32 scale = 2u32;\n\
+static u32 twice(in u32 x) { return x * 2u32; }\n\
+static const u32 table[1024] = { ${computed_entries}};\n\
+static u32 pick<u32 N>() { return N; }\n${readers}${generic_readers}")

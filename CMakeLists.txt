@@ -6634,13 +6634,17 @@ if(BUILD_TESTING)
                 SKIP_REGULAR_EXPRESSION "skipping MIPS")
         endforeach()
     endforeach()
-    # Under-aligned typedefs, compound literals, braced initializers, and
-    # initializer overrides: x86-64 natively and through LLVM IR, o32 on R3000
-    # and VR4300 and n64, each in both byte orders.
-    foreach(case underaligned_typedef compound_literals braced_initializers initializer_overrides)
+    # Under-aligned typedefs, compound literals, braced initializers,
+    # initializer overrides, and address comparison: x86-64 natively and
+    # through LLVM IR, o32 on R3000 and VR4300 and n64, each in both byte
+    # orders.
+    foreach(case underaligned_typedef compound_literals braced_initializers initializer_overrides
+            address_comparison)
         string(REPLACE "_" "-" case_path "${case}")
         if(case STREQUAL underaligned_typedef)
             set(case_labels "feature.layout;feature.records;feature.pointer;feature.evaluation")
+        elseif(case STREQUAL address_comparison)
+            set(case_labels "feature.pointer;feature.address;feature.labels;feature.evaluation")
         else()
             set(case_labels "feature.initializer;feature.records;feature.array;feature.evaluation")
         endif()
@@ -8626,6 +8630,13 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/frontend/constant_objects.cmake")
     set_tests_properties(cross_constant_objects PROPERTIES
         LABELS "check.compile;diagnostics;arch.x86_64;arch.mips;frontend;feature.evaluation;feature.initializer;feature.meta")
+    add_test(NAME cross_address_comparison
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/address-comparison
+                -P "${CMAKE_SOURCE_DIR}/test/frontend/address_comparison.cmake")
+    set_tests_properties(cross_address_comparison PROPERTIES
+        LABELS "check.compile;diagnostics;arch.x86_64;arch.mips;frontend;feature.evaluation;feature.pointer;feature.address;feature.labels")
     foreach(forms_level O0 O2)
         add_test(NAME cross_runtime_native_forms_${forms_level}
             COMMAND "${CMAKE_COMMAND}"

@@ -570,6 +570,9 @@ struct FunctionDecl {
     bool invocation_specialization{};
     // A concrete instance of a generic function.
     bool generic_instance{};
+    // For a function-pointer adapter, the function it calls: the adapter's
+    // address is that function's address at the adapter's interface.
+    const FunctionDecl* adapted_function{};
 
     [[nodiscard]] bool definition() const { return body != nullptr; }
     [[nodiscard]] const Attribute* attribute(std::string_view name) const;
@@ -851,7 +854,7 @@ private:
     std::unordered_map<NominalTypeKey, std::vector<const RecordDecl*>, NominalTypeKeyHash> definitions_;
 };
 
-// The values of constant objects that the evaluators of one semantic phase
+// The values of constant objects that the evaluators of one evaluation phase
 // share; defined by the evaluator.
 struct EvaluationConstantValues;
 
@@ -869,9 +872,13 @@ struct Program {
     // while the requesting declaration supplies lexical ownership and types only.
     EvaluationIntegerQuery evaluation_required_integer;
     EvaluationGenericValueQuery evaluation_generic_value;
-    // Installed while the evaluators of a semantic phase share the values of
-    // the constant objects they read.
+    // The values of the constant objects that evaluators have read in the
+    // current evaluation phase. A pass after which an initializer may
+    // evaluate differently starts a new phase: publishing declarations to an
+    // expansion view, which can complete a type or change what a name means,
+    // and a lifting pass, which changes how initializers spell addresses.
     std::shared_ptr<EvaluationConstantValues> evaluation_constant_values;
+    std::uint64_t evaluation_phase{};
     // Monotonic typed failure sequence, not a work budget or a sticky failure.
     // Expansion parsing and semantic preparation share this channel while the
     // failing evaluator/matcher retains its precise diagnostic and ancestry.
@@ -888,6 +895,10 @@ struct Program {
     // layout dependency may need its required expressions prepared first.
     ContinuationQuery<bool(const TypePtr&, EvaluationLayoutKind)> evaluation_prepare_type;
     ContinuationQuery<bool(FunctionDecl&)> evaluation_prepare_function;
+    // Binds the operators and instantiates the generics of a constant
+    // object's initializer before an evaluator reads the object; false
+    // when that fails or the object is being prepared.
+    ContinuationQuery<bool(ObjectDecl&)> evaluation_prepare_object;
     ContinuationQuery<bool(std::unique_ptr<Expr>&, const FunctionDecl*,
         std::span<const std::pair<NameKey, TypePtr>>)> evaluation_prepare_expression;
     // Optional demand-driven preparation for early expansion evaluation. The

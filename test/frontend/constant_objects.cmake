@@ -258,3 +258,92 @@ reject(cycle 2:15 "the initializer of constant object 'a' depends on its own val
     "const i32 a;\nconst i32 b = a + 1;\nconst i32 a = b + 1;")
 reject(self_cycle 2:35 "the initializer of constant object 's' depends on its own value"
     "struct pair { i32 k; i32 l; };\nstatic const struct pair s = { 1, s.k };")
+
+# The readers of an evaluation phase share each constant object's value. One
+# that reads an object before generic expansion rewrites it rewrites it
+# first, so an enumerator, a bound, a call, an assertion, and a macro see the
+# same bound operator.
+accept(bound_operator [=[
+enum Count [[underlying(u32)]] { zero, one, two };
+[[operator("+")]]
+static enum Count add_counts(in enum Count left, in enum Count right) { return zero; }
+static enum Count combine(in enum Count left, in enum Count right) { return left + right; }
+static const enum Count k = one + one;
+static const enum Count through_call = combine(one, one);
+enum early { early_k = (u32)k, early_call = (u32)through_call };
+static u8 bound[(u32)k + 4];
+[[macro]]
+static $::meta::tokens read_k($::meta::tokens input) {
+    if ((u32)k == 0u32 && (u32)through_call == 0u32) return $::quote { 0u32 };
+    return $::quote { 1u32 };
+}
+$::static_assert(early_k == 0 && early_call == 0 && sizeof(bound) == 4, "readers before the object pass");
+$::static_assert((u32)k == 0u32 && read_k!() == 0u32, "readers after it");
+global u32 value() { return (u32)k + early_k; }
+]=])
+
+# An expansion view starts a new phase whenever declarations are published:
+# a later declaration can change what a name in an initializer means, or bind
+# an operator it applies.
+accept(published_shadow [=[
+static const i32 x = 1;
+namespace a {
+    static const i32 k = x;
+}
+[[macro]]
+static $::meta::tokens read_k($::meta::tokens input) {
+    if (a::k == 1) return $::quote { 1 };
+    return $::quote { 2 };
+}
+static const i32 first = read_k!();
+namespace a { static const i32 x = 2; }
+static const i32 second = read_k!();
+$::static_assert(first == 1 && second == 2 && a::k == 2, "a later declaration of x");
+]=])
+accept(published_binding [=[
+enum Count [[underlying(u32)]] { zero, one, two };
+static const enum Count k = one + one;
+[[macro]]
+static $::meta::tokens read_k($::meta::tokens input) {
+    if ((u32)k == 2u32) return $::quote { 2u32 };
+    return $::quote { 0u32 };
+}
+static const u32 before = read_k!();
+[[operator("+")]]
+static enum Count add_counts(in enum Count left, in enum Count right) { return zero; }
+static const u32 after = read_k!();
+$::static_assert(before == 2u32 && after == 0u32 && (u32)k == 0u32, "a later binding");
+]=])
+
+# Lifting starts a new phase: a value read before strings and adapters are
+# lifted must not reach the static initializers evaluated after, which take
+# the lifted string object and adapter.
+accept(lifted_identity [=[
+struct named { const u8 *name; i32 id; };
+static const struct named hero = { "hero", 1 };
+enum hero_ids { hero_id = hero.id };
+static const struct named heavy = { hero, .id = hero_id + 1 };
+static i32 harm(in i32 amount) { return amount * 2; }
+struct ops { i32 (*harm)(in i32 amount); i32 id; };
+static const struct ops base_ops = { harm, 1 };
+enum op_ids { base_id = base_ops.id };
+static const struct ops copied_ops = { base_ops, .id = base_id + 1 };
+global const u8 *hero_name() { return hero.name; }
+global const u8 *heavy_name() { return heavy.name; }
+global i32 (*base_harm())(in i32 amount) { return base_ops.harm; }
+global i32 (*copied_harm())(in i32 amount) { return copied_ops.harm; }
+]=])
+file(READ "${OUTPUT}/lifted_identity.s" assembly)
+foreach(pair "hero;heavy" "base_ops;copied_ops")
+    list(GET pair 0 base)
+    list(GET pair 1 copy)
+    foreach(object ${base} ${copy})
+        if(NOT assembly MATCHES "_${object}:\n[ \t]*\\.quad[ \t]+([^\n]+)\n")
+            message(FATAL_ERROR "lifted_identity: no relocation in ${object}\n${assembly}")
+        endif()
+        set(${object}_target "${CMAKE_MATCH_1}")
+    endforeach()
+    if(NOT ${base}_target STREQUAL ${copy}_target OR NOT ${base}_target MATCHES "_string|_adapter")
+        message(FATAL_ERROR "lifted_identity: ${copy} names ${${copy}_target}, not ${${base}_target}")
+    endif()
+endforeach()
