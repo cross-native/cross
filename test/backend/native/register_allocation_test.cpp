@@ -419,6 +419,54 @@ bool home_verifier_test() {
     return ok;
 }
 
+bool implicit_home_verifier_test() {
+    auto file = tiny_file(2);
+    native::CallPreservation own{{0, 0}};
+    native::AllocationVerification policy; policy.home = true;
+    machine::Function f; f.blocks.resize(1);
+    f.virtual_registers.assign(2, machine::i64);
+    f.virtual_register_classes.assign(2, machine::VirtualRegisterClass::Integer);
+    f.virtual_register_assignments.resize(2);
+    for (unsigned i = 0; i < 2; ++i) {
+        machine::StackSlot slot; slot.id = {i}; slot.kind = machine::StackSlotKind::Spill;
+        slot.size = slot.alignment = 8; slot.spill_for = machine::VirtualRegisterId{i};
+        slot.frame_color = i; f.stack_slots.push_back(slot);
+        machine::Instruction def; def.opcode = 2; def.defs = {reg(i)};
+        f.blocks[0].instructions.push_back(def);
+    }
+    machine::Instruction call; call.kind = machine::InstructionKind::Call;
+    auto narrow = phys(0); narrow.mode = machine::i32;
+    call.call_preserved_views = {narrow};
+    f.blocks[0].instructions.push_back(call);
+    machine::Instruction use; use.opcode = 2; use.uses = {reg(0), reg(1)};
+    f.blocks[0].instructions.push_back(use);
+    const auto verify = [&] {
+        std::ostringstream errors; Diagnostics diagnostics(errors);
+        return native::verify_allocation(f, file, own, is_phi, diagnostics, policy);
+    };
+    bool ok = expect(verify(), "unassigned values can live in distinct implicit homes");
+    f.stack_slots[1].frame_color = 0;
+    ok &= expect(!verify(), "home verifier independently rejects overlapping implicit lifetimes");
+    f.stack_slots[1].frame_color = 1;
+    f.virtual_register_assignments[0] = machine::PhysicalRegisterId{0};
+    ok &= expect(!verify(), "home verifier rejects an unmarked partial-width call crossing");
+    f.blocks[0].instructions[2].live_across_call = {reg(0)};
+    ok &= expect(verify(), "marked implicit call split retains a full-width home");
+    f.stack_slots[0].size = 4;
+    ok &= expect(!verify(), "home verifier rejects a narrow call-split home");
+    f = {}; f.blocks.resize(1); f.blocks[0].instructions = {call};
+    own.preserved_bits[0] = 64;
+    ok &= expect(!verify(), "incoming preserved high bits need a save without allocated values");
+    machine::StackSlot save; save.kind = machine::StackSlotKind::CalleeSave;
+    save.size = 4; save.saved_register = narrow; f.stack_slots.push_back(save);
+    ok &= expect(!verify(), "a low-word save cannot preserve incoming high bits");
+    f.stack_slots[0].size = 8; f.stack_slots[0].saved_register = phys(0);
+    ok &= expect(verify(), "a full-width save covers the stronger incoming contract");
+    f.stack_slots[0].elided = true;
+    ok &= expect(!verify(), "an elided save cannot cover the incoming contract");
+    return ok;
+}
+
 bool parallel_verifier_test() {
     machine::Function f;
     machine::StackSlot home; home.id = {0}; home.size = 2; home.frame_offset = 0;
@@ -456,4 +504,4 @@ bool preservation_test() {
                   p.preserves({1}, 32) && !p.preserves({2}, 64), "preserved view widths");
 }
 }
-int main() { return liveness_test() && preservation_test() && register_file_test() && pair_candidate_test() && verifier_test() && allocation_test() && constraint_test() && phi_cycle_test(false) && phi_cycle_test(true) && mixed_phi_cycle_test(false) && mixed_phi_cycle_test(true) && parallel_verifier_test() && home_verifier_test() ? 0 : 1; }
+int main() { return liveness_test() && preservation_test() && register_file_test() && pair_candidate_test() && verifier_test() && allocation_test() && constraint_test() && phi_cycle_test(false) && phi_cycle_test(true) && mixed_phi_cycle_test(false) && mixed_phi_cycle_test(true) && parallel_verifier_test() && home_verifier_test() && implicit_home_verifier_test() ? 0 : 1; }

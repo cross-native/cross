@@ -89,6 +89,7 @@ AllocationProblem build_allocation_problem(const machine::Function& function,
     const auto physical = unit_liveness(function, file.units.size(), policy.is_phi);
     const auto loop = loops(function, result.live);
     result.values.resize(count);
+    result.copies_of.resize(count);
     for (std::uint32_t id = 0; id < count; ++id) {
         auto& value = result.values[id];
         value.forbidden = file.reserved;
@@ -99,8 +100,8 @@ AllocationProblem build_allocation_problem(const machine::Function& function,
     }
     const auto edge = [&](Register a, Register b) {
         if (a.kind == b.kind && a.id == b.id) return;
-        if ((virtual_reg(a) && result.values[a.id].candidates.empty()) ||
-            (virtual_reg(b) && result.values[b.id].candidates.empty())) return;
+        if (!policy.home && ((virtual_reg(a) && result.values[a.id].candidates.empty()) ||
+            (virtual_reg(b) && result.values[b.id].candidates.empty()))) return;
         if (virtual_reg(a) && virtual_reg(b)) {
             result.values[a.id].neighbors.push_back(b.id);
             result.values[b.id].neighbors.push_back(a.id);
@@ -128,6 +129,8 @@ AllocationProblem build_allocation_problem(const machine::Function& function,
             [&](std::size_t index, const LiveSet& before, const LiveSet& after) {
                 const auto& instruction = block.instructions[index];
                 const bool phi = policy.is_phi(instruction);
+                const auto constraints = policy.constraints ? policy.constraints(instruction) : InstructionConstraints{};
+                for (const auto& [left, right] : constraints.distinct) edge(left, right);
                 const bool copy = instruction.kind == InstructionKind::Copy;
                 const auto source = copy && instruction.uses.size() == 1
                     ? std::optional<Register>(instruction.uses.front()) : std::nullopt;
@@ -148,7 +151,8 @@ AllocationProblem build_allocation_problem(const machine::Function& function,
                     for (std::size_t j = 0; j < i; ++j) edge(def, instruction.defs[j]);
                     after.each([&](std::size_t id) {
                         const auto other = Register::virtual_register({static_cast<std::uint32_t>(id)}, function.virtual_registers[id]);
-                        if (def == other || (source && *source == other && !virtual_reg(def))) return;
+                        if (def == other || (source && *source == other && !virtual_reg(def)) ||
+                            (constraints.same_bits && instruction.uses.size() == 1 && instruction.uses.front() == other)) return;
                         if (instruction.kind == InstructionKind::Call && !virtual_reg(def)) return;
                         edge(def, other);
                     });
@@ -209,11 +213,156 @@ AllocationProblem build_allocation_problem(const machine::Function& function,
         unique(value.neighbors); unique(value.affinities); unique(value.backedges);
         value.unspillable |= value.active && value.length <= 1 && !value.candidates.empty();
     }
+    if (policy.implicit_boundaries) policy.implicit_boundaries(result);
     return result;
+}
+
+namespace {
+std::size_t color_degree(machine::Function& function, const RegisterFile& file,
+    const AllocationPolicy& policy, const AllocationProblem& problem) {
+    const auto count = problem.values.size();
+    auto& assignments = function.virtual_register_assignments;
+    assignments.resize(count);
+    const auto candidate = [&](std::uint32_t id, std::uint32_t first) {
+        const auto cls = file.class_for(function.virtual_register_classes[id], function.virtual_registers[id].bits);
+        if (cls) for (auto color : file.classes[*cls].order) if (color.first == first) return color;
+        return RegisterCandidate{static_cast<std::uint16_t>(first)};
+    };
+    const auto held = [&](std::uint32_t id, RegisterCandidate color) {
+        return assignments[id] && file.overlaps(candidate(id, assignments[id]->value), color);
+    };
+    const auto hard = [&](std::uint32_t id, RegisterCandidate color) {
+        return file.intersects(problem.values[id].forbidden, color);
+    };
+    const auto split = [&](std::uint32_t id, RegisterCandidate color) {
+        return file.intersects(problem.values[id].call_forbidden, color);
+    };
+    const auto conflict = [&](std::uint32_t id, RegisterCandidate color) {
+        return std::any_of(problem.values[id].neighbors.begin(), problem.values[id].neighbors.end(),
+                           [&](auto neighbor) { return held(neighbor, color); });
+    };
+    const auto closes_cycle = [&](std::uint32_t id, RegisterCandidate color) {
+        const auto color_of = [&](const CopyEndpoint& end) -> std::optional<std::uint32_t> {
+            if (!end.value) return end.physical;
+            if (*end.value == id) return color.first;
+            const auto assigned = assignments[*end.value];
+            return assigned ? std::optional<std::uint32_t>{assigned->value} : std::nullopt;
+        };
+        for (auto copy : problem.copies_of[id]) {
+            std::vector<std::pair<std::uint32_t, std::uint32_t>> edges;
+            std::vector<bool> own;
+            for (const auto& move : problem.copies[copy]) {
+                const auto from = color_of(move.source), to = color_of(move.target);
+                if (!from || !to || *from == *to) continue;
+                edges.emplace_back(*from, *to);
+                own.push_back(move.source.value == id || move.target.value == id);
+            }
+            for (std::size_t edge = 0; edge < edges.size(); ++edge) {
+                if (!own[edge]) continue;
+                std::vector<std::uint32_t> pending{edges[edge].second};
+                std::unordered_set<std::uint32_t> seen;
+                while (!pending.empty()) {
+                    const auto node = pending.back(); pending.pop_back();
+                    if (node == edges[edge].first) return true;
+                    if (!seen.insert(node).second) continue;
+                    for (const auto& [from, to] : edges) if (from == node) pending.push_back(to);
+                }
+            }
+        }
+        return false;
+    };
+    const auto endpoint = [&](std::uint32_t id) {
+        if (!problem.values[id].endpoints.empty()) return true;
+        return std::any_of(problem.values[id].affinities.begin(), problem.values[id].affinities.end(),
+            [&](auto other) { return !problem.values[other].endpoints.empty(); });
+    };
+    std::vector<std::uint32_t> order(count);
+    std::iota(order.begin(), order.end(), 0);
+    std::sort(order.begin(), order.end(), [&](auto a, auto b) {
+        const auto& x = problem.values[a]; const auto& y = problem.values[b];
+        if (x.active != y.active) return x.active;
+        if (endpoint(a) != endpoint(b)) return endpoint(a);
+        if (x.neighbors.size() != y.neighbors.size()) return x.neighbors.size() > y.neighbors.size();
+        if (x.uses != y.uses) return x.uses > y.uses;
+        return a < b;
+    });
+    std::size_t evictions = 0;
+    const auto color_value = [&](std::uint32_t id, std::vector<std::uint32_t>& evicted) {
+        const auto& value = problem.values[id];
+        if (!value.active || assignments[id]) return;
+        const auto cls = file.class_for(function.virtual_register_classes[id], function.virtual_registers[id].bits);
+        if (!cls) return;
+        const auto& colors = file.classes[*cls].order;
+        std::vector<RegisterCandidate> preferred;
+        const auto append = [&](std::uint32_t first) {
+            const auto at = std::find_if(colors.begin(), colors.end(), [&](auto color) { return color.first == first; });
+            if (at != colors.end() && std::find(preferred.begin(), preferred.end(), *at) == preferred.end()) preferred.push_back(*at);
+        };
+        const auto append_affinity = [&](bool volatile_color) {
+            for (auto other : value.affinities) {
+                if (assignments[other] && split(id, candidate(id, assignments[other]->value)) == volatile_color) append(assignments[other]->value);
+            }
+        };
+        for (auto first : value.endpoints) if (!split(id, candidate(id, first))) append(first);
+        for (auto other : value.affinities) {
+            for (auto first : problem.values[other].endpoints) if (!split(id, candidate(id, first))) append(first);
+        }
+        append_affinity(false);
+        for (auto color : colors) if (!split(id, color)) append(color.first);
+        append_affinity(true);
+        for (auto color : colors) if (split(id, color)) append(color.first);
+        const auto splits_partner = [&](RegisterCandidate color) {
+            return std::any_of(value.backedges.begin(), value.backedges.end(), [&](auto other) {
+                return problem.values[other].active && !assignments[other] &&
+                    std::find(value.neighbors.begin(), value.neighbors.end(), other) == value.neighbors.end() &&
+                    (hard(other, color) || (split(other, color) && !split(id, color)) || conflict(other, color));
+            });
+        };
+        if (!problem.copies_of[id].empty() || !value.backedges.empty()) {
+            std::vector<std::pair<unsigned, RegisterCandidate>> ranked;
+            for (auto color : preferred) ranked.emplace_back((split(id, color) ? 4U : 0U) +
+                (splits_partner(color) ? 2U : 0U) + (closes_cycle(id, color) ? 1U : 0U), color);
+            std::stable_sort(ranked.begin(), ranked.end(), [](const auto& x, const auto& y) { return x.first < y.first; });
+            for (std::size_t i = 0; i < ranked.size(); ++i) preferred[i] = ranked[i].second;
+        }
+        auto selected = std::find_if(preferred.begin(), preferred.end(), [&](auto color) { return !hard(id, color) && !conflict(id, color); });
+        if (selected == preferred.end() && policy.evict && evictions < 4 * count + 64) {
+            auto lightest = value.weight;
+            for (auto at = preferred.begin(); at != preferred.end(); ++at) {
+                std::uint64_t weight = 0;
+                bool occupied = false;
+                for (auto other : value.neighbors) if (held(other, *at)) { weight += problem.values[other].weight; occupied = true; }
+                if (occupied && weight < lightest && !hard(id, *at)) { lightest = weight; selected = at; }
+            }
+            if (selected != preferred.end()) {
+                ++evictions;
+                for (auto other : value.neighbors) if (held(other, *selected)) {
+                    assignments[other].reset(); evicted.push_back(other);
+                }
+            }
+        }
+        if (selected == preferred.end()) return;
+        assignments[id] = machine::PhysicalRegisterId{selected->first};
+        for (auto other : value.backedges) {
+            if (!problem.values[other].active || assignments[other] || hard(other, *selected) ||
+                (split(other, *selected) && !split(id, *selected)) ||
+                std::find(value.neighbors.begin(), value.neighbors.end(), other) != value.neighbors.end() || conflict(other, *selected)) continue;
+            assignments[other] = machine::PhysicalRegisterId{selected->first};
+        }
+    };
+    for (auto id : order) {
+        std::vector<std::uint32_t> pending{id};
+        while (!pending.empty()) { const auto next = pending.back(); pending.pop_back(); color_value(next, pending); }
+    }
+    return static_cast<std::size_t>(std::count_if(order.begin(), order.end(), [&](auto id) {
+        return problem.values[id].active && !assignments[id];
+    }));
+}
 }
 
 std::size_t color_registers(machine::Function& function, const RegisterFile& file,
     const CallPreservation& own, const AllocationPolicy& policy, const AllocationProblem& problem) {
+    if (policy.priority == AllocationPriority::Degree) return color_degree(function, file, policy, problem);
     const auto count = problem.values.size();
     function.virtual_register_assignments.assign(count, std::nullopt);
     std::vector<std::optional<RegisterCandidate>> assigned(count);
@@ -294,6 +443,47 @@ std::size_t color_registers(machine::Function& function, const RegisterFile& fil
         }
     }
     return uncolored;
+}
+
+std::unordered_set<std::uint32_t> mark_home_call_splits(machine::Function& function,
+    const RegisterFile& file, const MachineLiveness& live, const InstructionPredicate& is_phi) {
+    std::unordered_set<std::uint32_t> homes;
+    for (auto& block : function.blocks) {
+        auto needed = live.blocks[live.index(block.id)].out;
+        for (auto point = block.instructions.rbegin(); point != block.instructions.rend(); ++point) {
+            point->live_across_call.clear();
+            for (auto def : point->defs) if (virtual_reg(def)) needed.erase(def.id);
+            if (point->kind == InstructionKind::Call) {
+                const auto preservation = instruction_preservation(file, *point);
+                needed.each([&](std::size_t id) {
+                    if (!function.virtual_register_assignments[id]) return;
+                    const auto cls = file.class_for(function.virtual_register_classes[id], function.virtual_registers[id].bits);
+                    if (!cls) return;
+                    const auto first = function.virtual_register_assignments[id]->value;
+                    const auto at = std::find_if(file.classes[*cls].order.begin(), file.classes[*cls].order.end(),
+                        [&](auto candidate) { return candidate.first == first; });
+                    if (at == file.classes[*cls].order.end() || preservation.preserves(*at, function.virtual_registers[id].bits)) return;
+                    point->live_across_call.push_back(Register::virtual_register({static_cast<std::uint32_t>(id)}, function.virtual_registers[id]));
+                    homes.insert(static_cast<std::uint32_t>(id));
+                });
+            }
+            if (!is_phi(*point)) for (auto use : point->uses) if (virtual_reg(use)) needed.insert(use.id);
+        }
+    }
+    return homes;
+}
+
+void add_callee_save(machine::Function& function, Register saved, std::string name) {
+    machine::StackSlot slot;
+    slot.id = {static_cast<std::uint32_t>(function.stack_slots.size())};
+    slot.kind = machine::StackSlotKind::CalleeSave;
+    slot.size = (saved.mode.bits + 7U) / 8U;
+    slot.alignment = std::min(std::bit_ceil(slot.size), 16U);
+    slot.saved_register = saved;
+    slot.location = function.location;
+    slot.name = std::move(name);
+    function.stack_slots.push_back(std::move(slot));
+    function.callee_saved_registers.push_back({saved.id});
 }
 
 namespace {
@@ -680,15 +870,7 @@ void Allocator::finish() {
     for (std::size_t unit = 0; unit < file_.units.size(); ++unit) {
         const auto bits = own_.preserved_bits[unit];
         if (saves.contains(unit)) {
-            machine::StackSlot save;
-            save.id = {static_cast<std::uint32_t>(function_.stack_slots.size())};
-            save.kind = machine::StackSlotKind::CalleeSave;
-            save.size = (bits + 7U) / 8U;
-            save.alignment = std::min(std::bit_ceil(save.size), 16U);
-            save.saved_register = Register::physical_register({static_cast<std::uint32_t>(unit)}, {bits});
-            save.location = function_.location;
-            function_.stack_slots.push_back(std::move(save));
-            function_.callee_saved_registers.push_back({static_cast<std::uint32_t>(unit)});
+            add_callee_save(function_, Register::physical_register({static_cast<std::uint32_t>(unit)}, {bits}));
             kept.preserved_bits[unit] = bits;
         }
     }

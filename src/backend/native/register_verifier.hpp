@@ -16,8 +16,15 @@ struct ParallelSwap {
     const std::vector<ParallelMove>& moves, const std::vector<machine::Instruction>& code,
     const std::vector<ParallelSwap>& swaps, Diagnostics& diagnostics);
 
+struct AllocationVerification {
+    bool home{};
+    SelectConstraints constraints;
+    std::function<bool(machine::Register)> registerless;
+};
+
 [[nodiscard]] bool verify_allocation(const machine::Function& function,
     const RegisterFile& file, const CallPreservation& own,
-    const InstructionPredicate& is_phi, Diagnostics& diagnostics);
+    const InstructionPredicate& is_phi, Diagnostics& diagnostics,
+    const AllocationVerification& policy = {});
 
 } // namespace cross::native

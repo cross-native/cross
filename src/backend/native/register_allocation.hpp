@@ -4,9 +4,20 @@
 
 #include "backend/native/register_file.hpp"
 
+#include <unordered_set>
+
 namespace cross::native {
 
+struct AllocationProblem;
+
+enum class AllocationPriority { Weight, Degree };
+
 struct AllocationPolicy {
+    AllocationPriority priority{AllocationPriority::Weight};
+    bool evict{};
+    bool home{};
+    SelectConstraints constraints;
+    std::function<void(AllocationProblem&)> implicit_boundaries;
     bool enabled{true};
     InstructionPredicate is_phi;
     InstructionPredicate is_rematerializable;
@@ -18,7 +29,7 @@ struct AllocationValue {
     std::vector<std::uint32_t> neighbors, affinities, backedges;
     std::vector<std::uint16_t> endpoints;
     std::vector<std::size_t> calls;
-    DenseSet forbidden;
+    DenseSet forbidden, call_forbidden;
     std::uint64_t weight{};
     std::size_t length{}, uses{};
     bool active{}, unspillable{};
@@ -27,10 +38,17 @@ struct AllocationCall {
     std::size_t block{}, instruction{};
     CallPreservation preservation;
 };
+struct CopyEndpoint {
+    std::optional<std::uint32_t> value;
+    std::uint32_t physical{};
+};
+struct AllocationMove { CopyEndpoint source, target; };
 struct AllocationProblem {
     std::vector<AllocationValue> values;
     std::vector<AllocationCall> calls;
     MachineLiveness live;
+    std::vector<std::vector<AllocationMove>> copies;
+    std::vector<std::vector<std::size_t>> copies_of;
 };
 struct AllocationResult {
     bool valid{true};
@@ -46,6 +64,12 @@ struct AllocationResult {
 [[nodiscard]] AllocationResult allocate_registers(machine::Function& function,
     const RegisterFile& file, const CallPreservation& own, const AllocationPolicy& policy,
     Diagnostics& diagnostics);
+
+[[nodiscard]] std::unordered_set<std::uint32_t> mark_home_call_splits(machine::Function& function,
+    const RegisterFile& file, const MachineLiveness& live, const InstructionPredicate& is_phi);
+
+void add_callee_save(machine::Function& function, machine::Register saved,
+    std::string name = {});
 
 // Lower verified parallel copies before assembly emission.
 using RegisterSwap = std::function<std::vector<machine::Instruction>(machine::Register,

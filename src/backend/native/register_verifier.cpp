@@ -64,11 +64,31 @@ void verification_walk(const machine::Block& block, const BlockLiveness& live,
 }
 
 bool verify_allocation(const machine::Function& function, const RegisterFile& file,
-    const CallPreservation& own, const InstructionPredicate& is_phi, Diagnostics& diagnostics) {
+    const CallPreservation& own, const InstructionPredicate& is_phi, Diagnostics& diagnostics,
+    const AllocationVerification& policy) {
     bool valid = true;
     const auto fail = [&](const SourceLocation& location, const std::string& message) {
         diagnostics.error(location, "invalid register allocation: " + message);
         valid = false;
+    };
+    std::vector<std::uint32_t> groups(function.virtual_registers.size());
+    std::iota(groups.begin(), groups.end(), 0);
+    const auto group = [&](std::uint32_t id) {
+        while (groups[id] != id) id = groups[id];
+        return id;
+    };
+    if (policy.constraints) for (const auto& block : function.blocks) for (const auto& instruction : block.instructions) {
+        if (policy.constraints(instruction).same_bits && instruction.defs.size() == 1 && instruction.uses.size() == 1 &&
+            instruction.defs[0].kind == RegisterKind::Virtual && instruction.uses[0].kind == RegisterKind::Virtual) {
+            groups[group(instruction.defs[0].id)] = group(instruction.uses[0].id);
+        }
+    }
+    const auto physical_candidate = [&](Register reg) {
+        RegisterCandidate result{static_cast<std::uint16_t>(reg.id)};
+        if (reg.mode.bits > file.units[reg.id].bits) for (const auto& cls : file.classes) for (auto candidate : cls.order) {
+            if (candidate.first == reg.id && candidate.count > result.count) result = candidate;
+        }
+        return result;
     };
     std::vector<std::optional<RegisterCandidate>> virtual_colors(function.virtual_registers.size());
     for (std::size_t id = 0; id < function.virtual_registers.size(); ++id) {
@@ -79,7 +99,7 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
         }
     }
     const auto assigned = [&](Register reg) -> std::optional<RegisterCandidate> {
-        if (reg.kind == RegisterKind::Physical) return RegisterCandidate{static_cast<std::uint16_t>(reg.id)};
+        if (reg.kind == RegisterKind::Physical) return physical_candidate(reg);
         return reg.id < virtual_colors.size() ? virtual_colors[reg.id] : std::nullopt;
     };
     const auto overlap = [&](Register left, Register right) {
@@ -142,14 +162,14 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
                     }
                 }
                 const auto check_set = [&](const LiveSet& values) {
-                    DenseSet occupied(file.units.size());
+                    std::vector<std::optional<std::uint32_t>> occupied(file.units.size());
                     values.each([&](std::size_t id) {
-                        const auto value = Register::virtual_register({static_cast<std::uint32_t>(id)},
-                                                                     function.virtual_registers[id]);
-                        if (auto color = assigned(value)) {
-                            if (file.intersects(occupied, *color)) fail(instruction.location, "live values share storage");
-                            file.insert_units(occupied, *color);
-                        }
+                        if (const auto color = virtual_colors[id]) file.each_unit(*color, [&](unsigned unit) {
+                            if (occupied[unit] && group(*occupied[unit]) != group(static_cast<std::uint32_t>(id))) {
+                                fail(instruction.location, "live values share storage");
+                            }
+                            occupied[unit] = static_cast<std::uint32_t>(id);
+                        });
                     });
                 };
                 check_set(before);
@@ -158,9 +178,13 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
                     for (auto reg : *registers) {
                         if (reg.kind != RegisterKind::Virtual) continue;
                         const auto color = assigned(reg);
-                        const bool homed_value = is_phi(instruction) && std::any_of(function.stack_slots.begin(), function.stack_slots.end(),
-                            [&](const auto& slot) { return !slot.elided && slot.spill_for == machine::VirtualRegisterId{reg.id}; });
-                        if (homed_value && !color) continue;
+                        const bool has_assignment = reg.id < function.virtual_register_assignments.size() && function.virtual_register_assignments[reg.id];
+                        const bool homed_value = (policy.home || is_phi(instruction)) &&
+                            std::any_of(function.stack_slots.begin(), function.stack_slots.end(), [&](const auto& slot) {
+                                return !slot.elided && slot.spill_for == machine::VirtualRegisterId{reg.id} && slot.size * 8U >= reg.mode.bits;
+                            });
+                        const bool rematerialized = reg.id < function.rematerialized_immediates.size() && function.rematerialized_immediates[reg.id];
+                        if (!has_assignment && (homed_value || (policy.home && (rematerialized || (policy.registerless && policy.registerless(reg)))))) continue;
                         if (!color || !file.available(*color)) {
                             fail(instruction.location, "operand has no legal, unreserved class candidate");
                         }
@@ -176,7 +200,7 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
                         }
                     }
                     after.each([&](std::size_t id) {
-                        if (def.kind == RegisterKind::Virtual && def.id == id) return;
+                        if (def.kind == RegisterKind::Virtual && group(def.id) == group(static_cast<std::uint32_t>(id))) return;
                         const auto value = Register::virtual_register({static_cast<std::uint32_t>(id)},
                                                                       function.virtual_registers[id]);
                         const bool copied_source = instruction.kind == machine::InstructionKind::Copy &&
@@ -193,6 +217,8 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
                     for (std::size_t i = 0; i < instruction.uses.size(); ++i) {
                         for (std::size_t j = 0; j < i; ++j) {
                             if (instruction.uses[i] != instruction.uses[j] &&
+                                !(instruction.uses[i].kind == RegisterKind::Virtual && instruction.uses[j].kind == RegisterKind::Virtual &&
+                                  group(instruction.uses[i].id) == group(instruction.uses[j].id)) &&
                                 overlap(instruction.uses[i], instruction.uses[j])) {
                                 fail(instruction.location, "different inputs share storage");
                             }
@@ -216,6 +242,12 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
                         } else if (!preservation.preserves(*color, reg.mode.bits)) {
                             const auto owner = std::find_if(function.stack_slots.begin(), function.stack_slots.end(),
                                 [&](const auto& slot) { return slot.spill_for == machine::VirtualRegisterId{static_cast<std::uint32_t>(id)}; });
+                            if (policy.home) {
+                                if (owner == function.stack_slots.end() || owner->elided || owner->size * 8U < reg.mode.bits) {
+                                    fail(instruction.location, "implicit call split has no full-width home");
+                                }
+                                return;
+                            }
                             bool stored = false, reloaded = false;
                             if (owner != function.stack_slots.end()) {
                                 const auto same_home = [&](const machine::StackSlotOperand& access) {
@@ -252,6 +284,12 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
                     for (auto clobber : instruction.clobbers) {
                         if (overlap(use, clobber)) fail(instruction.location, "operand overlaps a clobber");
                     }
+                }
+                if (policy.constraints) for (const auto& [left, right] : policy.constraints(instruction).distinct) {
+                    if (left != right && overlap(left, right)) fail(instruction.location, "distinct operands share storage");
+                }
+                if (policy.home && !call) for (auto def : instruction.defs) for (auto clobber : instruction.clobbers) {
+                    if (overlap(def, clobber)) fail(instruction.location, "definition overlaps an early scratch clobber");
                 }
                 for (const auto& constraint : instruction.constraints) {
                     const auto& operands = constraint.role == Constraint::Role::Def ? instruction.defs : instruction.uses;
@@ -306,7 +344,8 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
             machine::Instruction access;
             access.opcode = instruction.opcode;
             const auto home_reg = [&](Register reg) -> std::optional<Register> {
-                if (reg.kind == RegisterKind::Virtual && !assigned(reg) && homes[reg.id])
+                if (reg.kind == RegisterKind::Virtual && (policy.home || !assigned(reg)) && homes[reg.id] &&
+                    !function.stack_slots[homes[reg.id]->value].elided)
                     return Register::virtual_register({homes[reg.id]->value}, machine::i64);
                 return std::nullopt;
             };
@@ -318,6 +357,9 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
                         access.operands.push_back(machine::RegisterOperand{*reg});
                     }
                 }
+            } else if (policy.home) {
+                for (auto use : instruction.uses) if (auto reg = home_reg(use)) access.uses.push_back(*reg);
+                for (auto def : instruction.defs) if (auto reg = home_reg(def)) access.defs.push_back(*reg);
             } else for (const auto& operand : instruction.operands) {
                 const auto* stack = std::get_if<machine::StackSlotOperand>(&operand);
                 if (!stack || function.stack_slots[stack->slot.value].kind != machine::StackSlotKind::Spill) continue;
@@ -364,11 +406,12 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
         if (unit >= own.preserved_bits.size() || !own.preserved_bits[unit]) return;
         const auto saved = std::find_if(function.stack_slots.begin(), function.stack_slots.end(),
             [&](const machine::StackSlot& slot) {
-                return slot.kind == machine::StackSlotKind::CalleeSave && slot.saved_register &&
-                    slot.saved_register->id == unit && slot.saved_register->mode.bits >= own.preserved_bits[unit] &&
-                    slot.size * 8 >= own.preserved_bits[unit];
+                return !slot.elided && slot.kind == machine::StackSlotKind::CalleeSave && slot.saved_register &&
+                    file.overlaps(physical_candidate(*slot.saved_register), {static_cast<std::uint16_t>(unit)}) &&
+                    slot.saved_register->mode.bits / physical_candidate(*slot.saved_register).count >= own.preserved_bits[unit] &&
+                    slot.size * 8 / physical_candidate(*slot.saved_register).count >= own.preserved_bits[unit];
             });
-        if (saved == function.stack_slots.end()) fail(function.location, "written preserved unit has no save");
+        if (saved == function.stack_slots.end()) fail(function.location, "written preserved unit " + std::to_string(unit) + " has no save");
     });
     return valid;
 }

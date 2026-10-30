@@ -7,6 +7,12 @@
 
 namespace cross::native {
 
+struct InstructionConstraints {
+    bool same_bits{};
+    std::vector<std::pair<machine::Register, machine::Register>> distinct;
+};
+using SelectConstraints = std::function<InstructionConstraints(const machine::Instruction&)>;
+
 struct RegisterUnit {
     machine::PhysicalRegisterId id;
     std::uint16_t bits{};

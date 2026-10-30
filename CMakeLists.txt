@@ -3497,7 +3497,8 @@ if(BUILD_TESTING)
         endforeach()
     endforeach()
     # 128-bit placement and inline sequences in the assembly, and the
-    # 128-bit atomics, naked interfaces, and patch values MIPS diagnoses.
+    # 128-bit atomics, naked interfaces, patch values, and vectors MIPS
+    # diagnoses.
     add_test(NAME cross_mips_int128 COMMAND "${CMAKE_COMMAND}"
         -DCC=$<TARGET_FILE:cross_cc>
         -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/int128_errors.x
@@ -3505,7 +3506,7 @@ if(BUILD_TESTING)
         -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-int128
         -P "${CMAKE_SOURCE_DIR}/test/target/mips/int128.cmake")
     set_tests_properties(cross_mips_int128 PROPERTIES
-        LABELS "check.compile;arch.mips;backend.native;feature.integer128;feature.abi;diagnostics;isa.vr4300;isa.mips64;profile.o32;profile.eabi32;profile.x32;profile.n64;endian.big;endian.little")
+        LABELS "check.compile;arch.mips;backend.native;feature.integer128;feature.abi;feature.vector;diagnostics;isa.vr4300;isa.mips64;profile.o32;profile.eabi32;profile.x32;profile.n64;endian.big;endian.little")
     add_test(NAME cross_model_system
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>

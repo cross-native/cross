@@ -20,11 +20,17 @@ function(expect_error case needle)
         message(FATAL_ERROR
             "case ${case} did not report '${needle}'\n${stdout}\n${stderr}")
     endif()
+    # Allocation checks do not run after a lowering error.
+    string(FIND "${stderr}" "invalid register allocation" position)
+    if(NOT position EQUAL -1)
+        message(FATAL_ERROR "case ${case} reported allocation errors\n${stderr}")
+    endif()
 endfunction()
 
 expect_error(0 "has no runtime-free atomic operation for u128")
 expect_error(1 "naked parameter 'value' must name one target register")
 expect_error(2 "no contiguous $::patch materializer for u128")
+expect_error(3 "does not yet support scalar values wider than 64 bits")
 
 function(assembly label)
     execute_process(
