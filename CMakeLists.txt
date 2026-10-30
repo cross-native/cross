@@ -6461,6 +6461,16 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/backend/native/debug_info_noreturn.cmake")
     set_tests_properties(cross_debug_info_noreturn PROPERTIES
         LABELS "check.compile;check.runtime;arch.x86_64;arch.mips;backend.native;feature.debug;feature.frame;opt.O0;opt.O2")
+    add_test(NAME cross_debug_info_result
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/debug_info_result.x
+                -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/debug-info-result
+                -DHOST_TARGET=${cross_default_target}
+                -P "${CMAKE_SOURCE_DIR}/test/backend/native/debug_info_result.cmake")
+    set_tests_properties(cross_debug_info_result PROPERTIES
+        LABELS "check.compile;check.runtime;arch.x86_64;arch.mips;backend.native;feature.debug;feature.records;profile.o32;profile.n64;opt.O0;opt.O2")
     foreach(gdb_config
             "n64_big;mips64-unknown-elf;n64;qemu-system-mips64;MIPS64R2-generic;mips64;elf64btsmip;bare-n64.ld;start64;big"
             "n64_little;mips64el-unknown-elf;n64;qemu-system-mips64el;MIPS64R2-generic;mips64;elf64ltsmip;bare-n64.ld;start64;little"
@@ -6793,6 +6803,119 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/backend/native/aggregate_copies_codegen.cmake")
     set_tests_properties(cross_aggregate_copies_codegen PROPERTIES
         LABELS "check.compile;arch.x86_64;arch.mips;middle;backend.native;feature.records;feature.initializer;feature.optimization;isa.vr4300;profile.o32;profile.n64;opt.O2")
+    # Records at call and return boundaries: x86-64 under SysV and the Cross
+    # ABI, o32 on R3000 and VR4300, x32, n64 and x64 in both byte orders,
+    # the custom transports of test/model/record_transport.y on x86-64 and
+    # o32, and the code of the copies at O2.
+    set(boundary_model "--model=${CMAKE_SOURCE_DIR}/test/model/record_transport.y")
+    foreach(level O0 O2 Os)
+        set(boundary_labels "feature.records;feature.calls;feature.abi;opt.${level}")
+        foreach(abi sysv x)
+            if(abi STREQUAL "x")
+                set(boundary_flags "-mabi=x;-${level}")
+            else()
+                set(boundary_flags "-${level}")
+            endif()
+            add_test(NAME cross_runtime_record_boundaries_${abi}_${level}
+                COMMAND "${CMAKE_COMMAND}"
+                        -DCC=$<TARGET_FILE:cross_cc>
+                        -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                        -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/record_boundaries.x
+                        -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/record-boundaries-${abi}-${level}
+                        -DENTRY=record_boundaries_entry -DEXPECTED=1 "-DCC_FLAGS=${boundary_flags}"
+                        -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+            set_tests_properties(cross_runtime_record_boundaries_${abi}_${level} PROPERTIES
+                LABELS "check.runtime;arch.x86_64;backend.native;middle;${boundary_labels}")
+        endforeach()
+        add_test(NAME cross_runtime_record_transport_${level}
+            COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc>
+                    -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/record_transport.x
+                    -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/record-transport-${level}
+                    -DENTRY=record_transport_entry -DEXPECTED=1
+                    "-DCC_FLAGS=${boundary_model};-${level}"
+                    -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+        set_tests_properties(cross_runtime_record_transport_${level} PROPERTIES
+            LABELS "check.runtime;arch.x86_64;backend.native;middle;${boundary_labels};profile.custom")
+        add_test(NAME cross_mips_record_boundaries_o32_${level}
+            COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc>
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/record_boundaries.x
+                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/backend/native/record_boundaries_start.s
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/record-boundaries-o32-${level}
+                    -DEXPECTED=P "-DCC_FLAGS=-${level}"
+                    -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_mips_record_boundaries_o32_${level} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;middle;${boundary_labels};profile.o32;isa.vr4300;isa.r3000;endian.big;endian.little"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        add_test(NAME cross_mips_record_transport_${level}
+            COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc>
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/record_transport.x
+                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/target/mips/record_transport_start.s
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/record-transport-o32-${level}
+                    -DEXPECTED=P "-DCC_FLAGS=${boundary_model};-${level}"
+                    -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_mips_record_transport_${level} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;middle;${boundary_labels};profile.o32;profile.eabi32;profile.custom;isa.vr4300;isa.r3000;endian.big;endian.little"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        foreach(endian big little)
+            add_test(NAME cross_mips_record_boundaries_n64_${level}_${endian}
+                COMMAND "${CMAKE_COMMAND}"
+                        -DCC=$<TARGET_FILE:cross_cc>
+                        -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/record_boundaries.x
+                        -DSTARTUP=${CMAKE_SOURCE_DIR}/test/backend/native/record_boundaries_start.s
+                        -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld
+                        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/record-boundaries-n64-${level}-${endian}
+                        -DN64_ENDIAN=${endian} "-DEXTRA_FLAGS=-${level}"
+                        -P "${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake")
+            set_tests_properties(cross_mips_record_boundaries_n64_${level}_${endian} PROPERTIES
+                LABELS "check.runtime;arch.mips;backend.native;middle;${boundary_labels};profile.n64;endian.${endian}"
+                SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        endforeach()
+    endforeach()
+    foreach(endian big little)
+        if(endian STREQUAL "big")
+            set(endian_letter b)
+        else()
+            set(endian_letter l)
+        endif()
+        add_test(NAME cross_mips_record_boundaries_x32_${endian}
+            COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc>
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/record_boundaries.x
+                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/backend/native/record_boundaries_start.s
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/record-boundaries-x32-${endian}
+                    -DMIPS_CPUS=vr4300 -DMIPS_ENDIANS=${endian_letter} -DMIPS_SINGLE_CASE=ON
+                    -DEXPECTED=P "-DCC_FLAGS=-mabi=x32;-O2"
+                    -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_mips_record_boundaries_x32_${endian} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;middle;feature.records;feature.calls;feature.abi;opt.O2;profile.x32;isa.vr4300;endian.${endian}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        add_test(NAME cross_mips_record_boundaries_x64_${endian}
+            COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc>
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/record_boundaries.x
+                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/backend/native/record_boundaries_start.s
+                    -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/record-boundaries-x64-${endian}
+                    -DMIPS64_ABI=default -DN64_ENDIAN=${endian} "-DEXTRA_FLAGS=-O2"
+                    -P "${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake")
+        set_tests_properties(cross_mips_record_boundaries_x64_${endian} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;middle;feature.records;feature.calls;feature.abi;opt.O2;profile.x64;endian.${endian}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
+    add_test(NAME cross_record_boundaries_codegen
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/record_boundaries_codegen.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/record-boundaries-codegen
+                -P "${CMAKE_SOURCE_DIR}/test/backend/native/record_boundaries_codegen.cmake")
+    set_tests_properties(cross_record_boundaries_codegen PROPERTIES
+        LABELS "check.compile;arch.x86_64;arch.mips;middle;backend.native;feature.records;feature.calls;feature.abi;isa.vr4300;profile.o32;profile.n64;profile.x64;opt.O2")
     add_test(NAME cross_underaligned_typedef_codegen
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>

@@ -1,0 +1,93 @@
+# Copyright (C) 2026 Cross contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# At -O2, records cross call and return boundaries through memory once: an
+# argument copies from its pointer into its registers and stack slots, a
+# returned record from its pointer into the caller's memory, a returned
+# literal is built there, a call delivers its record into a local, a
+# returned record that may overlap its destination copies once in the
+# direction the overlap needs, a literal whose entries read its
+# destination initializes it after reading them, and a returned local is
+# built in the caller's memory.
+
+foreach(required CC SOURCE OUTPUT)
+    if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
+        message(FATAL_ERROR "${required} must name a path")
+    endif()
+endforeach()
+file(MAKE_DIRECTORY "${OUTPUT}")
+
+function(compile label)
+    execute_process(COMMAND "${CC}" -S -O2 ${ARGN} "${SOURCE}" -o "${OUTPUT}/${label}.s"
+        RESULT_VARIABLE status OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr)
+    if(NOT status EQUAL 0)
+        message(FATAL_ERROR "${label} failed to compile\n${stdout}\n${stderr}")
+    endif()
+    file(READ "${OUTPUT}/${label}.s" text)
+    string(REPLACE ";" "," text "${text}")
+    set(assembly "${text}" PARENT_SCOPE)
+    set(label "${label}" PARENT_SCOPE)
+endfunction()
+
+# Sets `body` to the text of function `name`.
+function(function_body name)
+    string(FIND "${assembly}" "\n${name}:\n" start)
+    string(FIND "${assembly}" "\n.size ${name}," end)
+    if(start EQUAL -1 OR end EQUAL -1)
+        message(FATAL_ERROR "${label}: no function ${name}\n${assembly}")
+    endif()
+    math(EXPR length "${end} - ${start}")
+    string(SUBSTRING "${assembly}" ${start} ${length} text)
+    set(body "${text}" PARENT_SCOPE)
+endfunction()
+
+# Function `name` has `count` instructions that match `pattern`.
+function(expect_count name pattern count)
+    function_body(${name})
+    string(REGEX MATCHALL "\n\t${pattern}" found "${body}")
+    list(LENGTH found actual)
+    if(NOT actual EQUAL count)
+        message(FATAL_ERROR
+            "${label}: ${name} has ${actual} instructions matching '${pattern}', not ${count}\n${body}")
+    endif()
+endfunction()
+
+foreach(profile vr4300-o32 n64)
+    compile(${profile} -mprofile=${profile})
+    foreach(name pass_pointer return_pointer return_literal into_local returned_huge named
+                 literal_reads)
+        expect_count(${name} "(lbu|sb)[\t ]" 0)
+    endforeach()
+    # Twelve words to the stack and four to a0-a3, besides $ra.
+    expect_count(pass_pointer "lw[\t ]" 17)
+    expect_count(pass_pointer "sw[\t ]" 13)
+    # Sixteen words, besides the hidden pointer's home.
+    expect_count(return_pointer "lw[\t ]" 17)
+    expect_count(return_pointer "sw[\t ]" 17)
+    expect_count(return_literal "lw[\t ]" 2)
+    expect_count(into_local "(lw|ld)[\t ]" 3)
+    expect_count(into_local "(sw|sd)[\t ]" 1)
+    expect_count(returned_huge "sltu[\t ]" 1)
+    expect_count(returned_huge "lw[\t ]" 8)
+    expect_count(returned_huge "sw[\t ]" 8)
+    # The hidden pointer, at the start and for the return.
+    expect_count(named "lw[\t ]" 2)
+    expect_count(literal_reads "lw[\t ]" 1)
+    expect_count(literal_reads "addiu[\t ]+[$]sp" 0)
+endforeach()
+
+# Under the x64 Cross ABI the record's eight doublewords travel in a0-a7,
+# each from its pointer in two parts.
+compile(x64 -mprofile=mips64-n64)
+expect_count(pass_pointer "(lw|sw|ld|sd)[\t ]" 0)
+expect_count(pass_pointer "(ldl|ldr)[\t ]" 16)
+
+compile(x86_64 -target x86_64-unknown-linux-gnu)
+expect_count(pass_pointer "movdqu[\t ]" 8)
+expect_count(pass_pointer "movdqu[\t ][^\n]*[(]%rsp[)], " 0)
+expect_count(return_pointer "movdqu[\t ]" 8)
+expect_count(into_local "movdqu[\t ]" 0)
+expect_count(returned_huge "cmpq[\t ]" 1)
+expect_count(returned_huge "movdqu[\t ]" 64)
+expect_count(literal_reads "[a-z]+[\t ][^\n]*%rsp" 0)
+expect_count(named "movdqu[\t ]" 4)

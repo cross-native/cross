@@ -204,6 +204,10 @@ struct StackSlot {
     // Machine IR verification treats it as optional layout metadata.
     std::optional<std::uint32_t> frame_color;
     bool elided{};
+    // The object is the memory whose address slot `address_home` holds, as a
+    // function's result object in its caller's memory is; this slot itself
+    // stores nothing.
+    std::optional<StackSlotId> address_home;
 };
 
 enum class FrameOperation { AdjustStack, CopyBase, Save, Restore };
@@ -327,6 +331,17 @@ struct Instruction {
     // piece in a register as wide as those bits: argument i then has
     // call_argument_pieces[i] operands. Empty means one operand each.
     std::vector<std::uint16_t> call_argument_pieces;
+    // A record argument that the call reads from memory as it starts has
+    // the record's address as its operand and here the alignment of that
+    // memory; zero marks any other argument, and empty means none.
+    std::vector<std::uint16_t> call_memory_alignments;
+    // The local slot that a call delivers its record result into instead of
+    // a register, or the function's result object that a return returns;
+    // an incoming-argument slot instead holds the address of that memory.
+    std::optional<StackSlotId> result_slot;
+    // A return whose one use addresses the record it returns: the alignment
+    // of that memory.
+    unsigned returned_memory_alignment{};
     // Dense identity of model-provided incoming variadic state. It is local
     // to the function's ABI model and never appears in the operand stream.
     AbiStateId variadic_state;

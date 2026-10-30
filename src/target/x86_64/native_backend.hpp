@@ -36,6 +36,12 @@ machine::Module lower_managed_machine(const mir::ManagedModule& managed,
                                       const CompilerOptions& options,
                                       Diagnostics& diagnostics);
 
+// Whether argument `index` of a managed call, a record, can be read from
+// memory as the call starts: its ABI places it on the stack, or passes the
+// address of a record that the callee copies itself.
+bool reads_record_argument(const hir::Module& hir_module, const Subtarget& subtarget,
+                           const mir::ManagedValue& call, std::size_t index);
+
 // Finalize frames and print GNU/LLVM integrated-assembler compatible AT&T
 // syntax, one entry per function. The driver lays out these entries, raw
 // naked functions, and data in emission order.

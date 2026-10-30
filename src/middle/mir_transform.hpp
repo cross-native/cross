@@ -4,6 +4,7 @@
 
 #include "middle/mir_analysis.hpp"
 
+#include <functional>
 #include <span>
 #include <unordered_map>
 
@@ -123,6 +124,19 @@ struct MemoryUnit {
 // temporary that holds a record value (-ftree-sra).
 bool copy_records_by_units(ManagedFunction& function, hir::Module& module,
                            const Subtarget& subtarget, const CompilerOptions& options);
+
+// Whether a target reads record argument `index` of a call from memory.
+using RecordArgumentFilter = std::function<bool(const ManagedValue& call, std::size_t index)>;
+
+// After optimization, for targets that place records at call and return
+// boundaries directly: call arguments read from memory (those `reads`
+// accepts, or all), call results delivered into slots, returns read from
+// memory, and the function's result object (CallArgument::in_memory,
+// ManagedValue::slot on a call, ManagedTerminator::in_memory,
+// ManagedSlot::result).
+bool lower_record_boundaries(ManagedFunction& function, hir::Module& module,
+                             const TargetInfo& target,
+                             const RecordArgumentFilter& reads = {});
 
 // Value replacements collected by one sweep and applied to every use at once,
 // instead of rescanning the function per replaced value. Chains resolve to

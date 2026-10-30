@@ -57,10 +57,11 @@ public:
     void row(std::ostream& output, SourceLocation location,
              std::optional<mir::InlineSiteId> site = std::nullopt);
     // Where MIR slot `slot`, named `name`, of the function being emitted
-    // lives in all of its body: at DWARF register `reg` plus `offset`, or in
-    // that register.
+    // lives in all of its body: at DWARF register `reg` plus `offset`, in
+    // that register, or, when `indirect`, at the address that the memory at
+    // `reg` plus `offset` holds.
     void slot_home(std::uint32_t slot, std::string name, unsigned reg,
-                   std::int64_t offset, bool in_register = false);
+                   std::int64_t offset, bool in_register = false, bool indirect = false);
     // Where the value of `in` parameter `index` lives in all of the body.
     void parameter_home(std::uint64_t index, unsigned reg, std::int64_t offset);
     // The call-frame information of the function being emitted is exact at
@@ -89,6 +90,7 @@ private:
         unsigned reg{};
         std::int64_t offset{};
         bool in_register{};
+        bool indirect{};
     };
     // The code between two labels.
     struct Range {

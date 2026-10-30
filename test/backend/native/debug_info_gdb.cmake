@@ -4,7 +4,8 @@
 # -g on MIPS, end to end: a program runs under QEMU's gdb stub (`-gdb stdio
 # -S`, the pipe form of `-s -S`), gdb-multiarch stops at a file:line
 # breakpoint, and the backtrace names the callers at their lines, an inlined
-# caller among them.
+# caller among them; at -O0 a record built in its caller's memory reads
+# through the hidden result pointer.
 foreach(required CC SOURCE START LINKER TRIPLE ABI QEMU_NAME QEMU_CPU MC_CPU
                  EMULATION OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
@@ -57,6 +58,9 @@ foreach(level -O0 -O2)
         list(APPEND commands -ex "print x")
     endif()
     list(APPEND commands -ex "continue" -ex "continue" -ex "bt")
+    if(level STREQUAL "-O0")
+        list(APPEND commands -ex "break debug_info_gdb.x:29" -ex "continue" -ex "print r.v[1]")
+    endif()
     execute_process(COMMAND "${GDB}" -batch -nx ${commands} -ex "kill"
         RESULT_VARIABLE status OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr
         TIMEOUT 60)
@@ -70,7 +74,9 @@ foreach(level -O0 -O2)
     if(level STREQUAL "-O0")
         expect("gdb ${level}" "${session}"
             "Breakpoint 1, add_one [(]x=5[)] at [^\n]*debug_info_gdb[.]x:5\n"
-            "\n[$]1 = 5\n")
+            "\n[$]1 = 5\n"
+            "Breakpoint 2, made [(]x=13[)] at [^\n]*debug_info_gdb[.]x:29\n"
+            "\n[$]2 = 39\n")
     else()
         expect("gdb ${level}" "${session}" "\n#2 +entry [(]")
     endif()

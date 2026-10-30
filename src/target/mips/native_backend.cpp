@@ -1208,6 +1208,8 @@ public:
 private:
     bool has_result(const mir::ManagedValue& value) const {
         if (is_void(hir_, value.type)) return false;
+        // A call that delivers its record into a slot has no value.
+        if (value.kind == mir::ValueKind::Call && value.slot) return false;
         return value.kind != mir::ValueKind::LifetimeStart &&
                value.kind != mir::ValueKind::LifetimeEnd &&
                value.kind != mir::ValueKind::Store &&
@@ -1430,8 +1432,53 @@ private:
                type_bits(hir_, type) > 64 || release6(subtarget_);
     }
 
+    // An address of the result object that only returns read needs no
+    // instruction: such a return leaves the record where it is.
+    bool returned_in_place(const mir::ManagedValue& value) const {
+        if (value.kind != mir::ValueKind::SlotAddress || !result_pointer_home_ ||
+            !source_->slots[value.slot->value].result)
+            return false;
+        for (const auto& other : source_->values) {
+            if (std::find(other.operands.begin(), other.operands.end(), value.id) !=
+                other.operands.end())
+                return false;
+        }
+        return std::all_of(source_->blocks.begin(), source_->blocks.end(),
+                           [&](const mir::ManagedBlock& block) {
+                               return block.terminator.value != value.id ||
+                                      (block.terminator.kind == mir::TerminatorKind::Return &&
+                                       block.terminator.in_memory);
+                           });
+    }
+
+    // The machine slot of a record that a call delivers into or a return
+    // returns: the home of the hidden pointer for the result object that
+    // the caller's memory holds.
+    machine::StackSlotId record_slot(mir::SlotId slot) const {
+        return result_pointer_home_ && source_->slots[slot.value].result
+            ? *result_pointer_home_ : machine::StackSlotId{slot.value};
+    }
+
+    // Whether the function's ABI returns its record through one hidden
+    // pointer to all of it, which then addresses the result object.
+    bool whole_indirect_result() const {
+        const auto& entity = hir_.function(current_.source);
+        if (!is_aggregate(hir_, entity.result_type)) return false;
+        const auto layout = own_interface_layout(current_);
+        if (!layout || layout->results.size() != 1) return false;
+        const auto& result = layout->results.front();
+        return result.indirect && result.pieces.size() == 1 &&
+               result.pieces.front().value_bit_offset == 0 &&
+               result.pieces.front().indirect_value_bits == type_bits(hir_, entity.result_type);
+    }
+
     void create_stack_slots(const mir::ManagedFunction& source) {
         const auto& layout = subtarget_.target();
+        result_pointer_home_.reset();
+        const bool result_object = std::any_of(
+            source.slots.begin(), source.slots.end(),
+            [](const mir::ManagedSlot& slot) { return slot.result; });
+        const bool whole_result = result_object && whole_indirect_result();
         for (const auto& slot : source.slots) {
             machine::StackSlot target;
             target.id = {
@@ -1445,6 +1492,12 @@ private:
                 slot.minimum_alignment});
             target.location = slot.location;
             target.name = slot.name;
+            if (slot.result && whole_result) {
+                // The result object is the caller's memory, at the address
+                // that the hidden pointer's home holds.
+                target.size = 1;
+                target.alignment = 1;
+            }
             if (target.size == 0) {
                 diagnostics_.error(
                     slot.location,
@@ -1472,6 +1525,22 @@ private:
                 }
             }
             current_.stack_slots.push_back(std::move(target));
+        }
+        if (whole_result) {
+            // The home of the hidden result pointer, which the emitter fills
+            // at entry.
+            machine::StackSlot home;
+            home.id = {static_cast<std::uint32_t>(current_.stack_slots.size())};
+            home.kind = machine::StackSlotKind::IncomingArgument;
+            home.size = (hir_.address_bits + 7U) / 8U;
+            home.alignment = home.size;
+            home.location = source.location;
+            home.name = "$aggregate.sret.0";
+            result_pointer_home_ = home.id;
+            for (const auto& slot : source.slots) {
+                if (slot.result) current_.stack_slots[slot.id.value].address_home = home.id;
+            }
+            current_.stack_slots.push_back(std::move(home));
         }
 
         if (std::any_of(source.values.begin(), source.values.end(),
@@ -2184,6 +2253,18 @@ private:
             result.defs.push_back(reg(value.id));
             return result;
         }
+        if (value.kind == ValueKind::SlotAddress && result_pointer_home_ &&
+            source_->slots[value.slot->value].result) {
+            // The caller's result memory, whose address the hidden pointer
+            // brought.
+            auto result = target_instruction(
+                load_opcode(value.type, Opcode::LoadSigned, Opcode::LoadUnsigned, Opcode::Fload),
+                value.location);
+            result.operands.push_back(stack_operand(*result_pointer_home_, reg(value.id).mode));
+            result.defs.push_back(reg(value.id));
+            result.may_load = true;
+            return result;
+        }
         if (value.kind == ValueKind::SlotAddress) {
             auto result = target_instruction(Opcode::StackAddress,
                                              value.location);
@@ -2456,8 +2537,18 @@ private:
                 return argument.value &&
                        wide_integer(source_->values[argument.value->value].type);
             };
+            const bool memory_arguments = std::any_of(
+                value.call_arguments.begin(), value.call_arguments.end(),
+                [](const mir::CallArgument& argument) { return argument.in_memory; });
             for (const auto& argument : value.call_arguments) {
                 result.call_argument_types.push_back(argument.type);
+                if (memory_arguments) {
+                    result.call_memory_alignments.push_back(static_cast<std::uint16_t>(
+                        !argument.in_memory ? 0U
+                        : argument.memory_alignment != 0 ? argument.memory_alignment
+                        : std::max<unsigned>(1, static_cast<unsigned>(hir::natural_alignment(
+                              hir_, argument.type, subtarget_.target()).value_or(1)))));
+                }
                 if (wide_argument(argument)) {
                     // Its pieces follow once the call is classified.
                     result.operands.push_back(immediate_operand(0, 0, machine::i64));
@@ -2484,6 +2575,14 @@ private:
                 lower_wide_call(value, result);
             } else if (has_result(value)) {
                 result.defs.push_back(reg(value.id));
+            }
+            if (value.slot) result.result_slot = record_slot(*value.slot);
+            if (memory_arguments || value.slot) {
+                // Records cross the boundary through $at and $t0.
+                for (const auto id : {1U, 8U}) {
+                    result.clobbers.push_back(
+                        machine::Register::physical_register({id}, machine::i64));
+                }
             }
             // A data base's register holds its base across every call, and
             // writes to $zero are discarded.
@@ -2891,6 +2990,23 @@ private:
         switch (terminator.kind) {
         case mir::TerminatorKind::Return:
             result.kind = machine::InstructionKind::Return;
+            if (terminator.value && terminator.in_memory) {
+                // The result object needs no copy of its own.
+                const auto& address = source_->values[terminator.value->value];
+                if (address.kind == mir::ValueKind::SlotAddress &&
+                    source_->slots[address.slot->value].result) {
+                    result.result_slot = record_slot(*address.slot);
+                    break;
+                }
+                const auto source = reg(*terminator.value);
+                result.operands.push_back(register_operand(source));
+                result.uses.push_back(source);
+                result.returned_memory_alignment = terminator.memory_alignment != 0
+                    ? terminator.memory_alignment
+                    : std::max<unsigned>(1, static_cast<unsigned>(hir::natural_alignment(
+                          hir_, source_->result_type, subtarget_.target()).value_or(1)));
+                break;
+            }
             if (terminator.value &&
                 wide_integer(source_->values[terminator.value->value].type)) {
                 // One value per ABI piece, from the halves.
@@ -2996,7 +3112,9 @@ private:
             }
             for (const auto value : block.values) {
                 const auto& managed_value = source.values[value.value];
-                if (managed_value.kind == mir::ValueKind::VoidValue) continue;
+                if (managed_value.kind == mir::ValueKind::VoidValue ||
+                    returned_in_place(managed_value))
+                    continue;
                 if (!target.instructions.empty() &&
                     target.instructions.back().kind ==
                         machine::InstructionKind::Call &&
@@ -12039,6 +12157,8 @@ private:
     std::uint64_t latency_gain_{};
     std::unordered_map<std::uint32_t, machine::PhysicalRegisterId>
         hard_slots_;
+    // The home of the hidden pointer to the function's result object.
+    std::optional<machine::StackSlotId> result_pointer_home_;
 };
 
 } // namespace
@@ -12125,6 +12245,8 @@ public:
                 hir_.function(function.source), function.location, {}, true);
             if (!active_signature_) continue;
             prepare_parameter_homes(function);
+            prepare_argument_copies(function);
+            prepare_record_carrier(function);
             if (!finalize_frame(function)) continue;
             prepare_fixed_frame(function);
             if (can_shrink_wrap(function)) {
@@ -15882,12 +16004,17 @@ private:
 
     bool valid_aggregate_piece(machine::Register value, const ValuePiece& piece,
                                SourceLocation location) {
+        return valid_record_piece(value.mode.bits, piece, location);
+    }
+
+    bool valid_record_piece(unsigned record_bits, const ValuePiece& piece,
+                            SourceLocation location) {
         const auto bits = piece.indirect_value_bits != 0
                               ? piece.indirect_value_bits
                               : piece.value_bits;
         if (piece.value_bit_offset % 8U != 0 || bits % 8U != 0 ||
             static_cast<unsigned>(piece.value_bit_offset) + bits >
-                value.mode.bits ||
+                record_bits ||
             (piece.location.kind == LocationKind::Register &&
              (piece.carrier_bits < piece.value_bits ||
               piece.carrier_bits > 64 ||
@@ -15922,19 +16049,86 @@ private:
         return *slot->frame_offset;
     }
 
+    // Memory that holds a record at a call or return boundary: `offset`
+    // bytes past the address in `base`, which `alignment` divides.
+    struct RecordMemory {
+        std::string base;
+        std::int64_t offset{};
+        unsigned alignment{1};
+    };
+
+    unsigned natural_alignment(hir::TypeId type) const {
+        return std::max(1U, static_cast<unsigned>(
+            hir::natural_alignment(hir_, type, subtarget_.target()).value_or(1)));
+    }
+
+    RecordMemory home_memory(const machine::Function& function, machine::Register value,
+                             SourceLocation location) {
+        return {std::string(frame_base()),
+                static_cast<std::int64_t>(vreg_offset(function, value, location)),
+                frame_alignment()};
+    }
+
+    // The alignment of the byte `at` bytes into the record that `storage`
+    // holds.
+    static unsigned byte_alignment(const RecordMemory& storage, std::int64_t at) {
+        auto alignment = std::max(1U, storage.alignment);
+        while (alignment > 1 &&
+               (storage.offset + at) % static_cast<std::int64_t>(alignment) != 0)
+            alignment /= 2;
+        return alignment;
+    }
+
     void place_aggregate_piece(const machine::Function& function,
                                machine::Register source,
                                const ValuePiece& piece,
                                SourceLocation location) {
-        if (!valid_aggregate_piece(source, piece, location)) return;
-        const auto offset =
-            static_cast<std::int64_t>(vreg_offset(function, source, location)) +
-            piece.value_bit_offset / 8U;
+        place_record_piece(function, home_memory(function, source, location),
+                           source.mode.bits, piece, location);
+    }
+
+    // Moves a general register's piece of 4 or 8 bytes to or from memory
+    // below its alignment through the left and right parts that LWL/LWR,
+    // LDL/LDR, SWL/SWR, and SDL/SDR access, which Release 6 lacks.
+    bool unaligned_piece(std::string_view reg, std::string_view base, std::int64_t offset,
+                         unsigned bytes, bool load) {
+        if (release6(subtarget_) || fpr(reg) || (bytes != 4 && bytes != 8)) return false;
+        const bool little = subtarget_.target().data_layout.byte_order == ByteOrder::Little;
+        const auto last = offset + static_cast<std::int64_t>(bytes) - 1;
+        const auto* left = load ? (bytes == 8 ? "ldl" : "lwl") : (bytes == 8 ? "sdl" : "swl");
+        const auto* right = load ? (bytes == 8 ? "ldr" : "lwr") : (bytes == 8 ? "sdr" : "swr");
+        // The first part changes the register, which may not be the base.
+        const auto target = load && reg == base ? std::string_view("at") : reg;
+        instruction(left, reg_name(target) + "," + memory(little ? last : offset, base));
+        instruction(right, reg_name(target) + "," + memory(little ? offset : last, base));
+        if (load && !subtarget_.has_feature(Feature::LoadInterlocks)) {
+            delayed_register_ = std::string(target);
+        }
+        if (target != reg) instruction("move", reg_name(reg) + ",$at");
+        return true;
+    }
+
+    // Places one ABI piece of a record of `record_bits` that `storage`
+    // holds; an indirect piece passes the address of the storage itself.
+    // The storage's base is neither $at nor, with a partial piece, the
+    // piece's register.
+    void place_record_piece(const machine::Function& function,
+                            const RecordMemory& storage, unsigned record_bits,
+                            const ValuePiece& piece, SourceLocation location) {
+        if (!valid_record_piece(record_bits, piece, location)) return;
+        const auto at = static_cast<std::int64_t>(piece.value_bit_offset / 8U);
+        const auto offset = storage.offset + at;
+        const auto bases = std::min(storage.alignment, frame_alignment());
         if (piece.indirect_value_bits != 0) {
+            // The address forms in its general register, or in $at.
+            const bool direct = piece.location.kind == LocationKind::Register &&
+                                gpr_id(piece.location.reg).has_value();
+            const std::string_view target = direct ? std::string_view(piece.location.reg) : "at";
             instruction(address_add_immediate(),
-                        "$at," + reg_name(frame_base()) + "," +
+                        reg_name(target) + "," + reg_name(storage.base) + "," +
                             std::to_string(offset));
-            apply_abi_register_extension("at", piece);
+            apply_abi_register_extension(target, piece);
+            if (direct) return;
             if (piece.location.kind == LocationKind::Register) {
                 instruction("move", reg_name(piece.location.reg) + ",$at");
             } else {
@@ -15948,21 +16142,29 @@ private:
         if (piece.location.kind == LocationKind::Stack) {
             copy_bytes("sp",
                        static_cast<std::int64_t>(piece.location.stack_offset),
-                       frame_base(), offset, piece.value_bits / 8U, frame_alignment());
+                       storage.base, offset, piece.value_bits / 8U, bases);
             return;
         }
-        // A piece that fills its carrier at an aligned offset of the home
-        // loads from the home.
-        auto carrier = offset;
-        if (!whole_piece(piece, offset)) {
-            carrier = aggregate_carrier_offset(function, location);
+        // A piece that fills its carrier at an offset its width divides
+        // loads from the storage, as does one below that alignment that a
+        // general register takes in parts.
+        auto source = memory(offset, storage.base);
+        if (!whole_piece(piece, byte_alignment(storage, at)) && whole_piece(piece, 8) &&
+            unaligned_piece(piece.location.reg, storage.base, offset,
+                            (piece.carrier_bits + 7U) / 8U, true)) {
+            apply_abi_register_extension(piece.location.reg, piece);
+            return;
+        }
+        if (!whole_piece(piece, byte_alignment(storage, at))) {
+            const auto carrier = aggregate_carrier_offset(function, location);
             zero_frame_bytes(carrier, (piece.carrier_bits + 7U) / 8U);
             // Aggregate offsets describe address-ordered object bytes, not
             // scalar significance. A short piece occupies the beginning of
             // its carrier on both endians (high bits on big endian, low bits
             // on little endian).
-            copy_bytes(frame_base(), carrier, frame_base(), offset,
-                       piece.value_bits / 8U, frame_alignment());
+            copy_bytes(frame_base(), carrier, storage.base, offset,
+                       piece.value_bits / 8U, bases);
+            source = memory(carrier);
         }
         if (fpr(piece.location.reg)) {
             if (piece.carrier_bits != 32 && piece.carrier_bits != 64) {
@@ -15972,9 +16174,9 @@ private:
                 return;
             }
             instruction(piece.carrier_bits == 32 ? "lwc1" : "ldc1",
-                        reg_name(piece.location.reg) + "," + memory(carrier));
+                        reg_name(piece.location.reg) + "," + source);
         } else {
-            load_integer_memory(piece.location.reg, memory(carrier),
+            load_integer_memory(piece.location.reg, source,
                                 piece.carrier_bits, false);
             apply_abi_register_extension(piece.location.reg, piece);
         }
@@ -15984,16 +16186,31 @@ private:
                                  machine::Register target,
                                  const ValuePiece& piece, const AbiEntry& abi,
                                  bool parameter_entry,
-                                 SourceLocation location) {
-        if (!valid_aggregate_piece(target, piece, location)) return;
-        const auto destination =
-            static_cast<std::int64_t>(vreg_offset(function, target, location)) +
-            piece.value_bit_offset / 8U;
+                                 SourceLocation location,
+                                 unsigned pointee_alignment = 1) {
+        capture_record_piece(function, home_memory(function, target, location),
+                             target.mode.bits, piece, abi, parameter_entry, location,
+                             pointee_alignment);
+    }
+
+    // Stores one ABI piece of a record of `record_bits` into `storage`,
+    // whose base is neither $at nor $t0. An indirect piece addresses memory
+    // that `pointee_alignment` divides.
+    void capture_record_piece(const machine::Function& function,
+                              const RecordMemory& storage, unsigned record_bits,
+                              const ValuePiece& piece, const AbiEntry& abi,
+                              bool parameter_entry, SourceLocation location,
+                              unsigned pointee_alignment = 1) {
+        if (!valid_record_piece(record_bits, piece, location)) return;
+        const auto at = static_cast<std::int64_t>(piece.value_bit_offset / 8U);
+        const auto destination = storage.offset + at;
+        const auto bases = std::min(storage.alignment, frame_alignment());
         if (piece.indirect_value_bits != 0) {
             load_abi_piece(function, piece, abi, "t0", parameter_entry);
             normalize_integer("t0", hir_.address_bits, true);
-            copy_bytes(frame_base(), destination, "t0", 0,
-                       piece.indirect_value_bits / 8U);
+            copy_bytes(storage.base, destination, "t0", 0,
+                       piece.indirect_value_bits / 8U,
+                       std::min(storage.alignment, std::max(1U, pointee_alignment)));
             return;
         }
         std::string_view base = frame_base();
@@ -16017,10 +16234,16 @@ private:
             }
             offset = *home->frame_offset;
         } else {
-            // A piece that fills its carrier at an aligned offset of the
-            // home stores there.
-            const bool whole = whole_piece(piece, destination);
+            // A piece that fills its carrier at an offset its width divides
+            // stores there, as does one below that alignment that a general
+            // register stores in parts.
+            const bool whole = whole_piece(piece, byte_alignment(storage, at));
+            if (!whole && whole_piece(piece, 8) &&
+                unaligned_piece(piece.location.reg, storage.base, destination,
+                                (piece.carrier_bits + 7U) / 8U, false))
+                return;
             offset = whole ? destination : aggregate_carrier_offset(function, location);
+            const auto target = whole ? memory(offset, storage.base) : memory(offset);
             if (fpr(piece.location.reg)) {
                 if (piece.carrier_bits != 32 && piece.carrier_bits != 64) {
                     diagnostics_.error(location,
@@ -16029,24 +16252,23 @@ private:
                     return;
                 }
                 instruction(piece.carrier_bits == 32 ? "swc1" : "sdc1",
-                            reg_name(piece.location.reg) + "," +
-                                memory(offset));
+                            reg_name(piece.location.reg) + "," + target);
             } else {
-                store_integer_memory(piece.location.reg, memory(offset),
+                store_integer_memory(piece.location.reg, target,
                                      piece.carrier_bits);
             }
             if (whole) return;
         }
-        copy_bytes(frame_base(), destination, base, offset,
-                   piece.value_bits / 8U, frame_alignment());
+        copy_bytes(storage.base, destination, base, offset,
+                   piece.value_bits / 8U, bases);
     }
 
-    // Whether a register piece fills its carrier and lies at a frame offset
-    // that the carrier's width divides.
-    static bool whole_piece(const ValuePiece& piece, std::int64_t offset) {
+    // Whether a register piece fills its carrier at an address that
+    // `alignment`, and so the carrier's width, divides.
+    static bool whole_piece(const ValuePiece& piece, unsigned alignment) {
         const auto bytes = (piece.carrier_bits + 7U) / 8U;
         return piece.value_bits == piece.carrier_bits && piece.value_bit_offset % 8U == 0 &&
-               (bytes == 4 || bytes == 8) && offset % static_cast<std::int64_t>(bytes) == 0;
+               (bytes == 4 || bytes == 8) && alignment >= bytes;
     }
 
     // Zeroes `bytes` bytes at a frame offset in the widest aligned units.
@@ -16366,7 +16588,8 @@ private:
             for (const auto& piece : assignment.pieces) {
                 capture_aggregate_piece(function, target, piece,
                                         *active_signature_->abi, true,
-                                        value.location);
+                                        value.location,
+                                        natural_alignment(parameter.type));
             }
             return;
         }
@@ -16958,6 +17181,30 @@ private:
     void capture_call_result(const machine::Function& function,
                              const machine::Instruction& call,
                              const ActiveSignature& signature) {
+        if (call.result_slot && !signature.layout.results.empty() &&
+            !signature.layout.results.front().indirect) {
+            // The result's pieces store into the slot that receives it,
+            // through a base that no piece occupies.
+            const auto& pieces = signature.layout.results.front().pieces;
+            std::string_view base = "t1";
+            for (const auto candidate : {"t1", "t2", "t3", "t9", "v1"}) {
+                base = candidate;
+                if (std::none_of(pieces.begin(), pieces.end(), [&](const ValuePiece& piece) {
+                        return piece.location.kind == LocationKind::Register &&
+                               piece.location.reg == candidate;
+                    }))
+                    break;
+            }
+            const auto result_type =
+                hir::call_signature(hir_, call.direct_callee, call.call_signature)->result_type;
+            const auto storage = slot_storage(function, *call.result_slot, base,
+                                              natural_alignment(result_type), call.location);
+            for (const auto& piece : pieces) {
+                capture_record_piece(function, storage, type_bits(hir_, result_type), piece,
+                                     *signature.abi, false, call.location);
+            }
+            return;
+        }
         if (call.defs.empty()) return;
         if (call.result_composition == machine::ResultComposition::Pieces) {
             capture_result_pieces(function, call, signature);
@@ -17257,6 +17504,234 @@ private:
         return false;
     }
 
+    // Whether argument `index` of `call` is a record that the call reads
+    // from memory, whose address is its operand.
+    static bool memory_argument(const machine::Instruction& call, std::size_t index) {
+        return index < call.call_memory_alignments.size() &&
+               call.call_memory_alignments[index] != 0;
+    }
+
+    // The memory that a call delivers its record into or that a return
+    // returns: a frame slot, or the memory whose address an incoming-
+    // argument slot holds, which `scratch` then holds.
+    RecordMemory slot_storage(const machine::Function& function, machine::StackSlotId id,
+                              std::string_view scratch, unsigned pointee_alignment,
+                              SourceLocation location) {
+        const auto offset = static_cast<std::int64_t>(slot_offset(function, id, location));
+        if (function.stack_slots[id.value].kind == machine::StackSlotKind::IncomingArgument) {
+            instruction(address_load(), reg_name(scratch) + "," + memory(offset));
+            normalize_integer(scratch, hir_.address_bits, true);
+            return {std::string(scratch), 0, pointee_alignment};
+        }
+        return {std::string(frame_base()), offset, frame_alignment()};
+    }
+
+    // Calls each indirect piece of a memory argument whose callee owns a
+    // copy, with the argument's index and natural alignment.
+    template <typename Visit>
+    void for_each_argument_copy(const machine::Instruction& call, const SignatureLayout& layout,
+                                const Visit& visit) const {
+        for (std::size_t index = 0; index < layout.call.arguments.size(); ++index) {
+            if (!memory_argument(call, index)) continue;
+            const auto alignment = natural_alignment(call.call_argument_types[index]);
+            for (const auto& piece : layout.call.arguments[index].pieces) {
+                if (piece.indirect_value_bits != 0 && !piece.callee_copies)
+                    visit(index, piece, alignment);
+            }
+        }
+    }
+
+    // Whether a register piece at memory of `alignment` stages in the
+    // carrier: one that fills neither its carrier at that alignment nor a
+    // general register in parts.
+    bool stages_in_carrier(const ValuePiece& piece, unsigned alignment) const {
+        const auto bytes = (piece.carrier_bits + 7U) / 8U;
+        return piece.location.kind == LocationKind::Register &&
+               piece.indirect_value_bits == 0 && !whole_piece(piece, alignment) &&
+               !(whole_piece(piece, 8) && !release6(subtarget_) && !fpr(piece.location.reg) &&
+                 (bytes == 4 || bytes == 8));
+    }
+
+    // The carrier for the record pieces at call and return boundaries in
+    // memory that stage in it.
+    void prepare_record_carrier(machine::Function& function) {
+        if (named_slot(function, "$aggregate.carrier")) return;
+        const auto staged = [&](const std::vector<ValuePiece>& pieces, unsigned alignment) {
+            return std::any_of(pieces.begin(), pieces.end(), [&](const ValuePiece& piece) {
+                return stages_in_carrier(
+                    piece, byte_alignment({{}, 0, alignment}, piece.value_bit_offset / 8U));
+            });
+        };
+        const auto slot_alignment = [&](machine::StackSlotId slot, hir::TypeId type) {
+            return function.stack_slots[slot.value].kind == machine::StackSlotKind::IncomingArgument
+                ? natural_alignment(type)
+                : std::min(function.stack_slots[slot.value].alignment, frame_alignment());
+        };
+        bool needed = false;
+        for (const auto& block : function.blocks) {
+            for (const auto& value : block.instructions) {
+                if (value.kind == machine::InstructionKind::Call &&
+                    (!value.call_memory_alignments.empty() || value.result_slot)) {
+                    const auto signature = classify_call(value);
+                    if (!signature) continue;
+                    for (std::size_t index = 0; index < signature->layout.call.arguments.size(); ++index) {
+                        if (memory_argument(value, index))
+                            needed = needed || staged(signature->layout.call.arguments[index].pieces,
+                                                      value.call_memory_alignments[index]) ||
+                                     staged(signature->layout.call.arguments[index].shadows,
+                                            value.call_memory_alignments[index]);
+                    }
+                    if (value.result_slot && !signature->layout.results.empty()) {
+                        const auto type = hir::call_signature(hir_, value.direct_callee,
+                                                              value.call_signature)->result_type;
+                        needed = needed || staged(signature->layout.results.front().pieces,
+                                                  slot_alignment(*value.result_slot, type));
+                    }
+                } else if (value.kind == machine::InstructionKind::Return &&
+                           (value.result_slot || value.returned_memory_alignment != 0) &&
+                           active_signature_ && !active_signature_->layout.results.empty()) {
+                    const auto type = hir_.function(function.source).result_type;
+                    needed = needed || staged(active_signature_->layout.results.front().pieces,
+                                              value.result_slot
+                                                  ? slot_alignment(*value.result_slot, type)
+                                                  : value.returned_memory_alignment);
+                }
+            }
+        }
+        if (!needed) return;
+        machine::StackSlot carrier;
+        carrier.id = {static_cast<std::uint32_t>(function.stack_slots.size())};
+        carrier.kind = machine::StackSlotKind::Local;
+        carrier.size = 8;
+        carrier.alignment = 8;
+        carrier.location = function.location;
+        carrier.name = "$aggregate.carrier";
+        function.stack_slots.push_back(std::move(carrier));
+    }
+
+    // The frame area that holds the copies a call makes of the memory
+    // arguments that its callee owns, as large as the largest call needs.
+    void prepare_argument_copies(machine::Function& function) {
+        std::uint32_t size = 0;
+        std::uint32_t alignment = 1;
+        for (const auto& block : function.blocks) {
+            for (const auto& call : block.instructions) {
+                if (call.kind != machine::InstructionKind::Call ||
+                    call.call_memory_alignments.empty())
+                    continue;
+                const auto signature = classify_call(call);
+                if (!signature) continue;
+                std::uint32_t used = 0;
+                for_each_argument_copy(call, signature->layout,
+                                       [&](std::size_t, const ValuePiece& piece, unsigned align) {
+                    used = align_up(used, align) + piece.indirect_value_bits / 8U;
+                    alignment = std::max(alignment, align);
+                });
+                size = std::max(size, used);
+            }
+        }
+        if (size == 0 || named_slot(function, "$argument.copies")) return;
+        machine::StackSlot area;
+        area.id = {static_cast<std::uint32_t>(function.stack_slots.size())};
+        area.kind = machine::StackSlotKind::Local;
+        area.size = size;
+        area.alignment = alignment;
+        area.location = function.location;
+        area.name = "$argument.copies";
+        function.stack_slots.push_back(std::move(area));
+    }
+
+    // Places the records that a call reads from memory: first their stack
+    // pieces and the copies their callees own, while $t0 and $t1 hold no
+    // value of the call, then their register pieces and addresses, those in
+    // $t0 and $t1 last. No call operand lives in a register they write.
+    void place_memory_arguments(const machine::Function& function,
+                                const machine::Instruction& call,
+                                const SignatureLayout& layout) {
+        if (call.call_memory_alignments.empty()) return;
+        const auto storage_of = [&](std::size_t index, std::string_view scratch) {
+            const auto operand = std::get<machine::RegisterOperand>(
+                call.operands[machine::call_argument_operands(call, index).first]).value;
+            return RecordMemory{std::string(input_gpr(function, operand, scratch, call.location)),
+                                0, call.call_memory_alignments[index]};
+        };
+        const auto stack = [](const ValuePiece& piece) {
+            return piece.indirect_value_bits == 0 && piece.location.kind == LocationKind::Stack;
+        };
+        const auto owned = [](const ValuePiece& piece) {
+            return piece.indirect_value_bits != 0 && !piece.callee_copies;
+        };
+        std::map<const ValuePiece*, std::int64_t> copies;
+        std::uint32_t used = 0;
+        for (std::size_t index = 0; index < layout.call.arguments.size(); ++index) {
+            if (!memory_argument(call, index)) continue;
+            const auto& pieces = layout.call.arguments[index].pieces;
+            if (std::none_of(pieces.begin(), pieces.end(), [&](const ValuePiece& piece) {
+                    return stack(piece) || owned(piece);
+                }))
+                continue;
+            const auto storage = storage_of(index, "t1");
+            const auto alignment = natural_alignment(call.call_argument_types[index]);
+            const auto bases = std::min(storage.alignment, frame_alignment());
+            for (const auto& piece : pieces) {
+                const auto at = static_cast<std::int64_t>(piece.value_bit_offset / 8U);
+                if (stack(piece)) {
+                    copy_bytes("sp", static_cast<std::int64_t>(piece.location.stack_offset),
+                               storage.base, at, piece.value_bits / 8U, bases, true);
+                } else if (owned(piece)) {
+                    const auto* area = named_slot(function, "$argument.copies");
+                    if (!area || !area->frame_offset) {
+                        diagnostics_.error(call.location,
+                                           "MIPS call has no frame area for argument copies");
+                        return;
+                    }
+                    used = align_up(used, alignment);
+                    const auto copy = static_cast<std::int64_t>(*area->frame_offset) + used;
+                    copy_bytes(frame_base(), copy, storage.base, at,
+                               piece.indirect_value_bits / 8U, std::min(bases, alignment), true);
+                    copies.emplace(&piece, copy - at);
+                    used += piece.indirect_value_bits / 8U;
+                }
+            }
+        }
+        // A piece from the caller's copy, or else from the argument's address,
+        // which `storage` may already hold.
+        const auto place = [&](std::size_t index, const ValuePiece& piece,
+                               std::string_view scratch, std::optional<RecordMemory>& storage) {
+            const auto bits = type_bits(hir_, call.call_argument_types[index]);
+            if (const auto copy = copies.find(&piece); copy != copies.end()) {
+                place_record_piece(function, {std::string(frame_base()), copy->second,
+                                              frame_alignment()},
+                                   bits, piece, call.location);
+                return;
+            }
+            if (!storage) storage = storage_of(index, scratch);
+            place_record_piece(function, *storage, bits, piece, call.location);
+        };
+        std::vector<std::pair<std::size_t, const ValuePiece*>> late;
+        for (std::size_t index = 0; index < layout.call.arguments.size(); ++index) {
+            if (!memory_argument(call, index)) continue;
+            const auto& assignment = layout.call.arguments[index];
+            std::optional<RecordMemory> storage;
+            for (const auto* pieces : {&assignment.pieces, &assignment.shadows}) {
+                for (const auto& piece : *pieces) {
+                    if (stack(piece)) continue;
+                    if (piece.location.kind == LocationKind::Register &&
+                        (piece.location.reg == "t0" || piece.location.reg == "t1")) {
+                        late.emplace_back(index, &piece);
+                        continue;
+                    }
+                    place(index, piece, "t1", storage);
+                }
+            }
+        }
+        // Each from the register it fills, when no register holds the address.
+        for (const auto& [index, piece] : late) {
+            std::optional<RecordMemory> storage;
+            place(index, *piece, piece->location.reg, storage);
+        }
+    }
+
     void emit_call(const machine::Function& function,
                    const machine::Instruction& call, bool tail = false,
                    const machine::Instruction* spare = nullptr,
@@ -17301,7 +17776,19 @@ private:
             instruction("and", "$t0,$t0,$t1");
             emit_stack_probe(function);
         }
+        place_memory_arguments(function, call, signature->layout);
         if (!signature->layout.results.empty() &&
+            signature->layout.results.front().indirect && call.result_slot) {
+            // The hidden pointer addresses the slot that receives the record.
+            const auto result_type =
+                hir::call_signature(hir_, call.direct_callee, call.call_signature)->result_type;
+            for (const auto& piece : signature->layout.results.front().pieces) {
+                place_record_piece(function,
+                                   slot_storage(function, *call.result_slot, "at",
+                                                natural_alignment(result_type), call.location),
+                                   type_bits(hir_, result_type), piece, call.location);
+            }
+        } else if (!signature->layout.results.empty() &&
             signature->layout.results.front().indirect) {
             if (call.defs.empty() ||
                 !aggregate_vreg(function, call.defs.front())) {
@@ -17321,6 +17808,7 @@ private:
         auto moves = call_register_moves(function, call, signature->layout);
         for (std::size_t index = 0;
              index < signature->layout.call.arguments.size(); ++index) {
+            if (memory_argument(call, index)) continue;
             const auto& assignment =
                 signature->layout.call.arguments[index];
             const auto operands = machine::call_argument_operands(call, index);
@@ -17619,6 +18107,8 @@ private:
     std::optional<std::optional<ResultMove>> simple_result_placement(
         const machine::Function& function,
         const machine::Instruction& value) const {
+        // A record that memory holds takes more than one move.
+        if (value.result_slot) return std::nullopt;
         if (value.uses.empty()) return std::optional<ResultMove>{};
         if (value.result_composition == machine::ResultComposition::Pieces) {
             auto moves = piece_result_moves(value);
@@ -17811,6 +18301,8 @@ private:
         for (std::size_t index = 0; index < layout.call.arguments.size() &&
                                     index < call.call_argument_types.size();
              ++index) {
+            // place_memory_arguments places a record read from memory.
+            if (memory_argument(call, index)) continue;
             const auto& assignment = layout.call.arguments[index];
             const auto operands = machine::call_argument_operands(call, index);
             if (operands.count > 1) {
@@ -17919,6 +18411,10 @@ private:
             for (const auto& piece : result.pieces) {
                 if (const auto id = physical(piece)) written.insert(*id);
             }
+        }
+        // Records that cross through memory use $at, $t0, and $t1.
+        if (!call.call_memory_alignments.empty() || call.result_slot) {
+            written.insert({1U, 8U, 9U});
         }
         // A value is in place when every use the call makes of it is a move
         // into the register it already occupies.
@@ -18115,6 +18611,90 @@ private:
         return direct_return() || !fallthrough_epilogue;
     }
 
+    // Returns the record that memory holds: the result object, which is the
+    // caller's memory itself when an incoming-argument slot holds its
+    // address, or the record at the returned address.
+    void place_record_return(const machine::Function& function,
+                             const machine::Instruction& value) {
+        const auto& entity = hir_.function(function.source);
+        if (!active_signature_ || active_signature_->layout.results.size() != 1) {
+            diagnostics_.error(value.location, "MIPS return has no ABI result layout");
+            return;
+        }
+        const auto& result = active_signature_->layout.results.front();
+        const auto bits = type_bits(hir_, entity.result_type);
+        const auto alignment = natural_alignment(entity.result_type);
+        const bool in_place = value.result_slot &&
+            function.stack_slots[value.result_slot->value].kind ==
+                machine::StackSlotKind::IncomingArgument;
+        const auto storage_of = [&](std::string_view scratch) {
+            return value.result_slot
+                ? slot_storage(function, *value.result_slot, scratch, alignment, value.location)
+                : RecordMemory{std::string(input_gpr(function, value.uses.front(), scratch,
+                                                     value.location)),
+                               0, value.returned_memory_alignment};
+        };
+        if (result.indirect) {
+            for (std::size_t index = 0; index < result.pieces.size(); ++index) {
+                const auto& piece = result.pieces[index];
+                if (!valid_record_piece(bits, piece, value.location)) continue;
+                const auto* pointer =
+                    named_slot(function, "$aggregate.sret." + std::to_string(index));
+                if (!pointer || !pointer->frame_offset) {
+                    diagnostics_.error(value.location,
+                                       "MIPS aggregate result has no hidden pointer home");
+                    continue;
+                }
+                std::string_view target = "t0";
+                if (!in_place) {
+                    // The memory, then the result pointer in another register.
+                    const auto storage = storage_of("t1");
+                    if (storage.base == "t0") target = "t1";
+                    instruction(address_load(),
+                                reg_name(target) + "," + memory(*pointer->frame_offset));
+                    normalize_integer(target, hir_.address_bits, true);
+                    copy_bytes(target, 0, storage.base,
+                               storage.offset + piece.value_bit_offset / 8U,
+                               piece.indirect_value_bits / 8U,
+                               std::min({storage.alignment, alignment, frame_alignment()}));
+                }
+                if (!result.indirect_result_reg.empty() && index == 0) {
+                    if (in_place) {
+                        instruction(address_load(), reg_name(result.indirect_result_reg) + "," +
+                                                        memory(*pointer->frame_offset));
+                    } else {
+                        instruction("move", reg_name(result.indirect_result_reg) + "," +
+                                                reg_name(target));
+                    }
+                }
+            }
+            return;
+        }
+        // Register pieces load from the memory, through a base that no piece
+        // occupies, or the piece that fills the base's register last.
+        std::string_view scratch = "t1";
+        for (const auto candidate : {"t1", "t0", "t2", "t3", "t9"}) {
+            scratch = candidate;
+            if (std::none_of(result.pieces.begin(), result.pieces.end(),
+                             [&](const ValuePiece& piece) {
+                                 return piece.location.kind == LocationKind::Register &&
+                                        piece.location.reg == candidate;
+                             }))
+                break;
+        }
+        const auto storage = storage_of(scratch);
+        const ValuePiece* last = nullptr;
+        for (const auto& piece : result.pieces) {
+            if (piece.location.kind == LocationKind::Register &&
+                piece.location.reg == storage.base) {
+                last = &piece;
+                continue;
+            }
+            place_record_piece(function, storage, bits, piece, value.location);
+        }
+        if (last) place_record_piece(function, storage, bits, *last, value.location);
+    }
+
     void place_return(const machine::Function& function,
                       const machine::Instruction& value,
                       bool fallthrough_epilogue,
@@ -18138,7 +18718,9 @@ private:
                 return;
             }
         }
-        if (!value.uses.empty()) {
+        if (value.result_slot || value.returned_memory_alignment != 0) {
+            place_record_return(function, value);
+        } else if (!value.uses.empty()) {
             if (!active_signature_ ||
                 active_signature_->layout.results.empty()) {
                 diagnostics_.error(value.location,
@@ -23850,6 +24432,8 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
         saves_ra_ = false;
     } else {
         prepare_parameter_homes(function);
+        prepare_argument_copies(function);
+        prepare_record_carrier(function);
         if (!finalize_frame(function)) return;
     }
     analyze_gp(function);
@@ -24340,9 +24924,14 @@ void AssemblyEmitter::describe_homes(const machine::Function& function) {
     else if (function.frame.prologue_block) return;
     for (std::uint32_t index = 0; index < function.stack_slots.size(); ++index) {
         const auto& slot = function.stack_slots[index];
-        if (slot.kind == machine::StackSlotKind::Local && !slot.elided &&
-            slot.frame_offset)
+        if (slot.address_home) {
+            const auto& home = function.stack_slots[slot.address_home->value];
+            if (!home.elided && home.frame_offset)
+                debug_->slot_home(index, slot.name, base, *home.frame_offset, false, true);
+        } else if (slot.kind == machine::StackSlotKind::Local && !slot.elided &&
+                   slot.frame_offset) {
             debug_->slot_home(index, slot.name, base, *slot.frame_offset);
+        }
     }
     const auto entry = std::find_if(
         function.blocks.begin(), function.blocks.end(),

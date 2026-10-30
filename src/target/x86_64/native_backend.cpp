@@ -1054,6 +1054,8 @@ private:
 
     bool has_result(const mir::ManagedValue& value) const {
         if (is_void(hir_, value.type)) return false;
+        // A call that delivers its record into a slot has no value.
+        if (value.kind == mir::ValueKind::Call && value.slot) return false;
         return value.kind != mir::ValueKind::LifetimeStart &&
                value.kind != mir::ValueKind::LifetimeEnd &&
                value.kind != mir::ValueKind::Store &&
@@ -1348,7 +1350,55 @@ private:
         }
     }
 
+    // An address of the result object that only returns read needs no
+    // instruction: such a return leaves the record where it is.
+    bool returned_in_place(const mir::ManagedValue& value) const {
+        if (value.kind != mir::ValueKind::SlotAddress || !result_pointer_home_ ||
+            !source_->slots[value.slot->value].result)
+            return false;
+        for (const auto& other : source_->values) {
+            if (std::find(other.operands.begin(), other.operands.end(), value.id) !=
+                other.operands.end())
+                return false;
+        }
+        return std::all_of(source_->blocks.begin(), source_->blocks.end(),
+                           [&](const mir::ManagedBlock& block) {
+                               return block.terminator.value != value.id ||
+                                      (block.terminator.kind == mir::TerminatorKind::Return &&
+                                       block.terminator.in_memory);
+                           });
+    }
+
+    // The machine slot of a record that a call delivers into or a return
+    // returns: the home of the hidden pointer for the result object that
+    // the caller's memory holds.
+    machine::StackSlotId record_slot(mir::SlotId slot) const {
+        return result_pointer_home_ && source_->slots[slot.value].result
+            ? *result_pointer_home_ : machine::StackSlotId{slot.value};
+    }
+
+    // Whether the function's ABI returns its record through one hidden
+    // pointer to all of it, which then addresses the result object.
+    bool whole_indirect_result(const mir::ManagedFunction& source) const {
+        const auto& entity = hir_.function(source.source);
+        if (!is_aggregate(hir_, entity.result_type) ||
+            manual_plans_.find(source.source)) return false;
+        std::optional<ReturnAssignment> result;
+        if (const auto* dynamic = dynamic_plans_.find(source.source); dynamic && dynamic->result)
+            result = *dynamic->result;
+        else
+            result = classify_function_result(hir_, entity, subtarget_);
+        return result && *result && result->indirect && result->pieces.size() == 1 &&
+               result->pieces.front().value_bit_offset == 0 &&
+               result->pieces.front().indirect_value_bits == type_bits(hir_, entity.result_type);
+    }
+
     void create_stack_slots(const mir::ManagedFunction& source) {
+        result_pointer_home_.reset();
+        const bool whole_result =
+            std::any_of(source.slots.begin(), source.slots.end(),
+                        [](const mir::ManagedSlot& slot) { return slot.result; }) &&
+            whole_indirect_result(source);
         for (const auto& slot : source.slots) {
             machine::StackSlot target;
             target.id = {static_cast<std::uint32_t>(current_.stack_slots.size())};
@@ -1365,6 +1415,12 @@ private:
             }
             target.location = slot.location;
             target.name = slot.name;
+            if (slot.result && whole_result) {
+                // The result object is the caller's memory, at the address
+                // that the hidden pointer's home holds.
+                target.size = 1;
+                target.alignment = 1;
+            }
             if (slot.physical_location) {
                 const auto* view =
                     find_register_view(*slot.physical_location);
@@ -1442,6 +1498,13 @@ private:
                 result_pointer.alignment = address_bytes;
                 result_pointer.location = source.location;
                 result_pointer.name = indirect_result_home_name(index);
+                if (whole_result && index == 0) {
+                    result_pointer_home_ = result_pointer.id;
+                    for (const auto& slot : source.slots) {
+                        if (slot.result)
+                            current_.stack_slots[slot.id.value].address_home = result_pointer.id;
+                    }
+                }
                 current_.stack_slots.push_back(std::move(result_pointer));
             }
         }
@@ -1670,6 +1733,17 @@ private:
             instruction.operands.push_back(
                 block_operand({found->block.value}));
             instruction.defs.push_back(reg(value.id));
+            return instruction;
+        }
+        if (value.kind == ValueKind::SlotAddress && result_pointer_home_ &&
+            source_->slots[value.slot->value].result) {
+            // The caller's result memory, whose address the hidden pointer
+            // brought.
+            auto instruction = target_instruction(Opcode::Load, value.location);
+            instruction.operands.push_back(stack_operand(*result_pointer_home_, machine::i64));
+            instruction.defs.push_back(reg(value.id));
+            instruction.may_load = true;
+            append_fixed_clobber(instruction, "rax", machine::i64);
             return instruction;
         }
         if (value.kind == ValueKind::SlotAddress) {
@@ -2077,8 +2151,18 @@ private:
                 instruction.operands.push_back(register_operand(target));
                 instruction.uses.push_back(target);
             }
+            const bool memory_arguments = std::any_of(
+                value.call_arguments.begin(), value.call_arguments.end(),
+                [](const mir::CallArgument& argument) { return argument.in_memory; });
             for (const auto& argument : value.call_arguments) {
                 instruction.call_argument_types.push_back(argument.type);
+                if (memory_arguments) {
+                    instruction.call_memory_alignments.push_back(static_cast<std::uint16_t>(
+                        !argument.in_memory ? 0U
+                        : argument.memory_alignment != 0 ? argument.memory_alignment
+                        : std::max<unsigned>(1, static_cast<unsigned>(hir::natural_alignment(
+                              hir_, argument.type, x86_64_target()).value_or(1)))));
+                }
                 if (argument.value) {
                     const auto source = reg(*argument.value);
                     instruction.operands.push_back(register_operand(source));
@@ -2089,6 +2173,7 @@ private:
                 }
             }
             if (has_result(value)) instruction.defs.push_back(reg(value.id));
+            if (value.slot) instruction.result_slot = record_slot(*value.slot);
             std::unordered_set<std::uint16_t> seen_clobbers;
             const auto append_clobbers =
                 [&](const std::vector<std::string>& names) {
@@ -2576,6 +2661,19 @@ private:
         switch (terminator.kind) {
         case mir::TerminatorKind::Return:
             result.kind = machine::InstructionKind::Return;
+            if (terminator.value && terminator.in_memory) {
+                // The result object needs no copy of its own.
+                const auto& address = source_->values[terminator.value->value];
+                if (address.kind == mir::ValueKind::SlotAddress &&
+                    source_->slots[address.slot->value].result) {
+                    result.result_slot = record_slot(*address.slot);
+                    break;
+                }
+                result.returned_memory_alignment = terminator.memory_alignment != 0
+                    ? terminator.memory_alignment
+                    : std::max<unsigned>(1, static_cast<unsigned>(hir::natural_alignment(
+                          hir_, source_->result_type, x86_64_target()).value_or(1)));
+            }
             if (terminator.value) {
                 const auto source = reg(*terminator.value);
                 result.operands.push_back(register_operand(source));
@@ -2642,7 +2740,9 @@ private:
             }
             for (const auto value : block.values) {
                 const auto& managed_value = source.values[value.value];
-                if (managed_value.kind == mir::ValueKind::VoidValue) continue;
+                if (managed_value.kind == mir::ValueKind::VoidValue ||
+                    returned_in_place(managed_value))
+                    continue;
                 if (!target.instructions.empty() &&
                     target.instructions.back().kind ==
                         machine::InstructionKind::Call &&
@@ -7958,11 +8058,15 @@ private:
                             index >= callee->parameters.size() ||
                             callee->parameters[index].mode ==
                                 ParameterMode::In;
+                        // A record that the call reads from memory has
+                        // its address as its operand.
                         const bool scalar_integer =
-                            !is_aggregate(hir_, type) &&
-                            !is_vector(hir_, type) &&
-                            !is_floating(hir_, type) &&
-                            type_bits(hir_, type) <= 64;
+                            (index < instruction.call_memory_alignments.size() &&
+                             instruction.call_memory_alignments[index] != 0) ||
+                            (!is_aggregate(hir_, type) &&
+                             !is_vector(hir_, type) &&
+                             !is_floating(hir_, type) &&
+                             type_bits(hir_, type) <= 64);
                         if (manual || !input || !scalar_integer) {
                             mark_ineligible(operand->value);
                         }
@@ -11422,6 +11526,8 @@ private:
     machine::Function current_;
     const mir::ManagedFunction* source_{};
     std::vector<std::optional<machine::VirtualRegisterId>> value_registers_;
+    // The home of the hidden pointer to the function's result object.
+    std::optional<machine::StackSlotId> result_pointer_home_;
 };
 
 bool safe_assembly_text(std::string_view text) {
@@ -11556,6 +11662,7 @@ struct EmittedAbiPiece {
     std::uint16_t carrier_bits{};
     std::uint16_t indirect_value_bits{};
     AbiExtensionKind extension{AbiExtensionKind::None};
+    bool callee_copies{};
 };
 
 struct EmittedAbiValue {
@@ -11594,6 +11701,7 @@ std::vector<EmittedAbiValue> dynamic_argument_locations(
                 piece.carrier_bits,
                 piece.indirect_value_bits,
                 piece.extension,
+                piece.callee_copies,
             });
         }
         result.push_back(std::move(value));
@@ -11693,6 +11801,7 @@ AutomaticAbiSignature classify_scalar_signature(
                 piece.carrier_bits,
                 piece.indirect_value_bits,
                 piece.extension,
+                piece.callee_copies,
             });
         }
         for (const auto& piece : assignment.shadows) {
@@ -11712,6 +11821,7 @@ AutomaticAbiSignature classify_scalar_signature(
                 piece.carrier_bits,
                 piece.indirect_value_bits,
                 piece.extension,
+                piece.callee_copies,
             });
         }
         emitted.arguments.push_back(std::move(argument));
@@ -11728,6 +11838,42 @@ AutomaticAbiSignature classify_scalar_signature(
         classified.layout.call.variadic_stack_offset;
     emitted.valid = true;
     return emitted;
+}
+
+bool record_argument_in_memory(const hir::Module& hir_module, const Subtarget& subtarget,
+                               const mir::ManagedValue& call, std::size_t index) {
+    const auto callee = hir::call_signature(hir_module, call.callee, call.call_signature);
+    const auto* abi = callee ? abi_model(callee->abi) : nullptr;
+    if (!abi) return false;
+    std::vector<AutomaticAbiValue> values;
+    values.reserve(call.call_arguments.size());
+    for (std::size_t argument = 0; argument < call.call_arguments.size(); ++argument) {
+        values.push_back(automatic_value(
+            hir_module, call.call_arguments[argument].type, *abi,
+            argument < callee->parameters.size() &&
+                callee->parameters[argument].mode != ParameterMode::In));
+    }
+    std::optional<AutomaticAbiValue> result;
+    if (!is_void(hir_module, callee->result_type))
+        result = automatic_value(hir_module, callee->result_type, *abi);
+    const auto signature = classify_scalar_signature(
+        values, result, callee->abi,
+        callee->variadic ? std::optional<std::size_t>(callee->parameters.size())
+                         : std::nullopt,
+        subtarget.enabled_features());
+    if (!signature.valid || index >= signature.arguments.size()) return false;
+    const auto& location = signature.arguments[index];
+    if (location.pieces.empty() || !location.shadows.empty()) return false;
+    if (location.indirect) {
+        const auto& piece = location.pieces.front();
+        const auto* view = piece.in_register ? find_register_view(piece.reg) : nullptr;
+        return location.pieces.size() == 1 && piece.callee_copies &&
+               piece.value_bit_offset == 0 &&
+               (!piece.in_register ||
+                (view && view->register_class == RegisterClass::integer));
+    }
+    return std::none_of(location.pieces.begin(), location.pieces.end(),
+                        [](const EmittedAbiPiece& piece) { return piece.in_register; });
 }
 
 ParameterStoragePlan parameter_storage_plan(
@@ -23870,6 +24016,143 @@ private:
         return false;
     }
 
+    // Whether argument `index` of `call` is a record that the call reads
+    // from memory, whose address is its operand.
+    static bool memory_argument(const machine::Instruction& call, std::size_t index) {
+        return index < call.call_memory_alignments.size() &&
+               call.call_memory_alignments[index] != 0;
+    }
+
+    // Whether a call delivers into, or a return returns, the memory whose
+    // address `slot`, the home of the hidden result pointer, holds.
+    static bool pointer_home(const machine::Function& function, machine::StackSlotId slot) {
+        return function.stack_slots[slot.value].name == indirect_result_home_name(0);
+    }
+
+    // Copies `bytes` bytes through XMM0 alone, with overlapping loads and
+    // stores for a tail: the source and destination are distinct storage.
+    template <typename SourceAddress, typename DestinationAddress>
+    bool copy_through_xmm0(unsigned bytes, SourceAddress source,
+                           DestinationAddress destination) {
+        const auto unit = bytes >= 16 ? 16U : bytes >= 8 ? 8U : bytes >= 4 ? 4U : 0U;
+        if (unit == 0) return false;
+        const auto opcode = unit == 16 ? "movdqu" : unit == 8 ? "movq" : "movd";
+        for (unsigned offset = 0;; offset += unit) {
+            const auto at = std::min(offset, bytes - unit);
+            instruction(opcode, source(at) + ", %xmm0");
+            instruction(opcode, "%xmm0, " + destination(at));
+            if (at + unit == bytes) break;
+        }
+        return true;
+    }
+
+    // Places the stack pieces of a record that the call reads from memory,
+    // and the address it passes on the stack to a callee that copies it;
+    // an address in a register joins the parallel argument copy. The record's
+    // address is in its register, which no stack placement writes, or comes
+    // through RAX.
+    void place_memory_argument(const machine::Function& function,
+                               const machine::Instruction& call, std::size_t index,
+                               const EmittedAbiValue& location) {
+        const auto operand = std::get<machine::RegisterOperand>(call.operands[index + 1U]).value;
+        const auto* assigned = assigned_integer_register(function, operand);
+        const auto base = [&] {
+            if (assigned) return register_name(assigned->storage_name, 64);
+            load(function, operand, "rax");
+            return std::string("%rax");
+        };
+        for (const auto& piece : location.pieces) {
+            if (piece.in_register) continue;
+            if (piece.indirect_value_bits != 0) {
+                const auto address = base();
+                if (address != "%rax") instruction("movq", address + ", %rax");
+                if (piece.value_bit_offset != 0) {
+                    instruction("addq", "$" + std::to_string(piece.value_bit_offset / 8U) +
+                                            ", %rax");
+                }
+                instruction("movq", "%rax, " + outgoing_memory(piece.stack_offset));
+                continue;
+            }
+            const auto bytes = static_cast<unsigned>((piece.value_bits + 7U) / 8U);
+            const auto first = static_cast<std::int64_t>(piece.value_bit_offset / 8U);
+            const auto source = [&](const std::string& address) {
+                return [address, first](unsigned byte) {
+                    return std::to_string(first + byte) + "(" + address + ")";
+                };
+            };
+            const auto destination = [&](unsigned byte) {
+                return outgoing_memory(piece.stack_offset + byte);
+            };
+            if (assigned) {
+                copy_fixed_storage(bytes, source(base()), destination);
+            } else if (!copy_through_xmm0(bytes, source(base()), destination)) {
+                // Fewer than four bytes, each through RAX after its address.
+                for (unsigned byte = 0; byte < bytes; ++byte) {
+                    if (byte != 0) load(function, operand, "rax");
+                    instruction("movzbl", source("%rax")(byte) + ", %eax");
+                    instruction("movb", "%al, " + destination(byte));
+                }
+            }
+        }
+    }
+
+    // Stores the register and stack pieces of a call's record result into
+    // the slot that receives it, or into the memory whose address the slot
+    // holds, through a base that no piece occupies.
+    void capture_record_result(const machine::Function& function,
+                               const machine::Instruction& call,
+                               const ReturnAssignment& result) {
+        const auto slot = *call.result_slot;
+        std::string base;
+        std::int32_t offset = 0;
+        if (pointer_home(function, slot)) {
+            for (const auto candidate : {"r11", "r10", "rsi", "rdi", "r9"}) {
+                const auto* view = find_register_view(candidate);
+                if (std::none_of(result.pieces.begin(), result.pieces.end(),
+                                 [&](const ValuePiece& piece) {
+                                     const auto* used = piece.location.kind == LocationKind::Register
+                                         ? find_register_view(piece.location.reg) : nullptr;
+                                     return used && view && used->storage_id == view->storage_id;
+                                 })) {
+                    base = register_name(candidate, 64);
+                    break;
+                }
+            }
+            if (base.empty()) {
+                diagnostics_.error(call.location,
+                                   "x86-64 call result has no register for its address");
+                return;
+            }
+            instruction("movq", memory(slot_offset(function, slot)) + ", " + base);
+        } else {
+            offset = slot_offset(function, slot);
+        }
+        const auto at = [&](std::int32_t displacement) {
+            return base.empty() ? memory(offset + displacement)
+                                : std::to_string(displacement) + "(" + base + ")";
+        };
+        // Register endpoints first: a stack copy uses RAX and XMM0.
+        for (const bool stack_piece : {false, true}) {
+            for (const auto& piece : result.pieces) {
+                if ((piece.location.kind == LocationKind::Stack) != stack_piece) continue;
+                const auto first = static_cast<std::int32_t>(piece.value_bit_offset / 8U);
+                const auto destination = [&](unsigned byte) {
+                    return at(first + static_cast<std::int32_t>(byte));
+                };
+                if (stack_piece) {
+                    copy_fixed_storage(
+                        static_cast<unsigned>((piece.value_bits + 7U) / 8U),
+                        [&](unsigned byte) {
+                            return outgoing_memory(piece.location.stack_offset + byte);
+                        },
+                        destination);
+                } else {
+                    store_abi_piece(piece.location.reg, destination, piece.value_bits);
+                }
+            }
+        }
+    }
+
     void emit_call_body(const machine::Function& function,
                         const machine::Instruction& value,
                         bool tail = false) {
@@ -24008,11 +24291,20 @@ private:
                 &value.operands[index + 1U]);
             const auto type = value.call_argument_types[index];
             const auto& location = locations[index];
+            // The address of a record that the callee copies itself.
+            const bool address = memory_argument(value, index) &&
+                location.indirect && location.pieces.size() == 1 &&
+                location.pieces.front().in_register &&
+                !location.pieces.front().floating &&
+                location.pieces.front().callee_copies &&
+                location.pieces.front().value_bit_offset == 0;
             if (!operand ||
-                (!reference(index) && (is_aggregate(hir_, type) ||
-                                       is_vector(hir_, type) ||
-                                       is_floating(hir_, type))) ||
-                operand->value.mode.bits > 64 || location.indirect ||
+                (!address &&
+                 ((!reference(index) && (is_aggregate(hir_, type) ||
+                                         is_vector(hir_, type) ||
+                                         is_floating(hir_, type))) ||
+                  location.indirect)) ||
+                operand->value.mode.bits > 64 ||
                 location.pieces.size() != 1 ||
                 !location.pieces.front().in_register ||
                 location.pieces.front().floating) {
@@ -24168,6 +24460,10 @@ private:
                                bool registers) {
             const auto& operand = value.operands[index + 1U];
             const auto& location = locations[index];
+            if (memory_argument(value, index)) {
+                if (!registers) place_memory_argument(function, value, index, location);
+                return;
+            }
             if (const auto* cell =
                     std::get_if<machine::StackSlotOperand>(&operand)) {
                 const auto address = slot_offset(function, cell->slot) +
@@ -24386,6 +24682,7 @@ private:
             const auto* operand = std::get_if<machine::RegisterOperand>(
                 &value.operands[index + 1U]);
             if (operand && !locations[index].indirect &&
+                !memory_argument(value, index) &&
                 split_scalar(function, operand->value,
                              locations[index].pieces.size())) {
                 transfer_split_home(function, operand->value, true);
@@ -24460,13 +24757,47 @@ private:
         // arguments, so materialize them last. A declarative indirect rule
         // may partition the object into several independently addressed
         // pieces and a dynamic plan may place a channel in stack storage.
-        if (result && result->indirect) {
-            if (value.defs.empty() || result->pieces.empty()) {
+        if (result && result->indirect && value.result_slot &&
+            pointer_home(function, *value.result_slot)) {
+            // The caller's own result memory, through the pointer it brought.
+            const auto home = slot_offset(function, *value.result_slot);
+            for (const bool integer_register : {false, true}) {
+                for (const auto& piece : result->pieces) {
+                    const auto* view = piece.location.kind == LocationKind::Register
+                        ? find_register_view(piece.location.reg) : nullptr;
+                    const bool direct_integer =
+                        view && view->register_class == RegisterClass::integer;
+                    if (direct_integer != integer_register) continue;
+                    const auto target = direct_integer
+                        ? register_name(view->storage_name, 64) : std::string("%rax");
+                    instruction("movq", memory(home) + ", " + target);
+                    if (piece.value_bit_offset != 0) {
+                        instruction("addq", "$" + std::to_string(piece.value_bit_offset / 8U) +
+                                                ", " + target);
+                    }
+                    if (piece.location.kind == LocationKind::Stack) {
+                        instruction("movq", "%rax, " + outgoing_memory(
+                                                        piece.location.stack_offset));
+                    } else if (direct_integer) {
+                        apply_abi_register_extension(piece.location.reg, piece);
+                    } else if (view && view->register_class == RegisterClass::simd) {
+                        instruction("movq", "%rax, %" + piece.location.reg);
+                    } else {
+                        diagnostics_.error(value.location,
+                                           "indirect managed call result uses an "
+                                           "unsupported hidden channel");
+                    }
+                }
+            }
+        } else if (result && result->indirect) {
+            if ((value.defs.empty() && !value.result_slot) || result->pieces.empty()) {
                 diagnostics_.error(
                     value.location,
                     "indirect managed call result has no hidden channel");
             } else {
-                const auto base = vreg_offset(function, value.defs.front());
+                const auto base = value.result_slot
+                    ? slot_offset(function, *value.result_slot)
+                    : vreg_offset(function, value.defs.front());
                 // Stack and SIMD channels need RAX to materialize an address;
                 // fill them before publishing any integer register channel,
                 // including a model-selected RAX endpoint.
@@ -24534,6 +24865,9 @@ private:
             emit_call_transfer(function, *entity, *symbol, value.location);
         } else {
             emit_indirect_call_transfer(function);
+        }
+        if (value.result_slot && result && *result && !result->indirect) {
+            capture_record_result(function, value, *result);
         }
         if (!value.defs.empty()) {
             const auto target = value.defs.front();
@@ -26117,13 +26451,132 @@ private:
         return true;
     }
 
+    // Returns the record that memory holds: the result object, which is the
+    // caller's memory itself when the hidden pointer's home names it, or the
+    // record at the returned address.
+    void emit_record_return(const machine::Function& function,
+                            const machine::Instruction& value) {
+        const auto& entity = hir_.function(function.source);
+        std::optional<ReturnAssignment> result;
+        if (const auto* dynamic = dynamic_plans_.find(function.source);
+            dynamic && dynamic->result) {
+            result = *dynamic->result;
+        } else {
+            result = classify_function_result(hir_, entity, subtarget_);
+        }
+        if (!result || !*result || result->pieces.empty()) {
+            diagnostics_.error(value.location,
+                               "x86-64 could not classify managed function result");
+            return;
+        }
+        const bool in_place = value.result_slot && pointer_home(function, *value.result_slot);
+        // The memory: a frame slot, or what `base` addresses.
+        std::string base;
+        std::int32_t offset = 0;
+        if (value.result_slot) {
+            if (!in_place) offset = slot_offset(function, *value.result_slot);
+        } else if (const auto* assigned =
+                       assigned_integer_register(function, value.uses.front())) {
+            base = register_name(assigned->storage_name, 64);
+        }
+        const auto used = [&](std::string_view name) {
+            const auto* view = find_register_view(name);
+            return std::any_of(result->pieces.begin(), result->pieces.end(),
+                               [&](const ValuePiece& piece) {
+                                   const auto* other =
+                                       piece.location.kind == LocationKind::Register
+                                           ? find_register_view(piece.location.reg) : nullptr;
+                                   return view && other &&
+                                          other->storage_id == view->storage_id;
+                               });
+        };
+        const auto* assigned = value.result_slot
+            ? nullptr : assigned_integer_register(function, value.uses.front());
+        if (!value.result_slot &&
+            (!assigned || assigned->storage_name == "rax" || used(assigned->storage_name))) {
+            // A register that no result piece and no stack copy uses.
+            std::string_view scratch = "r11";
+            for (const auto candidate : {"r11", "r10", "rsi", "rdi", "r9"}) {
+                scratch = candidate;
+                if (!used(candidate)) break;
+            }
+            if (!assigned) load(function, value.uses.front(), scratch);
+            else instruction("movq", base + ", " + register_name(scratch, 64));
+            base = register_name(scratch, 64);
+        }
+        const auto at = [&](std::int32_t displacement) {
+            return base.empty() ? memory(offset + displacement)
+                                : std::to_string(displacement) + "(" + base + ")";
+        };
+        if (result->indirect) {
+            const auto object_bytes = value_size(hir_, entity.result_type);
+            const std::string pointer = base == "%r10" ? "%r11" : "%r10";
+            for (std::size_t index = 0; !in_place && index < result->pieces.size(); ++index) {
+                const auto& piece = result->pieces[index];
+                const auto first = static_cast<unsigned>(piece.value_bit_offset / 8U);
+                const auto bytes = static_cast<unsigned>((piece.indirect_value_bits + 7U) / 8U);
+                const auto home = named_slot_offset(function, indirect_result_home_name(index));
+                if (!home || bytes == 0 || first > object_bytes || bytes > object_bytes - first) {
+                    diagnostics_.error(value.location,
+                                       "automatic indirect result piece has no valid "
+                                       "hidden-pointer home");
+                    continue;
+                }
+                instruction("movq", memory(*home) + ", " + pointer);
+                copy_fixed_storage(
+                    bytes,
+                    [&](unsigned byte) {
+                        return at(static_cast<std::int32_t>(first + byte));
+                    },
+                    [&](unsigned byte) { return std::to_string(byte) + "(" + pointer + ")"; });
+            }
+            if (!result->indirect_result_reg.empty()) {
+                const auto home = named_slot_offset(function, indirect_result_home_name(0));
+                const auto* abi = abi_model(entity.abi);
+                if (!home) {
+                    diagnostics_.error(value.location,
+                                       "automatic indirect result has no primary pointer home");
+                } else {
+                    load_abi_piece(
+                        [&](unsigned byte) {
+                            return memory(*home + static_cast<std::int32_t>(byte));
+                        },
+                        result->indirect_result_reg, abi ? abi->address_bits : 64U);
+                }
+            }
+            return;
+        }
+        // Stack copies use RAX and XMM0 before any register result exists.
+        for (const bool stack_piece : {true, false}) {
+            for (const auto& piece : result->pieces) {
+                if ((piece.location.kind == LocationKind::Stack) != stack_piece) continue;
+                const auto first = static_cast<std::int32_t>(piece.value_bit_offset / 8U);
+                if (stack_piece) {
+                    copy_fixed_storage(
+                        static_cast<unsigned>((piece.value_bits + 7U) / 8U),
+                        [&](unsigned byte) { return at(first + static_cast<std::int32_t>(byte)); },
+                        [&](unsigned byte) {
+                            return incoming_memory(piece.location.stack_offset + byte);
+                        });
+                    continue;
+                }
+                load_abi_piece(
+                    [&](unsigned byte) { return at(first + static_cast<std::int32_t>(byte)); },
+                    piece.location.reg, piece.value_bits);
+                apply_abi_register_extension(piece.location.reg, piece);
+            }
+        }
+    }
+
     void emit_epilogue(const machine::Function& function,
                        const machine::Instruction& value) {
         if (emit_manual_epilogue(function, value)) return;
         const auto& entity = hir_.function(function.source);
         // A result wider than 128 bits in a register keeps its upper lanes.
         bool wide_result = false;
-        if (!value.uses.empty()) {
+        if (value.result_slot || value.returned_memory_alignment != 0) {
+            emit_record_return(function, value);
+        } else if (!value.uses.empty()) {
             std::optional<ReturnAssignment> classified_result;
             if (const auto* dynamic =
                     dynamic_plans_.find(function.source);
@@ -27826,7 +28279,13 @@ private:
             for (std::uint32_t index = 0; index < function.stack_slots.size(); ++index) {
                 const auto& slot = function.stack_slots[index];
                 if (slot.kind != machine::StackSlotKind::Local) continue;
-                if (slot.hard_register) {
+                if (slot.address_home) {
+                    const auto& home = function.stack_slots[slot.address_home->value];
+                    if (!home.elided && home.frame_offset) {
+                        const auto [reg, offset] = frame_home(*home.frame_offset);
+                        debug_->slot_home(index, slot.name, reg, offset, false, true);
+                    }
+                } else if (slot.hard_register) {
                     if (const auto* view = machine_register_view(*slot.hard_register);
                         view && dwarf_register(view->storage_name)) {
                         debug_->slot_home(index, slot.name,
@@ -27983,6 +28442,11 @@ machine::Module lower_managed_machine(const mir::ManagedModule& managed,
                         options, diagnostics).prepare_frames();
     }
     return result;
+}
+
+bool reads_record_argument(const hir::Module& hir_module, const Subtarget& subtarget,
+                           const mir::ManagedValue& call, std::size_t index) {
+    return record_argument_in_memory(hir_module, subtarget, call, index);
 }
 
 mir::ManagedAssembly emit_managed_machine_assembly(machine::Module& module,

@@ -231,6 +231,9 @@ struct AbiRule {
     bool results{true};
     bool failure_override{};
     AbiRegisterFailure failure{AbiRegisterFailure::Stack};
+    // An "indirect" argument rule whose callee copies the value: the caller
+    // may pass the address of the argument's own object.
+    bool callee_copies{};
 };
 
 struct AbiEntry {

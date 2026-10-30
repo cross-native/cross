@@ -501,6 +501,7 @@ A `rule` block places values:
 | `unit_bits` | integer | see below | no |
 | `carrier_bits` | integer | `0` | no |
 | `extension` | text | `"none"` | no |
+| `copy` | text | `"caller"` | no |
 | `register_failure` | text | the entry's | no |
 | `cursor_alignment` | integer or `"value"` | `1` | no |
 | `cursor_advance` | integer | `0` | no |
@@ -574,7 +575,16 @@ actions must not name one. `unit_bits` defaults to the bank's
 `register_bits` for `"split"` and `"coerce"`, and an `"indirect"` rule
 without it passes one address for the whole value. A hidden result pointer
 takes the first position of its bank's cursor, so it moves the arguments of
-every bank that shares that cursor.
+every bank that shares that cursor. The caller's memory for a result holds
+nothing else that the callee can reach, and has the alignment of the
+result's type.
+
+`copy`, on an `"indirect"` rule that applies only to arguments, says who
+copies the value. With `"caller"`, the caller passes the address of a copy
+that the callee owns and may modify. With `"callee"`, the caller passes the
+address of memory that holds the value as the call starts, which may be
+the argument's own object; the callee must not modify it and makes its own
+copy as it starts, as GCC's MIPS EABI does for named arguments.
 
 `carrier_bits` is the smallest register width that a piece occupies: a
 narrower piece fills the low part of a `carrier_bits`-wide carrier, and the

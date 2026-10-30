@@ -5,6 +5,7 @@
 
 #include "common/options.hpp"
 #include "middle/machine_ir.hpp"
+#include "middle/mir_transform.hpp"
 #include "model/model.hpp"
 #include "target/backend.hpp"
 #include "target/mips/features.hpp"
@@ -463,6 +464,19 @@ public:
                 return false;
             }
         }
+        // Calls and returns place records from and into memory themselves;
+        // the debug serializers' compilers pass records their own way.
+        bool boundaries = false;
+        if (options.emit != EmitKind::LlvmTextDebug &&
+            options.emit != EmitKind::GimpleTextDebug &&
+            options.emit != EmitKind::GimpleRtlTextDebug) {
+            for (auto& function : managed_module.functions) {
+                boundaries = mir::lower_record_boundaries(function, hir_module,
+                                                          subtarget.target()) ||
+                             boundaries;
+            }
+        }
+        if (boundaries && !mir::verify(managed_module, hir_module, diagnostics)) return false;
         return diagnostics.errors() == 0;
     }
 

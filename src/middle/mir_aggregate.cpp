@@ -115,14 +115,48 @@ std::size_t stored_operand(const ManagedValue& store) {
     return store.kind == ValueKind::PointerStore ? 1U : 0U;
 }
 
+// A complete, non-atomic record of nonzero size: one that units copy.
+bool copied_record(const hir::Module& module, hir::TypeId id) {
+    const auto& type = module.type(id);
+    return type.kind == hir::Type::Kind::Record && type.record &&
+           !type.is_atomic && module.record(*type.record).complete &&
+           module.record(*type.record).size != 0;
+}
+
+unsigned natural_alignment_of(const hir::Module& module, hir::TypeId type,
+                              const TargetInfo& target) {
+    return static_cast<unsigned>(std::max<std::uint64_t>(
+        1, hir::natural_alignment(module, type, target).value_or(1)));
+}
+
+// The alignment proven for the record a load or store accesses.
+unsigned access_alignment(const ManagedFunction& function, const hir::Module& module,
+                          const TargetInfo& target, const ManagedValue& access,
+                          hir::TypeId type) {
+    if (access.slot) {
+        const auto& slot = function.slots[access.slot->value];
+        return std::max({natural_alignment_of(module, slot.type, target), slot.minimum_alignment,
+            static_cast<unsigned>(hir::layout_alignment(module, slot.type, target).value_or(1))});
+    }
+    if (access.object) {
+        const auto& object = module.object(*access.object);
+        return std::max(natural_alignment_of(module, object.type, target),
+                        object.minimum_alignment);
+    }
+    if (access.memory_alignment != 0) return access.memory_alignment;
+    return natural_alignment_of(module, type, target);
+}
+
 // Replaces a record load whose value only stores consume, through qualifier
 // conversions, with loads and stores of register-wide units, so that no
 // temporary holds the record. A copy whose one store immediately follows its
 // load, from a source that overlaps the destination exactly or not at all,
 // loads each unit just before its store, in address order. Another copy
 // loads its units where the record was loaded, which keeps the source's
-// value for every store, when the target's registers hold them, and
-// otherwise keeps the record.
+// value for every store, when the target's registers hold them. A larger
+// one whose one store follows its load moves its units in the direction
+// that loads each source byte before a store may overwrite it, and any
+// other keeps the record.
 class AggregateCopyExpansion {
 public:
     AggregateCopyExpansion(ManagedFunction& function, hir::Module& module,
@@ -144,9 +178,10 @@ public:
     }
 
 private:
-    // Where a copy's units load: all where the record was loaded, or each
-    // just before its store, in address order.
-    enum class Strategy : std::uint8_t { Gather, Forward };
+    // Where a copy's units load: all where the record was loaded, each just
+    // before its store in address order, or so in the direction that the
+    // addresses of the source and destination choose.
+    enum class Strategy : std::uint8_t { Gather, Forward, Overlap };
 
     struct Copy {
         ValueId load;
@@ -192,31 +227,11 @@ private:
 
     // ---- Planning ----
 
-    bool record(hir::TypeId id) const {
-        const auto& type = module_.type(id);
-        return type.kind == hir::Type::Kind::Record && type.record &&
-               !type.is_atomic && module_.record(*type.record).complete &&
-               module_.record(*type.record).size != 0;
-    }
-
-    unsigned natural(hir::TypeId type) const {
-        return static_cast<unsigned>(
-            std::max<std::uint64_t>(1, hir::natural_alignment(module_, type, target_).value_or(1)));
-    }
+    bool record(hir::TypeId id) const { return copied_record(module_, id); }
 
     // The alignment proven for the record a load or store accesses.
     unsigned alignment(const ManagedValue& access, hir::TypeId type) const {
-        if (access.slot) {
-            const auto& slot = function_.slots[access.slot->value];
-            return std::max({natural(slot.type), slot.minimum_alignment,
-                static_cast<unsigned>(hir::layout_alignment(module_, slot.type, target_).value_or(1))});
-        }
-        if (access.object) {
-            const auto& object = module_.object(*access.object);
-            return std::max(natural(object.type), object.minimum_alignment);
-        }
-        if (access.memory_alignment != 0) return access.memory_alignment;
-        return natural(type);
+        return access_alignment(function_, module_, target_, access, type);
     }
 
     // The register budget of a copy that loads all its units first: half
@@ -378,8 +393,17 @@ private:
                 std::array<unsigned, 2> counts{};
                 for (const auto& unit : copy.units) ++counts[unit.vector ? 1U : 0U];
                 copy.large = counts[0] > limits[0] || counts[1] > limits[1];
-                if (forward(copy, value, source, analysis)) copy.strategy = Strategy::Forward;
-                else if (copy.large) continue;
+                if (forward(copy, value, source, analysis)) {
+                    copy.strategy = Strategy::Forward;
+                } else if (copy.large) {
+                    // A value that may overlap its destination partially,
+                    // which no store changes before the copy's own.
+                    if (copy.stores.size() != 1 ||
+                        function_.values[copy.stores.front().value].effect_input !=
+                            value.effect_output)
+                        continue;
+                    copy.strategy = Strategy::Overlap;
+                }
                 for (const auto cast : casts) casts_.insert(cast.value);
                 for (const auto store : copy.stores) stores_[store.value] = copies_.size();
                 loads_[id.value] = copies_.size();
@@ -619,12 +643,72 @@ private:
         open(after);
     }
 
+    // Runs `body(source, destination)` `count` times in a loop of its own
+    // block, with two unit pointers that start at `source` and `destination`
+    // and move `step` units down after each pass.
+    template <typename Body>
+    void loop_down(std::uint64_t count, ValueId source, ValueId destination,
+                   std::uint64_t step, const Body& body) {
+        const auto head = block_;
+        const auto start = constant(0);
+        const auto after = split();
+        const auto repeat = new_block();
+        current_ = std::move(function_.blocks[head.value].values);
+        terminate(TerminatorKind::Branch, std::nullopt, {repeat});
+        open(repeat);
+        const auto phi = [&](hir::TypeId type, ValueId first) {
+            ManagedValue value;
+            value.kind = ValueKind::Phi;
+            value.type = type;
+            value.incoming = {{head, first}};
+            return add(std::move(value));
+        };
+        const auto index = phi(uptr_, start);
+        const auto from = phi(function_.values[source.value].type, source);
+        const auto to = phi(function_.values[destination.value].type, destination);
+        body(from, to);
+        const auto bits = module_.address_bits;
+        const auto back = constant((0 - step) & (bits >= 64 ? ~std::uint64_t{0}
+                                                            : (std::uint64_t{1} << bits) - 1U));
+        const auto next_from = indexed(from, back);
+        const auto next_to = indexed(to, back);
+        const auto next = binary(BinaryOperation::Add, uptr_, index, constant(1));
+        const auto more = binary(BinaryOperation::NotEqual, *module_.builtin(BuiltinType::Bool),
+                                 next, constant(count));
+        function_.values[index.value].incoming.push_back({repeat, next});
+        function_.values[from.value].incoming.push_back({repeat, next_from});
+        function_.values[to.value].incoming.push_back({repeat, next_to});
+        terminate(TerminatorKind::ConditionalBranch, more, {repeat, after});
+        open(after);
+    }
+
+    // Runs `upward` or `downward`, as `condition` holds or not, each in a
+    // block of its own before the rest.
+    template <typename Upward, typename Downward>
+    void choose(ValueId condition, const Upward& upward, const Downward& downward) {
+        const auto head = block_;
+        const auto after = split();
+        const auto yes = new_block();
+        const auto no = new_block();
+        current_ = std::move(function_.blocks[head.value].values);
+        terminate(TerminatorKind::ConditionalBranch, condition, {yes, no});
+        open(yes);
+        upward();
+        terminate(TerminatorKind::Branch, std::nullopt, {after});
+        open(no);
+        downward();
+        terminate(TerminatorKind::Branch, std::nullopt, {after});
+        open(after);
+    }
+
     // Copies the units of `copy` from `source` to `destination` in address
-    // order, in groups of up to four whose loads precede their stores; in a
-    // large copy, a run of equal units longer than the straight-line limit
-    // becomes a loop that moves a group in each pass, or one unit for size.
+    // order, or in reverse order when `descending`, in groups of up to four
+    // whose loads precede their stores; in a large copy, a run of equal
+    // units longer than the straight-line limit becomes a loop that moves a
+    // group in each pass, or one unit for size.
     void move_units(const Copy& copy, const ManagedValue& load, ValueId source,
-                    const ManagedValue& store, ValueId destination) {
+                    const ManagedValue& store, ValueId destination,
+                    bool descending = false) {
         constexpr std::uint64_t group = 4;
         const std::uint64_t pass_units =
             options_.optimize_for == OptimizationGoal::Size ||
@@ -644,6 +728,7 @@ private:
             runs.push_back({first, last});
             first = last + 1;
         }
+        if (descending) std::reverse(runs.begin(), runs.end());
         for (const auto& run : runs) {
             const auto& unit = copy.units[run.first];
             const auto type = memory_unit_type(module_, unit);
@@ -654,9 +739,10 @@ private:
             const auto straight = [&](std::uint64_t first, std::uint64_t size) {
                 for (std::uint64_t start = 0; start < size; start += group) {
                     const auto members = std::min(group, size - start);
+                    const auto begin = descending ? size - start - members : start;
                     std::vector<std::pair<const MemoryUnit*, ValueId>> values;
                     for (std::uint64_t step = 0; step < members; ++step) {
-                        const auto& at = copy.units[run.first + first + start + step];
+                        const auto& at = copy.units[run.first + first + begin + step];
                         values.push_back({&at, load_unit(unit_pointer(source, at.offset, type), type,
                                                          unit_alignment(load, record_type, at))});
                     }
@@ -671,6 +757,26 @@ private:
             }
             const auto passes = count / pass_units;
             const auto rest = count % pass_units;
+            if (descending) {
+                // The units no whole pass takes first, then the passes from
+                // the last, through pointers that move down.
+                straight(passes * pass_units, rest);
+                const auto last = unit.offset + (passes - 1) * pass_units * unit.bytes;
+                loop_down(passes, unit_pointer(source, last, type),
+                          unit_pointer(destination, last, type), pass_units,
+                          [&](ValueId from_pass, ValueId to_pass) {
+                    std::vector<ValueId> values;
+                    for (std::uint64_t step = 0; step < pass_units; ++step) {
+                        values.push_back(load_unit(
+                            step == 0 ? from_pass : indexed(from_pass, constant(step)), type, from));
+                    }
+                    for (std::uint64_t step = 0; step < pass_units; ++step) {
+                        store_unit(step == 0 ? to_pass : indexed(to_pass, constant(step)),
+                                   values[step], to);
+                    }
+                });
+                continue;
+            }
             const auto source_run = unit_pointer(source, unit.offset, type);
             const auto destination_run = unit_pointer(destination, unit.offset, type);
             loop(passes, [&](ValueId pass) {
@@ -717,7 +823,19 @@ private:
             }
             return;
         }
-        move_units(copy, load, record_bytes(load), value, destination);
+        const auto source = record_bytes(load);
+        if (copy.strategy == Strategy::Overlap) {
+            // Upward when the destination does not lie above the source.
+            const auto bool_type = *module_.builtin(BuiltinType::Bool);
+            const auto upward = binary(BinaryOperation::UnsignedLessEqual, bool_type,
+                                       reinterpret(destination, uptr_),
+                                       reinterpret(source, uptr_));
+            choose(upward,
+                   [&] { move_units(copy, load, source, value, destination); },
+                   [&] { move_units(copy, load, source, value, destination, true); });
+            return;
+        }
+        move_units(copy, load, source, value, destination);
     }
 
     void rebuild() {
@@ -769,11 +887,535 @@ private:
     std::optional<InlineSiteId> inline_site_;
 };
 
+// Lets calls and returns move records through memory: a call reads a record
+// argument where the source loaded it and delivers a record result into the
+// slot the source stores it to, a return reads its record where the source
+// loaded it, and a slot that every return reads becomes the function's
+// result object. The targets then copy each record once at the boundary.
+class RecordBoundaries {
+public:
+    RecordBoundaries(ManagedFunction& function, hir::Module& module, const TargetInfo& target,
+                     const RecordArgumentFilter& reads)
+        : function_(function), module_(module), target_(target), reads_(reads) {}
+
+    bool run() {
+        const auto& entity = module_.function(function_.source);
+        if (entity.naked || hir::manual_interface(entity)) return false;
+        const UseLists uses(function_);
+        const AccessAnalysis analysis(function_, module_, target_);
+        positions_.assign(function_.values.size(), std::nullopt);
+        for (const auto& block : function_.blocks)
+            for (std::size_t index = 0; index < block.values.size(); ++index)
+                positions_[block.values[index].value] = Position{block.id, index};
+        for (const auto& value : function_.values) {
+            if (value.kind == ValueKind::Call && value.callee &&
+                returns_twice(module_.function(*value.callee)))
+                returns_twice_ = true;
+        }
+        deliver_results(uses, analysis);
+        read_arguments(uses, analysis);
+        read_returns(uses, analysis);
+        place_result(analysis);
+        if (!changed_) return false;
+        finish();
+        return true;
+    }
+
+private:
+    struct Position {
+        BlockId block;
+        std::size_t index{};
+    };
+
+    // A record load and the qualifier conversions that pass it on.
+    struct Chain {
+        ValueId load;
+        std::vector<ValueId> casts;
+    };
+
+    static bool returns_twice(const hir::Function& function) {
+        const auto marked = [](const FunctionDecl* declaration) {
+            return declaration && declaration->attribute("returns_twice");
+        };
+        return marked(function.definition) ||
+               std::any_of(function.declarations.begin(), function.declarations.end(), marked);
+    }
+
+    bool same_record(hir::TypeId left, hir::TypeId right) const {
+        return copied_record(module_, left) && copied_record(module_, right) &&
+               module_.type(left).record == module_.type(right).record;
+    }
+
+    // A call whose record boundaries the targets place through memory: not a
+    // tail transfer, and not a call of a naked function or through manual
+    // locations, whose endpoints the call fixes itself.
+    bool placeable(const ManagedValue& call) const {
+        if (call.kind != ValueKind::Call || call.must_tail) return false;
+        if (call.callee && module_.function(*call.callee).naked) return false;
+        const auto signature = hir::call_signature(module_, call.callee, call.call_signature);
+        return signature && !hir::manual_interface(*signature);
+    }
+
+    // The record load that `id` passes on through qualifier conversions.
+    std::optional<Chain> chain(ValueId id) const {
+        Chain result;
+        for (;;) {
+            const auto& value = function_.values[id.value];
+            if (value.kind == ValueKind::Cast && value.cast == CastOperation::Reinterpret &&
+                value.operands.size() == 1 &&
+                same_record(function_.values[value.operands[0].value].type, value.type)) {
+                result.casts.push_back(id);
+                id = value.operands[0];
+                continue;
+            }
+            if (!load_kind(value.kind) || value.is_volatile_access || !value.effect_output ||
+                !copied_record(module_, value.type) || !placed(id))
+                return std::nullopt;
+            result.load = id;
+            return result;
+        }
+    }
+
+    // Whether `id` was placed in a block when the pass began.
+    bool placed(ValueId id) const {
+        return id.value < positions_.size() && positions_[id.value].has_value();
+    }
+
+    // Whether nothing uses the chain's values but each other and `consumer`.
+    template <typename Consumer>
+    bool consumed_by(const Chain& chain, const UseLists& uses, const Consumer& consumer) const {
+        std::unordered_set<std::uint32_t> members{chain.load.value};
+        for (const auto cast : chain.casts) members.insert(cast.value);
+        for (const auto member : members) {
+            const auto& list = uses.uses(ValueId{member});
+            if (list.empty() ||
+                !std::all_of(list.begin(), list.end(), [&](const ValueUse& use) {
+                    return (use.user && use.kind == UseKind::Operand &&
+                            members.contains(use.user->value)) ||
+                           consumer(use);
+                }))
+                return false;
+        }
+        return true;
+    }
+
+    // Whether nothing between positions `from` and `to` of `block` may write
+    // the record that `load` reads. The ends of its slot's lifetime there go
+    // to `ends` when given; otherwise they are writes.
+    bool unwritten(const ManagedBlock& block, std::size_t from, std::size_t to,
+                   const ManagedValue& load, const AccessAnalysis& analysis,
+                   std::vector<ValueId>* ends) const {
+        const auto source = analysis.access(load);
+        for (auto index = from; index < to; ++index) {
+            const auto& value = function_.values[block.values[index].value];
+            // A volatile access keeps its place among the record's reads.
+            if (value.is_volatile_access) return false;
+            if (!value.effect_output || load_kind(value.kind)) continue;
+            if (value.kind == ValueKind::LifetimeStart || value.kind == ValueKind::LifetimeEnd) {
+                if (!load.slot || value.slot != load.slot) continue;
+                if (!ends || value.kind != ValueKind::LifetimeEnd) return false;
+                ends->push_back(value.id);
+                continue;
+            }
+            if (store_kind(value.kind)) {
+                const auto written = analysis.access(value);
+                if (!source || !written || analysis.may_alias(*source, *written)) return false;
+                continue;
+            }
+            // No callee reaches a slot whose address no pointer holds, but
+            // a call may deliver its result there.
+            if (value.kind == ValueKind::Call && load.slot && value.slot == load.slot) return false;
+            if (value.kind == ValueKind::Call && source &&
+                source->address.base == MemoryAddress::Base::Slot && !source->address.addressed)
+                continue;
+            return false;
+        }
+        return true;
+    }
+
+    // Adds `value` to be placed before `anchor`.
+    ValueId add_before(ManagedValue value, ValueId anchor) {
+        value.id = ValueId{static_cast<std::uint32_t>(function_.values.size())};
+        function_.values.push_back(std::move(value));
+        inserted_[anchor.value].push_back(function_.values.back().id);
+        return function_.values.back().id;
+    }
+
+    ManagedValue slot_address_value(SlotId slot) {
+        auto& object = function_.slots[slot.value];
+        object.address_taken = true;
+        ManagedValue address;
+        address.kind = ValueKind::SlotAddress;
+        address.type = module_.pointer_to(object.type);
+        address.slot = slot;
+        return address;
+    }
+
+    ValueId slot_address(SlotId slot, ValueId anchor) {
+        auto address = slot_address_value(slot);
+        address.location = function_.values[anchor.value].location;
+        address.inline_site = function_.values[anchor.value].inline_site;
+        return add_before(std::move(address), anchor);
+    }
+
+    // The address of the record that `load` reads, placed before it.
+    ValueId address_of(ValueId load_id) {
+        if (const auto found = addresses_.find(load_id.value); found != addresses_.end())
+            return found->second;
+        const auto load = function_.values[load_id.value];
+        ValueId result;
+        if (load.kind == ValueKind::PointerLoad) {
+            result = load.operands[0];
+        } else if (load.kind == ValueKind::Load) {
+            result = slot_address(*load.slot, load_id);
+        } else {
+            ManagedValue address;
+            address.location = load.location;
+            address.inline_site = load.inline_site;
+            if (load.kind == ValueKind::GlobalLoad) {
+                address.kind = ValueKind::GlobalAddress;
+                address.type = module_.pointer_to(module_.object(*load.object).type);
+                address.object = load.object;
+            } else {
+                address.kind = ValueKind::IndexedAddress;
+                address.type = function_.values[load.operands[0].value].type;
+                address.operands = load.operands;
+            }
+            result = add_before(std::move(address), load_id);
+        }
+        addresses_.emplace(load_id.value, result);
+        return result;
+    }
+
+    void remove(const Chain& chain) {
+        removed_.insert(chain.load.value);
+        for (const auto cast : chain.casts) removed_.insert(cast.value);
+    }
+
+    // `T x = f();` and `x = f();` into a local that nothing else can reach:
+    // the call delivers its record into the slot, so that a hidden result
+    // pointer addresses the slot itself. `return f();` is planned for the
+    // result object.
+    void deliver_results(const UseLists& uses, const AccessAnalysis& analysis) {
+        for (const auto& block : function_.blocks) {
+            for (std::size_t position = 0; position < block.values.size(); ++position) {
+                const auto id = block.values[position];
+                const auto& call = function_.values[id.value];
+                if (!placeable(call) || call.slot || !copied_record(module_, call.type)) continue;
+                const auto& list = uses.uses(id);
+                if (list.size() != 1) continue;
+                const auto& use = list.front();
+                if (use.kind == UseKind::Terminator) {
+                    if (block.terminator.kind != TerminatorKind::Return ||
+                        use.block != block.id ||
+                        !same_record(call.type, function_.result_type) ||
+                        !std::all_of(block.values.begin() + static_cast<std::ptrdiff_t>(position) + 1,
+                                     block.values.end(), [&](ValueId later) {
+                                         return function_.values[later.value].kind ==
+                                                ValueKind::LifetimeEnd;
+                                     }))
+                        continue;
+                    result_calls_.push_back(id);
+                    continue;
+                }
+                if (returns_twice_ || !use.user || use.kind != UseKind::Operand || use.index != 0)
+                    continue;
+                const auto& store = function_.values[use.user->value];
+                if (store.kind != ValueKind::Store || store.is_volatile_access ||
+                    store.effect_input != call.effect_output)
+                    continue;
+                const auto& slot = function_.slots[store.slot->value];
+                if (slot.is_volatile || slot.physical_location || slot.live_on_return ||
+                    !same_record(slot.type, call.type) || analysis.addressed(slot.id))
+                    continue;
+                function_.values[id.value].slot = slot.id;
+                removed_.insert(store.id.value);
+                changed_ = true;
+            }
+        }
+    }
+
+    // A record argument that a load produces only for the call, with
+    // nothing writing its source between them, is read at the call.
+    void read_arguments(const UseLists& uses, const AccessAnalysis& analysis) {
+        for (const auto& block : function_.blocks) {
+            for (std::size_t position = 0; position < block.values.size(); ++position) {
+                const auto id = block.values[position];
+                if (!placeable(function_.values[id.value])) continue;
+                const auto signature = *hir::call_signature(
+                    module_, function_.values[id.value].callee,
+                    function_.values[id.value].call_signature);
+                for (std::size_t index = 0; index < signature.parameters.size() &&
+                                            index < function_.values[id.value].call_arguments.size();
+                     ++index) {
+                    const auto argument = function_.values[id.value].call_arguments[index];
+                    if (!argument.value || argument.in_memory ||
+                        signature.parameters[index].mode != ParameterMode::In ||
+                        !copied_record(module_, argument.type) ||
+                        (reads_ && !reads_(function_.values[id.value], index)))
+                        continue;
+                    const auto found = chain(*argument.value);
+                    if (!found) continue;
+                    const auto load = function_.values[found->load.value];
+                    const auto at = *positions_[found->load.value];
+                    // A call's result slot is no argument it reads.
+                    if (at.block != block.id || at.index >= position ||
+                        (load.slot && load.slot == function_.values[id.value].slot) ||
+                        !consumed_by(*found, uses, [&](const ValueUse& use) {
+                            return use.user == id;
+                        }) ||
+                        !unwritten(block, at.index + 1, position, load, analysis, nullptr))
+                        continue;
+                    const auto address = address_of(found->load);
+                    auto& call = function_.values[id.value];
+                    auto& updated = call.call_arguments[index];
+                    updated.value = address;
+                    updated.in_memory = true;
+                    updated.memory_alignment =
+                        access_alignment(function_, module_, target_, load, load.type);
+                    std::vector<ValueId> operands;
+                    if (call.call_signature) operands.push_back(call.operands.front());
+                    for (const auto& each : call.call_arguments)
+                        if (each.value) operands.push_back(*each.value);
+                    call.operands = std::move(operands);
+                    remove(*found);
+                    changed_ = true;
+                }
+            }
+        }
+    }
+
+    // A returned record that a load produces only for the return, with
+    // nothing writing its source between them, is read by the return.
+    void read_returns(const UseLists& uses, const AccessAnalysis& analysis) {
+        if (!copied_record(module_, function_.result_type)) return;
+        for (auto& block : function_.blocks) {
+            if (block.terminator.kind != TerminatorKind::Return || !block.terminator.value ||
+                block.terminator.in_memory)
+                continue;
+            const auto found = chain(*block.terminator.value);
+            if (!found) continue;
+            const auto load = function_.values[found->load.value];
+            const auto at = *positions_[found->load.value];
+            std::vector<ValueId> ends;
+            if (at.block != block.id ||
+                !consumed_by(*found, uses, [&](const ValueUse& use) {
+                    return use.kind == UseKind::Terminator && use.block == block.id;
+                }) ||
+                !unwritten(block, at.index + 1, block.values.size(), load, analysis, &ends))
+                continue;
+            block.terminator.value = address_of(found->load);
+            block.terminator.in_memory = true;
+            block.terminator.memory_alignment =
+                access_alignment(function_, module_, target_, load, load.type);
+            remove(*found);
+            for (const auto end : ends) removed_.insert(end.value);
+            changed_ = true;
+        }
+    }
+
+    // A slot that every return reads, which nothing else can reach, is the
+    // result object itself; a call whose result is returned delivers it
+    // there.
+    void place_result(const AccessAnalysis& analysis) {
+        if (!copied_record(module_, function_.result_type)) return;
+        const auto returned_call = [&](const ManagedBlock& block) {
+            return block.terminator.value &&
+                   std::find(result_calls_.begin(), result_calls_.end(), *block.terminator.value) !=
+                       result_calls_.end();
+        };
+        std::optional<SlotId> object;
+        bool every = true;
+        for (const auto& block : function_.blocks) {
+            if (block.terminator.kind != TerminatorKind::Return || returned_call(block)) continue;
+            const auto* address = block.terminator.in_memory
+                ? &function_.values[block.terminator.value->value] : nullptr;
+            if (!address || address->kind != ValueKind::SlotAddress ||
+                (object && *object != *address->slot)) {
+                every = false;
+                break;
+            }
+            object = address->slot;
+        }
+        if (every && object && result_object(*object, analysis)) {
+            make_result(*object, analysis);
+        } else if (!result_calls_.empty()) {
+            const SlotId slot{static_cast<std::uint32_t>(function_.slots.size())};
+            ManagedSlot result;
+            result.id = slot;
+            result.location = function_.location;
+            result.type = function_.result_type;
+            result.name = "$result";
+            result.result = true;
+            function_.slots.push_back(std::move(result));
+            object = slot;
+        } else {
+            return;
+        }
+        for (const auto id : result_calls_) {
+            function_.values[id.value].slot = *object;
+            auto& block = function_.blocks[positions_[id.value]->block.value];
+            block.terminator.value = slot_address(*object, block.values.back());
+            block.terminator.in_memory = true;
+            block.terminator.memory_alignment = 0;
+            // The address follows the call and its lifetime ends.
+            auto& placed = inserted_[block.values.back().value];
+            after_.insert(placed.back().value);
+        }
+        changed_ = true;
+    }
+
+    // Whether `slot` can be the function's result object: a local of the
+    // result's type that nothing else can reach, which no call takes as an
+    // output channel, and from which no call that delivers into the result
+    // object reads an argument.
+    bool result_object(SlotId slot, const AccessAnalysis& analysis) const {
+        const auto& object = function_.slots[slot.value];
+        if (object.type != function_.result_type || object.is_volatile ||
+            object.physical_location || object.live_on_return || analysis.addressed(slot))
+            return false;
+        for (const auto& value : function_.values) {
+            if (value.kind != ValueKind::Call) continue;
+            const bool delivers =
+                std::find(result_calls_.begin(), result_calls_.end(), value.id) != result_calls_.end();
+            for (const auto& argument : value.call_arguments) {
+                if (argument.cell == slot) return false;
+                if (delivers && argument.in_memory && argument.value &&
+                    function_.values[argument.value->value].kind == ValueKind::SlotAddress &&
+                    function_.values[argument.value->value].slot == slot)
+                    return false;
+            }
+        }
+        return true;
+    }
+
+    // Makes `slot` the result object, which only its address reaches: its
+    // loads and stores go through the address, its lifetime spans the
+    // function, and no access relies on more alignment than the result
+    // type's own, which is all that a caller's result memory has.
+    void make_result(SlotId slot, const AccessAnalysis& analysis) {
+        function_.slots[slot.value].result = true;
+        const auto guaranteed = natural_alignment_of(module_, function_.result_type, target_);
+        const auto count = positions_.size();
+        std::optional<ValueId> entry_address;
+        for (std::size_t index = 0; index < count; ++index) {
+            const ValueId id{static_cast<std::uint32_t>(index)};
+            if (removed_.contains(id.value) || !placed(id)) continue;
+            const auto access = analysis.access(function_.values[index]);
+            if (function_.values[index].slot == slot) {
+                const auto kind = function_.values[index].kind;
+                if (kind == ValueKind::LifetimeStart || kind == ValueKind::LifetimeEnd) {
+                    removed_.insert(id.value);
+                    continue;
+                }
+                if (kind != ValueKind::Load && kind != ValueKind::Store) continue;
+                if (!entry_address) {
+                    auto address = slot_address_value(slot);
+                    address.location = function_.location;
+                    address.id = ValueId{static_cast<std::uint32_t>(function_.values.size())};
+                    function_.values.push_back(std::move(address));
+                    entry_address = function_.values.back().id;
+                    entry_added_.push_back(*entry_address);
+                }
+                auto& value = function_.values[index];
+                value.operands.insert(value.operands.begin(), *entry_address);
+                value.kind = value.kind == ValueKind::Load ? ValueKind::PointerLoad
+                                                           : ValueKind::PointerStore;
+                value.slot.reset();
+                value.memory_alignment = 0;
+                continue;
+            }
+            auto& value = function_.values[index];
+            if (!access || access->address.base != MemoryAddress::Base::Slot ||
+                access->address.id != slot.value)
+                continue;
+            if (value.kind != ValueKind::PointerLoad && value.kind != ValueKind::PointerStore &&
+                value.kind != ValueKind::IndexedLoad)
+                continue;
+            auto proven = aligned_at(guaranteed, static_cast<std::uint64_t>(access->address.offset));
+            if (access->address.index) proven = aligned_at(proven, access->address.scale);
+            const auto type = value.kind == ValueKind::PointerStore
+                ? function_.values[value.operands[1].value].type : value.type;
+            const auto required = value.memory_alignment != 0
+                ? value.memory_alignment : natural_alignment_of(module_, type, target_);
+            if (required > proven) value.memory_alignment = proven;
+        }
+        // Arguments and returns that read the slot.
+        const auto reads = [&](std::optional<ValueId> address) {
+            return address && function_.values[address->value].kind == ValueKind::SlotAddress &&
+                   function_.values[address->value].slot == slot;
+        };
+        for (auto& value : function_.values) {
+            for (auto& argument : value.call_arguments) {
+                if (argument.in_memory && reads(argument.value))
+                    argument.memory_alignment = std::min(argument.memory_alignment, guaranteed);
+            }
+        }
+        for (auto& block : function_.blocks) {
+            if (block.terminator.in_memory && reads(block.terminator.value))
+                block.terminator.memory_alignment = std::min(
+                    block.terminator.memory_alignment == 0 ? guaranteed
+                                                           : block.terminator.memory_alignment,
+                    guaranteed);
+        }
+    }
+
+    // Places the added values and removes the replaced ones.
+    void finish() {
+        for (auto& block : function_.blocks) {
+            std::vector<ValueId> values;
+            values.reserve(block.values.size() + entry_added_.size());
+            auto leading = block.values.begin();
+            if (block.id == function_.entry) {
+                // After the parameters.
+                while (leading != block.values.end() &&
+                       function_.values[leading->value].kind == ValueKind::Parameter)
+                    values.push_back(*leading++);
+                values.insert(values.end(), entry_added_.begin(), entry_added_.end());
+            }
+            for (auto item = leading; item != block.values.end(); ++item) {
+                const auto id = *item;
+                const auto found = inserted_.find(id.value);
+                if (found != inserted_.end()) {
+                    for (const auto added : found->second)
+                        if (!after_.contains(added.value)) values.push_back(added);
+                }
+                values.push_back(id);
+                if (found != inserted_.end()) {
+                    for (const auto added : found->second)
+                        if (after_.contains(added.value)) values.push_back(added);
+                }
+            }
+            block.values = std::move(values);
+        }
+        remove_effectful_values(function_, removed_);
+    }
+
+    ManagedFunction& function_;
+    hir::Module& module_;
+    const TargetInfo& target_;
+    const RecordArgumentFilter& reads_;
+    std::vector<std::optional<Position>> positions_;
+    bool returns_twice_{};
+    bool changed_{};
+    std::vector<ValueId> result_calls_;
+    std::unordered_map<std::uint32_t, ValueId> addresses_;
+    std::unordered_map<std::uint32_t, std::vector<ValueId>> inserted_;
+    std::unordered_set<std::uint32_t> after_;
+    std::vector<ValueId> entry_added_;
+    std::unordered_set<std::uint32_t> removed_;
+};
+
 } // namespace
 
 bool copy_records_by_units(ManagedFunction& function, hir::Module& module,
                            const Subtarget& subtarget, const CompilerOptions& options) {
     return AggregateCopyExpansion(function, module, subtarget, options).run();
+}
+
+bool lower_record_boundaries(ManagedFunction& function, hir::Module& module,
+                             const TargetInfo& target, const RecordArgumentFilter& reads) {
+    return RecordBoundaries(function, module, target, reads).run();
 }
 
 } // namespace cross::mir

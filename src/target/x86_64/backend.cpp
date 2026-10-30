@@ -3,6 +3,7 @@
 #include "target/x86_64/backend.hpp"
 
 #include "middle/machine_ir.hpp"
+#include "middle/mir_transform.hpp"
 #include "model/model.hpp"
 #include "target/backend.hpp"
 #include "target/subtarget.hpp"
@@ -134,6 +135,22 @@ public:
                 managed_module, hir_module, manual_plans, subtarget, options,
                 diagnostics);
         }
+        // Calls and returns place records from and into memory themselves;
+        // the debug serializers' compilers pass records their own way.
+        bool boundaries = false;
+        if (options.emit != EmitKind::LlvmTextDebug &&
+            options.emit != EmitKind::GimpleTextDebug &&
+            options.emit != EmitKind::GimpleRtlTextDebug) {
+            const auto reads = [&](const mir::ManagedValue& call, std::size_t index) {
+                return reads_record_argument(hir_module, subtarget, call, index);
+            };
+            for (auto& function : managed_module.functions) {
+                boundaries = mir::lower_record_boundaries(function, hir_module, target,
+                                                          reads) ||
+                             boundaries;
+            }
+        }
+        if (boundaries && !mir::verify(managed_module, hir_module, diagnostics)) return false;
         return diagnostics.errors() == 0;
     }
 

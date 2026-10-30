@@ -66,6 +66,9 @@ public:
                                  const MemoryAccess& right) const {
         return mir::may_alias(left, right);
     }
+    // Whether the slot's address may reach more than the loads and stores
+    // that address it through address arithmetic.
+    [[nodiscard]] bool addressed(SlotId slot) const { return addressed_[slot.value]; }
 
 private:
     // An object that no other declared object shares storage with.

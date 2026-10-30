@@ -3219,17 +3219,118 @@ private:
         return folded;
     }
 
+    // A scalar entry's destination: its address and the type it stores.
+    struct EntryDestination {
+        ValueId address;
+        hir::TypeId type;
+    };
+
+    // Whether an entry is a string that initializes a u8 array.
+    bool string_entry(const initializer::Item& item) const {
+        const auto& type = hir_.type(item.type);
+        return type.kind == hir::Type::Kind::Array && type.element &&
+               hir_.type(*type.element).kind == hir::Type::Kind::Builtin &&
+               hir_.type(*type.element).builtin == BuiltinType::U8 &&
+               item.expression->kind == Expr::Kind::String;
+    }
+
+    void store_string_entry(ValueId base, hir::TypeId byte, const initializer::Item& item) {
+        const auto uptr = *hir_.builtin(BuiltinType::Uptr);
+        const auto store_byte = [&](std::uint64_t at, std::uint8_t value) {
+            const auto address = indexed_address(
+                base, constant(at, uptr, item.expression->location), byte,
+                item.expression->location);
+            const auto stored = constant(value, byte, item.expression->location);
+            if (!store_pointer(address, stored, item.expression->location, 1)) failed_ = true;
+        };
+        const auto item_size = hir::layout_size(hir_, item.type, target_).value_or(0);
+        const auto required = item.expression->string_value.size() + 1;
+        if (required > item_size) {
+            diagnostics_.error(item.expression->location,
+                               "string initializer does not fit in the u8 array");
+            failed_ = true;
+            return;
+        }
+        for (std::size_t at = 0; at < item.expression->string_value.size(); ++at)
+            store_byte(item.offset + at,
+                       static_cast<std::uint8_t>(item.expression->string_value[at]));
+        store_byte(item.offset + required - 1, 0);
+    }
+
+    // The destination of a scalar entry, before its value.
+    std::optional<EntryDestination> entry_destination(ValueId base, hir::TypeId byte,
+                                                      bool object_volatile,
+                                                      const initializer::Item& item) {
+        const auto& type = hir_.type(item.type);
+        if (type.kind == hir::Type::Kind::Array ||
+            type.kind == hir::Type::Kind::Record) {
+            diagnostics_.error(
+                item.expression->location,
+                "nested aggregate initialization requires a brace list");
+            failed_ = true;
+            return std::nullopt;
+        }
+        const auto uptr = *hir_.builtin(BuiltinType::Uptr);
+        const auto initialization_type = type.is_atomic
+            ? hir_.add_qualifiers(item.type, false, object_volatile)
+            : hir_.add_qualifiers(hir_.unqualified(item.type), false,
+                                  object_volatile || type.is_volatile);
+        const auto address_type = item.bit_width
+                                      ? bit_field_storage_type(
+                                            initialization_type)
+                                      : initialization_type;
+        const auto offset = constant(item.offset, uptr,
+                                     item.expression->location);
+        const auto byte_address = indexed_address(
+            base, offset, byte, item.expression->location);
+        return EntryDestination{
+            cast(byte_address, hir_.pointer_to(address_type), item.expression->location),
+            initialization_type};
+    }
+
+    std::optional<ValueId> entry_value(const initializer::Item& item,
+                                       const EntryDestination& destination) {
+        auto value = lower_expression(*item.expression, destination.type);
+        if (!value) {
+            failed_ = true;
+            return std::nullopt;
+        }
+        return assignment_cast(*value, destination.type, item.expression->location);
+    }
+
+    void store_entry(const initializer::Item& item, const EntryDestination& destination,
+                     ValueId value) {
+        if (item.bit_width) {
+            const DesignatorAddress designator{
+                destination.address, destination.type, item.alignment,
+                BitFieldAccess{*item.bit_width, item.bit_offset}};
+            if (!store_bit_field(designator, value, item.expression->location)) {
+                failed_ = true;
+            }
+            return;
+        }
+        if (atomic_object_type(hir_, item.type)) {
+            (void)atomic_operation(
+                AtomicOperation::Store,
+                *hir_.builtin(BuiltinType::Void), {destination.address, value},
+                MemoryOrder::SeqCst, item.expression->location,
+                MemoryOrder::SeqCst,
+                hir_.type(destination.type).is_volatile);
+            return;
+        }
+        const auto operation = add_effectful(
+            ValueKind::PointerStore,
+            *hir_.builtin(BuiltinType::Void),
+            item.expression->location);
+        auto& store = current_.values[operation.value];
+        store.operands = {destination.address, value};
+        store.is_volatile_access = hir_.type(destination.type).is_volatile;
+        store.memory_alignment = item.alignment;
+    }
+
     bool initialize_aggregate_items(
         ValueId base, hir::TypeId byte, bool object_volatile,
         const initializer::Plan& plan, const std::vector<bool>& folded = {}) {
-        const auto uptr = *hir_.builtin(BuiltinType::Uptr);
-        const auto store_byte = [&](ValueId index, std::uint8_t value,
-                                    SourceLocation location) {
-            const auto address = indexed_address(base, index, byte, location);
-            const auto stored = constant(value, byte, location);
-            if (!store_pointer(address, stored, location, 1)) failed_ = true;
-        };
-
         for (std::size_t index = 0; index < plan.items.size(); ++index) {
             const auto& item = plan.items[index];
             if (!item.expression) {
@@ -3241,99 +3342,53 @@ private:
                 (void)copy_initializer_value(base, object_volatile, item);
                 continue;
             }
-            const auto& type = hir_.type(item.type);
-            if (type.kind == hir::Type::Kind::Array && type.element &&
-                hir_.type(*type.element).kind == hir::Type::Kind::Builtin &&
-                hir_.type(*type.element).builtin == BuiltinType::U8 &&
-                item.expression->kind == Expr::Kind::String) {
-                const auto item_size =
-                    hir::layout_size(hir_, item.type, target_).value_or(0);
-                const auto required = item.expression->string_value.size() + 1;
-                if (required > item_size) {
-                    diagnostics_.error(
-                        item.expression->location,
-                        "string initializer does not fit in the u8 array");
-                    failed_ = true;
-                    continue;
-                }
-                for (std::size_t at = 0;
-                     at < item.expression->string_value.size(); ++at) {
-                    const auto offset = constant(
-                        item.offset + at, uptr,
-                        item.expression->location);
-                    store_byte(offset, static_cast<std::uint8_t>(
-                                           item.expression->string_value[at]),
-                               item.expression->location);
-                }
-                store_byte(constant(item.offset + required - 1, uptr,
-                                    item.expression->location),
-                           0, item.expression->location);
+            if (string_entry(item)) {
+                store_string_entry(base, byte, item);
                 continue;
             }
-            if (type.kind == hir::Type::Kind::Array ||
-                type.kind == hir::Type::Kind::Record) {
-                diagnostics_.error(
-                    item.expression->location,
-                    "nested aggregate initialization requires a brace list");
-                failed_ = true;
-                continue;
-            }
-            const auto initialization_type = type.is_atomic
-                ? hir_.add_qualifiers(item.type, false, object_volatile)
-                : hir_.add_qualifiers(hir_.unqualified(item.type), false,
-                                      object_volatile || type.is_volatile);
-            const auto address_type = item.bit_width
-                                          ? bit_field_storage_type(
-                                                initialization_type)
-                                          : initialization_type;
-            const auto offset = constant(item.offset, uptr,
-                                         item.expression->location);
-            const auto byte_address = indexed_address(
-                base, offset, byte, item.expression->location);
-            const auto address = cast(
-                byte_address, hir_.pointer_to(address_type),
-                item.expression->location);
             // Materialize the destination before evaluating the initializer.
             // A call result can occupy the ABI return register, so creating
             // the address afterward would extend that fixed-register value
             // across address arithmetic and can make both store operands
             // alias in native lowering.
-            auto value = lower_expression(*item.expression,
-                                          initialization_type);
-            if (!value) {
+            const auto destination = entry_destination(base, byte, object_volatile, item);
+            if (!destination) continue;
+            const auto value = entry_value(item, *destination);
+            if (value) store_entry(item, *destination, *value);
+        }
+        return !failed_;
+    }
+
+    // Initializes the object at `base` from entries that may read it: every
+    // entry's destination and then its value first, in order, and then the
+    // image and the stores, so that no entry sees a store of the literal.
+    bool initialize_after_entries(ValueId base, hir::TypeId byte, std::uint64_t size,
+                                  unsigned alignment, const initializer::Plan& plan,
+                                  SourceLocation location) {
+        std::vector<std::optional<std::pair<EntryDestination, ValueId>>> entries(
+            plan.items.size());
+        for (std::size_t index = 0; index < plan.items.size(); ++index) {
+            const auto& item = plan.items[index];
+            if (!item.expression) {
                 failed_ = true;
                 continue;
             }
-            *value = assignment_cast(*value, initialization_type,
-                                     item.expression->location);
-            if (item.bit_width) {
-                const DesignatorAddress designator{
-                    address, initialization_type, item.alignment,
-                    BitFieldAccess{*item.bit_width, item.bit_offset}};
-                if (!store_bit_field(designator, *value,
-                                     item.expression->location)) {
-                    failed_ = true;
-                }
-                continue;
-            }
-            if (atomic_object_type(hir_, item.type)) {
-                (void)atomic_operation(
-                    AtomicOperation::Store,
-                    *hir_.builtin(BuiltinType::Void), {address, *value},
-                    MemoryOrder::SeqCst, item.expression->location,
-                    MemoryOrder::SeqCst,
-                    hir_.type(initialization_type).is_volatile);
-                continue;
-            }
-            const auto operation = add_effectful(
-                ValueKind::PointerStore,
-                *hir_.builtin(BuiltinType::Void),
-                item.expression->location);
-            auto& store = current_.values[operation.value];
-            store.operands = {address, *value};
-            store.is_volatile_access =
-                hir_.type(initialization_type).is_volatile;
-            store.memory_alignment = item.alignment;
+            if (string_entry(item)) continue;
+            if (const auto destination = entry_destination(base, byte, false, item))
+                entries[index] = std::pair{*destination, ValueId{}};
+        }
+        for (std::size_t index = 0; index < plan.items.size(); ++index) {
+            if (!entries[index]) continue;
+            const auto value = entry_value(plan.items[index], entries[index]->first);
+            if (value) entries[index]->second = *value;
+            else entries[index].reset();
+        }
+        const auto folded = store_initializer_image(base, size, alignment, plan, location);
+        for (std::size_t index = 0; index < plan.items.size(); ++index) {
+            const auto& item = plan.items[index];
+            if (!item.expression || (index < folded.size() && folded[index])) continue;
+            if (string_entry(item)) store_string_entry(base, byte, item);
+            else if (entries[index]) store_entry(item, entries[index]->first, entries[index]->second);
         }
         return !failed_;
     }
@@ -5519,11 +5574,18 @@ private:
                 !current_.slots[found->slot.value].address_taken)
                 local = *name;
         }
-        if (local ? accesses_memory(*initializer, local) : accesses_memory(*initializer, std::nullopt))
+        // Entries that read memory, the destination's included, are all
+        // evaluated before the first store; an entry that copies an object
+        // reads it as it stores, so such a literal is built first.
+        const bool reads = local ? accesses_memory(*initializer, local)
+                                 : accesses_memory(*initializer, std::nullopt);
+        auto plan = initializer::build(*initializer, *type, hir_, target_, diagnostics_);
+        if (reads && plan.valid &&
+            std::any_of(plan.items.begin(), plan.items.end(),
+                        [](const initializer::Item& item) { return item.whole; }))
             return std::nullopt;
         const auto designator = lower_designator_address(*target);
         if (!designator || designator->bit_field) return std::nullopt;
-        const auto plan = initializer::build(*initializer, *type, hir_, target_, diagnostics_);
         if (!plan.valid) {
             failed_ = true;
             return std::optional<ValueId>{};
@@ -5532,10 +5594,17 @@ private:
         if (!size || *size == 0) return std::nullopt;
         const auto byte = *hir_.builtin(BuiltinType::U8);
         const auto base = cast(designator->address, hir_.pointer_to(byte), expression.location);
-        const auto folded = store_initializer_image(
-            base, *size, designator->alignment ? designator->alignment : storage_alignment(hir_, *type, target_),
-            plan, expression.location);
-        if (!initialize_aggregate_items(base, byte, false, plan, folded)) return std::optional<ValueId>{};
+        const auto alignment =
+            designator->alignment ? designator->alignment : storage_alignment(hir_, *type, target_);
+        if (reads) {
+            if (!initialize_after_entries(base, byte, *size, alignment, plan, expression.location))
+                return std::optional<ValueId>{};
+        } else {
+            const auto folded = store_initializer_image(base, *size, alignment, plan,
+                                                        expression.location);
+            if (!initialize_aggregate_items(base, byte, false, plan, folded))
+                return std::optional<ValueId>{};
+        }
         if (&expression == discarded_expression_)
             return std::optional<ValueId>{add_value(ValueKind::VoidValue, *hir_.builtin(BuiltinType::Void),
                                                     expression.location)};
@@ -8105,6 +8174,14 @@ bool verify_function(const ManagedFunction& function, const hir::Module& hir_mod
             (slot.minimum_alignment & (slot.minimum_alignment - 1)) != 0) {
             fail(slot.location, "stack slot alignment is not a power of two");
         }
+        if (slot.result &&
+            (slot.type != function.result_type || slot.is_volatile ||
+             slot.physical_location || slot.live_on_return ||
+             std::any_of(function.slots.begin(), function.slots.begin() +
+                             static_cast<std::ptrdiff_t>(index),
+                         [](const ManagedSlot& other) { return other.result; }))) {
+            fail(slot.location, "invalid function result object");
+        }
     }
     std::unordered_set<std::uint32_t> label_ids;
     std::unordered_set<std::uint32_t> label_blocks;
@@ -8879,6 +8956,9 @@ bool verify_function(const ManagedFunction& function, const hir::Module& hir_mod
             } else if (slot_operation) {
                 if (!value.slot || value.slot->value >= function.slots.size()) {
                     fail(value.location, "slot operation has an invalid slot");
+                } else if (function.slots[value.slot->value].result) {
+                    fail(value.location,
+                         "the result object is accessed only through its address");
                 } else {
                     const auto slot_type = function.slots[value.slot->value].type;
                     if (value.kind == ValueKind::Load &&
@@ -9038,8 +9118,21 @@ bool verify_function(const ManagedFunction& function, const hir::Module& hir_mod
             } else if (value.kind == ValueKind::Call) {
                 const auto signature = hir::call_signature(
                     hir_module, value.callee, value.call_signature);
-                if (value.slot || !signature) {
+                // A record result delivered into a slot of the record's type.
+                const auto same_record = [&](hir::TypeId left, hir::TypeId right) {
+                    const auto& x = hir_module.type(left);
+                    const auto& y = hir_module.type(right);
+                    return x.kind == hir::Type::Kind::Record && x.record &&
+                           y.kind == hir::Type::Kind::Record && x.record == y.record;
+                };
+                if (!signature) {
                     fail(value.location, "call has an invalid callee");
+                } else if (value.slot &&
+                           (value.slot->value >= function.slots.size() ||
+                            !same_record(function.slots[value.slot->value].type,
+                                         value.type) ||
+                            value.must_tail)) {
+                    fail(value.location, "call result slot disagrees with its record");
                 } else {
                     const auto& callee = *signature;
                     if (value.call_signature) {
@@ -9104,7 +9197,19 @@ bool verify_function(const ManagedFunction& function, const hir::Module& hir_mod
                                                               ->value]
                                                   .type)
                                         : nullptr;
-                                if (!actual || argument.type != expected ||
+                                if (argument.in_memory) {
+                                    // The address of a record of the
+                                    // parameter's type.
+                                    if (!actual || argument.type != expected ||
+                                        unnamed || forwarded ||
+                                        actual->kind != hir::Type::Kind::Pointer ||
+                                        !actual->pointee ||
+                                        !same_record(*actual->pointee, expected)) {
+                                        fail(value.location,
+                                             "call memory argument is not the "
+                                             "address of its record");
+                                    }
+                                } else if (!actual || argument.type != expected ||
                                     (forwarded
                                          ? !value.must_tail ||
                                                actual->kind !=
@@ -9245,6 +9350,19 @@ bool verify_function(const ManagedFunction& function, const hir::Module& hir_mod
                 fail(terminator.location, "return has successors");
             } else if (void_type(hir_module, function.result_type) != !terminator.value) {
                 fail(terminator.location, "return payload does not match function result");
+            } else if (terminator.in_memory) {
+                // The address of a record of the result's type.
+                const auto& result = hir_module.type(function.result_type);
+                const auto* address = terminator.value->value < function.values.size()
+                    ? &hir_module.type(function.values[terminator.value->value].type)
+                    : nullptr;
+                if (!address || address->kind != hir::Type::Kind::Pointer ||
+                    !address->pointee || result.kind != hir::Type::Kind::Record ||
+                    hir_module.type(*address->pointee).kind != hir::Type::Kind::Record ||
+                    hir_module.type(*address->pointee).record != result.record) {
+                    fail(terminator.location,
+                         "memory return is not the address of the result record");
+                }
             } else if (terminator.value && terminator.value->value < function.values.size() &&
                        function.values[terminator.value->value].type != function.result_type) {
                 fail(terminator.location, "return value type mismatch");

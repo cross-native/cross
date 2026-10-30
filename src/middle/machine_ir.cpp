@@ -286,9 +286,23 @@ bool verify_instruction(const Instruction& instruction, const Function& function
     if (instruction.kind != InstructionKind::Call &&
         (!instruction.call_argument_types.empty() ||
          !instruction.call_argument_pieces.empty() ||
+         !instruction.call_memory_alignments.empty() ||
          instruction.call_signature)) {
         ok = fail(diagnostics, instruction.location,
                   "call argument types may appear only on a machine call");
+    }
+    if (!instruction.call_memory_alignments.empty() &&
+        instruction.call_memory_alignments.size() != instruction.call_argument_types.size()) {
+        ok = fail(diagnostics, instruction.location,
+                  "machine call memory arguments disagree with its arguments");
+    }
+    if ((instruction.result_slot &&
+         (instruction.kind == InstructionKind::Call ? !instruction.defs.empty()
+          : instruction.kind != InstructionKind::Return || !instruction.uses.empty())) ||
+        (instruction.returned_memory_alignment != 0 &&
+         (instruction.kind != InstructionKind::Return || instruction.uses.size() != 1))) {
+        ok = fail(diagnostics, instruction.location,
+                  "machine record boundary in memory has a register value");
     }
     if (!instruction.variadic_state.empty() &&
         instruction.kind != InstructionKind::Target) {
@@ -490,6 +504,10 @@ bool verify(const Function& function, Diagnostics& diagnostics) {
         if (slot.hard_register && !slot.hard_register->valid()) {
             ok = fail(diagnostics, slot.location,
                       "machine hard-register slot has an invalid target view");
+        }
+        if (slot.address_home && (slot.address_home->value >= function.stack_slots.size() ||
+                                  slot.address_home->value == index)) {
+            ok = fail(diagnostics, slot.location, "machine stack slot has an invalid address home");
         }
         if ((slot.kind == StackSlotKind::CalleeSave) != slot.saved_register.has_value() ||
             (slot.saved_register &&

@@ -339,7 +339,7 @@ ABIs:
 | `x32` | `x` on 32-bit triples | Cross ABI with 32-bit registers; needs a 32-bit triple. |
 | `x64` | `x` on `mips64` triples | Cross ABI with 64-bit registers and the triple's address width; needs MIPS III or later. |
 | `o32` | `32`, `abi32` | The standard 32-bit C ABI. |
-| `eabi32` | `eabi`, `eabi-32` | The embedded ABI used by the PSP toolchain. A single-precision FPU with odd single-precision registers, such as Allegrex, passes `f32` arguments in consecutive registers from `f12`; other FPUs pass each in an even register, as GCC does. |
+| `eabi32` | `eabi`, `eabi-32` | The embedded ABI used by the PSP toolchain. A single-precision FPU with odd single-precision registers, such as Allegrex, passes `f32` arguments in consecutive registers from `f12`; other FPUs pass each in an even register, as GCC does. A record or array argument of more than 32 bits passes by reference; as in GCC's EABI, the callee copies a named one, so the caller may pass the address of the argument's own object. |
 | `n64` | `64`, `abi64` | The standard 64-bit C ABI; needs a `mips64` triple. |
 
 `x` names `x64` on `mips64` and `mips64el` triples and `x32` on the others.
@@ -1010,8 +1010,10 @@ and `clo` are SPECIAL functions 0x16 and 0x17, not the MIPS32 encodings.
   does not check subscripts of pointers or `out` and `inout` channels.
 - `-g` gives variables locations only where one home holds them for the
   whole function: frame slots (on Mach-O only in functions whose frame is
-  set up at entry), parameters that the register allocator does not assign,
-  register-bound objects, and global objects. Values kept in registers by
+  set up at entry), a returned record that is built in the caller's memory
+  (through the home of the hidden result pointer), parameters that the
+  register allocator does not assign, register-bound objects, and global
+  objects. Values kept in registers by
   the optimizer, the parameters and locals of inlined calls, the pointer
   through which an `out` or `inout` parameter is copied back, typedef names,
   lexical scopes, thread-local objects, and big-endian bit-fields are not

@@ -90,6 +90,7 @@ constexpr unsigned ut_compile = 0x01;
 constexpr unsigned inl_inlined = 0x01;
 constexpr unsigned lang_c_plus_plus_14 = 0x21;
 constexpr unsigned op_addr = 0x03;
+constexpr unsigned op_deref = 0x06;
 constexpr unsigned op_reg0 = 0x50;
 constexpr unsigned op_breg0 = 0x70;
 constexpr unsigned op_fbreg = 0x91;
@@ -744,8 +745,8 @@ void DebugInfo::row(std::ostream& output, SourceLocation location,
 }
 
 void DebugInfo::slot_home(std::uint32_t slot, std::string name, unsigned reg,
-                          std::int64_t offset, bool in_register) {
-    homes_[slot] = {std::move(name), reg, offset, in_register};
+                          std::int64_t offset, bool in_register, bool indirect) {
+    homes_[slot] = {std::move(name), reg, offset, in_register, indirect};
 }
 
 void DebugInfo::parameter_home(std::uint64_t index, unsigned reg,
@@ -820,6 +821,7 @@ std::string DebugInfo::finish(std::string assembly) {
             bytes.push_back(static_cast<std::uint8_t>(dw::op_breg0 + home.reg));
             append_sleb(bytes, home.offset);
         }
+        if (home.indirect) bytes.push_back(static_cast<std::uint8_t>(dw::op_deref));
         die.attributes.push_back({dw::at_location, dw::form_exprloc, expression(bytes)});
     };
     const auto add_home = [&](Die& die, const Function& function,

@@ -2012,7 +2012,7 @@ private:
                      "forbids_features", "merge_banks", "member_banks",
                      "members", "padding_bank",
                      "require_natural_alignment", "uniform_members",
-                     "max_members"})) {
+                     "max_members", "copy"})) {
                 return std::nullopt;
             }
             AbiRule rule;
@@ -2212,6 +2212,23 @@ private:
                 if (!parsed) return std::nullopt;
                 rule.failure_override = true;
                 rule.failure = *parsed;
+            }
+            // Who copies an argument that the rule passes by reference.
+            if (const auto found = block.properties.find("copy");
+                found != block.properties.end()) {
+                const auto copy = text_property(block.properties, "copy");
+                if (!copy || (*copy != "caller" && *copy != "callee")) {
+                    fail(found->second.line,
+                         "ABI rule copy must be \"caller\" or \"callee\"");
+                    return std::nullopt;
+                }
+                if (rule.action != AbiRuleAction::Indirect || rule.results) {
+                    fail(found->second.line,
+                         "ABI rule copy applies only to an \"indirect\" rule "
+                         "for arguments");
+                    return std::nullopt;
+                }
+                rule.callee_copies = *copy == "callee";
             }
             result.rules.push_back(std::move(rule));
         }

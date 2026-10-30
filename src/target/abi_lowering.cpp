@@ -21,6 +21,8 @@ struct PieceRequest {
     AbiExtensionKind extension{AbiExtensionKind::None};
     // The kind of the value that the piece carries part of.
     ScalarKind kind{ScalarKind::Integer};
+    // An indirect piece whose callee copies the value it addresses.
+    bool callee_copies{};
 };
 
 struct LoweredValue {
@@ -489,7 +491,7 @@ std::optional<LoweredValue> lower_value(const AbiEntry& abi,
                 {bank, offset,
                  static_cast<std::uint16_t>(abi.address_bits),
                  static_cast<std::uint16_t>(bank->register_bits), chunk,
-                 AbiExtensionKind::None, ScalarKind::Pointer});
+                 AbiExtensionKind::None, ScalarKind::Pointer, rule->callee_copies});
         }
         break;
     }
@@ -516,7 +518,8 @@ ValuePiece register_piece(std::string reg,
     return {{LocationKind::Register, std::move(reg), 0},
             static_cast<std::uint16_t>(request.value_bit_offset),
             request.value_bits, request.carrier_bits,
-            request.indirect_value_bits, request.extension};
+            request.indirect_value_bits, request.extension,
+            request.callee_copies};
 }
 
 ValuePiece stack_piece(std::size_t offset,
@@ -524,7 +527,8 @@ ValuePiece stack_piece(std::size_t offset,
     return {{LocationKind::Stack, {}, offset},
             static_cast<std::uint16_t>(request.value_bit_offset),
             request.value_bits, request.carrier_bits,
-            request.indirect_value_bits, AbiExtensionKind::None};
+            request.indirect_value_bits, AbiExtensionKind::None,
+            request.callee_copies};
 }
 
 AbiRegisterFailure failure_policy(const AbiEntry& abi,

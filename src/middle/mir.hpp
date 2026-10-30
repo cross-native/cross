@@ -173,6 +173,11 @@ struct CallArgument {
     std::optional<SlotId> cell;
     hir::TypeId type;
     bool unnamed{};
+    // `value` is the address of the record argument, which the call reads
+    // as it starts, at `memory_alignment` (zero: the record's natural
+    // alignment). Created after optimization, for the targets.
+    bool in_memory{};
+    unsigned memory_alignment{};
 };
 
 struct PatchSink {
@@ -207,6 +212,8 @@ struct ManagedValue {
     std::uint64_t integer_high{};
     std::uint32_t parameter_index{};
     AbiStateId variadic_state;
+    // The slot that a slot operation accesses. A call's slot receives its
+    // record result, which the call's value then does not carry.
     std::optional<SlotId> slot;
     // A bit-field access uses a carrier load/store, but its source-semantic
     // access covers only the named field.
@@ -284,6 +291,10 @@ struct ManagedSlot {
     // An automatic object that a source declaration defines, whose reads the
     // assignment proof checks.
     bool declared{};
+    // The function's record result, which only SlotAddress values address:
+    // the caller's result memory when the ABI passes one hidden pointer to
+    // all of it, and otherwise a frame object that the return reads.
+    bool result{};
 };
 
 enum class EffectKind { Entry, Phi, Operation };
@@ -313,6 +324,10 @@ struct ManagedTerminator {
     std::vector<BlockId> successors;
     EffectId effect;
     std::optional<InlineSiteId> inline_site{};
+    // A return whose `value` is the address of the record it returns, which
+    // it reads at `memory_alignment` (zero: natural alignment).
+    bool in_memory{};
+    unsigned memory_alignment{};
 };
 
 struct ManagedBlock {

@@ -1109,12 +1109,24 @@ abi "eabi32" {
         applies_to = ["arguments"];
     }
 
+    # As in GCC's EABI, the callee copies a named argument passed by
+    # reference, so the caller may pass the address of the argument's own
+    # object; an unnamed one is the caller's copy.
     rule "aggregate-argument-reference" {
         match = ["pair", "aggregate", "array"];
         action = "indirect";
         bank = "integer";
         min_bits = 33;
-        applies_to = ["arguments"];
+        copy = "callee";
+        applies_to = ["fixed_arguments"];
+    }
+
+    rule "aggregate-variadic-reference" {
+        match = ["pair", "aggregate", "array"];
+        action = "indirect";
+        bank = "integer";
+        min_bits = 33;
+        applies_to = ["variadic_arguments"];
     }
 
     rule "small-aggregate-result" {

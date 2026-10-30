@@ -17,5 +17,14 @@ static i32 doubled(i32 x) {
 
 global i32 entry(in i32 seed) {
     i32 total = twice(seed);
-    return doubled(total);
+    return doubled(total) + (i32)made((u32)total).v[1];
+}
+
+struct block { u32 v[16]; };
+
+// The result lives in the caller's memory, which the hidden pointer addresses.
+[[noinline]] global struct block made(in u32 x) {
+    struct block r = {};
+    r.v[1] = x * 3u32;
+    return r;
 }

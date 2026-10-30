@@ -106,6 +106,10 @@ struct ValuePiece {
     // Defined physical-register bits above carrier_bits. Stack pieces always
     // use None because memory stores only the carrier itself.
     AbiExtensionKind extension{AbiExtensionKind::None};
+    // An indirect argument piece whose rule leaves the copy to the callee:
+    // the caller may address the argument's own object, which the callee
+    // must not modify. Otherwise the callee owns the memory it addresses.
+    bool callee_copies{};
 };
 
 struct ArgumentAssignment {
