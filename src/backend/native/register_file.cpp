@@ -15,6 +15,13 @@ bool CallPreservation::preserves(RegisterCandidate candidate, unsigned bits) con
     }
     return true;
 }
+DenseSet CallPreservation::required_saves(const CallPreservation& callee) const {
+    DenseSet result(preserved_bits.size());
+    for (std::size_t unit = 0; unit < preserved_bits.size(); ++unit) {
+        if (preserved_bits[unit] > callee.preserved_bits[unit]) result.insert(unit);
+    }
+    return result;
+}
 std::optional<std::uint16_t> RegisterFile::class_for(
     machine::VirtualRegisterClass kind, unsigned bits) const {
     for (const auto& rule : class_rules) {
@@ -66,7 +73,7 @@ CallPreservation call_preservation(const RegisterFile& file, const TargetInfo& t
     const AbiEntry& abi, bool pic, const RegisterIdentity& identity) {
     CallPreservation result;
     for (const auto& unit : file.units) {
-        const auto bits = unit.register_class == "integer" && !unit.compiler_owned && unit.writable
+        const auto bits = unit.register_class == "integer" && unit.writable
             ? preserved_integer_bits(abi, unit.bits) : unit.bits;
         result.preserved_bits.push_back(static_cast<std::uint16_t>(bits));
     }

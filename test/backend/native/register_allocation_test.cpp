@@ -448,7 +448,11 @@ bool parallel_verifier_test() {
 
 bool preservation_test() {
     native::CallPreservation p{{64, 32, 0, 64}};
-    return expect(p.preserves({0}, 64) && !p.preserves({1}, 64) &&
+    const native::CallPreservation callee{{32, 32, 64, 0}};
+    const auto saves = p.required_saves(callee);
+    return expect(saves.contains(0) && !saves.contains(1) &&
+                  !saves.contains(2) && saves.contains(3), "stronger contracts save the difference") &&
+           expect(p.preserves({0}, 64) && !p.preserves({1}, 64) &&
                   p.preserves({1}, 32) && !p.preserves({2}, 64), "preserved view widths");
 }
 }

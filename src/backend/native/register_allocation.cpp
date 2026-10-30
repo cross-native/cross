@@ -676,9 +676,10 @@ void Allocator::finish() {
         }
     }
     function_.callee_saved_registers.clear();
+    const auto saves = own_.required_saves(kept);
     for (std::size_t unit = 0; unit < file_.units.size(); ++unit) {
         const auto bits = own_.preserved_bits[unit];
-        if (kept.preserved_bits[unit] < bits) {
+        if (saves.contains(unit)) {
             machine::StackSlot save;
             save.id = {static_cast<std::uint32_t>(function_.stack_slots.size())};
             save.kind = machine::StackSlotKind::CalleeSave;

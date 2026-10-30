@@ -3841,6 +3841,66 @@ private:
         return changed;
     }
 
+    machine::PhysicalRegisterId save_register_identity(machine::PhysicalRegisterId physical) const {
+        if (physical.value > fpr_physical_base &&
+            physical.value < fpr_physical_base + fpr_names.size() &&
+            (physical.value - fpr_physical_base) % 2U != 0 &&
+            subtarget_.has_feature(Feature::Mips2) &&
+            !subtarget_.has_feature(Feature::Fp64) &&
+            !subtarget_.has_feature(Feature::SingleFloat)) {
+            --physical.value;
+        }
+        return physical;
+    }
+
+    bool save_register(machine::Function& function, machine::PhysicalRegisterId physical) {
+        physical = save_register_identity(physical);
+        if (std::find(function.callee_saved_registers.begin(),
+                      function.callee_saved_registers.end(), physical) !=
+            function.callee_saved_registers.end()) return false;
+        const auto floating_name = fpr_name(physical);
+        const auto name = floating_name.empty() ? gpr_name(physical) : floating_name;
+        machine::StackSlot save;
+        save.id = {static_cast<std::uint32_t>(function.stack_slots.size())};
+        save.kind = machine::StackSlotKind::CalleeSave;
+        save.size = !floating_name.empty()
+            ? subtarget_.has_feature(Feature::Fp64) ||
+                      (subtarget_.has_feature(Feature::Mips2) &&
+                       !subtarget_.has_feature(Feature::SingleFloat)) ? 8U : 4U
+            : subtarget_.has_feature(Feature::Mips3) ? 8U : 4U;
+        save.saved_register = machine::Register::physical_register(
+            physical, {static_cast<std::uint16_t>(save.size * 8U)});
+        save.alignment = save.size;
+        save.location = function.location;
+        save.name = "$callee.save." + std::string(name);
+        function.stack_slots.push_back(std::move(save));
+        function.callee_saved_registers.push_back(physical);
+        return true;
+    }
+
+    bool preserve_call_registers(machine::Function& function) {
+        if (naked_ || function.frame.elide_incoming_saves) return false;
+        const auto file = register_file(function);
+        auto own = native::call_preservation(file, subtarget_.target(),
+            *abi_model(function.abi), pic_ != PicModel::None, physical_register_id);
+        // The frame lowering preserves the stack and frame pointers.
+        own.preserved_bits[29] = own.preserved_bits[30] = 0;
+        for (const auto& name : hir_.function(function.source).clobbers) {
+            if (auto id = physical_register_id(name)) own.preserved_bits[id->value] = 0;
+        }
+        native::DenseSet saves(file.units.size());
+        for (const auto& block : function.blocks) for (const auto& instruction : block.instructions) {
+            if (instruction.kind == machine::InstructionKind::Call) {
+                saves.unite(own.required_saves(native::instruction_preservation(file, instruction)));
+            }
+        }
+        bool changed = false;
+        saves.each([&](std::size_t unit) {
+            changed |= save_register(function, {static_cast<std::uint32_t>(unit)});
+        });
+        return changed;
+    }
+
     bool allocate_registers(machine::Function& function) {
         const auto& entity = hir_.function(function.source);
         if (!options_.register_allocation && !naked_) {
@@ -3848,14 +3908,7 @@ private:
             bool changed = false;
             std::unordered_set<std::uint32_t> saved;
             const auto add_save = [&](machine::PhysicalRegisterId physical) {
-                if (physical.value > fpr_physical_base &&
-                    physical.value < fpr_physical_base + fpr_names.size() &&
-                    (physical.value - fpr_physical_base) % 2U != 0 &&
-                    subtarget_.has_feature(Feature::Mips2) &&
-                    !subtarget_.has_feature(Feature::Fp64) &&
-                    !subtarget_.has_feature(Feature::SingleFloat)) {
-                    --physical.value;
-                }
+                physical = save_register_identity(physical);
                 const auto integer_name = gpr_name(physical);
                 const auto floating_name = fpr_name(physical);
                 const auto name = floating_name.empty() ? integer_name
@@ -3866,28 +3919,7 @@ private:
                         name) != abi->call_clobbers.end())) {
                     return;
                 }
-                function.callee_saved_registers.push_back(physical);
-                changed = true;
-                machine::StackSlot save;
-                save.id = {static_cast<std::uint32_t>(
-                    function.stack_slots.size())};
-                save.kind = machine::StackSlotKind::CalleeSave;
-                save.size = !floating_name.empty()
-                                ? subtarget_.has_feature(Feature::Fp64) ||
-                                          (subtarget_.has_feature(Feature::Mips2) &&
-                                           !subtarget_.has_feature(Feature::SingleFloat))
-                                      ? 8U
-                                      : 4U
-                            : subtarget_.has_feature(Feature::Mips3) ? 8U
-                                                                    : 4U;
-                save.saved_register = machine::Register::physical_register(
-                    physical,
-                    machine::IntegerMode{static_cast<std::uint16_t>(
-                        save.size * 8U)});
-                save.alignment = save.size;
-                save.location = function.location;
-                save.name = "$callee.save." + std::string(name);
-                function.stack_slots.push_back(std::move(save));
+                changed |= save_register(function, physical);
             };
             for (const auto& block : function.blocks) {
                 for (const auto& instruction : block.instructions) {
@@ -5507,14 +5539,7 @@ private:
             // A naked function's contract is the programmer's: it saves
             // nothing.
             if (naked_) return;
-            if (physical.value > fpr_physical_base &&
-                physical.value < fpr_physical_base + fpr_names.size() &&
-                (physical.value - fpr_physical_base) % 2U != 0 &&
-                subtarget_.has_feature(Feature::Mips2) &&
-                !subtarget_.has_feature(Feature::Fp64) &&
-                !subtarget_.has_feature(Feature::SingleFloat)) {
-                --physical.value;
-            }
+            physical = save_register_identity(physical);
             const auto integer_name = gpr_name(physical);
             const auto floating_name = fpr_name(physical);
             // Any GPR the function's ABI preserves, including gp when a
@@ -5528,28 +5553,7 @@ private:
                 !saved.insert(physical.value).second) {
                 return;
             }
-            function.callee_saved_registers.push_back(physical);
-            changed = true;
-            machine::StackSlot save;
-            save.id = {static_cast<std::uint32_t>(
-                function.stack_slots.size())};
-            save.kind = machine::StackSlotKind::CalleeSave;
-            save.size = preserved_floating
-                            ? subtarget_.has_feature(Feature::Fp64) ||
-                                      (subtarget_.has_feature(Feature::Mips2) &&
-                                       !subtarget_.has_feature(Feature::SingleFloat))
-                                  ? 8U
-                                  : 4U
-                        : subtarget_.has_feature(Feature::Mips3) ? 8U : 4U;
-            save.saved_register = machine::Register::physical_register(
-                physical, machine::IntegerMode{static_cast<std::uint16_t>(
-                              save.size * 8U)});
-            save.alignment = save.size;
-            save.location = function.location;
-            save.name = "$callee.save." +
-                std::string(preserved_floating ? floating_name
-                                               : integer_name);
-            function.stack_slots.push_back(std::move(save));
+            changed |= save_register(function, physical);
         };
         // An f64 whose words pass between its FPR pair and GPRs through
         // memory keeps its home as the transfer cell.
@@ -11681,7 +11685,8 @@ private:
             {{LoweringPass::AllocateRegisters}, Stage::RegisterAllocation,
               "allocate-registers"},
             [this](machine::Function& function) {
-                return allocate_scheduled_registers(function);
+                const auto changed = allocate_scheduled_registers(function);
+                return preserve_call_registers(function) || changed;
             });
         passes.add(
             {{LoweringPass::DuplicateBranchBlocks},

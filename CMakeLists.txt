@@ -2525,6 +2525,27 @@ if(BUILD_TESTING)
             endforeach()
         endforeach()
     endforeach()
+    foreach(endian big little)
+        string(SUBSTRING ${endian} 0 1 endian_letter)
+        foreach(mode O0 O2 O3 Os Oz no_ra)
+            set(flags -${mode})
+            if(mode STREQUAL "no_ra")
+                set(flags "-O2;-fno-register-allocation")
+            endif()
+            set(name cross_mips_preservation_bridge_${endian_letter}_${mode})
+            add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/preservation_bridge.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/target/mips/preservation_bridge_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-preservation-bridge-${endian_letter}-${mode}
+                -DMIPS_CPUS=vr4300 -DMIPS_ENDIANS=${endian_letter}
+                -DMIPS_SINGLE_CASE=ON -DEXPECTED=P "-DCC_FLAGS=${flags}"
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+            set_tests_properties(${name} PROPERTIES
+                LABELS "check.runtime;arch.mips;backend.native;feature.abi;feature.register_allocation;profile.x64;isa.vr4300;endian.${endian};opt.${mode}"
+                SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        endforeach()
+    endforeach()
     # Variadic calls and definitions: o32 and x32 on MIPS III and MIPS I CPUs,
     # x64 with 32-bit addresses on MIPS III, o32 interoperation with a
     # Clang-compiled C reference, and x64 with 64-bit addresses on MIPS64.

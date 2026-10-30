@@ -30,6 +30,7 @@ struct ClassRule {
 struct CallPreservation {
     std::vector<std::uint16_t> preserved_bits;
     [[nodiscard]] bool preserves(RegisterCandidate candidate, unsigned bits) const;
+    [[nodiscard]] DenseSet required_saves(const CallPreservation& callee) const;
 };
 struct RegisterFile {
     // Indexed by target physical identity; gaps have zero bits.
