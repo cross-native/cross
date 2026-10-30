@@ -3,6 +3,7 @@
 
 #include "backend/native/machine_transform.hpp"
 
+#include "backend/native/machine_liveness.hpp"
 #include "common/control_flow.hpp"
 
 #include <algorithm>
@@ -471,62 +472,11 @@ PressurePoints pressure_points(const machine::Function& function,
                value.id < bank_of.size() && bank_of[value.id].has_value();
     };
     using LiveSet = std::unordered_set<std::uint32_t>;
-    std::vector<LiveSet> uses(count), defs(count), live_in(count),
-        live_out(count);
-    // Values each block's PHIs take from a predecessor, by predecessor.
-    std::vector<std::unordered_map<std::uint32_t, LiveSet>> edge_uses(count);
-    for (std::uint32_t block = 0; block < count; ++block) {
-        for (const auto& instruction : function.blocks[block].instructions) {
-            if (policy.is_phi(instruction)) {
-                for (std::size_t index = 0;
-                     index + 1 < instruction.operands.size(); index += 2) {
-                    const auto* from = std::get_if<machine::BlockOperand>(
-                        &instruction.operands[index]);
-                    const auto* value = std::get_if<machine::RegisterOperand>(
-                        &instruction.operands[index + 1]);
-                    if (from && value && tracked(value->value)) {
-                        edge_uses[block][from->target.value].insert(
-                            value->value.id);
-                    }
-                }
-            } else {
-                for (const auto& use : instruction.uses) {
-                    if (tracked(use) && !defs[block].contains(use.id)) {
-                        uses[block].insert(use.id);
-                    }
-                }
-            }
-            for (const auto& definition : instruction.defs) {
-                if (tracked(definition)) defs[block].insert(definition.id);
-            }
-        }
-    }
-    bool changed = true;
-    while (changed) {
-        changed = false;
-        for (std::uint32_t block = static_cast<std::uint32_t>(count);
-             block-- > 0;) {
-            LiveSet out;
-            for (const auto successor : function.blocks[block].successors) {
-                if (successor.value >= count) continue;
-                out.insert(live_in[successor.value].begin(),
-                           live_in[successor.value].end());
-                const auto& from = edge_uses[successor.value];
-                if (const auto found = from.find(block); found != from.end()) {
-                    out.insert(found->second.begin(), found->second.end());
-                }
-            }
-            LiveSet in = uses[block];
-            for (const auto id : out) {
-                if (!defs[block].contains(id)) in.insert(id);
-            }
-            if (out != live_out[block] || in != live_in[block]) {
-                live_out[block] = std::move(out);
-                live_in[block] = std::move(in);
-                changed = true;
-            }
-        }
-    }
+    const auto liveness = compute_liveness(function, bank_of.size(),
+        [&](machine::Register value) -> std::optional<std::size_t> {
+            return tracked(value) ? std::optional<std::size_t>(value.id)
+                                  : std::nullopt;
+        }, policy.is_phi);
     PressurePoints points;
     for (const auto id : tracked_ids) points.live[id];
     const auto record = [&](std::uint32_t block,
@@ -548,7 +498,10 @@ PressurePoints pressure_points(const machine::Function& function,
         }
     };
     for (std::uint32_t block = 0; block < count; ++block) {
-        auto live = live_out[block];
+        LiveSet live;
+        liveness.blocks[block].out.each([&](std::size_t id) {
+            live.insert(static_cast<std::uint32_t>(id));
+        });
         std::vector<unsigned> current(banks);
         for (const auto id : live) ++current[*bank_of[id]];
         points.first.push_back(points.counts.size());

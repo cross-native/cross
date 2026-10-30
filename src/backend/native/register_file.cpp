@@ -9,7 +9,11 @@
 namespace cross::native {
 
 bool CallPreservation::preserves(RegisterCandidate candidate, unsigned bits) const {
-    return preserved_bits[candidate.first] >= bits;
+    const auto unit_bits = (bits + candidate.count - 1U) / candidate.count;
+    for (unsigned unit = candidate.first; unit < candidate.first + unsigned(candidate.count); ++unit) {
+        if (preserved_bits[unit] < unit_bits) return false;
+    }
+    return true;
 }
 std::optional<std::uint16_t> RegisterFile::class_for(
     machine::VirtualRegisterClass kind, unsigned bits) const {
@@ -26,8 +30,12 @@ DenseSet RegisterFile::candidate_units(RegisterCandidate candidate) const {
     return result;
 }
 bool RegisterFile::available(RegisterCandidate candidate) const {
-    return candidate.first < units.size() && units[candidate.first].bits &&
-        !reserved.contains(candidate.first);
+    if (candidate.first + unsigned(candidate.count) > units.size()) return false;
+    bool result = true;
+    each_unit(candidate, [&](unsigned unit) {
+        result &= units[unit].bits && !reserved.contains(unit);
+    });
+    return result;
 }
 
 RegisterFile build_register_file(const TargetInfo& target, const CompilerOptions& options,

@@ -197,7 +197,9 @@ AllocationProblem build_allocation_problem(const machine::Function& function,
                     } else if (virtual_reg(reg)) {
                         std::erase_if(result.values[reg.id].candidates, [&](auto color) {
                             if (constraint.kind == Constraint::Kind::Fixed) return color.first != constraint.unit.value;
-                            return !file.subsets[constraint.subset].contains(color.first);
+                            auto outside = file.candidate_units(color);
+                            outside.subtract(file.subsets[constraint.subset]);
+                            return outside.count() != 0;
                         });
                     }
                 }
@@ -230,15 +232,17 @@ std::size_t color_registers(machine::Function& function, const RegisterFile& fil
     DenseSet saves(file.units.size());
     const auto legal = [&](std::uint32_t id, RegisterCandidate color) {
         const auto& value = problem.values[id];
-        return file.available(color) && !value.forbidden.contains(color.first) &&
-            !blocked[id].contains(color.first) &&
+        return file.available(color) && !file.intersects(value.forbidden, color) &&
+            !file.intersects(blocked[id], color) &&
             std::find(value.candidates.begin(), value.candidates.end(), color) != value.candidates.end();
     };
     const auto assign = [&](std::uint32_t id, RegisterCandidate color) {
         assigned[id] = color;
         function.virtual_register_assignments[id] = machine::PhysicalRegisterId{color.first};
-        for (auto neighbor : problem.values[id].neighbors) blocked[neighbor].insert(color.first);
-        if (own.preserved_bits[color.first]) saves.insert(color.first);
+        for (auto neighbor : problem.values[id].neighbors) file.insert_units(blocked[neighbor], color);
+        file.each_unit(color, [&](unsigned unit) {
+            if (own.preserved_bits[unit]) saves.insert(unit);
+        });
     };
     for (auto id : order) {
         const auto& value = problem.values[id];
@@ -254,9 +258,11 @@ std::size_t color_registers(machine::Function& function, const RegisterFile& fil
                 else if (!assigned[partner] && !legal(partner, color)) ++backedge_cost;
             }
             unsigned save = 0;
-            if (own.preserved_bits[color.first] && !saves.contains(color.first)) {
-                save = policy.save_cost ? policy.save_cost(saves, color.first) : 1;
-            }
+            file.each_unit(color, [&](unsigned unit) {
+                if (own.preserved_bits[unit] && !saves.contains(unit)) {
+                    save += policy.save_cost ? policy.save_cost(saves, static_cast<std::uint16_t>(unit)) : 1;
+                }
+            });
             return std::tuple{!allowed, split != 0, affinity_cost, backedge_cost, save};
         };
         using Rank = decltype(rank(RegisterCandidate{}));

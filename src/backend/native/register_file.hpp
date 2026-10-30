@@ -16,6 +16,7 @@ struct RegisterUnit {
 };
 struct RegisterCandidate {
     std::uint16_t first{};
+    std::uint16_t count{1};
     friend bool operator==(RegisterCandidate, RegisterCandidate) = default;
 };
 struct RegisterClass {
@@ -40,16 +41,20 @@ struct RegisterFile {
     [[nodiscard]] std::optional<std::uint16_t> class_for(
         machine::VirtualRegisterClass kind, unsigned bits) const;
     template <typename Visitor> void each_unit(RegisterCandidate candidate, Visitor&& visitor) const {
-        visitor(candidate.first);
+        for (unsigned unit = candidate.first; unit < candidate.first + unsigned(candidate.count); ++unit) {
+            visitor(unit);
+        }
     }
     [[nodiscard]] bool intersects(const DenseSet& set, RegisterCandidate candidate) const {
-        return set.contains(candidate.first);
+        bool found = false;
+        each_unit(candidate, [&](unsigned unit) { found |= set.contains(unit); });
+        return found;
     }
     void insert_units(DenseSet& set, RegisterCandidate candidate) const {
-        set.insert(candidate.first);
+        each_unit(candidate, [&](unsigned unit) { set.insert(unit); });
     }
     [[nodiscard]] bool overlaps(RegisterCandidate a, RegisterCandidate b) const {
-        return a == b;
+        return a.first < b.first + b.count && b.first < a.first + a.count;
     }
     [[nodiscard]] DenseSet candidate_units(RegisterCandidate candidate) const;
     [[nodiscard]] bool available(RegisterCandidate candidate) const;

@@ -5,8 +5,10 @@
 
 #include "backend/native/debug_info.hpp"
 #include "backend/native/frame_cfi.hpp"
+#include "backend/native/machine_liveness.hpp"
 #include "backend/native/machine_pass.hpp"
 #include "backend/native/machine_transform.hpp"
+#include "backend/native/register_file.hpp"
 #include "common/control_flow.hpp"
 #include "model/model.hpp"
 #include "middle/mir_analysis.hpp"
@@ -2701,6 +2703,25 @@ private:
                 }
             }
             append_clobbers(callee.clobbers);
+            const unsigned register_bits =
+                subtarget_.has_feature(Feature::Mips3) ? 64U : 32U;
+            const auto* abi = entity
+                ? managed_abi_model(hir_, *entity, subtarget_, options_)
+                : abi_model(callee.abi);
+            const auto preserved_bits = abi
+                ? preserved_integer_bits(*abi, register_bits) : register_bits;
+            if (preserved_bits < register_bits) {
+                for (std::uint32_t id = 1; id < fpr_physical_base; ++id) {
+                    if (std::none_of(result.clobbers.begin(), result.clobbers.end(),
+                                     [&](const machine::Register& clobber) {
+                                         return clobber.id == id;
+                                     })) {
+                        result.call_preserved_views.push_back(
+                            machine::Register::physical_register({id},
+                                {static_cast<std::uint16_t>(preserved_bits)}));
+                    }
+                }
+            }
             result.has_side_effects = true;
             return result;
         }
@@ -3343,22 +3364,6 @@ private:
         }
     }
 
-    // A call preserves only as many low bits of the GPRs it does not clobber
-    // as its ABI's narrowest integer bank has: 32 under o32 and x32, even
-    // on a MIPS III CPU whose GPRs have 64.
-    unsigned call_preserved_gpr_bits(const machine::Instruction& call) const {
-        const unsigned register_bits =
-            subtarget_.has_feature(Feature::Mips3) ? 64U : 32U;
-        const auto signature = hir::call_signature(
-            hir_, call.direct_callee, call.call_signature);
-        const auto* abi = call.direct_callee
-            ? managed_abi_model(hir_, hir_.function(*call.direct_callee),
-                                subtarget_, options_)
-            : signature ? abi_model(signature->abi) : nullptr;
-        return abi ? preserved_integer_bits(*abi, register_bits)
-                   : register_bits;
-    }
-
     // The GPR colors of `function`'s values, preferred first.
     std::vector<machine::PhysicalRegisterId> allocatable_gprs(
         const machine::Function& function) const {
@@ -3469,6 +3474,36 @@ private:
                                      fpr_name(color));
         });
         return floating_colors;
+    }
+
+    native::RegisterFile register_file(const machine::Function& function) const {
+        auto file = native::build_register_file(subtarget_.target(), options_,
+            *abi_model(function.abi), physical_register_id);
+        const std::uint16_t gpr_bits = subtarget_.has_feature(Feature::Mips3) ? 64 : 32;
+        const std::uint16_t fpr_bits = subtarget_.has_feature(Feature::Fp64) ? 64 : 32;
+        for (auto& unit : file.units) {
+            unit.bits = unit.id.value < fpr_physical_base ? gpr_bits : fpr_bits;
+        }
+        file.classes.resize(3);
+        for (const auto color : allocatable_gprs(function)) {
+            file.classes[0].order.push_back({static_cast<std::uint16_t>(color.value)});
+        }
+        for (const auto color : allocatable_fprs()) {
+            const auto first = static_cast<std::uint16_t>(color.value);
+            file.classes[1].order.push_back({first});
+            if (!paired_fprs(subtarget_) || first % 2U == 0) {
+                file.classes[2].order.push_back({first,
+                    static_cast<std::uint16_t>(paired_fprs(subtarget_) ? 2 : 1)});
+            }
+        }
+        file.class_rules.push_back({machine::VirtualRegisterClass::Integer, 1, gpr_bits, 0});
+        if (colorable_floating(subtarget_, 32)) {
+            file.class_rules.push_back({machine::VirtualRegisterClass::Floating, 32, 32, 1});
+        }
+        if (colorable_floating(subtarget_, 64)) {
+            file.class_rules.push_back({machine::VirtualRegisterClass::Floating, 64, 64, 2});
+        }
+        return file;
     }
 
     // Odd FPRs take values where the FPU register model names odd single
@@ -3872,20 +3907,12 @@ private:
         const auto count = function.virtual_registers.size();
         if (count == 0) return false;
 
+        const auto file = register_file(function);
         std::vector<bool> eligible(count);
         std::vector<unsigned> use_count(count);
         for (std::size_t id = 0; id < count; ++id) {
-            const auto register_class =
-                function.virtual_register_classes[id];
-            const bool integer =
-                register_class == machine::VirtualRegisterClass::Integer &&
-                (function.virtual_registers[id].bits <= 32 ||
-                 subtarget_.has_feature(Feature::Mips3));
-            const bool floating =
-                register_class == machine::VirtualRegisterClass::Floating &&
-                colorable_floating(subtarget_,
-                                   function.virtual_registers[id].bits);
-            eligible[id] = integer || floating;
+            eligible[id] = file.class_for(function.virtual_register_classes[id],
+                                          function.virtual_registers[id].bits).has_value();
         }
         const auto virtual_id = [&](const machine::Register& value)
             -> std::optional<std::uint32_t> {
@@ -3917,78 +3944,16 @@ private:
 
         using LiveSet = std::unordered_set<std::uint32_t>;
         const auto block_count = function.blocks.size();
-        std::vector<LiveSet> block_uses(block_count), block_defs(block_count);
-        std::vector<std::unordered_map<std::uint32_t, LiveSet>>
-            phi_edge_uses(block_count);
+        const auto liveness = native::virtual_liveness(function, phi_instruction);
         std::vector<LiveSet> live_in(block_count), live_out(block_count);
         for (const auto& block : function.blocks) {
-            if (block.id.value >= block_count) continue;
-            auto& uses = block_uses[block.id.value];
-            auto& defs = block_defs[block.id.value];
-            for (const auto& instruction : block.instructions) {
-                if (instruction.opcode == Opcode::Phi) {
-                    for (std::size_t index = 0;
-                         index + 1 < instruction.operands.size(); index += 2) {
-                        const auto* predecessor =
-                            std::get_if<machine::BlockOperand>(
-                                &instruction.operands[index]);
-                        const auto* incoming =
-                            std::get_if<machine::RegisterOperand>(
-                                &instruction.operands[index + 1]);
-                        if (!predecessor || !incoming) continue;
-                        if (const auto id = virtual_id(incoming->value)) {
-                            phi_edge_uses[block.id.value]
-                                         [predecessor->target.value]
-                                             .insert(*id);
-                        }
-                    }
-                } else {
-                    for (const auto& use : instruction.uses) {
-                        if (const auto id = virtual_id(use);
-                            id && !defs.contains(*id)) {
-                            uses.insert(*id);
-                        }
-                    }
-                }
-                for (const auto& definition : instruction.defs) {
-                    if (const auto id = virtual_id(definition)) {
-                        defs.insert(*id);
-                    }
-                }
-            }
-        }
-        bool liveness_changed = true;
-        while (liveness_changed) {
-            liveness_changed = false;
-            for (auto item = function.layout.rbegin();
-                 item != function.layout.rend(); ++item) {
-                if (item->value >= block_count) continue;
-                const auto& block = function.blocks[item->value];
-                LiveSet next_out;
-                for (const auto successor : block.successors) {
-                    if (successor.value >= block_count) continue;
-                    next_out.insert(live_in[successor.value].begin(),
-                                    live_in[successor.value].end());
-                    const auto edge =
-                        phi_edge_uses[successor.value].find(block.id.value);
-                    if (edge != phi_edge_uses[successor.value].end()) {
-                        next_out.insert(edge->second.begin(),
-                                        edge->second.end());
-                    }
-                }
-                LiveSet next_in = block_uses[item->value];
-                for (const auto id : next_out) {
-                    if (!block_defs[item->value].contains(id)) {
-                        next_in.insert(id);
-                    }
-                }
-                if (next_out != live_out[item->value] ||
-                    next_in != live_in[item->value]) {
-                    live_out[item->value] = std::move(next_out);
-                    live_in[item->value] = std::move(next_in);
-                    liveness_changed = true;
-                }
-            }
+            const auto& live = liveness.blocks[liveness.index(block.id)];
+            live.in.each([&](std::size_t id) {
+                live_in[block.id.value].insert(static_cast<std::uint32_t>(id));
+            });
+            live.out.each([&](std::size_t id) {
+                live_out[block.id.value].insert(static_cast<std::uint32_t>(id));
+            });
         }
 
         // Record the physical colors each live range may not occupy. Stable
@@ -4458,19 +4423,14 @@ private:
                     }
                 }
                 if (item->kind == machine::InstructionKind::Call) {
-                    const auto preserved_bits = call_preserved_gpr_bits(*item);
+                    const auto preservation = native::instruction_preservation(file, *item);
                     for (const auto id : live) {
                         if (id >= count) continue;
-                        for (const auto& clobber : item->clobbers) {
-                            if (clobber.kind ==
-                                machine::RegisterKind::Physical) {
-                                forbidden_colors[id].insert(clobber.id);
-                            }
-                        }
-                        // The call may change the upper bits of every GPR.
-                        if (function.virtual_registers[id].bits > preserved_bits) {
-                            for (std::uint32_t gpr = 1; gpr < fpr_physical_base; ++gpr) {
-                                forbidden_colors[id].insert(gpr);
+                        for (std::uint32_t unit = 1; unit < file.units.size(); ++unit) {
+                            const auto bits = unit < fpr_physical_base
+                                ? function.virtual_registers[id].bits : 1U;
+                            if (preservation.preserved_bits[unit] < bits) {
+                                forbidden_colors[id].insert(unit);
                             }
                         }
                     }
@@ -4768,8 +4728,13 @@ private:
                 }
             }
         }
-        auto integer_colors = allocatable_gprs(function);
-        auto floating_colors = allocatable_fprs();
+        const auto colors = [&](std::size_t cls) {
+            std::vector<machine::PhysicalRegisterId> result;
+            for (const auto candidate : file.classes[cls].order) result.push_back({candidate.first});
+            return result;
+        };
+        auto integer_colors = colors(0);
+        auto floating_colors = colors(1);
         const bool odd_colors = odd_fpr_colors_;
         if (naked_) {
             coalesce_hard_registers(function, live_in, live_out, interference,
@@ -5508,7 +5473,7 @@ private:
                     }
                 }
                 if (item->kind == machine::InstructionKind::Call) {
-                    const auto preserved_bits = call_preserved_gpr_bits(*item);
+                    const auto preservation = native::instruction_preservation(file, *item);
                     std::vector<std::uint32_t> ids(live.begin(), live.end());
                     std::sort(ids.begin(), ids.end());
                     for (const auto id : ids) {
@@ -5518,24 +5483,11 @@ private:
                         }
                         const auto color =
                             *function.virtual_register_assignments[id];
-                        const bool pair =
-                            color.value >= fpr_physical_base &&
-                            occupies_fpr_pair(
-                                subtarget_,
-                                function.virtual_registers[id].bits);
-                        const bool clobbered =
-                            std::any_of(
-                                item->clobbers.begin(), item->clobbers.end(),
-                                [&](const machine::Register& clobber) {
-                                    return clobber.kind ==
-                                               machine::RegisterKind::Physical &&
-                                           (clobber.id == color.value ||
-                                            (pair &&
-                                             clobber.id == color.value + 1U));
-                                }) ||
-                            (color.value < fpr_physical_base &&
-                             function.virtual_registers[id].bits > preserved_bits);
-                        if (!clobbered) continue;
+                        const native::RegisterCandidate candidate{
+                            static_cast<std::uint16_t>(color.value),
+                            static_cast<std::uint16_t>(color.value >= fpr_physical_base &&
+                                occupies_fpr_pair(subtarget_, function.virtual_registers[id].bits) ? 2 : 1)};
+                        if (preservation.preserves(candidate, function.virtual_registers[id].bits)) continue;
                         item->live_across_call.push_back(
                             machine::Register::virtual_register(
                                 {id}, function.virtual_registers[id]));
@@ -10755,68 +10707,14 @@ private:
     // out of the predecessor they arrive from.
     static std::vector<std::unordered_set<std::uint32_t>>
     virtual_live_out(const machine::Function& function) {
-        using LiveSet = std::unordered_set<std::uint32_t>;
-        const auto count = function.blocks.size();
-        std::vector<LiveSet> uses(count), defs(count), live_in(count),
-            live_out(count);
-        std::vector<std::unordered_map<std::uint32_t, LiveSet>> edge_uses(count);
+        const auto live = native::virtual_liveness(function, phi_instruction);
+        std::vector<std::unordered_set<std::uint32_t>> result(function.blocks.size());
         for (const auto& block : function.blocks) {
-            for (const auto& instruction : block.instructions) {
-                if (decode_opcode(instruction.opcode) == Opcode::Phi) {
-                    for (std::size_t index = 0;
-                         index + 1 < instruction.operands.size(); index += 2) {
-                        const auto* from = std::get_if<machine::BlockOperand>(
-                            &instruction.operands[index]);
-                        const auto* value = std::get_if<machine::RegisterOperand>(
-                            &instruction.operands[index + 1]);
-                        if (from && value &&
-                            value->value.kind == machine::RegisterKind::Virtual) {
-                            edge_uses[block.id.value][from->target.value].insert(
-                                value->value.id);
-                        }
-                    }
-                } else {
-                    for (const auto& use : instruction.uses) {
-                        if (use.kind == machine::RegisterKind::Virtual &&
-                            !defs[block.id.value].contains(use.id)) {
-                            uses[block.id.value].insert(use.id);
-                        }
-                    }
-                }
-                for (const auto& definition : instruction.defs) {
-                    if (definition.kind == machine::RegisterKind::Virtual) {
-                        defs[block.id.value].insert(definition.id);
-                    }
-                }
-            }
+            live.blocks[live.index(block.id)].out.each([&](std::size_t id) {
+                result[block.id.value].insert(static_cast<std::uint32_t>(id));
+            });
         }
-        for (bool changed = true; changed;) {
-            changed = false;
-            for (std::size_t block = count; block-- > 0;) {
-                LiveSet out;
-                for (const auto successor : function.blocks[block].successors) {
-                    if (successor.value >= count) continue;
-                    out.insert(live_in[successor.value].begin(),
-                               live_in[successor.value].end());
-                    const auto& from = edge_uses[successor.value];
-                    if (const auto found = from.find(
-                            static_cast<std::uint32_t>(block));
-                        found != from.end()) {
-                        out.insert(found->second.begin(), found->second.end());
-                    }
-                }
-                LiveSet in = uses[block];
-                for (const auto id : out) {
-                    if (!defs[block].contains(id)) in.insert(id);
-                }
-                if (out != live_out[block] || in != live_in[block]) {
-                    live_out[block] = std::move(out);
-                    live_in[block] = std::move(in);
-                    changed = true;
-                }
-            }
-        }
-        return live_out;
+        return result;
     }
 
     // At a speed goal, a second pass over the scheduled function lets each

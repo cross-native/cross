@@ -82,6 +82,48 @@ bool register_file_test() {
     ok &= expect(file.reserved.contains(9) && preservation.preserved_bits[19] == 32, "ABI reservations and narrow GPR save view");
     return ok;
 }
+bool pair_candidate_test() {
+    native::RegisterFile file;
+    file.units = {{{0}, 32, "floating"}, {{1}, 32, "floating"}, {{2}, 32, "floating"}};
+    file.reserved = native::DenseSet(3);
+    file.classes = {{{{0, 2}}}, {{{1}, {2}}}};
+    file.class_rules = {{machine::VirtualRegisterClass::Floating, 64, 64, 0},
+                        {machine::VirtualRegisterClass::Floating, 32, 32, 1}};
+    native::CallPreservation preserved{{32, 32, 32}};
+    bool ok = expect(preserved.preserves({0, 2}, 64), "FR=0 pair preserves two words");
+    preserved.preserved_bits[1] = 0;
+    ok &= expect(!preserved.preserves({0, 2}, 64), "odd-half call clobber splits a double");
+    file.reserved.insert(1);
+    ok &= expect(!file.available({0, 2}), "reserved odd half excludes its pair");
+    file.reserved.erase(1);
+    ok &= expect(file.overlaps({0, 2}, {1}) && !file.overlaps({0, 2}, {2}),
+                 "pair storage overlaps either half");
+    machine::Function f;
+    f.virtual_registers = {machine::i64, machine::i32};
+    f.virtual_register_classes.assign(2, machine::VirtualRegisterClass::Floating);
+    f.blocks.resize(1);
+    machine::Instruction def, use;
+    def.opcode = 2; def.defs = {reg(0)};
+    use.opcode = 2; use.defs = {reg(1)}; use.defs[0].mode = machine::i32;
+    machine::Instruction consume;
+    consume.opcode = 2; consume.uses = {reg(0), use.defs[0]};
+    f.blocks[0].instructions = {use, def, consume};
+    native::AllocationPolicy policy; policy.is_phi = is_phi;
+    const auto problem = native::build_allocation_problem(f, file, policy);
+    native::CallPreservation own{{0, 0, 0}};
+    (void)native::color_registers(f, file, own, policy, problem);
+    ok &= expect(f.virtual_register_assignments[0] == machine::PhysicalRegisterId{0} &&
+                 f.virtual_register_assignments[1] == machine::PhysicalRegisterId{2},
+                 "coloring blocks both units of a pair");
+    std::ostringstream errors;
+    Diagnostics diagnostics(errors);
+    ok &= expect(native::verify_allocation(f, file, own, is_phi, diagnostics),
+                 "verify distinct pair and single storage");
+    f.virtual_register_assignments[1] = machine::PhysicalRegisterId{1};
+    ok &= expect(!native::verify_allocation(f, file, own, is_phi, diagnostics),
+                 "verifier rejects an overlapping odd-half assignment");
+    return ok;
+}
 bool verifier_test() {
     native::RegisterFile file;
     file.units = {{{0}, 64, "integer"}, {{1}, 64, "integer"}};
@@ -410,4 +452,4 @@ bool preservation_test() {
                   p.preserves({1}, 32) && !p.preserves({2}, 64), "preserved view widths");
 }
 }
-int main() { return liveness_test() && preservation_test() && register_file_test() && verifier_test() && allocation_test() && constraint_test() && phi_cycle_test(false) && phi_cycle_test(true) && mixed_phi_cycle_test(false) && mixed_phi_cycle_test(true) && parallel_verifier_test() && home_verifier_test() ? 0 : 1; }
+int main() { return liveness_test() && preservation_test() && register_file_test() && pair_candidate_test() && verifier_test() && allocation_test() && constraint_test() && phi_cycle_test(false) && phi_cycle_test(true) && mixed_phi_cycle_test(false) && mixed_phi_cycle_test(true) && parallel_verifier_test() && home_verifier_test() ? 0 : 1; }
