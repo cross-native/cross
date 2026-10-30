@@ -37,6 +37,7 @@ struct OutputFormat {
 struct InputSection {
     InputFile* file{};
     std::string name;
+    std::string image_group;
     std::uint32_t type{elf::sht_progbits};
     std::uint64_t flags{};
     std::uint64_t alignment{1};
@@ -101,6 +102,9 @@ struct InputFile {
     std::vector<std::unique_ptr<InputSection>> sections;
     std::vector<FileSymbol> symbols;
     std::vector<Group> groups;
+    bool has_image_groups{};
+    std::string fallback_group;
+    std::vector<std::string> image_groups;
     // A raw binary file, which has no header flags, and a file read only
     // for its symbol addresses.
     bool raw{};
@@ -155,6 +159,7 @@ struct Symbol {
 
 struct OutputSection {
     std::string name;
+    std::string image;
     std::uint32_t type{elf::sht_progbits};
     std::uint64_t flags{};
     std::uint64_t alignment{1};
@@ -231,6 +236,8 @@ public:
     // flags; false after a diagnostic.
     virtual bool add_object(const InputFile& file, Diagnostics& diagnostics) = 0;
     [[nodiscard]] virtual std::uint32_t output_flags() const = 0;
+    // An address-sized absolute data relocation for group metadata.
+    [[nodiscard]] virtual std::uint32_t absolute_relocation() const = 0;
     [[nodiscard]] virtual std::uint64_t page_size() const = 0;
     // Special symbol sections, such as MIPS small common (SHN_MIPS_SCOMMON):
     // the input-section name of a common symbol with this index, or empty.
@@ -324,6 +331,7 @@ struct Input {
     enum class Kind : std::uint8_t { File, Library, JustSymbols, Binary };
     Kind kind{Kind::File};
     std::string name;
+    std::string group;
 };
 
 struct Options {
@@ -333,6 +341,10 @@ struct Options {
     // How many inputs precede the script, where its INPUT and GROUP files go.
     std::size_t script_position{};
     std::filesystem::path output{"a.out"};
+    bool executable_output{true};
+    std::vector<std::pair<std::string, std::filesystem::path>> image_outputs;
+    // The driver supplies the in-process script preprocessor.
+    std::function<const SourceFile*(const std::filesystem::path&, SourceManager&, Diagnostics&)> process_script;
     std::optional<std::string> entry;
     std::optional<std::filesystem::path> map;
     std::vector<std::string> undefined;

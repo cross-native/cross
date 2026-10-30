@@ -20,7 +20,8 @@ namespace cross::linker {
 // after a diagnostic.
 [[nodiscard]] std::unique_ptr<InputFile> read_object(std::span<const std::uint8_t> bytes,
                                                      std::string path, std::string member,
-                                                     bool any_type, Diagnostics& diagnostics);
+                                                     bool any_type, std::uint32_t absolute_relocation,
+                                                     Diagnostics& diagnostics);
 
 struct Archive {
     struct Member {
@@ -30,6 +31,7 @@ struct Archive {
         bool loaded{};
     };
     std::string path;
+    std::string group;
     std::vector<std::uint8_t> bytes;
     std::vector<Member> members;
     // Each defined symbol of the index and the member that defines it.

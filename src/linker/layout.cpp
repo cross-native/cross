@@ -164,6 +164,7 @@ bool Link::place_sections() {
         if (!discard) {
             auto output = std::make_unique<OutputSection>();
             output->name = statement->name;
+            output->image = statement->image;
             placement->output = output.get();
             outputs_.push_back(std::move(output));
         }
@@ -171,7 +172,17 @@ bool Link::place_sections() {
             Placement::Item entry;
             entry.item = &item;
             if (const auto* pattern = std::get_if<script::InputPattern>(&item)) {
+                std::string group;
+                if (script_.images) {
+                    group = pattern->image_group.value_or(image_groups_.contains(statement->image)
+                                                             ? statement->image : "");
+                    if (pattern->image_group && group != "*" && !image_groups_.contains(group)) {
+                        diagnostics_.error(pattern->location, "unknown group '" + group + "'");
+                        return false;
+                    }
+                }
                 for (auto* section : candidates) {
+                    if (script_.images && group != "*" && section->image_group != group) continue;
                     if (assigned.contains(section) || !matches(*pattern, *section)) continue;
                     assigned.insert(section);
                     entry.sections.push_back(section);
@@ -211,10 +222,25 @@ bool Link::place_sections() {
     if (diagnostics_.errors() != 0) return false;
     std::vector<InputSection*> orphans;
     for (auto* section : candidates) {
-        if (!assigned.contains(section)) orphans.push_back(section);
+        if (!assigned.contains(section) && (!script_.images || !section->alloc())) orphans.push_back(section);
     }
     place_orphans(orphans);
     propagate_load_regions();
+    return diagnostics_.errors() == 0;
+}
+
+bool Link::check_unplaced() {
+    std::unordered_set<const InputSection*> placed;
+    for (const auto& placement : placements_) {
+        for (const auto& item : placement->items) {
+            for (const auto* section : item.sections) placed.insert(section);
+        }
+    }
+    for (const auto* section : included_sections()) {
+        if (section->alloc() && !placed.contains(section)) {
+            diagnostics_.command_error(section->location(0) + ": allocated input section is not placed");
+        }
+    }
     return diagnostics_.errors() == 0;
 }
 
@@ -548,6 +574,14 @@ std::optional<Link::Value> Link::evaluate(const script::Expression& expression) 
     case Kind::Dot:
         return location_counter();
     case Kind::Symbol: {
+        if (script_.images) {
+            if (expression.name == ".v") return Value{dot_};
+            if (expression.name == ".p") return Value{physical_};
+            const auto found = image_values_.find(expression.name);
+            if (found != image_values_.end()) return Value{found->second};
+            expression_error(expression, "name '" + expression.name + "' used before its definition");
+            return std::nullopt;
+        }
         const auto* target = find(expression.name);
         if (!target || !target->defined()) {
             expression_error(expression, "undefined symbol '" + expression.name +
@@ -583,6 +617,10 @@ std::optional<Link::Value> Link::evaluate(const script::Expression& expression) 
     }
     case Kind::Binary: {
         const auto left = evaluate(*expression.operands[0]);
+        if (script_.images && left && ((expression.op == "&&" && left->value == 0) ||
+                                      (expression.op == "||" && left->value != 0))) {
+            return Value{left->value != 0 ? 1U : 0U};
+        }
         const auto right = evaluate(*expression.operands[1]);
         if (!left || !right) return std::nullopt;
         return combine(expression.op, *left, *right, expression);
@@ -609,11 +647,15 @@ std::optional<Link::Value> Link::evaluate(const script::Expression& expression) 
         }
         return output;
     };
-    if (name == "ALIGN" || name == "NEXT" || name == "BLOCK") {
+    if (name == "ALIGN" || name == "NEXT" || name == "BLOCK" || (script_.images && name == "align")) {
         if (expression.operands.size() == 2) {
             const auto value = argument(0);
             const auto alignment = argument(1);
             if (!value || !alignment) return std::nullopt;
+            if (script_.images && (alignment->value == 0 || (alignment->value & (alignment->value - 1)) != 0)) {
+                expression_error(expression, "alignment must be a nonzero power of two");
+                return std::nullopt;
+            }
             auto result = combine("ALIGN", *value, *alignment, expression);
             if (result) result->value = mask(result->value);
             return result;
@@ -951,10 +993,12 @@ void Link::lay_out_section(Placement& placement, bool final) {
     // GNU ld's sizing of an output section statement.
     auto* output = placement.output;
     const auto* statement = placement.statement;
+    const bool image = statement && !statement->image.empty();
     placement.emitted = false;
     if (final) placement.padding.clear();
     // An address sets `.`, even for a section that does not exist.
     std::optional<std::uint64_t> fixed;
+    if (image) fixed = dot_;
     if (output) {
         for (const auto& [name, start] : options_.section_starts) {
             if (name == output->name) fixed = start;
@@ -964,7 +1008,7 @@ void Link::lay_out_section(Placement& placement, bool final) {
         if (const auto value = evaluate(*statement->address)) fixed = mask(value->value);
     }
     if (fixed) dot_ = *fixed;
-    if (!output || !placement.created) return;
+    if (!output || (!placement.created && !image)) return;
     const bool alloc = output->alloc();
     const bool loaded = (placement.attributes & script::region_loaded) != 0;
     bool has_inputs = false;
@@ -972,8 +1016,21 @@ void Link::lay_out_section(Placement& placement, bool final) {
         if (!item.sections.empty()) has_inputs = true;
     }
     std::uint64_t statement_alignment = 1;
-    if (statement && statement->alignment) {
+    if (!image && statement && statement->alignment) {
         if (const auto value = evaluate(*statement->alignment)) statement_alignment = std::max<std::uint64_t>(value->value, 1);
+    }
+    if (image) {
+        if (statement && statement->alignment) {
+            const auto value = evaluate(*statement->alignment);
+            if (!value) return;
+            statement_alignment = value->value;
+        }
+        if (statement_alignment == 0 || (statement_alignment & (statement_alignment - 1)) != 0) {
+            diagnostics_.error(statement->location, "alignment must be a nonzero power of two");
+            return;
+        }
+        fixed = mask(align_up(dot_, statement_alignment));
+        physical_ = mask(align_up(physical_, statement_alignment));
     }
     std::optional<std::uint64_t> subalign;
     if (statement && statement->subalign) {
@@ -1064,6 +1121,16 @@ void Link::lay_out_section(Placement& placement, bool final) {
     current_ = nullptr;
     const auto size = dot_ - start;
     output->size = size;
+    if (image) {
+        output->load_address = physical_;
+        if (statement->kind != script::OutputSection::Kind::NoLoad) physical_ = mask(physical_ + size);
+        dot_ = mask(start + size);
+        placement.emitted = size != 0 || placement.keep;
+        image_values_[output->name + ".v"] = start;
+        image_values_[output->name + ".p"] = output->load_address;
+        image_values_[output->name + ".size"] = size;
+        return;
+    }
     // An empty section that nothing keeps is left out, and without symbol
     // assignments ignored: `.` stays.
     placement.emitted = size != 0 || placement.keep;
@@ -1290,6 +1357,10 @@ void Link::compute_output_attributes() {
             output.flags &= ~elf::shf_alloc;
             loaded = false;
         }
+        if (statement && !statement->image.empty()) {
+            output.flags |= elf::shf_alloc;
+            if (kind != Kind::NoLoad) output.type = elf::sht_progbits;
+        }
         if (statement && statement->readonly) output.flags &= ~elf::shf_write;
         if (statement && statement->type) {
             const auto& expression = *statement->type;
@@ -1336,10 +1407,68 @@ void Link::compute_output_attributes() {
     final_ = false;
 }
 
+bool Link::layout_images() {
+    final_ = true;
+    expression_failed_ = false;
+    current_ = nullptr;
+    dot_ = physical_ = 0;
+    image_values_.clear();
+    regions_.assign(1, {});
+    for (auto& step : steps_) {
+        if (step.placement) {
+            const auto run = dot_;
+            const auto load = physical_;
+            lay_out_section(*step.placement, true);
+            if (!step.placement->statement) {
+                dot_ = run;
+                physical_ = load;
+            }
+        } else if (step.command) {
+            if (const auto* image = std::get_if<script::Image>(step.command)) {
+                if (image->end) {
+                    image_values_[image->name + ".v"] = dot_;
+                    image_values_[image->name + ".p"] = physical_;
+                } else {
+                    const auto address = evaluate(*image->address);
+                    if (!address) return false;
+                    dot_ = mask(address->value);
+                    physical_ = dot_;
+                    if (image->load_address) {
+                        const auto load = evaluate(*image->load_address);
+                        if (!load) return false;
+                        physical_ = mask(load->value);
+                    }
+                }
+            } else if (const auto* assignment = std::get_if<script::Assignment>(step.command)) {
+                const auto value = evaluate(*assignment->value);
+                if (!value) return false;
+                step.value = value->value;
+                if (assignment->symbol == ".v") dot_ = mask(value->value);
+                else if (assignment->symbol == ".p") physical_ = mask(value->value);
+                else {
+                    image_values_[assignment->symbol] = value->value;
+                    if (assignment->exported) {
+                        auto& defined = symbol(assignment->symbol);
+                        defined.value = mask(value->value);
+                        defined.absolute = true;
+                        defined.output = nullptr;
+                    }
+                }
+            } else if (const auto* check = std::get_if<script::Assert>(step.command)) {
+                const auto value = evaluate(*check->condition);
+                if (value && value->value == 0) diagnostics_.error(check->location, check->message);
+            }
+        }
+        if (expression_failed_ || diagnostics_.errors() != 0) return false;
+    }
+    return true;
+}
+
 bool Link::layout() {
     for (const auto& placement : placements_) placement->advanced = false;
     compute_output_attributes();
     if (diagnostics_.errors() != 0) return false;
+    if (script_.images) return layout_images();
     after_end_.assign(steps_.size(), false);
     const auto snapshot = [&] {
         std::vector<std::uint64_t> values;
@@ -1402,6 +1531,30 @@ std::uint64_t Link::headers_size() const {
 }
 bool Link::build_segments() {
     segments_.clear();
+    if (script_.images) {
+        for (const auto& command : script_.commands) {
+            const auto* image = std::get_if<script::Image>(&command);
+            if (!image || image->end) continue;
+            Segment segment;
+            segment.image = image->name;
+            segment.type = pt_load;
+            segment.flags = pf_r;
+            for (const auto& step : steps_) {
+                if (!step.placement || !step.placement->emitted) continue;
+                auto* output = step.placement->output;
+                if (!output || output->size == 0 || output->image != image->name) continue;
+                segment.sections.push_back(output);
+                if (output->flags & elf::shf_write) segment.flags |= pf_w;
+                if (output->flags & elf::shf_execinstr) segment.flags |= pf_x;
+            }
+            std::stable_sort(segment.sections.begin(), segment.sections.end(), [](const auto* a, const auto* b) {
+                if (a->nobits() != b->nobits()) return !a->nobits();
+                return a->load_address < b->load_address;
+            });
+            if (!segment.sections.empty()) segments_.push_back(std::move(segment));
+        }
+        return true;
+    }
     std::vector<OutputSection*> allocated;
     for (const auto& step : steps_) {
         if (step.placement && step.placement->output && step.placement->emitted &&
@@ -1620,6 +1773,25 @@ void Link::assign_offsets() {
         }
         const auto alignment = segment.alignment;
         const auto* first = segment.sections.front();
+        if (!segment.image.empty()) {
+            segment.offset = offset + ((first->address - offset) & (alignment - 1));
+            segment.address = first->address;
+            segment.physical_address = first->load_address;
+            for (auto* section : segment.sections) {
+                placed.insert(section);
+                section->offset = segment.offset;
+                if (!section->nobits()) {
+                    section->offset += section->load_address - segment.physical_address;
+                    segment.file_size = std::max(segment.file_size, section->offset + section->size - segment.offset);
+                }
+                if (section->address >= segment.address) {
+                    segment.memory_size = std::max(segment.memory_size, section->address + section->size - segment.address);
+                }
+            }
+            segment.memory_size = std::max(segment.memory_size, segment.file_size);
+            offset = segment.offset + segment.file_size;
+            continue;
+        }
         // The file and program headers share the first segment when the
         // script left room for them before the first section.
         bool with_headers = segment.file_header || segment.program_headers;

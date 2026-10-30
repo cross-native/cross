@@ -519,7 +519,7 @@ not available.
 
 `ld` links ELF relocatable objects, archives, raw binary files, and the
 symbol addresses of other images into one static ELF executable, laid out by
-a GNU ld linker script. It links MIPS objects of either class and byte order
+a GNU ld script or an image script. It links MIPS objects of either class and byte order
 (o32, n64, and EABI32, from `cc -c`, `as`, GNU as, GCC, and Clang) and
 little-endian ELF64 AArch64 objects (from `as`, GNU as, and llvm-mc), the
 latter also into position-independent executables; objects of other
@@ -528,7 +528,10 @@ and runs no other program.
 
 | Option | Selects |
 | --- | --- |
-| `-o FILE` | The executable (default `a.out`). |
+| `-o FILE` | The ELF executable (default `a.out` unless named image outputs are given). |
+| `-o NAME=FILE` | Write image NAME as raw bytes. Repeat to write several images; combine with plain `-o FILE` to write the ELF executable too. |
+| `NAME=FILE` | Read FILE in compilation group NAME when it has no `.cross.groups` table. |
+| `-D NAME[=VALUE]`, `-DNAME[=VALUE]` | Define a script preprocessor macro, with value 1 when omitted. |
 | `-T FILE`, `--script=FILE` | The linker script. Files its `INPUT` and `GROUP` commands name are linked where `-T` stands among the inputs. |
 | `-e SYMBOL`, `--entry=SYMBOL` | The entry point, a symbol or an address. Without it, `ENTRY` in the script, then `_start`, then the start of `.text` (with a warning). |
 | `-L DIR`, `-l NAME` | `-l NAME` links `libNAME.a` (`-l:NAME` links `NAME`) from the `-L` directories and the script's `SEARCH_DIR`s. |
@@ -564,7 +567,79 @@ archive on the command line that defines the symbol provides it, and weak
 references link no member. A linker-script assignment defines its symbol
 even when an object also defines it.
 
-**Linker scripts.** The accepted commands are `SECTIONS`, `MEMORY` (with
+**Image scripts.** Scripts pass through the in-process Cross preprocessor,
+which supports `#include`, `#define`, and `#if`, with command-line definitions
+from `-D`. After preprocessing, a script containing an `image` item uses the
+image language; other scripts use the GNU language below. Diagnostics retain
+the source locations of included and expanded text. The default scripts use
+the GNU language.
+
+```text
+#include "memmap.h"
+#define BODY text { *(.text*) }; data { *(.data*) *(.rodata*) };
+
+image app (.v = APP_START, .p = 0) {
+    global app_start = .v;
+    [[align(16), keep]] text { *(.text.boot) *(.text*) };
+    .v = align(.v, 16);
+    rodata { *(.rodata*) };
+    data { *(.data*) };
+    [[noload]] bss { *(.bss*) *(COMMON) };
+    global app_end = .v;
+    assert(app_end <= APP_LIMIT, "app too large");
+}
+image overlay1 (.p = 0, .v = OVERLAY_SLOT) { BODY }
+image overlay2 (.v = OVERLAY_SLOT) { BODY }
+```
+
+`image NAME (.v = EXPRESSION, .p = EXPRESSION) { ... }` starts an image.
+The designators may appear in either order; `.v` is required and `.p`
+defaults to `.v`. `.v` is the run (virtual) address and `.p` the load
+(physical) address. Images may overlap. Statements are evaluated eagerly in
+script order; a name must have been defined earlier in the script. There is
+no image-language macro or entry statement: use preprocessing and `-e`.
+
+Inside an image, `NAME { DESCRIPTIONS };` places an output section named
+`IMAGE.NAME` at the counters and advances both by its size. `[[noload]]`
+creates a NOBITS section and advances `.v` only. `[[align(N)]]` aligns both
+counters first and raises the section alignment to N bytes; N must be a
+nonzero power of two. `[[keep]]` keeps the section's inputs with
+`--gc-sections`. Attributes may be combined in one `[[...]]` list or written in successive
+lists.
+
+Each description is GNU's `FILE(SECTION ...)`, with `*`, `?`, and `[...]`
+wildcards. An optional `GROUP:` prefix selects a compilation group; `*:`
+selects every group. Without a prefix, a description selects the group named
+like its image, or the default group if no such group exists. Inputs without
+a group belong to the default group. An object's non-allocated, excluded
+`.cross.groups` table gives the groups of its sections and takes precedence
+over a `NAME=FILE` input prefix; sections absent from that table belong to
+the default group. A relocatable link preserves the table. Each input section
+is placed by its first match in script order. A surviving allocated input
+section that no description places is an error naming the section.
+
+The other statements, also allowed outside images except counter assignments,
+are `NAME = EXPRESSION;`, `global NAME = EXPRESSION;`, and
+`assert(EXPRESSION, "message");`. Plain assignments define script values;
+`global` defines an absolute symbol visible to objects and in the ELF symbol
+table. `.v = EXPRESSION;` and `.p = EXPRESSION;` move the counters inside an
+image. Expressions use integers, earlier names, the counters, C's arithmetic,
+bitwise, comparison and logical operators, and `?:`. Logical operators and
+`?:` evaluate only the selected operands. `align(EXPRESSION, N)` rounds up
+to a multiple of the nonzero power of two N. A placed section's fields are
+`IMAGE.SECTION.v`, `.p`, and `.size`; an image's `.v` and `.p` fields give
+its counters after its body. All images share symbol resolution. With
+`--gc-sections`, the entry, `[[keep]]` inputs, exported script symbols and
+the inputs their expressions depend on, and `SHF_GNU_RETAIN` inputs are roots.
+
+`-o NAME=FILE` writes the loaded sections of that image from its lowest load
+address to the end of its last loaded section, with zero-filled gaps; an
+image with no loaded bytes writes an empty file. Plain `-o FILE` writes all
+images in one ELF executable, including symbols for debuggers and one
+`PT_LOAD` per image's contiguous loaded range, with virtual and physical
+addresses from the counters.
+
+**GNU linker scripts.** The accepted commands are `SECTIONS`, `MEMORY` (with
 region attributes `R`, `W`, `X`, `A`, `I`, `L`, and `!`), `PHDRS`, `ENTRY`,
 `INCLUDE` (searched in the current directory, the `-L` and `SEARCH_DIR`
 directories, and the including script's directory; also inside output

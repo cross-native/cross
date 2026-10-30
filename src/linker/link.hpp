@@ -112,6 +112,7 @@ struct Step {
 };
 
 struct Segment {
+    std::string image;
     std::uint32_t type{};
     std::uint32_t flags{};
     std::vector<OutputSection*> sections;
@@ -245,6 +246,9 @@ private:
     [[nodiscard]] bool contributes(const InputFile& file) const;
     bool write_contents();
     bool write_executable();
+    bool write_images();
+    bool layout_images();
+    bool check_unplaced();
     bool write_relocatable();
     void write_map() const;
     std::uint64_t entry_address();
@@ -298,6 +302,9 @@ private:
     // Whether the expression being evaluated read the location counter
     // outside an output section (GNU ld's rel_from_abs).
     bool from_dot_{};
+    std::uint64_t physical_{};
+    std::unordered_map<std::string, std::uint64_t> image_values_;
+    std::unordered_set<std::string> image_groups_;
     std::unordered_set<std::string> assigned_;
     // Memory regions in MEMORY order, then the default region: each one's
     // next address and the address, load address, and size of the last

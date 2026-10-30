@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "common/diagnostic.hpp"
 #include "common/options.hpp"
+#include "frontend/preprocessor.hpp"
 #include "linker/linker.hpp"
 #include "target/target.hpp"
 
@@ -46,6 +47,9 @@ constexpr std::array output_formats{
 void print_help() {
     std::cout << R"(Usage: ld [options] file ...
   -o FILE                 write the output to FILE (default a.out)
+  -o NAME=FILE            write image NAME as raw bytes (repeatable)
+  NAME=FILE               read FILE in input group NAME
+  -D NAME[=VALUE]         define a script preprocessor macro
   -T FILE, --script=FILE  lay out the output with linker script FILE
   -e SYMBOL, --entry=SYMBOL
                           start execution at SYMBOL (or an address)
@@ -112,8 +116,18 @@ public:
         while (++index_ < argc_) {
             const std::string_view argument = argv_[index_];
             if (argument.size() < 2 || argument[0] != '-') {
-                options.inputs.push_back({binary ? linker::Input::Kind::Binary : linker::Input::Kind::File,
-                                          std::string(argument)});
+                linker::Input input;
+                input.kind = binary ? linker::Input::Kind::Binary : linker::Input::Kind::File;
+                const auto equals = argument.find('=');
+                if (equals != std::string_view::npos) {
+                    input.group = argument.substr(0, equals);
+                    input.name = argument.substr(equals + 1);
+                    if (input.group.empty() || input.name.empty()) {
+                        diagnostics_.command_error("group input expects NAME=FILE");
+                        return false;
+                    }
+                } else input.name = argument;
+                options.inputs.push_back(std::move(input));
                 continue;
             }
             std::optional<std::string> value;
@@ -186,7 +200,19 @@ public:
                     return false;
                 }
             } else if ((value = take(argument, "--output", "-o", true))) {
-                options.output = *value;
+                const auto equals = value->find('=');
+                if (equals == std::string::npos) {
+                    options.output = *value;
+                    plain_output_ = true;
+                } else {
+                    if (equals == 0 || equals + 1 == value->size()) {
+                        diagnostics_.command_error("image output expects NAME=FILE");
+                        return false;
+                    }
+                    options.image_outputs.emplace_back(value->substr(0, equals), value->substr(equals + 1));
+                }
+            } else if ((value = take(argument, {}, "-D", true))) {
+                macros_.push_back(*value);
             } else if ((value = take(argument, "--script", "-T", true))) {
                 options.script = *value;
                 options.script_position = options.inputs.size();
@@ -195,9 +221,9 @@ public:
             } else if ((value = take(argument, "--library-path", "-L", true))) {
                 options.library_paths.emplace_back(*value);
             } else if ((value = take(argument, "--library", "-l", true))) {
-                options.inputs.push_back({linker::Input::Kind::Library, *value});
+                options.inputs.push_back({linker::Input::Kind::Library, *value, {}});
             } else if ((value = take(argument, "--just-symbols", "-R", true))) {
-                options.inputs.push_back({linker::Input::Kind::JustSymbols, *value});
+                options.inputs.push_back({linker::Input::Kind::JustSymbols, *value, {}});
             } else if ((value = take(argument, "--undefined", "-u", true))) {
                 options.undefined.push_back(*value);
             } else if ((value = take(argument, {}, "-m", true))) {
@@ -217,6 +243,17 @@ public:
             }
             if (failed_) return false;
         }
+        options.executable_output = plain_output_ || options.image_outputs.empty();
+        options.process_script = [macros = macros_](const std::filesystem::path& path,
+                                                     SourceManager& sources, Diagnostics& diagnostics) {
+            CompilerOptions preprocessing;
+            preprocessing.macro_definitions = macros;
+            Preprocessor cpp(sources, diagnostics, preprocessing);
+            auto text = cpp.process(path);
+            if (diagnostics.errors() != 0) return static_cast<const SourceFile*>(nullptr);
+            return sources.add(path, std::move(text), {}, {}, cpp.output_line_locations(), {},
+                               std::move(cpp.output_column_origins()));
+        };
         return true;
     }
 
@@ -277,6 +314,8 @@ private:
     Diagnostics& diagnostics_;
     int index_{};
     bool failed_{};
+    bool plain_output_{};
+    std::vector<std::string> macros_;
 };
 
 int link_main(int argc, char** argv) {

@@ -51,7 +51,32 @@ public:
         : file_(file), text_(file.text), script_(script), search_(search), manager_(manager),
           diagnostics_(diagnostics), depth_(depth) {}
 
-    bool run(bool in_sections) { return commands(in_sections, false) && !failed_; }
+    bool run(bool in_sections) {
+        // Detect a top-level image item without confusing strings, comments,
+        // or GNU section and symbol names with the keyword.
+        const auto saved = pos_;
+        unsigned braces = 0;
+        while (!at_end()) {
+            if (peek() == '"') { quoted(); continue; }
+            if (consume("{")) { ++braces; continue; }
+            if (consume("}")) { if (braces) --braces; continue; }
+            if (symbol_start(peek())) {
+                const auto name = symbol_name();
+                if (braces == 0 && name == "image") {
+                    const auto next = peek();
+                    if (std::isalpha(static_cast<unsigned char>(next)) || next == '_') image_ = true;
+                }
+                continue;
+            }
+            ++pos_;
+        }
+        pos_ = saved;
+        if (image_) {
+            script_.images = true;
+            return image_commands() && !failed_;
+        }
+        return commands(in_sections, false) && !failed_;
+    }
 
     bool definition() {
         auto assignment = try_assignment();
@@ -59,6 +84,7 @@ public:
             if (!failed_) error(0, "expected SYMBOL=EXPRESSION");
             return false;
         }
+        if (script_.images) assignment->exported = true;
         script_.commands.insert(script_.commands.begin(), std::move(*assignment));
         return !failed_;
     }
@@ -72,7 +98,7 @@ private:
         result.offset = offset;
         result.line = static_cast<unsigned>(line);
         result.column = static_cast<unsigned>(offset - starts[static_cast<std::size_t>(line) - 1] + 1);
-        return result;
+        return file_.logical_location(result);
     }
 
     void error(std::size_t offset, std::string_view message) {
@@ -94,6 +120,9 @@ private:
                     return;
                 }
                 pos_ = end + 2;
+            } else if (image_ && c == '/' && pos_ + 1 < text_.size() && text_[pos_ + 1] == '/') {
+                pos_ = text_.find('\n', pos_);
+                if (pos_ == std::string::npos) pos_ = text_.size();
             } else {
                 return;
             }
@@ -130,7 +159,7 @@ private:
         skip();
         if (text_.compare(pos_, word.size(), word) != 0) return false;
         const auto end = pos_ + word.size();
-        if (end < text_.size() && name_char(text_[end])) return false;
+        if (end < text_.size() && (image_ ? symbol_char(text_[end]) : name_char(text_[end]))) return false;
         pos_ = end;
         return true;
     }
@@ -240,12 +269,18 @@ private:
         if (!result.condition || !expect(",")) return std::nullopt;
         auto message = quoted();
         if (!message) {
+            if (image_) {
+                error(pos_, "expected a quoted assertion message");
+                return std::nullopt;
+            }
             result.message = required_word("an assertion message");
         } else {
             result.message = std::move(*message);
         }
         if (!expect(")")) return std::nullopt;
-        consume(";");
+        if (image_) {
+            if (!expect(";")) return std::nullopt;
+        } else consume(";");
         return result;
     }
 
@@ -1086,6 +1121,134 @@ private:
 
     // Expressions, with C precedence.
 
+    std::string image_identifier() {
+        skip();
+        const auto start = pos_;
+        if (pos_ < text_.size() && (std::isalpha(static_cast<unsigned char>(text_[pos_])) || text_[pos_] == '_')) {
+            ++pos_;
+            while (pos_ < text_.size() && (std::isalnum(static_cast<unsigned char>(text_[pos_])) || text_[pos_] == '_')) ++pos_;
+        }
+        if (start == pos_) error(start, "expected a name");
+        return text_.substr(start, pos_ - start);
+    }
+
+    bool image_commands(std::string image = {}) {
+        while (!failed_ && !at_end()) {
+            skip();
+            const auto start = pos_;
+            if (!image.empty() && consume("}")) return true;
+            if (image.empty() && keyword("image")) {
+                Image begin;
+                begin.location = location(start);
+                begin.name = image_identifier();
+                for (const auto& command : script_.commands) {
+                    if (const auto* previous = std::get_if<Image>(&command);
+                        previous && !previous->end && previous->name == begin.name) {
+                        error(start, "duplicate image '" + begin.name + "'");
+                        return false;
+                    }
+                }
+                if (!expect("(")) return false;
+                do {
+                    const bool v = consume(".v");
+                    if (!v && !expect(".p")) return false;
+                    if (!expect("=")) return false;
+                    auto& value = v ? begin.address : begin.load_address;
+                    if (value) { error(pos_, "duplicate image counter"); return false; }
+                    value = expression();
+                    if (!value) return false;
+                } while (consume(","));
+                if (!begin.address) { error(start, "image requires .v"); return false; }
+                if (!expect(")") || !expect("{")) return false;
+                Image end;
+                end.name = begin.name;
+                end.end = true;
+                end.location = begin.location;
+                script_.commands.push_back(std::move(begin));
+                if (!image_commands(end.name)) return false;
+                script_.commands.push_back(std::move(end));
+                continue;
+            }
+            if (keyword("assert")) {
+                auto check = assertion(start);
+                if (!check) return false;
+                script_.commands.push_back(std::move(*check));
+                continue;
+            }
+            const bool exported = keyword("global");
+            OutputSection section;
+            section.image = image;
+            section.location = location(start);
+            bool keep = false;
+            bool attributes = false;
+            while (!exported && consume("[[")) {
+                attributes = true;
+                do {
+                    if (keyword("noload")) {
+                        section.kind = OutputSection::Kind::NoLoad;
+                    } else if (keyword("keep")) {
+                        keep = true;
+                    } else if (keyword("align")) {
+                        if (!expect("(")) return false;
+                        section.alignment = expression();
+                        if (!section.alignment || !expect(")")) return false;
+                    } else {
+                        error(pos_, "unknown output section attribute");
+                        return false;
+                    }
+                } while (consume(","));
+                if (!expect("]]")) return false;
+            }
+            std::string name;
+            if (consume(".v")) name = ".v";
+            else if (consume(".p")) name = ".p";
+            else name = image_identifier();
+            if (failed_) return false;
+            if (!attributes && consume("=")) {
+                if ((name == ".v" || name == ".p") && (image.empty() || exported)) {
+                    error(start, "counter assignment requires an image body");
+                    return false;
+                }
+                Assignment assignment;
+                assignment.location = location(start);
+                assignment.symbol = std::move(name);
+                assignment.op = "=";
+                assignment.exported = exported;
+                assignment.value = expression();
+                if (!assignment.value || !expect(";")) return false;
+                script_.commands.push_back(std::move(assignment));
+                continue;
+            }
+            if (exported || image.empty()) { error(start, "expected an assignment or image"); return false; }
+            section.name = image + "." + name;
+            if (!expect("{")) return false;
+            while (!failed_ && !consume("}")) {
+                InputPattern pattern;
+                skip();
+                pattern.location = location(pos_);
+                auto file = required_word("an input section description");
+                if (consume(":")) {
+                    pattern.image_group = std::move(file);
+                    file = required_word("a file pattern");
+                    if (consume(":")) file += ":" + word();
+                }
+                pattern.file = std::move(file);
+                pattern.keep = keep;
+                if (!expect("(")) return false;
+                while (!failed_ && !consume(")")) {
+                    skip();
+                    pattern.sections.push_back(required_word("a section pattern"));
+                }
+                if (failed_) return false;
+                section.items.push_back(std::move(pattern));
+            }
+            if (!expect(";")) return false;
+            script_.commands.push_back(std::move(section));
+        }
+        if (!image.empty() && !failed_) error(pos_, "expected '}'");
+        return !failed_;
+    }
+
     ExpressionPtr make(Expression::Kind kind, std::size_t offset) {
         auto result = std::make_unique<Expression>();
         result->kind = kind;
@@ -1205,7 +1368,7 @@ private:
             error(start, "expected hexadecimal digits");
             return nullptr;
         }
-        if (pos_ < text_.size()) {
+        if (!image_ && pos_ < text_.size()) {
             const char suffix = text_[pos_];
             if (suffix == 'K' || suffix == 'k') {
                 value *= 1024;
@@ -1243,6 +1406,19 @@ private:
         const auto& fn = result->name;
         if (fn == "SIZEOF_HEADERS") return result;
         if (!expect("(")) return nullptr;
+        if (image_) {
+            if (fn != "align") {
+                error(start, "unknown image function '" + fn + "'");
+                return nullptr;
+            }
+            auto value = expression();
+            if (!value || !expect(",")) return nullptr;
+            result->operands.push_back(std::move(value));
+            auto alignment = expression();
+            if (!alignment || !expect(")")) return nullptr;
+            result->operands.push_back(std::move(alignment));
+            return result;
+        }
         if (fn == "ADDR" || fn == "LOADADDR" || fn == "SIZEOF" || fn == "ALIGNOF") {
             auto argument = argument_name("a section name");
             if (!argument) return nullptr;
@@ -1325,12 +1501,12 @@ private:
             return result;
         }
         if (auto name = symbol_name()) {
-            if (*name == ".") return make(Expression::Kind::Dot, start);
+            if (*name == "." && !image_) return make(Expression::Kind::Dot, start);
             const bool upper = std::all_of(name->begin(), name->end(), [](char ch) {
                 return std::isupper(static_cast<unsigned char>(ch)) || ch == '_' ||
                        std::isdigit(static_cast<unsigned char>(ch));
             });
-            if (upper && (peek() == '(' || *name == "SIZEOF_HEADERS")) {
+            if ((image_ && peek() == '(') || (!image_ && upper && (peek() == '(' || *name == "SIZEOF_HEADERS"))) {
                 return function(std::move(*name), start);
             }
             auto result = make(Expression::Kind::Symbol, start);
@@ -1350,6 +1526,7 @@ private:
     unsigned depth_{};
     std::size_t pos_{};
     bool failed_{};
+    bool image_{};
 };
 
 // Matches `c` against the class at pattern[index], a '['; on a match,

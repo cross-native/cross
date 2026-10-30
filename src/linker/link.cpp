@@ -162,8 +162,14 @@ void Link::fetch_pending() {
                                        "): archive member is not an ELF object");
             continue;
         }
-        auto file = read_object(bytes, archive.path, member.name, false, diagnostics_);
-        if (file) add_file(std::move(file));
+        auto file = read_object(bytes, archive.path, member.name, false, target_->absolute_relocation(), diagnostics_);
+        if (file) {
+            if (!file->has_image_groups) {
+                file->fallback_group = archive.group;
+                for (auto& section : file->sections) if (section) section->image_group = archive.group;
+            }
+            add_file(std::move(file));
+        }
     }
     fetching_ = false;
 }
@@ -286,6 +292,11 @@ void Link::add_symbols(InputFile& file) {
 }
 
 bool Link::add_file(std::unique_ptr<InputFile> file) {
+    if (!file->fallback_group.empty()) image_groups_.insert(file->fallback_group);
+    for (const auto& name : file->image_groups) image_groups_.insert(name);
+    for (const auto& section : file->sections) {
+        if (section && !section->image_group.empty()) image_groups_.insert(section->image_group);
+    }
     if (file->object.elf64 != object_.elf64 || file->object.big_endian != object_.big_endian ||
         file->object.machine != object_.machine) {
         const auto describe = [](const assembler::ObjectInfo& info) {
@@ -327,10 +338,13 @@ std::optional<std::string> Link::find_library(const std::string& name) {
 
 bool Link::open_input(const Input& input, std::vector<std::uint8_t> bytes, const std::string& path) {
     if (input.kind == Input::Kind::Binary) {
-        return add_file(binary_object(std::move(bytes), path, object_));
+        auto file = binary_object(std::move(bytes), path, object_);
+        file->fallback_group = input.group;
+        for (auto& section : file->sections) if (section) section->image_group = input.group;
+        return add_file(std::move(file));
     }
     if (input.kind == Input::Kind::JustSymbols) {
-        auto file = read_object(bytes, path, {}, true, diagnostics_);
+        auto file = read_object(bytes, path, {}, true, target_->absolute_relocation(), diagnostics_);
         if (!file) return false;
         if (file->object.elf64 != object_.elf64 || file->object.machine != object_.machine) {
             diagnostics_.command_error(path + ": symbol file is incompatible with the output");
@@ -366,6 +380,7 @@ bool Link::open_input(const Input& input, std::vector<std::uint8_t> bytes, const
     if (is_archive(bytes)) {
         auto archive = read_archive(std::move(bytes), path, diagnostics_);
         if (!archive) return false;
+        archive->group = input.group;
         const auto archive_index = archives_.size();
         archives_.push_back(std::move(*archive));
         // Copy the index: fetching members may add archives.
@@ -385,7 +400,11 @@ bool Link::open_input(const Input& input, std::vector<std::uint8_t> bytes, const
         diagnostics_.command_error(path + ": file format not recognized");
         return false;
     }
-    auto file = read_object(bytes, path, {}, false, diagnostics_);
+    auto file = read_object(bytes, path, {}, false, target_->absolute_relocation(), diagnostics_);
+    if (file && !file->has_image_groups) {
+        file->fallback_group = input.group;
+        for (auto& section : file->sections) if (section) section->image_group = input.group;
+    }
     return file && add_file(std::move(file));
 }
 
@@ -434,7 +453,7 @@ bool Link::read_inputs() {
         for (std::size_t index = first; index < script_.inputs.size(); ++index) {
             auto input = script_.inputs[index];
             if (!implicit) input.directory.clear();
-            named.push_back({{input.library ? Input::Kind::Library : Input::Kind::File, input.name}, input});
+            named.push_back({{input.library ? Input::Kind::Library : Input::Kind::File, input.name, {}}, input});
         }
         requests.insert(requests.begin() + static_cast<std::ptrdiff_t>(std::min(position, requests.size())),
                         named.begin(), named.end());
@@ -474,7 +493,9 @@ bool Link::read_inputs() {
             // A file that is neither an object nor an archive is an
             // implicit linker script, which augments the main one.
             std::string text(bytes->begin(), bytes->end());
-            const auto* source = sources_.add(path, std::move(text));
+            const auto* source = options_.process_script ? options_.process_script(path, sources_, diagnostics_)
+                                                         : sources_.add(path, std::move(text));
+            if (!source) { ok = false; continue; }
             const auto first_input = script_.inputs.size();
             const auto first_extern = script_.externs.size();
             if (!script::parse(*source, script_, options_.library_paths, sources_, diagnostics_)) {
@@ -546,6 +567,7 @@ void Link::define_script_symbols() {
     // Assignments define their symbols; PROVIDE only defines a symbol that
     // is referenced and not otherwise defined.
     each_assignment(script_, [&](const script::Assignment& assignment) {
+        if (script_.images && !assignment.exported) return;
         if (assignment.symbol == ".") return;
         auto& target = symbol(assignment.symbol);
         if (assignment.provide) {
@@ -574,6 +596,7 @@ void Link::allocate_commons() {
             auto created = std::make_unique<InputSection>();
             created->file = entry.file;
             created->name = std::string(entry.common_section);
+            created->image_group = entry.file->fallback_group;
             created->type = elf::sht_nobits;
             created->flags = elf::shf_alloc | elf::shf_write;
             section = created.get();
@@ -622,12 +645,70 @@ void Link::collect_garbage() {
     for (const auto& file : files_) {
         for (const auto& section : file->sections) {
             if (!section || section->discarded) continue;
-            if (section->keep || reserved_section(*section)) mark(section.get());
+            if (section->keep || (script_.images ? (section->flags & elf::shf_gnu_retain) != 0
+                                                 : reserved_section(*section))) mark(section.get());
         }
     }
     const auto mark_symbol = [&](const std::string& name) {
         if (const auto* target = find(name); target && target->defined()) mark(target->section);
     };
+    if (script_.images) {
+        using Dependencies = std::unordered_set<InputSection*>;
+        std::unordered_map<std::string, Dependencies> values;
+        std::function<Dependencies(const script::Expression&)> dependencies = [&](const script::Expression& expression) {
+            Dependencies result;
+            if (expression.kind == script::Expression::Kind::Symbol) result = values[expression.name];
+            for (const auto& operand : expression.operands) {
+                const auto inputs = dependencies(*operand);
+                result.insert(inputs.begin(), inputs.end());
+            }
+            return result;
+        };
+        std::string current_image;
+        for (std::size_t index = 0; index < steps_.size(); ++index) {
+            const auto& step = steps_[index];
+            if (step.placement && step.placement->statement && !step.placement->statement->image.empty()) {
+                const auto& statement = *step.placement->statement;
+                Dependencies inputs;
+                for (const auto& item : step.placement->items) {
+                    inputs.insert(item.sections.begin(), item.sections.end());
+                }
+                for (const auto* field : {".v", ".p", ".size"}) values[statement.name + field] = inputs;
+                values[".v"].insert(inputs.begin(), inputs.end());
+                if (statement.kind != script::OutputSection::Kind::NoLoad) values[".p"].insert(inputs.begin(), inputs.end());
+            } else if (step.command) {
+                if (const auto* image = std::get_if<script::Image>(step.command)) {
+                    if (image->end) {
+                        values[image->name + ".v"] = values[".v"];
+                        values[image->name + ".p"] = values[".p"];
+                    } else {
+                        current_image = image->name;
+                        values[".v"] = dependencies(*image->address);
+                        values[".p"] = image->load_address ? dependencies(*image->load_address) : values[".v"];
+                    }
+                } else if (const auto* assignment = std::get_if<script::Assignment>(step.command)) {
+                    auto inputs = dependencies(*assignment->value);
+                    if (assignment->exported) {
+                        if (inputs.empty()) {
+                            std::set<std::string> names;
+                            collect_references(*assignment->value, names);
+                            if (names.contains(".v") || names.contains(".p")) {
+                                for (auto next = index + 1; next < steps_.size(); ++next) {
+                                    const auto* placement = steps_[next].placement;
+                                    if (!placement || !placement->statement) continue;
+                                    if (placement->statement->image != current_image) break;
+                                    for (const auto& item : placement->items) inputs.insert(item.sections.begin(), item.sections.end());
+                                    break;
+                                }
+                            }
+                        }
+                        for (auto* input : inputs) mark(input);
+                    }
+                    values[assignment->symbol] = std::move(inputs);
+                }
+            }
+        }
+    }
     mark_symbol(options_.entry.value_or(script_.entry.value_or("_start")));
     for (const auto& name : options_.undefined) mark_symbol(name);
     for (const auto& name : script_.externs) mark_symbol(name);
@@ -906,9 +987,10 @@ bool Link::run() {
     }
     if (options_.script) {
         std::string message;
-        const auto* source = sources_.load(*options_.script, message);
+        const auto* source = options_.process_script ? options_.process_script(*options_.script, sources_, diagnostics_)
+                                                     : sources_.load(*options_.script, message);
         if (!source) {
-            diagnostics_.command_error(message);
+            if (!message.empty()) diagnostics_.command_error(message);
             return false;
         }
         if (!script::parse(*source, script_, options_.library_paths, sources_, diagnostics_)) {
@@ -919,7 +1001,7 @@ bool Link::run() {
         const auto* source = sources_.add("--defsym", definition);
         if (!script::parse_definition(*source, script_, sources_, diagnostics_)) return false;
     }
-    each_expression(script_, [&](const script::Expression& expression) {
+    if (!script_.images) each_expression(script_, [&](const script::Expression& expression) {
         collect_references(expression, script_references_);
     });
     // Symbols the script defines need no archive member; the entry, -u, and
@@ -937,12 +1019,12 @@ bool Link::run() {
                                    std::to_string(object_.machine));
         return false;
     }
-    if (!options_.relocatable && (!options_.script || script_.has_insert)) {
+    if (!options_.relocatable && !script_.images && (!options_.script || script_.has_insert)) {
         const auto kind = options_.pie ? OutputKind::PositionIndependent : OutputKind::Executable;
         const auto* source = sources_.add("<default script>", target_->default_script(kind));
         if (!script::parse(*source, script_, {}, sources_, diagnostics_)) return false;
     }
-    each_expression(script_, [&](const script::Expression& expression) {
+    if (!script_.images) each_expression(script_, [&](const script::Expression& expression) {
         collect_references(expression, script_references_);
     });
     define_script_symbols();
@@ -1001,6 +1083,7 @@ bool Link::run() {
     }
     if (!place_sections()) return false;
     if (options_.gc_sections) collect_garbage();
+    if (script_.images && !check_unplaced()) return false;
     for (auto& placement : placements_) {
         for (auto& item : placement->items) {
             std::erase_if(item.sections, [](const InputSection* section) { return !section->included(); });
@@ -1058,7 +1141,8 @@ bool Link::run() {
     target_->finish_sections(gp());
     assign_offsets();
     if (!write_contents()) return false;
-    if (!write_executable()) return false;
+    if (!write_images()) return false;
+    if (options_.executable_output && !write_executable()) return false;
     if (options_.map) write_map();
     return diagnostics_.errors() == 0;
 }

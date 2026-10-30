@@ -335,7 +335,7 @@ set_target_properties(cross_as PROPERTIES OUTPUT_NAME as)
 cross_tool(cross_as)
 
 add_executable(cross_ld src/driver/ld_main.cpp)
-target_link_libraries(cross_ld PRIVATE cross_targets)
+target_link_libraries(cross_ld PRIVATE cross_frontend)
 set_target_properties(cross_ld PROPERTIES OUTPUT_NAME ld)
 cross_tool(cross_ld)
 
@@ -1929,6 +1929,17 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/target/mips/assembler/linkers.cmake")
     set_tests_properties(cross_mips_assembler_linkers PROPERTIES
         LABELS "feature.assembler;arch.mips;backend.native;check.compile;endian.big;endian.little")
+    find_program(CROSS_IMAGE_TEST_PYTHON NAMES python3 python)
+    if(CROSS_IMAGE_TEST_PYTHON)
+        foreach(image_target mips aarch64)
+            add_test(NAME cross_${image_target}_linker_images
+                COMMAND "${CROSS_IMAGE_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/test/linker/images.py"
+                    --assembler $<TARGET_FILE:cross_as> --linker $<TARGET_FILE:cross_ld>
+                    --target ${image_target} --output ${CMAKE_CURRENT_BINARY_DIR}/image-linker/${image_target})
+            set_tests_properties(cross_${image_target}_linker_images PROPERTIES
+                LABELS "feature.linker;feature.images;arch.${image_target};check.compile;check.runtime;diagnostics")
+        endforeach()
+    endif()
     # The Cross ld: relocations, the --just-symbols KSEG0 case, linker
     # scripts (overlays, memory regions, fills and section types, inputs
     # and INSERT, expressions and empty sections), archives, options and

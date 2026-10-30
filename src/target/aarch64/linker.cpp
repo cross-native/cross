@@ -203,6 +203,7 @@ public:
     }
 
     [[nodiscard]] std::uint32_t output_flags() const override { return 0; }
+    [[nodiscard]] std::uint32_t absolute_relocation() const override { return r_aarch64_abs64; }
     // GNU ld's and ld.lld's maximum page size for AArch64.
     [[nodiscard]] std::uint64_t page_size() const override { return 0x10000; }
     [[nodiscard]] std::string_view common_section(std::uint32_t /*shndx*/) const override { return {}; }

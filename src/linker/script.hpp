@@ -42,11 +42,14 @@ struct Assignment {
     ExpressionPtr value;
     bool provide{};
     bool hidden{};
+    bool exported{};
     SourceLocation location;
 };
 
 // An input section description: `FILE(SECTION ...)`, possibly in KEEP.
 struct InputPattern {
+    // Image scripts: empty means the image's own group.
+    std::optional<std::string> image_group;
     std::string file{"*"};
     std::vector<std::string> exclude_files;
     std::vector<std::string> sections;
@@ -78,6 +81,7 @@ using SectionItem = std::variant<Assignment, InputPattern, Data, Assert, Fill>;
 
 struct OutputSection {
     std::string name;
+    std::string image;
     ExpressionPtr address;
     ExpressionPtr load_address;
     ExpressionPtr alignment;
@@ -112,7 +116,15 @@ struct Insert {
     SourceLocation location;
 };
 
-using Command = std::variant<Assignment, OutputSection, Assert, Insert>;
+struct Image {
+    std::string name;
+    ExpressionPtr address;
+    ExpressionPtr load_address;
+    bool end{};
+    SourceLocation location;
+};
+
+using Command = std::variant<Assignment, OutputSection, Assert, Insert, Image>;
 
 struct Phdr {
     std::string name;
@@ -163,6 +175,7 @@ struct CrossReferences {
 };
 
 struct Script {
+    bool images{};
     std::optional<std::string> entry;
     std::vector<std::filesystem::path> search_directories;
     std::vector<std::string> externs;

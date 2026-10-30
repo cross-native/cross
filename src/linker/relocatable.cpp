@@ -86,10 +86,23 @@ bool Link::write_relocatable() {
         }
     }
     std::vector<OutputSection*> order;
+    // Sections from different compilation groups must remain distinct even
+    // when the target's relocatable script gives them the same name.
+    decltype(layout) grouped_layout;
+    for (auto& [name, sections] : layout) {
+        std::unordered_map<std::string, std::size_t> by_group;
+        for (auto* section : sections) {
+            auto [found, inserted] = by_group.emplace(section->image_group, grouped_layout.size());
+            if (inserted) grouped_layout.emplace_back(name, std::vector<InputSection*>{});
+            grouped_layout[found->second].second.push_back(section);
+        }
+    }
+    layout = std::move(grouped_layout);
     for (const auto& [name, sections] : layout) {
         auto created = std::make_unique<OutputSection>();
         auto* output = created.get();
         output->name = name;
+        output->image = sections.front()->image_group;
         outputs_.push_back(std::move(created));
         order.push_back(output);
         for (auto* section : sections) {
@@ -150,6 +163,9 @@ bool Link::write_relocatable() {
                                            });
         if (relocated) relocation_index[output] = next++;
     }
+    const bool image_groups = !image_groups_.empty();
+    const auto image_table_index = next;
+    if (image_groups) next += 2;
     const std::uint32_t symtab_index = next;
 
     // Symbols: a section symbol for each output section, the files' local
@@ -393,6 +409,64 @@ bool Link::write_relocatable() {
         table.info = output->index;
         table.data = std::move(relocations[output]);
         sections.push_back(std::move(table));
+    }
+    if (image_groups) {
+        std::vector<std::string> group_names(image_groups_.begin(), image_groups_.end());
+        std::sort(group_names.begin(), group_names.end());
+        assembler::StringTable group_strings;
+        assembler::ByteWriter data(object_.big_endian);
+        const auto entries = std::count_if(order.begin(), order.end(), [](const auto* output) {
+            return !output->image.empty();
+        });
+        const unsigned width = wide ? 8 : 4;
+        const auto first = align_up(16 + group_names.size() * 4, width);
+        data.u32(1);
+        data.u32(group_names.size());
+        data.u32(static_cast<std::uint64_t>(entries));
+        data.u32(first + static_cast<std::uint64_t>(entries) * width * 2);
+        for (const auto& name : group_names) data.u32(group_strings.add(name));
+        data.align(width);
+        assembler::ByteWriter references(object_.big_endian);
+        for (const auto* output : order) {
+            if (output->image.empty()) continue;
+            const auto group = std::find(group_names.begin(), group_names.end(), output->image) - group_names.begin();
+            data.u32(static_cast<std::uint64_t>(group));
+            data.align(width);
+            const auto at = data.size();
+            data.integer(0, width);
+            const auto symbol = section_symbol[output];
+            const auto type = target_->absolute_relocation();
+            if (wide) {
+                references.u64(at);
+                if (object_.machine == em_mips) {
+                    references.u32(symbol);
+                    references.u32(object_.big_endian ? type : type << 24U);
+                } else references.u64((std::uint64_t{symbol} << 32U) | type);
+                if (object_.rela) references.u64(0);
+            } else {
+                references.u32(at);
+                references.u32((std::uint64_t{symbol} << 8U) | type);
+                if (object_.rela) references.u32(0);
+            }
+        }
+        data.bytes(group_strings.data());
+        assembler::ElfSection metadata;
+        metadata.name = names.add(".cross.groups");
+        metadata.type = elf::sht_progbits;
+        metadata.flags = elf::shf_exclude;
+        metadata.alignment = width;
+        metadata.data = std::move(data.data());
+        sections.push_back(std::move(metadata));
+        assembler::ElfSection group_relocations;
+        group_relocations.name = names.add(object_.rela ? ".rela.cross.groups" : ".rel.cross.groups");
+        group_relocations.type = object_.rela ? elf::sht_rela : elf::sht_rel;
+        group_relocations.flags = elf::shf_info_link;
+        group_relocations.alignment = width;
+        group_relocations.entry_size = entry_size;
+        group_relocations.link = symtab_index;
+        group_relocations.info = image_table_index;
+        group_relocations.data = std::move(references.data());
+        sections.push_back(std::move(group_relocations));
     }
     assembler::ElfSection table;
     table.name = names.add(".symtab");

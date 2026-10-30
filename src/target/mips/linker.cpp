@@ -291,6 +291,10 @@ public:
         return flags_ | pic | arch_;
     }
 
+    [[nodiscard]] std::uint32_t absolute_relocation() const override {
+        return output_.elf64 ? r_mips_64 : r_mips_32;
+    }
+
     [[nodiscard]] std::uint64_t page_size() const override {
         return output_.elf64 ? 0x10000 : 0x1000;
     }

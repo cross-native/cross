@@ -91,6 +91,7 @@ bool is_archive(std::span<const std::uint8_t> bytes) {
 
 std::unique_ptr<InputFile> read_object(std::span<const std::uint8_t> bytes, std::string path,
                                        std::string member, bool any_type,
+                                       std::uint32_t absolute_relocation,
                                        Diagnostics& diagnostics) {
     auto file = std::make_unique<InputFile>();
     file->path = std::move(path);
@@ -251,7 +252,7 @@ std::unique_ptr<InputFile> read_object(std::span<const std::uint8_t> bytes, std:
             file->executable_stack = (header.flags & elf::shf_execinstr) != 0;
             continue;
         }
-        if ((header.flags & elf::shf_exclude) != 0) continue;
+        if ((header.flags & elf::shf_exclude) != 0 && name != ".cross.groups") continue;
         auto section = std::make_unique<InputSection>();
         section->file = file.get();
         section->name = std::move(name);
@@ -318,6 +319,62 @@ std::unique_ptr<InputFile> read_object(std::span<const std::uint8_t> bytes, std:
             relocation.symbol = assembler::SymbolId{static_cast<std::uint32_t>(symbol)};
             target->relocations.push_back(relocation);
         }
+    }
+    // Group identity comes from the relocation, not the relocated address.
+    // This also accepts section symbols whose addend was rewritten by ld -r.
+    for (auto& section : file->sections) {
+        if (!section || section->name != ".cross.groups") continue;
+        file->has_image_groups = true;
+        if (section->type != elf::sht_progbits || section->flags != elf::shf_exclude ||
+            section->alignment != (wide ? 8U : 4U) || section->data.size() < 16) {
+            return fail("invalid .cross.groups section");
+        }
+        const Reader table(section->data, big);
+        const std::uint64_t width = wide ? 8 : 4;
+        // Partial links may concatenate independently emitted tables.
+        std::uint64_t base = 0;
+        while (base < section->data.size()) {
+            if (!table.contains(base, 16) || table.u32(base) != 1) return fail("invalid .cross.groups header");
+            const auto groups = table.u32(base + 4);
+            const auto entries = table.u32(base + 8);
+            const auto strings = base + table.u32(base + 12);
+            const auto entries_start = (base + 16 + groups * 4 + width - 1) / width * width;
+            const auto end = entries_start + entries * width * 2;
+            if (!table.contains(base + 16, groups * 4) || end > strings ||
+                strings > section->data.size()) return fail("invalid .cross.groups bounds");
+            std::vector<std::string> group_names;
+            auto next = strings;
+            for (std::uint64_t index = 0; index < groups; ++index) {
+                const auto name_at = strings + table.u32(base + 16 + index * 4);
+                if (name_at >= section->data.size()) return fail("invalid .cross.groups name");
+                auto stop = name_at;
+                while (stop < section->data.size() && section->data[stop] != 0) ++stop;
+                if (stop == section->data.size() || stop == name_at) return fail("invalid .cross.groups name");
+                group_names.emplace_back(reinterpret_cast<const char*>(section->data.data() + name_at),
+                                         static_cast<std::size_t>(stop - name_at));
+                file->image_groups.push_back(group_names.back());
+                next = std::max(next, stop + 1);
+            }
+            for (std::uint64_t index = 0; index < entries; ++index) {
+                const auto at = entries_start + index * width * 2;
+                const auto group = table.u32(at);
+                if (group >= group_names.size()) return fail("invalid .cross.groups group index");
+                const auto relocation = std::find_if(section->relocations.begin(), section->relocations.end(),
+                    [&](const auto& entry) { return entry.offset == at + width; });
+                if (relocation == section->relocations.end()) return fail("missing .cross.groups relocation");
+                if (relocation->type != absolute_relocation) return fail("invalid .cross.groups relocation");
+                if (relocation->symbol.value >= file->symbols.size()) return fail("invalid .cross.groups section reference");
+                const auto& symbol = file->symbols[relocation->symbol.value];
+                if (symbol.shndx == 0 || symbol.shndx >= file->sections.size() ||
+                    !file->sections[symbol.shndx]) return fail("invalid .cross.groups section reference");
+                auto& grouped = *file->sections[symbol.shndx];
+                if (!grouped.image_group.empty()) return fail("duplicate .cross.groups section entry");
+                grouped.image_group = group_names[group];
+            }
+            base = (next + width - 1) / width * width;
+            if (next == section->data.size()) break;
+        }
+        section.reset();
     }
     return file;
 }
