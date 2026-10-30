@@ -402,14 +402,23 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
                 });
             });
     }
+    // A save stores its slot from the saved register's first unit on: an
+    // FR=0 doubleword save covers the odd half also when the even register
+    // is reserved and in no palette.
+    const auto saved_span = [&](const machine::StackSlot& slot) {
+        const unsigned bits = file.units[slot.saved_register->id].bits;
+        return RegisterCandidate{static_cast<std::uint16_t>(slot.saved_register->id),
+            static_cast<std::uint16_t>(bits ? std::max(1U, slot.size * 8U / bits) : 1U)};
+    };
     if (!function.frame.elide_incoming_saves) written.each([&](std::size_t unit) {
         if (unit >= own.preserved_bits.size() || !own.preserved_bits[unit]) return;
         const auto saved = std::find_if(function.stack_slots.begin(), function.stack_slots.end(),
             [&](const machine::StackSlot& slot) {
-                return !slot.elided && slot.kind == machine::StackSlotKind::CalleeSave && slot.saved_register &&
-                    file.overlaps(physical_candidate(*slot.saved_register), {static_cast<std::uint16_t>(unit)}) &&
-                    slot.saved_register->mode.bits / physical_candidate(*slot.saved_register).count >= own.preserved_bits[unit] &&
-                    slot.size * 8 / physical_candidate(*slot.saved_register).count >= own.preserved_bits[unit];
+                if (slot.elided || slot.kind != machine::StackSlotKind::CalleeSave || !slot.saved_register) return false;
+                const auto span = saved_span(slot);
+                return file.overlaps(span, {static_cast<std::uint16_t>(unit)}) &&
+                    slot.saved_register->mode.bits / span.count >= own.preserved_bits[unit] &&
+                    slot.size * 8 / span.count >= own.preserved_bits[unit];
             });
         if (saved == function.stack_slots.end()) fail(function.location, "written preserved unit " + std::to_string(unit) + " has no save");
     });

@@ -124,6 +124,21 @@ foreach(staging_case x86 x86_r11 x86_xmm3 mips)
     endif()
 endforeach()
 
+# A reserved FR=0 register still names its pair in a save: an o32 entry that
+# calls a function preserving no FPR saves each even/odd pair as a doubleword,
+# also the pair whose even register is outside the palette.
+file(WRITE "${OUTPUT}/fixed_pair.x" "[[noinline]] global u32 xcallee(in u32 a) { return a * 3u32; }\n[[abi(\"o32\"), noinline]] global u32 entry(in u32 a) { return xcallee(a) + 1u32; }\n")
+foreach(fixed_case "mips32r2;-mfp32;-O2;f20" "mips32;-O2;f24" "mips2;-O0;f30")
+    list(POP_BACK fixed_case reg)
+    list(POP_FRONT fixed_case march)
+    execute_process(COMMAND "${CC}" -target mips-unknown-elf -march=${march} ${fixed_case}
+                    -ffixed-${reg} -S "${OUTPUT}/fixed_pair.x" -o -
+                    RESULT_VARIABLE status OUTPUT_VARIABLE assembly ERROR_VARIABLE errors)
+    if(NOT status EQUAL 0 OR NOT assembly MATCHES "sdc1[\t ]+[$]${reg},")
+        message(FATAL_ERROR "${march} -ffixed-${reg} lost its pair save: ${errors}\n${assembly}")
+    endif()
+endforeach()
+
 # A conservative PHI-cycle estimate must not reject encodable wide accesses.
 set(wide "global volatile u64 wide_data[700];\nglobal u64 wide(in u64 n) {\n")
 foreach(index RANGE 0 699)
