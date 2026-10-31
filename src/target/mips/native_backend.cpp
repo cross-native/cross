@@ -11386,6 +11386,7 @@ private:
             [this](machine::Function& function) {
                 const auto allocated = allocate_scheduled_registers(function);
                 const auto preserved = preserve_call_registers(function);
+                color_home_slots(function);
                 // Lowering errors leave operands that no register class holds.
                 if (diagnostics_.errors() == 0) verify_registers(function);
                 return allocated || preserved;
@@ -11612,6 +11613,58 @@ private:
                   });
         private_clobbers_.insert_or_assign(entity.id.value,
                                             std::move(summary));
+    }
+
+    void color_home_slots(machine::Function& function) const {
+        std::vector<std::optional<machine::StackSlotId>> homes(function.virtual_registers.size());
+        for (const auto& slot : function.stack_slots) if (!slot.elided && slot.spill_for) homes[slot.spill_for->value] = slot.id;
+        // PHI copies identify homes by virtual identity. Keep those cells
+        // distinct until that emitter can resolve aliases between homes.
+        for (const auto& block : function.blocks) for (const auto& instruction : block.instructions) {
+            // Fixed parameter homes also serve full-body DWARF locations.
+            const bool parameter = block.id == function.entry &&
+                (instruction.opcode == Opcode::Parameter || instruction.opcode == Opcode::Fparameter);
+            if (!phi_instruction(instruction) && !parameter) continue;
+            const auto pin = [&](machine::Register value) {
+                if (value.kind == machine::RegisterKind::Virtual) homes[value.id].reset();
+            };
+            for (auto def : instruction.defs) pin(def);
+            for (const auto& operand : instruction.operands) {
+                if (const auto* reg = std::get_if<machine::RegisterOperand>(&operand)) pin(reg->value);
+            }
+        }
+        const auto home = [&](machine::Register value) -> std::optional<machine::Register> {
+            if (value.kind != machine::RegisterKind::Virtual || !homes[value.id]) return std::nullopt;
+            return machine::Register::virtual_register({homes[value.id]->value}, machine::i64);
+        };
+        machine::Function memory;
+        memory.entry = function.entry;
+        memory.virtual_registers.assign(function.stack_slots.size(), machine::i64);
+        std::vector<bool> used(function.stack_slots.size());
+        for (const auto& original : function.blocks) {
+            machine::Block block;
+            block.id = original.id; block.successors = original.successors;
+            for (const auto& instruction : original.instructions) {
+                machine::Instruction access;
+                access.opcode = instruction.opcode;
+                const auto append = [&](const auto& values, auto& output) {
+                    for (auto value : values) if (auto reg = home(value)) { output.push_back(*reg); used[reg->id] = true; }
+                };
+                append(instruction.defs, access.defs);
+                if (phi_instruction(instruction)) {
+                    for (std::size_t i = 0; i + 1 < instruction.operands.size(); i += 2) {
+                        if (auto reg = home(std::get<machine::RegisterOperand>(instruction.operands[i + 1]).value)) {
+                            access.operands.push_back(instruction.operands[i]);
+                            access.operands.push_back(machine::RegisterOperand{*reg});
+                            access.uses.push_back(*reg); used[reg->id] = true;
+                        }
+                    }
+                } else append(instruction.uses, access.uses);
+                block.instructions.push_back(std::move(access));
+            }
+            memory.blocks.push_back(std::move(block));
+        }
+        native::color_home_slots(function, memory, used, phi_instruction, false);
     }
 
     void verify_registers(const machine::Function& function) {
@@ -15989,10 +16042,18 @@ private:
         const auto realigned_save = [&](const machine::StackSlot& slot) {
             return realignment_ && slot.name.starts_with("$callee.save.");
         };
+        std::unordered_map<std::uint32_t, std::int32_t> color_offsets;
         for (auto& slot : function.stack_slots) {
             if (slot.elided || realigned_save(slot)) continue;
+            if (slot.frame_color) {
+                if (const auto found = color_offsets.find(*slot.frame_color); found != color_offsets.end()) {
+                    slot.frame_offset = found->second;
+                    continue;
+                }
+            }
             offset = align_up(offset, slot.alignment);
             slot.frame_offset = static_cast<std::int32_t>(offset);
+            if (slot.frame_color) color_offsets.emplace(*slot.frame_color, *slot.frame_offset);
             offset += slot.size;
         }
         if (realignment_) {

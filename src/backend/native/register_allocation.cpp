@@ -473,6 +473,50 @@ std::unordered_set<std::uint32_t> mark_home_call_splits(machine::Function& funct
     return homes;
 }
 
+void color_home_slots(machine::Function& function, const machine::Function& memory,
+    const std::vector<bool>& used, const InstructionPredicate& is_phi, bool elide_unused) {
+    const auto live = virtual_liveness(memory, is_phi);
+    std::vector<std::vector<std::size_t>> neighbors(used.size());
+    for (std::size_t b = 0; b < memory.blocks.size(); ++b) {
+        walk_liveness(memory.blocks[b], live.blocks[b], virtual_identity, is_phi,
+            [&](std::size_t i, const LiveSet&, const LiveSet& after) {
+                const auto& instruction = memory.blocks[b].instructions[i];
+                for (const auto* values : {&instruction.defs, &instruction.uses}) {
+                    if (is_phi(instruction) && values == &instruction.uses) continue;
+                    for (auto a : *values) for (auto c : *values) if (a.id != c.id) neighbors[a.id].push_back(c.id);
+                }
+                // An instruction may still read an operand's home while it
+                // writes a result's, as a call given both addresses does.
+                if (!is_phi(instruction)) for (auto def : instruction.defs) for (auto use : instruction.uses) {
+                    if (def.id != use.id) { neighbors[def.id].push_back(use.id); neighbors[use.id].push_back(def.id); }
+                }
+                for (auto def : instruction.defs) after.each([&](std::size_t other) {
+                    if (other != def.id) { neighbors[def.id].push_back(other); neighbors[other].push_back(def.id); }
+                });
+            });
+    }
+    for (auto& adjacent : neighbors) {
+        std::sort(adjacent.begin(), adjacent.end());
+        adjacent.erase(std::unique(adjacent.begin(), adjacent.end()), adjacent.end());
+    }
+    std::vector<std::size_t> colors, blocked(used.size());
+    for (auto& slot : function.stack_slots) {
+        if (slot.kind != machine::StackSlotKind::Spill || slot.name == "$phi.cycle") continue;
+        if (elide_unused) slot.elided = !used[slot.id.value];
+        if (slot.elided || !used[slot.id.value]) continue;
+        for (auto other : neighbors[slot.id.value]) {
+            if (auto color = function.stack_slots[other].frame_color) blocked[*color] = slot.id.value + 1U;
+        }
+        std::size_t color = 0;
+        for (; color < colors.size(); ++color) {
+            const auto& first = function.stack_slots[colors[color]];
+            if (slot.size == first.size && slot.alignment == first.alignment && blocked[color] != slot.id.value + 1U) break;
+        }
+        if (color == colors.size()) colors.push_back(slot.id.value);
+        slot.frame_color = static_cast<std::uint32_t>(color);
+    }
+}
+
 void add_callee_save(machine::Function& function, Register saved, std::string name) {
     machine::StackSlot slot;
     slot.id = {static_cast<std::uint32_t>(function.stack_slots.size())};
@@ -803,41 +847,7 @@ void Allocator::color_homes() {
         }
         memory.blocks.push_back(std::move(block));
     }
-    const auto live = virtual_liveness(memory, policy_.is_phi);
-    std::vector<std::vector<std::size_t>> neighbors(used.size());
-    for (std::size_t b = 0; b < memory.blocks.size(); ++b) {
-        walk_liveness(memory.blocks[b], live.blocks[b], virtual_identity, policy_.is_phi,
-            [&](std::size_t i, const LiveSet&, const LiveSet& after) {
-                const auto& instruction = memory.blocks[b].instructions[i];
-                for (const auto* values : {&instruction.defs, &instruction.uses}) {
-                    if (is_phi(instruction) && values == &instruction.uses) continue;
-                    for (auto a : *values) for (auto c : *values) if (a.id != c.id) neighbors[a.id].push_back(c.id);
-                }
-                for (auto def : instruction.defs) after.each([&](std::size_t other) {
-                    if (other != def.id) { neighbors[def.id].push_back(other); neighbors[other].push_back(def.id); }
-                });
-            });
-    }
-    for (auto& adjacent : neighbors) {
-        std::sort(adjacent.begin(), adjacent.end());
-        adjacent.erase(std::unique(adjacent.begin(), adjacent.end()), adjacent.end());
-    }
-    std::vector<std::size_t> colors, blocked(used.size());
-    for (auto& slot : function_.stack_slots) {
-        if (slot.kind != machine::StackSlotKind::Spill || slot.name == "$phi.cycle") continue;
-        slot.elided = !used[slot.id.value];
-        if (slot.elided) continue;
-        for (auto other : neighbors[slot.id.value]) {
-            if (auto color = function_.stack_slots[other].frame_color) blocked[*color] = slot.id.value + 1U;
-        }
-        std::size_t color = 0;
-        for (; color < colors.size(); ++color) {
-            const auto& first = function_.stack_slots[colors[color]];
-            if (slot.size == first.size && slot.alignment == first.alignment && blocked[color] != slot.id.value + 1U) break;
-        }
-        if (color == colors.size()) colors.push_back(slot.id.value);
-        slot.frame_color = static_cast<std::uint32_t>(color);
-    }
+    color_home_slots(function_, memory, used, policy_.is_phi, true);
 }
 
 void Allocator::finish() {

@@ -464,6 +464,37 @@ bool implicit_home_verifier_test() {
     ok &= expect(verify(), "a full-width save covers the stronger incoming contract");
     f.stack_slots[0].elided = true;
     ok &= expect(!verify(), "an elided save cannot cover the incoming contract");
+    f = {}; f.blocks.resize(1); own.preserved_bits[0] = 0;
+    for (unsigned i = 0; i < 2; ++i) {
+        machine::StackSlot slot; slot.id = {i}; slot.kind = machine::StackSlotKind::Spill;
+        slot.size = slot.alignment = 4U << i; slot.frame_color = 0;
+        f.stack_slots.push_back(slot);
+    }
+    ok &= expect(!verify(), "shared home colors must agree on storage size and alignment");
+    f = {}; f.blocks.resize(2); f.blocks[0].id = {0}; f.blocks[1].id = {1};
+    f.blocks[0].successors = {{1}}; f.blocks[1].predecessors = {{0}};
+    f.virtual_registers.assign(2, machine::i64);
+    f.virtual_register_classes.assign(2, machine::VirtualRegisterClass::Integer);
+    f.virtual_register_assignments.resize(2);
+    for (unsigned i = 0; i < 2; ++i) {
+        machine::StackSlot slot; slot.id = {i}; slot.kind = machine::StackSlotKind::Spill;
+        slot.size = slot.alignment = 8; slot.spill_for = machine::VirtualRegisterId{i};
+        slot.frame_color = 0; f.stack_slots.push_back(slot);
+    }
+    machine::Instruction def; def.opcode = 2; def.defs = {reg(0)};
+    f.blocks[0].instructions = {def};
+    machine::Instruction phi; phi.opcode = 1; phi.defs = {reg(1)}; phi.uses = {reg(0)};
+    phi.operands = {machine::BlockOperand{{0}}, machine::RegisterOperand{reg(0)}};
+    use.uses = {reg(1)}; f.blocks[1].instructions = {phi, use};
+    ok &= expect(!verify(), "parallel PHI homes must retain distinct storage identities");
+    f.stack_slots[1].frame_color = 1;
+    ok &= expect(verify(), "distinct incoming and result PHI homes are valid");
+    machine::Instruction call_with_homes; call_with_homes.opcode = 2;
+    call_with_homes.defs = {reg(1)}; call_with_homes.uses = {reg(0)};
+    f.blocks[1].instructions = {call_with_homes, use};
+    ok &= expect(verify(), "a result may take a home apart from its last operand's");
+    f.stack_slots[1].frame_color = 0;
+    ok &= expect(!verify(), "a result's home cannot share the home of an operand it reads");
     return ok;
 }
 
@@ -494,6 +525,27 @@ bool parallel_verifier_test() {
     return ok;
 }
 
+// Home colors: a home whose value dies before another is defined may share
+// storage, but never the home of an operand the defining instruction reads.
+bool home_color_test() {
+    machine::Function f, memory; f.blocks.resize(1); memory.blocks.resize(1);
+    memory.virtual_registers.assign(3, machine::i64);
+    for (unsigned i = 0; i < 3; ++i) {
+        machine::StackSlot slot; slot.id = {i}; slot.kind = machine::StackSlotKind::Spill;
+        slot.size = slot.alignment = 8; f.stack_slots.push_back(slot);
+    }
+    machine::Instruction first; first.opcode = 2; first.defs = {reg(0)};
+    machine::Instruction call; call.opcode = 2; call.defs = {reg(1)}; call.uses = {reg(0)};
+    machine::Instruction last; last.opcode = 2; last.defs = {reg(2)}; last.uses = {reg(1)};
+    machine::Instruction use; use.opcode = 2; use.uses = {reg(2)};
+    memory.blocks[0].instructions = {first, call, last, use};
+    native::color_home_slots(f, memory, std::vector<bool>(3, true), is_phi, false);
+    return expect(f.stack_slots[0].frame_color != f.stack_slots[1].frame_color &&
+                  f.stack_slots[1].frame_color != f.stack_slots[2].frame_color &&
+                  f.stack_slots[0].frame_color == f.stack_slots[2].frame_color,
+                  "results and their operands take distinct home colors");
+}
+
 bool preservation_test() {
     native::CallPreservation p{{64, 32, 0, 64}};
     const native::CallPreservation callee{{32, 32, 64, 0}};
@@ -504,4 +556,4 @@ bool preservation_test() {
                   p.preserves({1}, 32) && !p.preserves({2}, 64), "preserved view widths");
 }
 }
-int main() { return liveness_test() && preservation_test() && register_file_test() && pair_candidate_test() && verifier_test() && allocation_test() && constraint_test() && phi_cycle_test(false) && phi_cycle_test(true) && mixed_phi_cycle_test(false) && mixed_phi_cycle_test(true) && parallel_verifier_test() && home_verifier_test() && implicit_home_verifier_test() ? 0 : 1; }
+int main() { return liveness_test() && preservation_test() && register_file_test() && pair_candidate_test() && verifier_test() && allocation_test() && constraint_test() && phi_cycle_test(false) && phi_cycle_test(true) && mixed_phi_cycle_test(false) && mixed_phi_cycle_test(true) && parallel_verifier_test() && home_verifier_test() && implicit_home_verifier_test() && home_color_test() ? 0 : 1; }

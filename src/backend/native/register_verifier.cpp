@@ -333,6 +333,12 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
                 }
             });
     }
+    std::map<std::uint32_t, std::pair<std::uint32_t, std::uint32_t>> color_layouts;
+    for (const auto& slot : function.stack_slots) if (!slot.elided && slot.frame_color) {
+        const auto layout = std::pair{slot.size, slot.alignment};
+        const auto [at, inserted] = color_layouts.emplace(*slot.frame_color, layout);
+        if (!inserted && at->second != layout) fail(function.location, "shared home color has inconsistent size or alignment");
+    }
     machine::Function memory;
     memory.entry = function.entry;
     std::vector<std::optional<machine::StackSlotId>> homes(function.virtual_registers.size());
@@ -380,26 +386,35 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
         }
         return left.frame_color && right.frame_color && left.frame_color == right.frame_color;
     };
+    if (policy.home) for (const auto& block : function.blocks) {
+        std::vector<std::size_t> parallel_homes;
+        const auto append = [&](Register reg) {
+            if (reg.kind == RegisterKind::Virtual && homes[reg.id] && !function.stack_slots[homes[reg.id]->value].elided) {
+                parallel_homes.push_back(homes[reg.id]->value);
+            }
+        };
+        for (const auto& instruction : block.instructions) if (is_phi(instruction)) {
+            for (auto def : instruction.defs) append(def);
+            for (const auto& operand : instruction.operands) {
+                if (const auto* reg = std::get_if<machine::RegisterOperand>(&operand)) append(reg->value);
+            }
+        }
+        std::sort(parallel_homes.begin(), parallel_homes.end());
+        parallel_homes.erase(std::unique(parallel_homes.begin(), parallel_homes.end()), parallel_homes.end());
+        for (std::size_t i = 0; i < parallel_homes.size(); ++i) for (std::size_t j = 0; j < i; ++j) {
+            if (home_overlap(parallel_homes[i], parallel_homes[j])) fail(function.location, "parallel PHI homes share storage");
+        }
+    }
     for (std::size_t b = 0; b < memory.blocks.size(); ++b) {
         verification_walk(memory.blocks[b], memory_live.blocks[b], virtual_id, is_phi,
-            [&](std::size_t i, const LiveSet& before, const LiveSet& after) {
-                const auto check = [&](const LiveSet& values) {
-                    std::vector<std::size_t> slots;
-                    values.each([&](std::size_t id) { slots.push_back(id); });
-                    const auto key = [&](std::size_t id) -> std::int64_t {
-                        const auto& slot = function.stack_slots[id];
-                        return slot.frame_offset ? *slot.frame_offset :
-                            static_cast<std::int64_t>(slot.frame_color.value_or(static_cast<std::uint32_t>(id))) * 0x100000000LL;
-                    };
-                    std::sort(slots.begin(), slots.end(), [&](auto a, auto c) { return key(a) < key(c); });
-                    for (std::size_t point = 1; point < slots.size(); ++point) {
-                        if (home_overlap(slots[point - 1], slots[point])) fail(function.location, "live spill homes share frame storage");
-                    }
-                };
-                check(before); check(after);
-                for (auto def : memory.blocks[b].instructions[i].defs) after.each([&](std::size_t other) {
+            [&](std::size_t i, const LiveSet&, const LiveSet& after) {
+                const auto& access = memory.blocks[b].instructions[i];
+                for (auto def : access.defs) after.each([&](std::size_t other) {
                     if (def.id != other && home_overlap(def.id, other)) fail(function.location, "store overwrites a live spill home");
                 });
+                if (!is_phi(access)) for (auto def : access.defs) for (auto use : access.uses) {
+                    if (def.id != use.id && home_overlap(def.id, use.id)) fail(function.location, "a result's home overlaps an operand's home");
+                }
             });
     }
     // A save stores its slot from the saved register's first unit on: an

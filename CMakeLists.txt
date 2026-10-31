@@ -2546,6 +2546,28 @@ if(BUILD_TESTING)
                 SKIP_REGULAR_EXPRESSION "skipping MIPS")
         endforeach()
     endforeach()
+    # A record argument and a record result passed by address keep distinct
+    # homes when the argument dies at the call; the assembly callee reads the
+    # argument while it writes the result.
+    foreach(endian big little)
+        string(SUBSTRING ${endian} 0 1 endian_letter)
+        foreach(cpu vr4300 r3000)
+            foreach(mode O2 Os)
+                set(name cross_mips_record_argument_result_${cpu}_${endian_letter}_${mode})
+                add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc>
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/record_argument_result.x
+                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/target/mips/record_argument_result_start.s
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-record-argument-result-${cpu}-${endian_letter}-${mode}
+                    -DMIPS_CPUS=${cpu} -DMIPS_ENDIANS=${endian_letter}
+                    -DMIPS_SINGLE_CASE=ON -DEXPECTED=P "-DCC_FLAGS=-${mode}"
+                    -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+                set_tests_properties(${name} PROPERTIES
+                    LABELS "check.runtime;arch.mips;backend.native;feature.abi;feature.aggregate;feature.register_allocation;profile.eabi32;isa.${cpu};endian.${endian};opt.${mode}"
+                    SKIP_REGULAR_EXPRESSION "skipping MIPS")
+            endforeach()
+        endforeach()
+    endforeach()
     # Variadic calls and definitions: o32 and x32 on MIPS III and MIPS I CPUs,
     # x64 with 32-bit addresses on MIPS III, o32 interoperation with a
     # Clang-compiled C reference, and x64 with 64-bit addresses on MIPS64.

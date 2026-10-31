@@ -68,6 +68,9 @@ struct AllocationResult {
 [[nodiscard]] std::unordered_set<std::uint32_t> mark_home_call_splits(machine::Function& function,
     const RegisterFile& file, const MachineLiveness& live, const InstructionPredicate& is_phi);
 
+void color_home_slots(machine::Function& function, const machine::Function& memory,
+    const std::vector<bool>& used, const InstructionPredicate& is_phi, bool elide_unused);
+
 void add_callee_save(machine::Function& function, machine::Register saved,
     std::string name = {});
 
