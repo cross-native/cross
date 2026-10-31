@@ -681,7 +681,13 @@ table. `.v = EXPRESSION;` and `.p = EXPRESSION;` move the counters inside an
 image. Expressions use integers, earlier names, the counters, C's arithmetic,
 bitwise, comparison and logical operators, and `?:`. Logical operators and
 `?:` evaluate only the selected operands. `align(EXPRESSION, N)` rounds up
-to a multiple of the nonzero power of two N. A placed section's fields are
+to a multiple of the nonzero power of two N. `size(DESCRIPTIONS)` measures
+without placing: it is the number of bytes that a section of those
+descriptions would take at that point, from an address aligned to the largest
+alignment of its inputs; inputs that an earlier description placed do not
+count. So `.v = (TOP - size(*(.bss*))) & ~0xf;` followed by
+`[[noload]] bss { *(.bss*) };` places the section below `TOP` when its
+inputs align to at most 16 bytes. A placed section's fields are
 `IMAGE.SECTION.v`, `.p`, and `.size`; an image's `.v` and `.p` fields give
 its counters after its body. All images share symbol resolution. With
 `--gc-sections`, the entry, `[[keep]]` inputs, exported script symbols and

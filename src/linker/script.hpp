@@ -17,6 +17,18 @@ namespace cross::linker::script {
 
 // The GNU ld linker-script subset the linker accepts, as a syntax tree.
 
+// An input section description: `FILE(SECTION ...)`, possibly in KEEP.
+struct InputPattern {
+    // Image scripts: empty means the image's own group.
+    std::optional<std::string> image_group;
+    std::string file{"*"};
+    std::vector<std::string> exclude_files;
+    std::vector<std::string> sections;
+    bool keep{};
+    enum class Sort : std::uint8_t { None, Name, Alignment, InitPriority } sort{};
+    SourceLocation location;
+};
+
 struct Expression;
 using ExpressionPtr = std::unique_ptr<Expression>;
 
@@ -31,6 +43,8 @@ struct Expression {
     std::string name;
     std::string op;
     std::vector<ExpressionPtr> operands;
+    // The descriptions an image script's `size` measures.
+    std::vector<InputPattern> descriptions;
     SourceLocation location;
 };
 
@@ -43,18 +57,6 @@ struct Assignment {
     bool provide{};
     bool hidden{};
     bool exported{};
-    SourceLocation location;
-};
-
-// An input section description: `FILE(SECTION ...)`, possibly in KEEP.
-struct InputPattern {
-    // Image scripts: empty means the image's own group.
-    std::optional<std::string> image_group;
-    std::string file{"*"};
-    std::vector<std::string> exclude_files;
-    std::vector<std::string> sections;
-    bool keep{};
-    enum class Sort : std::uint8_t { None, Name, Alignment, InitPriority } sort{};
     SourceLocation location;
 };
 

@@ -305,6 +305,8 @@ private:
     std::uint64_t physical_{};
     std::unordered_map<std::string, std::uint64_t> image_values_;
     std::unordered_set<std::string> image_groups_;
+    // The input sections that each `size` of an image script measures.
+    std::unordered_map<const script::Expression*, std::vector<InputSection*>> measured_;
     std::unordered_set<std::string> assigned_;
     // Memory regions in MEMORY order, then the default region: each one's
     // next address and the address, load address, and size of the last

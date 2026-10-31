@@ -1224,28 +1224,33 @@ private:
             if (!expect("{")) return false;
             while (!failed_ && !consume("}")) {
                 InputPattern pattern;
-                skip();
-                pattern.location = location(pos_);
-                auto file = required_word("an input section description");
-                if (consume(":")) {
-                    pattern.image_group = std::move(file);
-                    file = required_word("a file pattern");
-                    if (consume(":")) file += ":" + word();
-                }
-                pattern.file = std::move(file);
+                if (!image_description(pattern)) return false;
                 pattern.keep = keep;
-                if (!expect("(")) return false;
-                while (!failed_ && !consume(")")) {
-                    skip();
-                    pattern.sections.push_back(required_word("a section pattern"));
-                }
-                if (failed_) return false;
                 section.items.push_back(std::move(pattern));
             }
             if (!expect(";")) return false;
             script_.commands.push_back(std::move(section));
         }
         if (!image.empty() && !failed_) error(pos_, "expected '}'");
+        return !failed_;
+    }
+
+    // `[GROUP:]FILE(SECTION ...)` in an image script.
+    bool image_description(InputPattern& pattern) {
+        skip();
+        pattern.location = location(pos_);
+        auto file = required_word("an input section description");
+        if (consume(":")) {
+            pattern.image_group = std::move(file);
+            file = required_word("a file pattern");
+            if (consume(":")) file += ":" + word();
+        }
+        pattern.file = std::move(file);
+        if (!expect("(")) return false;
+        while (!failed_ && !consume(")")) {
+            skip();
+            pattern.sections.push_back(required_word("a section pattern"));
+        }
         return !failed_;
     }
 
@@ -1407,6 +1412,14 @@ private:
         if (fn == "SIZEOF_HEADERS") return result;
         if (!expect("(")) return nullptr;
         if (image_) {
+            if (fn == "size") {
+                do {
+                    InputPattern pattern;
+                    if (!image_description(pattern)) return nullptr;
+                    result->descriptions.push_back(std::move(pattern));
+                } while (!consume(")"));
+                return result;
+            }
             if (fn != "align") {
                 error(start, "unknown image function '" + fn + "'");
                 return nullptr;

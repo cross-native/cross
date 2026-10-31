@@ -141,7 +141,53 @@ OutputSection* Link::output_named(std::string_view name) const {
 bool Link::place_sections() {
     auto candidates = included_sections();
     std::unordered_set<const InputSection*> assigned;
+    // The input sections no earlier description took that a description
+    // selects, in the group it names or, by default, the group of `image`.
+    const auto select = [&](const script::InputPattern& pattern, const std::string& image,
+                            std::vector<InputSection*>& sections) {
+        std::string group;
+        if (script_.images) {
+            group = pattern.image_group.value_or(image_groups_.contains(image) ? image : "");
+            if (pattern.image_group && group != "*" && !image_groups_.contains(group)) {
+                diagnostics_.error(pattern.location, "unknown group '" + group + "'");
+                return false;
+            }
+        }
+        for (auto* section : candidates) {
+            if (script_.images && group != "*" && section->image_group != group) continue;
+            if (!assigned.contains(section) && matches(pattern, *section)) sections.push_back(section);
+        }
+        return true;
+    };
+    // Each `size` measures what a section of its descriptions would take
+    // where it stands.
+    std::string image;
+    const auto measure = [&](const auto& self, const script::Expression* expression) -> bool {
+        if (!expression) return true;
+        for (const auto& description : expression->descriptions) {
+            std::vector<InputSection*> found;
+            if (!select(description, image, found)) return false;
+            auto& sections = measured_[expression];
+            for (auto* section : found) {
+                if (std::find(sections.begin(), sections.end(), section) == sections.end())
+                    sections.push_back(section);
+            }
+        }
+        return std::all_of(expression->operands.begin(), expression->operands.end(),
+                           [&](const auto& operand) { return self(self, operand.get()); });
+    };
     for (const auto& command : script_.commands) {
+        if (const auto* bound = std::get_if<script::Image>(&command)) {
+            image = bound->end ? "" : bound->name;
+            if (!measure(measure, bound->address.get()) || !measure(measure, bound->load_address.get()))
+                return false;
+        } else if (const auto* assignment = std::get_if<script::Assignment>(&command)) {
+            if (!measure(measure, assignment->value.get())) return false;
+        } else if (const auto* check = std::get_if<script::Assert>(&command)) {
+            if (!measure(measure, check->condition.get())) return false;
+        } else if (const auto* section = std::get_if<script::OutputSection>(&command)) {
+            if (!measure(measure, section->alignment.get())) return false;
+        }
         const auto* statement = std::get_if<script::OutputSection>(&command);
         if (!statement) {
             steps_.push_back({&command, nullptr});
@@ -180,20 +226,9 @@ bool Link::place_sections() {
             Placement::Item entry;
             entry.item = &item;
             if (const auto* pattern = std::get_if<script::InputPattern>(&item)) {
-                std::string group;
-                if (script_.images) {
-                    group = pattern->image_group.value_or(image_groups_.contains(statement->image)
-                                                             ? statement->image : "");
-                    if (pattern->image_group && group != "*" && !image_groups_.contains(group)) {
-                        diagnostics_.error(pattern->location, "unknown group '" + group + "'");
-                        return false;
-                    }
-                }
-                for (auto* section : candidates) {
-                    if (script_.images && group != "*" && section->image_group != group) continue;
-                    if (assigned.contains(section) || !matches(*pattern, *section)) continue;
+                if (!select(*pattern, statement->image, entry.sections)) return false;
+                for (auto* section : entry.sections) {
                     assigned.insert(section);
-                    entry.sections.push_back(section);
                     if (pattern->keep) {
                         section->keep = true;
                         placement->keep = true;
@@ -674,6 +709,16 @@ std::optional<Link::Value> Link::evaluate(const script::Expression& expression) 
         auto result = location_counter();
         result.value = mask(align_up(dot_, alignment->value));
         return result;
+    }
+    if (script_.images && name == "size") {
+        // Laid out from an address aligned to the largest of their alignments.
+        std::uint64_t size = 0;
+        if (const auto found = measured_.find(&expression); found != measured_.end()) {
+            for (const auto* input : found->second) {
+                if (input->included()) size = align_up(size, input->alignment) + input->size;
+            }
+        }
+        return Value{size};
     }
     if (name == "ABSOLUTE") {
         const auto value = argument(0);

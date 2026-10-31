@@ -395,6 +395,26 @@ assert 'local' not in small_elf.symbols
 ''')
 run(args.linker, '-T', 'repeated.ld', 'tiny=' + small, '-o', 'tiny=repeated.bin')
 assert (root / 'repeated.bin').read_bytes() == bytes([1, 2, 3, 4, 5])
+# size() measures where it stands, so blocks can be placed down from a ceiling.
+down = assemble('.section .bss.hot,"aw",@nobits\n.balign 8\n.space 6\n'
+                '.section .bss.hot.b,"aw",@nobits\n.balign 4\n.space 3\n'
+                '.section .bss.warm,"aw",@nobits\n.balign 16\n.space 20\n'
+                '.section .sbss,"aw",@nobits\n.balign 4\n.space 4\n'
+                '.data\n.byte 9\n', 'down')
+(root / 'down.ld').write_text('''image tiny (.v = 0x1000, .p = 0) {
+ data { *(.data) };
+ .v = (0x2000 - size(*(.bss.hot*))) & ~0xf;
+ [[noload]] hot { *(.bss.hot*) };
+ assert(size(*(.bss.hot*)) == 0, "placed inputs are not measured");
+ .v = (tiny.hot.v - size(*(.bss*) *(.sbss) *(.bss.warm))) & ~0xf;
+ [[noload]] warm { *(.bss*) *(.sbss) *(.bss.warm) };
+ assert(tiny.hot.v == 0x1ff0 && tiny.hot.size == 11, "hot below the ceiling");
+ assert(tiny.warm.v == 0x1fd0 && tiny.warm.size == 24, "warm below hot");
+ [[noload]] rest { *:*(*) };
+}
+''')
+run(args.linker, '-T', 'down.ld', 'tiny=' + down, '-o', 'tiny=down.bin')
+assert (root / 'down.bin').read_bytes() == bytes([9])
 (root / 'begin.ld').write_text('image tiny (.v = 0x102) { global begin = .v; a { *(.a) }; [[noload]] rest { *:*(*) }; }')
 run(args.linker, '--gc-sections', '-T', 'begin.ld', 'tiny=' + small, '-o', 'tiny=begin.bin')
 assert (root / 'begin.bin').read_bytes() == bytes([1, 2, 3])
@@ -415,6 +435,7 @@ def error(text, expected, *options):
 
 error('image app (.v = 0) {}', 'allocated input section is not placed')
 error('image app (.v = 0) { text { absent:*(.text) }; }', "unknown group 'absent'")
+error('image app (.v = 0) { .v = size(absent:*(.text)); text { *:*(*) }; }', "unknown group 'absent'")
 error('image app (.v = 0) { [[align(3)]] text { *:*(*) }; }', 'alignment must be a nonzero power of two')
 error('image app (.v = 0) { text { *:*(*) }; assert(0, "too large"); }', 'too large')
 error('image app (.v = later) { text { *:*(*) }; } later = 4;', "name 'later' used before its definition")
