@@ -2813,12 +2813,13 @@ private:
                 const auto right_index = static_cast<std::size_t>(
                     std::get<machine::ImmediateOperand>(
                         right.operands.front()).value);
-                const bool left_scratch_free =
-                    left_index < capture_plan.scratch_free_capture.size() &&
-                    capture_plan.scratch_free_capture[left_index];
-                const bool right_scratch_free =
-                    right_index < capture_plan.scratch_free_capture.size() &&
-                    capture_plan.scratch_free_capture[right_index];
+                // A record's register piece is captured by a plain move.
+                const bool left_scratch_free = left.parameter_byte_offset ||
+                    (left_index < capture_plan.scratch_free_capture.size() &&
+                     capture_plan.scratch_free_capture[left_index]);
+                const bool right_scratch_free = right.parameter_byte_offset ||
+                    (right_index < capture_plan.scratch_free_capture.size() &&
+                     capture_plan.scratch_free_capture[right_index]);
                 if (left_scratch_free != right_scratch_free) {
                     return left_scratch_free;
                 }
@@ -11964,17 +11965,21 @@ ParameterStoragePlan parameter_storage_plan(
         if (index >= entity.parameters.size() ||
             (entity.parameters[index].mode != ParameterMode::In &&
              !pointer_transport) ||
-            location.indirect || (entity.parameters[index].mode == ParameterMode::In &&
-                                  is_aggregate(hir_module, entity.parameters[index].type))) {
+            location.indirect) {
             continue;
         }
-        result.split[index] = location.pieces.size() > 1;
+        // A record's pieces are captured separately, as integers, and never
+        // assembled.
+        const bool record = entity.parameters[index].mode == ParameterMode::In &&
+            is_aggregate(hir_module, entity.parameters[index].type);
+        result.split[index] = !record && location.pieces.size() > 1;
         if (location.pieces.size() != 1 ||
             !location.pieces.front().in_register) {
             continue;
         }
         if (const auto* view =
-                find_register_view(location.pieces.front().reg)) {
+                find_register_view(location.pieces.front().reg);
+            view && (!record || view->register_class == RegisterClass::integer)) {
             result.direct[index] = view->storage_id;
         }
     }
@@ -11989,15 +11994,14 @@ ParameterStoragePlan parameter_storage_plan(
                 [](const EmittedAbiPiece& piece) {
                     return piece.in_register;
                 });
-        // Direct scalar, fixed-vector, and ordinary multi-piece captures can
-        // write their final home/color without a temporary. Aggregates may
-        // contain odd-sized integer pieces, whose exact-byte transport uses
-        // RAX, and manual output channels dereference a pointer through R10.
+        // Captures from registers write their final home or color without a
+        // temporary: an odd-sized record piece is stored from its dead
+        // endpoint itself. Manual output channels dereference a pointer
+        // through R10.
         const bool pointer = parameter.mode != ParameterMode::In;
         const bool scratch_free =
             (!pointer || pointer_transport) && !location.indirect &&
-            all_registers &&
-            (pointer || !is_aggregate(hir_module, parameter.type));
+            all_registers;
         result.scratch_free_capture[index] = scratch_free;
         result.needs_capture_scratch |= !scratch_free;
     }
@@ -21364,28 +21368,27 @@ private:
             return;
         }
         if (value.parameter_byte_offset) {
+            // A whole register piece, or an incoming stack unit read at its use.
             const auto offset = *value.parameter_byte_offset;
-            const auto* selected = record_parameter_piece(location.pieces, offset, target.mode.bits / 8U,
-                diagnostics_, value.location);
-            if (!selected) return;
-            const auto& piece = *selected;
-            const auto delta = offset - piece.value_bit_offset / 8U;
-            if (piece.indirect_value_bits != 0 || !piece.in_register) {
-                std::string address;
-                if (piece.indirect_value_bits != 0) {
-                    if (piece.in_register) instruction("movq", register_name(piece.reg, 64) + ", %r10");
-                    else instruction("movq", incoming_memory(piece.stack_offset) + ", %r10");
-                    address = std::to_string(delta) + "(%r10)";
-                } else address = incoming_memory(piece.stack_offset + delta);
+            const auto* piece = record_parameter_piece(location.pieces, offset, 1, &diagnostics_,
+                                                       value.location);
+            if (!piece) return;
+            const auto* assigned = assigned_integer_register(function, target);
+            if (!piece->in_register) {
+                const std::string_view work = assigned ? assigned->storage_name : "rax";
                 instruction("mov" + std::string(1, suffix(target.mode.bits)),
-                            address + ", " + register_name("rax", target.mode.bits));
+                            incoming_memory(piece->stack_offset + offset - piece->value_bit_offset / 8U) +
+                                ", " + register_name(work, target.mode.bits));
+                store(function, target, work);
+            } else if (const auto* view = find_register_view(piece->reg);
+                       view && view->register_class == RegisterClass::simd) {
+                instruction(target.mode.bits == 64 ? "movq" : "movd",
+                            "%" + std::string(piece->reg) + ", " +
+                                (assigned ? register_name(assigned->storage_name, target.mode.bits)
+                                          : memory(vreg_offset(function, target))));
             } else {
-                const auto* view = find_register_view(piece.reg);
-                instruction("movq", (view && view->register_class == RegisterClass::simd
-                    ? "%" + std::string(piece.reg) : register_name(piece.reg, 64)) + ", %rax");
-                if (delta) instruction("shrq", "$" + std::to_string(delta * 8U) + ", %rax");
+                store(function, target, piece->reg);
             }
-            store(function, target, "rax");
             return;
         }
         if (parameter.mode != ParameterMode::In) {
@@ -28514,11 +28517,10 @@ private:
 } // namespace
 
 bool lower_record_parameter_storage(mir::ManagedFunction& function, hir::Module& module,
-                                     const Subtarget& subtarget, const CompilerOptions& options,
-                                     Diagnostics& diagnostics) {
+                                     const Subtarget& subtarget, const CompilerOptions& options) {
     const auto layout = stable_function_layout(module, module.function(function.source), subtarget);
     return layout && mir::lower_record_parameters(function, module, subtarget, options,
-                                                   layout->call.arguments, diagnostics);
+                                                   layout->call.arguments);
 }
 
 machine::Module lower_managed_machine(const mir::ManagedModule& managed,

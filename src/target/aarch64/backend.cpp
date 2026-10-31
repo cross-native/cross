@@ -92,7 +92,7 @@ public:
             const auto layout = abi ? classify_function(module, entity, subtarget, *abi)
                                     : std::optional<SignatureLayout>{};
             if (layout) changed = mir::lower_record_parameters(function, module, subtarget, options,
-                                                              layout->call.arguments, diagnostics) || changed;
+                                                              layout->call.arguments) || changed;
         }
         return (!changed || mir::verify(managed, module, diagnostics)) && diagnostics.errors() == 0;
     }

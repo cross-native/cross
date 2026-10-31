@@ -113,11 +113,12 @@ struct ValuePiece {
     bool callee_copies{};
 };
 
-// Native record captures use byte offsets in source address order.
+// The piece that carries bytes [byte, byte + bytes) of a record argument, in
+// source address order. A miss is reported when `diagnostics` is given.
 template<class Pieces>
 const typename Pieces::value_type* record_parameter_piece(
     const Pieces& pieces, std::uint32_t byte, std::uint32_t bytes,
-    Diagnostics& diagnostics, SourceLocation location) {
+    Diagnostics* diagnostics, SourceLocation location) {
     const auto begin = std::uint64_t{byte} * 8U;
     const auto end = begin + std::uint64_t{bytes} * 8U;
     for (const auto& piece : pieces) {
@@ -125,8 +126,10 @@ const typename Pieces::value_type* record_parameter_piece(
             std::uint64_t{piece.value_bit_offset} + (piece.indirect_value_bits
                 ? piece.indirect_value_bits : piece.value_bits)) return &piece;
     }
-    diagnostics.error(location, "internal error: record parameter capture has no ABI piece at byte " +
-                                 std::to_string(byte));
+    if (diagnostics) {
+        diagnostics->error(location, "internal error: record parameter capture has no ABI piece at byte " +
+                                         std::to_string(byte));
+    }
     return nullptr;
 }
 

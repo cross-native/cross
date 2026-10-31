@@ -7,6 +7,39 @@ struct split [[packed]] { u8 tag; u64 word; };
 struct words64 { u64 first; u64 second; };
 struct signed_fields { i8 byte; i16 half; i32 word; };
 struct device { volatile u32 value; u32 rest; };
+struct s12 { u32 a; u32 b; u32 c; };
+struct q4 { u16 a; u16 b; u16 c; u16 d; };
+// Bytes 4 to 7 of `gap` and 8 to 15 of `hole` are padding.
+struct gap { u32 a; u64 b; };
+struct hole { u32 a; u128 b; };
+[[abi("@ABI@"), noinline]] global u64 copy_gap(in struct gap v, in u64 k) {
+    struct gap r = v;
+    r.b += k;
+    return r.a + r.b;
+}
+[[abi("@ABI@"), noinline]] global u64 copy_hole(in struct hole v, in u64 k) {
+    struct hole r = v;
+    r.a += 1u32;
+    return (u64)r.a + (u64)r.b + k;
+}
+// Records in the last argument registers, after leading scalars.
+[[abi("@ABI@"), noinline]] global u32 late_s12(in u64 x0, in u64 x1, in u64 x2, in u64 x3,
+                                               in u64 x4, in struct s12 b) {
+    return b.a + b.b * 3u32 + b.c * 5u32;
+}
+[[abi("@ABI@"), noinline]] global u32 late_pairs(in u64 x0, in u64 x1, in u64 x2, in u64 x3,
+                                                 in u64 x4, in struct pair p, in struct pair q) {
+    return p.first + p.second * 3u32 + q.first * 5u32 + q.second * 7u32;
+}
+[[abi("@ABI@"), noinline]] global u32 late_q4(in u64 x0, in u64 x1, in u64 x2, in u64 x3,
+                                              in u64 x4, in u64 x5, in struct q4 q) {
+    return q.a + q.b * 3u32 + q.c * 5u32 + q.d * 7u32;
+}
+[[abi("@ABI@"), noinline]] global u32 late_mixed(in u64 x0, in u64 x1, in u64 x2, in u64 x3,
+                                                 in u64 x4, in u64 x5, in struct s12 a,
+                                                 in struct pair b) {
+    return a.a + a.b * 3u32 + a.c * 5u32 + b.first * 7u32 + b.second * 11u32 + (u32)x5;
+}
 [[abi("@ABI@"), noinline]] global u64 take_split(in struct split b) {
     return b.word + b.tag;
 }
@@ -79,5 +112,15 @@ global volatile u32 marker;
     struct device d = { 11, 17 };
     if (take_signed(s) != -101003i64) return 5;
     if (take_device(d) != 28) return 6;
+    struct gap g = { 5, 1000u64 };
+    struct hole h = { 6, 2000u128 };
+    if (copy_gap(g, 1u64) != 1006u64 || copy_hole(h, 3u64) != 2010u64) return 9;
+    struct s12 t = { 1, 10, 100 };
+    struct pair u = { 30, 400 };
+    struct q4 v = { 1, 10, 100, 1000 };
+    if (late_s12(0u64, 0u64, 0u64, 0u64, 0u64, t) != 531) return 10;
+    if (late_pairs(0u64, 0u64, 0u64, 0u64, 0u64, p, u) != 21 + 102 + 150 + 2800) return 11;
+    if (late_q4(0u64, 0u64, 0u64, 0u64, 0u64, 0u64, v) != 7531) return 12;
+    if (late_mixed(0u64, 0u64, 0u64, 0u64, 0u64, 7u64, t, u) != 531 + 210 + 4400 + 7) return 13;
     return 0;
 }

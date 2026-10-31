@@ -1184,31 +1184,21 @@ private:
             return;
         }
         if (item.parameter_byte_offset) {
+            // A whole register piece, or an incoming stack unit read at its use.
             const auto offset = *item.parameter_byte_offset;
             const auto bits = type_bits(hir_, item.type);
-            const auto* selected = record_parameter_piece(assignment.pieces, offset, (bits + 7U) / 8U,
-                diagnostics_, item.location);
-            if (!selected) return;
-            const auto& piece = *selected;
-            const auto delta = offset - piece.value_bit_offset / 8U;
-            if (piece.indirect_value_bits != 0) {
-                const auto pointer = incoming_piece(piece, 64, item.location);
-                if (pointer) load_bytes(reg(item.id), Address::at(*pointer, delta),
-                                       (bits + 7U) / 8U, is_signed_integer(hir_, item.type), false);
-            } else if (piece.location.kind == LocationKind::Stack) {
+            const auto* piece = record_parameter_piece(assignment.pieces, offset, 1, &diagnostics_,
+                                                       item.location);
+            if (!piece) return;
+            if (piece->location.kind == LocationKind::Stack) {
                 const auto bytes = (bits + 7U) / 8U;
                 const auto slot = incoming_slot(static_cast<std::uint32_t>(
-                    callee_stack_offset(piece, *abi_) + delta), bytes, item.location);
+                    callee_stack_offset(*piece, *abi_) + offset - piece->value_bit_offset / 8U),
+                    bytes, item.location);
                 load_bytes(reg(item.id), Address::in_slot(slot), bytes,
                            is_signed_integer(hir_, item.type), false);
-            } else {
-                const auto part = incoming_piece(piece, piece.carrier_bits, item.location);
-                if (!part) return;
-                const auto shift = target_.data_layout.byte_order == ByteOrder::Big
-                    ? piece.carrier_bits - delta * 8U - bits : delta * 8U;
-                const auto extracted = shift
-                    ? compute(Opcode::LsrImmediate, piece.carrier_bits, {*part}, {shift}) : *part;
-                copy(reg(item.id), extracted);
+            } else if (const auto part = incoming_piece(*piece, bits, item.location)) {
+                copy(reg(item.id), *part);
             }
             return;
         }

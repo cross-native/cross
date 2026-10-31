@@ -14506,40 +14506,29 @@ private:
                                const machine::Instruction& value,
                                const ArgumentAssignment& assignment,
                                std::size_t index) {
+        // A whole register piece, or an incoming stack unit read at its use.
         const auto target = value.defs.front();
         const auto offset = *value.parameter_byte_offset;
-        const auto* selected = record_parameter_piece(assignment.pieces, offset, target.mode.bits / 8U,
-            diagnostics_, value.location);
-        if (!selected) return;
-        const auto& piece = *selected;
-        const auto delta = offset - piece.value_bit_offset / 8U;
+        const auto* piece = record_parameter_piece(assignment.pieces, offset, 1, &diagnostics_,
+                                                   value.location);
+        if (!piece) return;
         const auto assigned = assigned_gpr(function, target);
         const std::string_view work = assigned ? *assigned : "t0";
-        if (piece.indirect_value_bits != 0) {
-            load_abi_piece(function, piece, *active_signature_->abi, work,
-                           !direct_parameter_capture(function, index));
-            normalize_integer(work, hir_.address_bits, true);
-            load_integer_memory(work, memory(delta, work), target.mode.bits,
-                                false);
-        } else if (piece.location.kind == LocationKind::Stack) {
-            auto projected = piece;
-            projected.location.stack_offset += delta;
+        if (piece->location.kind == LocationKind::Stack) {
+            auto projected = *piece;
+            projected.location.stack_offset += offset - piece->value_bit_offset / 8U;
             projected.carrier_bits = target.mode.bits;
             projected.value_bits = target.mode.bits;
             load_integer_memory(work, incoming_memory(projected, *active_signature_->abi),
                                 target.mode.bits, false);
         } else {
             if (direct_parameter_capture(function, index)) {
-                if (fpr(piece.location.reg)) move_fpr_to_gpr(piece.location.reg, work, piece.carrier_bits);
-                else if (work != piece.location.reg)
-                    instruction("move", reg_name(work) + "," + reg_name(piece.location.reg));
-            } else load_abi_piece(function, piece, *active_signature_->abi, work, true);
-            const auto shift = subtarget_.target().data_layout.byte_order == ByteOrder::Big
-                ? std::bit_ceil(std::max(8U, static_cast<unsigned>(piece.carrier_bits))) -
-                      delta * 8U - target.mode.bits : delta * 8U;
-            if (shift) instruction(piece.carrier_bits > 32 ? "dsrl" : "srl",
-                reg_name(work) + "," + reg_name(work) + "," + std::to_string(shift));
-            canonicalize_integer_value(work, target.mode.bits, false);
+                if (fpr(piece->location.reg)) move_fpr_to_gpr(piece->location.reg, work, piece->carrier_bits);
+                else if (work != piece->location.reg)
+                    instruction("move", reg_name(work) + "," + reg_name(piece->location.reg));
+            } else load_abi_piece(function, *piece, *active_signature_->abi, work, true);
+            if (!abi_supplies_canonical_word(*piece, target.mode.bits))
+                canonicalize_integer_value(work, target.mode.bits, false);
         }
         store_vreg(function, target, work, value.location);
     }
@@ -24800,13 +24789,13 @@ void AssemblyEmitter::describe_homes(const machine::Function& function) {
 } // namespace
 
 bool lower_record_parameter_storage(mir::ManagedFunction& function, hir::Module& module,
-                                     const Subtarget& subtarget, const CompilerOptions& options, Diagnostics& diagnostics) {
+                                     const Subtarget& subtarget, const CompilerOptions& options) {
     const auto& entity = module.function(function.source);
     const auto* abi = managed_abi_model(module, entity, subtarget, options);
     const auto layout = abi ? classify_managed_interface(module, entity, subtarget, *abi)
                             : std::optional<SignatureLayout>{};
     return layout && mir::lower_record_parameters(function, module, subtarget, options,
-                                                   layout->call.arguments, diagnostics);
+                                                   layout->call.arguments);
 }
 
 machine::Module lower_managed_machine(

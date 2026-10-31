@@ -1,0 +1,19 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Records whose 16-byte vector member may arrive in one vector register.
+typedef u32 u32x4 [[vector_size(16)]];
+typedef u64 u64x2 [[vector_size(16)]];
+struct v4 { u32x4 v; };
+struct q2 { u64x2 v; };
+[[abi("@ABI@"), noinline]] global u32 lane2(in struct v4 s) { return s.v[2]; }
+[[abi("@ABI@"), noinline]] global u32 lane3(in struct v4 s) { return s.v[3]; }
+[[abi("@ABI@"), noinline]] global u64 high(in struct q2 s) { return s.v[1]; }
+[[abi("@ENTRY_ABI@")]] global i32 test_entry() {
+    struct v4 a;
+    a.v[0] = 1; a.v[1] = 2; a.v[2] = 3; a.v[3] = 4;
+    struct q2 q;
+    q.v[0] = 5u64; q.v[1] = 6u64;
+    if (lane2(a) != 3 || lane3(a) != 4) return 1;
+    if (high(q) != 6u64) return 2;
+    return 0;
+}

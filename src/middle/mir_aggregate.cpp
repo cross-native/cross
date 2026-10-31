@@ -1415,7 +1415,7 @@ bool copy_records_by_units(ManagedFunction& function, hir::Module& module,
 
 bool lower_record_parameters(ManagedFunction& function, hir::Module& module,
                              const Subtarget& subtarget, const CompilerOptions& options,
-                             const std::vector<ArgumentAssignment>& arguments, Diagnostics& diagnostics) {
+                             const std::vector<ArgumentAssignment>& arguments) {
     const auto& entity = module.function(function.source);
     if (entity.naked || hir::manual_interface(entity)) return false;
     const auto& target = subtarget.target();
@@ -1455,18 +1455,34 @@ bool lower_record_parameters(ManagedFunction& function, hir::Module& module,
             source = id;
         }
         if (!initialization || assignment.pieces.empty()) continue;
+        // A run of bytes of one ABI piece, of power-of-two size.
+        struct Unit {
+            std::uint64_t offset;
+            unsigned bytes;
+            const ValuePiece* piece;
+        };
         struct Read {
             ValueId load;
-            std::vector<MemoryUnit> units;
+            std::vector<Unit> units;
         };
         std::vector<Read> loads;
         const bool relocatable = std::none_of(function.values.begin(),
             function.values.begin() + static_cast<std::ptrdiff_t>(original_size),
             [&](const ManagedValue& value) {
                 return value.slot == slot.id && value.id != initialization &&
-                    value.kind != ValueKind::SlotAddress && value.kind != ValueKind::Load && value.kind != ValueKind::LifetimeStart &&
-                    value.kind != ValueKind::LifetimeEnd;
+                    value.kind != ValueKind::SlotAddress && value.kind != ValueKind::Load &&
+                    value.kind != ValueKind::LifetimeStart && value.kind != ValueKind::LifetimeEnd;
             });
+        // An indirect record arrives as one pointer to all of its bytes.
+        const bool indirect = assignment.indirect && assignment.pieces.size() == 1 &&
+            assignment.pieces.front().value_bit_offset == 0;
+        // A register piece is captured whole, as an integer of at least 32 bits.
+        const auto register_piece = [](const ValuePiece& piece) {
+            return piece.location.kind == LocationKind::Register && piece.indirect_value_bits == 0;
+        };
+        const auto carrier = [](const ValuePiece& piece) {
+            return std::bit_ceil(std::max(32U, static_cast<unsigned>(piece.carrier_bits)));
+        };
         bool scalar = options.tree_sra && relocatable && !analysis.addressed(slot.id);
         const auto alignment = natural_alignment_of(module, slot.type, target);
         for (std::size_t at = 0; at < original_size && scalar; ++at) {
@@ -1487,36 +1503,31 @@ bool lower_record_parameters(ManagedFunction& function, hir::Module& module,
             Read read{value.id, {}};
             const auto end = static_cast<std::uint64_t>(offset) + access->size;
             for (auto byte = static_cast<std::uint64_t>(offset); byte < end;) {
+                // A byte that no piece carries is padding the ABI leaves out.
                 const auto* piece = record_parameter_piece(assignment.pieces,
-                    static_cast<std::uint32_t>(byte), 1, diagnostics,
-                    function.values[parameter.value].location);
-                if (!piece) return false;
-                if (piece->value_bit_offset % 8U != 0 ||
-                    piece->value_bits % 8U != 0 || piece->indirect_value_bits % 8U != 0) {
+                    static_cast<std::uint32_t>(byte), 1, nullptr, {});
+                if (!piece || piece->value_bit_offset % 8U != 0 || piece->value_bits % 8U != 0 ||
+                    piece->indirect_value_bits % 8U != 0 || (piece->indirect_value_bits != 0) != indirect ||
+                    (register_piece(*piece) && carrier(*piece) > subtarget.integer_register_bits())) {
                     scalar = false;
                     break;
                 }
                 const auto piece_end = (piece->value_bit_offset +
                     (piece->indirect_value_bits ? piece->indirect_value_bits : piece->value_bits)) / 8U;
                 unsigned bytes = static_cast<unsigned>(std::bit_floor(std::min(end, std::uint64_t{piece_end}) - byte));
-                if (piece->location.kind == LocationKind::Stack || piece->indirect_value_bits != 0)
-                    bytes = std::min(bytes, aligned_at(alignment, byte));
-                read.units.push_back({byte, bytes, false});
+                if (!register_piece(*piece)) bytes = std::min(bytes, aligned_at(alignment, byte));
+                read.units.push_back({byte, bytes, piece});
                 byte += bytes;
             }
             loads.push_back(std::move(read));
         }
         // A caller-owned indirect copy is already this callee's object.
-        const bool owned = relocatable && assignment.indirect && assignment.pieces.size() == 1 &&
-            !assignment.pieces.front().callee_copies &&
-            assignment.pieces.front().value_bit_offset == 0 &&
+        const bool owned = relocatable && indirect && !assignment.pieces.front().callee_copies &&
             assignment.pieces.front().indirect_value_bits ==
                 module.record(*module.type(slot.type).record).size * 8U;
         removed.insert(initialization->value);
         for (const auto id : chain) removed.insert(id.value);
         if (scalar) {
-            const bool indirect = assignment.indirect && assignment.pieces.size() == 1 &&
-                assignment.pieces.front().value_bit_offset == 0;
             auto& root = function.values[parameter.value];
             root.parameter_unused = !indirect;
             root.parameter_fields = true;
@@ -1525,128 +1536,134 @@ bool lower_record_parameters(ManagedFunction& function, hir::Module& module,
                 root.type = module.pointer_to(*module.builtin(BuiltinType::U8));
             }
             const auto entry_location = root.location;
-            std::vector<ValueId>* insertion = &captures;
-            SourceLocation location = entry_location;
-            const auto append = [&](ManagedValue value) {
+            const auto append = [&](std::vector<ValueId>& list, SourceLocation location, ManagedValue value) {
                 value.id = {static_cast<std::uint32_t>(function.values.size())};
                 value.location = location;
-                insertion->push_back(value.id);
+                list.push_back(value.id);
                 function.values.push_back(std::move(value));
                 return function.values.back().id;
             };
-            std::unordered_map<std::uint64_t, ValueId> pieces;
+            const auto unsigned_type = [&](unsigned bytes) {
+                return *module.builtin(bytes == 1 ? BuiltinType::U8 : bytes == 2 ? BuiltinType::U16
+                    : bytes == 4 ? BuiltinType::U32 : BuiltinType::U64);
+            };
+            const auto constant = [](auto type, std::uint64_t integer) {
+                ManagedValue value;
+                value.kind = ValueKind::ConstantInteger;
+                value.type = type;
+                value.integer = integer;
+                return value;
+            };
+            const auto binary = [](BinaryOperation operation, auto type, ValueId left, ValueId right) {
+                ManagedValue value;
+                value.kind = ValueKind::Binary;
+                value.binary = operation;
+                value.type = type;
+                value.operands = {left, right};
+                return value;
+            };
+            const auto cast = [](CastOperation operation, auto type, ValueId operand) {
+                ManagedValue value;
+                value.kind = ValueKind::Cast;
+                value.cast = operation;
+                value.type = type;
+                value.operands = {operand};
+                return value;
+            };
+            const auto pointer_load = [&](std::vector<ValueId>& list, SourceLocation location,
+                                          const Unit& unit) {
+                auto address = parameter;
+                if (unit.offset) {
+                    const auto displacement = append(list, location,
+                        constant(*module.builtin(BuiltinType::Uptr), unit.offset));
+                    ManagedValue indexed;
+                    indexed.kind = ValueKind::IndexedAddress;
+                    indexed.type = function.values[parameter.value].type;
+                    indexed.operands = {parameter, displacement};
+                    address = append(list, location, std::move(indexed));
+                }
+                if (unit.bytes != 1) {
+                    address = append(list, location, cast(CastOperation::Reinterpret,
+                        module.pointer_to(unsigned_type(unit.bytes)), address));
+                }
+                ManagedValue load;
+                load.kind = ValueKind::PointerLoad;
+                load.type = unsigned_type(unit.bytes);
+                load.operands = {address};
+                return append(list, location, std::move(load));
+            };
+            const bool big = target.data_layout.byte_order == ByteOrder::Big;
+            // Entry captures: whole register pieces, and the units a callee-copy
+            // snapshot takes before the body can change the caller's object.
+            std::unordered_map<std::uint64_t, ValueId> entry_parts;
             for (const auto& read : loads) {
                 const auto load = function.values[read.load.value];
-                const bool early_read = std::all_of(read.units.begin(), read.units.end(),
-                    [&](const MemoryUnit& unit) {
-                        const auto* piece = record_parameter_piece(assignment.pieces,
-                            static_cast<std::uint32_t>(unit.offset), unit.bytes,
-                            diagnostics, entry_location);
-                        return piece && (piece->indirect_value_bits ? piece->callee_copies
-                            : piece->location.kind == LocationKind::Register);
-                    });
-                insertion = early_read ? &captures : &at_reads[read.load.value];
-                location = early_read ? entry_location : load.location;
-                const auto size = hir::natural_size(module, load.type, target).value();
-                const auto wide_type = *module.builtin(size == 1 ? BuiltinType::U8
-                    : size == 2 ? BuiltinType::U16 : size == 4 ? BuiltinType::U32 : BuiltinType::U64);
+                auto& here = at_reads[read.load.value];
+                const auto at_read = [&](ManagedValue value) {
+                    return append(here, load.location, std::move(value));
+                };
+                const auto size = static_cast<unsigned>(hir::natural_size(module, load.type, target).value());
+                const auto wide_type = unsigned_type(size);
                 std::optional<ValueId> assembled;
                 const auto first = read.units.front().offset;
                 for (const auto& unit : read.units) {
-                    const auto key = unit.offset * 16U + unit.bytes;
-                    const auto* piece = record_parameter_piece(assignment.pieces,
-                        static_cast<std::uint32_t>(unit.offset), unit.bytes, diagnostics, entry_location);
-                    if (!piece) return false;
-                    const bool early = piece->indirect_value_bits ? piece->callee_copies
-                        : piece->location.kind == LocationKind::Register;
-                    const auto found = pieces.find(key);
+                    const auto& piece = *unit.piece;
                     ValueId part;
-                    if (early && found != pieces.end()) part = found->second;
-                    else {
-                        auto* body_insertion = insertion;
-                        const auto body_location = location;
-                        insertion = early ? &captures : &at_reads[read.load.value];
-                        location = early ? entry_location : load.location;
-                        ManagedValue capture;
-                        capture.type = *module.builtin(unit.bytes == 1 ? BuiltinType::U8
-                            : unit.bytes == 2 ? BuiltinType::U16 : unit.bytes == 4 ? BuiltinType::U32 : BuiltinType::U64);
-                        if (indirect) {
-                            auto address = parameter;
-                            if (unit.offset) {
-                                ManagedValue offset;
-                                offset.kind = ValueKind::ConstantInteger;
-                                offset.type = *module.builtin(BuiltinType::Uptr);
-                                offset.integer = unit.offset;
-                                const auto displacement = append(std::move(offset));
-                                ManagedValue indexed;
-                                indexed.kind = ValueKind::IndexedAddress;
-                                indexed.type = function.values[parameter.value].type;
-                                indexed.operands = {parameter, displacement};
-                                address = append(std::move(indexed));
-                            }
-                            if (unit.bytes != 1) {
-                                ManagedValue cast;
-                                cast.kind = ValueKind::Cast;
-                                cast.cast = CastOperation::Reinterpret;
-                                cast.type = module.pointer_to(capture.type);
-                                cast.operands = {address};
-                                address = append(std::move(cast));
-                            }
-                            capture.kind = ValueKind::PointerLoad;
-                            capture.operands = {address};
-                        } else {
+                    if (register_piece(piece)) {
+                        const auto start = piece.value_bit_offset / 8U;
+                        const auto bits = carrier(piece);
+                        auto found = entry_parts.find(start * 16U);
+                        if (found == entry_parts.end()) {
+                            ManagedValue capture;
                             capture.kind = ValueKind::Parameter;
+                            capture.type = unsigned_type(bits / 8U);
                             capture.parameter_index = index;
-                            capture.parameter_byte_offset = static_cast<std::uint32_t>(unit.offset);
-                            capture.parameter_memory = !early;
+                            capture.parameter_byte_offset = start;
+                            found = entry_parts.emplace(start * 16U,
+                                append(captures, entry_location, std::move(capture))).first;
                         }
-                        part = append(std::move(capture));
-                        if (early) pieces.emplace(key, part);
-                        insertion = body_insertion;
-                        location = body_location;
+                        part = found->second;
+                        // A big-endian piece holds its first byte most significantly
+                        // within its carrier, the low bits of the register.
+                        const auto held = std::bit_ceil(std::max(8U, static_cast<unsigned>(piece.carrier_bits)));
+                        const auto shift = big ? held - (static_cast<unsigned>(unit.offset - start) + unit.bytes) * 8U
+                                               : static_cast<unsigned>(unit.offset - start) * 8U;
+                        if (shift) {
+                            part = at_read(binary(BinaryOperation::ShiftRightLogical, unsigned_type(bits / 8U),
+                                part, at_read(constant(unsigned_type(bits / 8U), shift))));
+                        }
+                        if (unit.bytes * 8U < bits)
+                            part = at_read(cast(CastOperation::Truncate, unsigned_type(unit.bytes), part));
+                    } else if (indirect && piece.callee_copies) {
+                        const auto key = unit.offset * 16U + unit.bytes;
+                        auto found = entry_parts.find(key);
+                        if (found == entry_parts.end())
+                            found = entry_parts.emplace(key, pointer_load(captures, entry_location, unit)).first;
+                        part = found->second;
+                    } else if (indirect) {
+                        part = pointer_load(here, load.location, unit);
+                    } else {
+                        // An immutable incoming stack unit is read at its use.
+                        ManagedValue capture;
+                        capture.kind = ValueKind::Parameter;
+                        capture.type = unsigned_type(unit.bytes);
+                        capture.parameter_index = index;
+                        capture.parameter_byte_offset = static_cast<std::uint32_t>(unit.offset);
+                        capture.parameter_memory = true;
+                        part = at_read(std::move(capture));
                     }
-                    if (unit.bytes < size) {
-                        ManagedValue extend;
-                        extend.kind = ValueKind::Cast;
-                        extend.cast = CastOperation::ZeroExtend;
-                        extend.type = wide_type;
-                        extend.operands = {part};
-                        part = append(std::move(extend));
+                    if (unit.bytes < size) part = at_read(cast(CastOperation::ZeroExtend, wide_type, part));
+                    const auto position = big ? (size - static_cast<unsigned>(unit.offset - first) - unit.bytes) * 8U
+                                              : static_cast<unsigned>(unit.offset - first) * 8U;
+                    if (position) {
+                        part = at_read(binary(BinaryOperation::ShiftLeft, wide_type, part,
+                                              at_read(constant(wide_type, position))));
                     }
-                    const auto shift = target.data_layout.byte_order == ByteOrder::Big
-                        ? (size - (unit.offset - first) - unit.bytes) * 8U
-                        : (unit.offset - first) * 8U;
-                    if (shift) {
-                        ManagedValue count;
-                        count.kind = ValueKind::ConstantInteger;
-                        count.type = wide_type;
-                        count.integer = shift;
-                        const auto amount = append(std::move(count));
-                        ManagedValue moved;
-                        moved.kind = ValueKind::Binary;
-                        moved.binary = BinaryOperation::ShiftLeft;
-                        moved.type = wide_type;
-                        moved.operands = {part, amount};
-                        part = append(std::move(moved));
-                    }
-                    if (assembled) {
-                        ManagedValue combine;
-                        combine.kind = ValueKind::Binary;
-                        combine.binary = BinaryOperation::BitOr;
-                        combine.type = wide_type;
-                        combine.operands = {*assembled, part};
-                        part = append(std::move(combine));
-                    }
+                    if (assembled) part = at_read(binary(BinaryOperation::BitOr, wide_type, *assembled, part));
                     assembled = part;
                 }
-                if (function.values[assembled->value].type != load.type) {
-                    ManagedValue cast;
-                    cast.kind = ValueKind::Cast;
-                    cast.cast = CastOperation::Reinterpret;
-                    cast.type = load.type;
-                    cast.operands = {*assembled};
-                    assembled = append(std::move(cast));
-                }
+                if (function.values[assembled->value].type != load.type)
+                    assembled = at_read(cast(CastOperation::Reinterpret, load.type, *assembled));
                 replacements.add(read.load, *assembled);
                 removed.insert(read.load.value);
             }

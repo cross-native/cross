@@ -132,7 +132,7 @@ using RecordArgumentFilter = std::function<bool(const ManagedValue& call, std::s
 // Resolve record parameter storage after ABI planning and ordinary MIR passes.
 bool lower_record_parameters(ManagedFunction& function, hir::Module& module,
                              const Subtarget& subtarget, const CompilerOptions& options,
-                             const std::vector<ArgumentAssignment>& arguments, Diagnostics& diagnostics);
+                             const std::vector<ArgumentAssignment>& arguments);
 
 // After optimization, for targets that place records at call and return
 // boundaries directly: call arguments read from memory (those `reads`
