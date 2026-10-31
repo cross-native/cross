@@ -346,6 +346,13 @@ struct Instruction {
     // to the function's ABI model and never appears in the operand stream.
     AbiStateId variadic_state;
     std::optional<ValueProjection> input_projection;
+    // A record capture writes its one cell, or reads an unsigned byte unit
+    // in record address order, or takes a caller-owned object's address.
+    std::optional<StackSlotId> parameter_slot;
+    std::optional<std::uint32_t> parameter_byte_offset;
+    bool parameter_address{};
+    // Read an immutable incoming stack piece at its use, not in the prologue.
+    bool parameter_memory{};
     // The bytes a load or store accesses, as the source function's access
     // analysis names them; absent when unknown. Scheduling within a block
     // lets accesses that mir::may_alias() keeps apart pass each other.

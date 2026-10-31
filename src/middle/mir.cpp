@@ -8354,7 +8354,21 @@ bool verify_function(const ManagedFunction& function, const hir::Module& hir_mod
         }
     }
     for (const auto& value : function.values) {
-        if (value.kind == ValueKind::Parameter && !listed_parameter[value.id.value]) {
+        if (value.parameter_byte_offset || value.parameter_address || value.parameter_memory || value.parameter_unused || value.parameter_fields ||
+            (value.kind == ValueKind::Parameter && value.slot)) {
+            const bool original = listed_parameter[value.id.value];
+            const auto index = value.parameter_index;
+            if (value.kind != ValueKind::Parameter || index >= function.parameters.size() ||
+                (!value.parameter_memory && *definition_block[value.id.value] != function.entry) ||
+                (value.parameter_memory && !value.parameter_byte_offset) ||
+                (value.parameter_byte_offset &&
+                 (original || value.parameter_address || value.parameter_unused || value.slot)) ||
+                (!value.parameter_byte_offset && !original)) {
+                fail(value.location, "invalid native record parameter capture");
+            }
+        }
+        if (value.kind == ValueKind::Parameter && !listed_parameter[value.id.value] &&
+            !value.parameter_byte_offset) {
             fail(value.location, "parameter definition is not in the parameter list");
         }
     }
@@ -8914,7 +8928,8 @@ bool verify_function(const ManagedFunction& function, const hir::Module& hir_mod
                 fail(value.location,
                      "non-variadic-state value carries state metadata");
             }
-            const bool slot_operation = value.kind == ValueKind::LifetimeStart ||
+            const bool slot_operation = (value.kind == ValueKind::Parameter && value.slot) ||
+                                        value.kind == ValueKind::LifetimeStart ||
                                         value.kind == ValueKind::LifetimeEnd ||
                                         value.kind == ValueKind::Load ||
                                         value.kind == ValueKind::Store;

@@ -1,0 +1,24 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+[[noreturn]] global void die_a() { $::unreachable(); }
+// An empty die_a must not fall through to somebody else's trap.
+[[noinline]] global void after_die_a() { }
+[[noreturn]] global void die_b() { $::unreachable(); }
+#if !defined(OMIT_NAKED)
+[[naked, noreturn]] global void naked_empty() { $::unreachable(); }
+void (* volatile naked_pointer)() = naked_empty;
+#endif
+void (* volatile first_pointer)() = die_a;
+void (* volatile second_pointer)() = die_b;
+[[noinline]] global void nonempty() { $::trap(); }
+[[abi("@ENTRY_ABI@")]] global i32 test_entry() {
+#if TEST_TRAP
+    first_pointer();
+    return 7;
+#endif
+    if (first_pointer == second_pointer) return 1;
+#if !defined(OMIT_NAKED)
+    if (naked_pointer == first_pointer || naked_pointer == second_pointer) return 2;
+#endif
+    return 0;
+}

@@ -211,9 +211,20 @@ struct ManagedValue {
     std::uint64_t integer{};
     std::uint64_t integer_high{};
     std::uint32_t parameter_index{};
+    // Native ABI capture of an unsigned byte unit, in record address order.
+    std::optional<std::uint32_t> parameter_byte_offset;
+    // Capture the owned incoming record's address rather than its value.
+    bool parameter_address{};
+    // Read an immutable incoming stack piece at its use, not in the prologue.
+    bool parameter_memory{};
+    // The original parameter is represented only by its unit captures.
+    bool parameter_unused{};
+    // The record's fields were captured, so it has no whole-record home.
+    bool parameter_fields{};
     AbiStateId variadic_state;
     // The slot that a slot operation accesses. A call's slot receives its
-    // record result, which the call's value then does not carry.
+    // record result, which the call's value then does not carry. A native
+    // record parameter can instead initialize its sole cell here.
     std::optional<SlotId> slot;
     // A bit-field access uses a carrier load/store, but its source-semantic
     // access covers only the named field.

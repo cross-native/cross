@@ -474,6 +474,8 @@ public:
                 boundaries = mir::lower_record_boundaries(function, hir_module,
                                                           subtarget.target()) ||
                              boundaries;
+                boundaries = lower_record_parameter_storage(function, hir_module, subtarget,
+                                                             options, diagnostics) || boundaries;
             }
         }
         if (boundaries && !mir::verify(managed_module, hir_module, diagnostics)) return false;

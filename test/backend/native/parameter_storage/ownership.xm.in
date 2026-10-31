@@ -1,0 +1,41 @@
+# Copyright (C) 2026 Cross contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+abi "@ABI@" {
+    architecture = "@ARCHITECTURE@";
+    address_bits = @ADDRESS_BITS@;
+    compilation_selectable = true;
+    function_selectable = true;
+    argument_register_failure = "partial";
+    result_register_failure = "error";
+    stack_layout = "packed";
+    argument_stack_base = 64;
+    stack_alignment = @ALIGNMENT@;
+    stack_slot_bytes = @SLOT_BYTES@;
+    return_address_bytes = @RETURN_BYTES@;
+    stack_order = ["arguments"];
+    call_clobbers = [@CLOBBERS@];
+    bank "integer" {
+        class = "integer";
+        register_bits = @REGISTER_BITS@;
+        arguments = [@ARGUMENTS@];
+        results = [@RESULTS@];
+    }
+    rule "record-argument" {
+        match = ["aggregate", "array"];
+        action = "indirect";
+        bank = "integer";
+        copy = "@COPY_OWNER@";
+        applies_to = ["arguments"];
+    }
+    rule "scalar" {
+        match = ["integer", "pointer"];
+        action = "split";
+        bank = "integer";
+        unit_bits = @REGISTER_BITS@;
+    }
+    rule "stack" {
+        match = ["any"];
+        action = "stack";
+        applies_to = ["arguments"];
+    }
+}

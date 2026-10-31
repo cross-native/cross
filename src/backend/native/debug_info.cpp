@@ -750,8 +750,8 @@ void DebugInfo::slot_home(std::uint32_t slot, std::string name, unsigned reg,
 }
 
 void DebugInfo::parameter_home(std::uint64_t index, unsigned reg,
-                               std::int64_t offset) {
-    parameter_homes_[index] = {{}, reg, offset, false};
+                               std::int64_t offset, bool indirect) {
+    parameter_homes_[index] = {{}, reg, offset, false, indirect};
 }
 
 std::string DebugInfo::end_function(hir::FunctionId function, std::string symbol,
@@ -956,7 +956,11 @@ std::string DebugInfo::finish(std::string assembly) {
                     if (body->slots[slot].source_parameter == index && used[slot])
                         cell = &body->slots[slot];
                 }
-                if (cell) {
+                const bool captured = body && index < body->parameters.size() &&
+                    body->values[body->parameters[index].value].parameter_fields;
+                if (captured) {
+                    // The field values have no single record location.
+                } else if (cell) {
                     add_home(item, function, *cell);
                 } else if (const auto found = function.parameter_homes.find(index);
                            parameter.mode == ParameterMode::In &&

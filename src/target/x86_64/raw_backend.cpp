@@ -3,6 +3,7 @@
 #include "target/x86_64/raw_backend.hpp"
 
 #include "backend/native/debug_info.hpp"
+#include "backend/native/function_code.hpp"
 #include "common/floating_semantics.hpp"
 #include "middle/data_ir.hpp"
 #include "middle/patch_sink.hpp"
@@ -2907,6 +2908,13 @@ private:
             return;
         }
         const auto& name = expression.left->text;
+        if (name == "$::unreachable" && expression.arguments.empty()) {
+            if (require_current(expression.location)) {
+                block(*current_block_).exit = mir::BlockExitKind::Unreachable;
+                current_block_.reset();
+            }
+            return;
+        }
         if (!target_has_instruction(target_, name)) {
             naked_call_error(expression, name,
                 "ordinary calls are not permitted in a naked function");
@@ -4030,7 +4038,7 @@ public:
                        const CompilerOptions& options,
                        Diagnostics& diagnostics,
                        native::DebugInfo* debug)
-        : module_(module), managed_(managed_module), hir_(hir_module),
+        : module_(module), managed_(managed_module), hir_(hir_module), target_(subtarget.target()),
           options_(options), diagnostics_(diagnostics),
           format_(subtarget.object_format()),
           preferred_alignment_(subtarget.function_alignment()),
@@ -4272,6 +4280,15 @@ private:
                 }
             }
         }
+        native::finish_function_code(
+            std::any_of(function.blocks.begin(), function.blocks.end(),
+                        [](const auto& block) { return !block.instructions.empty(); }),
+            [&](const auto&) {
+                mir::Instruction trap;
+                trap.location = function.location;
+                trap.form = find_instruction(target_, "$::_ud2");
+                emit_instruction(function, trap);
+            });
         if (debug_) output_ << debug_->end_function(function.source, symbol, false) << ":\n";
         if (format_ == ObjectFormat::Elf) {
             output_ << ".size " << symbol << ", .-" << symbol << "\n";
@@ -4431,6 +4448,7 @@ private:
     const mir::RawModule& module_;
     const mir::ManagedModule& managed_;
     const hir::Module& hir_;
+    const TargetInfo& target_;
     const CompilerOptions& options_;
     Diagnostics& diagnostics_;
     ObjectFormat format_;

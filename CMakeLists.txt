@@ -6774,6 +6774,65 @@ if(BUILD_TESTING)
             endforeach()
         endforeach()
     endforeach()
+    # Incoming record ownership, tail-call areas, and nonzero function bodies.
+    foreach(config mips-o32 mips-eabi32 mips-n64 mips-x64 mips-record_caller mips-record_callee
+                   x86_64-sysv_abi x86_64-ms_abi x86_64-record_caller x86_64-record_callee aarch64-aapcs64)
+        string(REPLACE "-" ";" parts "${config}")
+        list(GET parts 0 arch)
+        list(GET parts 1 abi)
+        if(arch STREQUAL "mips")
+            set(endians big little)
+        else()
+            set(endians little)
+        endif()
+        foreach(endian IN LISTS endians)
+            set(parameter_cases records tail addresses)
+            if(abi MATCHES "^(o32|eabi32|sysv_abi|ms_abi)$")
+                list(APPEND parameter_cases reassign)
+            endif()
+            foreach(case IN LISTS parameter_cases)
+                foreach(level O0 O2)
+                    set(name cross_parameter_storage_${case}_${config}_${endian}_${level})
+                    add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
+                        -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as>
+                        -DLD=$<TARGET_FILE:cross_ld> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                        -DARCH=${arch} -DABI=${abi} -DENDIAN=${endian} -DLEVEL=${level} -DCASE=${case}
+                        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${name}
+                        -P "${CMAKE_SOURCE_DIR}/test/backend/native/parameter_storage/runtime.cmake")
+                    set_tests_properties(${name} PROPERTIES
+                        LABELS "check.runtime;arch.${arch};backend.native;feature.abi;feature.records;feature.function-address;opt.${level};endian.${endian}"
+                        SKIP_REGULAR_EXPRESSION "skipping")
+                endforeach()
+            endforeach()
+            if(config STREQUAL "mips-o32" OR config STREQUAL "x86_64-sysv_abi" OR arch STREQUAL "aarch64")
+                set(name cross_parameter_storage_trap_${config}_${endian})
+                add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as>
+                    -DLD=$<TARGET_FILE:cross_ld> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                    -DARCH=${arch} -DABI=${abi} -DENDIAN=${endian} -DLEVEL=O2 -DCASE=addresses -DTRAP=ON
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${name}
+                    -P "${CMAKE_SOURCE_DIR}/test/backend/native/parameter_storage/runtime.cmake")
+                set_tests_properties(${name} PROPERTIES
+                    LABELS "check.runtime;arch.${arch};backend.native;feature.function-address;endian.${endian};opt.O2")
+            endif()
+            set(name cross_parameter_storage_codegen_${config}_${endian})
+            add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                -DARCH=${arch} -DABI=${abi} -DENDIAN=${endian}
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${name}
+                -P "${CMAKE_SOURCE_DIR}/test/backend/native/parameter_storage/codegen.cmake")
+            set_tests_properties(${name} PROPERTIES
+                LABELS "check.compile;arch.${arch};backend.native;feature.abi;feature.records;feature.function-address;opt.O2;endian.${endian}")
+        endforeach()
+    endforeach()
+    if(UNIX AND NOT APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
+        add_test(NAME cross_parameter_storage_debug COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/parameter-storage-debug
+            -P "${CMAKE_SOURCE_DIR}/test/backend/native/parameter_storage/debug.cmake")
+        set_tests_properties(cross_parameter_storage_debug PROPERTIES
+            LABELS "check.runtime;arch.x86_64;backend.native;feature.debug;feature.records;opt.O0"
+            SKIP_REGULAR_EXPRESSION "skipping")
+    endif()
     # Record copies and initializers in register-wide units: x86-64 natively
     # and through LLVM IR, o32 on R3000 and VR4300 and n64, each in both byte
     # orders, and AArch64 on the virt machine without the packed records,

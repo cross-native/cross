@@ -33,6 +33,11 @@ enum class PicModel : std::uint8_t { None, Pic, Executable };
 [[nodiscard]] PicModel pic_model(const Subtarget& subtarget,
                                  const CompilerOptions& options);
 
+// Resolve record parameter storage with the same ABI plan as selection.
+bool lower_record_parameter_storage(mir::ManagedFunction& function, hir::Module& module,
+                                     const Subtarget& subtarget, const CompilerOptions& options,
+                                     Diagnostics& diagnostics);
+
 [[nodiscard]] machine::Module lower_managed_machine(
     const mir::ManagedModule& managed, const hir::Module& hir_module,
     const Subtarget& subtarget, const CompilerOptions& options,

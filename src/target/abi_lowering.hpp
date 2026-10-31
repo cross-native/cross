@@ -3,6 +3,7 @@
 #pragma once
 
 #include "target/target.hpp"
+#include "common/diagnostic.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -111,6 +112,23 @@ struct ValuePiece {
     // must not modify. Otherwise the callee owns the memory it addresses.
     bool callee_copies{};
 };
+
+// Native record captures use byte offsets in source address order.
+template<class Pieces>
+const typename Pieces::value_type* record_parameter_piece(
+    const Pieces& pieces, std::uint32_t byte, std::uint32_t bytes,
+    Diagnostics& diagnostics, SourceLocation location) {
+    const auto begin = std::uint64_t{byte} * 8U;
+    const auto end = begin + std::uint64_t{bytes} * 8U;
+    for (const auto& piece : pieces) {
+        if (begin >= piece.value_bit_offset && end <=
+            std::uint64_t{piece.value_bit_offset} + (piece.indirect_value_bits
+                ? piece.indirect_value_bits : piece.value_bits)) return &piece;
+    }
+    diagnostics.error(location, "internal error: record parameter capture has no ABI piece at byte " +
+                                 std::to_string(byte));
+    return nullptr;
+}
 
 struct ArgumentAssignment {
     std::size_t argument_index{};

@@ -21,6 +21,11 @@ class DebugInfo;
 
 namespace cross::x86_64 {
 
+// Resolve record parameter storage with the same ABI plan as selection.
+bool lower_record_parameter_storage(mir::ManagedFunction& function, hir::Module& module,
+                                     const Subtarget& subtarget, const CompilerOptions& options,
+                                     Diagnostics& diagnostics);
+
 // Legalize verified target-independent managed MIR into x86-64 Machine IR.
 // Every virtual register receives a stable spill home as a correctness
 // fallback. When f.register-allocation is enabled, liveness/interference

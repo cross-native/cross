@@ -1,0 +1,24 @@
+set pagination off
+set confirm off
+break dbg_pair
+run
+python
+p = gdb.parse_and_eval("p")
+if @CAPTURED@:
+    assert p.is_optimized_out, str(p)
+else:
+    assert int(p["first"]) == 11 and int(p["second"]) == 22, str(p)
+end
+delete breakpoints
+break dbg_owned
+continue
+python
+b = gdb.parse_and_eval("b")
+assert int(b["v"][0]) == 1 and int(b["v"][3]) == 4, str(b)
+end
+next
+python
+b = gdb.parse_and_eval("b")
+assert int(b["v"][0]) == 1 and int(b["v"][3]) == 5, str(b)
+end
+continue

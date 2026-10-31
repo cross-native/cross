@@ -3,6 +3,7 @@
 #include "target/aarch64/emission.hpp"
 
 #include "backend/native/debug_info.hpp"
+#include "backend/native/function_code.hpp"
 #include "backend/native/frame_cfi.hpp"
 #include "target/aarch64/frame.hpp"
 #include "target/aarch64/abi.hpp"
@@ -194,6 +195,7 @@ private:
     }
 
     void line(const std::string& text) {
+        ++emitted_instructions_;
         if (audit_writes_) check_writes(text);
         out_ << '\t' << text << '\n';
     }
@@ -562,6 +564,7 @@ private:
     }
 
     bool emit_function(const machine::Function& function) {
+        emitted_instructions_ = 0;
         function_ = &function;
         const auto& entity = hir_.function(function.source);
         emitted_ = nullptr;
@@ -655,6 +658,9 @@ private:
                 emit_control(instruction, next);
             }
         }
+        native::finish_function_code(emitted_instructions_ != 0, [&](const auto& trap) {
+            emit_control(trap, std::nullopt);
+        });
         if (cfi_) out_ << ".cfi_endproc\n";
         if (debug_) {
             describe_homes(function);
@@ -683,6 +689,7 @@ private:
     Diagnostics& diagnostics_;
     native::DebugInfo* debug_;
     ObjectFormat format_;
+    std::size_t emitted_instructions_{};
     native::FrameCfi cfi_frame_;
     native::CfiState cfi_state_;
     native::CfiState cfi_body_;

@@ -1,0 +1,83 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+struct big { u32 v[16]; };
+struct pair { u32 first; u32 second; };
+struct odd { u8 tag; u16 half; u32 word; };
+struct split [[packed]] { u8 tag; u64 word; };
+struct words64 { u64 first; u64 second; };
+struct signed_fields { i8 byte; i16 half; i32 word; };
+struct device { volatile u32 value; u32 rest; };
+[[abi("@ABI@"), noinline]] global u64 take_split(in struct split b) {
+    return b.word + b.tag;
+}
+[[abi("@ABI@"), noinline]] global i64 take_signed(in struct signed_fields b) {
+    return (i64)b.byte + b.half + b.word;
+}
+[[abi("@ABI@"), noinline]] global u32 take_device(in struct device b) {
+    return b.value + b.rest;
+}
+[[abi("@ABI@"), noinline]] global u32 take(in struct big b) {
+    return b.v[0] + b.v[7] + b.v[15];
+}
+[[abi("@ABI@"), noinline]] global u32 take_pair(in struct pair b) {
+    return b.first + b.second;
+}
+[[abi("@ABI@"), noinline]] global u32 take_odd(in struct odd b) {
+    return b.tag + b.half + b.word;
+}
+[[abi("@ABI@"), noinline]] global u32 read_address(in const struct big *b) {
+    return b->v[0] + b->v[7] + b->v[15];
+}
+[[abi("@ABI@"), noinline]] global u32 addressable(in struct big b) {
+    return read_address(&b);
+}
+[[abi("@ABI@"), noinline]] global u32 partial_write(in struct big b) {
+    b.v[7] += b.v[0];
+    return read_address(&b);
+}
+[[abi("@ABI@"), noinline]] global u32 by_reference(inout struct big b) {
+    b.v[7] += 100;
+    return b.v[0] + b.v[7] + b.v[15];
+}
+[[abi("@ABI@"), noinline]] global u32 forward_reference(in struct big b) {
+    return by_reference(b);
+}
+[[abi("@ABI@"), noinline]] global u32 update_source(in struct big *b) {
+    b->v[0] = 1000;
+    return 0;
+}
+[[abi("@ABI@"), noinline]] global u32 snapshot(in struct big b, in struct big *original) {
+    u32 ignored = update_source(original);
+    return b.v[0] + b.v[7] + b.v[15] + ignored;
+}
+[[abi("@ABI@"), noinline]] global u32 low_word(in struct words64 b) {
+    return (u32)b.second;
+}
+global volatile u32 marker;
+[[abi("@ABI@"), noinline]] global void touch() { marker += 1; }
+[[abi("@ABI@"), noinline]] global u32 stack_after_call(in struct big b) {
+    touch();
+    return b.v[7] + b.v[15];
+}
+[[abi("@ENTRY_ABI@")]] global i32 test_entry() {
+    struct big b;
+    for (u32 i = 0; i < 16; i += 1) b.v[i] = i + 1;
+    struct pair p = { 21, 34 };
+    struct odd q = { 3, 1000, 100000 };
+    if (take(b) != 25 || take_pair(p) != 55 || take_odd(q) != 101003) return 1;
+    if (stack_after_call(b) != 24 || marker != 1) return 7;
+    if (addressable(b) != 25 || partial_write(b) != 26 || b.v[7] != 8) return 2;
+    if (forward_reference(b) != 125 || b.v[7] != 8) return 3;
+    if (snapshot(b, &b) != 25 || b.v[0] != 1000) return 4;
+#if !defined(OMIT_PACKED)
+    struct split r = { 7, 0x123456789abcdef0u64 };
+    if (take_split(r) != 0x123456789abcdef7u64) return 5;
+#endif
+    struct words64 w = { 1u64, 0xabcdef0011223344u64 };
+    if (low_word(w) != 0x11223344u32) return 8;
+    struct signed_fields s = { -3, -1000, -100000 };
+    struct device d = { 11, 17 };
+    if (take_signed(s) != -101003i64) return 5;
+    if (take_device(d) != 28) return 6;
+    return 0;
+}

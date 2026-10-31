@@ -1,0 +1,15 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+[[abi("@ABI@"), noinline]] global u32 tail_leaf(in u32 x) { return x + 3; }
+[[abi("@ABI@"), noinline]] global u32 tail_only(in u32 x) { return tail_leaf(x); }
+[[abi("@ABI@"), noinline]] global u32 tail_compute(in u32 x) { return tail_leaf(x + x); }
+[[abi("@ABI@"), noinline]] global u32 ordinary_call(in u32 x) { return tail_leaf(x) + 1; }
+[[abi("@ABI@"), noinline]] global u32 mixed_calls(in u32 x) {
+    if (x == 0) return tail_leaf(x);
+    return ordinary_call(x) + 1;
+}
+[[abi("@ENTRY_ABI@")]] global i32 test_entry() {
+    if (tail_only(17) != 20 || tail_compute(17) != 37 || ordinary_call(17) != 21) return 1;
+    if (mixed_calls(0) != 3 || mixed_calls(17) != 22) return 2;
+    return 0;
+}

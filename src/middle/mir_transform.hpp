@@ -3,6 +3,7 @@
 #pragma once
 
 #include "middle/mir_analysis.hpp"
+#include "target/abi_lowering.hpp"
 
 #include <functional>
 #include <span>
@@ -127,6 +128,11 @@ bool copy_records_by_units(ManagedFunction& function, hir::Module& module,
 
 // Whether a target reads record argument `index` of a call from memory.
 using RecordArgumentFilter = std::function<bool(const ManagedValue& call, std::size_t index)>;
+
+// Resolve record parameter storage after ABI planning and ordinary MIR passes.
+bool lower_record_parameters(ManagedFunction& function, hir::Module& module,
+                             const Subtarget& subtarget, const CompilerOptions& options,
+                             const std::vector<ArgumentAssignment>& arguments, Diagnostics& diagnostics);
 
 // After optimization, for targets that place records at call and return
 // boundaries directly: call arguments read from memory (those `reads`

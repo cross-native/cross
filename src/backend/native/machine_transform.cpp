@@ -85,7 +85,11 @@ bool same_selected_expression(const machine::Instruction& left,
                               const machine::Instruction& right) {
     return left.opcode == right.opcode &&
            left.defs.front().mode == right.defs.front().mode &&
-           left.uses == right.uses && left.operands == right.operands;
+           left.uses == right.uses && left.operands == right.operands &&
+           left.input_projection == right.input_projection &&
+           left.parameter_byte_offset == right.parameter_byte_offset &&
+           left.parameter_address == right.parameter_address &&
+           left.parameter_memory == right.parameter_memory;
 }
 
 bool eliminate_redundancy(machine::Function& function,

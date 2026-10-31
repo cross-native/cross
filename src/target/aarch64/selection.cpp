@@ -376,7 +376,8 @@ private:
     }
 
     bool has_result(const mir::ManagedValue& item) const {
-        if (is_void(hir_, item.type)) return false;
+        if (is_void(hir_, item.type) || item.parameter_unused ||
+            (item.kind == mir::ValueKind::Parameter && item.slot)) return false;
         return item.kind != mir::ValueKind::LifetimeStart &&
                item.kind != mir::ValueKind::LifetimeEnd && item.kind != mir::ValueKind::Store &&
                item.kind != mir::ValueKind::PointerStore &&
@@ -882,6 +883,7 @@ private:
 
     void lower_value(const mir::ManagedValue& item) {
         using mir::ValueKind;
+        if (item.parameter_unused) return;
         // A value of a type the backend cannot hold was reported where it
         // is defined.
         for (const auto operand : item.operands) {
@@ -1172,6 +1174,45 @@ private:
             return;
         }
         const auto& assignment = arguments[item.parameter_index];
+        if (item.slot) {
+            lower_aggregate_parameter(item, assignment, {item.slot->value});
+            return;
+        }
+        if (item.parameter_address) {
+            const auto address = incoming_piece(assignment.pieces.front(), 64, item.location);
+            if (address) copy(reg(item.id), *address);
+            return;
+        }
+        if (item.parameter_byte_offset) {
+            const auto offset = *item.parameter_byte_offset;
+            const auto bits = type_bits(hir_, item.type);
+            const auto* selected = record_parameter_piece(assignment.pieces, offset, (bits + 7U) / 8U,
+                diagnostics_, item.location);
+            if (!selected) return;
+            const auto& piece = *selected;
+            const auto delta = offset - piece.value_bit_offset / 8U;
+            if (piece.indirect_value_bits != 0) {
+                const auto pointer = incoming_piece(piece, 64, item.location);
+                if (pointer) load_bytes(reg(item.id), Address::at(*pointer, delta),
+                                       (bits + 7U) / 8U, is_signed_integer(hir_, item.type), false);
+            } else if (piece.location.kind == LocationKind::Stack) {
+                const auto bytes = (bits + 7U) / 8U;
+                const auto slot = incoming_slot(static_cast<std::uint32_t>(
+                    callee_stack_offset(piece, *abi_) + delta), bytes, item.location);
+                load_bytes(reg(item.id), Address::in_slot(slot), bytes,
+                           is_signed_integer(hir_, item.type), false);
+            } else {
+                const auto part = incoming_piece(piece, piece.carrier_bits, item.location);
+                if (!part) return;
+                const auto shift = target_.data_layout.byte_order == ByteOrder::Big
+                    ? piece.carrier_bits - delta * 8U - bits : delta * 8U;
+                const auto extracted = shift
+                    ? compute(Opcode::LsrImmediate, piece.carrier_bits, {*part}, {shift}) : *part;
+                copy(reg(item.id), extracted);
+            }
+            return;
+        }
+
         if (const auto found = aggregates_.find(item.id.value); found != aggregates_.end()) {
             lower_aggregate_parameter(item, assignment, found->second);
             return;
@@ -1265,14 +1306,16 @@ private:
                     static_cast<std::uint32_t>(callee_stack_offset(piece, *abi_));
                 const auto incoming = incoming_slot(stack_offset, bytes, item.location);
                 copy_bytes(Address::in_slot(slot, offset), Address::in_slot(incoming), bytes,
-                           std::min(offset_alignment(offset), offset_alignment(stack_offset)));
+                           std::min({result_.function.stack_slots[slot.value].alignment,
+                                     offset_alignment(offset), offset_alignment(stack_offset)}));
                 continue;
             }
             const auto bits = piece.value_bits > 32 ? 64U : 32U;
             const auto part = incoming_piece(piece, bits, item.location);
             if (!part) return;
             store_piece(*part, Address::in_slot(slot, offset), piece.value_bits,
-                        offset_alignment(offset));
+                        std::min(result_.function.stack_slots[slot.value].alignment,
+                                 offset_alignment(offset)));
         }
     }
 

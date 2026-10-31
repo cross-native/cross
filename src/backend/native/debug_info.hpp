@@ -63,7 +63,8 @@ public:
     void slot_home(std::uint32_t slot, std::string name, unsigned reg,
                    std::int64_t offset, bool in_register = false, bool indirect = false);
     // Where the value of `in` parameter `index` lives in all of the body.
-    void parameter_home(std::uint64_t index, unsigned reg, std::int64_t offset);
+    void parameter_home(std::uint64_t index, unsigned reg, std::int64_t offset,
+                        bool indirect = false);
     // The call-frame information of the function being emitted is exact at
     // every instruction, and in its body the CFA is DWARF register `reg`
     // plus `offset`: homes based on `reg` are described from the CFA.

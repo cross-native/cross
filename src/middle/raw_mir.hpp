@@ -60,7 +60,7 @@ struct Instruction {
     std::vector<Operand> operands;
 };
 
-enum class BlockExitKind { None, Fallthrough, Instruction };
+enum class BlockExitKind { None, Fallthrough, Instruction, Unreachable };
 
 struct RawBlock {
     BlockId id;

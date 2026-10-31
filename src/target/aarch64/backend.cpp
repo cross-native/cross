@@ -3,6 +3,7 @@
 #include "target/aarch64/backend.hpp"
 
 #include "common/options.hpp"
+#include "middle/mir_transform.hpp"
 #include "target/aarch64/abi.hpp"
 #include "target/aarch64/emission.hpp"
 #include "target/aarch64/frame.hpp"
@@ -80,9 +81,20 @@ public:
         return {};
     }
 
-    bool prepare_managed(mir::ManagedModule&, hir::Module&, const Subtarget&,
-                         const CompilerOptions&, Diagnostics& diagnostics) const override {
-        return diagnostics.errors() == 0;
+    bool prepare_managed(mir::ManagedModule& managed, hir::Module& module, const Subtarget& subtarget,
+                         const CompilerOptions& options, Diagnostics& diagnostics) const override {
+        if (options.emit == EmitKind::LlvmTextDebug || options.emit == EmitKind::GimpleTextDebug ||
+            options.emit == EmitKind::GimpleRtlTextDebug) return diagnostics.errors() == 0;
+        bool changed = false;
+        for (auto& function : managed.functions) {
+            const auto& entity = module.function(function.source);
+            const auto* abi = abi_model(entity.abi);
+            const auto layout = abi ? classify_function(module, entity, subtarget, *abi)
+                                    : std::optional<SignatureLayout>{};
+            if (layout) changed = mir::lower_record_parameters(function, module, subtarget, options,
+                                                              layout->call.arguments, diagnostics) || changed;
+        }
+        return (!changed || mir::verify(managed, module, diagnostics)) && diagnostics.errors() == 0;
     }
 
     machine::Module lower_machine(const mir::ManagedModule& managed_module,

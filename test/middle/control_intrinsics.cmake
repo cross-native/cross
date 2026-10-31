@@ -44,9 +44,9 @@ endforeach()
 file(READ "${OUTPUT}.s" assembly)
 string(REGEX MATCHALL "[\t ]ud2([\t\r\n ]|$)" traps "${assembly}")
 list(LENGTH traps trap_count)
-if(NOT trap_count EQUAL 1)
+if(NOT trap_count EQUAL 2)
     message(FATAL_ERROR
-        "trap must emit one ud2 while unreachable emits none\n${assembly}")
+        "trap and the otherwise empty unreachable function must each emit one ud2\n${assembly}")
 endif()
 
 execute_process(

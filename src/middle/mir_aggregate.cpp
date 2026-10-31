@@ -1413,6 +1413,324 @@ bool copy_records_by_units(ManagedFunction& function, hir::Module& module,
     return AggregateCopyExpansion(function, module, subtarget, options).run();
 }
 
+bool lower_record_parameters(ManagedFunction& function, hir::Module& module,
+                             const Subtarget& subtarget, const CompilerOptions& options,
+                             const std::vector<ArgumentAssignment>& arguments, Diagnostics& diagnostics) {
+    const auto& entity = module.function(function.source);
+    if (entity.naked || hir::manual_interface(entity)) return false;
+    const auto& target = subtarget.target();
+    const AccessAnalysis analysis(function, module, target);
+    const UseLists uses(function);
+    std::unordered_set<std::uint32_t> removed;
+    std::vector<ValueId> captures;
+    std::unordered_map<std::uint32_t, std::vector<ValueId>> at_reads;
+    ValueReplacements replacements;
+    bool changed = false;
+    const auto original_size = function.values.size();
+    for (const auto& slot : function.slots) {
+        if (!slot.source_parameter || slot.is_volatile || slot.physical_location ||
+            !copied_record(module, slot.type)) continue;
+        const auto index = *slot.source_parameter;
+        if (index >= arguments.size() || index >= function.parameters.size() ||
+            entity.parameters[index].mode != ParameterMode::In) continue;
+        const auto parameter = function.parameters[index];
+        const auto& assignment = arguments[index];
+        std::optional<ValueId> initialization;
+        std::vector<ValueId> chain;
+        auto source = parameter;
+        // The incoming value belongs only to the parameter's initialization.
+        for (;;) {
+            const auto& readers = uses.uses(source);
+            if (readers.size() != 1 || !readers.front().user ||
+                readers.front().kind != UseKind::Operand) break;
+            const auto id = *readers.front().user;
+            const auto& value = function.values[id.value];
+            if (value.kind == ValueKind::Store && value.slot == slot.id) {
+                initialization = id;
+                break;
+            }
+            if (value.kind != ValueKind::Cast || value.cast != CastOperation::Reinterpret ||
+                module.type(value.type).record != module.type(slot.type).record) break;
+            chain.push_back(id);
+            source = id;
+        }
+        if (!initialization || assignment.pieces.empty()) continue;
+        struct Read {
+            ValueId load;
+            std::vector<MemoryUnit> units;
+        };
+        std::vector<Read> loads;
+        const bool relocatable = std::none_of(function.values.begin(),
+            function.values.begin() + static_cast<std::ptrdiff_t>(original_size),
+            [&](const ManagedValue& value) {
+                return value.slot == slot.id && value.id != initialization &&
+                    value.kind != ValueKind::SlotAddress && value.kind != ValueKind::Load && value.kind != ValueKind::LifetimeStart &&
+                    value.kind != ValueKind::LifetimeEnd;
+            });
+        bool scalar = options.tree_sra && relocatable && !analysis.addressed(slot.id);
+        const auto alignment = natural_alignment_of(module, slot.type, target);
+        for (std::size_t at = 0; at < original_size && scalar; ++at) {
+            const auto& value = function.values[at];
+            if (value.id == initialization || removed.contains(value.id.value)) continue;
+            auto ordinary_access = value;
+            ordinary_access.is_volatile_access = false;
+            const auto access = analysis.access(ordinary_access);
+            if (!access || access->address.base != MemoryAddress::Base::Slot ||
+                access->address.id != slot.id.value) continue;
+            const auto& type = module.type(value.type);
+            const bool ordinary = load_kind(value.kind) && !value.is_volatile_access &&
+                !type.is_atomic && type.kind != hir::Type::Kind::Record &&
+                type.kind != hir::Type::Kind::Array && type.kind != hir::Type::Kind::Vector &&
+                access->size <= subtarget.integer_register_bits() / 8U;
+            const auto offset = access->address.offset;
+            if (!ordinary || access->address.index || offset < 0) { scalar = false; break; }
+            Read read{value.id, {}};
+            const auto end = static_cast<std::uint64_t>(offset) + access->size;
+            for (auto byte = static_cast<std::uint64_t>(offset); byte < end;) {
+                const auto* piece = record_parameter_piece(assignment.pieces,
+                    static_cast<std::uint32_t>(byte), 1, diagnostics,
+                    function.values[parameter.value].location);
+                if (!piece) return false;
+                if (piece->value_bit_offset % 8U != 0 ||
+                    piece->value_bits % 8U != 0 || piece->indirect_value_bits % 8U != 0) {
+                    scalar = false;
+                    break;
+                }
+                const auto piece_end = (piece->value_bit_offset +
+                    (piece->indirect_value_bits ? piece->indirect_value_bits : piece->value_bits)) / 8U;
+                unsigned bytes = static_cast<unsigned>(std::bit_floor(std::min(end, std::uint64_t{piece_end}) - byte));
+                if (piece->location.kind == LocationKind::Stack || piece->indirect_value_bits != 0)
+                    bytes = std::min(bytes, aligned_at(alignment, byte));
+                read.units.push_back({byte, bytes, false});
+                byte += bytes;
+            }
+            loads.push_back(std::move(read));
+        }
+        // A caller-owned indirect copy is already this callee's object.
+        const bool owned = relocatable && assignment.indirect && assignment.pieces.size() == 1 &&
+            !assignment.pieces.front().callee_copies &&
+            assignment.pieces.front().value_bit_offset == 0 &&
+            assignment.pieces.front().indirect_value_bits ==
+                module.record(*module.type(slot.type).record).size * 8U;
+        removed.insert(initialization->value);
+        for (const auto id : chain) removed.insert(id.value);
+        if (scalar) {
+            const bool indirect = assignment.indirect && assignment.pieces.size() == 1 &&
+                assignment.pieces.front().value_bit_offset == 0;
+            auto& root = function.values[parameter.value];
+            root.parameter_unused = !indirect;
+            root.parameter_fields = true;
+            if (indirect) {
+                root.parameter_address = true;
+                root.type = module.pointer_to(*module.builtin(BuiltinType::U8));
+            }
+            const auto entry_location = root.location;
+            std::vector<ValueId>* insertion = &captures;
+            SourceLocation location = entry_location;
+            const auto append = [&](ManagedValue value) {
+                value.id = {static_cast<std::uint32_t>(function.values.size())};
+                value.location = location;
+                insertion->push_back(value.id);
+                function.values.push_back(std::move(value));
+                return function.values.back().id;
+            };
+            std::unordered_map<std::uint64_t, ValueId> pieces;
+            for (const auto& read : loads) {
+                const auto load = function.values[read.load.value];
+                const bool early_read = std::all_of(read.units.begin(), read.units.end(),
+                    [&](const MemoryUnit& unit) {
+                        const auto* piece = record_parameter_piece(assignment.pieces,
+                            static_cast<std::uint32_t>(unit.offset), unit.bytes,
+                            diagnostics, entry_location);
+                        return piece && (piece->indirect_value_bits ? piece->callee_copies
+                            : piece->location.kind == LocationKind::Register);
+                    });
+                insertion = early_read ? &captures : &at_reads[read.load.value];
+                location = early_read ? entry_location : load.location;
+                const auto size = hir::natural_size(module, load.type, target).value();
+                const auto wide_type = *module.builtin(size == 1 ? BuiltinType::U8
+                    : size == 2 ? BuiltinType::U16 : size == 4 ? BuiltinType::U32 : BuiltinType::U64);
+                std::optional<ValueId> assembled;
+                const auto first = read.units.front().offset;
+                for (const auto& unit : read.units) {
+                    const auto key = unit.offset * 16U + unit.bytes;
+                    const auto* piece = record_parameter_piece(assignment.pieces,
+                        static_cast<std::uint32_t>(unit.offset), unit.bytes, diagnostics, entry_location);
+                    if (!piece) return false;
+                    const bool early = piece->indirect_value_bits ? piece->callee_copies
+                        : piece->location.kind == LocationKind::Register;
+                    const auto found = pieces.find(key);
+                    ValueId part;
+                    if (early && found != pieces.end()) part = found->second;
+                    else {
+                        auto* body_insertion = insertion;
+                        const auto body_location = location;
+                        insertion = early ? &captures : &at_reads[read.load.value];
+                        location = early ? entry_location : load.location;
+                        ManagedValue capture;
+                        capture.type = *module.builtin(unit.bytes == 1 ? BuiltinType::U8
+                            : unit.bytes == 2 ? BuiltinType::U16 : unit.bytes == 4 ? BuiltinType::U32 : BuiltinType::U64);
+                        if (indirect) {
+                            auto address = parameter;
+                            if (unit.offset) {
+                                ManagedValue offset;
+                                offset.kind = ValueKind::ConstantInteger;
+                                offset.type = *module.builtin(BuiltinType::Uptr);
+                                offset.integer = unit.offset;
+                                const auto displacement = append(std::move(offset));
+                                ManagedValue indexed;
+                                indexed.kind = ValueKind::IndexedAddress;
+                                indexed.type = function.values[parameter.value].type;
+                                indexed.operands = {parameter, displacement};
+                                address = append(std::move(indexed));
+                            }
+                            if (unit.bytes != 1) {
+                                ManagedValue cast;
+                                cast.kind = ValueKind::Cast;
+                                cast.cast = CastOperation::Reinterpret;
+                                cast.type = module.pointer_to(capture.type);
+                                cast.operands = {address};
+                                address = append(std::move(cast));
+                            }
+                            capture.kind = ValueKind::PointerLoad;
+                            capture.operands = {address};
+                        } else {
+                            capture.kind = ValueKind::Parameter;
+                            capture.parameter_index = index;
+                            capture.parameter_byte_offset = static_cast<std::uint32_t>(unit.offset);
+                            capture.parameter_memory = !early;
+                        }
+                        part = append(std::move(capture));
+                        if (early) pieces.emplace(key, part);
+                        insertion = body_insertion;
+                        location = body_location;
+                    }
+                    if (unit.bytes < size) {
+                        ManagedValue extend;
+                        extend.kind = ValueKind::Cast;
+                        extend.cast = CastOperation::ZeroExtend;
+                        extend.type = wide_type;
+                        extend.operands = {part};
+                        part = append(std::move(extend));
+                    }
+                    const auto shift = target.data_layout.byte_order == ByteOrder::Big
+                        ? (size - (unit.offset - first) - unit.bytes) * 8U
+                        : (unit.offset - first) * 8U;
+                    if (shift) {
+                        ManagedValue count;
+                        count.kind = ValueKind::ConstantInteger;
+                        count.type = wide_type;
+                        count.integer = shift;
+                        const auto amount = append(std::move(count));
+                        ManagedValue moved;
+                        moved.kind = ValueKind::Binary;
+                        moved.binary = BinaryOperation::ShiftLeft;
+                        moved.type = wide_type;
+                        moved.operands = {part, amount};
+                        part = append(std::move(moved));
+                    }
+                    if (assembled) {
+                        ManagedValue combine;
+                        combine.kind = ValueKind::Binary;
+                        combine.binary = BinaryOperation::BitOr;
+                        combine.type = wide_type;
+                        combine.operands = {*assembled, part};
+                        part = append(std::move(combine));
+                    }
+                    assembled = part;
+                }
+                if (function.values[assembled->value].type != load.type) {
+                    ManagedValue cast;
+                    cast.kind = ValueKind::Cast;
+                    cast.cast = CastOperation::Reinterpret;
+                    cast.type = load.type;
+                    cast.operands = {*assembled};
+                    assembled = append(std::move(cast));
+                }
+                replacements.add(read.load, *assembled);
+                removed.insert(read.load.value);
+            }
+            function.slots[slot.id.value].source_parameter.reset();
+        } else if (owned) {
+            auto& capture = function.values[parameter.value];
+            capture.type = module.pointer_to(slot.type);
+            capture.parameter_address = true;
+            for (std::size_t at = 0; at < original_size; ++at) {
+                auto& value = function.values[at];
+                if (value.slot != slot.id || removed.contains(value.id.value)) continue;
+                if (value.kind == ValueKind::SlotAddress) {
+                    replacements.add(value.id, parameter);
+                    removed.insert(value.id.value);
+                } else if (value.kind == ValueKind::Load) {
+                    value.operands.insert(value.operands.begin(), parameter);
+                    value.kind = ValueKind::PointerLoad;
+                    value.slot.reset();
+                } else if (value.kind == ValueKind::LifetimeStart ||
+                           value.kind == ValueKind::LifetimeEnd) {
+                    removed.insert(value.id.value);
+                }
+            }
+            function.slots[slot.id.value].source_parameter.reset();
+        } else {
+            function.values[parameter.value].slot = slot.id;
+            for (const auto& piece : assignment.pieces) {
+                if (piece.location.kind != LocationKind::Register || piece.indirect_value_bits)
+                    continue;
+                const auto bytes = std::bit_ceil((static_cast<unsigned>(piece.carrier_bits) + 7U) / 8U);
+                auto& cell = function.slots[slot.id.value];
+                cell.minimum_alignment = std::max(cell.minimum_alignment,
+                    std::min(bytes, subtarget.integer_register_bits() / 8U));
+            }
+        }
+        changed = true;
+    }
+    if (!changed) return false;
+    auto& entry = function.blocks[function.entry.value].values;
+    std::stable_partition(entry.begin(), entry.end(), [&](ValueId id) {
+        return function.values[id.value].kind == ValueKind::Parameter;
+    });
+    const auto leading = std::find_if(entry.begin(), entry.end(), [&](ValueId id) {
+        return function.values[id.value].kind != ValueKind::Parameter;
+    });
+    entry.insert(leading, captures.begin(), captures.end());
+    for (auto& block : function.blocks) {
+        std::vector<ValueId> values;
+        for (const auto id : block.values) {
+            if (const auto found = at_reads.find(id.value); found != at_reads.end())
+                values.insert(values.end(), found->second.begin(), found->second.end());
+            values.push_back(id);
+        }
+        block.values = std::move(values);
+    }
+    replacements.apply(function);
+    remove_effectful_values(function, removed);
+    for (auto& block : function.blocks) {
+        auto effect = block.effect;
+        for (const auto id : block.values) {
+            auto& value = function.values[id.value];
+            if (value.kind == ValueKind::PointerLoad && !value.effect_output) {
+                ManagedEffect load;
+                load.id = {static_cast<std::uint32_t>(function.effects.size())};
+                load.kind = EffectKind::Operation;
+                load.location = value.location;
+                load.operation = id;
+                value.effect_output = load.id;
+                function.effects.push_back(std::move(load));
+            }
+            if (!value.effect_output) continue;
+            value.effect_input = effect;
+            function.effects[value.effect_output->value].input = effect;
+            effect = *value.effect_output;
+        }
+        block.terminator.effect = effect;
+    }
+    for (auto& effect : function.effects)
+        for (auto& incoming : effect.incoming)
+            incoming.effect = function.blocks[incoming.predecessor.value].terminator.effect;
+    remove_dead_values(function, module, options.floating_environment);
+    return true;
+}
+
 bool lower_record_boundaries(ManagedFunction& function, hir::Module& module,
                              const TargetInfo& target, const RecordArgumentFilter& reads) {
     return RecordBoundaries(function, module, target, reads).run();

@@ -8,6 +8,10 @@
 the selected target. The model files that define ABIs, manglings, option
 presets, and profiles are described in [models.md](models.md).
 
+A function whose body emits no instruction, such as one that only reaches
+`$::unreachable()`, contains one trapping instruction: `ud2` on x86-64,
+`break 7` on MIPS, and `brk #1000` on AArch64.
+
 ## Object formats
 
 The triple selects the object format: `windows` or `mingw` triples produce

@@ -6,6 +6,7 @@
 #include "middle/mir_transform.hpp"
 #include "middle/shrink_wrap.hpp"
 #include "backend/native/debug_info.hpp"
+#include "backend/native/function_code.hpp"
 #include "backend/native/frame_cfi.hpp"
 #include "backend/native/machine_pass.hpp"
 #include "backend/native/machine_transform.hpp"
@@ -909,6 +910,11 @@ bool has_over_aligned_slot(const machine::Function& function) {
         [](const machine::StackSlot& slot) { return slot.alignment > 16; });
 }
 
+std::string_view tail_call_failure(
+    const hir::Module&, const ManualAbiPlans&, const DynamicAbiPlans&,
+    const Subtarget&, const CompilerOptions&, bool, const machine::Function&,
+    const machine::Instruction&, const machine::Instruction&);
+
 class MachineLowerer {
 public:
     MachineLowerer(const mir::ManagedModule& managed,
@@ -1053,9 +1059,10 @@ private:
     }
 
     bool has_result(const mir::ManagedValue& value) const {
-        if (is_void(hir_, value.type)) return false;
+        if (is_void(hir_, value.type) || value.parameter_unused) return false;
         // A call that delivers its record into a slot has no value.
-        if (value.kind == mir::ValueKind::Call && value.slot) return false;
+        if ((value.kind == mir::ValueKind::Call || value.kind == mir::ValueKind::Parameter) &&
+            value.slot) return false;
         return value.kind != mir::ValueKind::LifetimeStart &&
                value.kind != mir::ValueKind::LifetimeEnd &&
                value.kind != mir::ValueKind::Store &&
@@ -1649,14 +1656,22 @@ private:
                                    value.location);
             instruction.operands.push_back(
                 immediate_operand(value.parameter_index, 0, machine::i32));
-            instruction.defs.push_back(reg(value.id));
+            instruction.parameter_byte_offset = value.parameter_byte_offset;
+            instruction.parameter_address = value.parameter_address;
+            instruction.parameter_memory = value.parameter_memory;
+            instruction.may_load = value.parameter_memory;
+            if (value.slot) {
+                instruction.parameter_slot = machine::StackSlotId{value.slot->value};
+                instruction.operands.push_back(stack_operand(*instruction.parameter_slot, machine::i8));
+                instruction.may_store = true;
+            } else instruction.defs.push_back(reg(value.id));
             // A manual out value has an observable incoming pointer even when
             // unread: the late return boundary copies its cell through it.
-            instruction.has_side_effects =
-                manual_plans_.find(current_.source) &&
+            instruction.has_side_effects = value.slot.has_value() ||
+                (manual_plans_.find(current_.source) &&
                 hir_.function(current_.source)
                         .parameters[value.parameter_index]
-                        .mode != ParameterMode::In;
+                        .mode != ParameterMode::In);
             return instruction;
         }
         if (value.kind == ValueKind::ConstantInteger) {
@@ -2740,7 +2755,7 @@ private:
             }
             for (const auto value : block.values) {
                 const auto& managed_value = source.values[value.value];
-                if (managed_value.kind == mir::ValueKind::VoidValue ||
+                if (managed_value.parameter_unused || managed_value.kind == mir::ValueKind::VoidValue ||
                     returned_in_place(managed_value))
                     continue;
                 if (!target.instructions.empty() &&
@@ -2769,7 +2784,7 @@ private:
 
     static bool parameter_instruction(
         const machine::Instruction& instruction) {
-        return instruction.kind == machine::InstructionKind::Target &&
+        return instruction.kind == machine::InstructionKind::Target && !instruction.parameter_memory &&
                (instruction.opcode == Opcode::Parameter ||
                 instruction.opcode == Opcode::Fparameter ||
                 instruction.opcode == Opcode::Vparameter ||
@@ -10934,6 +10949,7 @@ private:
     }
 
     void finalize_frame() {
+        const bool dynamic_stack = has_dynamic_stack(current_);
         std::unordered_set<std::uint32_t> split_homes;
         std::size_t largest_outgoing = 0;
         std::size_t largest_outgoing_alignment = 16;
@@ -10941,9 +10957,14 @@ private:
         bool has_indirect_call = false;
         bool has_spilled_indirect_target = false;
         for (const auto& block : current_.blocks) {
-            for (const auto& instruction : block.instructions) {
+            for (std::size_t index = 0; index < block.instructions.size(); ++index) {
+                const auto& instruction = block.instructions[index];
                 if (instruction.kind != machine::InstructionKind::Call) continue;
-                has_call = true;
+                const bool tail = index + 1 < block.instructions.size() &&
+                    tail_call_failure(hir_, manual_plans_, dynamic_plans_, subtarget_,
+                                      options_, dynamic_stack, current_, instruction,
+                                      block.instructions[index + 1]).empty();
+                has_call |= !tail;
                 has_indirect_call |= !instruction.direct_callee;
                 if (!instruction.direct_callee && !instruction.operands.empty()) {
                     const auto* target = std::get_if<machine::RegisterOperand>(
@@ -10953,6 +10974,7 @@ private:
                         target->value.id >= current_.virtual_register_assignments.size() ||
                         !current_.virtual_register_assignments[target->value.id];
                 }
+                if (tail) continue;
                 std::optional<SignatureLayout> layout;
                 const auto area =
                     call_outgoing_area(instruction, &layout, true);
@@ -10962,14 +10984,14 @@ private:
                     std::max(largest_outgoing_alignment, area->alignment);
                 if (!layout) continue;
                 const auto& placed = layout->call.arguments;
-                for (std::size_t index = 0; index < placed.size() &&
-                         index + 1U < instruction.operands.size();
-                     ++index) {
+                for (std::size_t argument = 0; argument < placed.size() &&
+                         argument + 1U < instruction.operands.size();
+                     ++argument) {
                     const auto* operand =
                         std::get_if<machine::RegisterOperand>(
-                            &instruction.operands[index + 1U]);
-                    if (operand && !placed[index].indirect &&
-                        placed[index].pieces.size() > 1) {
+                            &instruction.operands[argument + 1U]);
+                    if (operand && !placed[argument].indirect &&
+                        placed[argument].pieces.size() > 1) {
                         split_homes.insert(operand->value.id);
                     }
                 }
@@ -11017,7 +11039,6 @@ private:
             largest_outgoing);
         current_.frame.outgoing_argument_alignment =
             static_cast<std::uint32_t>(largest_outgoing_alignment);
-        const bool dynamic_stack = has_dynamic_stack(current_);
         const bool dynamic_call_probe =
             dynamic_stack && largest_outgoing >= 4096;
         const auto add_dynamic_save_slot = [&](std::string name) {
@@ -11671,11 +11692,10 @@ struct EmittedAbiValue {
     bool indirect{};
 };
 
-std::vector<EmittedAbiValue> dynamic_argument_locations(
-    const DynamicAbiPlan& plan) {
+std::vector<EmittedAbiValue> emitted_argument_locations(const CallLayout& call) {
     std::vector<EmittedAbiValue> result;
-    result.reserve(plan.call.arguments.size());
-    for (const auto& assignment : plan.call.arguments) {
+    result.reserve(call.arguments.size());
+    for (const auto& assignment : call.arguments) {
         EmittedAbiValue value;
         value.indirect = assignment.indirect;
         const bool floating =
@@ -11707,6 +11727,29 @@ std::vector<EmittedAbiValue> dynamic_argument_locations(
         result.push_back(std::move(value));
     }
     return result;
+}
+
+std::vector<EmittedAbiValue> dynamic_argument_locations(const DynamicAbiPlan& plan) {
+    return emitted_argument_locations(plan.call);
+}
+
+std::optional<SignatureLayout> stable_function_layout(
+    const hir::Module& module, const hir::Function& entity, const Subtarget& subtarget) {
+    const auto* abi = abi_model(entity.abi);
+    if (!abi) return std::nullopt;
+    std::vector<AbiValue> arguments, results;
+    for (const auto& parameter : entity.parameters)
+        arguments.push_back(abi_value_for(module, parameter.type, *abi,
+            parameter.mode == ParameterMode::In ? ValueTransport::Direct
+                                                : ValueTransport::ByReference));
+    if (!is_void(module, entity.result_type))
+        results.push_back(abi_value_for(module, entity.result_type, *abi));
+    auto layout = entity.variadic
+        ? classify_variadic_signature(*abi, arguments, results, entity.parameters.size(),
+                                      subtarget.enabled_features())
+        : classify_signature(*abi, arguments, results, subtarget.enabled_features());
+    if (!layout) return std::nullopt;
+    return std::move(layout.layout);
 }
 
 struct AutomaticAbiValue {
@@ -11921,7 +11964,8 @@ ParameterStoragePlan parameter_storage_plan(
         if (index >= entity.parameters.size() ||
             (entity.parameters[index].mode != ParameterMode::In &&
              !pointer_transport) ||
-            location.indirect) {
+            location.indirect || (entity.parameters[index].mode == ParameterMode::In &&
+                                  is_aggregate(hir_module, entity.parameters[index].type))) {
             continue;
         }
         result.split[index] = location.pieces.size() > 1;
@@ -11960,6 +12004,455 @@ ParameterStoragePlan parameter_storage_plan(
     return result;
 }
 
+std::size_t manual_caller_offset(
+    const ManualAbiPlan& plan, const ManualBoundary& boundary) {
+    return plan.stack.home_space_size + boundary.stack_offset;
+}
+
+// The registers a manual interface lets its body clobber: its ABI's
+// volatile set, its explicit clobbers, and its direct outputs.
+std::vector<std::string> manual_clobber_contract(
+    const ManualAbiPlan& plan) {
+    auto names = plan.abi_info->call_clobbers;
+    names.insert(names.end(), plan.clobbers.begin(), plan.clobbers.end());
+    const auto add = [&](const ManualBoundary& boundary) {
+        if (boundary.kind == ManualBoundaryKind::DirectRegister &&
+            boundary.register_view) {
+            names.emplace_back(boundary.register_view->storage_name);
+        }
+        for (const auto& piece : boundary.register_pieces) {
+            names.emplace_back(piece.register_view->storage_name);
+        }
+    };
+    for (const auto& parameter : plan.parameters) {
+        if (parameter.mode != ParameterMode::In) add(parameter.output);
+    }
+    add(plan.result.output);
+    if (!plan.result.indirect_result_register.empty()) {
+        names.push_back(plan.result.indirect_result_register);
+    }
+    return names;
+}
+
+bool names_register(const std::vector<std::string>& names,
+                           const RegisterView& view) {
+    return std::any_of(
+        names.begin(), names.end(), [&](const std::string& name) {
+            const auto* named = find_register_view(name);
+            return named && shares_register_storage(view, *named);
+        });
+}
+
+// Registers that carry the callee's inputs at a manual tail transfer.
+std::vector<const RegisterView*> manual_tail_inputs(
+    const ManualAbiPlan& callee) {
+    std::vector<const RegisterView*> inputs;
+    const auto add = [&](const ManualBoundary& boundary) {
+        if (boundary.register_view) {
+            inputs.push_back(boundary.register_view);
+        }
+        for (const auto& piece : boundary.register_pieces) {
+            inputs.push_back(piece.register_view);
+        }
+    };
+    for (const auto& parameter : callee.parameters) add(parameter.input);
+    if (callee.result.output.kind ==
+        ManualBoundaryKind::IndirectRegister) {
+        add(callee.result.output);
+    }
+    return inputs;
+}
+
+// A register the caller may clobber that holds an indirect tail target
+// across the frame teardown without disturbing a callee input.
+const RegisterView* manual_tail_jump_register(
+    const machine::Function& function, const ManualAbiPlan& caller,
+    const ManualAbiPlan& callee) {
+    const auto inputs = manual_tail_inputs(callee);
+    for (const auto& name : manual_clobber_contract(caller)) {
+        const auto* view = find_register_view(name);
+        if (!view || view->register_class != RegisterClass::integer ||
+            view->storage_name == "rsp" || view->storage_name == "rbp" ||
+            std::ranges::any_of(
+                function.callee_saved_registers,
+                [&](machine::PhysicalRegisterId saved) {
+                    return saved.value == view->storage_id;
+                }) ||
+            std::ranges::any_of(
+                inputs, [&](const RegisterView* input) {
+                    return shares_register_storage(*view, *input);
+                })) {
+            continue;
+        }
+        return find_register_view(view->storage_name);
+    }
+    return nullptr;
+}
+
+std::string_view tail_preservation_failure(
+    const hir::Module& module, const DynamicAbiPlans& dynamic_plans,
+    const machine::Function& function, const machine::Instruction& call) {
+    const auto& own_ranges = dynamic_plans.preserved_ranges(module, function.source);
+    const auto callee_ranges = call_preserved_ranges(module, dynamic_plans, call);
+    for (unsigned storage = 0; storage < own_ranges.size(); ++storage) {
+        const auto own = own_ranges[storage];
+        const auto preserved = callee_ranges[storage];
+        if (!preserved.contains(own)) {
+            return preserved.begin == preserved.end
+                ? "the callee clobber contract exceeds the caller contract"
+                : "the callee preserves fewer register bits than the caller";
+        }
+    }
+    return {};
+}
+
+// Both sides have manual interfaces. The transfer is valid when the
+// callee's inputs are register values the caller frame need not
+// restore, results and stack cleanup coincide, and the callee's clobbers
+// stay within the caller's contract.
+std::string_view manual_tail_call_failure(
+    const hir::Module& module, const DynamicAbiPlans& dynamic_plans,
+    const machine::Function& function,
+    const machine::Instruction& call,
+    const machine::Instruction& result,
+    const ManualAbiPlan& caller,
+    const ManualAbiPlan& callee) {
+    if (!caller.valid || !callee.valid || !caller.abi_info ||
+        !callee.abi_info) {
+        return "the caller or callee manual ABI plan is invalid";
+    }
+    if (caller.abi_info->return_address_bytes !=
+        callee.abi_info->return_address_bytes) {
+        return "caller and callee return-address layouts differ";
+    }
+    if (callee.abi_info->stack_alignment == 0 ||
+        caller.abi_info->stack_alignment %
+                callee.abi_info->stack_alignment != 0) {
+        return "caller and callee stack alignments are incompatible";
+    }
+    const auto popped = [](const ManualAbiPlan& plan) {
+        return plan.callee_cleanup ? plan.stack.outgoing_area_size
+                                   : std::uint64_t{0};
+    };
+    if (popped(caller) != popped(callee)) {
+        return "caller and callee stack cleanup differ";
+    }
+    if (callee.stack.outgoing_area_size >
+        caller.stack.outgoing_area_size) {
+        return "the callee requires more incoming stack space than the caller provides";
+    }
+    if (caller.x87.has_x87 || callee.x87.has_x87) {
+        return "x87 stack endpoints require a fixed call boundary";
+    }
+    if (std::any_of(function.stack_slots.begin(), function.stack_slots.end(),
+                    [](const auto& slot) { return slot.hard_register.has_value(); })) {
+        return "hard-register values require restoration after the call";
+    }
+    const auto outputs = [](const ManualAbiPlan& plan) {
+        return std::ranges::any_of(
+            plan.parameters, [](const ManualParameterPlan& parameter) {
+                return parameter.mode != ParameterMode::In;
+            });
+    };
+    if (outputs(caller) || outputs(callee)) {
+        return "output-capable parameters are not forwarded";
+    }
+    for (const auto& parameter : callee.parameters) {
+        if (parameter.input.is_stack()) {
+            return "a tail argument is passed on the stack";
+        }
+        if (parameter.input.is_indirect()) {
+            return "a tail argument is passed by address";
+        }
+    }
+
+    if (caller.result.present != callee.result.present) {
+        return "caller and callee results differ";
+    }
+    if (!caller.result.present) {
+        if (!call.defs.empty() || !result.uses.empty()) {
+            return "a void tail transfer carries a result";
+        }
+    } else {
+        if (caller.result.type != callee.result.type ||
+            call.defs.size() != 1 || result.uses.size() != 1 ||
+            call.defs.front() != result.uses.front()) {
+            return "the result is not forwarded unchanged";
+        }
+        const auto& mine = caller.result.output;
+        const auto& theirs = callee.result.output;
+        const auto same_storage = [](const RegisterView* left,
+                                     const RegisterView* right) {
+            return left && right && left->storage_id == right->storage_id;
+        };
+        bool same = false;
+        if (mine.is_indirect() || theirs.is_indirect()) {
+            // The caller forwards its result address: the transfer
+            // reloads it into a register endpoint, and a stack endpoint
+            // must already hold it where the callee looks.
+            same = mine.is_indirect() && theirs.is_indirect() &&
+                   caller.result.indirect_result_register ==
+                       callee.result.indirect_result_register &&
+                   (theirs.kind == ManualBoundaryKind::IndirectRegister ||
+                    (mine.kind == ManualBoundaryKind::IndirectStack &&
+                     manual_caller_offset(caller, mine) ==
+                         manual_caller_offset(callee, theirs)));
+        } else if (mine.kind != theirs.kind) {
+            same = false;
+        } else if (mine.kind == ManualBoundaryKind::DirectRegister) {
+            same = same_storage(mine.register_view, theirs.register_view);
+        } else if (mine.kind == ManualBoundaryKind::RegisterPieces) {
+            same = std::ranges::equal(
+                mine.register_pieces, theirs.register_pieces,
+                [&](const ManualRegisterPiece& left,
+                    const ManualRegisterPiece& right) {
+                    return same_storage(left.register_view,
+                                        right.register_view) &&
+                           left.value_bit_offset ==
+                               right.value_bit_offset &&
+                           left.value_bits == right.value_bits &&
+                           left.carrier_bits == right.carrier_bits;
+                });
+        } else if (mine.kind == ManualBoundaryKind::Stack) {
+            // The callee writes the result slot the caller's caller
+            // reserved.
+            same = manual_caller_offset(caller, mine) ==
+                   manual_caller_offset(callee, theirs);
+        }
+        if (!same) {
+            return "caller and callee result locations are incompatible";
+        }
+    }
+
+    const auto allowed = manual_clobber_contract(caller);
+    for (const auto* input : manual_tail_inputs(callee)) {
+        if (!names_register(allowed, *input)) {
+            return "a tail argument endpoint is preserved by the caller contract";
+        }
+        if (std::ranges::any_of(
+                function.callee_saved_registers,
+                [&](machine::PhysicalRegisterId saved) {
+                    return saved.value == input->storage_id;
+                })) {
+            return "a tail argument endpoint conflicts with caller restoration";
+        }
+    }
+    if (const auto failure = tail_preservation_failure(module, dynamic_plans, function, call);
+        !failure.empty()) return failure;
+    if (!call.direct_callee &&
+        !manual_tail_jump_register(function, caller, callee)) {
+        return "no register the caller may clobber can hold the tail target";
+    }
+    return {};
+}
+
+std::string_view tail_call_failure(
+    const hir::Module& module, const ManualAbiPlans& manual_plans,
+    const DynamicAbiPlans& dynamic_plans, const Subtarget& subtarget,
+    const CompilerOptions& options, bool dynamic_stack,
+    const machine::Function& function,
+    const machine::Instruction& call,
+    const machine::Instruction& result) {
+    if (!options.optimize_sibling_calls && !call.must_tail) {
+        return "sibling-call optimization is disabled";
+    }
+    if (options.code_model == CodeModel::Large) {
+        return "the large code model requires an indirect transfer";
+    }
+    if (dynamic_stack) {
+        return "the caller has dynamic stack storage";
+    }
+    if (call.kind != machine::InstructionKind::Call ||
+        result.kind != machine::InstructionKind::Return ||
+        call.operands.empty()) {
+        return "the call is indirect or is not immediately returned";
+    }
+    const auto* caller_manual = manual_plans.find(function.source);
+    const auto* callee_manual =
+        manual_plans.find(call.direct_callee, call.call_signature);
+    if (caller_manual && callee_manual) {
+        return manual_tail_call_failure(
+            module, dynamic_plans, function, call, result, *caller_manual, *callee_manual);
+    }
+    if (caller_manual || callee_manual) {
+        return "only one of the caller and callee has manual ABI endpoints";
+    }
+    if (const auto failure = tail_preservation_failure(module, dynamic_plans, function, call);
+        !failure.empty()) return failure;
+    if (!call.direct_callee) {
+        return "the call is indirect or is not immediately returned";
+    }
+    const auto& caller = module.function(function.source);
+    const auto& callee = module.function(*call.direct_callee);
+    const auto* caller_plan = dynamic_plans.find(caller.id);
+    const auto* callee_plan = dynamic_plans.find(callee.id);
+    if (callee.variadic) {
+        return "the callee is variadic";
+    }
+    if (caller.variadic && !caller.variadic_bindings.empty()) {
+        return "the caller's variadic state addresses its frame or "
+               "incoming arguments";
+    }
+    if (std::any_of(function.stack_slots.begin(), function.stack_slots.end(),
+                    [](const auto& slot) { return slot.hard_register.has_value(); })) {
+        return "hard-register values require restoration after the call";
+    }
+
+    const auto stable_signature = [&](const hir::Function& entity,
+                                      bool use_actual_types) {
+        AutomaticAbiSignature signature;
+        const auto* abi = abi_model(entity.abi);
+        if (!abi) return signature;
+        std::vector<AutomaticAbiValue> arguments;
+        const auto count = use_actual_types
+            ? call.call_argument_types.size()
+            : entity.parameters.size();
+        arguments.reserve(count);
+        for (std::size_t index = 0; index < count; ++index) {
+            const auto type = use_actual_types
+                ? call.call_argument_types[index]
+                : entity.parameters[index].type;
+            const bool by_reference =
+                index < entity.parameters.size() &&
+                entity.parameters[index].mode != ParameterMode::In;
+            arguments.push_back(
+                automatic_value(module, type, *abi, by_reference));
+        }
+        std::optional<AutomaticAbiValue> result_value;
+        if (!is_void(module, entity.result_type)) {
+            result_value = automatic_value(
+                module, entity.result_type, *abi);
+        }
+        return classify_scalar_signature(
+            arguments, result_value, entity.abi,
+            entity.variadic
+                ? std::optional<std::size_t>(
+                      entity.parameters.size())
+                : std::nullopt,
+            subtarget.enabled_features());
+    };
+    const auto caller_stable = stable_signature(caller, false);
+    const auto callee_stable = stable_signature(callee, true);
+    if ((!caller_plan && !caller_stable.valid) ||
+        (!callee_plan && !callee_stable.valid)) {
+        return "the caller or callee ABI could not be classified";
+    }
+    const auto* caller_abi = abi_model(caller.abi);
+    const auto* callee_abi = abi_model(callee.abi);
+    if (!caller_abi || !callee_abi) {
+        return "the caller or callee ABI model is unavailable";
+    }
+    // A tail jump reuses the caller's incoming stack region.  In
+    // particular, a register-only Microsoft x64 call still needs its
+    // 32-byte home area; register transport alone cannot prove that the
+    // region exists.  Compare classified extents so user-defined ABI
+    // models follow the same rule as shipped ones.
+    const auto caller_incoming_size = caller_plan
+        ? caller_plan->call.outgoing_area_size
+        : caller_stable.outgoing_area_size;
+    const auto callee_incoming_size = callee_plan
+        ? callee_plan->call.outgoing_area_size
+        : callee_stable.outgoing_area_size;
+    if (callee_incoming_size > caller_incoming_size) {
+        return "the callee requires more incoming stack space than the caller provides";
+    }
+    if (caller_abi->return_address_bytes !=
+        callee_abi->return_address_bytes) {
+        return "caller and callee return-address layouts differ";
+    }
+    if (callee_abi->stack_alignment == 0 ||
+        caller_abi->stack_alignment % callee_abi->stack_alignment != 0) {
+        return "caller and callee stack alignments are incompatible";
+    }
+    const bool caller_void = is_void(module, caller.result_type);
+    const bool callee_void = is_void(module, callee.result_type);
+    if (caller_void != callee_void) return "caller and callee results differ";
+    if (caller_void) {
+        if (!call.defs.empty() || !result.uses.empty()) {
+            return "a void tail transfer carries a result";
+        }
+    } else {
+        if (caller.result_type != callee.result_type ||
+            call.defs.size() != 1 || result.uses.size() != 1 ||
+            call.defs.front() != result.uses.front()) {
+            return "the result is not forwarded unchanged";
+        }
+        const auto* caller_result = caller_plan && caller_plan->result
+            ? &*caller_plan->result
+            : caller_stable.result ? &*caller_stable.result : nullptr;
+        const auto* callee_result = callee_plan && callee_plan->result
+            ? &*callee_plan->result
+            : callee_stable.result ? &*callee_stable.result : nullptr;
+        if (!caller_result || !callee_result || !*caller_result ||
+            !*callee_result || caller_result->indirect ||
+            callee_result->indirect || caller_result->stack_size != 0 ||
+            callee_result->stack_size != 0 ||
+            caller_result->pieces.size() != 1 ||
+            callee_result->pieces.size() != 1 ||
+            caller_result->pieces.front().location.kind !=
+                LocationKind::Register ||
+            callee_result->pieces.front().location.kind !=
+                LocationKind::Register) {
+            return "the result does not use one direct register piece";
+        }
+        const auto* caller_view = find_register_view(
+            caller_result->pieces.front().location.reg);
+        const auto* callee_view = find_register_view(
+            callee_result->pieces.front().location.reg);
+        if (!caller_view || !callee_view ||
+            caller_view->storage_id != callee_view->storage_id ||
+            caller_result->pieces.front().value_bit_offset !=
+                callee_result->pieces.front().value_bit_offset ||
+            caller_result->pieces.front().value_bits !=
+                callee_result->pieces.front().value_bits ||
+            caller_result->pieces.front().carrier_bits !=
+                callee_result->pieces.front().carrier_bits ||
+            caller_result->pieces.front().extension !=
+                callee_result->pieces.front().extension) {
+            return "caller and callee result registers are incompatible";
+        }
+    }
+
+    const auto locations = callee_plan
+        ? dynamic_argument_locations(*callee_plan)
+        : callee_stable.arguments;
+    if (locations.size() != call.call_argument_types.size() ||
+        call.operands.size() != locations.size() + 1U) {
+        return "call operands disagree with the callee ABI layout";
+    }
+    std::unordered_set<std::uint32_t> restored;
+    for (const auto physical : function.callee_saved_registers) {
+        restored.insert(physical.value);
+    }
+    for (std::size_t index = 0; index < locations.size(); ++index) {
+        const auto* source = std::get_if<machine::RegisterOperand>(
+            &call.operands[index + 1U]);
+        const auto type = call.call_argument_types[index];
+        // A register output argument is the caller's own transport
+        // pointer; an output cell of this frame never reaches here.
+        const bool reference = index < callee.parameters.size() &&
+            callee.parameters[index].mode != ParameterMode::In;
+        const auto& location = locations[index];
+        if (!source ||
+            (!reference && (is_aggregate(module, type) ||
+                            is_vector(module, type) ||
+                            is_floating(module, type))) ||
+            source->value.mode.bits > 64 || location.indirect ||
+            location.pieces.size() != 1 ||
+            !location.pieces.front().in_register) {
+            return "a tail argument is not a direct scalar register value";
+        }
+        const auto* endpoint = find_register_view(
+            location.pieces.front().reg);
+        if (!endpoint ||
+            endpoint->register_class != RegisterClass::integer ||
+            restored.contains(endpoint->storage_id)) {
+            return "a tail argument endpoint conflicts with caller restoration";
+        }
+    }
+    return {};
+}
+
 class AssemblyEmitter {
 public:
     AssemblyEmitter(machine::Module& module,
@@ -11976,6 +12469,8 @@ public:
           diagnostics_(diagnostics),
           format_(subtarget.object_format()),
           debug_(debug && debug->active() ? debug : nullptr) {
+        for (const auto& function : module.functions)
+            dynamic_stacks_.emplace(function.source.value, has_dynamic_stack(function));
         if (!subtarget.lacks_instructions()) return;
         const auto& instructions = subtarget.target().instruction_costs;
         for (std::size_t index = 0; index < instructions.size(); ++index) {
@@ -11990,7 +12485,7 @@ public:
         if (unwind_enabled() || options_.unwind_model != UnwindModel::None) return;
         for (auto& function : module_.functions) {
             const auto& entity = hir_.function(function.source);
-            if (has_dynamic_stack(function) || function.frame.stack_alignment > 16 ||
+            if (dynamic_stacks_.at(function.source.value) || function.frame.stack_alignment > 16 ||
                 function.frame.local_size >= 4096 || entity.variadic ||
                 manual_plans_.find(function.source) || !hard_register_views(function).empty()) continue;
             const bool compact = can_push_allocated_preserved_registers(function, entity);
@@ -13188,12 +13683,23 @@ private:
         return *blocks_by_id_[id.value];
     }
 
+    std::string_view tail_failure(const machine::Function& function,
+                                  const machine::Instruction& call,
+                                  const machine::Instruction& result) const {
+        return tail_call_failure(hir_, manual_plans_, dynamic_plans_, subtarget_, options_,
+                                 dynamic_stacks_.at(function.source.value), function, call,
+                                 result);
+    }
+
     bool has_calls(const machine::Function& function) const {
         for (const auto& candidate : function.blocks) {
-            for (const auto& instruction : candidate.instructions) {
-                if (instruction.kind == machine::InstructionKind::Call) {
-                    return true;
-                }
+            for (std::size_t index = 0; index < candidate.instructions.size(); ++index) {
+                const auto& value = candidate.instructions[index];
+                if (value.kind != machine::InstructionKind::Call) continue;
+                if (index + 1 < candidate.instructions.size() &&
+                    tail_failure(function, value, candidate.instructions[index + 1]).empty())
+                    continue;
+                return true;
             }
         }
         return false;
@@ -13207,7 +13713,7 @@ private:
             function.frame.has_frame_pointer ||
             function.frame.stack_alignment > 16 ||
             function.frame.outgoing_argument_size != 0 ||
-            has_dynamic_stack(function) ||
+            dynamic_stacks_.at(function.source.value) ||
             entity.variadic || manual_plans_.find(function.source) ||
             automatic_interface_uses_stack(function, entity)) {
             return false;
@@ -13762,6 +14268,7 @@ private:
 
     void instruction(std::string_view opcode,
                      std::string_view operands = {}) {
+        ++emitted_instructions_;
         if (unavailable_.contains(opcode) &&
             reported_unavailable_.insert(std::string(opcode)).second) {
             diagnostics_.error(pending_location_,
@@ -20453,12 +20960,6 @@ private:
         }
     }
 
-    std::size_t manual_caller_offset(
-        const ManualAbiPlan& plan, const ManualBoundary& boundary) const {
-        return static_cast<std::size_t>(
-            plan.stack.home_space_size + boundary.stack_offset);
-    }
-
     std::size_t manual_outgoing_offset(
         const ManualAbiPlan& plan, const ManualBoundary& boundary) const {
         return static_cast<std::size_t>(
@@ -20765,7 +21266,7 @@ private:
                                "x86-64 parameter has no ABI model");
             return;
         }
-        const auto target = value.defs.front();
+        const auto target = value.defs.empty() ? machine::Register{} : value.defs.front();
         if (target.mode.bits == 80 && entity.parameters[index].mode == ParameterMode::In) {
             std::vector<AutomaticAbiValue> values;
             values.reserve(entity.parameters.size());
@@ -20815,26 +21316,10 @@ private:
             store_x87(function, target);
             return;
         }
-        std::vector<AutomaticAbiValue> scalar_modes;
-        scalar_modes.reserve(entity.parameters.size());
-        for (const auto& parameter : entity.parameters) {
-            const auto direct = parameter.mode == ParameterMode::In;
-            scalar_modes.push_back(automatic_value(
-                hir_, parameter.type, *abi, !direct));
-        }
         const auto* dynamic = dynamic_plans_.find(function.source);
-        std::optional<AutomaticAbiValue> result_mode;
-        if (!is_void(hir_, entity.result_type)) {
-            result_mode = automatic_value(
-                hir_, entity.result_type, *abi);
-        }
-        const auto stable = classify_scalar_signature(
-            scalar_modes, result_mode, function.abi, std::nullopt,
-            subtarget_.enabled_features());
-        const auto locations =
-            dynamic
-                ? dynamic_argument_locations(*dynamic)
-                : stable.arguments;
+        const auto stable = stable_function_layout(hir_, entity, subtarget_);
+        const auto locations = dynamic ? dynamic_argument_locations(*dynamic)
+            : stable ? emitted_argument_locations(stable->call) : std::vector<EmittedAbiValue>{};
         if (index >= locations.size()) {
             diagnostics_.error(value.location,
                                "machine parameter index exceeds HIR interface");
@@ -20843,7 +21328,9 @@ private:
         const auto& location = locations[index];
         const auto& parameter = entity.parameters[index];
         const auto assemble_split = [&] {
-            const auto home = vreg_offset(function, target);
+            const auto home = value.parameter_slot
+                ? *function.stack_slots[value.parameter_slot->value].frame_offset
+                : vreg_offset(function, target);
             for (const bool stack_piece : {false, true}) {
                 for (const auto& piece : location.pieces) {
                     if (piece.in_register == stack_piece) continue;
@@ -20867,6 +21354,40 @@ private:
             }
             transfer_split_home(function, target, false);
         };
+        if (value.parameter_address) {
+            const auto& source = location.pieces.front();
+            if (source.in_register) store(function, target, source.reg);
+            else {
+                instruction("movq", incoming_memory(source.stack_offset) + ", %rax");
+                store(function, target, "rax");
+            }
+            return;
+        }
+        if (value.parameter_byte_offset) {
+            const auto offset = *value.parameter_byte_offset;
+            const auto* selected = record_parameter_piece(location.pieces, offset, target.mode.bits / 8U,
+                diagnostics_, value.location);
+            if (!selected) return;
+            const auto& piece = *selected;
+            const auto delta = offset - piece.value_bit_offset / 8U;
+            if (piece.indirect_value_bits != 0 || !piece.in_register) {
+                std::string address;
+                if (piece.indirect_value_bits != 0) {
+                    if (piece.in_register) instruction("movq", register_name(piece.reg, 64) + ", %r10");
+                    else instruction("movq", incoming_memory(piece.stack_offset) + ", %r10");
+                    address = std::to_string(delta) + "(%r10)";
+                } else address = incoming_memory(piece.stack_offset + delta);
+                instruction("mov" + std::string(1, suffix(target.mode.bits)),
+                            address + ", " + register_name("rax", target.mode.bits));
+            } else {
+                const auto* view = find_register_view(piece.reg);
+                instruction("movq", (view && view->register_class == RegisterClass::simd
+                    ? "%" + std::string(piece.reg) : register_name(piece.reg, 64)) + ", %rax");
+                if (delta) instruction("shrq", "$" + std::to_string(delta * 8U) + ", %rax");
+            }
+            store(function, target, "rax");
+            return;
+        }
         if (parameter.mode != ParameterMode::In) {
             if (split_scalar(function, target, location.pieces.size())) {
                 assemble_split();
@@ -20905,7 +21426,8 @@ private:
                         : value_size(hir_, parameter.type);
                 copy_pointer_to_frame(
                     "r10",
-                    vreg_offset(function, target) +
+                    (value.parameter_slot ? *function.stack_slots[value.parameter_slot->value].frame_offset
+                                          : vreg_offset(function, target)) +
                         static_cast<std::int32_t>(
                             source.value_bit_offset / 8U),
                     bytes);
@@ -20913,7 +21435,9 @@ private:
             return;
         }
         if (is_aggregate(hir_, parameter.type)) {
-            const auto destination = vreg_offset(function, target);
+            const auto destination = value.parameter_slot
+                ? *function.stack_slots[value.parameter_slot->value].frame_offset
+                : vreg_offset(function, target);
             for (const auto& source : location.pieces) {
                 const auto offset = static_cast<std::int32_t>(
                     source.value_bit_offset / 8U);
@@ -25030,450 +25554,6 @@ private:
         restore_hard_registers(function);
     }
 
-    // The registers a manual interface lets its body clobber: its ABI's
-    // volatile set, its explicit clobbers, and its direct outputs.
-    static std::vector<std::string> manual_clobber_contract(
-        const ManualAbiPlan& plan) {
-        auto names = plan.abi_info->call_clobbers;
-        names.insert(names.end(), plan.clobbers.begin(), plan.clobbers.end());
-        const auto add = [&](const ManualBoundary& boundary) {
-            if (boundary.kind == ManualBoundaryKind::DirectRegister &&
-                boundary.register_view) {
-                names.emplace_back(boundary.register_view->storage_name);
-            }
-            for (const auto& piece : boundary.register_pieces) {
-                names.emplace_back(piece.register_view->storage_name);
-            }
-        };
-        for (const auto& parameter : plan.parameters) {
-            if (parameter.mode != ParameterMode::In) add(parameter.output);
-        }
-        add(plan.result.output);
-        if (!plan.result.indirect_result_register.empty()) {
-            names.push_back(plan.result.indirect_result_register);
-        }
-        return names;
-    }
-
-    static bool names_register(const std::vector<std::string>& names,
-                               const RegisterView& view) {
-        return std::any_of(
-            names.begin(), names.end(), [&](const std::string& name) {
-                const auto* named = find_register_view(name);
-                return named && shares_register_storage(view, *named);
-            });
-    }
-
-    // Registers that carry the callee's inputs at a manual tail transfer.
-    static std::vector<const RegisterView*> manual_tail_inputs(
-        const ManualAbiPlan& callee) {
-        std::vector<const RegisterView*> inputs;
-        const auto add = [&](const ManualBoundary& boundary) {
-            if (boundary.register_view) {
-                inputs.push_back(boundary.register_view);
-            }
-            for (const auto& piece : boundary.register_pieces) {
-                inputs.push_back(piece.register_view);
-            }
-        };
-        for (const auto& parameter : callee.parameters) add(parameter.input);
-        if (callee.result.output.kind ==
-            ManualBoundaryKind::IndirectRegister) {
-            add(callee.result.output);
-        }
-        return inputs;
-    }
-
-    // A register the caller may clobber that holds an indirect tail target
-    // across the frame teardown without disturbing a callee input.
-    const RegisterView* manual_tail_jump_register(
-        const machine::Function& function, const ManualAbiPlan& caller,
-        const ManualAbiPlan& callee) const {
-        const auto inputs = manual_tail_inputs(callee);
-        for (const auto& name : manual_clobber_contract(caller)) {
-            const auto* view = find_register_view(name);
-            if (!view || view->register_class != RegisterClass::integer ||
-                view->storage_name == "rsp" || view->storage_name == "rbp" ||
-                std::ranges::any_of(
-                    function.callee_saved_registers,
-                    [&](machine::PhysicalRegisterId saved) {
-                        return saved.value == view->storage_id;
-                    }) ||
-                std::ranges::any_of(
-                    inputs, [&](const RegisterView* input) {
-                        return shares_register_storage(*view, *input);
-                    })) {
-                continue;
-            }
-            return find_register_view(view->storage_name);
-        }
-        return nullptr;
-    }
-
-    // Both sides have manual interfaces. The transfer is valid when the
-    // callee's inputs are register values the caller frame need not
-    // restore, results and stack cleanup coincide, and the callee's clobbers
-    // stay within the caller's contract.
-    std::string_view manual_tail_call_failure(
-        const machine::Function& function,
-        const machine::Instruction& call,
-        const machine::Instruction& result,
-        const ManualAbiPlan& caller,
-        const ManualAbiPlan& callee) const {
-        if (!caller.valid || !callee.valid || !caller.abi_info ||
-            !callee.abi_info) {
-            return "the caller or callee manual ABI plan is invalid";
-        }
-        if (caller.abi_info->return_address_bytes !=
-            callee.abi_info->return_address_bytes) {
-            return "caller and callee return-address layouts differ";
-        }
-        if (callee.abi_info->stack_alignment == 0 ||
-            caller.abi_info->stack_alignment %
-                    callee.abi_info->stack_alignment != 0) {
-            return "caller and callee stack alignments are incompatible";
-        }
-        const auto popped = [](const ManualAbiPlan& plan) {
-            return plan.callee_cleanup ? plan.stack.outgoing_area_size
-                                       : std::uint64_t{0};
-        };
-        if (popped(caller) != popped(callee)) {
-            return "caller and callee stack cleanup differ";
-        }
-        if (callee.stack.outgoing_area_size >
-            caller.stack.outgoing_area_size) {
-            return "the callee requires more incoming stack space than the caller provides";
-        }
-        if (caller.x87.has_x87 || callee.x87.has_x87) {
-            return "x87 stack endpoints require a fixed call boundary";
-        }
-        if (!hard_register_views(function).empty()) {
-            return "hard-register values require restoration after the call";
-        }
-        const auto outputs = [](const ManualAbiPlan& plan) {
-            return std::ranges::any_of(
-                plan.parameters, [](const ManualParameterPlan& parameter) {
-                    return parameter.mode != ParameterMode::In;
-                });
-        };
-        if (outputs(caller) || outputs(callee)) {
-            return "output-capable parameters are not forwarded";
-        }
-        for (const auto& parameter : callee.parameters) {
-            if (parameter.input.is_stack()) {
-                return "a tail argument is passed on the stack";
-            }
-            if (parameter.input.is_indirect()) {
-                return "a tail argument is passed by address";
-            }
-        }
-
-        if (caller.result.present != callee.result.present) {
-            return "caller and callee results differ";
-        }
-        if (!caller.result.present) {
-            if (!call.defs.empty() || !result.uses.empty()) {
-                return "a void tail transfer carries a result";
-            }
-        } else {
-            if (caller.result.type != callee.result.type ||
-                call.defs.size() != 1 || result.uses.size() != 1 ||
-                call.defs.front() != result.uses.front()) {
-                return "the result is not forwarded unchanged";
-            }
-            const auto& mine = caller.result.output;
-            const auto& theirs = callee.result.output;
-            const auto same_storage = [](const RegisterView* left,
-                                         const RegisterView* right) {
-                return left && right && left->storage_id == right->storage_id;
-            };
-            bool same = false;
-            if (mine.is_indirect() || theirs.is_indirect()) {
-                // The caller forwards its result address: the transfer
-                // reloads it into a register endpoint, and a stack endpoint
-                // must already hold it where the callee looks.
-                same = mine.is_indirect() && theirs.is_indirect() &&
-                       caller.result.indirect_result_register ==
-                           callee.result.indirect_result_register &&
-                       (theirs.kind == ManualBoundaryKind::IndirectRegister ||
-                        (mine.kind == ManualBoundaryKind::IndirectStack &&
-                         manual_caller_offset(caller, mine) ==
-                             manual_caller_offset(callee, theirs)));
-            } else if (mine.kind != theirs.kind) {
-                same = false;
-            } else if (mine.kind == ManualBoundaryKind::DirectRegister) {
-                same = same_storage(mine.register_view, theirs.register_view);
-            } else if (mine.kind == ManualBoundaryKind::RegisterPieces) {
-                same = std::ranges::equal(
-                    mine.register_pieces, theirs.register_pieces,
-                    [&](const ManualRegisterPiece& left,
-                        const ManualRegisterPiece& right) {
-                        return same_storage(left.register_view,
-                                            right.register_view) &&
-                               left.value_bit_offset ==
-                                   right.value_bit_offset &&
-                               left.value_bits == right.value_bits &&
-                               left.carrier_bits == right.carrier_bits;
-                    });
-            } else if (mine.kind == ManualBoundaryKind::Stack) {
-                // The callee writes the result slot the caller's caller
-                // reserved.
-                same = manual_caller_offset(caller, mine) ==
-                       manual_caller_offset(callee, theirs);
-            }
-            if (!same) {
-                return "caller and callee result locations are incompatible";
-            }
-        }
-
-        const auto allowed = manual_clobber_contract(caller);
-        for (const auto* input : manual_tail_inputs(callee)) {
-            if (!names_register(allowed, *input)) {
-                return "a tail argument endpoint is preserved by the caller contract";
-            }
-            if (std::ranges::any_of(
-                    function.callee_saved_registers,
-                    [&](machine::PhysicalRegisterId saved) {
-                        return saved.value == input->storage_id;
-                    })) {
-                return "a tail argument endpoint conflicts with caller restoration";
-            }
-        }
-        if (const auto failure = tail_preservation_failure(function, call);
-            !failure.empty()) return failure;
-        if (!call.direct_callee &&
-            !manual_tail_jump_register(function, caller, callee)) {
-            return "no register the caller may clobber can hold the tail target";
-        }
-        return {};
-    }
-
-    std::string_view tail_preservation_failure(
-        const machine::Function& function, const machine::Instruction& call) const {
-        const auto& own_ranges = dynamic_plans_.preserved_ranges(hir_, function.source);
-        const auto callee_ranges = call_preserved_ranges(hir_, dynamic_plans_, call);
-        for (unsigned storage = 0; storage < own_ranges.size(); ++storage) {
-            const auto own = own_ranges[storage];
-            const auto preserved = callee_ranges[storage];
-            if (!preserved.contains(own)) {
-                return preserved.begin == preserved.end
-                    ? "the callee clobber contract exceeds the caller contract"
-                    : "the callee preserves fewer register bits than the caller";
-            }
-        }
-        return {};
-    }
-
-    std::string_view dynamic_tail_call_failure(
-        const machine::Function& function,
-        const machine::Instruction& call,
-        const machine::Instruction& result) const {
-        if (!options_.optimize_sibling_calls && !call.must_tail) {
-            return "sibling-call optimization is disabled";
-        }
-        if (options_.code_model == CodeModel::Large) {
-            return "the large code model requires an indirect transfer";
-        }
-        if (dynamic_stack_) {
-            return "the caller has dynamic stack storage";
-        }
-        if (call.kind != machine::InstructionKind::Call ||
-            result.kind != machine::InstructionKind::Return ||
-            call.operands.empty()) {
-            return "the call is indirect or is not immediately returned";
-        }
-        const auto* caller_manual = manual_plans_.find(function.source);
-        const auto* callee_manual =
-            manual_plans_.find(call.direct_callee, call.call_signature);
-        if (caller_manual && callee_manual) {
-            return manual_tail_call_failure(
-                function, call, result, *caller_manual, *callee_manual);
-        }
-        if (caller_manual || callee_manual) {
-            return "only one of the caller and callee has manual ABI endpoints";
-        }
-        if (const auto failure = tail_preservation_failure(function, call);
-            !failure.empty()) return failure;
-        if (!call.direct_callee) {
-            return "the call is indirect or is not immediately returned";
-        }
-        const auto& caller = hir_.function(function.source);
-        const auto& callee = hir_.function(*call.direct_callee);
-        const auto* caller_plan = dynamic_plans_.find(caller.id);
-        const auto* callee_plan = dynamic_plans_.find(callee.id);
-        if (callee.variadic) {
-            return "the callee is variadic";
-        }
-        if (caller.variadic && !caller.variadic_bindings.empty()) {
-            return "the caller's variadic state addresses its frame or "
-                   "incoming arguments";
-        }
-        if (!hard_register_views(function).empty()) {
-            return "hard-register values require restoration after the call";
-        }
-
-        const auto stable_signature = [&](const hir::Function& entity,
-                                          bool use_actual_types) {
-            AutomaticAbiSignature signature;
-            const auto* abi = abi_model(entity.abi);
-            if (!abi) return signature;
-            std::vector<AutomaticAbiValue> arguments;
-            const auto count = use_actual_types
-                ? call.call_argument_types.size()
-                : entity.parameters.size();
-            arguments.reserve(count);
-            for (std::size_t index = 0; index < count; ++index) {
-                const auto type = use_actual_types
-                    ? call.call_argument_types[index]
-                    : entity.parameters[index].type;
-                const bool by_reference =
-                    index < entity.parameters.size() &&
-                    entity.parameters[index].mode != ParameterMode::In;
-                arguments.push_back(
-                    automatic_value(hir_, type, *abi, by_reference));
-            }
-            std::optional<AutomaticAbiValue> result_value;
-            if (!is_void(hir_, entity.result_type)) {
-                result_value = automatic_value(
-                    hir_, entity.result_type, *abi);
-            }
-            return classify_scalar_signature(
-                arguments, result_value, entity.abi,
-                entity.variadic
-                    ? std::optional<std::size_t>(
-                          entity.parameters.size())
-                    : std::nullopt,
-                subtarget_.enabled_features());
-        };
-        const auto caller_stable = stable_signature(caller, false);
-        const auto callee_stable = stable_signature(callee, true);
-        if ((!caller_plan && !caller_stable.valid) ||
-            (!callee_plan && !callee_stable.valid)) {
-            return "the caller or callee ABI could not be classified";
-        }
-        const auto* caller_abi = abi_model(caller.abi);
-        const auto* callee_abi = abi_model(callee.abi);
-        if (!caller_abi || !callee_abi) {
-            return "the caller or callee ABI model is unavailable";
-        }
-        // A tail jump reuses the caller's incoming stack region.  In
-        // particular, a register-only Microsoft x64 call still needs its
-        // 32-byte home area; register transport alone cannot prove that the
-        // region exists.  Compare classified extents so user-defined ABI
-        // models follow the same rule as shipped ones.
-        const auto caller_incoming_size = caller_plan
-            ? caller_plan->call.outgoing_area_size
-            : caller_stable.outgoing_area_size;
-        const auto callee_incoming_size = callee_plan
-            ? callee_plan->call.outgoing_area_size
-            : callee_stable.outgoing_area_size;
-        if (callee_incoming_size > caller_incoming_size) {
-            return "the callee requires more incoming stack space than the caller provides";
-        }
-        if (caller_abi->return_address_bytes !=
-            callee_abi->return_address_bytes) {
-            return "caller and callee return-address layouts differ";
-        }
-        if (callee_abi->stack_alignment == 0 ||
-            caller_abi->stack_alignment % callee_abi->stack_alignment != 0) {
-            return "caller and callee stack alignments are incompatible";
-        }
-        const bool caller_void = is_void(hir_, caller.result_type);
-        const bool callee_void = is_void(hir_, callee.result_type);
-        if (caller_void != callee_void) return "caller and callee results differ";
-        if (caller_void) {
-            if (!call.defs.empty() || !result.uses.empty()) {
-                return "a void tail transfer carries a result";
-            }
-        } else {
-            if (caller.result_type != callee.result_type ||
-                call.defs.size() != 1 || result.uses.size() != 1 ||
-                call.defs.front() != result.uses.front()) {
-                return "the result is not forwarded unchanged";
-            }
-            const auto* caller_result = caller_plan && caller_plan->result
-                ? &*caller_plan->result
-                : caller_stable.result ? &*caller_stable.result : nullptr;
-            const auto* callee_result = callee_plan && callee_plan->result
-                ? &*callee_plan->result
-                : callee_stable.result ? &*callee_stable.result : nullptr;
-            if (!caller_result || !callee_result || !*caller_result ||
-                !*callee_result || caller_result->indirect ||
-                callee_result->indirect || caller_result->stack_size != 0 ||
-                callee_result->stack_size != 0 ||
-                caller_result->pieces.size() != 1 ||
-                callee_result->pieces.size() != 1 ||
-                caller_result->pieces.front().location.kind !=
-                    LocationKind::Register ||
-                callee_result->pieces.front().location.kind !=
-                    LocationKind::Register) {
-                return "the result does not use one direct register piece";
-            }
-            const auto* caller_view = find_register_view(
-                caller_result->pieces.front().location.reg);
-            const auto* callee_view = find_register_view(
-                callee_result->pieces.front().location.reg);
-            if (!caller_view || !callee_view ||
-                caller_view->storage_id != callee_view->storage_id ||
-                caller_result->pieces.front().value_bit_offset !=
-                    callee_result->pieces.front().value_bit_offset ||
-                caller_result->pieces.front().value_bits !=
-                    callee_result->pieces.front().value_bits ||
-                caller_result->pieces.front().carrier_bits !=
-                    callee_result->pieces.front().carrier_bits ||
-                caller_result->pieces.front().extension !=
-                    callee_result->pieces.front().extension) {
-                return "caller and callee result registers are incompatible";
-            }
-        }
-
-        const auto locations = callee_plan
-            ? dynamic_argument_locations(*callee_plan)
-            : callee_stable.arguments;
-        if (locations.size() != call.call_argument_types.size() ||
-            call.operands.size() != locations.size() + 1U) {
-            return "call operands disagree with the callee ABI layout";
-        }
-        std::unordered_set<std::uint32_t> restored;
-        for (const auto physical : function.callee_saved_registers) {
-            restored.insert(physical.value);
-        }
-        for (std::size_t index = 0; index < locations.size(); ++index) {
-            const auto* source = std::get_if<machine::RegisterOperand>(
-                &call.operands[index + 1U]);
-            const auto type = call.call_argument_types[index];
-            // A register output argument is the caller's own transport
-            // pointer; an output cell of this frame never reaches here.
-            const bool reference = index < callee.parameters.size() &&
-                callee.parameters[index].mode != ParameterMode::In;
-            const auto& location = locations[index];
-            if (!source ||
-                (!reference && (is_aggregate(hir_, type) ||
-                                is_vector(hir_, type) ||
-                                is_floating(hir_, type))) ||
-                source->value.mode.bits > 64 || location.indirect ||
-                location.pieces.size() != 1 ||
-                !location.pieces.front().in_register) {
-                return "a tail argument is not a direct scalar register value";
-            }
-            const auto* endpoint = find_register_view(
-                location.pieces.front().reg);
-            if (!endpoint ||
-                endpoint->register_class != RegisterClass::integer ||
-                restored.contains(endpoint->storage_id)) {
-                return "a tail argument endpoint conflicts with caller restoration";
-            }
-        }
-        return {};
-    }
-
-    bool can_emit_dynamic_tail_call(
-        const machine::Function& function,
-        const machine::Instruction& call,
-        const machine::Instruction& result) const {
-        return dynamic_tail_call_failure(function, call, result).empty();
-    }
-
     void emit_call(const machine::Function& function,
                    const machine::Instruction& value) {
         const bool probe_dynamic_call =
@@ -27680,9 +27760,8 @@ private:
             if (instruction_value.kind ==
                     machine::InstructionKind::Call &&
                 index + 1U < value.instructions.size() &&
-                can_emit_dynamic_tail_call(
-                    function, instruction_value,
-                    value.instructions[index + 1U])) {
+                tail_failure(function, instruction_value,
+                             value.instructions[index + 1U]).empty()) {
                 emit_call_body(function, instruction_value, true);
                 return;
             }
@@ -27692,7 +27771,7 @@ private:
                 diagnostics_.error(
                     instruction_value.location,
                     "x86-64 cannot satisfy musttail: " +
-                        std::string(dynamic_tail_call_failure(
+                        std::string(tail_failure(
                             function, instruction_value,
                             value.instructions[index + 1U])));
                 return;
@@ -27724,6 +27803,7 @@ private:
     }
 
     void emit_function(machine::Function& function) {
+        emitted_instructions_ = 0;
         active_function_ = &function;
         check_vector_encoding_ = false;
         unsavable_vector_views_.fill(false);
@@ -27773,7 +27853,7 @@ private:
         }
         x87_inputs_captured_ = false;
         manual_register_inputs_captured_ = false;
-        dynamic_stack_ = has_dynamic_stack(function);
+        dynamic_stack_ = dynamic_stacks_.at(function.source.value);
         frame_pointer_active_ = function.frame.has_frame_pointer;
         realigned_stack_ = function.frame.stack_alignment > 16;
         realigned_dynamic_frame_ = realigned_stack_ && dynamic_stack_;
@@ -28267,6 +28347,9 @@ private:
             emit_edge_copies(function, stub.predecessor, stub.successor);
             instruction("jmp", block_label(function, stub.successor));
         }
+        native::finish_function_code(emitted_instructions_ != 0, [&](const auto& trap) {
+            emit_terminator(function, block(function, function.entry), trap, std::nullopt);
+        });
         if (dwarf_cfi_enabled()) output_ << ".cfi_endproc\n";
         if (seh) output_ << ".seh_endproc\n";
         // Slot homes hold their variables in every block of a frame that is
@@ -28302,6 +28385,7 @@ private:
                     (instruction.opcode != Opcode::Parameter &&
                      instruction.opcode != Opcode::Fparameter &&
                      instruction.opcode != Opcode::Vparameter) ||
+                    instruction.parameter_byte_offset ||
                     instruction.defs.empty() || instruction.operands.empty())
                     continue;
                 const auto value = instruction.defs.front();
@@ -28316,7 +28400,7 @@ private:
                 const auto [reg, offset] = frame_home(*home.frame_offset);
                 debug_->parameter_home(
                     std::get<machine::ImmediateOperand>(instruction.operands.front()).value,
-                    reg, offset);
+                    reg, offset, instruction.parameter_address);
             }
         }
         if (debug_) output_ << debug_->end_function(function.source, symbol, cfi_) << ":\n";
@@ -28333,6 +28417,7 @@ private:
     }
 
     machine::Module& module_;
+    std::unordered_map<std::uint32_t, bool> dynamic_stacks_;
     const hir::Module& hir_;
     const ManualAbiPlans& manual_plans_;
     const DynamicAbiPlans& dynamic_plans_;
@@ -28396,6 +28481,7 @@ private:
     std::string dynamic_frame_anchor_register_;
     std::string current_operation_;
     const machine::Function* active_function_{};
+    std::size_t emitted_instructions_{};
     // Index of each virtual register's first spill home in the active function.
     std::vector<std::size_t> spill_homes_;
     // Blocks by id, storage locations, and parallel-copy temporaries of the
@@ -28426,6 +28512,14 @@ private:
 };
 
 } // namespace
+
+bool lower_record_parameter_storage(mir::ManagedFunction& function, hir::Module& module,
+                                     const Subtarget& subtarget, const CompilerOptions& options,
+                                     Diagnostics& diagnostics) {
+    const auto layout = stable_function_layout(module, module.function(function.source), subtarget);
+    return layout && mir::lower_record_parameters(function, module, subtarget, options,
+                                                   layout->call.arguments, diagnostics);
+}
 
 machine::Module lower_managed_machine(const mir::ManagedModule& managed,
                                       const hir::Module& hir_module,

@@ -4,6 +4,7 @@
 #include "target/mips/native_backend.hpp"
 
 #include "backend/native/debug_info.hpp"
+#include "backend/native/function_code.hpp"
 #include "backend/native/frame_cfi.hpp"
 #include "backend/native/machine_liveness.hpp"
 #include "backend/native/machine_pass.hpp"
@@ -13,6 +14,7 @@
 #include "common/control_flow.hpp"
 #include "model/model.hpp"
 #include "middle/mir_analysis.hpp"
+#include "middle/mir_transform.hpp"
 #include "middle/shrink_wrap.hpp"
 #include "target/abi_lowering.hpp"
 #include "target/assembly_format.hpp"
@@ -1210,9 +1212,10 @@ public:
 
 private:
     bool has_result(const mir::ManagedValue& value) const {
-        if (is_void(hir_, value.type)) return false;
+        if (is_void(hir_, value.type) || value.parameter_unused) return false;
         // A call that delivers its record into a slot has no value.
-        if (value.kind == mir::ValueKind::Call && value.slot) return false;
+        if ((value.kind == mir::ValueKind::Call || value.kind == mir::ValueKind::Parameter) &&
+            value.slot) return false;
         return value.kind != mir::ValueKind::LifetimeStart &&
                value.kind != mir::ValueKind::LifetimeEnd &&
                value.kind != mir::ValueKind::Store &&
@@ -2208,7 +2211,16 @@ private:
                 value.location);
             result.operands.push_back(immediate_operand(
                 value.parameter_index, 0, machine::i32));
-            result.defs.push_back(reg(value.id));
+            result.parameter_byte_offset = value.parameter_byte_offset;
+            result.parameter_address = value.parameter_address;
+            result.parameter_memory = value.parameter_memory;
+            result.may_load = value.parameter_memory;
+            if (value.slot) {
+                result.parameter_slot = machine::StackSlotId{value.slot->value};
+                result.operands.push_back(stack_operand(*result.parameter_slot, machine::i8));
+                result.has_side_effects = true;
+                result.may_store = true;
+            } else result.defs.push_back(reg(value.id));
             return result;
         }
         if (value.kind == ValueKind::ConstantInteger ||
@@ -3136,7 +3148,7 @@ private:
             }
             for (const auto value : block.values) {
                 const auto& managed_value = source.values[value.value];
-                if (managed_value.kind == mir::ValueKind::VoidValue ||
+                if (managed_value.parameter_unused || managed_value.kind == mir::ValueKind::VoidValue ||
                     returned_in_place(managed_value))
                     continue;
                 if (!target.instructions.empty() &&
@@ -4001,6 +4013,9 @@ private:
                                             preferred_piece = &*selected;
                                         }
                                     }
+                                    if (parameter_index->value < entity.parameters.size() &&
+                                        is_aggregate(hir_, entity.parameters[parameter_index->value].type) &&
+                                        instruction.parameter_byte_offset) preferred_piece = nullptr;
                                     if (preferred_piece &&
                                         preferred_piece->location.kind ==
                                             LocationKind::Register) {
@@ -6113,6 +6128,7 @@ private:
                 const auto source = parameter.defs.front();
                 if (!parameter_index || parameter.input_projection ||
                     parameter_index->value >= entity.parameters.size() ||
+                    is_aggregate(hir_, entity.parameters[parameter_index->value].type) ||
                     entity.parameters[parameter_index->value].mode !=
                         ParameterMode::In ||
                     source.id >= function.virtual_register_classes.size() ||
@@ -11094,7 +11110,7 @@ private:
                            function, [](const machine::Instruction& value) {
                                const auto opcode = decode_opcode(value.opcode);
                                return value.kind ==
-                                          machine::InstructionKind::Target &&
+                                          machine::InstructionKind::Target && !value.parameter_memory &&
                                       (opcode == Opcode::Parameter ||
                                        opcode == Opcode::Fparameter);
                            }) != 0;
@@ -11290,8 +11306,8 @@ private:
                             index->value < entity.parameters.size() &&
                             entity.parameters[index->value].mode ==
                                 ParameterMode::In &&
-                            !is_aggregate(
-                                hir_, entity.parameters[index->value].type);
+                            (!is_aggregate(hir_, entity.parameters[index->value].type) ||
+                             value.parameter_byte_offset || value.parameter_address);
                     };
                 std::vector<bool> implicit_parameter_storage(
                     function.virtual_registers.size());
@@ -12327,6 +12343,7 @@ private:
                          std::string_view operands = {},
                          std::optional<std::uint32_t> word = {},
                          bool registry_form = false) {
+        ++emitted_instructions_;
         count_hazard_separation(opcode);
         if (!registry_form) {
             audit_naked_write(opcode, operands);
@@ -14317,7 +14334,7 @@ private:
             for (const auto& instruction : block.instructions) {
                 if ((instruction.opcode != Opcode::Parameter &&
                      instruction.opcode != Opcode::Fparameter) ||
-                    instruction.defs.empty() ||
+                    instruction.parameter_memory || instruction.defs.empty() ||
                     instruction.operands.empty()) {
                     continue;
                 }
@@ -14346,7 +14363,18 @@ private:
             active_signature_->layout.call.arguments[index];
         // Nothing reads a parameter without a capture.
         const auto targets = parameter_targets(function, index);
-        if (targets.empty()) return true;
+        if (targets.empty()) return !stored_parameter(function, index);
+        if (!pointer && is_aggregate(hir_, entity.parameters[index].type)) {
+            bool projections = true;
+            for (const auto& block : function.blocks)
+                for (const auto& value : block.instructions)
+                    if ((value.opcode == Opcode::Parameter || value.opcode == Opcode::Fparameter) &&
+                        !value.operands.empty() &&
+                        std::get<machine::ImmediateOperand>(value.operands.front()).value == index)
+                        projections &= value.parameter_byte_offset.has_value() || value.parameter_address;
+            return projections && std::all_of(targets.begin(), targets.end(),
+                [&](auto value) { return assigned_gpr(function, value).has_value(); });
+        }
         if (!pointer && is_floating(hir_, entity.parameters[index].type)) {
             return assignment.pieces.size() == 1 &&
                 assignment.pieces.front().location.kind ==
@@ -14451,6 +14479,71 @@ private:
             pieces.front().location.kind == LocationKind::Register;
     }
 
+    const machine::Instruction* stored_parameter(const machine::Function& function,
+                                                 std::size_t index) const {
+        for (const auto& block : function.blocks)
+            for (const auto& value : block.instructions)
+                if (value.parameter_slot && !value.operands.empty() &&
+                    std::get<machine::ImmediateOperand>(value.operands.front()).value == index)
+                    return &value;
+        return nullptr;
+    }
+
+    std::optional<std::int64_t> record_parameter_home(const machine::Function& function,
+                                                     std::size_t index,
+                                                     const ValuePiece& piece) const {
+        const auto* capture = stored_parameter(function, index);
+        if (!capture || piece.indirect_value_bits != 0 ||
+            piece.value_bit_offset % 8U != 0 || !whole_piece(piece, 8)) return std::nullopt;
+        const auto& slot = function.stack_slots[capture->parameter_slot->value];
+        const auto offset = piece.value_bit_offset / 8U;
+        if (offset + piece.carrier_bits / 8U > slot.size ||
+            slot.alignment < piece.carrier_bits / 8U) return std::nullopt;
+        return static_cast<std::int64_t>(slot.frame_offset.value_or(0)) + offset;
+    }
+
+    void capture_record_scalar(const machine::Function& function,
+                               const machine::Instruction& value,
+                               const ArgumentAssignment& assignment,
+                               std::size_t index) {
+        const auto target = value.defs.front();
+        const auto offset = *value.parameter_byte_offset;
+        const auto* selected = record_parameter_piece(assignment.pieces, offset, target.mode.bits / 8U,
+            diagnostics_, value.location);
+        if (!selected) return;
+        const auto& piece = *selected;
+        const auto delta = offset - piece.value_bit_offset / 8U;
+        const auto assigned = assigned_gpr(function, target);
+        const std::string_view work = assigned ? *assigned : "t0";
+        if (piece.indirect_value_bits != 0) {
+            load_abi_piece(function, piece, *active_signature_->abi, work,
+                           !direct_parameter_capture(function, index));
+            normalize_integer(work, hir_.address_bits, true);
+            load_integer_memory(work, memory(delta, work), target.mode.bits,
+                                false);
+        } else if (piece.location.kind == LocationKind::Stack) {
+            auto projected = piece;
+            projected.location.stack_offset += delta;
+            projected.carrier_bits = target.mode.bits;
+            projected.value_bits = target.mode.bits;
+            load_integer_memory(work, incoming_memory(projected, *active_signature_->abi),
+                                target.mode.bits, false);
+        } else {
+            if (direct_parameter_capture(function, index)) {
+                if (fpr(piece.location.reg)) move_fpr_to_gpr(piece.location.reg, work, piece.carrier_bits);
+                else if (work != piece.location.reg)
+                    instruction("move", reg_name(work) + "," + reg_name(piece.location.reg));
+            } else load_abi_piece(function, piece, *active_signature_->abi, work, true);
+            const auto shift = subtarget_.target().data_layout.byte_order == ByteOrder::Big
+                ? std::bit_ceil(std::max(8U, static_cast<unsigned>(piece.carrier_bits))) -
+                      delta * 8U - target.mode.bits : delta * 8U;
+            if (shift) instruction(piece.carrier_bits > 32 ? "dsrl" : "srl",
+                reg_name(work) + "," + reg_name(work) + "," + std::to_string(shift));
+            canonicalize_integer_value(work, target.mode.bits, false);
+        }
+        store_vreg(function, target, work, value.location);
+    }
+
     void prepare_parameter_homes(machine::Function& function) {
         if (!active_signature_) return;
         if (!active_signature_->layout.results.empty() &&
@@ -14480,6 +14573,7 @@ private:
                 active_signature_->layout.call.arguments[index];
             for (const auto& piece : assignment.pieces) {
                 if (piece.location.kind != LocationKind::Register) continue;
+                if (record_parameter_home(function, index, piece)) continue;
                 const auto name = parameter_home_name(piece.location.reg);
                 if (named_slot(function, name)) continue;
                 machine::StackSlot home;
@@ -14540,21 +14634,19 @@ private:
                               piece.location.reg) != saved.end()) {
                     continue;
                 }
-                const auto* home = named_slot(
-                    function, parameter_home_name(piece.location.reg));
-                if (!home || !home->frame_offset) {
-                    diagnostics_.error(
-                        function.location,
-                        "MIPS incoming argument register has no frame home");
+                const auto* home = named_slot(function, parameter_home_name(piece.location.reg));
+                const auto record = record_parameter_home(function, index, piece);
+                const std::optional<std::int64_t> offset = record ? record
+                    : home ? std::optional<std::int64_t>{home->frame_offset} : std::nullopt;
+                if (!offset) {
+                    diagnostics_.error(function.location, "MIPS incoming argument register has no frame home");
                     continue;
                 }
                 if (fpr(piece.location.reg)) {
                     instruction(piece.carrier_bits <= 32 ? "swc1" : "sdc1",
-                                reg_name(piece.location.reg) + "," +
-                                    memory(*home->frame_offset));
+                                reg_name(piece.location.reg) + "," + memory(*offset));
                 } else {
-                    store_integer_memory(piece.location.reg,
-                                         memory(*home->frame_offset),
+                    store_integer_memory(piece.location.reg, memory(*offset),
                                          piece.carrier_bits);
                 }
                 saved.push_back(piece.location.reg);
@@ -15982,10 +16074,11 @@ private:
     std::uint32_t outgoing_size(const machine::Function& function) {
         std::uint32_t size{};
         for (const auto& block : function.blocks) {
-            for (const auto& value : block.instructions) {
-                if (value.kind != machine::InstructionKind::Call) {
-                    continue;
-                }
+            for (std::size_t index = 0; index < block.instructions.size(); ++index) {
+                const auto& value = block.instructions[index];
+                if (value.kind != machine::InstructionKind::Call) continue;
+                if (index + 1 < block.instructions.size() &&
+                    can_emit_tail_call(function, value, block.instructions[index + 1])) continue;
                 auto classified = classify_call(value);
                 if (!classified) continue;
                 if (classified->layout.call.outgoing_area_size >
@@ -16242,7 +16335,7 @@ private:
 
     void capture_parameter(const machine::Function& function,
                            const machine::Instruction& value) {
-        if (!active_signature_ || value.defs.empty() ||
+        if (!active_signature_ || (value.defs.empty() && !value.parameter_slot) ||
             value.operands.empty()) {
             return;
         }
@@ -16258,7 +16351,33 @@ private:
         const auto& parameter = entity.parameters[index];
         const auto& assignment =
             active_signature_->layout.call.arguments[index];
+        if (value.parameter_slot) {
+            const auto& slot = function.stack_slots[value.parameter_slot->value];
+            const RecordMemory storage{std::string(frame_base()), *slot.frame_offset, slot.alignment};
+            for (const auto& piece : assignment.pieces) {
+                if (piece.location.kind == LocationKind::Register &&
+                    record_parameter_home(function, index, piece)) continue;
+                capture_record_piece(function, storage, type_bits(hir_, parameter.type), piece,
+                                     *active_signature_->abi, true, value.location,
+                                     natural_alignment(parameter.type));
+            }
+            return;
+        }
         const auto target = value.defs.front();
+        if (value.parameter_byte_offset) {
+            capture_record_scalar(function, value, assignment, index);
+            return;
+        }
+        if (value.parameter_address) {
+            const auto& piece = assignment.pieces.front();
+            const auto assigned = assigned_gpr(function, target);
+            const std::string_view work = assigned ? *assigned : "t0";
+            load_abi_piece(function, piece, *active_signature_->abi, work,
+                           !direct_parameter_capture(function, index));
+            normalize_integer(work, hir_.address_bits, true);
+            store_vreg(function, target, work, value.location);
+            return;
+        }
         if (assignment.pieces.empty()) {
             diagnostics_.error(value.location,
                                "MIPS ABI parameter has no transport piece");
@@ -17124,6 +17243,11 @@ private:
         auto signature = classify_entity(
             callee, call.location, call.call_argument_types);
         if (!signature) return false;
+        if (signature->layout.call.outgoing_area_size >
+                active_signature_->layout.call.outgoing_area_size ||
+            signature->abi->return_address_bytes != active_signature_->abi->return_address_bytes ||
+            active_signature_->abi->stack_alignment % signature->abi->stack_alignment != 0)
+            return false;
         // o32 reserves a register-argument home area even when every value is
         // transported in GPRs.  A sibling call can reuse the home area that
         // the caller of this function already provided after our frame is
@@ -17664,7 +17788,10 @@ private:
                 absolute_jump("j");
             }
             if (frame_delay) emit_frame_instruction(*frame_delay, false);
-            else if (frame_size_ == 0) instruction("nop");
+            else if (frame_size_ == 0) {
+                if (spare) emit_delay_slot(function, *spare);
+                else instruction("nop");
+            }
             else {
                 instruction(address_add_immediate(),
                             "$sp,$sp," + std::to_string(frame_size_));
@@ -18164,26 +18291,29 @@ private:
             const auto storage = color(use);
             if (!storage ||
                 (written.contains(*storage) &&
-                 !(use.kind == machine::RegisterKind::Virtual &&
-                   in_place.contains(use.id)))) {
+                 !(use.kind == machine::RegisterKind::Virtual && in_place.contains(use.id)) &&
+                 !(frame_size_ == 0 && std::any_of(candidate.defs.begin(), candidate.defs.end(),
+                     [&](machine::Register definition) {
+                         return in_place.contains(definition.id) && color(definition) == storage;
+                     })))) {
                 return false;
             }
         }
         return true;
     }
 
-    // The instruction of a block that a non-tail call's delay slot takes
+    // The instruction a call or frameless tail's otherwise empty delay slot takes
     // when no argument move fills it: the last one before the call that
     // every instruction after it lets pass.
     std::optional<std::size_t> call_slot_candidate(
         const machine::Function& function, const machine::Block& block,
         std::size_t call_index) {
         const auto& call = block.instructions[call_index];
-        if (!options_.schedule_insns2 || call.must_tail ||
+        const bool tail = call_index + 1 < block.instructions.size() &&
+            can_emit_tail_call(function, call, block.instructions[call_index + 1]);
+        if (!options_.schedule_insns2 || (call.must_tail && !tail) ||
             call.kind != machine::InstructionKind::Call ||
-            (call_index + 1 < block.instructions.size() &&
-             can_emit_tail_call(function, call,
-                                block.instructions[call_index + 1]))) {
+            (tail && (frame_size_ != 0 || got_call(call) || far_calls()))) {
             return std::nullopt;
         }
         const auto site = classify_call_site(hir_, subtarget_, options_, call);
@@ -18193,7 +18323,7 @@ private:
                                 function,
                                 call_register_moves(function, call,
                                                     site->second)),
-                            site->second, false)) {
+                            site->second, tail)) {
             return std::nullopt;
         }
         std::size_t first = call_index;
@@ -20645,6 +20775,7 @@ private:
     // slot comes next if it ends a short loop, and the blocks found so.
     std::unordered_set<std::uint32_t> unfilled_slots_;
     std::size_t emitted_words_{};
+    std::size_t emitted_instructions_{};
     std::unordered_map<std::string, std::size_t> label_words_;
     std::optional<std::size_t> last_transfer_word_;
     std::uint32_t emitting_block_{};
@@ -24088,6 +24219,7 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
     delayed_register_.reset();
     fcsr_transfer_pending_ = false;
     emitted_words_ = 0;
+    emitted_instructions_ = 0;
     label_words_.clear();
     last_transfer_word_.reset();
     short_loop_branch_.reset();
@@ -24527,7 +24659,9 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
                 if (index + 1 < found->instructions.size() &&
                     can_emit_tail_call(function, value,
                                        found->instructions[index + 1])) {
-                    emit_call(function, value, true);
+                    const auto slot = call_slots.find(index);
+                    emit_call(function, value, true, slot == call_slots.end()
+                        ? nullptr : &found->instructions[slot->second]);
                     ++index;
                 } else if (value.must_tail) {
                     diagnostics_.error(
@@ -24605,6 +24739,9 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
         diagnostics_.error(function.location,
                            "internal error: MIPS function reads $gp it did not set up");
     }
+    native::finish_function_code(emitted_instructions_ != 0, [&](const auto& trap) {
+        emit_terminator(function, trap, function.entry);
+    });
     if (cfi) output_ << ".cfi_endproc\n";
     if (debug_) {
         describe_homes(function);
@@ -24644,7 +24781,8 @@ void AssemblyEmitter::describe_homes(const machine::Function& function) {
         if (instruction.kind != machine::InstructionKind::Target ||
             (instruction.opcode != Opcode::Parameter &&
              instruction.opcode != Opcode::Fparameter) ||
-            instruction.defs.empty() || instruction.operands.empty())
+            instruction.parameter_byte_offset || instruction.defs.empty() ||
+            instruction.operands.empty())
             continue;
         const auto value = instruction.defs.front();
         if (value.kind != machine::RegisterKind::Virtual ||
@@ -24655,11 +24793,21 @@ void AssemblyEmitter::describe_homes(const machine::Function& function) {
         if (!home || home->elided || !home->frame_offset) continue;
         debug_->parameter_home(
             std::get<machine::ImmediateOperand>(instruction.operands.front()).value,
-            base, *home->frame_offset);
+            base, *home->frame_offset, instruction.parameter_address);
     }
 }
 
 } // namespace
+
+bool lower_record_parameter_storage(mir::ManagedFunction& function, hir::Module& module,
+                                     const Subtarget& subtarget, const CompilerOptions& options, Diagnostics& diagnostics) {
+    const auto& entity = module.function(function.source);
+    const auto* abi = managed_abi_model(module, entity, subtarget, options);
+    const auto layout = abi ? classify_managed_interface(module, entity, subtarget, *abi)
+                            : std::optional<SignatureLayout>{};
+    return layout && mir::lower_record_parameters(function, module, subtarget, options,
+                                                   layout->call.arguments, diagnostics);
+}
 
 machine::Module lower_managed_machine(
     const mir::ManagedModule& managed, const hir::Module& hir_module,

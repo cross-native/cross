@@ -1,0 +1,64 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+struct pair { u32 x; u32 y; };
+struct big { u32 v[16]; };
+[[abi("@ABI@"), noinline]] global struct pair make_pair(in u32 n) {
+    struct pair r = { n, n + 1 };
+    return r;
+}
+[[abi("@ABI@"), noinline]] global struct pair step_pair(in struct pair p) {
+    p.x += 10; p.y += 20;
+    return p;
+}
+[[abi("@ABI@"), noinline]] global struct big make_big(in u32 n) {
+    struct big r;
+    for (u32 i = 0; i < 16; i += 1) r.v[i] = n + i;
+    return r;
+}
+[[abi("@ABI@"), noinline]] global struct big step_big(in struct big p) {
+    p.v[0] += 10; p.v[15] += 20;
+    return p;
+}
+[[abi("@ABI@"), noinline]] global void put_big(in struct big *p) {
+    *p = make_big(50);
+}
+[[abi("@ABI@"), noinline]] global void put_pair(in struct pair *p) {
+    *p = make_pair(50);
+}
+[[abi("@ABI@"), noinline]] global u32 assign_pair(in struct pair p) {
+    p = make_pair(p.x + 10);
+    return p.x + p.y;
+}
+[[abi("@ABI@"), noinline]] global u32 self_pair(in struct pair p) {
+    p = step_pair(p);
+    return p.x + p.y;
+}
+[[abi("@ABI@"), noinline]] global u32 address_pair(in struct pair p) {
+    put_pair(&p);
+    return p.x + p.y;
+}
+[[abi("@ABI@"), noinline]] global u32 assign_big(in struct big p) {
+    p = make_big(p.v[0] + 100);
+    return p.v[0] + p.v[15];
+}
+[[abi("@ABI@"), noinline]] global u32 self_big(in struct big p) {
+    p = step_big(p);
+    return p.v[0] + p.v[15];
+}
+[[abi("@ABI@"), noinline]] global u32 address_big(in struct big p) {
+    put_big(&p);
+    return p.v[0] + p.v[15];
+}
+[[abi("@ENTRY_ABI@")]] global i32 test_entry() {
+    struct pair p = { 1, 2 };
+    struct big b;
+    for (u32 i = 0; i < 16; i += 1) b.v[i] = i + 1;
+    if (assign_pair(p) != 23) return 1;
+    if (self_pair(p) != 33) return 2;
+    if (address_pair(p) != 101) return 3;
+    if (assign_big(b) != 217) return 4;
+    if (self_big(b) != 47) return 5;
+    if (address_big(b) != 115) return 6;
+    if (p.x != 1 || p.y != 2 || b.v[0] != 1 || b.v[15] != 16) return 7;
+    return 0;
+}
