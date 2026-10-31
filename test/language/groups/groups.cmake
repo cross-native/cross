@@ -48,6 +48,29 @@ foreach(case
     endforeach()
 endforeach()
 
+# -g gives each group a compilation unit; the units share the object's line
+# table, which llvm-dwarfdump --verify reports and debuggers accept.
+find_program(LLVM_DWARFDUMP NAMES llvm-dwarfdump REQUIRED)
+foreach(triple x86_64-unknown-linux-gnu mips-unknown-elf mips64el-unknown-elf aarch64-unknown-linux-gnu)
+    set(object "${OUTPUT}/${triple}-g.o")
+    compile(${triple}-g -target ${triple} -g -O0 -c ${inputs} -o "${object}")
+    execute_process(COMMAND "${LLVM_DWARFDUMP}" --debug-info "${object}"
+        RESULT_VARIABLE status OUTPUT_VARIABLE info ERROR_VARIABLE err)
+    string(REGEX MATCHALL "DW_TAG_compile_unit" units "${info}")
+    string(REGEX MATCHALL "DW_AT_name[ \t]+\\(\"bump\"\\)" bumps "${info}")
+    list(LENGTH units unit_count)
+    list(LENGTH bumps bump_count)
+    if(NOT status EQUAL 0 OR NOT unit_count EQUAL 3 OR NOT bump_count EQUAL 2)
+        message(FATAL_ERROR "${triple} -g: expected three units and two bump functions\n${info}${err}")
+    endif()
+    execute_process(COMMAND "${LLVM_DWARFDUMP}" --verify "${object}"
+        OUTPUT_VARIABLE verified ERROR_VARIABLE verified)
+    string(REGEX REPLACE "[^\n]*(stmt_list|Aggregated error|Errors detected|Verifying|Checking)[^\n]*\n" "" verified "${verified}")
+    if(verified MATCHES "error|warning")
+        message(FATAL_ERROR "${triple} -g: invalid DWARF\n${verified}")
+    endif()
+endforeach()
+
 # The assembly names each group's sections with GNU as's unique form, and
 # the object of the assembly is the object of -c.
 compile(assembly -target mips-unknown-elf -S ${inputs} -o "${OUTPUT}/groups.s")
@@ -94,6 +117,26 @@ if(DEFINED HOST_CXX AND NOT WIN32 AND NOT APPLE)
     execute_process(COMMAND "${OUTPUT}/runtime" RESULT_VARIABLE status)
     if(NOT status EQUAL 0)
         message(FATAL_ERROR "runtime: groups shared private state")
+    endif()
+    # A debugger finds a line of a source compiled into two groups in both.
+    find_program(GDB NAMES gdb)
+    if(GDB)
+        compile(debug -target x86_64-unknown-linux-gnu -mabi=sysv_abi -g -O0 -c ${inputs}
+            -o "${OUTPUT}/debug.o")
+        execute_process(COMMAND "${HOST_CXX}" "${SOURCE_DIR}/runner.cpp" "${OUTPUT}/debug.o"
+                -o "${OUTPUT}/debug"
+            RESULT_VARIABLE status OUTPUT_VARIABLE out ERROR_VARIABLE err)
+        if(NOT status EQUAL 0)
+            message(FATAL_ERROR "debug: link failed\n${out}\n${err}")
+        endif()
+        execute_process(COMMAND "${GDB}" -q -batch -nx -ex "set debuginfod enabled off"
+                -ex "break util.x:7" -ex "run" -ex "backtrace 2" -ex "print count"
+                "${OUTPUT}/debug"
+            OUTPUT_VARIABLE out ERROR_VARIABLE err)
+        if(NOT out MATCHES "\\(2 locations\\)" OR NOT out MATCHES "in app_bump \\(\\) at [^\n]*app\\.x:5"
+           OR NOT out MATCHES "\\$1 = 0")
+            message(FATAL_ERROR "debug: gdb did not resolve both groups\n${out}\n${err}")
+        endif()
     endif()
 endif()
 

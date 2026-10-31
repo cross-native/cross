@@ -1328,10 +1328,6 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         diagnostics.command_error("compilation groups in one output require an ELF target");
         return 1;
     }
-    if (groups.size() > 1 && options.debug_info) {
-        diagnostics.command_error("-g is not implemented for several compilation groups");
-        return 1;
-    }
     if ((named_groups != 0 || groups.size() > 1) && (options.emit == EmitKind::LlvmTextDebug ||
                                                      options.emit == EmitKind::GimpleTextDebug ||
                                                      options.emit == EmitKind::GimpleRtlTextDebug)) {
@@ -1552,6 +1548,8 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         return finalize_target_constants(program, diagnostics, group.size_of, group.align_of);
     };
 
+    // The groups of one object share its line table.
+    native::DebugFiles debug_files;
     // Lowers one analyzed group to target assembly: its module directives
     // and its code and data.
     const auto generate = [&](CompilationGroup& group, std::string& header,
@@ -1599,7 +1597,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         if (!mir::check_patch_owners(managed_mir, hir_module, diagnostics)) return false;
         if (options.verbose) std::cerr << "cc: emitting raw machine assembly\n";
         native::DebugInfo debug(group_options, hir_module, managed_mir,
-                                group.program.enumerations, *subtarget);
+                                group.program.enumerations, *subtarget, debug_files);
         auto raw_assembly = backend->emit_raw_assembly_with_debug(
             raw_mir, managed_mir, hir_module, *subtarget, group_options, debug,
             diagnostics);

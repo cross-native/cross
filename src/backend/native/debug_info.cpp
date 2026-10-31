@@ -219,12 +219,14 @@ std::string expression(const std::vector<std::uint8_t>& bytes) {
 
 class Writer {
 public:
-    Writer(ObjectFormat format, unsigned address_bytes)
+    // `group` keeps the labels of the groups of one object apart.
+    Writer(ObjectFormat format, unsigned address_bytes, std::string_view group)
         : format_(format), address_bytes_(address_bytes),
-          prefix_(format == ObjectFormat::MachO ? "L" : ".L") {}
+          prefix_(std::string(format == ObjectFormat::MachO ? "L" : ".L") + "cross.debug." +
+                  std::string(group)) {}
 
     [[nodiscard]] std::string label(std::string_view kind) const {
-        return prefix_ + "cross.debug." + std::string(kind);
+        return prefix_ + std::string(kind);
     }
 
     [[nodiscard]] std::string section(std::string_view name) const {
@@ -657,18 +659,27 @@ std::vector<bool> used_slots(const mir::ManagedFunction& function) {
     return result;
 }
 
+std::string group_unit(const CompilerOptions& options) {
+    for (std::size_t index = 0; index < options.inputs.size(); ++index) {
+        if (index < options.input_groups.size() && options.input_groups[index] == options.group)
+            return mapped_source_path(options, options.inputs[index]);
+    }
+    return options.inputs.empty() ? std::string() : mapped_source_path(options, options.inputs.front());
+}
+
 } // namespace
 
 DebugInfo::DebugInfo(const CompilerOptions& options, const hir::Module& module,
                      const mir::ManagedModule& managed,
                      std::span<const EnumDecl> enumerations,
-                     const Subtarget& subtarget)
+                     const Subtarget& subtarget, DebugFiles& files)
     : options_(options), module_(module), managed_(managed),
       enumerations_(enumerations), subtarget_(subtarget),
       format_(subtarget.object_format()),
       unit_(options.inputs.empty()
                 ? std::string()
-                : mapped_source_path(options, options.inputs.front())) {}
+                : mapped_source_path(options, options.inputs.front())),
+      name_(group_unit(options)), files_(files) {}
 
 void DebugInfo::begin_function(hir::FunctionId function) {
     last_row_.reset();
@@ -696,9 +707,9 @@ std::optional<DebugInfo::Position> DebugInfo::position(SourceLocation location) 
 
 unsigned DebugInfo::file_number(const std::string& path) {
     if (path == unit_) return 0;
-    auto [found, inserted] = file_numbers_.try_emplace(
-        path, static_cast<unsigned>(files_.size() + 1));
-    if (inserted) files_.push_back(path);
+    auto [found, inserted] = files_.numbers.try_emplace(
+        path, static_cast<unsigned>(files_.paths.size() + 1));
+    if (inserted) files_.paths.push_back(path);
     return found->second;
 }
 
@@ -772,7 +783,8 @@ std::string DebugInfo::end_function(hir::FunctionId function, std::string symbol
 std::string DebugInfo::finish(std::string assembly) {
     if (!active()) return assembly;
     const auto& entry = *options_.debug_info;
-    Writer writer(format_, (module_.address_bits + 7U) / 8U);
+    Writer writer(format_, (module_.address_bits + 7U) / 8U,
+                  options_.group_sections ? std::to_string(options_.group_sections->unique) + "." : "");
     Scopes scopes;
     Types types(writer, scopes, module_, subtarget_.target(), enumerations_);
     const bool line_table = rows_;
@@ -782,7 +794,7 @@ std::string DebugInfo::finish(std::string assembly) {
                                writer.string(std::string(toolchain_version()))});
     unit.attributes.push_back({dw::at_language, dw::form_data2,
                                "\t.2byte " + std::to_string(dw::lang_c_plus_plus_14) + '\n'});
-    unit.attributes.push_back({dw::at_name, dw::form_strp, writer.string(unit_)});
+    unit.attributes.push_back({dw::at_name, dw::form_strp, writer.string(name_)});
     unit.attributes.push_back({dw::at_comp_dir, dw::form_strp, writer.string(".")});
     if (line_table) {
         unit.attributes.push_back({dw::at_stmt_list, dw::form_sec_offset,
@@ -1072,10 +1084,11 @@ std::string DebugInfo::finish(std::string assembly) {
 
     std::string header;
     if (line_table) {
-        header += ".file 0 \".\" " + assembly_string(unit_) + '\n';
-        for (std::size_t index = 0; index < files_.size(); ++index) {
-            header += ".file " + std::to_string(index + 1) + ' ' +
-                      assembly_string(files_[index]) + '\n';
+        if (!files_.root) header += ".file 0 \".\" " + assembly_string(unit_) + '\n';
+        files_.root = true;
+        for (; files_.printed < files_.paths.size(); ++files_.printed) {
+            header += ".file " + std::to_string(files_.printed + 1) + ' ' +
+                      assembly_string(files_.paths[files_.printed]) + '\n';
         }
     }
     if (frames() && !entry.eh_frame) {

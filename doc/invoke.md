@@ -95,8 +95,10 @@ but are distinct from the same-named sections of the other groups (in
 assembly, GNU `as`'s `.section NAME,FLAGS,TYPE,unique,N`), and a
 `.cross.groups` section lists the sections of each named group
 ([targets.md](targets.md#object-formats)), which `ld` reads; the default
-group's sections are those it does not list. Named groups need an ELF
-target; `-g` takes one group, and `-emit-llvm` and `-emit-gimple` only the
+group's sections are those it does not list. With `-g`, each group's
+debugging information is a compilation unit of its own, named after the
+group's first input, and the units share the object's line table. Named
+groups need an ELF target, and `-emit-llvm` and `-emit-gimple` take only the
 default group.
 
 `@FILE` reads arguments from a response file, as GCC does: they are separated
