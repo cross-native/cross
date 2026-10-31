@@ -272,11 +272,20 @@ bool constraint_test() {
     file.subsets = {native::DenseSet(3)}; file.subsets[0].insert(2);
     f.blocks[0].instructions[2].constraints = {{C::Role::Def, 0, C::Kind::Subset, 0, {}},
                                             {C::Role::Def, 0, C::Kind::Early, 0, {}}};
-    problem = native::build_allocation_problem(f, file, policy);
-    result = native::color_registers(f, file, own, policy, problem);
-    ok &= expect(!result && f.virtual_register_assignments[2] == machine::PhysicalRegisterId{2} &&
-                  f.virtual_register_assignments[0] != f.virtual_register_assignments[2] &&
-                  f.virtual_register_assignments[1] != f.virtual_register_assignments[2], "subset and early definition");
+    for (auto priority : {native::AllocationPriority::Weight, native::AllocationPriority::Degree}) {
+        policy.priority = priority;
+        f.virtual_register_assignments.assign(3, std::nullopt);
+        problem = native::build_allocation_problem(f, file, policy);
+        result = native::color_registers(f, file, own, policy, problem);
+        ok &= expect(!result && f.virtual_register_assignments[2] == machine::PhysicalRegisterId{2} &&
+                      f.virtual_register_assignments[0] != f.virtual_register_assignments[2] &&
+                      f.virtual_register_assignments[1] != f.virtual_register_assignments[2], "subset and early definition");
+        f.virtual_register_assignments.assign(3, std::nullopt);
+        f.blocks[0].instructions[0].constraints = {{C::Role::Def, 0, C::Kind::Fixed, 0, {1}}};
+        problem = native::build_allocation_problem(f, file, policy);
+        result = native::color_registers(f, file, own, policy, problem);
+        ok &= expect(!result && f.virtual_register_assignments[0] == machine::PhysicalRegisterId{1}, "fixed definition in either priority");
+    }
     const auto structural = [](const auto& function) {
         std::ostringstream errors; Diagnostics diagnostics(errors);
         return machine::verify(function, diagnostics);
@@ -290,6 +299,29 @@ bool constraint_test() {
     f.blocks[0].instructions[2].constraints = {{C::Role::Def, 0, C::Kind::Fixed, 0, {0}},
                                              {C::Role::Def, 0, C::Kind::Fixed, 0, {1}}};
     ok &= expect(!structural(f), "reject contradictory fixed operands");
+    return ok;
+}
+
+bool degree_eviction_test() {
+    const auto file = tiny_file(1);
+    auto f = pressure_function(2, false);
+    native::AllocationPolicy policy; policy.is_phi = is_phi;
+    policy.priority = native::AllocationPriority::Degree; policy.evict = true;
+    auto problem = native::build_allocation_problem(f, file, policy, {}, {true, false, false});
+    problem.values[0].weight = 1; problem.values[1].weight = 10;
+    (void)native::color_registers(f, file, {{0}}, policy, problem);
+    bool ok = expect(f.virtual_register_assignments[0] == machine::PhysicalRegisterId{0} &&
+                     !f.virtual_register_assignments[1], "degree eviction retains an unspillable neighbor");
+    auto subset_file = tiny_file(2);
+    subset_file.subsets = {native::DenseSet(2)}; subset_file.subsets[0].insert(1);
+    f = pressure_function(2, false);
+    using C = machine::OperandConstraint;
+    f.blocks[0].instructions[2].constraints = {{C::Role::Def, 0, C::Kind::Subset, 0, {}}};
+    problem = native::build_allocation_problem(f, subset_file, policy);
+    problem.values[0].backedges = {2};
+    (void)native::color_registers(f, subset_file, {{0, 0}}, policy, problem);
+    ok &= expect(f.virtual_register_assignments[2] == machine::PhysicalRegisterId{1},
+                 "a backedge partner must use its own constrained candidates");
     return ok;
 }
 bool phi_cycle_test(bool homes) {
@@ -422,7 +454,7 @@ bool home_verifier_test() {
 bool implicit_home_verifier_test() {
     auto file = tiny_file(2);
     native::CallPreservation own{{0, 0}};
-    native::AllocationVerification policy; policy.home = true;
+    native::AllocationVerification policy; policy.implicit_spills = true;
     machine::Function f; f.blocks.resize(1);
     f.virtual_registers.assign(2, machine::i64);
     f.virtual_register_classes.assign(2, machine::VirtualRegisterClass::Integer);
@@ -539,11 +571,17 @@ bool home_color_test() {
     machine::Instruction last; last.opcode = 2; last.defs = {reg(2)}; last.uses = {reg(1)};
     machine::Instruction use; use.opcode = 2; use.uses = {reg(2)};
     memory.blocks[0].instructions = {first, call, last, use};
-    native::color_home_slots(f, memory, std::vector<bool>(3, true), is_phi, false);
-    return expect(f.stack_slots[0].frame_color != f.stack_slots[1].frame_color &&
+    native::color_home_slots(f, memory, std::vector<bool>(3, true), is_phi);
+    bool ok = expect(f.stack_slots[0].frame_color != f.stack_slots[1].frame_color &&
                   f.stack_slots[1].frame_color != f.stack_slots[2].frame_color &&
                   f.stack_slots[0].frame_color == f.stack_slots[2].frame_color,
                   "results and their operands take distinct home colors");
+    f.stack_slots[1].elided = true;
+    native::color_home_slots(f, memory, {false, true, true}, is_phi);
+    ok &= expect(!f.stack_slots[0].frame_color && !f.stack_slots[1].frame_color &&
+                  f.stack_slots[2].frame_color == 0 && !f.stack_slots[0].elided && f.stack_slots[1].elided,
+                  "recoloring clears skipped colors and preserves caller elision");
+    return ok;
 }
 
 bool preservation_test() {
@@ -556,4 +594,4 @@ bool preservation_test() {
                   p.preserves({1}, 32) && !p.preserves({2}, 64), "preserved view widths");
 }
 }
-int main() { return liveness_test() && preservation_test() && register_file_test() && pair_candidate_test() && verifier_test() && allocation_test() && constraint_test() && phi_cycle_test(false) && phi_cycle_test(true) && mixed_phi_cycle_test(false) && mixed_phi_cycle_test(true) && parallel_verifier_test() && home_verifier_test() && implicit_home_verifier_test() && home_color_test() ? 0 : 1; }
+int main() { return liveness_test() && preservation_test() && register_file_test() && pair_candidate_test() && verifier_test() && allocation_test() && constraint_test() && degree_eviction_test() && phi_cycle_test(false) && phi_cycle_test(true) && mixed_phi_cycle_test(false) && mixed_phi_cycle_test(true) && parallel_verifier_test() && home_verifier_test() && implicit_home_verifier_test() && home_color_test() ? 0 : 1; }

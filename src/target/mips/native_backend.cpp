@@ -3211,10 +3211,7 @@ private:
     // color.
     void coalesce_hard_registers(
         machine::Function& function,
-        const std::vector<std::unordered_set<std::uint32_t>>& live_in,
-        const std::vector<std::unordered_set<std::uint32_t>>& live_out,
-        const std::vector<std::unordered_set<std::uint32_t>>& interference,
-        const std::vector<bool>& eligible) const {
+        const native::AllocationProblem& problem) const {
         const auto count = function.virtual_registers.size();
         const auto& entity = hir_.function(function.source);
         const auto is_copy = [](const machine::Instruction& instruction) {
@@ -3263,7 +3260,6 @@ private:
                     }
                 }
                 for (const auto& block : function.blocks) {
-                    if (block.id.value >= live_in.size()) continue;
                     const auto& code = block.instructions;
                     const auto size = code.size();
                     const auto defines = [&](std::size_t index) {
@@ -3308,12 +3304,12 @@ private:
                         }
                     }
                     const auto try_assign = [&](std::uint32_t id) {
-                        if (id >= count || !eligible[id] ||
+                        if (id >= count || !problem.values[id].active ||
                             function.virtual_register_assignments[id] ||
                             (function.virtual_register_classes[id] ==
                              machine::VirtualRegisterClass::Floating) != floating ||
-                            live_in[block.id.value].contains(id) ||
-                            live_out[block.id.value].contains(id)) {
+                            problem.live.blocks[problem.live.index(block.id)].in.contains(id) ||
+                            problem.live.blocks[problem.live.index(block.id)].out.contains(id)) {
                             return;
                         }
                         std::optional<std::size_t> first;
@@ -3339,8 +3335,8 @@ private:
                                 return;
                             }
                         }
-                        if (std::any_of(interference[id].begin(),
-                                        interference[id].end(),
+                        if (std::any_of(problem.values[id].neighbors.begin(),
+                                        problem.values[id].neighbors.end(),
                                         [&](std::uint32_t neighbor) {
                                             return neighbor < count &&
                                                    function.virtual_register_assignments
@@ -3822,23 +3818,13 @@ private:
     using LiveSet = std::unordered_set<std::uint32_t>;
     struct HomeAllocation {
         native::AllocationProblem problem;
-        std::vector<bool> eligible;
-        std::vector<LiveSet> live_in, live_out, forbidden, hard_forbidden, interference;
-        std::vector<std::vector<machine::PhysicalRegisterId>> preferred;
         std::optional<SignatureLayout> layout;
     };
 
-    HomeAllocation build_home_allocation(machine::Function& function, native::RegisterFile& file) {
+    HomeAllocation build_home_allocation(machine::Function& function, const native::RegisterFile& file) {
         HomeAllocation prepared;
         const auto count = function.virtual_registers.size();
         const auto& entity = hir_.function(function.source);
-        auto& eligible = prepared.eligible;
-        eligible.resize(count);
-        std::vector<unsigned> use_count(count);
-        for (std::size_t id = 0; id < count; ++id) {
-            eligible[id] = file.class_for(function.virtual_register_classes[id],
-                                          function.virtual_registers[id].bits).has_value();
-        }
         const auto virtual_id = [&](const machine::Register& value)
             -> std::optional<std::uint32_t> {
             return value.kind == machine::RegisterKind::Virtual &&
@@ -3846,536 +3832,442 @@ private:
                 ? std::optional<std::uint32_t>{value.id}
                 : std::nullopt;
         };
-        const auto withdraw = [&](const machine::Register& value) {
-            if (const auto id = virtual_id(value)) eligible[*id] = false;
-        };
-
-        // Call arguments, results, and phi nodes remain ordinary allocatable
-        // SSA values. Exact endpoint exclusions and caller-save splits are
-        // derived after liveness; phi uses live on predecessor edges and are
-        // resolved in parallel by the assembly emitter.
-        for (const auto& block : function.blocks) {
-            for (const auto& instruction : block.instructions) {
-                for (const auto& use : instruction.uses) {
-                    if (const auto id = virtual_id(use)) ++use_count[*id];
-                }
-                if (instruction.kind == machine::InstructionKind::Return) {
-                    for (const auto& definition : instruction.defs) {
-                        withdraw(definition);
-                    }
-                }
-            }
-        }
-
         const auto block_count = function.blocks.size();
-        auto& live_in = prepared.live_in;
-        auto& live_out = prepared.live_out;
-        // Record the physical colors each live range may not occupy. Stable
-        // ABI registers remain allocatable across a call; volatile colors are
-        // still legal elsewhere and are split through their fallback homes
-        // after coloring.
-        auto& forbidden_colors = prepared.forbidden;
-        forbidden_colors.resize(count);
-        auto& hard_forbidden_colors = prepared.hard_forbidden;
-        hard_forbidden_colors.resize(count);
-        auto& preferred_physical_colors = prepared.preferred;
-        preferred_physical_colors.resize(count);
         const auto* function_abi = managed_abi_model(
             hir_, entity, subtarget_, options_);
         const auto& function_layout = prepared.layout = function_abi
             ? classify_function_interface(entity, *function_abi)
             : std::optional<SignatureLayout>{};
         native::AllocationPolicy selection;
-        selection.home = true;
+        selection.implicit_spills = true;
+        selection.priority = native::AllocationPriority::Degree;
         selection.is_phi = phi_instruction;
         selection.constraints = [&](const machine::Instruction& instruction) {
             return allocation_constraints(function, instruction);
         };
-        selection.implicit_boundaries = [&](native::AllocationProblem& common) {
-            const auto& liveness = common.live;
-            live_in.resize(block_count);
-            live_out.resize(block_count);
-            for (const auto& block : function.blocks) {
-                const auto& live = liveness.blocks[liveness.index(block.id)];
-                live.in.each([&](std::size_t id) {
-                    live_in[block.id.value].insert(static_cast<std::uint32_t>(id));
-                });
-                live.out.each([&](std::size_t id) {
-                    live_out[block.id.value].insert(static_cast<std::uint32_t>(id));
-                });
+        auto& problem = prepared.problem = native::build_allocation_problem(function, file, selection);
+        const auto& liveness = problem.live;
+        for (std::uint32_t id = 0; id < count; ++id) {
+            problem.values[id].active = file.class_for(function.virtual_register_classes[id],
+                                                      function.virtual_registers[id].bits).has_value();
+        }
+        // Return definitions represent boundary state, not allocatable values.
+        for (const auto& block : function.blocks) for (const auto& instruction : block.instructions) {
+            if (instruction.kind == machine::InstructionKind::Return) for (auto def : instruction.defs) {
+                if (auto id = virtual_id(def)) problem.values[*id].active = false;
             }
-
-            LiveSet incoming_endpoint_colors;
-            std::unordered_map<std::uint32_t, unsigned>
-                incoming_endpoint_uses;
-            if (function_layout) {
-                const auto append_endpoints = [&](const auto& pieces) {
-                    for (const auto& piece : pieces) {
-                        if (piece.location.kind != LocationKind::Register) {
-                            continue;
-                        }
-                        if (const auto physical =
-                                physical_register_id(piece.location.reg)) {
-                            incoming_endpoint_colors.insert(physical->value);
-                            ++incoming_endpoint_uses[physical->value];
-                        }
-                    }
-                };
-                for (const auto& assignment :
-                     function_layout->call.arguments) {
-                    append_endpoints(assignment.pieces);
-                    append_endpoints(assignment.shadows);
-                }
-                for (const auto& result : function_layout->results) {
-                    if (result.indirect) append_endpoints(result.pieces);
-                }
-            }
-            std::unordered_set<std::uint32_t> phi_values;
-            for (const auto& block : function.blocks) {
-                for (const auto& instruction : block.instructions) {
-                    if (instruction.opcode == Opcode::Phi &&
-                        instruction.defs.size() == 1) {
-                        if (const auto id = virtual_id(instruction.defs.front())) {
-                            phi_values.insert(*id);
-                        }
-                    }
-                }
-            }
-            for (const auto& block : function.blocks) {
-                for (const auto& instruction : block.instructions) {
-                    if ((instruction.opcode == Opcode::Parameter ||
-                         instruction.opcode == Opcode::Fparameter) &&
-                        function_abi) {
-                        for (const auto& definition : instruction.defs) {
-                            const auto id = virtual_id(definition);
-                            if (!id) continue;
-                            // Parameter captures are emitted in source order. Keep
-                            // destinations outside the endpoints actually live at
-                            // this entry, not the ABI's entire possible bank. This
-                            // leaves unused Cross channels available to allocation
-                            // while preventing an early capture from destroying a
-                            // later input.
-                            if (function_layout) {
-                                hard_forbidden_colors[*id].insert(
-                                    incoming_endpoint_colors.begin(),
-                                    incoming_endpoint_colors.end());
-                                const auto* parameter_index =
-                                    instruction.operands.empty()
-                                    ? nullptr
-                                    : std::get_if<machine::ImmediateOperand>(
-                                          &instruction.operands.front());
-                                if (parameter_index &&
-                                    parameter_index->value <
-                                        function_layout->call.arguments.size()) {
-                                    const auto& assignment =
-                                        function_layout->call.arguments[
-                                            parameter_index->value];
-                                    const ValuePiece* preferred_piece = nullptr;
-                                    if (assignment.pieces.size() == 1) {
-                                        preferred_piece =
-                                            &assignment.pieces.front();
-                                    } else if (
-                                        instruction.input_projection &&
-                                        parameter_index->value <
-                                            entity.parameters.size()) {
-                                        const auto logical_bits = type_bits(
-                                            hir_, entity.parameters[
-                                                      parameter_index->value]
-                                                      .type);
-                                        const auto projection_begin =
-                                            static_cast<unsigned>(
-                                                instruction.input_projection
-                                                    ->bit_offset);
-                                        const auto projection_end =
-                                            projection_begin +
-                                            static_cast<unsigned>(
-                                                instruction.input_projection
-                                                    ->bit_width);
-                                        const auto selected = std::find_if(
-                                            assignment.pieces.begin(),
-                                            assignment.pieces.end(),
-                                            [&](const ValuePiece& piece) {
-                                                const auto piece_begin =
-                                                    effective_piece_offset(
-                                                        piece, logical_bits,
-                                                        subtarget_.target()
-                                                            .data_layout
-                                                            .byte_order);
-                                                return projection_begin >=
-                                                           piece_begin &&
-                                                    projection_end <=
-                                                        piece_begin +
-                                                            piece.value_bits;
-                                        });
-                                        if (selected != assignment.pieces.end() &&
-                                            definition.mode.bits <=
-                                                selected->carrier_bits) {
-                                            preferred_piece = &*selected;
-                                        }
-                                    }
-                                    if (parameter_index->value < entity.parameters.size() &&
-                                        is_aggregate(hir_, entity.parameters[parameter_index->value].type) &&
-                                        instruction.parameter_byte_offset) preferred_piece = nullptr;
-                                    if (preferred_piece &&
-                                        preferred_piece->location.kind ==
-                                            LocationKind::Register) {
-                                        if (const auto physical =
-                                                physical_register_id(
-                                                    preferred_piece->location
-                                                        .reg);
-                                            physical &&
-                                            incoming_endpoint_uses[
-                                                physical->value] == 1) {
-                                            // A scalar or projected parameter can
-                                            // stay in the one ABI endpoint it
-                                            // consumes. Endpoint uniqueness keeps
-                                            // an early capture from destroying a
-                                            // later argument or shadow.
-                                            hard_forbidden_colors[*id].erase(
-                                                physical->value);
-                                            preferred_physical_colors[*id]
-                                                .push_back(*physical);
-                                        }
-                                    }
-                                }
-                            } else {
-                                for (const auto& bank : function_abi->banks) {
-                                    for (const auto& name : bank.arguments) {
-                                        if (const auto physical =
-                                                physical_register_id(name)) {
-                                            hard_forbidden_colors[*id].insert(
-                                                physical->value);
-                                        }
-                                    }
-                                }
-                            }
-                        }
+        }
+        LiveSet incoming_endpoint_colors;
+        std::unordered_map<std::uint32_t, unsigned>
+            incoming_endpoint_uses;
+        if (function_layout) {
+            const auto append_endpoints = [&](const auto& pieces) {
+                for (const auto& piece : pieces) {
+                    if (piece.location.kind != LocationKind::Register) {
                         continue;
                     }
-                    if (instruction.kind == machine::InstructionKind::Return) {
-                        if (!function_abi) continue;
-                        if (instruction.result_composition ==
-                                machine::ResultComposition::Pieces &&
-                            function_layout &&
-                            function_layout->results.size() == 1 &&
-                            function_layout->results.front().pieces.size() ==
-                                instruction.uses.size()) {
-                            // Each piece's value prefers its result register,
-                            // except a loop-carried PHI, whose color follows its
-                            // incoming values; the parallel copy at the return
-                            // resolves overlap.
-                            const auto& pieces =
-                                function_layout->results.front().pieces;
-                            for (std::size_t index = 0;
-                                 index < instruction.uses.size(); ++index) {
-                                const auto id = virtual_id(instruction.uses[index]);
-                                const auto physical =
-                                    pieces[index].location.kind ==
-                                            LocationKind::Register
-                                        ? physical_register_id(
-                                              pieces[index].location.reg)
-                                        : std::nullopt;
-                                if (id && physical && !phi_values.contains(*id)) {
-                                    preferred_physical_colors[*id].push_back(
-                                        *physical);
+                    if (const auto physical =
+                            physical_register_id(piece.location.reg)) {
+                        incoming_endpoint_colors.insert(physical->value);
+                        ++incoming_endpoint_uses[physical->value];
+                    }
+                }
+            };
+            for (const auto& assignment :
+                 function_layout->call.arguments) {
+                append_endpoints(assignment.pieces);
+                append_endpoints(assignment.shadows);
+            }
+            for (const auto& result : function_layout->results) {
+                if (result.indirect) append_endpoints(result.pieces);
+            }
+        }
+        std::unordered_set<std::uint32_t> phi_values;
+        for (const auto& block : function.blocks) {
+            for (const auto& instruction : block.instructions) {
+                if (instruction.opcode == Opcode::Phi &&
+                    instruction.defs.size() == 1) {
+                    if (const auto id = virtual_id(instruction.defs.front())) {
+                        phi_values.insert(*id);
+                    }
+                }
+            }
+        }
+        for (const auto& block : function.blocks) {
+            for (const auto& instruction : block.instructions) {
+                if ((instruction.opcode == Opcode::Parameter ||
+                     instruction.opcode == Opcode::Fparameter) &&
+                    function_abi) {
+                    for (const auto& definition : instruction.defs) {
+                        const auto id = virtual_id(definition);
+                        if (!id) continue;
+                        // Parameter captures are emitted in source order. Keep
+                        // destinations outside the endpoints actually live at
+                        // this entry, not the ABI's entire possible bank. This
+                        // leaves unused Cross channels available to allocation
+                        // while preventing an early capture from destroying a
+                        // later input.
+                        if (function_layout) {
+                            const auto scratch_forbidden = problem.values[*id].forbidden;
+                            for (auto unit : incoming_endpoint_colors) problem.values[*id].forbidden.insert(unit);
+                            const auto* parameter_index =
+                                instruction.operands.empty()
+                                ? nullptr
+                                : std::get_if<machine::ImmediateOperand>(
+                                      &instruction.operands.front());
+                            if (parameter_index &&
+                                parameter_index->value <
+                                    function_layout->call.arguments.size()) {
+                                const auto& assignment =
+                                    function_layout->call.arguments[
+                                        parameter_index->value];
+                                const ValuePiece* preferred_piece = nullptr;
+                                if (assignment.pieces.size() == 1) {
+                                    preferred_piece =
+                                        &assignment.pieces.front();
+                                } else if (
+                                    instruction.input_projection &&
+                                    parameter_index->value <
+                                        entity.parameters.size()) {
+                                    const auto logical_bits = type_bits(
+                                        hir_, entity.parameters[
+                                                  parameter_index->value]
+                                                  .type);
+                                    const auto projection_begin =
+                                        static_cast<unsigned>(
+                                            instruction.input_projection
+                                                ->bit_offset);
+                                    const auto projection_end =
+                                        projection_begin +
+                                        static_cast<unsigned>(
+                                            instruction.input_projection
+                                                ->bit_width);
+                                    const auto selected = std::find_if(
+                                        assignment.pieces.begin(),
+                                        assignment.pieces.end(),
+                                        [&](const ValuePiece& piece) {
+                                            const auto piece_begin =
+                                                effective_piece_offset(
+                                                    piece, logical_bits,
+                                                    subtarget_.target()
+                                                        .data_layout
+                                                        .byte_order);
+                                            return projection_begin >=
+                                                       piece_begin &&
+                                                projection_end <=
+                                                    piece_begin +
+                                                        piece.value_bits;
+                                    });
+                                    if (selected != assignment.pieces.end() &&
+                                        definition.mode.bits <=
+                                            selected->carrier_bits) {
+                                        preferred_piece = &*selected;
+                                    }
+                                }
+                                if (parameter_index->value < entity.parameters.size() &&
+                                    is_aggregate(hir_, entity.parameters[parameter_index->value].type) &&
+                                    instruction.parameter_byte_offset) preferred_piece = nullptr;
+                                if (preferred_piece &&
+                                    preferred_piece->location.kind ==
+                                        LocationKind::Register) {
+                                    if (const auto physical =
+                                            physical_register_id(
+                                                preferred_piece->location
+                                                    .reg);
+                                        physical &&
+                                        incoming_endpoint_uses[
+                                            physical->value] == 1) {
+                                        // A scalar or projected parameter can
+                                        // stay in the one ABI endpoint it
+                                        // consumes. Endpoint uniqueness keeps
+                                        // an early capture from destroying a
+                                        // later argument or shadow.
+                                        if (!scratch_forbidden.contains(physical->value)) {
+                                            problem.values[*id].forbidden.erase(physical->value);
+                                        }
+                                        problem.values[*id].endpoints
+                                            .push_back(static_cast<std::uint16_t>(physical->value));
+                                    }
                                 }
                             }
-                            continue;
-                        }
-                        for (const auto& use : instruction.uses) {
-                            const auto id = virtual_id(use);
-                            if (!id) continue;
-                            if (function_layout &&
-                                function_layout->results.size() == 1 &&
-                                function_layout->results.front().pieces.size() ==
-                                    1 &&
-                                function_layout->results.front()
-                                        .pieces.front().location.kind ==
-                                    LocationKind::Register) {
-                                if (const auto physical = physical_register_id(
-                                        function_layout->results.front()
-                                            .pieces.front().location.reg)) {
-                                    preferred_physical_colors[*id].push_back(
-                                        *physical);
-                                }
-                                continue;
-                            }
+                        } else {
                             for (const auto& bank : function_abi->banks) {
-                                for (const auto& name : bank.results) {
+                                for (const auto& name : bank.arguments) {
                                     if (const auto physical =
                                             physical_register_id(name)) {
-                                        hard_forbidden_colors[*id].insert(
+                                        problem.values[*id].forbidden.insert(
                                             physical->value);
                                     }
                                 }
                             }
                         }
-                        continue;
                     }
-                    if (instruction.kind != machine::InstructionKind::Call) {
-                        continue;
-                    }
-                    // Each result piece prefers its ABI register.
+                    continue;
+                }
+                if (instruction.kind == machine::InstructionKind::Return) {
+                    if (!function_abi) continue;
                     if (instruction.result_composition ==
-                        machine::ResultComposition::Pieces) {
-                        const auto site = classify_call_site(
-                            hir_, subtarget_, options_, instruction);
-                        if (site && site->second.results.size() == 1 &&
-                            site->second.results.front().pieces.size() ==
-                                instruction.defs.size()) {
-                            const auto& pieces =
-                                site->second.results.front().pieces;
-                            for (std::size_t index = 0;
-                                 index < instruction.defs.size(); ++index) {
-                                const auto id =
-                                    virtual_id(instruction.defs[index]);
-                                const auto physical =
-                                    pieces[index].location.kind ==
-                                            LocationKind::Register
-                                        ? physical_register_id(
-                                              pieces[index].location.reg)
-                                        : std::nullopt;
-                                if (id && physical) {
-                                    preferred_physical_colors[*id].push_back(
-                                        *physical);
-                                }
-                            }
-                        }
-                    } else if (instruction.direct_callee &&
-                        instruction.defs.size() == 1) {
-                        const auto& callee =
-                            hir_.function(*instruction.direct_callee);
-                        if (const auto* callee_abi = managed_abi_model(
-                                hir_, callee, subtarget_, options_)) {
-                            const auto layout = classify_function_interface(
-                                callee, *callee_abi);
-                            if (layout && layout->results.size() == 1 &&
-                                layout->results.front().pieces.size() == 1 &&
-                                layout->results.front()
-                                        .pieces.front().location.kind ==
-                                    LocationKind::Register) {
-                                if (const auto id =
-                                        virtual_id(instruction.defs.front())) {
-                                    if (const auto physical = physical_register_id(
-                                            layout->results.front()
-                                                .pieces.front().location.reg)) {
-                                        preferred_physical_colors[*id].push_back(
-                                            *physical);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    // Argument placement writes only the call's argument,
-                    // hidden-result, and count registers (besides emitter
-                    // scratches): first every multi-step placement in order,
-                    // then one parallel copy of the single-register arguments,
-                    // and the call reads its target register last. So a source
-                    // of an argument avoids the registers that multi-step
-                    // placements write, and the target register avoids them all.
-                    const auto site = classify_call_site(hir_, subtarget_,
-                                                         options_, instruction);
-                    LiveSet sequential;
-                    LiveSet copied;
-                    std::vector<std::optional<std::uint32_t>> single;
-                    if (site) {
-                        const auto& layout = site->second;
-                        const auto add = [&](LiveSet& set,
-                                             const ValuePiece& piece) {
-                            if (piece.location.kind != LocationKind::Register) {
-                                return;
-                            }
-                            if (const auto physical =
-                                    physical_register_id(piece.location.reg)) {
-                                set.insert(physical->value);
-                            }
-                        };
+                            machine::ResultComposition::Pieces &&
+                        function_layout &&
+                        function_layout->results.size() == 1 &&
+                        function_layout->results.front().pieces.size() ==
+                            instruction.uses.size()) {
+                        // Each piece's value prefers its result register,
+                        // except a loop-carried PHI, whose color follows its
+                        // incoming values; the parallel copy at the return
+                        // resolves overlap.
+                        const auto& pieces =
+                            function_layout->results.front().pieces;
                         for (std::size_t index = 0;
-                             index < layout.call.arguments.size() &&
-                             index < instruction.call_argument_types.size();
-                             ++index) {
-                            const auto& assignment = layout.call.arguments[index];
-                            const auto operands =
-                                machine::call_argument_operands(instruction, index);
-                            if (operands.count > 1) {
-                                // Each word piece is its own operand: register
-                                // pieces join the parallel copy, and stack
-                                // pieces store their words.
-                                for (std::size_t piece = 0;
-                                     piece < operands.count &&
-                                     piece < assignment.pieces.size();
-                                     ++piece) {
-                                    const auto& transport = assignment.pieces[piece];
-                                    add(copied, transport);
-                                    const auto physical =
-                                        transport.location.kind ==
-                                                LocationKind::Register
-                                            ? physical_register_id(
-                                                  transport.location.reg)
-                                            : std::nullopt;
-                                    single.push_back(physical
-                                        ? std::optional<std::uint32_t>{
-                                              physical->value}
-                                        : std::nullopt);
-                                }
-                                continue;
-                            }
-                            const auto* operand =
-                                operands.first < instruction.operands.size()
-                                ? std::get_if<machine::RegisterOperand>(
-                                      &instruction.operands[operands.first])
-                                : nullptr;
-                            const auto type = instruction.call_argument_types[index];
-                            const bool simple = operand &&
-                                !is_aggregate(hir_, type) &&
-                                single_register_argument(
-                                    assignment, is_floating(hir_, type),
-                                    type_bits(hir_, type),
-                                    operand->value.mode.bits, subtarget_);
-                            for (const auto& piece : assignment.pieces) {
-                                add(simple ? copied : sequential, piece);
-                            }
-                            for (const auto& piece : assignment.shadows) {
-                                add(sequential, piece);
-                            }
-                            const auto physical = simple
-                                ? physical_register_id(
-                                      assignment.pieces.front().location.reg)
-                                : std::nullopt;
-                            single.push_back(physical
-                                ? std::optional<std::uint32_t>{physical->value}
-                                : std::nullopt);
-                        }
-                        for (const auto& result : layout.results) {
-                            if (!result.indirect) continue;
-                            for (const auto& piece : result.pieces) {
-                                add(sequential, piece);
+                             index < instruction.uses.size(); ++index) {
+                            const auto id = virtual_id(instruction.uses[index]);
+                            const auto physical =
+                                pieces[index].location.kind ==
+                                        LocationKind::Register
+                                    ? physical_register_id(
+                                          pieces[index].location.reg)
+                                    : std::nullopt;
+                            if (id && physical && !phi_values.contains(*id)) {
+                                problem.values[*id].endpoints.push_back(
+                                    static_cast<std::uint16_t>(physical->value));
                             }
                         }
-                        for (const auto& hidden :
-                             layout.call.implicit_register_values) {
-                            if (const auto physical =
-                                    physical_register_id(hidden.reg)) {
-                                sequential.insert(physical->value);
-                            }
-                        }
+                        continue;
                     }
-                    const auto* target =
-                        std::get_if<machine::RegisterOperand>(
-                            &instruction.operands.front());
                     for (const auto& use : instruction.uses) {
                         const auto id = virtual_id(use);
                         if (!id) continue;
-                        if (!site) {
-                            for (const auto& clobber : instruction.clobbers) {
-                                if (clobber.kind ==
-                                    machine::RegisterKind::Physical) {
-                                    hard_forbidden_colors[*id].insert(clobber.id);
-                                }
+                        if (function_layout &&
+                            function_layout->results.size() == 1 &&
+                            function_layout->results.front().pieces.size() ==
+                                1 &&
+                            function_layout->results.front()
+                                    .pieces.front().location.kind ==
+                                LocationKind::Register) {
+                            if (const auto physical = physical_register_id(
+                                    function_layout->results.front()
+                                        .pieces.front().location.reg)) {
+                                problem.values[*id].endpoints.push_back(
+                                    static_cast<std::uint16_t>(physical->value));
                             }
                             continue;
                         }
-                        hard_forbidden_colors[*id].insert(sequential.begin(),
-                                                          sequential.end());
-                        if (target && target->value == use) {
-                            hard_forbidden_colors[*id].insert(copied.begin(),
-                                                              copied.end());
+                        for (const auto& bank : function_abi->banks) {
+                            for (const auto& name : bank.results) {
+                                if (const auto physical =
+                                        physical_register_id(name)) {
+                                    problem.values[*id].forbidden.insert(
+                                        physical->value);
+                                }
+                            }
+                        }
+                    }
+                    continue;
+                }
+                if (instruction.kind != machine::InstructionKind::Call) {
+                    continue;
+                }
+                // Each result piece prefers its ABI register.
+                if (instruction.result_composition ==
+                    machine::ResultComposition::Pieces) {
+                    const auto site = classify_call_site(
+                        hir_, subtarget_, options_, instruction);
+                    if (site && site->second.results.size() == 1 &&
+                        site->second.results.front().pieces.size() ==
+                            instruction.defs.size()) {
+                        const auto& pieces =
+                            site->second.results.front().pieces;
+                        for (std::size_t index = 0;
+                             index < instruction.defs.size(); ++index) {
+                            const auto id =
+                                virtual_id(instruction.defs[index]);
+                            const auto physical =
+                                pieces[index].location.kind ==
+                                        LocationKind::Register
+                                    ? physical_register_id(
+                                          pieces[index].location.reg)
+                                    : std::nullopt;
+                            if (id && physical) {
+                                problem.values[*id].endpoints.push_back(
+                                    static_cast<std::uint16_t>(physical->value));
+                            }
+                        }
+                    }
+                } else if (instruction.direct_callee &&
+                    instruction.defs.size() == 1) {
+                    const auto& callee =
+                        hir_.function(*instruction.direct_callee);
+                    if (const auto* callee_abi = managed_abi_model(
+                            hir_, callee, subtarget_, options_)) {
+                        const auto layout = classify_function_interface(
+                            callee, *callee_abi);
+                        if (layout && layout->results.size() == 1 &&
+                            layout->results.front().pieces.size() == 1 &&
+                            layout->results.front()
+                                    .pieces.front().location.kind ==
+                                LocationKind::Register) {
+                            if (const auto id =
+                                    virtual_id(instruction.defs.front())) {
+                                if (const auto physical = physical_register_id(
+                                        layout->results.front()
+                                            .pieces.front().location.reg)) {
+                                    problem.values[*id].endpoints.push_back(
+                                        static_cast<std::uint16_t>(physical->value));
+                                }
+                            }
+                        }
+                    }
+                }
+                // Argument placement writes only the call's argument,
+                // hidden-result, and count registers (besides emitter
+                // scratches): first every multi-step placement in order,
+                // then one parallel copy of the single-register arguments,
+                // and the call reads its target register last. So a source
+                // of an argument avoids the registers that multi-step
+                // placements write, and the target register avoids them all.
+                const auto site = classify_call_site(hir_, subtarget_,
+                                                     options_, instruction);
+                LiveSet sequential;
+                LiveSet copied;
+                std::vector<std::optional<std::uint32_t>> single;
+                if (site) {
+                    const auto& layout = site->second;
+                    const auto add = [&](LiveSet& set,
+                                         const ValuePiece& piece) {
+                        if (piece.location.kind != LocationKind::Register) {
+                            return;
+                        }
+                        if (const auto physical =
+                                physical_register_id(piece.location.reg)) {
+                            set.insert(physical->value);
+                        }
+                    };
+                    for (std::size_t index = 0;
+                         index < layout.call.arguments.size() &&
+                         index < instruction.call_argument_types.size();
+                         ++index) {
+                        const auto& assignment = layout.call.arguments[index];
+                        const auto operands =
+                            machine::call_argument_operands(instruction, index);
+                        if (operands.count > 1) {
+                            // Each word piece is its own operand: register
+                            // pieces join the parallel copy, and stack
+                            // pieces store their words.
+                            for (std::size_t piece = 0;
+                                 piece < operands.count &&
+                                 piece < assignment.pieces.size();
+                                 ++piece) {
+                                const auto& transport = assignment.pieces[piece];
+                                add(copied, transport);
+                                const auto physical =
+                                    transport.location.kind ==
+                                            LocationKind::Register
+                                        ? physical_register_id(
+                                              transport.location.reg)
+                                        : std::nullopt;
+                                single.push_back(physical
+                                    ? std::optional<std::uint32_t>{
+                                          physical->value}
+                                    : std::nullopt);
+                            }
                             continue;
                         }
-                        // A value that ends at the call may be computed in the
-                        // one register its only argument travels in.
-                        std::optional<std::uint32_t> preferred;
-                        unsigned arguments = 0;
-                        for (std::size_t index = 0; index < single.size() &&
-                             index + 1 < instruction.operands.size();
-                             ++index) {
-                            const auto* operand =
-                                std::get_if<machine::RegisterOperand>(
-                                    &instruction.operands[index + 1]);
-                            if (operand && operand->value == use) {
-                                ++arguments;
-                                preferred = single[index];
-                            }
+                        const auto* operand =
+                            operands.first < instruction.operands.size()
+                            ? std::get_if<machine::RegisterOperand>(
+                                  &instruction.operands[operands.first])
+                            : nullptr;
+                        const auto type = instruction.call_argument_types[index];
+                        const bool simple = operand &&
+                            !is_aggregate(hir_, type) &&
+                            single_register_argument(
+                                assignment, is_floating(hir_, type),
+                                type_bits(hir_, type),
+                                operand->value.mode.bits, subtarget_);
+                        for (const auto& piece : assignment.pieces) {
+                            add(simple ? copied : sequential, piece);
                         }
-                        if (arguments == 1 && preferred) {
-                            preferred_physical_colors[*id].push_back(
-                                {*preferred});
+                        for (const auto& piece : assignment.shadows) {
+                            add(sequential, piece);
+                        }
+                        const auto physical = simple
+                            ? physical_register_id(
+                                  assignment.pieces.front().location.reg)
+                            : std::nullopt;
+                        single.push_back(physical
+                            ? std::optional<std::uint32_t>{physical->value}
+                            : std::nullopt);
+                    }
+                    for (const auto& result : layout.results) {
+                        if (!result.indirect) continue;
+                        for (const auto& piece : result.pieces) {
+                            add(sequential, piece);
+                        }
+                    }
+                    for (const auto& hidden :
+                         layout.call.implicit_register_values) {
+                        if (const auto physical =
+                                physical_register_id(hidden.reg)) {
+                            sequential.insert(physical->value);
                         }
                     }
                 }
-            }
-            for (const auto& block : function.blocks) {
-                if (block.id.value >= block_count) continue;
-                auto live = live_out[block.id.value];
-                for (auto item = block.instructions.rbegin();
-                     item != block.instructions.rend(); ++item) {
-                    // A call places its results through t0 and t1, so neither
-                    // its operands nor a value live across it may hold them,
-                    // also where the callee's ABI preserves them.
-                    if (low_scratch_colors_ &&
-                        item->kind == machine::InstructionKind::Call) {
-                        for (const auto* registers : {&item->uses, &item->defs}) {
-                            for (const auto& value : *registers) {
-                                if (const auto id = virtual_id(value)) {
-                                    hard_forbidden_colors[*id].insert(8U);
-                                    hard_forbidden_colors[*id].insert(9U);
-                                }
+                const auto* target =
+                    std::get_if<machine::RegisterOperand>(
+                        &instruction.operands.front());
+                for (const auto& use : instruction.uses) {
+                    const auto id = virtual_id(use);
+                    if (!id) continue;
+                    if (!site) {
+                        for (const auto& clobber : instruction.clobbers) {
+                            if (clobber.kind ==
+                                machine::RegisterKind::Physical) {
+                                problem.values[*id].forbidden.insert(clobber.id);
                             }
                         }
-                        for (const auto id : live) {
-                            hard_forbidden_colors[id].insert(8U);
-                            hard_forbidden_colors[id].insert(9U);
+                        continue;
+                    }
+                    for (auto unit : sequential) problem.values[*id].forbidden.insert(unit);
+                    if (target && target->value == use) {
+                        for (auto unit : copied) problem.values[*id].forbidden.insert(unit);
+                        continue;
+                    }
+                    // A value that ends at the call may be computed in the
+                    // one register its only argument travels in.
+                    std::optional<std::uint32_t> preferred;
+                    unsigned arguments = 0;
+                    for (std::size_t index = 0; index < single.size() &&
+                         index + 1 < instruction.operands.size();
+                         ++index) {
+                        const auto* operand =
+                            std::get_if<machine::RegisterOperand>(
+                                &instruction.operands[index + 1]);
+                        if (operand && operand->value == use) {
+                            ++arguments;
+                            preferred = single[index];
                         }
                     }
-                    // Another instruction's clobbers are its expansion's
-                    // scratches, written before its operands are read: no value
-                    // live across it and none of its operands may hold them.
-                    if (item->kind != machine::InstructionKind::Call &&
-                        !item->clobbers.empty()) {
-                        auto touched = live;
-                        for (const auto* registers : {&item->uses, &item->defs}) {
-                            for (const auto& value : *registers) {
-                                if (const auto id = virtual_id(value)) {
-                                    touched.insert(*id);
-                                }
-                            }
-                        }
-                        for (const auto id : touched) {
-                            for (const auto& clobber : item->clobbers) {
-                                if (clobber.kind ==
-                                    machine::RegisterKind::Physical) {
-                                    hard_forbidden_colors[id].insert(clobber.id);
-                                }
-                            }
-                        }
-                    }
-                    for (const auto& definition : item->defs) {
-                        if (const auto id = virtual_id(definition)) {
-                            live.erase(*id);
-                        }
-                    }
-                    if (item->kind == machine::InstructionKind::Call) {
-                        const auto preservation = native::instruction_preservation(file, *item);
-                        for (const auto id : live) {
-                            if (id >= count) continue;
-                            for (std::uint32_t unit = 1; unit < file.units.size(); ++unit) {
-                                const auto bits = unit < fpr_physical_base
-                                    ? function.virtual_registers[id].bits : 1U;
-                                if (preservation.preserved_bits[unit] < bits) {
-                                    forbidden_colors[id].insert(unit);
-                                }
-                            }
-                        }
-                    }
-                    if (item->opcode != Opcode::Phi) {
-                        for (const auto& use : item->uses) {
-                            if (const auto id = virtual_id(use)) live.insert(*id);
-                        }
+                    if (arguments == 1 && preferred) {
+                        problem.values[*id].endpoints.push_back(
+                            static_cast<std::uint16_t>(*preferred));
                     }
                 }
             }
-        };
-        const auto common = native::build_allocation_problem(function, file, selection);
+        }
+        if (low_scratch_colors_) for (const auto& call : problem.calls) {
+            const auto& block = function.blocks[call.block];
+            const auto& instruction = block.instructions[call.instruction];
+            for (const auto* registers : {&instruction.uses, &instruction.defs}) {
+                for (const auto& value : *registers) if (const auto id = virtual_id(value)) {
+                    problem.values[*id].forbidden.insert(8U);
+                    problem.values[*id].forbidden.insert(9U);
+                }
+            }
+        }
+        if (low_scratch_colors_) for (auto& value : problem.values) if (!value.calls.empty()) {
+            value.forbidden.insert(8U);
+            value.forbidden.insert(9U);
+        }
         // An FR=0 double in an even color also occupies the odd register
         // above it.
         for (std::uint32_t id = 0; id < count; ++id) {
@@ -4388,22 +4280,12 @@ private:
             for (unsigned number = 0; number < 32; number += 2) {
                 if (register_reserved(subtarget_.target(), options_, *abi_model(function.abi),
                                       fpr_name({fpr_physical_base + number + 1}))) {
-                    hard_forbidden_colors[id].insert(fpr_physical_base + number);
-                }
-            }
-            for (auto* constraints :
-                 {&forbidden_colors[id], &hard_forbidden_colors[id]}) {
-                for (const auto color : LiveSet(*constraints)) {
-                    if (color > fpr_physical_base &&
-                        (color - fpr_physical_base) % 2U != 0) {
-                        constraints->insert(color - 1U);
-                    }
+                    problem.values[id].forbidden.insert(fpr_physical_base + number);
                 }
             }
         }
 
-        auto& interference = prepared.interference;
-        interference.resize(count);
+        std::vector<LiveSet> interference(count);
         std::vector<LiveSet> affinity(count);
         std::vector<LiveSet> backedge_affinity(count);
         const Dominance dominance(
@@ -4415,7 +4297,7 @@ private:
                 return function.blocks[block].predecessors;
             });
         for (std::uint32_t id = 0; id < count; ++id) {
-            interference[id].insert(common.values[id].neighbors.begin(), common.values[id].neighbors.end());
+            interference[id].insert(problem.values[id].neighbors.begin(), problem.values[id].neighbors.end());
         }
         // A conditional branch whose own block offers nothing for its delay
         // slot and whose taken edge starts with a branch may run the first
@@ -4489,7 +4371,10 @@ private:
                         })) {
                     continue;
                 }
-                auto edge = live_in[taken->value];
+                LiveSet edge;
+                liveness.blocks[liveness.index(*taken)].in.each([&](std::size_t id) {
+                    edge.insert(static_cast<std::uint32_t>(id));
+                });
                 for (const auto& phi : function.blocks[taken->value].instructions) {
                     if (phi.opcode != Opcode::Phi) continue;
                     for (std::size_t index = 0;
@@ -4516,19 +4401,10 @@ private:
         // values share a color.
         for (const auto& block : function.blocks) {
             for (const auto& instruction : block.instructions) {
-                if (instruction.kind != machine::InstructionKind::Target ||
-                    instruction.opcode != Opcode::Reinterpret ||
-                    instruction.uses.size() != 1 ||
-                    instruction.defs.size() != 1) {
-                    continue;
-                }
+                if (!allocation_constraints(function, instruction).same_bits) continue;
                 const auto source = virtual_id(instruction.uses.front());
                 const auto target = virtual_id(instruction.defs.front());
-                if (!source || !target || *source == *target ||
-                    function.virtual_register_classes[*source] !=
-                        machine::VirtualRegisterClass::Integer ||
-                    function.virtual_register_classes[*target] !=
-                        machine::VirtualRegisterClass::Integer ||
+                if (*source == *target ||
                     interference[*source].contains(*target)) {
                     continue;
                 }
@@ -4581,22 +4457,18 @@ private:
                 }
             }
         }
-        const auto colors = [&](std::size_t cls) {
-            std::vector<machine::PhysicalRegisterId> result;
-            for (const auto candidate : file.classes[cls].order) result.push_back({candidate.first});
-            return result;
-        };
-        auto integer_colors = colors(0);
-        auto floating_colors = colors(1);
-        const bool odd_colors = odd_fpr_colors_;
+        for (std::uint32_t id = 0; id < count; ++id) {
+            auto& value = problem.values[id];
+            value.neighbors.assign(interference[id].begin(), interference[id].end());
+            value.affinities.assign(affinity[id].begin(), affinity[id].end());
+            value.backedges.assign(backedge_affinity[id].begin(), backedge_affinity[id].end());
+        }
         if (naked_) {
-            coalesce_hard_registers(function, live_in, live_out, interference,
-                                    eligible);
+            coalesce_hard_registers(function, problem);
+            std::vector<machine::PhysicalRegisterId> integer_colors, floating_colors;
             // A naked body colors temporaries only with the registers its
             // clobber contract declares and no hard-bound object owns;
             // expansions keep $at.
-            integer_colors.clear();
-            floating_colors.clear();
             for (const auto& name : entity.clobbers) {
                 const auto physical = physical_register_id(name);
                 if (!physical || physical->value <= 1 ||
@@ -4610,8 +4482,20 @@ private:
                 if (physical->value < fpr_physical_base) {
                     integer_colors.push_back(*physical);
                 } else if ((physical->value - fpr_physical_base) % 2U == 0 ||
-                           odd_colors) {
+                           odd_fpr_colors_) {
                     floating_colors.push_back(*physical);
+                }
+            }
+            for (std::uint32_t id = 0; id < count; ++id) {
+                auto& value = problem.values[id];
+                const auto& colors = function.virtual_register_classes[id] == machine::VirtualRegisterClass::Floating
+                    ? floating_colors : integer_colors;
+                const auto cls = file.class_for(function.virtual_register_classes[id], function.virtual_registers[id].bits);
+                value.candidates.clear();
+                if (cls) for (auto color : colors) {
+                    const auto first = static_cast<std::uint16_t>(color.value);
+                    if (*cls == 2 && paired_fprs(subtarget_) && first % 2U != 0) continue;
+                    value.candidates.push_back({first, static_cast<std::uint16_t>(*cls == 2 && paired_fprs(subtarget_) ? 2 : 1)});
                 }
             }
         }
@@ -4622,8 +4506,8 @@ private:
         // through a scratch register each time the copy runs.
         using CopyEnd = native::CopyEndpoint;
         using CopyMove = native::AllocationMove;
-        std::vector<std::vector<CopyMove>> copies;
-        std::vector<std::vector<std::size_t>> copies_of(count);
+        auto& copies = problem.copies;
+        auto& copies_of = problem.copies_of;
         const auto add_copy = [&](std::vector<CopyMove> moves) {
             if (moves.size() < 2) return;
             for (const auto& move : moves) {
@@ -4759,40 +4643,6 @@ private:
             for (auto& [predecessor, moves] : edges) {
                 add_copy(std::move(moves));
             }
-        }
-        // Whether `color` for `id` closes a cycle in one of its parallel
-        // copies, given the colors assigned so far.
-        file.classes[0].order.clear();
-        file.classes[1].order.clear();
-        file.classes[2].order.clear();
-        for (auto color : integer_colors) {
-            file.classes[0].order.push_back({static_cast<std::uint16_t>(color.value)});
-        }
-        for (auto color : floating_colors) {
-            const auto first = static_cast<std::uint16_t>(color.value);
-            file.classes[1].order.push_back({first});
-            if (!paired_fprs(subtarget_) || first % 2U == 0) {
-                file.classes[2].order.push_back({first,
-                    static_cast<std::uint16_t>(paired_fprs(subtarget_) ? 2 : 1)});
-            }
-        }
-        auto& problem = prepared.problem;
-        problem.live = common.live;
-        problem.values.resize(count);
-        problem.copies = std::move(copies);
-        problem.copies_of = std::move(copies_of);
-        for (std::uint32_t id = 0; id < count; ++id) {
-            auto& value = problem.values[id];
-            value.active = eligible[id];
-            value.uses = use_count[id];
-            value.neighbors.assign(interference[id].begin(), interference[id].end());
-            value.affinities.assign(affinity[id].begin(), affinity[id].end());
-            value.backedges.assign(backedge_affinity[id].begin(), backedge_affinity[id].end());
-            for (auto color : preferred_physical_colors[id]) value.endpoints.push_back(static_cast<std::uint16_t>(color.value));
-            value.forbidden = native::DenseSet(file.units.size());
-            value.call_forbidden = native::DenseSet(file.units.size());
-            for (auto unit : hard_forbidden_colors[id]) value.forbidden.insert(unit);
-            for (auto unit : forbidden_colors[id]) value.call_forbidden.insert(unit);
         }
         return prepared;
     }
@@ -4946,12 +4796,14 @@ private:
         auto& prepared = cached ? *cached : local;
         if (!prepared) prepared = build_home_allocation(function, file);
         auto& problem = prepared->problem;
-        const auto& eligible = prepared->eligible;
-        const auto& live_out = prepared->live_out;
-        const auto& forbidden_colors = prepared->forbidden;
-        const auto& hard_forbidden_colors = prepared->hard_forbidden;
-        const auto& preferred_physical_colors = prepared->preferred;
-        const auto& interference = prepared->interference;
+        if (!naked_) for (std::uint32_t id = 0; id < count; ++id) {
+            const auto cls = file.class_for(function.virtual_register_classes[id], function.virtual_registers[id].bits);
+            if (!cls) continue;
+            const auto& colors = file.classes[*cls].order;
+            std::erase_if(problem.values[id].candidates, [&](auto color) {
+                return std::find(colors.begin(), colors.end(), color) == colors.end();
+            });
+        }
         const auto& function_layout = prepared->layout;
         const auto block_count = function.blocks.size();
         const auto virtual_id = [&](const machine::Register& value) -> std::optional<std::uint32_t> {
@@ -4976,7 +4828,7 @@ private:
         };
         const auto fully_colored = [&] {
             for (std::uint32_t id = 0; id < count; ++id) {
-                if (eligible[id] &&
+                if (problem.values[id].active &&
                     !function.virtual_register_assignments[id]) {
                     return false;
                 }
@@ -5028,24 +4880,23 @@ private:
             for (const auto& block : function.blocks) {
                 if (block.id.value >= block_count) continue;
                 const auto weight = weights[block.id.value];
-                auto live = live_out[block.id.value];
+                auto live = problem.live.blocks[problem.live.index(block.id)].out;
                 LiveSet read, crossed;
                 bool later_call = false;
                 for (auto item = block.instructions.rbegin();
                      item != block.instructions.rend(); ++item) {
-                    for (const auto id : live) ++length[id];
+                    live.each([&](std::size_t id) { ++length[id]; });
                     for (const auto& definition : item->defs) {
                         if (const auto id = virtual_id(definition)) {
-                            if (live.erase(*id) == 0) ++length[*id];
+                            if (!live.contains(*id)) ++length[*id];
+                            live.erase(*id);
                         }
                     }
                     if (item->kind == machine::InstructionKind::Call) {
-                        for (const auto id : live) {
-                            if (!later_call || read.contains(id)) {
-                                splits[id] += weight;
-                            }
-                            crossed.insert(id);
-                        }
+                        live.each([&](std::size_t id) {
+                            if (!later_call || read.contains(static_cast<std::uint32_t>(id))) splits[id] += weight;
+                            crossed.insert(static_cast<std::uint32_t>(id));
+                        });
                         read.clear();
                         later_call = true;
                     }
@@ -5129,7 +4980,7 @@ private:
                 std::unordered_set<std::uint32_t> saved;
                 bool homed = false;
                 for (std::uint32_t id = 0; id < count; ++id) {
-                    if (!eligible[id]) continue;
+                    if (!problem.values[id].active) continue;
                     const auto color =
                         function.virtual_register_assignments[id];
                     if (!color) {
@@ -5137,7 +4988,10 @@ private:
                         homed = homed || capture[id];
                         continue;
                     }
-                    if (forbidden_colors[id].contains(color->value)) {
+                    const auto& candidates = problem.values[id].candidates;
+                    const auto candidate = std::find_if(candidates.begin(), candidates.end(),
+                        [&](auto entry) { return entry.first == color->value; });
+                    if (problem.needs_call_split(id, *candidate, function.virtual_registers[id].bits)) {
                         frame += splits[id];
                     }
                     if (preserved(*color)) saved.insert(color->value);
@@ -5197,7 +5051,7 @@ private:
             });
         if (can_rename_floating_result) {
             for (std::uint32_t id = 0; id < count; ++id) {
-                if (eligible[id] &&
+                if (problem.values[id].active &&
                     function.virtual_register_classes[id] ==
                         machine::VirtualRegisterClass::Floating &&
                     !function.virtual_register_assignments[id]) {
@@ -5210,10 +5064,10 @@ private:
             !register_reserved(subtarget_.target(), options_, *abi_model(function.abi), "f0")) {
             const machine::PhysicalRegisterId f0{fpr_physical_base};
             for (std::uint32_t id = 0; id < count; ++id) {
-                const auto& preferences = preferred_physical_colors[id];
+                const auto& preferences = problem.values[id].endpoints;
                 const auto old = function.virtual_register_assignments[id];
                 if (!old || *old == f0 ||
-                    std::find(preferences.begin(), preferences.end(), f0) ==
+                    std::find(preferences.begin(), preferences.end(), f0.value) ==
                         preferences.end()) {
                     continue;
                 }
@@ -5226,13 +5080,14 @@ private:
                 const bool legal = std::all_of(
                     color_class.begin(), color_class.end(),
                     [&](std::uint32_t member) {
-                        if (hard_forbidden_colors[member].contains(f0.value) ||
-                            forbidden_colors[member].contains(f0.value)) {
+                        const native::RegisterCandidate candidate{static_cast<std::uint16_t>(f0.value),
+                            static_cast<std::uint16_t>(occupies_fpr_pair(subtarget_, function.virtual_registers[member].bits) ? 2 : 1)};
+                        if (file.intersects(problem.values[member].forbidden, candidate)) {
                             return false;
                         }
                         return std::none_of(
-                            interference[member].begin(),
-                            interference[member].end(),
+                            problem.values[member].neighbors.begin(),
+                            problem.values[member].neighbors.end(),
                             [&](std::uint32_t neighbor) {
                                 return neighbor < count &&
                                     function.virtual_register_assignments[
@@ -5248,7 +5103,7 @@ private:
         // Preserve only volatile assignments that actually cross a specific
         // call. Stable colors need no traffic; volatile colors retain their
         // existing spill home for one store/reload pair around that call.
-        const auto call_live_homes = native::mark_home_call_splits(function, file, problem.live, phi_instruction);
+        const auto call_live_homes = native::mark_call_splits(function, problem);
 
         std::unordered_set<std::uint32_t> saved;
         const auto preserve_storage = [&](machine::PhysicalRegisterId physical) {
@@ -11682,7 +11537,7 @@ private:
             }
             memory.blocks.push_back(std::move(block));
         }
-        native::color_home_slots(function, memory, used, phi_instruction, false);
+        native::color_home_slots(function, memory, used, phi_instruction);
     }
 
     void verify_registers(const machine::Function& function) {
@@ -11712,7 +11567,7 @@ private:
         for (const auto& name : entity.clobbers) if (auto id = physical_register_id(name)) own.preserved_bits[id->value] = 0;
         if (naked_) std::fill(own.preserved_bits.begin(), own.preserved_bits.end(), 0);
         native::AllocationVerification verification;
-        verification.home = true;
+        verification.implicit_spills = true;
         verification.constraints = [&](const machine::Instruction& instruction) { return allocation_constraints(function, instruction); };
         verification.registerless = [&](machine::Register reg) {
             return function.virtual_register_classes[reg.id] == machine::VirtualRegisterClass::Memory && reg.mode == machine::i1;
