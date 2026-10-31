@@ -1,0 +1,173 @@
+# Copyright (C) 2026 Cross contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# The assembly of fusions.x under -fmachine-combine: the forms that compute
+# an operation together with its single-use operand, the operations that
+# keep their own instruction, and none of these forms without the option.
+# Cross as and llvm-mc encode the forms alike.
+
+foreach(required CC AS SOURCE OUTPUT)
+    if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
+        message(FATAL_ERROR "${required} must name a value")
+    endif()
+endforeach()
+file(MAKE_DIRECTORY "${OUTPUT}")
+
+function(compile name)
+    execute_process(COMMAND "${CC}" -target aarch64-none-elf -O2 -fwrapv ${ARGN} -S "${SOURCE}"
+                            -o "${OUTPUT}/${name}.s"
+                    RESULT_VARIABLE status OUTPUT_VARIABLE out ERROR_VARIABLE err)
+    if(NOT status EQUAL 0)
+        message(FATAL_ERROR "${name}: cc ${ARGN} failed\n${out}${err}")
+    endif()
+    file(READ "${OUTPUT}/${name}.s" text)
+    set(${name} "${text}" PARENT_SCOPE)
+endfunction()
+
+# The text of `function`, a static function, from its label to its .size.
+function(body text function out)
+    string(REGEX MATCH "\n[_a-z0-9]*_${function}:\n" label "${text}")
+    if(label STREQUAL "")
+        message(FATAL_ERROR "no function ${function}")
+    endif()
+    string(FIND "${text}" "${label}" begin)
+    string(SUBSTRING "${text}" ${begin} -1 rest)
+    string(FIND "${rest}" "\n.size " end)
+    string(SUBSTRING "${rest}" 0 ${end} result)
+    set(${out} "${result}" PARENT_SCOPE)
+endfunction()
+
+function(expect name function pattern)
+    body("${${name}}" ${function} text)
+    if(NOT text MATCHES "\t${pattern}")
+        message(FATAL_ERROR "${name}: ${function} lacks /${pattern}/\n${text}")
+    endif()
+endfunction()
+
+function(reject name function pattern)
+    body("${${name}}" ${function} text)
+    if(text MATCHES "\t${pattern}")
+        message(FATAL_ERROR "${name}: ${function} has /${pattern}/\n${text}")
+    endif()
+endfunction()
+
+compile(fused)
+compile(selects -fno-tree-ccp)
+compile(plain -fno-machine-combine)
+
+set(r "[wx][0-9]+")
+foreach(bits 32 64)
+    foreach(function madd madd_left madd_constant)
+        expect(fused ${function}${bits} "madd ${r}, ${r}, ${r}, ${r}\n")
+    endforeach()
+    expect(fused msub${bits} "msub ${r}, ${r}, ${r}, ${r}\n")
+    expect(fused bic${bits} "bic ${r}, ${r}, ${r}\n")
+    expect(fused bic_left${bits} "bic ${r}, ${r}, ${r}\n")
+    expect(fused orn${bits} "orn ${r}, ${r}, ${r}\n")
+    expect(fused eon${bits} "eon ${r}, ${r}, ${r}\n")
+    foreach(op add sub and or xor)
+        set(mnemonic ${op})
+        if(op STREQUAL "or")
+            set(mnemonic orr)
+        elseif(op STREQUAL "xor")
+            set(mnemonic eor)
+        endif()
+        foreach(shift lsl lsr asr)
+            expect(fused ${op}_${shift}${bits} "${mnemonic} ${r}, ${r}, ${r}, ${shift} #3\n")
+        endforeach()
+        if(NOT op STREQUAL "sub")
+            expect(fused ${op}_lsl_left${bits} "${mnemonic} ${r}, ${r}, ${r}, lsl #5\n")
+        endif()
+    endforeach()
+    expect(fused add_lsl_constant${bits} "add ${r}, ${r}, ${r}, lsl #3\n")
+    expect(fused and_lsr_constant${bits} "and ${r}, ${r}, ${r}, lsr #3\n")
+    expect(fused ubfx${bits} "ubfx ${r}, ${r}, #5, #9\n")
+    expect(fused ubfx_signed${bits} "ubfx ${r}, ${r}, #5, #9\n")
+    expect(fused ubfx_wide${bits} "ubfx ${r}, ${r}, #[0-9]+, #4\n")
+    expect(fused ubfx_shifts${bits} "ubfx ${r}, ${r}, #4, #")
+    expect(fused sbfx${bits} "sbfx ${r}, ${r}, #4, #")
+    expect(fused sbfx_equal${bits} "sbfx ${r}, ${r}, #0, #")
+    foreach(function tst tst_eq tst_constant)
+        expect(fused ${function}${bits} "tst ${r}, ${r}\n")
+    endforeach()
+    expect(fused tst_imm${bits} "tst ${r}, #0x")
+    expect(fused tst_imm_left${bits} "tst ${r}, #0x")
+    foreach(function cmn cmn_ne cmn_neg cmn_neg_left)
+        expect(fused ${function}${bits} "cmn ${r}, ${r}\n")
+    endforeach()
+    foreach(function csinc csinc_true csinc_both)
+        expect(fused ${function}${bits} "csinc ${r}, ${r}, ${r}, [a-z]+\n")
+    endforeach()
+    foreach(function cinc cinc_false cinc_constant cinc_constant_false)
+        expect(fused ${function}${bits} "cinc ${r}, ${r}, [a-z]+\n")
+    endforeach()
+    # A comparison's zero extension and its negation, as constant propagation
+    # leaves the selects of 1 or -1 and 0, and those selects themselves.
+    expect(fused cset_select${bits} "cset ${r}, [a-z]+\n\tret")
+    expect(fused csetm${bits} "csetm ${r}, [a-z]+\n")
+    expect(fused csetm_false${bits} "csetm ${r}, [a-z]+\n")
+    expect(selects csetm${bits} "csetm ${r}, [a-z]+\n")
+    expect(selects csetm_false${bits} "csetm ${r}, [a-z]+\n")
+    expect(selects cset_select${bits} "cset ${r}, [a-z]+\n")
+    # Operations that keep their own instruction: a shift under an immediate
+    # addend, a shift as the minuend, copies of the sign under the mask, and
+    # a negation in an ordered comparison.
+    reject(fused add_lsl_immediate${bits} "add [^\n]*, lsl")
+    reject(fused sub_lsl_left${bits} "sub [^\n]*, lsl")
+    reject(fused and_sign${bits} "ubfx")
+    reject(fused cmp_neg${bits} "cmn")
+    reject(fused cmp_neg_signed${bits} "cmn")
+    # Without -fmachine-combine.
+    expect(plain madd${bits} "mul ")
+    expect(plain add_lsl${bits} "lsl ")
+    expect(plain bic${bits} "mvn ")
+    expect(plain ubfx${bits} "lsr ")
+    expect(plain tst${bits} "and ")
+    expect(plain cmn_neg${bits} "neg ")
+    expect(plain cinc${bits} "csel ")
+    expect(plain csetm${bits} "neg ")
+endforeach()
+# Narrow operations, which compute in w registers.
+expect(fused madd8 "madd w[0-9]+, w[0-9]+, w[0-9]+, w[0-9]+\n")
+expect(fused add_lsl16 "add w[0-9]+, w[0-9]+, w[0-9]+, lsl #3\n")
+expect(fused tst_imm8 "tst w[0-9]+, #0x30\n")
+expect(fused tst_zero8 "tst w[0-9]+, #0xff\n")
+expect(fused tst_zero_signed16 "tst w[0-9]+, #0xffff\n")
+expect(fused sbfx_narrow_shift8 "sbfx w[0-9]+, w[0-9]+, #3, #5\n")
+expect(fused ubfx_narrow_shift16 "ubfx w[0-9]+, w[0-9]+, #11, #5\n")
+expect(fused ubfx_extend32 "ubfx x[0-9]+, x[0-9]+, #7, #25\n")
+expect(fused sbfx_extend32 "sbfx x[0-9]+, x[0-9]+, #7, #25\n")
+expect(fused csinc8 "csinc w[0-9]+, w[0-9]+, w[0-9]+, [a-z]+\n")
+# Operands with another use, in another block, or across a call.
+reject(fused shift_twice32 "add [^\n]*, lsl")
+reject(fused madd_call32 "madd")
+reject(fused madd_join32 "madd")
+reject(fused tst_join32 "tst")
+reject(fused csetm_call32 "csetm")
+reject(fused lsr_extend_far32 "ubfx")
+
+# Cross as and llvm-mc encode the forms alike.
+find_program(PYTHON NAMES python3 python)
+find_program(LLVM_MC NAMES llvm-mc)
+foreach(name fused selects plain)
+    execute_process(COMMAND "${AS}" -target aarch64-none-elf "${OUTPUT}/${name}.s"
+                            -o "${OUTPUT}/${name}.o"
+                    RESULT_VARIABLE status ERROR_VARIABLE err)
+    if(NOT status EQUAL 0)
+        message(FATAL_ERROR "as rejected the ${name} assembly\n${err}")
+    endif()
+    if(PYTHON AND LLVM_MC)
+        execute_process(COMMAND "${LLVM_MC}" --triple=aarch64 --filetype=obj "${OUTPUT}/${name}.s"
+                                -o "${OUTPUT}/${name}.mc.o"
+                        RESULT_VARIABLE status ERROR_VARIABLE err)
+        if(NOT status EQUAL 0)
+            message(FATAL_ERROR "llvm-mc rejected the ${name} assembly\n${err}")
+        endif()
+        execute_process(COMMAND "${PYTHON}" "${CMAKE_CURRENT_LIST_DIR}/../assembler/compare.py"
+                                "${OUTPUT}/${name}.o" "${OUTPUT}/${name}.mc.o"
+                        RESULT_VARIABLE status OUTPUT_VARIABLE differences)
+        if(NOT status EQUAL 0)
+            message(FATAL_ERROR "as and llvm-mc objects of ${name} differ:\n${differences}")
+        endif()
+    endif()
+endforeach()

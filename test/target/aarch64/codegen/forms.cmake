@@ -75,7 +75,7 @@ expect(O2 bitmask_constant "orr x${r}, xzr, #0xff00ff00ff00ff\n")
 # Comparisons and selects.
 expect(O2 compare_negative "cmn w${r}, #5\n\tcset w${r}, eq\n")
 expect(O2 select_less "cmp w${r}, w${r}\n.*csel w${r}, w${r}, w${r}, lo\n")
-expect(O2 shifts "lsl w${r}, w${r}, #3\n")
+expect(O2 shifts "eor w${r}, w${r}, w${r}, lsl #3\n")
 expect(O2 shifts "lsrv w${r}, w${r}, w${r}\n")
 expect(O2 extend "sxth x${r}, w${r}\n")
 # Globals: a page and its low 12 bits, or the GOT for a preemptible

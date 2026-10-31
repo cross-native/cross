@@ -895,6 +895,18 @@ and `cc -c` assembles it with `as`. Code generation covers:
   registers and on the stack, also as the pieces that a model splits a
   value into.
 
+With `-fmachine-combine`, an operation and an operand of its block that only
+it reads, with no call between them, become one instruction: a multiply
+added or subtracted (`madd`, `msub`); a shift by a constant as the second
+operand of `add`, `sub`, `and`, `orr`, and `eor`; a complement as the second
+operand of `and`, `orr`, and `eor` (`bic`, `orn`, `eon`); an `and`, a sum, or
+an extension compared for equality with zero, and a negation compared for
+equality (`tst`, `cmn`); a field of a right shift, cut by a contiguous low
+mask, or taken from a left shift or an extension (`ubfx`, `sbfx`); and
+selects of constants that differ by one or of 0 and -1, of a value and an
+increment, or as a comparison's zero extension and its negation (`cset`,
+`csetm`, `cinc`, `csinc`).
+
 A function with frame storage or calls keeps a frame record (`stp x29, x30`
 and `mov x29, sp`) and a 16-byte aligned stack, and saves the registers that
 its ABI preserves and its code changes, such as `x19` and `x20` when it

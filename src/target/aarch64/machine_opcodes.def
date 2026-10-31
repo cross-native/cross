@@ -18,7 +18,9 @@ X(AddLow, "aarch64.add.low")
 X(AdrpGot, "aarch64.adrp.got")
 X(LoadGot, "aarch64.load.got")
 X(Adr, "aarch64.adr")
-// Integer operations on w or x registers by the mode of their result.
+// Integer operations on w or x registers by the mode of their result. Add,
+// sub, and, orr, eor, bic, orn, and eon may shift their second register:
+// their immediates are then the shift's kind (lsl, lsr, asr) and amount.
 X(Add, "aarch64.add")
 X(AddImmediate, "aarch64.add.immediate")
 X(AddShifted, "aarch64.add.shifted")
@@ -36,6 +38,9 @@ X(Orr, "aarch64.orr")
 X(OrrImmediate, "aarch64.orr.immediate")
 X(Eor, "aarch64.eor")
 X(EorImmediate, "aarch64.eor.immediate")
+X(Bic, "aarch64.bic")
+X(Orn, "aarch64.orn")
+X(Eon, "aarch64.eon")
 X(Mvn, "aarch64.mvn")
 X(Lslv, "aarch64.lslv")
 X(Lsrv, "aarch64.lsrv")
@@ -45,6 +50,9 @@ X(LsrImmediate, "aarch64.lsr.immediate")
 X(AsrImmediate, "aarch64.asr.immediate")
 X(Rorv, "aarch64.rorv")
 X(RorImmediate, "aarch64.ror.immediate")
+// A field of the register: its lsb and width.
+X(Ubfx, "aarch64.ubfx")
+X(Sbfx, "aarch64.sbfx")
 X(Clz, "aarch64.clz")
 X(Rbit, "aarch64.rbit")
 X(Rev, "aarch64.rev")
@@ -56,13 +64,18 @@ X(Uxtb, "aarch64.uxtb")
 X(Uxth, "aarch64.uxth")
 // mov wd, wn: the low word, zero-extended into the x register.
 X(Uxtw, "aarch64.uxtw")
-// Comparisons write the flags; cset and csel read them.
+// Comparisons write the flags; the conditional selects and sets read them.
 X(Cmp, "aarch64.cmp")
 X(CmpImmediate, "aarch64.cmp.immediate")
+X(Cmn, "aarch64.cmn")
 X(CmnImmediate, "aarch64.cmn.immediate")
+X(Tst, "aarch64.tst")
 X(TstImmediate, "aarch64.tst.immediate")
 X(Cset, "aarch64.cset")
+X(Csetm, "aarch64.csetm")
 X(Csel, "aarch64.csel")
+X(Csinc, "aarch64.csinc")
+X(Cinc, "aarch64.cinc")
 // Loads by access width and extension, and stores by width. Their address
 // is a frame slot, a base and an offset, a base and a shifted index, or a
 // base and the low 12 bits of a symbol.

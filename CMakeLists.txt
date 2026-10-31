@@ -3857,6 +3857,45 @@ if(BUILD_TESTING)
                 -P "${aarch64_codegen}/forms.cmake")
     set_tests_properties(cross_aarch64_codegen_forms PROPERTIES
         LABELS "check.compile;arch.aarch64;backend.native;feature.codegen;feature.abi;feature.frame;feature.assembler;feature.pic;feature.debug;opt.O0;opt.O2")
+    # Instructions that compute an operation with its single-use operand
+    # (-fmachine-combine), at every width: their forms, and their results
+    # with the option, without it, and without the passes and fusions that
+    # shape their operands.
+    add_test(NAME cross_aarch64_codegen_fusion_forms
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DAS=$<TARGET_FILE:cross_as>
+                -DSOURCE=${aarch64_codegen}/fusions.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/fusion-forms
+                -P "${aarch64_codegen}/fusions.cmake")
+    set_tests_properties(cross_aarch64_codegen_fusion_forms PROPERTIES
+        LABELS "check.compile;arch.aarch64;backend.native;feature.codegen;feature.optimization;feature.assembler;opt.O2")
+    foreach(fusion_variant O0 O0-machine-combine Og O2 O2-no-machine-combine O2-no-ccp
+                           O2-no-compare-fusion Os)
+        string(REGEX MATCH "^O[0-9gs]" fusion_level "${fusion_variant}")
+        set(fusion_flags "-fwrapv -fcheck-machine-writes")
+        if(fusion_variant STREQUAL "O0-machine-combine")
+            string(APPEND fusion_flags " -fmachine-combine")
+        elseif(fusion_variant STREQUAL "O2-no-machine-combine")
+            string(APPEND fusion_flags " -fno-machine-combine")
+        elseif(fusion_variant STREQUAL "O2-no-ccp")
+            string(APPEND fusion_flags " -fno-tree-ccp")
+        elseif(fusion_variant STREQUAL "O2-no-compare-fusion")
+            string(APPEND fusion_flags " -fno-compare-select-fusion -fno-compare-branch-fusion")
+        endif()
+        add_test(NAME cross_aarch64_codegen_fusions_${fusion_variant}
+            COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc>
+                    -DAS=$<TARGET_FILE:cross_as>
+                    -DLD=$<TARGET_FILE:cross_ld>
+                    -DSOURCE=${aarch64_codegen}/fusions.x
+                    -DOPT_LEVEL=-${fusion_level}
+                    "-DFLAGS=${fusion_flags}"
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/fusions-${fusion_variant}
+                    -P "${aarch64_codegen}/runtime.cmake")
+        set_tests_properties(cross_aarch64_codegen_fusions_${fusion_variant} PROPERTIES
+            LABELS "check.runtime;arch.aarch64;backend.native;feature.codegen;feature.optimization;endian.little;opt.${fusion_level}")
+    endforeach()
     add_test(NAME cross_aarch64_codegen_errors
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>

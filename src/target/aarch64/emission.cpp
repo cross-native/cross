@@ -168,10 +168,11 @@ private:
         };
         constexpr std::string_view first_def[] = {
             "mov", "movz", "movn", "movk", "adr", "adrp", "add", "sub", "neg", "mul", "madd", "msub",
-            "sdiv", "udiv", "and", "orr", "eor", "mvn", "lsl", "lsr", "asr", "lslv", "lsrv", "asrv",
-            "ror", "rorv", "clz", "rbit", "rev", "rev16", "sxtb", "sxth", "sxtw", "uxtb", "uxth",
-            "cset", "csel", "ldr", "ldrb", "ldrsb", "ldrh", "ldrsh", "ldrsw", "ldur", "ldurb",
-            "ldursb", "ldurh", "ldursh", "ldursw"};
+            "sdiv", "udiv", "and", "orr", "eor", "bic", "orn", "eon", "mvn", "lsl", "lsr", "asr",
+            "lslv", "lsrv", "asrv", "ror", "rorv", "ubfx", "sbfx", "clz", "rbit", "rev", "rev16",
+            "sxtb", "sxth", "sxtw", "uxtb", "uxth", "cset", "csetm", "csel", "csinc", "cinc", "ldr",
+            "ldrb", "ldrsb", "ldrh", "ldrsh", "ldrsw", "ldur", "ldurb", "ldursb", "ldurh", "ldursh",
+            "ldursw"};
         constexpr std::string_view no_def[] = {"str", "strb", "strh", "stur", "sturb", "sturh", "stp", "ret", "b", "br", "brk", "nop"};
         if (std::find(std::begin(first_def), std::end(first_def), mnemonic) != std::end(first_def) || mnemonic == "ldp") {
             if (auto unit = reg_at(end + 1)) actual.insert(*unit);
@@ -294,9 +295,15 @@ private:
         const auto operand = [&](std::size_t index, unsigned bits) {
             return name(register_at(instruction, index), bits);
         };
+        // Two registers, the second shifted when a kind and an amount follow.
         const auto three = [&](std::string_view mnemonic) {
+            static constexpr std::string_view shifts[] = {"lsl", "lsr", "asr"};
             line(std::string(mnemonic) + ' ' + def(width) + ", " + operand(0, width) + ", " +
-                 operand(1, width));
+                 operand(1, width) +
+                 (instruction.operands.size() > 2
+                      ? ", " + std::string(shifts[immediate_at(instruction, 2)]) + " #" +
+                            std::to_string(immediate_at(instruction, 3))
+                      : std::string{}));
         };
         const auto with_immediate = [&](std::string_view mnemonic, bool logical) {
             const auto value = immediate_at(instruction, 1) & low_mask(width);
@@ -349,6 +356,9 @@ private:
         case Opcode::And: three("and"); return;
         case Opcode::Orr: three("orr"); return;
         case Opcode::Eor: three("eor"); return;
+        case Opcode::Bic: three("bic"); return;
+        case Opcode::Orn: three("orn"); return;
+        case Opcode::Eon: three("eon"); return;
         case Opcode::Lslv: three("lslv"); return;
         case Opcode::Lsrv: three("lsrv"); return;
         case Opcode::Asrv: three("asrv"); return;
@@ -371,6 +381,12 @@ private:
             return;
         }
         case Opcode::Rev16: two("rev16", 32, 32); return;
+        case Opcode::Ubfx:
+        case Opcode::Sbfx:
+            line(std::string(opcode == Opcode::Ubfx ? "ubfx " : "sbfx ") + def(width) + ", " +
+                 operand(0, width) + ", #" + std::to_string(immediate_at(instruction, 1)) + ", #" +
+                 std::to_string(immediate_at(instruction, 2)));
+            return;
         case Opcode::LsrImmediate: with_immediate("lsr", false); return;
         case Opcode::AsrImmediate: with_immediate("asr", false); return;
         case Opcode::AddShifted: {
@@ -392,9 +408,12 @@ private:
         case Opcode::Uxtb: two("uxtb", 32, 32); return;
         case Opcode::Uxth: two("uxth", 32, 32); return;
         case Opcode::Uxtw: two("mov", 32, 32); return;
-        case Opcode::Cmp: {
+        case Opcode::Cmp:
+        case Opcode::Cmn:
+        case Opcode::Tst: {
             const auto bits = register_at(instruction, 0).mode.bits > 32 ? 64U : 32U;
-            line("cmp " + operand(0, bits) + ", " + operand(1, bits));
+            line(std::string(opcode == Opcode::Cmp ? "cmp " : opcode == Opcode::Cmn ? "cmn " : "tst ") +
+                 operand(0, bits) + ", " + operand(1, bits));
             return;
         }
         case Opcode::CmpImmediate:
@@ -404,13 +423,20 @@ private:
                  operand(0, bits) + ", #" + std::to_string(immediate_at(instruction, 1)));
             return;
         }
-        case Opcode::TstImmediate:
-            line("tst " + operand(0, 32) + ", #" + hex(immediate_at(instruction, 1)));
+        case Opcode::TstImmediate: {
+            const auto bits = register_at(instruction, 0).mode.bits > 32 ? 64U : 32U;
+            line("tst " + operand(0, bits) + ", #" + hex(immediate_at(instruction, 1)));
             return;
+        }
         case Opcode::Cset: line("cset " + def(width) + ", " + condition(0)); return;
+        case Opcode::Csetm: line("csetm " + def(width) + ", " + condition(0)); return;
+        case Opcode::Cinc:
+            line("cinc " + def(width) + ", " + operand(0, width) + ", " + condition(1));
+            return;
         case Opcode::Csel:
-            line("csel " + def(width) + ", " + operand(0, width) + ", " + operand(1, width) +
-                 ", " + condition(2));
+        case Opcode::Csinc:
+            line(std::string(opcode == Opcode::Csel ? "csel " : "csinc ") + def(width) + ", " +
+                 operand(0, width) + ", " + operand(1, width) + ", " + condition(2));
             return;
         case Opcode::LoadU8: memory(instruction, "ldrb", "ldurb", def(32), 0, 1); return;
         case Opcode::LoadS8: memory(instruction, "ldrsb", "ldursb", def(width), 0, 1); return;

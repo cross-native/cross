@@ -46,6 +46,15 @@ X(Eor, "eor",
   "rd:w, rn:w, rm:w, shift:shift32_ror=0 | reads=rn,rm writes=rd",
   "rd:xsp, rn:x, imm:bitmask64 | reads=rn writes=rd",
   "rd:wsp, rn:w, imm:bitmask32 | reads=rn writes=rd")
+X(Bic, "bic",
+  "rd:x, rn:x, rm:x, shift:shift64_ror=0 | reads=rn,rm writes=rd",
+  "rd:w, rn:w, rm:w, shift:shift32_ror=0 | reads=rn,rm writes=rd")
+X(Orn, "orn",
+  "rd:x, rn:x, rm:x, shift:shift64_ror=0 | reads=rn,rm writes=rd",
+  "rd:w, rn:w, rm:w, shift:shift32_ror=0 | reads=rn,rm writes=rd")
+X(Eon, "eon",
+  "rd:x, rn:x, rm:x, shift:shift64_ror=0 | reads=rn,rm writes=rd",
+  "rd:w, rn:w, rm:w, shift:shift32_ror=0 | reads=rn,rm writes=rd")
 X(Mvn, "mvn",
   "rd:x, rm:x, shift:shift64_ror=0 | reads=rm writes=rd",
   "rd:w, rm:w, shift:shift32_ror=0 | reads=rm writes=rd")
@@ -73,6 +82,12 @@ X(Rorv, "rorv",
 X(Ror, "ror",
   "rd:x, rn:x, shift:0..63 | reads=rn writes=rd",
   "rd:w, rn:w, shift:0..31 | reads=rn writes=rd")
+X(Ubfx, "ubfx",
+  "rd:x, rn:x, lsb:0..63, width:1..64 | reads=rn writes=rd",
+  "rd:w, rn:w, lsb:0..31, width:1..32 | reads=rn writes=rd")
+X(Sbfx, "sbfx",
+  "rd:x, rn:x, lsb:0..63, width:1..64 | reads=rn writes=rd",
+  "rd:w, rn:w, lsb:0..31, width:1..32 | reads=rn writes=rd")
 X(Clz, "clz",
   "rd:x, rn:x | reads=rn writes=rd",
   "rd:w, rn:w | reads=rn writes=rd")
@@ -115,9 +130,14 @@ X(Cmp, "cmp",
   "rn:xsp, imm:uimm12_lsl12 | reads=rn writes=nzcv",
   "rn:wsp, imm:uimm12_lsl12 | reads=rn writes=nzcv")
 X(Cmn, "cmn",
+  "rn:x, rm:x, shift:shift64=0 | reads=rn,rm writes=nzcv",
+  "rn:w, rm:w, shift:shift32=0 | reads=rn,rm writes=nzcv",
   "rn:xsp, imm:uimm12_lsl12 | reads=rn writes=nzcv",
   "rn:wsp, imm:uimm12_lsl12 | reads=rn writes=nzcv")
 X(Tst, "tst",
+  "rn:x, rm:x, shift:shift64_ror=0 | reads=rn,rm writes=nzcv",
+  "rn:w, rm:w, shift:shift32_ror=0 | reads=rn,rm writes=nzcv",
+  "rn:x, imm:bitmask64 | reads=rn writes=nzcv",
   "rn:w, imm:bitmask32 | reads=rn writes=nzcv")
 X(Cset, "cset",
   "rd:x, cond:cond_inverted | reads=nzcv writes=rd",
@@ -125,6 +145,15 @@ X(Cset, "cset",
 X(Csel, "csel",
   "rd:x, rn:x, rm:x, cond:cond | reads=rn,rm,nzcv writes=rd",
   "rd:w, rn:w, rm:w, cond:cond | reads=rn,rm,nzcv writes=rd")
+X(Csinc, "csinc",
+  "rd:x, rn:x, rm:x, cond:cond | reads=rn,rm,nzcv writes=rd",
+  "rd:w, rn:w, rm:w, cond:cond | reads=rn,rm,nzcv writes=rd")
+X(Cinc, "cinc",
+  "rd:x, rn:x, cond:cond_inverted | reads=rn,nzcv writes=rd",
+  "rd:w, rn:w, cond:cond_inverted | reads=rn,nzcv writes=rd")
+X(Csetm, "csetm",
+  "rd:x, cond:cond_inverted | reads=nzcv writes=rd",
+  "rd:w, cond:cond_inverted | reads=nzcv writes=rd")
 X(Ldrb, "ldrb",
   "rt:w, address:mem8 | reads=memory writes=rt",
   "rt:w, address:mem8_reg | reads=memory writes=rt")

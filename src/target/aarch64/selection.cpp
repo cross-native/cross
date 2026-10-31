@@ -209,6 +209,7 @@ public:
         capture_result_addresses();
         create_registers();
         find_fused_comparisons();
+        find_folds();
         for (const auto& block : source.blocks) lower_block(block);
         for (const auto& label : source.labels) {
             function.labels.push_back({label.label, {label.block.value}});
@@ -801,7 +802,8 @@ private:
     }
 
     // Comparisons whose only use is a select or branch of their own block
-    // are emitted with it.
+    // are emitted with it; find_folds adds those that a zero extension, or
+    // the negation of one, sets as cset or csetm.
     void find_fused_comparisons() {
         fused_.clear();
         const auto fusable = [&](mir::ValueId condition, std::uint32_t block) {
@@ -839,6 +841,280 @@ private:
         return block;
     }
 
+    // --- Folded operands ---
+
+    // Single-use operations that their user's instruction computes too
+    // (-fmachine-combine): a multiply that madd or msub adds, a shift by a
+    // constant of a shifted register, a not that bic, orn, or eon applies,
+    // an and or a sum that tst or cmn compares with zero, a negation that
+    // cmn compares with, a shift that ubfx or sbfx extracts a field with,
+    // an increment that csinc selects, and the zero extension of a
+    // comparison whose negation csetm sets. Users claim operands from the
+    // end of a block, so an operation that a user absorbs absorbs nothing.
+    void find_folds() {
+        folded_.clear();
+        calls_.assign(source_->values.size(), 0);
+        if (!options_.machine_combine) return;
+        for (const auto& block : source_->blocks) {
+            // The calls before each value; a fused comparison counts those
+            // before its select or branch.
+            std::uint32_t calls = 0;
+            for (const auto id : block.values) {
+                const auto& item = value(id);
+                calls_[id.value] = calls;
+                if (item.kind == mir::ValueKind::Select && fused_.contains(item.operands[0].value)) {
+                    calls_[item.operands[0].value] = calls;
+                }
+                if (item.kind == mir::ValueKind::Call) ++calls;
+            }
+            if (block.terminator.value && fused_.contains(block.terminator.value->value)) {
+                calls_[block.terminator.value->value] = calls;
+            }
+            for (auto at = block.values.rbegin(); at != block.values.rend(); ++at) {
+                if (folded_.contains(at->value)) continue;
+                const auto& item = value(*at);
+                if (const auto operand = folded_operand(item)) folded_.insert(operand->value);
+                // A comparison that cset sets as its zero extension, or that
+                // csetm sets as the negation of that.
+                auto extension = *at;
+                if (unary_is(*at, mir::UnaryOperation::Negate)) extension = item.operands[0];
+                const auto& cast = value(extension);
+                if (cast.kind != mir::ValueKind::Cast || cast.cast != mir::CastOperation::ZeroExtend ||
+                    !registers_[at->value] || (extension != *at && !foldable(extension, item)) ||
+                    !compared(cast.operands[0], item)) {
+                    continue;
+                }
+                if (extension != *at) folded_.insert(extension.value);
+                fused_.insert(cast.operands[0].value);
+            }
+        }
+    }
+
+    // Whether the instruction of `user` may compute `id` too: an integer
+    // operation of its block that only it reads, with no call between them,
+    // across which the operation's operands would stay live in its place.
+    bool foldable(mir::ValueId id, const mir::ManagedValue& user) {
+        const auto& item = value(id);
+        return options_.machine_combine &&
+               (item.kind == mir::ValueKind::Binary || item.kind == mir::ValueKind::Unary ||
+                item.kind == mir::ValueKind::Cast) &&
+               uses_[id.value] == 1 && registers_[id.value] && block_of(id) == block_of(user.id) &&
+               calls_[id.value] == calls_[user.id.value] &&
+               std::all_of(item.operands.begin(), item.operands.end(),
+                           [&](mir::ValueId operand) { return held(operand); });
+    }
+
+    // Whether `id` is a comparison of scalars that `user` may emit.
+    bool compared(mir::ValueId id, const mir::ManagedValue& user) {
+        const auto& compare = value(id);
+        return compare.kind == mir::ValueKind::Binary && comparison_condition(compare.binary) &&
+               is_general_scalar(hir_, value(compare.operands[0]).type) && foldable(id, user);
+    }
+
+    bool binary_is(mir::ValueId id, mir::BinaryOperation operation) const {
+        return value(id).kind == mir::ValueKind::Binary && value(id).binary == operation;
+    }
+
+    bool unary_is(mir::ValueId id, mir::UnaryOperation operation) const {
+        return value(id).kind == mir::ValueKind::Unary && value(id).unary == operation;
+    }
+
+    // The operands of a binary operation; a commutative one takes a constant
+    // second.
+    std::pair<mir::ValueId, mir::ValueId> ordered_operands(const mir::ManagedValue& item) const {
+        using mir::BinaryOperation;
+        auto left = item.operands[0];
+        auto right = item.operands[1];
+        const bool commutative =
+            item.binary == BinaryOperation::Add || item.binary == BinaryOperation::Multiply ||
+            item.binary == BinaryOperation::BitAnd || item.binary == BinaryOperation::BitOr ||
+            item.binary == BinaryOperation::BitXor;
+        if (commutative && constant_of(left) && !constant_of(right)) std::swap(left, right);
+        return {left, right};
+    }
+
+    // A shift by a constant below the operation width: its kind, in the
+    // order of a shifted register's encoding, and its amount.
+    enum class ShiftKind : std::uint8_t { Lsl, Lsr, Asr };
+    struct Shift {
+        ShiftKind kind{};
+        unsigned amount{};
+    };
+
+    std::optional<Shift> constant_shift(mir::ValueId id) const {
+        using mir::BinaryOperation;
+        const auto& item = value(id);
+        if (item.kind != mir::ValueKind::Binary) return std::nullopt;
+        const auto count = constant_of(item.operands[1]);
+        if (!count || *count >= operation_bits(bits_of(id))) return std::nullopt;
+        const auto amount = static_cast<unsigned>(*count);
+        switch (item.binary) {
+        case BinaryOperation::ShiftLeft: return Shift{ShiftKind::Lsl, amount};
+        case BinaryOperation::ShiftRightLogical: return Shift{ShiftKind::Lsr, amount};
+        case BinaryOperation::ShiftRightArithmetic: return Shift{ShiftKind::Asr, amount};
+        default: return std::nullopt;
+        }
+    }
+
+    // The value that `id`, an increment by one, adds to.
+    std::optional<mir::ValueId> increment_source(mir::ValueId id) const {
+        if (!binary_is(id, mir::BinaryOperation::Add)) return std::nullopt;
+        const auto [source, one] = ordered_operands(value(id));
+        const auto known = constant_of(one);
+        if (!known || constant_of(source) || (*known & low_mask(bits_of(id))) != 1) {
+            return std::nullopt;
+        }
+        return source;
+    }
+
+    // A field that ubfx, or sbfx with `sign`, extracts: the register, lsb,
+    // and width.
+    struct Field {
+        mir::ValueId source;
+        unsigned lsb{};
+        unsigned width{};
+        bool sign{};
+    };
+
+    // The field that `user`, an and with `mask`, keeps of `shift`, a right
+    // shift by a constant, when the mask is contiguous from bit 0 and keeps
+    // no bit that an arithmetic shift copies from the sign.
+    std::optional<Field> masked_field(mir::ValueId shift, std::uint64_t mask,
+                                      const mir::ManagedValue& user) {
+        const auto bits = bits_of(user.id);
+        const auto found = constant_shift(shift);
+        mask &= low_mask(bits);
+        if (!found || found->kind == ShiftKind::Lsl || found->amount >= bits || mask == 0 ||
+            (mask & (mask + 1U)) != 0 || !foldable(shift, user)) {
+            return std::nullopt;
+        }
+        auto width = static_cast<unsigned>(std::countr_one(mask));
+        if (found->kind == ShiftKind::Lsr) {
+            width = std::min(width, bits - found->amount);
+        } else if (found->amount + width > bits) {
+            return std::nullopt;
+        }
+        return Field{value(shift).operands[0], found->amount, width};
+    }
+
+    // The field that `item`, a right shift by a constant, extracts of the
+    // operand of a left shift by a constant no greater, or of an extension
+    // of fewer bits than the amount: its zero extension, or for an
+    // arithmetic shift its sign extension.
+    std::optional<Field> shifted_field(const mir::ManagedValue& item) {
+        const auto bits = bits_of(item.id);
+        const auto right = constant_of(item.operands[1]);
+        const auto inner = item.operands[0];
+        const bool arithmetic = item.binary == mir::BinaryOperation::ShiftRightArithmetic;
+        if (!right || *right >= bits || !foldable(inner, item)) return std::nullopt;
+        const auto amount = static_cast<unsigned>(*right);
+        const auto& source = value(inner);
+        if (source.kind == mir::ValueKind::Cast) {
+            const auto from = bits_of(source.operands[0]);
+            const bool sign = source.cast == mir::CastOperation::SignExtend;
+            if ((!sign && source.cast != mir::CastOperation::ZeroExtend) || (sign && !arithmetic) ||
+                amount >= from) {
+                return std::nullopt;
+            }
+            return Field{source.operands[0], amount, from - amount, sign};
+        }
+        const auto left = constant_shift(inner);
+        if (!left || left->kind != ShiftKind::Lsl || left->amount > amount) return std::nullopt;
+        return Field{source.operands[0], amount - left->amount, bits - amount, arithmetic};
+    }
+
+    // The and, extension, or sum that tst or cmn compares with zero, or the
+    // negation that cmn compares with, in an equality comparison: they set
+    // the zero flag as the comparison would, but not the carry and overflow
+    // flags. Of a narrow value, tst compares only an and with a constant.
+    std::optional<mir::ValueId> compared_operand(const mir::ManagedValue& compare) {
+        using mir::BinaryOperation;
+        if (compare.binary != BinaryOperation::Equal && compare.binary != BinaryOperation::NotEqual) {
+            return std::nullopt;
+        }
+        auto left = compare.operands[0];
+        auto right = compare.operands[1];
+        if (constant_of(left) && !constant_of(right)) std::swap(left, right);
+        const auto bits = bits_of(left);
+        if (const auto known = constant_of(right)) {
+            const auto& inner = value(left);
+            if ((*known & low_mask(bits)) != 0 || !foldable(left, compare)) return std::nullopt;
+            if (inner.kind == mir::ValueKind::Cast) {
+                if (inner.cast == mir::CastOperation::ZeroExtend ||
+                    inner.cast == mir::CastOperation::SignExtend) {
+                    return left;
+                }
+                return std::nullopt;
+            }
+            const bool sum = binary_is(left, BinaryOperation::Add);
+            if (!sum && !binary_is(left, BinaryOperation::BitAnd)) return std::nullopt;
+            const auto mask = constant_of(ordered_operands(inner).second);
+            if (sum ? bits >= 32 && !mask
+                    : bits >= 32 || (mask && logical_immediate(*mask & low_mask(bits), 32))) {
+                return left;
+            }
+            return std::nullopt;
+        }
+        if (bits < 32) return std::nullopt;
+        for (const auto side : {right, left}) {
+            if (unary_is(side, mir::UnaryOperation::Negate) && foldable(side, compare)) return side;
+        }
+        return std::nullopt;
+    }
+
+    // The operand that the instruction of `item` computes too, if any.
+    std::optional<mir::ValueId> folded_operand(const mir::ManagedValue& item) {
+        using mir::BinaryOperation;
+        if (!registers_[item.id.value]) return std::nullopt;
+        if (item.kind == mir::ValueKind::Select) {
+            for (const auto arm : {item.operands[2], item.operands[1]}) {
+                if (increment_source(arm) && foldable(arm, item)) return arm;
+            }
+            return std::nullopt;
+        }
+        if (item.kind != mir::ValueKind::Binary) return std::nullopt;
+        if (comparison_condition(item.binary)) return compared_operand(item);
+        const auto [left, right] = ordered_operands(item);
+        const auto known = constant_of(right);
+        const auto width = operation_bits(bits_of(item.id));
+        switch (item.binary) {
+        case BinaryOperation::Add:
+        case BinaryOperation::Subtract:
+            // An immediate addend keeps the shift or multiply on its own.
+            if (known && (arithmetic_immediate(*known & low_mask(width)) ||
+                          arithmetic_immediate((~*known + 1U) & low_mask(width)))) {
+                return std::nullopt;
+            }
+            for (const auto side : {right, left}) {
+                if (side == left && item.binary == BinaryOperation::Subtract) break;
+                if ((binary_is(side, BinaryOperation::Multiply) || constant_shift(side)) &&
+                    foldable(side, item)) {
+                    return side;
+                }
+            }
+            return std::nullopt;
+        case BinaryOperation::BitAnd:
+        case BinaryOperation::BitOr:
+        case BinaryOperation::BitXor:
+            if (item.binary == BinaryOperation::BitAnd && known && masked_field(left, *known, item)) {
+                return left;
+            }
+            if (known && logical_immediate(*known & low_mask(width), width)) return std::nullopt;
+            for (const auto side : {right, left}) {
+                if ((unary_is(side, mir::UnaryOperation::BitNot) || constant_shift(side)) &&
+                    foldable(side, item)) {
+                    return side;
+                }
+            }
+            return std::nullopt;
+        case BinaryOperation::ShiftRightLogical:
+        case BinaryOperation::ShiftRightArithmetic:
+            if (shifted_field(item)) return left;
+            return std::nullopt;
+        default: return std::nullopt;
+        }
+    }
+
     // --- Blocks ---
 
     void lower_block(const mir::ManagedBlock& block) {
@@ -867,7 +1143,7 @@ private:
                 // ends the lifetimes of its slots.
                 if (item.kind == mir::ValueKind::LifetimeEnd) continue;
             }
-            if (fused_.contains(id.value)) continue;
+            if (fused_.contains(id.value) || folded_.contains(id.value)) continue;
             if (item.kind != mir::ValueKind::Phi && !pending_phi_copies_.empty()) {
                 flush_phi_copies();
             }
@@ -1532,7 +1808,16 @@ private:
         const auto from = reg(operand);
         const auto to = reg(item.id);
         switch (item.unary) {
-        case mir::UnaryOperation::Negate: define(Opcode::Neg, to, {from}); return;
+        case mir::UnaryOperation::Negate:
+            // The negation of a comparison's zero extension.
+            if (folded_.contains(operand.value)) {
+                const auto holds = emit_comparison(value(value(operand).operands[0]));
+                define(Opcode::Csetm, to, {}, {static_cast<std::uint64_t>(holds)})
+                    .uses.push_back(flags_register());
+                return;
+            }
+            define(Opcode::Neg, to, {from});
+            return;
         case mir::UnaryOperation::BitNot: define(Opcode::Mvn, to, {from}); return;
         case mir::UnaryOperation::IsZero: {
             const auto bits = bits_of(operand);
@@ -1567,6 +1852,34 @@ private:
         emit(std::move(instruction));
     }
 
+    // Sets the flags as a comparison with zero of `conjunction`, an and of
+    // `bits` that tst computes.
+    void test(const mir::ManagedValue& conjunction, unsigned bits) {
+        const auto [source, mask] = ordered_operands(conjunction);
+        const auto known = constant_of(mask);
+        if (known && logical_immediate(*known & low_mask(bits), operation_bits(bits))) {
+            flag_instruction(Opcode::TstImmediate, {reg(source)}, *known & low_mask(bits));
+            return;
+        }
+        flag_instruction(Opcode::Tst, {reg(source), reg(mask)});
+    }
+
+    // `opcode` of `to` from `first` and the register that `shift`, a shift
+    // by a constant, shifts, which the instruction shifts as its second.
+    void define_shifted(Opcode opcode, Register to, Register first, mir::ValueId shift) {
+        const auto found = *constant_shift(shift);
+        const auto source = value(shift).operands[0];
+        // A right shift of a narrow value reads its extended bits.
+        const auto second = found.kind == ShiftKind::Lsl
+                                ? reg(source)
+                                : extend(reg(source), bits_of(shift), found.kind == ShiftKind::Asr);
+        define(opcode, to, {first, second}, {static_cast<std::uint64_t>(found.kind), found.amount});
+    }
+
+    void extract(Opcode opcode, Register to, const Field& field) {
+        define(opcode, to, {reg(field.source)}, {field.lsb, field.width});
+    }
+
     // Emits the comparison and returns the condition that is true when it
     // holds.
     Condition emit_comparison(const mir::ManagedValue& compare) {
@@ -1582,6 +1895,20 @@ private:
         const bool is_signed = signed_condition(condition);
         const bool equality = condition == Condition::Eq || condition == Condition::Ne;
         auto known = constant_of(right);
+        for (const auto side : {right, left}) {
+            if (!folded_.contains(side.value)) continue;
+            const auto& inner = value(side);
+            if (inner.kind == mir::ValueKind::Cast) {
+                compare_zero(reg(inner.operands[0]), bits_of(inner.operands[0]));
+            } else if (binary_is(side, mir::BinaryOperation::BitAnd)) {
+                test(inner, bits);
+            } else if (binary_is(side, mir::BinaryOperation::Add)) {
+                flag_instruction(Opcode::Cmn, {reg(inner.operands[0]), reg(inner.operands[1])});
+            } else {
+                flag_instruction(Opcode::Cmn, {reg(side == right ? left : right), reg(inner.operands[0])});
+            }
+            return condition;
+        }
         auto a = reg(left);
         if (bits < 32 && equality && known && (*known & low_mask(bits)) == 0) {
             compare_zero(a, bits);
@@ -1622,17 +1949,16 @@ private:
                 .uses.push_back(flags_register());
             return;
         }
-        auto left = item.operands[0];
-        auto right = item.operands[1];
+        const auto [left, right] = ordered_operands(item);
         const auto bits = bits_of(item.id);
         const auto width = operation_bits(bits);
-        const bool commutative =
-            item.binary == BinaryOperation::Add || item.binary == BinaryOperation::Multiply ||
-            item.binary == BinaryOperation::BitAnd || item.binary == BinaryOperation::BitOr ||
-            item.binary == BinaryOperation::BitXor;
-        if (commutative && constant_of(left) && !constant_of(right)) std::swap(left, right);
         const auto known = constant_of(right);
         const auto value_of = [&](std::uint64_t bits_value) { return bits_value & low_mask(width); };
+        // The operand that the instruction computes too, and the other.
+        const auto folded = folded_.contains(right.value)  ? std::optional{right}
+                            : folded_.contains(left.value) ? std::optional{left}
+                                                           : std::nullopt;
+        const auto other = folded == right ? left : right;
         switch (item.binary) {
         case BinaryOperation::Add:
         case BinaryOperation::Subtract: {
@@ -1650,6 +1976,16 @@ private:
                            {negated});
                     return;
                 }
+            }
+            if (folded && binary_is(*folded, BinaryOperation::Multiply)) {
+                const auto& product = value(*folded);
+                define(add ? Opcode::Madd : Opcode::Msub, to,
+                       {reg(product.operands[0]), reg(product.operands[1]), reg(other)});
+                return;
+            }
+            if (folded) {
+                define_shifted(add ? Opcode::Add : Opcode::Sub, to, reg(other), *folded);
+                return;
             }
             define(add ? Opcode::Add : Opcode::Sub, to, {reg(left), reg(right)});
             return;
@@ -1685,8 +2021,25 @@ private:
             const auto plain = item.binary == BinaryOperation::BitAnd ? Opcode::And
                                : item.binary == BinaryOperation::BitOr ? Opcode::Orr
                                                                        : Opcode::Eor;
+            if (folded && item.binary == BinaryOperation::BitAnd && known) {
+                if (const auto field = masked_field(left, *known, item)) {
+                    extract(Opcode::Ubfx, to, *field);
+                    return;
+                }
+            }
             if (known && logical_immediate(value_of(*known), width)) {
                 define(immediate, to, {reg(left)}, {value_of(*known)});
+                return;
+            }
+            if (folded && unary_is(*folded, mir::UnaryOperation::BitNot)) {
+                const auto inverted = item.binary == BinaryOperation::BitAnd ? Opcode::Bic
+                                      : item.binary == BinaryOperation::BitOr ? Opcode::Orn
+                                                                              : Opcode::Eon;
+                define(inverted, to, {reg(other), reg(value(*folded).operands[0])});
+                return;
+            }
+            if (folded) {
+                define_shifted(plain, to, reg(other), *folded);
                 return;
             }
             define(plain, to, {reg(left), reg(right)});
@@ -1697,6 +2050,11 @@ private:
         case BinaryOperation::ShiftRightArithmetic: {
             const bool left_shift = item.binary == BinaryOperation::ShiftLeft;
             const bool arithmetic = item.binary == BinaryOperation::ShiftRightArithmetic;
+            if (folded) {
+                const auto field = *shifted_field(item);
+                extract(field.sign ? Opcode::Sbfx : Opcode::Ubfx, to, field);
+                return;
+            }
             // A right shift of a narrow value reads its extended bits.
             const auto shifted =
                 left_shift ? reg(left) : extend(reg(left), bits, arithmetic);
@@ -1748,6 +2106,12 @@ private:
         switch (item.cast) {
         case CastOperation::SignExtend:
         case CastOperation::ZeroExtend: {
+            if (fused_.contains(operand.value)) {
+                const auto holds = emit_comparison(value(operand));
+                define(Opcode::Cset, to, {}, {static_cast<std::uint64_t>(holds)})
+                    .uses.push_back(flags_register());
+                return;
+            }
             const bool is_signed = item.cast == CastOperation::SignExtend;
             if (from_bits >= to_bits) {
                 copy(to, from);
@@ -1773,9 +2137,41 @@ private:
         } else {
             compare_zero(reg(condition_value), 8);
         }
-        define(Opcode::Csel, reg(item.id), {reg(item.operands[1]), reg(item.operands[2])},
-               {static_cast<std::uint64_t>(condition)})
-            .uses.push_back(flags_register());
+        const auto to = reg(item.id);
+        const auto truth = item.operands[1];
+        const auto falsity = item.operands[2];
+        const auto conditional = [&](Opcode opcode, Condition when,
+                                     std::initializer_list<Register> from) {
+            define(opcode, to, from, {static_cast<std::uint64_t>(when)})
+                .uses.push_back(flags_register());
+        };
+        // Constants that differ by one: cset, csetm, or cinc of the smaller.
+        const auto mask = low_mask(bits_of(item.id));
+        const auto known_truth = constant_of(truth);
+        const auto known_falsity = constant_of(falsity);
+        if (options_.machine_combine && known_truth && known_falsity) {
+            const auto t = *known_truth & mask;
+            const auto f = *known_falsity & mask;
+            if (t == mask && f == 0) return conditional(Opcode::Csetm, condition, {});
+            if (t == 0 && f == mask) return conditional(Opcode::Csetm, invert(condition), {});
+            if (t == 1 && f == 0) return conditional(Opcode::Cset, condition, {});
+            if (t == 0 && f == 1) return conditional(Opcode::Cset, invert(condition), {});
+            if (t == ((f + 1U) & mask)) return conditional(Opcode::Cinc, condition, {reg(falsity)});
+            if (f == ((t + 1U) & mask)) {
+                return conditional(Opcode::Cinc, invert(condition), {reg(truth)});
+            }
+        }
+        // An increment that csinc adds where its condition fails, or cinc
+        // where the other value is the incremented one.
+        for (const auto arm : {falsity, truth}) {
+            if (!folded_.contains(arm.value)) continue;
+            const auto source = *increment_source(arm);
+            const auto other = arm == falsity ? truth : falsity;
+            const auto holds = arm == falsity ? condition : invert(condition);
+            if (other == source) return conditional(Opcode::Cinc, invert(holds), {reg(source)});
+            return conditional(Opcode::Csinc, holds, {reg(other), reg(source)});
+        }
+        conditional(Opcode::Csel, condition, {reg(truth), reg(falsity)});
     }
 
     void lower_intrinsic(const mir::ManagedValue& item) {
@@ -2306,6 +2702,10 @@ private:
     std::vector<std::uint32_t> uses_;
     std::vector<std::uint32_t> value_blocks_;
     std::unordered_set<std::uint32_t> fused_;
+    // Operations that their user's instruction computes, and the calls
+    // before each value in its block.
+    std::unordered_set<std::uint32_t> folded_;
+    std::vector<std::uint32_t> calls_;
     // The low and high halves of each 128-bit integer.
     std::unordered_map<std::uint32_t, std::pair<Register, Register>> wide_;
     // The frame slot of each record or array value.
