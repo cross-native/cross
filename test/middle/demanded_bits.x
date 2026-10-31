@@ -65,6 +65,11 @@
 }
 [[noinline]] global u32 wide_shift(in u64 x) { return (u32)(x >> 16) & 16777215u32; }
 [[noinline]] global i32 narrowed_signed(in i64 x) { return (i32)(x >> 8) & 255; }
+// Truncated three times, the shift narrows at each truncation and keeps
+// its amount.
+[[noinline]] global bool narrowed_thrice(in u64 x) {
+    return ((u8)(u16)(u32)(x >> 3) & (u8)64) != (u8)0;
+}
 [[noinline]] global u32 turns(in u64 state, in uptr steps) {
     u32 turn = ((u32)(state >> 16) & 65535u32) | 1u32;
     u32 heading = (u32)state & 65535u32;
@@ -132,6 +137,9 @@ global u32 test_entry() {
             return 26u32;
         }
         if (turns(wide, 37) != turns_reference(wide, 37)) return 27u32;
+        if (narrowed_thrice(wide) != (mask((u32)right_wide(wide, 3u32), 64u32) != 0u32)) {
+            return 28u32;
+        }
     }
     return 0u32;
 }

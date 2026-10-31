@@ -12033,11 +12033,14 @@ void simplify_demanded_bits(ManagedFunction& function,
     const auto all_bits = [&](ValueId id) {
         return mask_to(bit_not(UInt128{}), widths[id.value]);
     };
+    // The narrowing below adds shift amounts, which `widths` lacks.
     const auto constant_of = [&](ValueId id) -> std::optional<UInt128> {
         const auto& value = function.values[id.value];
         if (value.kind != ValueKind::ConstantInteger) return std::nullopt;
+        const auto bits = id.value < count ? widths[id.value]
+                                           : type_bits(hir_module, value.type);
         return mask_to(UInt128{value.integer, value.integer_high},
-                       std::max(widths[id.value], 1U));
+                       std::max(bits, 1U));
     };
     const auto shift_amount = [&](const ManagedValue& value)
         -> std::optional<unsigned> {
