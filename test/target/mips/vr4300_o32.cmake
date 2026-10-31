@@ -147,3 +147,15 @@ if(soft_status EQUAL 0 OR
     message(FATAL_ERROR
         "MIPS soft-float diagnostics are missing\n${soft_stdout}\n${soft_stderr}")
 endif()
+
+# Soft-float code has no FPRs: an o32 function that calls a function of
+# another ABI saves none.
+file(WRITE "${OUTPUT}.soft-bridge.x" "[[noinline]] static u64 twice(in u64 x) { return x + x; }\n[[abi(\"o32\"), noinline]] global u32 entry(in u32 a) { return (u32)twice((u64)a); }\n")
+foreach(level O0 O2)
+    run_cc(soft-bridge -S -${level} -target mips-unknown-elf -mabi=o32 -march=vr4300
+        -msoft-float "${OUTPUT}.soft-bridge.x" -o "${OUTPUT}.soft-bridge-${level}.s")
+    file(READ "${OUTPUT}.soft-bridge-${level}.s" soft_bridge)
+    if(soft_bridge MATCHES "[sl][wd]c1")
+        message(FATAL_ERROR "soft-float code saved FPRs\n${soft_bridge}")
+    endif()
+endforeach()

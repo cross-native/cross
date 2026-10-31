@@ -2587,14 +2587,16 @@ private:
                         machine::Register::physical_register({id}, machine::i64));
                 }
             }
-            // A data base's register holds its base across every call, and
-            // writes to $zero are discarded.
+            // A data base's register holds its base across every call,
+            // writes to $zero are discarded, and soft-float code has no FPRs.
             const auto append_clobbers =
                 [&](const std::vector<std::string>& names) {
                     for (const auto& name : names) {
                         const auto physical = physical_register_id(name);
                         if (!physical || physical->value == 0 ||
                             data_base_register(*physical) ||
+                            (physical->value >= fpr_physical_base &&
+                             !subtarget_.has_feature(Feature::HardFloat)) ||
                             std::any_of(
                                 result.clobbers.begin(),
                                 result.clobbers.end(),
