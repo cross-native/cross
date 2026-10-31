@@ -1155,7 +1155,11 @@ private:
                         (reads_ && !reads_(function_.values[id.value], index)))
                         continue;
                     const auto found = chain(*argument.value);
-                    if (!found) continue;
+                    // A load that several arguments pass stays their value.
+                    const auto& arguments = function_.values[id.value].call_arguments;
+                    if (!found || std::count_if(arguments.begin(), arguments.end(), [&](const auto& each) {
+                            return each.value == argument.value;
+                        }) > 1) continue;
                     const auto load = function_.values[found->load.value];
                     const auto at = *positions_[found->load.value];
                     // A call's result slot is no argument it reads.

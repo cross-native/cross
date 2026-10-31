@@ -512,6 +512,25 @@ bool forward_memory_values(ManagedFunction& function,
     // with their source, so the transfer is a monotone gen/kill function.
     // A rewrite then replaces a load whose location is already available.
     ValueReplacements replacements;
+    // The record arguments of a call are distinct objects, so a record load
+    // stays when a call that passes it already passes its replacement.
+    std::unordered_map<std::uint32_t, std::vector<ValueId>> passed_to;
+    for (const auto& value : function.values) {
+        if (value.kind != ValueKind::Call) continue;
+        for (const auto operand : value.operands) passed_to[operand.value].push_back(value.id);
+    }
+    const auto shared_argument = [&](ValueId load, ValueId replacement) {
+        const auto kind = hir_module.type(function.values[load.value].type).kind;
+        const auto found = passed_to.find(load.value);
+        if ((kind != hir::Type::Kind::Record && kind != hir::Type::Kind::Array) ||
+            found == passed_to.end()) return false;
+        return std::any_of(found->second.begin(), found->second.end(), [&](ValueId call) {
+            const auto& operands = function.values[call.value].operands;
+            return std::any_of(operands.begin(), operands.end(), [&](ValueId operand) {
+                return operand != load && replacements.resolve(operand) == replacement;
+            });
+        });
+    };
     std::unordered_set<std::uint32_t> removed;
     std::vector<View> views;
     const auto transfer = [&](const ManagedBlock& block, MemoryState& state,
@@ -534,10 +553,11 @@ bool forward_memory_values(ManagedFunction& function,
                                    hir_module,
                                    function.values[entry.value.value].type) == bits;
                     });
-                if (rewrite && found != state.end()) {
+                if (rewrite && found != state.end() &&
+                    !shared_argument(id, replacements.resolve(found->value))) {
                     replacements.add(id, replacements.resolve(found->value));
                     removed.insert(id.value);
-                } else if (rewrite && view != state.end()) {
+                } else if (rewrite && found == state.end() && view != state.end()) {
                     const ValueId cast{static_cast<std::uint32_t>(
                         function.values.size() + views.size())};
                     views.push_back({block.id, id,

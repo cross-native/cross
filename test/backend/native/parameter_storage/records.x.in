@@ -7,6 +7,7 @@ struct split [[packed]] { u8 tag; u64 word; };
 struct words64 { u64 first; u64 second; };
 struct signed_fields { i8 byte; i16 half; i32 word; };
 struct device { volatile u32 value; u32 rest; };
+struct cells { struct pair pair; u32 values[3]; u32 *pointer; };
 struct s12 { u32 a; u32 b; u32 c; };
 struct q4 { u16 a; u16 b; u16 c; u16 d; };
 // Bytes 4 to 7 of `gap` and 8 to 15 of `hole` are padding.
@@ -21,6 +22,10 @@ struct hole { u32 a; u128 b; };
     struct hole r = v;
     r.a += 1u32;
     return (u64)r.a + (u64)r.b + k;
+}
+// One record passed to two parameters, which are distinct copies.
+[[abi("@ABI@"), noinline]] global u32 two_copies(in struct cells a, in struct cells b) {
+    return a.values[2] + b.pair.second + (&a != &b);
 }
 // Records in the last argument registers, after leading scalars.
 [[abi("@ABI@"), noinline]] global u32 late_s12(in u64 x0, in u64 x1, in u64 x2, in u64 x3,
@@ -122,5 +127,10 @@ global volatile u32 marker;
     if (late_pairs(0u64, 0u64, 0u64, 0u64, 0u64, p, u) != 21 + 102 + 150 + 2800) return 11;
     if (late_q4(0u64, 0u64, 0u64, 0u64, 0u64, 0u64, v) != 7531) return 12;
     if (late_mixed(0u64, 0u64, 0u64, 0u64, 0u64, 7u64, t, u) != 531 + 210 + 4400 + 7) return 13;
+    struct cells c;
+    c.pair = p;
+    c.values[0] = 1; c.values[1] = 5; c.values[2] = 9;
+    c.pointer = &c.values[0];
+    if (two_copies(c, c) != 9 + 34 + 1) return 14;
     return 0;
 }
