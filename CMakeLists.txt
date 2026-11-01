@@ -6360,6 +6360,20 @@ if(BUILD_TESTING)
         add_test(NAME cross_mips32_benchmark_driver
             COMMAND "${Python3_EXECUTABLE}" -m pytest -q -p no:cacheprovider
                     "${CMAKE_SOURCE_DIR}/benchmark/mips32/test_run.py")
+        add_test(NAME cross_aarch64_benchmark_driver
+            COMMAND "${Python3_EXECUTABLE}" -m pytest -q -p no:cacheprovider
+                    "${CMAKE_SOURCE_DIR}/benchmark/aarch64/test_run.py")
+        add_test(NAME cross_bare_metal_benchmark_driver
+            COMMAND "${Python3_EXECUTABLE}" -m pytest -q -p no:cacheprovider
+                    "${CMAKE_SOURCE_DIR}/benchmark/bare_metal/test_driver.py")
+        set_tests_properties(cross_x86_64_benchmark_driver PROPERTIES
+            LABELS "check.unit;arch.x86_64;feature.benchmark")
+        set_tests_properties(cross_mips32_benchmark_driver PROPERTIES
+            LABELS "check.unit;arch.mips;feature.benchmark")
+        set_tests_properties(cross_aarch64_benchmark_driver PROPERTIES
+            LABELS "check.unit;arch.aarch64;feature.benchmark")
+        set_tests_properties(cross_bare_metal_benchmark_driver PROPERTIES
+            LABELS "check.unit;arch.independent;feature.benchmark")
     endif()
     add_test(NAME cross_x86_64_isa_selection
         COMMAND "${CMAKE_COMMAND}"

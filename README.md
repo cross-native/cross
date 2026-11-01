@@ -60,9 +60,10 @@ compiles for the host it was built on.
 - [doc/targets.md](doc/targets.md): targets, profiles, and ABIs.
 - [doc/models.md](doc/models.md): the model files that define ABIs,
   manglings, option presets, and profiles.
-- [benchmark/x86_64](benchmark/x86_64/README.md) and
-  [benchmark/mips32](benchmark/mips32/README.md): code-generation comparisons
-  with GCC and Clang.
+- [benchmark/x86_64](benchmark/x86_64/README.md),
+  [benchmark/mips32](benchmark/mips32/README.md), and
+  [benchmark/aarch64](benchmark/aarch64/README.md): code-generation
+  comparisons with GCC and Clang.
 
 ## Credits
 

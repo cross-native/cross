@@ -10,6 +10,9 @@
 #define BENCH_NOINLINE
 #endif
 
+// BENCHMARK_WITHOUT_FLOAT omits the kernels that use float.
+
+#ifndef BENCHMARK_WITHOUT_FLOAT
 union game_bits {
     float value;
     uint32_t bits;
@@ -50,6 +53,7 @@ BENCH_NOINLINE uint64_t @PREFIX@game_rng(uint64_t state, size_t iterations) {
     }
     return ((uint64_t)bits << 32) | (uint64_t)game_float_bits(total);
 }
+#endif
 
 static int32_t game_fixed_px[32];
 static int32_t game_fixed_py[32];
@@ -141,6 +145,7 @@ BENCH_NOINLINE uint64_t @PREFIX@game_slots(uint64_t state, size_t iterations) {
     return ((uint64_t)live << 32) | (uint64_t)checksum;
 }
 
+#ifndef BENCHMARK_WITHOUT_FLOAT
 static const float game_sine_quarter[65] = {
     0.0f, 0.024541229009628296f, 0.049067676067352295f,
     0.0735645666718483f, 0.0980171412229538f, 0.12241067737340927f,
@@ -287,3 +292,4 @@ BENCH_NOINLINE uint64_t @PREFIX@game_collide(uint64_t state, size_t iterations) 
     }
     return (uint64_t)contacts;
 }
+#endif

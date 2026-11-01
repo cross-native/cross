@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Game-style kernels: 32-bit integer and f32 work on static state, with small
-// static helpers, as console game code is written.
+// static helpers, as console game code is written. BENCHMARK_WITHOUT_FLOAT
+// omits the kernels that use f32.
 
+#ifndef BENCHMARK_WITHOUT_FLOAT
 union game_bits {
     f32 value;
     u32 bits;
@@ -45,6 +47,7 @@ global u64 benchmark_game_rng(in u64 state, in uptr iterations) {
     }
     return ((u64)bits << 32) | (u64)game_float_bits(total);
 }
+#endif
 
 static i32 game_fixed_px[32];
 static i32 game_fixed_py[32];
@@ -138,6 +141,7 @@ global u64 benchmark_game_slots(in u64 state, in uptr iterations) {
     return ((u64)live << 32) | (u64)checksum;
 }
 
+#ifndef BENCHMARK_WITHOUT_FLOAT
 static const f32 game_sine_quarter[65] = {
     0.0f32, 0.024541229009628296f32, 0.049067676067352295f32,
     0.0735645666718483f32, 0.0980171412229538f32, 0.12241067737340927f32,
@@ -287,3 +291,4 @@ global u64 benchmark_game_collide(in u64 state, in uptr iterations) {
     }
     return (u64)contacts;
 }
+#endif

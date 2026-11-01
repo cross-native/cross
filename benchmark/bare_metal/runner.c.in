@@ -11,7 +11,7 @@ typedef union FloatingBits {
     u64 bits;
 } FloatingBits;
 
-static volatile u8 *const uart = (volatile u8 *)0xbf000900u;
+static volatile u8 *const uart = (volatile u8 *)@UART@;
 static u64 data_values[64];
 static u64 ordered_values[64];
 static u64 index_values[64];
@@ -48,9 +48,7 @@ static void put_hex64(u64 value) {
 }
 
 static __attribute__((always_inline)) inline u32 read_count(void) {
-    u32 value;
-    __asm__ volatile("mfc0 %0,$9\n\tnop\n\tnop" : "=r"(value) : : "memory");
-    return value;
+@READ_COUNT@
 }
 
 typedef u64 (*Invocation)(void);
