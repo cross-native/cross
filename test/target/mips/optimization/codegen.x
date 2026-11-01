@@ -266,6 +266,13 @@ global i8 mips_narrow_result(in u32 a, in u32 b) {
     return (i8)(a + b);
 }
 
+// A call's result that an expectation passes on still leaves as a tail call
+// once the copy to the result register goes away.
+[[abi("o32"), noinline]]
+global u32 mips_expected_tail(in u32 value) {
+    return $::expect(mips_narrow_widened(value), 0u32);
+}
+
 // A doubleword call result forms in one register from its two pieces.
 [[abi("o32"), noinline]]
 global u64 mips_call_result(in u32 high, in u32 low) {

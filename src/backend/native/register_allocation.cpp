@@ -86,7 +86,8 @@ AllocationProblem build_allocation_problem(const machine::Function& function,
         if (!virtual_reg(reg) || (reg.id < spilled.size() && spilled[reg.id])) return std::nullopt;
         return reg.id;
     }, policy.is_phi);
-    const auto physical = policy.implicit_spills ? MachineLiveness{} : unit_liveness(function, file.units.size(), policy.is_phi);
+    const bool track_physical = !policy.implicit_spills || policy.physical_operands;
+    const auto physical = track_physical ? unit_liveness(function, file.units.size(), policy.is_phi) : MachineLiveness{};
     const bool weighted = policy.priority == AllocationPriority::Weight;
     const auto loop = weighted || !policy.implicit_spills ? loops(function, result.live) : LoopInfo{};
     result.values.resize(count);
@@ -106,7 +107,7 @@ AllocationProblem build_allocation_problem(const machine::Function& function,
         if (virtual_reg(a) && virtual_reg(b)) {
             result.values[a.id].neighbors.push_back(b.id);
             result.values[b.id].neighbors.push_back(a.id);
-        } else if (!policy.implicit_spills) {
+        } else if (track_physical) {
             if (virtual_reg(a)) result.values[a.id].forbidden.insert(b.id);
             else if (virtual_reg(b)) result.values[b.id].forbidden.insert(a.id);
         }
@@ -125,7 +126,7 @@ AllocationProblem build_allocation_problem(const machine::Function& function,
     for (std::size_t b = 0; b < function.blocks.size(); ++b) {
         const auto& block = function.blocks[b];
         std::vector<DenseSet> physical_after;
-        if (!policy.implicit_spills) {
+        if (track_physical) {
             physical_after.assign(block.instructions.size(), DenseSet(file.units.size()));
             walk_liveness(block, physical.blocks[b], [](Register reg) -> std::optional<std::size_t> {
                 return !virtual_reg(reg) ? std::optional<std::size_t>(reg.id) : std::nullopt;
@@ -164,7 +165,7 @@ AllocationProblem build_allocation_problem(const machine::Function& function,
                         if (instruction.kind == InstructionKind::Call && !virtual_reg(def)) return;
                         edge(def, other);
                     });
-                    if (!policy.implicit_spills && virtual_reg(def)) {
+                    if (track_physical && virtual_reg(def)) {
                         physical_after[index].each([&](std::size_t unit) {
                             if (!source || virtual_reg(*source) || source->id != unit) result.values[def.id].forbidden.insert(unit);
                         });
@@ -177,7 +178,7 @@ AllocationProblem build_allocation_problem(const machine::Function& function,
                     result.calls.push_back({b, index, instruction_preservation(file, instruction)});
                     across.each([&](std::size_t id) {
                         result.values[id].calls.push_back(call);
-                        if (!policy.implicit_spills) result.values[id].forbidden.unite(physical_after[index]);
+                        if (track_physical) result.values[id].forbidden.unite(physical_after[index]);
                     });
                 } else {
                     for (auto clobber : instruction.clobbers) {

@@ -111,6 +111,7 @@ enum class LoweringPass : std::uint16_t {
     CopyRotatingPhis,
     SplitSignExtensions,
     FoldUndemandedBits,
+    EliminateIdentityCopies,
 };
 
 // Physical GPR identities use the architectural register numbers.  Machine
@@ -3165,8 +3166,27 @@ private:
                             ? machine::ExtensionKind::Zero
                             : machine::ExtensionKind::Sign;
                 }
-                const auto source = piece ? promote(source_id, *piece, terminator.location)
-                                          : reg(source_id);
+                auto source = piece ? promote(source_id, *piece, terminator.location)
+                                    : reg(source_id);
+                // One general register carries the result: a copy places it
+                // there, except a call's result, which may leave as a tail
+                // call.
+                const auto physical = piece ? gpr_id(piece->location.reg) : std::nullopt;
+                if (physical && returned.kind != mir::ValueKind::Call &&
+                    source.kind == machine::RegisterKind::Virtual &&
+                    source.id < current_.virtual_register_classes.size() &&
+                    current_.virtual_register_classes[source.id] ==
+                        machine::VirtualRegisterClass::Integer) {
+                    const auto destination =
+                        machine::Register::physical_register(*physical, source.mode);
+                    machine::Instruction copy;
+                    copy.kind = machine::InstructionKind::Copy;
+                    copy.location = terminator.location;
+                    copy.defs = {destination};
+                    copy.uses = {source};
+                    prelude_.push_back(std::move(copy));
+                    source = destination;
+                }
                 result.operands.push_back(register_operand(source));
                 result.uses.push_back(source);
             }
@@ -3923,6 +3943,7 @@ private:
             : std::optional<SignatureLayout>{};
         native::AllocationPolicy selection;
         selection.implicit_spills = true;
+        selection.physical_operands = true;
         selection.priority = native::AllocationPriority::Degree;
         selection.is_phi = phi_instruction;
         selection.constraints = [&](const machine::Instruction& instruction) {
@@ -4144,6 +4165,18 @@ private:
                                 }
                             }
                         }
+                    }
+                    continue;
+                }
+                // A copy's source prefers the fixed register it is copied
+                // to, after the parameters' entry registers.
+                if (instruction.kind == machine::InstructionKind::Copy &&
+                    !instruction.has_side_effects && instruction.uses.size() == 1 &&
+                    instruction.defs.size() == 1 &&
+                    instruction.defs.front().kind == machine::RegisterKind::Physical) {
+                    if (const auto id = virtual_id(instruction.uses.front())) {
+                        problem.values[*id].endpoints.push_back(
+                            static_cast<std::uint16_t>(instruction.defs.front().id));
                     }
                     continue;
                 }
@@ -8148,9 +8181,17 @@ private:
         // the widest store.
         std::vector<bool> stored_only(count, true);
         std::vector<unsigned> stored_bits(count);
-        // Whether every reader of a value is a return or a call, which reads
-        // its register as an ABI piece.
+        // Whether every reader of a value is a return, a call, or a copy to
+        // a fixed register, which read its register as an ABI piece.
         std::vector<bool> boundary_only(count, true);
+        const auto boundary_reader = [](const machine::Instruction& value) {
+            return value.kind == machine::InstructionKind::Call ||
+                (value.kind == machine::InstructionKind::Return &&
+                 value.result_composition == machine::ResultComposition::None) ||
+                (value.kind == machine::InstructionKind::Copy && value.defs.size() == 1 &&
+                 value.defs.front().kind == machine::RegisterKind::Physical &&
+                 !value.has_side_effects);
+        };
         for (const auto& block : function.blocks) {
             for (const auto& instruction : block.instructions) {
                 for (const auto& definition : instruction.defs) {
@@ -8160,11 +8201,7 @@ private:
                     }
                 }
                 const auto opcode = decode_opcode(instruction.opcode);
-                const bool boundary =
-                    instruction.kind == machine::InstructionKind::Call ||
-                    (instruction.kind == machine::InstructionKind::Return &&
-                     instruction.result_composition ==
-                         machine::ResultComposition::None);
+                const bool boundary = boundary_reader(instruction);
                 const bool store =
                     instruction.kind == machine::InstructionKind::Target &&
                     (opcode == Opcode::Store || opcode == Opcode::PointerStore ||
@@ -8301,7 +8338,7 @@ private:
                 if (redundant) folded.push_back(&instruction);
             }
         }
-        // A return or call takes the source of an extension that its ABI
+        // A boundary reader takes the source of an extension that its ABI
         // piece promotes anyway; any other reader takes a copy.
         std::unordered_map<std::uint32_t, machine::Register> promoted;
         for (auto* instruction : folded) {
@@ -8323,10 +8360,7 @@ private:
             };
             for (auto& block : function.blocks) {
                 for (auto& instruction : block.instructions) {
-                    if (instruction.kind != machine::InstructionKind::Return &&
-                        instruction.kind != machine::InstructionKind::Call) {
-                        continue;
-                    }
+                    if (!boundary_reader(instruction)) continue;
                     for (auto& use : instruction.uses) use = source(use);
                     for (auto& operand : instruction.operands) {
                         if (auto* reg = std::get_if<machine::RegisterOperand>(&operand))
@@ -11648,6 +11682,34 @@ private:
                 return allocated || preserved;
             });
         passes.add(
+            {{LoweringPass::EliminateIdentityCopies},
+             Stage::RegisterAllocation, "eliminate-identity-copies"},
+            [](machine::Function& function) {
+                // A copy into the register that already holds its source
+                // emits nothing.
+                const auto storage = [&](machine::Register value)
+                    -> std::optional<std::uint32_t> {
+                    if (value.kind == machine::RegisterKind::Physical) return value.id;
+                    if (value.kind != machine::RegisterKind::Virtual ||
+                        value.id >= function.virtual_register_assignments.size() ||
+                        !function.virtual_register_assignments[value.id]) {
+                        return std::nullopt;
+                    }
+                    return function.virtual_register_assignments[value.id]->value;
+                };
+                bool changed = false;
+                for (auto& block : function.blocks) {
+                    changed |= std::erase_if(block.instructions, [&](const machine::Instruction& value) {
+                        return value.kind == machine::InstructionKind::Copy &&
+                            value.defs.size() == 1 && value.uses.size() == 1 &&
+                            value.operands.empty() && !value.has_side_effects &&
+                            storage(value.defs.front()) &&
+                            storage(value.defs.front()) == storage(value.uses.front());
+                    }) != 0;
+                }
+                return changed;
+            });
+        passes.add(
             {{LoweringPass::DuplicateBranchBlocks},
              Stage::RegisterAllocation, "duplicate-branch-blocks"},
             [this](machine::Function& function) {
@@ -14212,14 +14274,19 @@ private:
                                   machine::Register left,
                                   machine::Register right) const {
         if (left == right) return true;
-        if (left.kind != machine::RegisterKind::Virtual ||
-            right.kind != machine::RegisterKind::Virtual ||
-            left.id >= function.virtual_register_assignments.size() ||
-            right.id >= function.virtual_register_assignments.size()) {
-            return false;
-        }
-        const auto lhs = function.virtual_register_assignments[left.id];
-        const auto rhs = function.virtual_register_assignments[right.id];
+        const auto storage = [&](machine::Register value)
+            -> std::optional<machine::PhysicalRegisterId> {
+            if (value.kind == machine::RegisterKind::Physical) {
+                return machine::PhysicalRegisterId{value.id};
+            }
+            if (value.kind != machine::RegisterKind::Virtual ||
+                value.id >= function.virtual_register_assignments.size()) {
+                return std::nullopt;
+            }
+            return function.virtual_register_assignments[value.id];
+        };
+        const auto lhs = storage(left);
+        const auto rhs = storage(right);
         return lhs && rhs && lhs == rhs;
     }
 
@@ -15978,6 +16045,15 @@ private:
                 (target.kind == machine::RegisterKind::Physical
                      ? target.id
                      : source.id) >= fpr_physical_base;
+            // A value goes straight into a fixed register, even from its
+            // home.
+            if (target.kind == machine::RegisterKind::Physical &&
+                source.kind == machine::RegisterKind::Virtual) {
+                const machine::PhysicalRegisterId physical{target.id};
+                if (floating) load_fvreg(function, source, fpr_name(physical), value.location);
+                else load_vreg(function, source, gpr_name(physical), value.location);
+                return;
+            }
             const auto from = form_register(function, source, floating, false,
                                             floating ? "f0" : "t0",
                                             value.location);
@@ -17516,9 +17592,11 @@ private:
         if (caller_void) {
             return call.defs.empty() && result.uses.empty();
         }
+        // The return reads the call's result, or the result register a
+        // copy left it in.
         if (caller.result_type != callee.result_type ||
             call.defs.size() != 1 || result.uses.size() != 1 ||
-            call.defs.front() != result.uses.front() ||
+            !same_physical_assignment(function, call.defs.front(), result.uses.front()) ||
             active_signature_->layout.results.size() != 1 ||
             signature->layout.results.size() != 1) {
             return false;
@@ -18170,6 +18248,23 @@ private:
         bool floating{};
     };
 
+    // A return whose result a copy already placed in its register.
+    static bool placed_result(const machine::Instruction& value) {
+        return value.uses.size() == 1 &&
+            value.uses.front().kind == machine::RegisterKind::Physical;
+    }
+
+    // The copy that places a return block's result in its register.
+    static const machine::Instruction* result_copy(const machine::Block& block) {
+        const auto size = block.instructions.size();
+        if (size < 2 || !placed_result(block.instructions.back())) return nullptr;
+        const auto& copy = block.instructions[size - 2];
+        return copy.kind == machine::InstructionKind::Copy &&
+                copy.defs.size() == 1 &&
+                copy.defs.front() == block.instructions.back().uses.front()
+            ? &copy : nullptr;
+    }
+
     // Whether the result needs at most one move, and that move. The
     // conditions are those under which place_integer_piece and load_fvreg
     // emit only a register move.
@@ -18178,7 +18273,10 @@ private:
         const machine::Instruction& value) const {
         // A record that memory holds takes more than one move.
         if (value.result_slot) return std::nullopt;
-        if (value.uses.empty()) return std::optional<ResultMove>{};
+        // A copy before the return placed the result.
+        if (value.uses.empty() || placed_result(value)) {
+            return std::optional<ResultMove>{};
+        }
         if (value.result_composition == machine::ResultComposition::Pieces) {
             auto moves = piece_result_moves(value);
             if (!moves) return std::nullopt;
@@ -18248,9 +18346,11 @@ private:
             return nullptr;
         }
         const auto& value = block->instructions.back();
+        // The copy that places the result may precede the return.
+        const auto body_end = block->instructions.end() -
+            (result_copy(*block) ? 2 : 1);
         const bool pure = value.kind == machine::InstructionKind::Return &&
-            std::all_of(block->instructions.begin(),
-                        block->instructions.end() - 1,
+            std::all_of(block->instructions.begin(), body_end,
                         [](const machine::Instruction& instruction) {
                             return instruction.kind ==
                                        machine::InstructionKind::Target &&
@@ -18792,7 +18892,7 @@ private:
         }
         if (value.result_slot || value.returned_memory_alignment != 0) {
             place_record_return(function, value);
-        } else if (!value.uses.empty()) {
+        } else if (!value.uses.empty() && !placed_result(value)) {
             if (!active_signature_ ||
                 active_signature_->layout.results.empty()) {
                 diagnostics_.error(value.location,
@@ -19000,6 +19100,7 @@ private:
         }
 
         const auto allocated = [&](machine::Register value) {
+            if (value.kind == machine::RegisterKind::Physical) return true;
             if (value.kind != machine::RegisterKind::Virtual ||
                 value.id >= function.virtual_register_classes.size()) {
                 return false;
@@ -23934,14 +24035,16 @@ void AssemblyEmitter::emit_terminator(
                 function, predecessor, successor, planned_delay)) {
             const auto placement = *simple_result_placement(function,
                                                             *returned);
-            if (placement || edge_has_phi_copies(function, predecessor,
-                                                 successor)) {
+            const auto* copy = result_copy(*find_block(function, successor));
+            if (placement || copy || edge_has_phi_copies(function, predecessor,
+                                                         successor)) {
                 if (delay) emit_delay_slot(function, *delay);
             }
-            if (placement) {
+            if (placement || copy) {
                 emit_phi_edge_copies(function, predecessor, successor);
                 instruction("jr", "$ra");
-                emit_result_move(*placement, returned->uses.front());
+                if (copy) emit_copy(function, *copy);
+                else emit_result_move(*placement, returned->uses.front());
             } else if (edge_has_phi_copies(function, predecessor,
                                            successor)) {
                 emit_phi_edge_copies(function, predecessor, successor,

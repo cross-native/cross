@@ -665,6 +665,12 @@ endif()
 # second shift fills the return's delay slot.
 function_body("${OUTPUT}.enabled.s" mips_narrow_widened narrow_widened)
 function_body("${OUTPUT}.enabled.s" mips_narrow_result narrow_result)
+function_body("${OUTPUT}.enabled.s" mips_expected_tail expected_tail)
+if(NOT expected_tail MATCHES "[\t ]j[\t ]+mips_narrow_widened\n" OR
+   expected_tail MATCHES "[\t ]jal[\t ]")
+    message(FATAL_ERROR
+        "MIPS tail call through an expectation became a call\n${expected_tail}")
+endif()
 if(narrow_widened MATCHES "[\t ]andi[\t ]" OR
    NOT narrow_widened MATCHES
        "[\t ]sll[\t ]+\\$v0,\\$a0,24\n[\t ]+jr[\t ]+\\$ra\n[\t ]+sra[\t ]+\\$v0,\\$v0,24\n" OR

@@ -14,6 +14,9 @@ struct AllocationPolicy {
     AllocationPriority priority{AllocationPriority::Weight};
     bool evict{};
     bool implicit_spills{}; // The target emits accesses to uncolored values' homes.
+    // With implicit spills, still keep values out of physical registers that
+    // explicit operands hold live.
+    bool physical_operands{};
     SelectConstraints constraints;
     bool enabled{true};
     InstructionPredicate is_phi;
