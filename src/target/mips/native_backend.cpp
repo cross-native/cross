@@ -11787,7 +11787,8 @@ private:
             [](machine::Function& function) {
                 return native::elide_unused_virtual_spill_slots(function);
             });
-        (void)passes.run(current_);
+        (void)passes.run(current_, native::MachinePrinter(
+                                       options_, machine_names(), hir_, diagnostics_));
     }
 
     // A parameter that crosses calls only below one branch of the entry
@@ -25208,6 +25209,13 @@ PicModel pic_model(const Subtarget& subtarget, const CompilerOptions& options) {
 ElfAbiTag elf_abi_tag(const AbiEntry& abi) {
     return abi.elf_abi_tag == "eabi32" ? ElfAbiTag::Eabi32
                                        : ElfAbiTag::Default;
+}
+
+native::MachineNames machine_names() {
+    return {opcode_name, [](machine::PhysicalRegisterId id, machine::IntegerMode) {
+                const auto gpr = gpr_name(id);
+                return std::string(gpr.empty() ? fpr_name(id) : gpr);
+            }};
 }
 
 } // namespace cross::mips

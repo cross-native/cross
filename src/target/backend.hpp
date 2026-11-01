@@ -19,6 +19,7 @@ struct TargetInfo;
 
 namespace native {
 class DebugInfo;
+struct MachineNames;
 }
 
 // Production code-generation boundary implemented once per architecture.
@@ -30,6 +31,10 @@ public:
     virtual ~TargetBackend() = default;
 
     [[nodiscard]] virtual std::string_view architecture() const = 0;
+
+    // The spellings of this target's opcodes and registers in printed
+    // Machine IR.
+    [[nodiscard]] virtual native::MachineNames machine_names() const = 0;
 
     // Validate architecture-specific HIR contracts early enough that later
     // source/body diagnostics can still be accumulated in the same run.

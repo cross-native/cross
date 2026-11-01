@@ -39,6 +39,8 @@ std::string command_spelling(std::string_view name) {
     return std::string(name);
 }
 
+} // namespace
+
 std::size_t edit_distance(std::string_view left, std::string_view right) {
     std::vector<std::size_t> row(right.size() + 1);
     for (std::size_t index = 0; index <= right.size(); ++index) {
@@ -59,6 +61,8 @@ std::size_t edit_distance(std::string_view left, std::string_view right) {
     }
     return row.back();
 }
+
+namespace {
 
 void add_command_option(CompilerOptions& options, std::string name,
                         OptionValue value, std::string source) {
@@ -1519,6 +1523,23 @@ bool parse_cc_options(int argc, char** argv, CompilerOptions& options,
         if (argument == "--print-builtins") { options.print_builtins = true; continue; }
         if (argument == "--print-instructions") { options.print_instructions = true; continue; }
         if (argument == "--print-features") { options.print_features = true; continue; }
+        if (argument == "--print-machine-after" ||
+            argument.starts_with("--print-machine-after=")) {
+            // An unknown name is reported once the target's passes are known.
+            const auto equals = std::min(argument.find('='), argument.size());
+            const auto names = argument.substr(std::min(equals + 1, argument.size()));
+            for (std::size_t begin = 0; begin <= names.size();) {
+                const auto end = std::min(names.find(',', begin), names.size());
+                if (end == begin) {
+                    diagnostics.command_error("missing pass name in '" +
+                                              std::string(argument) + "'");
+                    break;
+                }
+                options.print_machine_after.emplace_back(names.substr(begin, end - begin));
+                begin = end + 1;
+            }
+            continue;
+        }
         // -g selects the profile's debug entry once the models are loaded.
         if (argument == "-g" || argument == "-g0" || argument.starts_with("-g=")) {
             if (argument == "-g=") {
@@ -1552,6 +1573,9 @@ bool parse_cc_options(int argc, char** argv, CompilerOptions& options,
     // An output file without -S, -c, or -E is an object; with none of them,
     // cc evaluates its inputs as a script.
     if (options.emit == EmitKind::Link && options.output) options.emit = EmitKind::Object;
+    if (!options.print_machine_after.empty() && options.emit != EmitKind::Assembly &&
+        options.emit != EmitKind::Object)
+        diagnostics.command_error("--print-machine-after requires -S or -c");
     if (options.dependency_mode == DependencyMode::None &&
         (options.dependency_file || !options.dependency_targets.empty() ||
          options.dependency_phony_targets))
@@ -1756,6 +1780,10 @@ void print_cc_help() {
   --print-builtins      list implemented $:: names and categories
   --print-instructions  list instruction built-ins
   --print-features      list feature queries
+  --print-machine-after=NAME[,NAME...]
+                        with -S or -c, print Machine IR to standard error
+                        after each named target pass or point (selection,
+                        allocation, final); all names every one
 )";
 }
 

@@ -248,6 +248,7 @@ add_library(cross_native_backend
     src/backend/native/frame_cfi.cpp
     src/backend/native/machine_pass.cpp
     src/backend/native/machine_pipeline.cpp
+    src/backend/native/machine_print.cpp
     src/backend/native/machine_transform.cpp
     src/backend/native/machine_liveness.cpp
     src/backend/native/register_allocation.cpp
@@ -6426,6 +6427,30 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/backend/machine/register_allocation.cmake")
     set_tests_properties(cross_register_allocation PROPERTIES
         LABELS "check.compile;arch.x86_64;backend.native;feature.register_allocation")
+    foreach(print_arch mips aarch64 x86_64)
+        if(print_arch STREQUAL "mips")
+            set(print_labels "isa.vr4300;endian.big")
+        else()
+            set(print_labels "endian.little")
+        endif()
+        add_test(NAME cross_machine_print_${print_arch}
+            COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc>
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/machine/machine_print.x
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/machine-print-${print_arch}
+                    -DARCH=${print_arch}
+                    -P "${CMAKE_SOURCE_DIR}/test/backend/machine/machine_print.cmake")
+        set_tests_properties(cross_machine_print_${print_arch} PROPERTIES
+            LABELS "check.compile;arch.${print_arch};backend.native;feature.ir;feature.driver;opt.O2;${print_labels}")
+    endforeach()
+    add_test(NAME cross_machine_print_errors
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/machine/machine_print.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/machine-print-errors
+                -P "${CMAKE_SOURCE_DIR}/test/backend/machine/machine_print_errors.cmake")
+    set_tests_properties(cross_machine_print_errors PROPERTIES
+        LABELS "check.compile;diagnostics;arch.mips;arch.aarch64;backend.native;feature.ir;feature.driver;isa.vr4300")
     add_test(NAME cross_x86_64_block_layout
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>

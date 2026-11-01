@@ -3,6 +3,7 @@
 
 #include "backend/native/machine_pipeline.hpp"
 
+#include "backend/native/machine_print.hpp"
 #include "backend/native/standalone_audit.hpp"
 #include "middle/machine_ir.hpp"
 #include "target/backend.hpp"
@@ -24,6 +25,11 @@ mir::ManagedAssembly run_machine_pipeline(
     if (!backend.verify_machine(module, subtarget, options, diagnostics) ||
         !audit_standalone(module, hir_module, diagnostics)) {
         return {};
+    }
+    const MachinePrinter printer(options, backend.machine_names(), hir_module,
+                                 diagnostics);
+    for (const auto& function : module.functions) {
+        printer.print(MachinePoint::Final, function);
     }
     return backend.emit_machine_assembly_with_debug(
         module, managed_module, hir_module, subtarget, options, debug,

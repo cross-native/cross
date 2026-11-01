@@ -3,7 +3,10 @@
 
 #include "target/x86_64/machine_description.hpp"
 
+#include "target/x86_64/manual_endpoint.hpp"
+
 #include <array>
+#include <string>
 
 namespace cross::x86_64 {
 namespace {
@@ -96,6 +99,23 @@ bool has_property(machine::TargetOpcodeId opcode,
     return descriptor &&
         (static_cast<std::uint32_t>(descriptor->properties) &
          static_cast<std::uint32_t>(property)) != 0;
+}
+
+native::MachineNames machine_names() {
+    return {opcode_name, [](machine::PhysicalRegisterId id, machine::IntegerMode mode) {
+                if (id == flags_storage) return std::string("flags");
+                // The narrowest view from bit zero that holds the width, or
+                // the widest.
+                const RegisterView* fit = nullptr;
+                const RegisterView* widest = nullptr;
+                for (const auto& view : register_views()) {
+                    if (view.storage_id != id.value || view.bit_offset != 0) continue;
+                    if (view.bits >= mode.bits && (!fit || view.bits < fit->bits)) fit = &view;
+                    if (!widest || view.bits > widest->bits) widest = &view;
+                }
+                const auto* view = fit ? fit : widest;
+                return view ? std::string(view->name) : std::string();
+            }};
 }
 
 machine::TargetOpcodeId base_opcode(

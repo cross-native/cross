@@ -156,6 +156,10 @@ class Backend final : public TargetBackend {
 public:
     std::string_view architecture() const override { return "mips"; }
 
+    native::MachineNames machine_names() const override {
+        return mips::machine_names();
+    }
+
     bool validate_hir(const hir::Module& hir_module,
                       const Subtarget& subtarget,
                       const CompilerOptions& options,

@@ -7,6 +7,7 @@
 // and the assembly printer.
 
 #include "middle/machine_ir.hpp"
+#include "backend/native/machine_print.hpp"
 #include "backend/native/register_file.hpp"
 
 #include <cstdint>
@@ -38,6 +39,8 @@ enum class Opcode : std::uint16_t {
 }
 [[nodiscard]] Opcode decode_opcode(machine::TargetOpcodeId opcode) noexcept;
 [[nodiscard]] std::string_view opcode_name(machine::TargetOpcodeId opcode) noexcept;
+// Opcode names and the register names of register_name, with nzcv.
+[[nodiscard]] native::MachineNames machine_names();
 
 // Physical storage: x0-x30 are 0-30, sp is 31, v0-v31 are 32-63, NZCV is
 // 64, and the zero register, which reads as zero and discards writes, 65.

@@ -11660,7 +11660,8 @@ private:
             &MachineLowerer::create_wide_phi_temporary_if_needed);
         add(LoweringPass::FinalizeFrame, Stage::FrameFinalization,
             "finalize-frame", &MachineLowerer::finalize_frame);
-        (void)passes.run(current_);
+        (void)passes.run(current_, native::MachinePrinter(
+                                       options_, machine_names(), hir_, diagnostics_));
         result_.functions.push_back(std::move(current_));
     }
 

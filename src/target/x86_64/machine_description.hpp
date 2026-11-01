@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "backend/native/machine_print.hpp"
 #include "middle/machine_ir.hpp"
 
 #include <cstdint>
@@ -67,6 +68,9 @@ struct OpcodeDescriptor {
 [[nodiscard]] std::span<const OpcodeDescriptor> opcode_descriptors() noexcept;
 [[nodiscard]] bool has_property(machine::TargetOpcodeId opcode,
                                 OpcodeProperty property) noexcept;
+// Opcode names and, for physical storage read at a width, the narrowest
+// register view that holds it.
+[[nodiscard]] native::MachineNames machine_names();
 
 // Form relations replace suffix manipulation in instruction combining.
 [[nodiscard]] machine::TargetOpcodeId base_opcode(

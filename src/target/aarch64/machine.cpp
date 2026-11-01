@@ -72,6 +72,13 @@ std::string_view opcode_name(machine::TargetOpcodeId opcode) noexcept {
     return names[static_cast<std::size_t>(decode_opcode(opcode))];
 }
 
+native::MachineNames machine_names() {
+    return {opcode_name, [](machine::PhysicalRegisterId id, machine::IntegerMode mode) {
+                return id.value == flags ? std::string("nzcv")
+                                         : register_name(id.value, mode.bits);
+            }};
+}
+
 machine::Register gpr(std::uint32_t number, unsigned bits) {
     return machine::Register::physical_register(
         {number}, {static_cast<std::uint16_t>(bits)});

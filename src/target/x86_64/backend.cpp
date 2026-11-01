@@ -22,6 +22,10 @@ class Backend final : public TargetBackend {
 public:
     std::string_view architecture() const override { return "x86-64"; }
 
+    native::MachineNames machine_names() const override {
+        return x86_64::machine_names();
+    }
+
     bool validate_hir(
         const hir::Module& hir_module, const Subtarget& subtarget,
         const CompilerOptions& options,

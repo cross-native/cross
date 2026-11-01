@@ -28,6 +28,10 @@ class Backend final : public TargetBackend {
 public:
     std::string_view architecture() const override { return "aarch64"; }
 
+    native::MachineNames machine_names() const override {
+        return aarch64::machine_names();
+    }
+
     bool validate_hir(const hir::Module& hir_module, const Subtarget& subtarget,
                       const CompilerOptions& options, Diagnostics& diagnostics) const override {
         if (subtarget.object_format() != ObjectFormat::Elf) {
@@ -102,8 +106,12 @@ public:
                                   const CompilerOptions& options,
                                   Diagnostics& diagnostics) const override {
         machine::Module result;
+        const native::MachinePrinter printer(options, machine_names(), hir_module, diagnostics);
+        // AArch64 has no named machine passes.
+        printer.check({});
         auto selected = select_module(managed_module, hir_module, subtarget, options, diagnostics);
         for (auto& function : selected) {
+            printer.print(native::MachinePoint::Selection, function.function);
             const auto& entity = hir_module.function(function.function.source);
             const auto* abi = abi_model(entity.abi);
             auto file = allocation_register_file(subtarget, options, *abi);
@@ -130,6 +138,7 @@ public:
             std::optional<SelectedFunction> original;
             if (!file.reserved.contains(frame_scratch)) original = function;
             if (!native::allocate_registers(function.function, file, own, policy, diagnostics).valid) continue;
+            printer.print(native::MachinePoint::Allocation, function.function);
             if (!finalize_frame(function, entity, *abi, own, options, diagnostics)) continue;
             const auto far = [&](const machine::Instruction& instruction) {
                 return std::find(instruction.clobbers.begin(), instruction.clobbers.end(), gpr(frame_scratch, 64)) != instruction.clobbers.end();
@@ -140,8 +149,9 @@ public:
             if (needs_scratch && !file.reserved.contains(frame_scratch)) {
                 function = std::move(*original);
                 file.reserved.insert(frame_scratch);
-                if (!native::allocate_registers(function.function, file, own, policy, diagnostics).valid ||
-                    !finalize_frame(function, entity, *abi, own, options, diagnostics)) continue;
+                if (!native::allocate_registers(function.function, file, own, policy, diagnostics).valid) continue;
+                printer.print(native::MachinePoint::Allocation, function.function);
+                if (!finalize_frame(function, entity, *abi, own, options, diagnostics)) continue;
             }
             result.functions.push_back(std::move(function.function));
         }

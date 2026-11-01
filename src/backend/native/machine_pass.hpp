@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <span>
 #include <string_view>
 #include <type_traits>
 #include <vector>
@@ -49,22 +50,31 @@ struct MachinePassInfo {
 };
 
 using MachineFunctionPass = std::function<bool(machine::Function&)>;
-using MachinePassObserver = std::function<void(
-    const MachinePassInfo&, const machine::Function&, bool changed)>;
+
+// Instrumentation of a pipeline run: it sees the function before the first
+// pass and after each pass.
+class MachinePassObserver {
+public:
+    virtual ~MachinePassObserver() = default;
+    // `passes` lists the pipeline in order.
+    virtual void begin(std::span<const MachinePassInfo> passes,
+                       const machine::Function& function) const = 0;
+    // `stage_ends` when no later pass of the pipeline is of `pass.stage`.
+    virtual void after(const MachinePassInfo& pass,
+                       const machine::Function& function, bool changed,
+                       bool stage_ends) const = 0;
+};
 
 class MachineFunctionPassManager {
 public:
     void add(MachinePassInfo info, MachineFunctionPass pass);
     [[nodiscard]] bool run(machine::Function& function,
-                           const MachinePassObserver& observer = {}) const;
+                           const MachinePassObserver& observer) const;
     [[nodiscard]] bool empty() const { return passes_.empty(); }
 
 private:
-    struct Entry {
-        MachinePassInfo info;
-        MachineFunctionPass run;
-    };
-    std::vector<Entry> passes_;
+    std::vector<MachinePassInfo> infos_;
+    std::vector<MachineFunctionPass> passes_;
 };
 
 } // namespace cross::native

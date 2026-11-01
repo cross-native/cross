@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "backend/native/machine_print.hpp"
 #include "common/diagnostic.hpp"
 #include "common/options.hpp"
 #include "middle/hir.hpp"
@@ -47,5 +48,8 @@ bool lower_record_parameter_storage(mir::ManagedFunction& function, hir::Module&
     const hir::Module& hir_module, const Subtarget& subtarget,
     const CompilerOptions& options, Diagnostics& diagnostics,
     native::DebugInfo* debug = nullptr);
+
+// Opcode names from machine_opcodes.def and GPR and FPR names.
+[[nodiscard]] native::MachineNames machine_names();
 
 } // namespace cross::mips

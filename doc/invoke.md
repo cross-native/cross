@@ -1011,6 +1011,68 @@ with `-target`, `-march`, or `-mprofile` to inspect another configuration.
 | `--print-features`, `--print-registers` | Target feature queries and register names. |
 | `--print-instructions` | The machine-instruction built-ins with their feature gates and whether they are privileged or volatile, then, for a target whose instruction table models give, each instruction form: `MNEMONIC OPERANDS  [FEATURES]` (the features of which the form needs one, then `!NAME` for each it excludes), `alias of NAME` or `macro` where it is one, its built-in or `no built-in (REASON)`, and `source: FILE:LINE`. |
 
+### Machine IR
+
+`--print-machine-after=NAME[,NAME...]`, like LLVM's `-print-after`, goes with
+a compilation (`-S` or `-c`) and writes each function's Machine IR, the target
+instructions between instruction selection and assembly output, to standard
+error after each named point or pass; the output files do not change. Every
+target has three points: `selection` (after instruction selection),
+`allocation` (after register allocation), and `final` (as the assembly emitter
+receives the function). MIPS and x86-64 also name the passes between them,
+such as the MIPS `fold-narrow-extensions` and `allocate-registers`; AArch64
+names none. `all` names every pass and point, the option may be repeated, and
+an unknown name is an error. For a `widen.x` that holds
+`global u32 widen(in i8 value) { return (u32)(i32)value; }`:
+
+```sh
+cc -S -mprofile=vr4300-o32 -O2 widen.x --print-machine-after=selection,allocation
+```
+
+```text
+# Machine IR after selection
+function widen
+  abi o32
+  entry bb0
+  layout bb0
+  %0:i8 integer
+  %1:i32 integer
+  %2:i32 integer
+  ...
+bb0 "mir.bb.0"
+  %0:i8 = mips.parameter 0:u32
+  %1:i32 = mips.sext %0:i8
+  %2:i32 = mips.reinterpret %1:i32
+  return %2:i32
+
+# Machine IR after allocation
+function widen
+  ...
+  %0:i8 integer -> $a0
+  ...
+bb0 "mir.bb.0"
+  %0:i8($a0) = mips.parameter 0:u32 clobbers($t2:i64, $t3:i64, $t0:i64, $t1:i64)
+  return %0:i8($a0) clobbers($t2:i64, $t3:i64, $t0:i64, $t1:i64)
+```
+
+Each function begins with `# Machine IR after NAME`, followed by
+` (unchanged)` when the pass reported no change, and `function SYMBOL`. Lines
+for the ABI, the entry block, the block layout, the virtual registers (width,
+register class, assigned physical register, and a constant that can be
+recomputed instead of saved), the stack slots, the frame and the registers it
+saves, and, once the frame is laid out, the prologue and epilogue follow.
+Then each block, in layout order, names its predecessors and successors and
+lists its instructions as `RESULTS = OPCODE OPERANDS`: the opcode is a target
+opcode, such as `mips.sext`, or one of `copy`, `call`, `branch`,
+`conditional-branch`, `indirect-branch`, `return`, `unreachable`, `trap`, and
+`scratch`. After the operands come the registers read, `uses(...)`, unless
+they are exactly the register operands; the registers overwritten,
+`clobbers(...)`; and facts such as `load`, `store`, and `side-effects`.
+`%N:iBITS` is virtual register N read as BITS bits, `%N:iBITS($REG)` one
+assigned to a physical register, and `$REG:iBITS` a physical register,
+spelled as the target's assembler spells it. The format is meant for reading
+and may change.
+
 ## Diagnostics
 
 Diagnostics have the form `file:line:column: error: message`, followed by the

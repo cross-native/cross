@@ -576,5 +576,21 @@ int main() {
                         .c_str()) &&
              ok;
     }
+
+    // --print-machine-after lists accumulate; target pass names are checked
+    // once the target's passes are known.
+    const auto printed = parse({"cc", "-S", "a.x", "--print-machine-after=selection,any-pass",
+                                "--print-machine-after=final"});
+    std::string print_error;
+    ok = expect(printed && printed->print_machine_after ==
+                               std::vector<std::string>{"selection", "any-pass", "final"} &&
+                    !parse({"cc", "-S", "a.x", "--print-machine-after=a,,b"}, &print_error) &&
+                    print_error.find("missing pass name in '--print-machine-after=a,,b'") !=
+                        std::string::npos &&
+                    !parse({"cc", "a.x", "--print-machine-after=final"}, &print_error) &&
+                    print_error.find("--print-machine-after requires -S or -c") !=
+                        std::string::npos,
+                "--print-machine-after did not parse") &&
+         ok;
     return ok ? 0 : 1;
 }

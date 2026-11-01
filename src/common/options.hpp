@@ -314,6 +314,10 @@ struct CompilerOptions {
     bool print_builtins{};
     bool print_instructions{};
     bool print_features{};
+    // --print-machine-after: the target's machine passes, or the points
+    // selection, allocation, and final, after which Machine IR is printed
+    // to standard error; `all` names every one.
+    std::vector<std::string> print_machine_after;
 
     // Profiles supply defaults only. These markers preserve explicit routing
     // choices independently of argument order. Registered -f/-m settings are
@@ -353,6 +357,8 @@ WarningPolicy warning_policy(const CompilerOptions& options);
 // been meant to silence it.
 void report_warning_summary(const CompilerOptions& options,
                             Diagnostics& diagnostics);
+// The edit distance between two names, for "did you mean" suggestions.
+std::size_t edit_distance(std::string_view left, std::string_view right);
 // The typed value of `value` for `definition`, or nothing with `reason` set.
 std::optional<OptionValue> checked_option_value(
     const OptionDefinition& definition, const OptionValue& value,
