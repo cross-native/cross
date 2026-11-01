@@ -1365,3 +1365,13 @@ global u32 k_q_insert_pressure(in u32 a, in u32 b, in u32 c) {
     }
     return w0 ^ w1 ^ w2 ^ w3 ^ w4 ^ w5 ^ w6 ^ w7 ^ w8 ^ w9 ^ w10 ^ w11;
 }
+
+// Truncated shifts of sign extensions past the narrow width read only
+// copies of the narrow sign, which a register holding the narrow value
+// zero-extended lacks.
+[[abi("@ABI@"), noinline]]
+global u32 k_q_narrow_sign_copies(in u32 a, in u32 b, in u32 c) {
+    const i8 byte = (i8)((u32)(((i32)((i8)c)) >> 14));
+    const i16 half = (i16)((u32)(((i32)((i16)(a ^ b))) >> 20));
+    return (u32)byte ^ ((u32)half << 8);
+}

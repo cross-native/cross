@@ -6891,7 +6891,19 @@ private:
                 if (definition->opcode == Opcode::Sext &&
                     offset >= source.mode.bits &&
                     source.mode.bits == width) {
-                    return {std::nullopt, source, 0, true};
+                    // Copies of the source's sign: a word's own, a narrow
+                    // source's when its register already holds them above
+                    // its bits, else the extension's where it fits a
+                    // register.
+                    const auto* from = definition_of(source);
+                    if (width >= 32 ||
+                        (from && known_extension(*from, definitions).sign <=
+                                     width)) {
+                        return {std::nullopt, source, 0, true};
+                    }
+                    if (bits <= register_bits) {
+                        return {std::nullopt, value, 0, true};
+                    }
                 }
                 break;
             case Opcode::Shl:
