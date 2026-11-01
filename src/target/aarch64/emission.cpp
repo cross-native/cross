@@ -174,7 +174,7 @@ private:
             "ldrb", "ldrsb", "ldrh", "ldrsh", "ldrsw", "ldur", "ldurb", "ldursb", "ldurh", "ldursh",
             "ldursw", "ldar", "ldarb", "ldarh", "ldxr", "ldxrb", "ldxrh", "ldaxr", "ldaxrb", "ldaxrh",
             "stxr", "stxrb", "stxrh", "stlxr", "stlxrb", "stlxrh"};
-        constexpr std::string_view no_def[] = {"str", "strb", "strh", "stur", "sturb", "sturh", "stp", "ret", "b", "br", "brk", "nop", "stlr", "stlrb", "stlrh", "clrex", "dmb"};
+        constexpr std::string_view no_def[] = {"str", "strb", "strh", "stur", "sturb", "sturh", "stp", "ret", "b", "br", "brk", "nop", "stlr", "stlrb", "stlrh", "clrex", "dmb", "cbz", "cbnz", "tbz", "tbnz"};
         if (std::find(std::begin(first_def), std::end(first_def), mnemonic) != std::end(first_def) || mnemonic == "ldp") {
             if (auto unit = reg_at(end + 1)) actual.insert(*unit);
             if (mnemonic == "ldp") if (auto unit = reg_at(text.find(',') + 1)) actual.insert(*unit);
@@ -578,6 +578,19 @@ private:
                            next);
             return;
         case machine::InstructionKind::ConditionalBranch: {
+            if (instruction.opcode == Opcode::BranchZero || instruction.opcode == Opcode::BranchBit) {
+                const bool bit = instruction.opcode == Opcode::BranchBit;
+                const auto truth = std::get<machine::BlockOperand>(instruction.operands[bit ? 3 : 2]).target;
+                const auto falsity = std::get<machine::BlockOperand>(instruction.operands[bit ? 4 : 3]).target;
+                const bool inverted = next && *next == truth;
+                const bool nonzero = (immediate_at(instruction, bit ? 2 : 1) != 0) != inverted;
+                line(std::string(bit ? (nonzero ? "tbnz " : "tbz ") : (nonzero ? "cbnz " : "cbz ")) +
+                     name(register_at(instruction, 0)) +
+                     (bit ? ", #" + std::to_string(immediate_at(instruction, 1)) : "") + ", " +
+                     block_label(inverted ? falsity : truth));
+                if (!inverted) emit_branch_to(falsity, next);
+                return;
+            }
             const auto condition = static_cast<Condition>(immediate_at(instruction, 0));
             const auto truth = std::get<machine::BlockOperand>(instruction.operands[1]).target;
             const auto falsity = std::get<machine::BlockOperand>(instruction.operands[2]).target;

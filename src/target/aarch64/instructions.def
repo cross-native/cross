@@ -295,3 +295,15 @@ X(Stlxr, "stlxr",
   "rs:w, rt:x, address:mem | reads=rt,memory writes=rs,memory")
 X(Clrex, "clrex", "|")
 X(Dmb, "dmb", "option:barrier | reads=memory writes=memory")
+X(Cbz, "cbz",
+  "rt:w, target:branch19 | reads=rt control=branch condition=equal",
+  "rt:x, target:branch19 | reads=rt control=branch condition=equal")
+X(Cbnz, "cbnz",
+  "rt:w, target:branch19 | reads=rt control=branch condition=not-equal",
+  "rt:x, target:branch19 | reads=rt control=branch condition=not-equal")
+X(Tbz, "tbz",
+  "rt:w, bit:0..31, target:branch14 | reads=rt control=branch",
+  "rt:x, bit:0..63, target:branch14 | reads=rt control=branch")
+X(Tbnz, "tbnz",
+  "rt:w, bit:0..31, target:branch14 | reads=rt control=branch",
+  "rt:x, bit:0..63, target:branch14 | reads=rt control=branch")

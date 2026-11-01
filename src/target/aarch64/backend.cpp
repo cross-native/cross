@@ -9,6 +9,7 @@
 #include "target/aarch64/frame.hpp"
 #include "target/aarch64/machine.hpp"
 #include "target/aarch64/selection.hpp"
+#include "target/aarch64/relaxation.hpp"
 #include "backend/native/register_allocation.hpp"
 #include "backend/native/register_verifier.hpp"
 #include "target/backend.hpp"
@@ -179,6 +180,7 @@ public:
                     }, diagnostics)) return false;
             (void)mark_frame_accesses(function, *abi_model(function.abi), options, diagnostics);
             native::physicalize_registers(function);
+            relax_branches(function);
         }
         return diagnostics.errors() == 0;
     }

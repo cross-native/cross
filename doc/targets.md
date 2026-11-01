@@ -893,7 +893,9 @@ and `cc -c` assembles it with `as`. Code generation covers:
 - records and arrays as values: whole copies, and arguments and results
   in general registers, on the stack, by reference, and to a result
   address, as the ABI places them;
-- branches and loops, computed `goto`, and `global label`s;
+- branches and loops, computed `goto`, and `global label`s; conditional
+  branches beyond their instruction range use nearby trampolines and
+  unconditional branches;
 - direct and indirect calls, `[[musttail]]` calls, and functions that never
   return, under `x`, `aapcs64`, and ABI models of your own: arguments,
   results, and `out` and `inout` parameters of the types above, in general

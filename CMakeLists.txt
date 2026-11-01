@@ -261,6 +261,7 @@ add_library(cross_native_backend
     src/target/aarch64/emission.cpp
     src/target/aarch64/frame.cpp
     src/target/aarch64/machine.cpp
+    src/target/aarch64/relaxation.cpp
     src/target/aarch64/selection.cpp
     src/target/backend.cpp
     src/target/mips/backend.cpp
@@ -3775,6 +3776,21 @@ if(BUILD_TESTING)
     endforeach()
     # Calls to and from Clang-compiled C under aapcs64.
     find_program(CROSS_TEST_CLANG NAMES clang)
+    add_executable(cross_aarch64_relaxation_test
+        test/target/aarch64/codegen/relaxation_test.cpp)
+    target_link_libraries(cross_aarch64_relaxation_test PRIVATE cross_native_backend)
+    cross_component(cross_aarch64_relaxation_test)
+    add_test(NAME cross_aarch64_codegen_relaxation
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DAS=$<TARGET_FILE:cross_as>
+                -DLD=$<TARGET_FILE:cross_ld>
+                -DGENERATOR=$<TARGET_FILE:cross_aarch64_relaxation_test>
+                -DSOURCE=${aarch64_codegen}/relaxation.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/relaxation
+                -P "${aarch64_codegen}/relaxation.cmake")
+    set_tests_properties(cross_aarch64_codegen_relaxation PROPERTIES
+        LABELS "check.runtime;arch.aarch64;backend.native;feature.codegen;feature.control;feature.relaxation;endian.little;opt.O2")
     foreach(runtime_level O0 O2)
         add_test(NAME cross_aarch64_codegen_strict_align_${runtime_level}
             COMMAND "${CMAKE_COMMAND}"
