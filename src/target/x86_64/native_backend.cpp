@@ -140,6 +140,7 @@ enum class LoweringPass : std::uint16_t {
     SelectRematerialization,
     SelectCfaAnchor,
     AllocateRegisters,
+    EliminateIdentityCopies,
     FoldPhiFlagBranches,
     PreserveBoundaryContract,
     CreateWidePhiTemporary,
@@ -875,6 +876,49 @@ bool vex_packed_integer_form(const Subtarget& subtarget, unsigned width) {
     return width != 128 || subtarget.has_feature(Feature::Avx2);
 }
 
+// A copy into a fixed register, which loads straight into it.
+bool fixed_register_copy(const machine::Instruction& instruction) {
+    return instruction.kind == machine::InstructionKind::Copy &&
+           instruction.defs.size() == 1 &&
+           instruction.defs.front().kind == machine::RegisterKind::Physical;
+}
+
+// Whether two registers name the same storage after allocation.
+bool same_storage(const machine::Function& function, machine::Register left,
+                  machine::Register right) {
+    const auto storage = [&](machine::Register value)
+        -> std::optional<std::uint32_t> {
+        if (value.kind == machine::RegisterKind::Physical) return value.id;
+        if (value.kind != machine::RegisterKind::Virtual ||
+            value.id >= function.virtual_register_assignments.size() ||
+            !function.virtual_register_assignments[value.id]) {
+            return std::nullopt;
+        }
+        return function.virtual_register_assignments[value.id]->value;
+    };
+    return left == right || (storage(left) && storage(left) == storage(right));
+}
+
+// The instruction that reads a return block's result: the copy that places
+// it in its result register, or else the return itself.
+std::optional<std::size_t> result_reader(const machine::Block& block) {
+    const auto size = block.instructions.size();
+    if (size == 0) return std::nullopt;
+    const auto& returned = block.instructions.back();
+    if (returned.kind != machine::InstructionKind::Return ||
+        returned.uses.size() != 1) {
+        return std::nullopt;
+    }
+    if (returned.uses.front().kind == machine::RegisterKind::Virtual) {
+        return size - 1;
+    }
+    if (size < 2 || !fixed_register_copy(block.instructions[size - 2]) ||
+        block.instructions[size - 2].defs.front() != returned.uses.front()) {
+        return std::nullopt;
+    }
+    return size - 2;
+}
+
 bool phi_instruction(const machine::Instruction& instruction) {
     return instruction.opcode == Opcode::Phi ||
            instruction.opcode == Opcode::Fphi ||
@@ -914,7 +958,7 @@ bool has_over_aligned_slot(const machine::Function& function) {
 std::string_view tail_call_failure(
     const hir::Module&, const ManualAbiPlans&, const DynamicAbiPlans&,
     const Subtarget&, const CompilerOptions&, bool, const machine::Function&,
-    const machine::Instruction&, const machine::Instruction&);
+    const std::vector<machine::Instruction>&, std::size_t);
 
 class MachineLowerer {
 public:
@@ -1220,6 +1264,69 @@ private:
                                       assignment->pieces.front(), result, code);
         result.uses = {promoted};
         result.operands = {register_operand(promoted)};
+    }
+
+    // The function's own result, by its dynamic plan or its ABI model; a
+    // manual plan places its outputs itself.
+    std::optional<ReturnAssignment> own_result() const {
+        const auto& entity = hir_.function(current_.source);
+        if (manual_plans_.find(current_.source) || is_void(hir_, entity.result_type)) {
+            return std::nullopt;
+        }
+        if (const auto* dynamic = dynamic_plans_.find(current_.source);
+            dynamic && dynamic->result) {
+            return dynamic->result;
+        }
+        return classify_function_result(hir_, entity, subtarget_);
+    }
+
+    // A result that one general or SSE register carries leaves through a
+    // copy to that register, which the return then reads. A piece that the
+    // model extends past its carrier keeps the emitter's placement.
+    void place_result(const mir::ManagedTerminator& terminator,
+                      machine::Instruction& result,
+                      std::vector<machine::Instruction>& code) {
+        if (terminator.kind != mir::TerminatorKind::Return ||
+            !terminator.value || terminator.in_memory ||
+            result.uses.size() != 1) {
+            return;
+        }
+        const auto source = result.uses.front();
+        if (source.kind != machine::RegisterKind::Virtual ||
+            source.mode.bits > 64) {
+            return;
+        }
+        const auto assignment = own_result();
+        if (!assignment || !*assignment || assignment->indirect ||
+            assignment->stack_size != 0 || assignment->pieces.size() != 1) {
+            return;
+        }
+        const auto& piece = assignment->pieces.front();
+        if (piece.location.kind != LocationKind::Register ||
+            (piece.extension != AbiExtensionKind::None &&
+             piece.carrier_bits < 64)) {
+            return;
+        }
+        const auto* view = find_register_view(piece.location.reg);
+        const auto bank = current_.virtual_register_classes[source.id];
+        if (!view ||
+            (view->register_class == RegisterClass::integer
+                 ? bank != machine::VirtualRegisterClass::Integer
+                 : view->register_class != RegisterClass::simd ||
+                       bank != machine::VirtualRegisterClass::Floating)) {
+            return;
+        }
+        const auto destination = machine::Register::physical_register(
+            {view->storage_id}, source.mode);
+        machine::Instruction copy;
+        copy.kind = machine::InstructionKind::Copy;
+        copy.location = result.location;
+        copy.inline_site = result.inline_site;
+        copy.defs = {destination};
+        copy.uses = {source};
+        code.push_back(std::move(copy));
+        result.uses = {destination};
+        result.operands = {register_operand(destination)};
     }
 
     // Whether materializing the address of `symbol` takes a second register
@@ -2903,6 +3010,7 @@ private:
             auto terminator = lower_terminator(block.terminator);
             terminator.inline_site = block.terminator.inline_site;
             promote_result(block.terminator, terminator, target.instructions);
+            place_result(block.terminator, terminator, target.instructions);
             target.instructions.push_back(std::move(terminator));
             current_.blocks.push_back(std::move(target));
             current_.layout.push_back({block.id.value});
@@ -3012,10 +3120,14 @@ private:
                 phi_instruction)) {
             return;
         }
-        // A copy to or from a frame home goes through the emitter's scratch.
+        // A copy to or from a frame home goes through the emitter's scratch;
+        // one to a fixed register loads straight into it.
         for (auto& block : current_.blocks) {
             for (auto& instruction : block.instructions) {
-                if (instruction.kind != machine::InstructionKind::Copy) continue;
+                if (instruction.kind != machine::InstructionKind::Copy ||
+                    instruction.defs.front().kind != machine::RegisterKind::Virtual) {
+                    continue;
+                }
                 const bool floating =
                     current_.virtual_register_classes
                         [instruction.defs.front().id] ==
@@ -7777,6 +7889,17 @@ private:
         }
     }
 
+    // A copy into the register that already holds its source emits nothing.
+    void eliminate_identity_copies() {
+        for (auto& block : current_.blocks) {
+            std::erase_if(block.instructions, [&](const machine::Instruction& value) {
+                return value.kind == machine::InstructionKind::Copy &&
+                       value.defs.size() == 1 && value.uses.size() == 1 &&
+                       same_storage(current_, value.defs.front(), value.uses.front());
+            });
+        }
+    }
+
     void fold_phi_flag_branches() {
         if (!options_.machine_combine || !options_.compare_branch_fusion) return;
         const CopyLocations locations(current_);
@@ -9044,8 +9167,15 @@ private:
         // Colors a crossed call clobbers. A value may still take one and be
         // split through its home around that call.
         std::vector<std::unordered_set<std::uint32_t>> call_forbidden(count);
+        // A general or SSE register that an explicit operand names.
+        const auto fixed_register = [](const machine::Register& reg) {
+            return reg.kind == machine::RegisterKind::Physical &&
+                   canonical_storage_view({reg.id}) != nullptr;
+        };
         for (const auto& block : current_.blocks) {
             auto live = live_out[block.id.value];
+            // Fixed registers that later operands in the block read.
+            std::unordered_set<std::uint32_t> physical_live;
             for (auto item = block.instructions.rbegin();
                  item != block.instructions.rend(); ++item) {
                 const bool phi = is_phi(*item);
@@ -9066,8 +9196,18 @@ private:
                 }
                 for (const auto& definition : item->defs) {
                     if (definition.kind != machine::RegisterKind::Virtual) {
+                        // Values live across a write of a fixed register
+                        // keep out of it.
+                        if (fixed_register(definition)) {
+                            for (const auto id : live) {
+                                if (id < count) forbidden[id].insert(definition.id);
+                            }
+                            physical_live.erase(definition.id);
+                        }
                         continue;
                     }
+                    forbidden[definition.id].insert(physical_live.begin(),
+                                                    physical_live.end());
                     for (const auto other : live) {
                         if (other == definition.id ||
                             (splat_source && other == *splat_source)) {
@@ -9315,6 +9455,8 @@ private:
                     for (const auto& use : item->uses) {
                         if (use.kind == machine::RegisterKind::Virtual) {
                             live.insert(use.id);
+                        } else if (fixed_register(use)) {
+                            physical_live.insert(use.id);
                         }
                     }
                 }
@@ -9561,21 +9703,17 @@ private:
                 });
             if (!direct_result_endpoint_reserved) {
                 for (const auto& block : current_.blocks) {
-                    if (block.instructions.size() < 2) continue;
-                    const auto& terminator = block.instructions.back();
-                    const auto& producer =
-                        block.instructions[block.instructions.size() - 2];
-                    if (terminator.kind !=
-                            machine::InstructionKind::Return ||
-                        terminator.uses.size() != 1 ||
-                        producer.kind != machine::InstructionKind::Target ||
+                    const auto reader = result_reader(block);
+                    if (!reader || *reader == 0) continue;
+                    const auto& producer = block.instructions[*reader - 1];
+                    if (producer.kind != machine::InstructionKind::Target ||
                         producer.opcode == Opcode::Phi ||
                         producer.opcode == Opcode::Fphi ||
                         producer.opcode == Opcode::Vphi ||
                         producer.defs.size() != 1) {
                         continue;
                     }
-                    const auto value = terminator.uses.front();
+                    const auto value = block.instructions[*reader].uses.front();
                     if (value.kind != machine::RegisterKind::Virtual ||
                         value.id >= count || producer.defs.front() != value ||
                         register_use_counts[value.id] != 1 ||
@@ -9848,7 +9986,8 @@ private:
             const auto stages_simd =
                 [&](const machine::Instruction& instruction) {
                     if (instruction.kind == machine::InstructionKind::Call ||
-                        instruction.kind == machine::InstructionKind::Return) {
+                        instruction.kind == machine::InstructionKind::Return ||
+                        fixed_register_copy(instruction)) {
                         return false;
                     }
                     const auto touches = [&](const auto& predicate) {
@@ -10058,14 +10197,9 @@ private:
                           endpoint) != floating_colors.end();
             if (integer_endpoint || simd_endpoint) {
                 for (const auto& block : current_.blocks) {
-                    if (block.instructions.empty()) continue;
-                    const auto& terminator = block.instructions.back();
-                    if (terminator.kind !=
-                            machine::InstructionKind::Return ||
-                        terminator.uses.size() != 1) {
-                        continue;
-                    }
-                    const auto value = terminator.uses.front();
+                    const auto reader = result_reader(block);
+                    if (!reader) continue;
+                    const auto value = block.instructions[*reader].uses.front();
                     if (value.kind != machine::RegisterKind::Virtual ||
                         value.id >= count || value.mode.bits == 0 ||
                         value.mode.bits > 64) {
@@ -10673,6 +10807,7 @@ private:
                                 : item->uses.end();
                         if (!phi &&
                             item->kind != machine::InstructionKind::Call &&
+                            !fixed_register_copy(*item) &&
                             scratch_only_for_homes(*item) &&
                             (std::any_of(item->uses.begin(), staged_uses_end,
                                          in_home) ||
@@ -11088,10 +11223,10 @@ private:
             for (std::size_t index = 0; index < block.instructions.size(); ++index) {
                 const auto& instruction = block.instructions[index];
                 if (instruction.kind != machine::InstructionKind::Call) continue;
-                const bool tail = index + 1 < block.instructions.size() &&
+                const bool tail =
                     tail_call_failure(hir_, manual_plans_, dynamic_plans_, subtarget_,
-                                      options_, dynamic_stack, current_, instruction,
-                                      block.instructions[index + 1]).empty();
+                                      options_, dynamic_stack, current_,
+                                      block.instructions, index).empty();
                 has_call |= !tail;
                 has_indirect_call |= !instruction.direct_callee;
                 if (!instruction.direct_callee && !instruction.operands.empty()) {
@@ -11650,6 +11785,9 @@ private:
             "select-cfa-anchor", &MachineLowerer::select_cfa_anchor);
         add(LoweringPass::AllocateRegisters, Stage::RegisterAllocation,
             "allocate-registers", &MachineLowerer::allocate_registers);
+        add(LoweringPass::EliminateIdentityCopies, Stage::RegisterAllocation,
+            "eliminate-identity-copies",
+            &MachineLowerer::eliminate_identity_copies);
         add(LoweringPass::FoldPhiFlagBranches, Stage::RegisterAllocation,
             "fold-phi-flag-branches", &MachineLowerer::fold_phi_flag_branches);
         add(LoweringPass::PreserveBoundaryContract,
@@ -12378,16 +12516,35 @@ std::string_view manual_tail_call_failure(
     return {};
 }
 
+// Why the call at `position` of `code` cannot leave as a tail call, if it
+// cannot.
 std::string_view tail_call_failure(
     const hir::Module& module, const ManualAbiPlans& manual_plans,
     const DynamicAbiPlans& dynamic_plans, const Subtarget& subtarget,
     const CompilerOptions& options, bool dynamic_stack,
     const machine::Function& function,
-    const machine::Instruction& call,
-    const machine::Instruction& result) {
+    const std::vector<machine::Instruction>& code, std::size_t position) {
+    const auto& call = code[position];
     if (!options.optimize_sibling_calls && !call.must_tail) {
         return "sibling-call optimization is disabled";
     }
+    // The return reads the call's result, or the register in which a copy,
+    // removed or still there, places it.
+    auto next = position + 1;
+    if (next + 1 < code.size() && call.defs.size() == 1 &&
+        fixed_register_copy(code[next]) &&
+        code[next].uses.front() == call.defs.front() &&
+        code[next + 1].uses.size() == 1 &&
+        code[next + 1].uses.front() == code[next].defs.front()) {
+        ++next;
+    }
+    if (next >= code.size()) {
+        return "the call is indirect or is not immediately returned";
+    }
+    const auto& result = code[next];
+    const bool forwarded = next != position + 1 ||
+        (call.defs.size() == 1 && result.uses.size() == 1 &&
+         same_storage(function, call.defs.front(), result.uses.front()));
     if (options.code_model == CodeModel::Large) {
         return "the large code model requires an indirect transfer";
     }
@@ -12505,8 +12662,7 @@ std::string_view tail_call_failure(
         }
     } else {
         if (caller.result_type != callee.result_type ||
-            call.defs.size() != 1 || result.uses.size() != 1 ||
-            call.defs.front() != result.uses.front()) {
+            call.defs.size() != 1 || result.uses.size() != 1 || !forwarded) {
             return "the result is not forwarded unchanged";
         }
         const auto* caller_result = caller_plan && caller_plan->result
@@ -13818,11 +13974,11 @@ private:
     }
 
     std::string_view tail_failure(const machine::Function& function,
-                                  const machine::Instruction& call,
-                                  const machine::Instruction& result) const {
+                                  const std::vector<machine::Instruction>& code,
+                                  std::size_t index) const {
         return tail_call_failure(hir_, manual_plans_, dynamic_plans_, subtarget_, options_,
-                                 dynamic_stacks_.at(function.source.value), function, call,
-                                 result);
+                                 dynamic_stacks_.at(function.source.value), function, code,
+                                 index);
     }
 
     bool has_calls(const machine::Function& function) const {
@@ -13830,9 +13986,7 @@ private:
             for (std::size_t index = 0; index < candidate.instructions.size(); ++index) {
                 const auto& value = candidate.instructions[index];
                 if (value.kind != machine::InstructionKind::Call) continue;
-                if (index + 1 < candidate.instructions.size() &&
-                    tail_failure(function, value, candidate.instructions[index + 1]).empty())
-                    continue;
+                if (tail_failure(function, candidate.instructions, index).empty()) continue;
                 return true;
             }
         }
@@ -26787,9 +26941,12 @@ private:
         const auto& entity = hir_.function(function.source);
         // A result wider than 128 bits in a register keeps its upper lanes.
         bool wide_result = false;
+        // A return that reads a fixed register follows the copy that placed
+        // its result there.
         if (value.result_slot || value.returned_memory_alignment != 0) {
             emit_record_return(function, value);
-        } else if (!value.uses.empty()) {
+        } else if (!value.uses.empty() &&
+                   value.uses.front().kind != machine::RegisterKind::Physical) {
             std::optional<ReturnAssignment> classified_result;
             if (const auto* dynamic =
                     dynamic_plans_.find(function.source);
@@ -27750,12 +27907,22 @@ private:
         }
     }
 
-    // Copies of scalar integer and floating values; a frame-resident side
-    // goes through the RAX or XMM0 scratch.
+    // Copies of scalar integer and floating values. A copy to a fixed
+    // register loads straight into it; otherwise a frame-resident side goes
+    // through the RAX or XMM0 scratch.
     void emit_copy(const machine::Function& function,
                    const machine::Instruction& value) {
         const auto source = value.uses.front();
         const auto target = value.defs.front();
+        if (target.kind == machine::RegisterKind::Physical) {
+            const auto* view = canonical_storage_view({target.id});
+            if (view->register_class == RegisterClass::simd) {
+                load_float(function, source, view->name);
+            } else {
+                load(function, source, view->storage_name);
+            }
+            return;
+        }
         if (same_physical_assignment(function, source, target)) return;
         if (function.virtual_register_classes[target.id] ==
             machine::VirtualRegisterClass::Floating) {
@@ -27892,9 +28059,7 @@ private:
                 : std::string(opcode_name(instruction_value.opcode));
             if (instruction_value.kind ==
                     machine::InstructionKind::Call &&
-                index + 1U < value.instructions.size() &&
-                tail_failure(function, instruction_value,
-                             value.instructions[index + 1U]).empty()) {
+                tail_failure(function, value.instructions, index).empty()) {
                 emit_call_body(function, instruction_value, true);
                 return;
             }
@@ -27905,8 +28070,7 @@ private:
                     instruction_value.location,
                     "x86-64 cannot satisfy musttail: " +
                         std::string(tail_failure(
-                            function, instruction_value,
-                            value.instructions[index + 1U])));
+                            function, value.instructions, index)));
                 return;
             }
             switch (instruction_value.kind) {

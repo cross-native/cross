@@ -8288,6 +8288,29 @@ if(BUILD_TESTING)
         set_tests_properties(cross_runtime_x86_64_borrow_selects_${variant_name} PROPERTIES
             LABELS "check.runtime;arch.x86_64;backend.native;feature.optimization;opt.${borrow_level}")
     endforeach()
+    # Results that leave through copies to their result registers.
+    add_test(NAME cross_x86_64_return_copies
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/return_copies.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/x86-64-return-copies
+                -P "${CMAKE_SOURCE_DIR}/test/backend/native/return_copies.cmake")
+    set_tests_properties(cross_x86_64_return_copies PROPERTIES
+        LABELS "check.codegen;arch.x86_64;backend.native;feature.abi;feature.tail_calls;opt.O2")
+    foreach(level IN ITEMS O0 O1 O2 Os)
+        add_test(NAME cross_runtime_x86_64_return_copies_${level}
+            COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc>
+                    -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/return_copies.x
+                    -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-x86-64-return-copies-${level}
+                    -DENTRY=test_entry -DEXPECTED=0
+                    "-DCC_FLAGS=-${level};-fno-eval-calls"
+                    -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+        set_tests_properties(cross_runtime_x86_64_return_copies_${level} PROPERTIES
+            LABELS "check.runtime;arch.x86_64;backend.native;feature.abi;feature.register_allocation;opt.${level}")
+    endforeach()
     # Pointer reads at a constant displacement as ALU and SSE memory operands.
     add_test(NAME cross_x86_64_memory_operands
         COMMAND "${CMAKE_COMMAND}"
