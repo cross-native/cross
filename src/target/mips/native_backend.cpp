@@ -109,6 +109,7 @@ enum class LoweringPass : std::uint16_t {
     SelectValueBanks,
     CarryLoopOperations,
     CopyRotatingPhis,
+    SplitSignExtensions,
 };
 
 // Physical GPR identities use the architectural register numbers.  Machine
@@ -1737,7 +1738,10 @@ private:
     machine::Register promote(mir::ValueId id, const ValuePiece& piece,
                               SourceLocation location) {
         const auto value = reg(id);
+        // MIPS III keeps every word sign-extended.
         if (piece.promotion == AbiExtensionKind::None ||
+            (piece.promotion == AbiExtensionKind::Sign && value.mode.bits == 32 &&
+             subtarget_.has_feature(Feature::Mips3)) ||
             value.kind != machine::RegisterKind::Virtual ||
             value.mode.bits >= piece.carrier_bits ||
             value.id >= current_.virtual_register_classes.size() ||
@@ -7943,6 +7947,47 @@ private:
         return known;
     }
 
+    // A narrow sign extension without SEB or SEH becomes its two shifts,
+    // which scheduling and delay slots may then place apart.
+    bool split_sign_extensions(machine::Function& function) {
+        if (!options_.machine_combine || selects_sign_extension(subtarget_)) {
+            return false;
+        }
+        bool changed = false;
+        for (auto& block : function.blocks) {
+            std::vector<machine::Instruction> split;
+            split.reserve(block.instructions.size());
+            for (auto& instruction : block.instructions) {
+                const auto source = instruction.uses.empty()
+                    ? machine::Register{} : instruction.uses.front();
+                const auto bits = source.mode.bits;
+                if (instruction.kind != machine::InstructionKind::Target ||
+                    decode_opcode(instruction.opcode) != Opcode::Sext ||
+                    instruction.uses.size() != 1 || instruction.defs.size() != 1 ||
+                    instruction.patch || (bits != 8 && bits != 16) ||
+                    instruction.defs.front().mode.bits > 32 ||
+                    source.kind != machine::RegisterKind::Virtual ||
+                    instruction.defs.front().kind != machine::RegisterKind::Virtual) {
+                    split.push_back(std::move(instruction));
+                    continue;
+                }
+                const auto amount = 32U - bits;
+                const auto shifted = create_integer_temporary(
+                    function, machine::i32, instruction.location, "sign.shift");
+                auto left = shift_instruction(Opcode::Shl, shifted, source, amount,
+                                              instruction.location);
+                auto right = shift_instruction(Opcode::ShrS, instruction.defs.front(),
+                                               shifted, amount, instruction.location);
+                left.inline_site = right.inline_site = instruction.inline_site;
+                split.push_back(std::move(left));
+                split.push_back(std::move(right));
+                changed = true;
+            }
+            block.instructions = std::move(split);
+        }
+        return changed;
+    }
+
     // An extension, mask, or truncation whose source already holds the
     // bits it would produce, or whose result only narrow stores read,
     // becomes a copy that allocation can coalesce.
@@ -7950,8 +7995,8 @@ private:
         if (!options_.machine_combine) return false;
         const auto count = function.virtual_registers.size();
         std::vector<const machine::Instruction*> definitions(count);
-        // Whether every reader of a value only stores its low bits, and
-        // the widest store.
+        // Whether every reader of a value only stores or sign-extends its
+        // low bits, and the widest of them.
         std::vector<bool> stored_only(count, true);
         std::vector<unsigned> stored_bits(count);
         // Whether every reader of a value is a return or a call, which reads
@@ -7983,10 +8028,14 @@ private:
                         continue;
                     }
                     if (!boundary) boundary_only[use.id] = false;
-                    // A pointer store's address comes first.
-                    const bool value_operand = store &&
+                    // A pointer store's address comes first. A narrow sign
+                    // extension reads only its source's width; a word's
+                    // reads a truncation's sign-extended form.
+                    const bool value_operand = (store &&
                         (opcode == Opcode::PointerStore ? index == 1
-                                                        : index == 0);
+                                                        : index == 0)) ||
+                        (instruction.kind == machine::InstructionKind::Target &&
+                         opcode == Opcode::Sext && use.mode.bits <= 16);
                     if (!value_operand) {
                         stored_only[use.id] = false;
                     } else {
@@ -8091,10 +8140,14 @@ private:
                         ? std::get_if<machine::ImmediateOperand>(
                               &instruction.operands[1])
                         : nullptr;
+                    const auto width = mask ? static_cast<unsigned>(
+                                                  std::bit_width(mask->value))
+                                            : 0U;
                     redundant = mask && mask->high == 0 &&
                         std::has_single_bit(mask->value + 1) &&
-                        known.zero <= static_cast<unsigned>(
-                                          std::bit_width(mask->value));
+                        (known.zero <= width ||
+                         (stored_only[target.id] && stored_bits[target.id] != 0 &&
+                          stored_bits[target.id] <= width));
                 } else {
                     const auto width = target.mode.bits;
                     const bool canonical = width == 32
@@ -11405,6 +11458,12 @@ private:
              "copy-rotating-phis"},
             [this](machine::Function& function) {
                 return copy_rotations(function);
+            });
+        passes.add(
+            {{LoweringPass::SplitSignExtensions}, Stage::Scheduling,
+             "split-sign-extensions"},
+            [this](machine::Function& function) {
+                return split_sign_extensions(function);
             });
         passes.add(
             {{LoweringPass::ScheduleBlockLayout}, Stage::Scheduling,
@@ -18963,6 +19022,22 @@ private:
                 : std::get_if<machine::ImmediateOperand>(
                       &candidate.operands.back());
             return scale && scale->value == 1 && candidate.uses.size() == 2;
+        }
+        // ANDI, SEB, SEH, or the SLL that sign-extends a word.
+        if (opcode == Opcode::Zext || opcode == Opcode::Sext ||
+            opcode == Opcode::Trunc) {
+            const auto bits = opcode == Opcode::Trunc
+                ? candidate.defs.front().mode.bits
+                : candidate.uses.front().mode.bits;
+            if (legalizes_to_pair(candidate.uses.front()) ||
+                legalizes_to_pair(candidate.defs.front())) {
+                return false;
+            }
+            if (bits == 8 || bits == 16) {
+                return opcode != Opcode::Sext || selects_sign_extension(subtarget_);
+            }
+            return bits == 32 && opcode != Opcode::Zext &&
+                subtarget_.has_feature(Feature::Mips3);
         }
         // An integer copy between two registers is one move.
         if (opcode == Opcode::Reinterpret) {
