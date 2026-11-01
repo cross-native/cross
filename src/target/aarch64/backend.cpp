@@ -201,7 +201,7 @@ public:
             machine::for_each_instruction(function, [&](const machine::Instruction& instruction) {
                 const auto opcode = decode_opcode(instruction.opcode);
                 if (instruction.kind == machine::InstructionKind::Target &&
-                    (opcode == Opcode::None || opcode == Opcode::Phi)) {
+                    (opcode == Opcode::None || opcode == Opcode::Phi || opcode == Opcode::AtomicRmw)) {
                     diagnostics.error(instruction.location,
                                       "AArch64 Machine IR contains an unselected opcode '" +
                                           std::string(opcode_name(instruction.opcode)) + "'");

@@ -900,7 +900,10 @@ and `cc -c` assembles it with `as`. Code generation covers:
   registers and on the stack, also as the pieces that a model splits a
   value into;
 - variadic calls and definitions using model-defined state, including the
-  AAPCS64 five-field `va_list` and forwarding it to C.
+  AAPCS64 five-field `va_list` and forwarding it to C;
+- atomic integer and pointer loads, stores, exchange, compare-exchange,
+  fetch operations, compound updates, and fences for aligned 8-, 16-, 32-,
+  and 64-bit objects, using A64 acquire/release accesses and exclusive loops.
 
 With `-fmachine-combine`, an operation and an operand of its block that only
 it reads, with no call between them, become one instruction: a multiply
@@ -936,7 +939,7 @@ unaligned accesses: not the memory of an AArch64 CPU whose MMU is off.
 floating-point values and conversions, so also records whose ABI pieces go
 in SIMD and floating-point registers, vectors,
 `[[naked]]` functions, manual register locations of parameters and results,
-variable-length arrays, atomic operations, thread-local objects, `$::patch`
+variable-length arrays, atomics wider than 64 bits, thread-local objects, `$::patch`
 values, machine instruction built-ins (`$::_name`), and a `[[musttail]]` call
 that needs stack arguments, passes an argument in a register that the
 caller's ABI preserves, or passes or returns a record in memory. Mach-O and

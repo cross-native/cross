@@ -215,12 +215,13 @@ TargetInfo make_target() {
     result.cost_model.integer_register_bits = &aarch64::integer_register_bits;
     result.cost_model.select = &aarch64::select_instructions;
     result.address_spaces = {{0, 0, 0, 0, true, true, true, true, false, true, true}};
-    result.language_features = {{"integer128", {}}};
+    result.language_features = {{"integer128", {}}, {"variadics", {}}, {"atomics", {}}};
     // The models give the instruction table, which Cross's assembler
     // encodes.
     result.instruction_model = &instruction_model;
     // MIR splits 128-bit integers into 64-bit halves.
     result.selected_integer_bits = 64;
+    result.lock_free_atomic_widths = {{8, {}}, {16, {}}, {32, {}}, {64, {}}};
     result.integrated_assembler = &aarch64::assemble;
     result.elf_machine = aarch64::em_aarch64;
     result.linker = &aarch64::make_linker_target;

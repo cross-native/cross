@@ -92,6 +92,14 @@ X(Store32, "aarch64.store.32")
 X(Store64, "aarch64.store.64")
 // Save a complete incoming SIMD argument register for model variadic state.
 X(VariadicSave128, "aarch64.variadic.save.128")
+// The RMW pseudo is split into register-only exclusive loops before allocation.
+X(AtomicRmw, "aarch64.atomic.rmw")
+X(LoadAcquire, "aarch64.load.acquire")
+X(StoreRelease, "aarch64.store.release")
+X(LoadExclusive, "aarch64.load.exclusive")
+X(StoreExclusive, "aarch64.store.exclusive")
+X(ClearExclusive, "aarch64.clear.exclusive")
+X(AtomicFence, "aarch64.atomic.fence")
 // brk #1000, as GCC's __builtin_trap, and nop.
 X(Brk, "aarch64.brk")
 X(Nop, "aarch64.nop")

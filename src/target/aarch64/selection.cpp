@@ -5,6 +5,7 @@
 #include "backend/native/machine_transform.hpp"
 #include "middle/mir_analysis.hpp"
 #include "target/aarch64/abi.hpp"
+#include "target/aarch64/atomic.hpp"
 #include "target/aarch64/machine.hpp"
 
 #include <algorithm>
@@ -215,6 +216,7 @@ public:
         for (const auto& label : source.labels) {
             function.labels.push_back({label.label, {label.block.value}});
         }
+        expand_atomics(function, subtarget_, options_, *abi_, diagnostics_);
         // Incoming registers are captured before any other entry code can
         // overwrite them.
         for (auto& block : function.blocks) {
@@ -1365,7 +1367,7 @@ private:
         case ValueKind::DynamicStackRestore:
             unsupported(item.location, "variable-length arrays");
             return;
-        case ValueKind::Atomic: unsupported(item.location, "atomic operations"); return;
+        case ValueKind::Atomic: lower_atomic(item); return;
         case ValueKind::PatchValue: unsupported(item.location, "$::patch values"); return;
         case ValueKind::MachineInstruction:
             unsupported(item.location, "machine instruction built-ins");
@@ -1375,6 +1377,59 @@ private:
 
     // The forms that join and split 128-bit integers, whose other
     // operations MIR has expanded into operations on the halves.
+    void lower_atomic(const mir::ManagedValue& item) {
+        using mir::AtomicOperation;
+        const auto order = item.memory_order;
+        if (item.atomic == AtomicOperation::ThreadFence || item.atomic == AtomicOperation::SignalFence) {
+            auto instruction = target(Opcode::AtomicFence);
+            instruction.operands = {immediate_operand(item.atomic == AtomicOperation::SignalFence
+                ? 0U : order == MemoryOrder::Relaxed ? 0U : order == MemoryOrder::Acquire ? 1U : 2U)};
+            instruction.has_side_effects = true;
+            emit(std::move(instruction));
+            return;
+        }
+        const auto& pointer = hir_.type(value(item.operands.front()).type);
+        const auto type = *pointer.pointee;
+        const auto bits = std::max(8U, type_bits(hir_, type));
+        if (!is_general_scalar(hir_, type) || (bits != 8 && bits != 16 && bits != 32 && bits != 64)) {
+            unsupported(item.location, "atomics other than 8-, 16-, 32-, or 64-bit integer and pointer operations");
+            return;
+        }
+        const auto address = reg(item.operands.front());
+        if (item.atomic == AtomicOperation::Load) {
+            if (order == MemoryOrder::Relaxed) {
+                load_bytes(reg(item.id), Address::at(address), bits / 8U, false, item.is_volatile_access);
+            } else {
+                define(Opcode::LoadAcquire, reg(item.id), {address}).may_load = true;
+            }
+            block_->instructions.back().has_side_effects = true;
+            return;
+        }
+        if (item.atomic == AtomicOperation::Store) {
+            if (order == MemoryOrder::Relaxed) {
+                store(reg(item.operands[1]), Address::at(address), bits / 8U);
+            } else {
+                auto instruction = target(Opcode::StoreRelease);
+                instruction.uses = {reg(item.operands[1]), address};
+                instruction.operands = {register_operand(instruction.uses[0]), register_operand(address),
+                                        immediate_operand(bits)};
+                instruction.may_store = true;
+                instruction.has_side_effects = true;
+                emit(std::move(instruction));
+            }
+            return;
+        }
+        auto instruction = target(Opcode::AtomicRmw);
+        instruction.defs = {reg(item.id)};
+        for (const auto operand : item.operands) instruction.uses.push_back(reg(operand));
+        instruction.operands = {immediate_operand(static_cast<unsigned>(item.atomic)),
+            immediate_operand(bits), immediate_operand(static_cast<unsigned>(order)),
+            immediate_operand(static_cast<unsigned>(item.failure_order)),
+            immediate_operand(static_cast<unsigned>(item.binary))};
+        instruction.may_load = instruction.may_store = instruction.has_side_effects = true;
+        emit(std::move(instruction));
+    }
+
     void lower_wide(const mir::ManagedValue& item) {
         using mir::ValueKind;
         const auto halves = [&](mir::ValueId id) { return wide_.at(id.value); };

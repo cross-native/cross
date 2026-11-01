@@ -172,8 +172,9 @@ private:
             "lslv", "lsrv", "asrv", "ror", "rorv", "ubfx", "sbfx", "clz", "rbit", "rev", "rev16",
             "sxtb", "sxth", "sxtw", "uxtb", "uxth", "cset", "csetm", "csel", "csinc", "cinc", "ldr",
             "ldrb", "ldrsb", "ldrh", "ldrsh", "ldrsw", "ldur", "ldurb", "ldursb", "ldurh", "ldursh",
-            "ldursw"};
-        constexpr std::string_view no_def[] = {"str", "strb", "strh", "stur", "sturb", "sturh", "stp", "ret", "b", "br", "brk", "nop"};
+            "ldursw", "ldar", "ldarb", "ldarh", "ldxr", "ldxrb", "ldxrh", "ldaxr", "ldaxrb", "ldaxrh",
+            "stxr", "stxrb", "stxrh", "stlxr", "stlxrb", "stlxrh"};
+        constexpr std::string_view no_def[] = {"str", "strb", "strh", "stur", "sturb", "sturh", "stp", "ret", "b", "br", "brk", "nop", "stlr", "stlrb", "stlrh", "clrex", "dmb"};
         if (std::find(std::begin(first_def), std::end(first_def), mnemonic) != std::end(first_def) || mnemonic == "ldp") {
             if (auto unit = reg_at(end + 1)) actual.insert(*unit);
             if (mnemonic == "ldp") if (auto unit = reg_at(text.find(',') + 1)) actual.insert(*unit);
@@ -450,6 +451,29 @@ private:
         case Opcode::Store32: memory(instruction, "str", "stur", operand(0, 32), 1, 4); return;
         case Opcode::Store64: memory(instruction, "str", "stur", operand(0, 64), 1, 8); return;
         case Opcode::VariadicSave128: memory(instruction, "str", "stur", operand(0, 128), 1, 16); return;
+        case Opcode::LoadAcquire:
+        case Opcode::LoadExclusive: {
+            const auto bits = instruction.defs.front().mode.bits;
+            const auto mnemonic = opcode == Opcode::LoadAcquire ? "ldar" :
+                immediate_at(instruction, 1) ? "ldaxr" : "ldxr";
+            line(std::string(mnemonic) + (bits <= 8 ? "b " : bits == 16 ? "h " : " ") +
+                 def(bits > 32 ? 64 : 32) + ", [" + operand(0, 64) + "]");
+            return;
+        }
+        case Opcode::StoreRelease:
+        case Opcode::StoreExclusive: {
+            const auto bits = immediate_at(instruction, 2);
+            const bool exclusive = opcode == Opcode::StoreExclusive;
+            const auto mnemonic = !exclusive ? "stlr" : immediate_at(instruction, 3) ? "stlxr" : "stxr";
+            line(std::string(mnemonic) + (bits <= 8 ? "b " : bits == 16 ? "h " : " ") +
+                 (exclusive ? def(32) + ", " : "") + operand(0, bits > 32 ? 64 : 32) +
+                 ", [" + operand(1, 64) + "]");
+            return;
+        }
+        case Opcode::ClearExclusive: line("clrex"); return;
+        case Opcode::AtomicFence:
+            if (immediate_at(instruction, 0)) line(immediate_at(instruction, 0) == 1 ? "dmb ishld" : "dmb ish");
+            return;
         case Opcode::Brk: line("brk #" + std::to_string(immediate_at(instruction, 0))); return;
         case Opcode::Nop: line("nop"); return;
         default:

@@ -63,13 +63,6 @@ global u32 read() {
     return slot;
 }
 ")
-unsupported(atomic 3 5 "selected target 'aarch64' has no runtime-free atomic operation for u32"
-"u32 [[atomic]] counter = 0u32;
-global void bump() {
-    counter = 1u32;
-}
-")
-
 unsupported(tail_stack 6 25 "${prefix} \\[\\[musttail\\]\\] calls with stack arguments"
 "[[abi(\"aapcs64\"), noinline]] static u32 nine(in u32 a1, in u32 a2, in u32 a3, in u32 a4,
         in u32 a5, in u32 a6, in u32 a7, in u32 a8, in u32 a9) {

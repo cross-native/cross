@@ -256,6 +256,7 @@ add_library(cross_native_backend
     src/backend/native/register_verifier.cpp
     src/backend/native/standalone_audit.cpp
     src/target/aarch64/abi.cpp
+    src/target/aarch64/atomic.cpp
     src/target/aarch64/backend.cpp
     src/target/aarch64/emission.cpp
     src/target/aarch64/frame.cpp
@@ -3774,6 +3775,22 @@ if(BUILD_TESTING)
     endforeach()
     # Calls to and from Clang-compiled C under aapcs64.
     find_program(CROSS_TEST_CLANG NAMES clang)
+    foreach(runtime_level O0 O2)
+        add_test(NAME cross_aarch64_codegen_atomic_${runtime_level}
+            COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc>
+                    -DAS=$<TARGET_FILE:cross_as>
+                    -DLD=$<TARGET_FILE:cross_ld>
+                    -DSOURCE=${aarch64_codegen}/atomic.x
+                    -DC_SOURCE=${aarch64_codegen}/atomic.c
+                    -DCLANG=${CROSS_TEST_CLANG}
+                    -DOPT_LEVEL=-${runtime_level}
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/atomic-${runtime_level}
+                    "-DFLAGS=-fcheck-machine-writes -ffixed-x9 -mlse"
+                    -P "${aarch64_codegen}/atomic.cmake")
+        set_tests_properties(cross_aarch64_codegen_atomic_${runtime_level} PROPERTIES
+            LABELS "check.runtime;arch.aarch64;backend.native;feature.codegen;feature.atomic;endian.little;opt.${runtime_level}")
+    endforeach()
     foreach(runtime_level O0 O2)
         add_test(NAME cross_aarch64_codegen_variadic_${runtime_level}
             COMMAND "${CMAKE_COMMAND}"

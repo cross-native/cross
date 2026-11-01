@@ -251,3 +251,47 @@ X(Brk, "brk",
   "imm:uimm16 | reads=memory writes=memory")
 X(Nop, "nop",
   "|")
+X(Ldarb, "ldarb",
+  "rt:w, address:mem | reads=memory writes=rt")
+X(Ldarh, "ldarh",
+  "rt:w, address:mem | reads=memory writes=rt")
+X(Ldar, "ldar",
+  "rt:w, address:mem | reads=memory writes=rt",
+  "rt:x, address:mem | reads=memory writes=rt")
+X(Ldxrb, "ldxrb",
+  "rt:w, address:mem | reads=memory writes=rt,memory")
+X(Ldxrh, "ldxrh",
+  "rt:w, address:mem | reads=memory writes=rt,memory")
+X(Ldxr, "ldxr",
+  "rt:w, address:mem | reads=memory writes=rt,memory",
+  "rt:x, address:mem | reads=memory writes=rt,memory")
+X(Ldaxrb, "ldaxrb",
+  "rt:w, address:mem | reads=memory writes=rt,memory")
+X(Ldaxrh, "ldaxrh",
+  "rt:w, address:mem | reads=memory writes=rt,memory")
+X(Ldaxr, "ldaxr",
+  "rt:w, address:mem | reads=memory writes=rt,memory",
+  "rt:x, address:mem | reads=memory writes=rt,memory")
+X(Stlrb, "stlrb",
+  "rt:w, address:mem | reads=rt,memory writes=memory")
+X(Stlrh, "stlrh",
+  "rt:w, address:mem | reads=rt,memory writes=memory")
+X(Stlr, "stlr",
+  "rt:w, address:mem | reads=rt,memory writes=memory",
+  "rt:x, address:mem | reads=rt,memory writes=memory")
+X(Stxrb, "stxrb",
+  "rs:w, rt:w, address:mem | reads=rt,memory writes=rs,memory")
+X(Stxrh, "stxrh",
+  "rs:w, rt:w, address:mem | reads=rt,memory writes=rs,memory")
+X(Stxr, "stxr",
+  "rs:w, rt:w, address:mem | reads=rt,memory writes=rs,memory",
+  "rs:w, rt:x, address:mem | reads=rt,memory writes=rs,memory")
+X(Stlxrb, "stlxrb",
+  "rs:w, rt:w, address:mem | reads=rt,memory writes=rs,memory")
+X(Stlxrh, "stlxrh",
+  "rs:w, rt:w, address:mem | reads=rt,memory writes=rs,memory")
+X(Stlxr, "stlxr",
+  "rs:w, rt:w, address:mem | reads=rt,memory writes=rs,memory",
+  "rs:w, rt:x, address:mem | reads=rt,memory writes=rs,memory")
+X(Clrex, "clrex", "|")
+X(Dmb, "dmb", "option:barrier | reads=memory writes=memory")
