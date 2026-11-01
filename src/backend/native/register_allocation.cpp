@@ -420,13 +420,18 @@ std::size_t color_registers(machine::Function& function, const RegisterFile& fil
         if (assigned[id]) continue;
         const auto rank = [&](RegisterCandidate color) {
             const bool split = problem.needs_call_split(id, color, function.virtual_registers[id].bits);
-            std::uint64_t affinity_cost = 1, backedge_cost = 0;
+            std::uint64_t affinity_cost = 1, backedge_cost = 0, partner_splits = 0;
             const bool allowed = !split || !policy.call_split || policy.call_split(value.uses, value.calls.size()) || value.unspillable;
             if (std::find(value.endpoints.begin(), value.endpoints.end(), color.first) != value.endpoints.end()) affinity_cost = 0;
             for (auto partner : value.affinities) if (assigned[partner] == color) affinity_cost = 0;
             for (auto partner : value.backedges) {
                 if (assigned[partner] && assigned[partner] != color) ++backedge_cost;
                 else if (!assigned[partner] && !legal(partner, color)) ++backedge_cost;
+                // A partner that takes this color would cross its calls in it.
+                else if (!assigned[partner] &&
+                         problem.needs_call_split(partner, color, function.virtual_registers[partner].bits)) {
+                    ++partner_splits;
+                }
             }
             unsigned save = 0;
             file.each_unit(color, [&](unsigned unit) {
@@ -434,7 +439,7 @@ std::size_t color_registers(machine::Function& function, const RegisterFile& fil
                     save += policy.save_cost ? policy.save_cost(saves, static_cast<std::uint16_t>(unit)) : 1;
                 }
             });
-            return std::tuple{!allowed, split, affinity_cost, backedge_cost, save};
+            return std::tuple{!allowed, split, partner_splits, affinity_cost, backedge_cost, save};
         };
         using Rank = decltype(rank(RegisterCandidate{}));
         std::optional<std::pair<RegisterCandidate, Rank>> best;

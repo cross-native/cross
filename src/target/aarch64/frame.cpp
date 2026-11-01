@@ -76,7 +76,14 @@ public:
                 function_.stack_slots.pop_back();
             }
         }
-        const bool record = !function_.frame.elide_incoming_saves && (calls || slots || !saves.empty());
+        // Without a frame record (-fomit-frame-pointer), a function that
+        // calls saves the link register with the registers it preserves.
+        const bool record = !options_.omit_frame_pointer && !function_.frame.elide_incoming_saves &&
+                            (calls || slots || !saves.empty());
+        if (options_.omit_frame_pointer && !function_.frame.elide_incoming_saves && makes_calls(false)) {
+            saves.insert(std::find_if(saves.begin(), saves.end(), [](auto reg) { return reg.id > link_register; }),
+                         gpr(link_register, 64));
+        }
         const auto locals = place_slots();
         if (locals > 0xffffffU) {
             diagnostics_.error(function_.location,
@@ -88,7 +95,7 @@ public:
             const auto bytes = (reg.mode.bits + 7U) / 8U;
             save_bytes = align_up(save_bytes, bytes) + bytes;
         }
-        const auto save_area = record ? 16U + align_up(save_bytes, 16U) : 0U;
+        const auto save_area = record ? 16U + align_up(save_bytes, 16U) : align_up(save_bytes, 16U);
         const auto size = locals + save_area;
         function_.frame.local_size = locals;
         function_.frame.has_frame_pointer = record;
@@ -139,6 +146,39 @@ public:
                                                      {{fp, 0, fp_slot}, {lr, 8, lr_slot}}));
                 adjust(program.epilogue, save_area);
             }
+        } else if (!saves.empty()) {
+            // The saves above the locals: the lowest group moves sp to the
+            // area where its pre-indexed form reaches, and returns it last.
+            std::vector<std::pair<Register, machine::StackSlotId>> pieces;
+            std::uint32_t save_offset = locals;
+            for (auto reg : saves) {
+                save_offset = align_up(save_offset, (reg.mode.bits + 7U) / 8U);
+                pieces.emplace_back(reg, save_slot(reg, save_offset));
+                save_offset += (reg.mode.bits + 7U) / 8U;
+            }
+            const auto groups = pairs(pieces);
+            const bool indexed = groups.front().front().offset == 0 &&
+                                 save_area <= (groups.front().size() == 2 ? 504U : 255U);
+            if (indexed) {
+                program.prologue.push_back(transfer(FrameOperation::Save, -static_cast<std::int32_t>(save_area),
+                                                    FrameUpdate::BeforeMemory, groups.front()));
+            } else {
+                adjust(program.prologue, -static_cast<std::int64_t>(save_area));
+            }
+            for (std::size_t index = indexed ? 1U : 0U; index < groups.size(); ++index) {
+                program.prologue.push_back(transfer(FrameOperation::Save, 0, FrameUpdate::None, groups[index]));
+            }
+            adjust(program.prologue, -static_cast<std::int64_t>(locals));
+            adjust(program.epilogue, locals);
+            for (std::size_t index = indexed ? 1U : 0U; index < groups.size(); ++index) {
+                program.epilogue.push_back(transfer(FrameOperation::Restore, 0, FrameUpdate::None, groups[index]));
+            }
+            if (indexed) {
+                program.epilogue.push_back(transfer(FrameOperation::Restore, static_cast<std::int32_t>(save_area),
+                                                    FrameUpdate::AfterMemory, groups.front()));
+            } else {
+                adjust(program.epilogue, save_area);
+            }
         } else if (locals != 0) {
             adjust(program.prologue, -static_cast<std::int64_t>(locals));
             if (!function_.frame.elide_incoming_saves) adjust(program.epilogue, locals);
@@ -160,26 +200,31 @@ public:
     }
 
 private:
-    // Registers that the function's ABI preserves and its body writes.
+    // Registers that the function's ABI preserves and its body writes; x29
+    // among them only without a frame record, which saves it otherwise.
     std::vector<Register> saved_registers() const {
         std::vector<Register> result;
+        const auto last = options_.omit_frame_pointer ? frame_pointer : frame_pointer - 1U;
         for (const auto& slot : function_.stack_slots) {
             if (slot.kind == machine::StackSlotKind::CalleeSave && slot.saved_register &&
-                (slot.saved_register->id < frame_pointer ||
+                (slot.saved_register->id <= last ||
                  (slot.saved_register->id >= first_vector && slot.saved_register->id < flags))) result.push_back(*slot.saved_register);
         }
         std::sort(result.begin(), result.end(), [](auto a, auto b) { return a.id < b.id; });
         return result;
     }
 
-    bool makes_calls() const {
+    // Whether the body calls, counting tail calls only with `tail`: they
+    // leave with the link register intact.
+    bool makes_calls(bool tail = true) const {
         return std::any_of(function_.blocks.begin(), function_.blocks.end(),
-                           [](const machine::Block& block) {
+                           [&](const machine::Block& block) {
                                return std::any_of(block.instructions.begin(),
                                                   block.instructions.end(),
-                                                  [](const machine::Instruction& instruction) {
+                                                  [&](const machine::Instruction& instruction) {
                                                       return instruction.kind ==
-                                                             machine::InstructionKind::Call;
+                                                                 machine::InstructionKind::Call &&
+                                                             (tail || !instruction.must_tail);
                                                   });
                            });
     }

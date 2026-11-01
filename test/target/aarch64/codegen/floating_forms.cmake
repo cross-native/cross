@@ -59,6 +59,7 @@ compile(contract -O2 -ffp-contract=fast)
 compile(fast -O2 -ffast-math)
 compile(traps -O2 --model=${MODEL} -mprofile=trapping-fp)
 compile(unwind -O2 -funwind-tables)
+compile(record_unwind -O2 -fno-omit-frame-pointer -funwind-tables)
 
 # Constants: an 8-bit immediate, the zero register, and bits through a
 # general register.
@@ -97,12 +98,13 @@ expect(traps unused_quotient "\tfdiv d${r}, d0, d1\n")
 reject(traps minimum "fccmp")
 expect(traps minimum "\tfcmp d1, d0\n\tfcsel d${r}, d1, d0, mi\n\tfcmp d0, d0\n\tfcsel d0, d1, d${r}, vs\n")
 # A value across a call stays in d8, which the frame saves with CFI.
-expect(unwind keep "\tstr d8, \\[sp, #16\\]\n\\.cfi_offset 72, -16\n")
+expect(unwind keep "\tstr d8, \\[sp, #8\\]\n\\.cfi_offset 72, -8\n")
+expect(record_unwind keep "\tstr d8, \\[sp, #16\\]\n\\.cfi_offset 72, -16\n")
 expect(unwind keep "\tfmov d8, d0\n")
 
 find_program(PYTHON NAMES python3 python)
 find_program(LLVM_MC NAMES llvm-mc)
-foreach(name O2 O0 contract fast traps unwind)
+foreach(name O2 O0 contract fast traps unwind record_unwind)
     execute_process(COMMAND "${AS}" -target aarch64-none-elf "${OUTPUT}/${name}.s"
                             -o "${OUTPUT}/${name}.o"
                     RESULT_VARIABLE status ERROR_VARIABLE err)
