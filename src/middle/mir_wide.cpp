@@ -4,6 +4,7 @@
 #include "middle/mir_transform.hpp"
 
 #include "common/diagnostic.hpp"
+#include "common/options.hpp"
 #include "target/subtarget.hpp"
 #include "target/target.hpp"
 
@@ -44,9 +45,10 @@ class WideIntegerExpansion {
 public:
     WideIntegerExpansion(ManagedFunction& function, hir::Module& module,
                          const Subtarget& subtarget, Diagnostics& diagnostics,
-                         unsigned half_bits)
+                         unsigned half_bits, const CompilerOptions& options)
         : function_(function), module_(module), subtarget_(subtarget),
           diagnostics_(diagnostics),
+          options_(options),
           half_bits_(half_bits),
           half_(*module.builtin(half_bits == 64 ? BuiltinType::U64 : BuiltinType::U32)),
           bool_(*module.builtin(BuiltinType::Bool)),
@@ -789,6 +791,7 @@ private:
         if (!is_signed && is_constant(a.high, UInt128{}) && is_constant(b.high, UInt128{})) {
             return {binary(value.binary, half_, a.low, b.low), zero()};
         }
+        const bool variable_divisor = !constant_of(b.low) || !constant_of(b.high);
         std::optional<ValueId> dividend_negative;
         std::optional<ValueId> divisor_negative;
         if (is_signed) {
@@ -797,7 +800,8 @@ private:
             a = choose(*dividend_negative, negated(a), a);
             b = choose(*divisor_negative, negated(b), b);
         }
-        auto [quotient, rest] = divide_loop(a, b);
+        auto [quotient, rest] = variable_divisor && digit_division_profitable()
+            ? divide_digits(a, b) : divide_loop(a, b);
         if (is_signed) {
             const auto quotient_negative =
                 binary(BinaryOperation::BitXor, bool_, *dividend_negative,
@@ -806,6 +810,231 @@ private:
             rest = choose(*dividend_negative, negated(rest), rest);
         }
         return remainder ? rest : quotient;
+    }
+
+    bool digit_division_profitable() const {
+        if (options_.optimize_for == OptimizationGoal::Size ||
+            options_.optimize_for == OptimizationGoal::MinimumSize)
+            return false;
+        const IntegerOperationCostQuery query{half_bits_, false};
+        const auto div = subtarget_.integer_operation_cost(
+            CostedIntegerOperation::Divide, query);
+        const auto mul = subtarget_.integer_operation_cost(
+            CostedIntegerOperation::Multiply, query);
+        const auto clz = subtarget_.bit_operation_cost(
+            CostedBitOperation::CountLeadingZeros, half_bits_);
+        const auto add = subtarget_.integer_operation_cost(
+            CostedIntegerOperation::Add, query).value_or(1);
+        // Three divides in the longest path, normalization and corrections,
+        // versus two words of restoring iterations with carry/borrow chains.
+        return div && mul &&
+            3ULL * *div + 8ULL * *mul + clz.value_or(40) + 80ULL * add <
+                2ULL * half_bits_ * 16 * add;
+    }
+
+    BlockId division_block() {
+        ManagedEffect effect;
+        effect.id = {static_cast<std::uint32_t>(function_.effects.size())};
+        effect.kind = EffectKind::Phi;
+        effect.location = location_;
+        function_.effects.push_back(effect);
+        ManagedBlock block;
+        block.id = {static_cast<std::uint32_t>(function_.blocks.size())};
+        block.effect = effect.id;
+        block.location = location_;
+        function_.blocks.push_back(block);
+        return block.id;
+    }
+
+    void division_branch(std::optional<ValueId> condition,
+                         std::vector<BlockId> successors) {
+        auto& block = function_.blocks[block_.value];
+        block.values = std::move(current_);
+        current_.clear();
+        block.terminator = {condition ? TerminatorKind::ConditionalBranch
+                                     : TerminatorKind::Branch,
+                            location_, condition, successors, effect_, inline_site_};
+        for (const auto target : successors) {
+            auto& next = function_.blocks[target.value];
+            next.predecessors.push_back(block_);
+            function_.effects[next.effect.value].incoming.push_back({block_, effect_});
+        }
+    }
+
+    void division_enter(BlockId block) {
+        block_ = block;
+        effect_ = function_.blocks[block.value].effect;
+    }
+
+    ValueId half_clz(ValueId operand) {
+        ManagedValue value;
+        value.kind = ValueKind::Intrinsic;
+        value.intrinsic = IntrinsicOperation::Clz;
+        value.type = u32_;
+        value.operands = {operand};
+        return cast(CastOperation::ZeroExtend, half_, add(std::move(value)));
+    }
+
+    // The bits carried across a word by a left shift, including count zero.
+    ValueId shift_carry(ValueId word, ValueId count) {
+        return binary(BinaryOperation::ShiftRightLogical, half_,
+                      shifted(BinaryOperation::ShiftRightLogical, word, 1),
+                      binary(BinaryOperation::BitXor, half_, count,
+                             constant(half_, UInt128{half_bits_ - 1})));
+    }
+
+    // Divide two words by a normalized word, with high < divisor. Base
+    // 2^(word_bits/2) keeps each digit estimate within a hardware divide.
+    // Knuth's estimate is at most two too large (Hacker's Delight, divlu).
+    Pair divide_normalized(Pair n, ValueId divisor) {
+        const auto digit_bits = half_bits_ / 2;
+        const auto mask = constant(half_, subtract(shift_left(UInt128{1}, digit_bits), UInt128{1}));
+        const auto top = shifted(BinaryOperation::ShiftRightLogical, divisor, digit_bits);
+        const auto bottom = binary(BinaryOperation::BitAnd, half_, divisor, mask);
+        const auto digit = [&](ValueId high, ValueId low) {
+            auto q = binary(BinaryOperation::UnsignedDivide, half_, high, top);
+            auto r = binary(BinaryOperation::Subtract, half_, high,
+                            binary(BinaryOperation::Multiply, half_, q, top));
+            const auto product = binary(BinaryOperation::Multiply, half_, q, bottom);
+            r = binary(BinaryOperation::BitOr, half_,
+                       shifted(BinaryOperation::ShiftLeft, r, digit_bits), low);
+            auto bad = compare(BinaryOperation::UnsignedLess, r, product);
+            q = binary(BinaryOperation::Subtract, half_, q, flag(bad));
+            r = binary(BinaryOperation::Add, half_, r, select(bad, divisor, zero()));
+            // A carry from the first add makes a second correction unnecessary.
+            bad = binary(BinaryOperation::BitAnd, bool_, bad,
+                binary(BinaryOperation::BitAnd, bool_,
+                    compare(BinaryOperation::UnsignedGreaterEqual, r, divisor),
+                    compare(BinaryOperation::UnsignedLess, r, product)));
+            q = binary(BinaryOperation::Subtract, half_, q, flag(bad));
+            r = binary(BinaryOperation::Add, half_, r, select(bad, divisor, zero()));
+            const auto rest = binary(BinaryOperation::Subtract, half_, r, product);
+            return Pair{q, rest};
+        };
+        const auto first = digit(n.high, shifted(BinaryOperation::ShiftRightLogical, n.low, digit_bits));
+        const auto second = digit(first.high, binary(BinaryOperation::BitAnd, half_, n.low, mask));
+        return {binary(BinaryOperation::BitOr, half_,
+                       shifted(BinaryOperation::ShiftLeft, first.low, digit_bits), second.low),
+                second.high};
+    }
+
+    std::pair<Pair, Pair> divide_digits(Pair a, Pair b) {
+        const auto head = block_;
+        const auto entry_effect = effect_;
+        const auto after = division_block();
+        auto terminator = function_.blocks[head.value].terminator;
+        for (const auto successor : terminator.successors) {
+            auto& target = function_.blocks[successor.value];
+            std::replace(target.predecessors.begin(), target.predecessors.end(), head, after);
+            for (auto& incoming : function_.effects[target.effect.value].incoming)
+                if (incoming.predecessor == head) incoming.predecessor = after;
+            for (const auto id : target.values)
+                for (auto& incoming : function_.values[id.value].incoming)
+                    if (incoming.predecessor == head) incoming.predecessor = after;
+        }
+        const auto after_effect = function_.blocks[after.value].effect;
+        replace_effect_uses(function_, entry_effect, after_effect);
+        if (terminator.effect == entry_effect) terminator.effect = after_effect;
+        function_.blocks[after.value].terminator = terminator;
+        std::vector<std::pair<BlockId, std::pair<Pair, Pair>>> results;
+        const auto finish = [&](Pair q, Pair r) {
+            results.push_back({block_, {q, r}});
+            division_branch(std::nullopt, {after});
+        };
+        const auto small = division_block();
+        const auto nonzero = division_block();
+        division_branch(compared(BinaryOperation::UnsignedLess, a, b), {small, nonzero});
+        division_enter(small);
+        finish({zero(), zero()}, a);
+
+        division_enter(nonzero);
+        const auto narrow = division_block();
+        const auto wide = division_block();
+        division_branch(compare(BinaryOperation::Equal, b.high, zero()), {narrow, wide});
+
+        division_enter(narrow);
+        const auto zero_divisor = division_block();
+        const auto narrow_nonzero = division_block();
+        division_branch(compare(BinaryOperation::Equal, b.low, zero()), {zero_divisor, narrow_nonzero});
+        division_enter(zero_divisor);
+        // Preserve the restoring loop's result for a zero divisor.
+        finish(constant_pair(mask_to(bit_not(UInt128{}), 2 * half_bits_)), a);
+
+        division_enter(narrow_nonzero);
+        const auto single = division_block();
+        const auto double_word = division_block();
+        division_branch(compare(BinaryOperation::Equal, a.high, zero()), {single, double_word});
+        division_enter(single);
+        const auto q = binary(BinaryOperation::UnsignedDivide, half_, a.low, b.low);
+        finish({q, zero()}, {binary(BinaryOperation::Subtract, half_, a.low,
+            binary(BinaryOperation::Multiply, half_, q, b.low)), zero()});
+
+        division_enter(double_word);
+        const auto high_divide = division_block();
+        const auto low_divide = division_block();
+        const auto high_start = block_;
+        const auto z = zero();
+        division_branch(compare(BinaryOperation::UnsignedGreaterEqual, a.high, b.low),
+                        {high_divide, low_divide});
+        division_enter(high_divide);
+        const auto high_q = binary(BinaryOperation::UnsignedDivide, half_, a.high, b.low);
+        const auto high_r = binary(BinaryOperation::Subtract, half_, a.high,
+                                  binary(BinaryOperation::Multiply, half_, high_q, b.low));
+        division_branch(std::nullopt, {low_divide});
+        division_enter(low_divide);
+        const auto phi = [&](std::vector<PhiIncoming> incoming) {
+            ManagedValue value;
+            value.kind = ValueKind::Phi;
+            value.type = half_;
+            value.incoming = std::move(incoming);
+            return add(std::move(value));
+        };
+        const auto q_high = phi({{high_start, z}, {high_divide, high_q}});
+        const auto r_high = phi({{high_start, a.high}, {high_divide, high_r}});
+        const auto shift = half_clz(b.low);
+        const auto normalized = binary(BinaryOperation::ShiftLeft, half_, b.low, shift);
+        const Pair n{binary(BinaryOperation::ShiftLeft, half_, a.low, shift),
+            binary(BinaryOperation::BitOr, half_,
+                binary(BinaryOperation::ShiftLeft, half_, r_high, shift), shift_carry(a.low, shift))};
+        const auto qr = divide_normalized(n, normalized);
+        finish({qr.low, q_high}, {binary(BinaryOperation::ShiftRightLogical, half_, qr.high, shift), zero()});
+
+        division_enter(wide);
+        const auto one = division_block();
+        const auto estimate = division_block();
+        const auto count = half_clz(b.high);
+        division_branch(compare(BinaryOperation::Equal, count, zero()), {one, estimate});
+        division_enter(one);
+        finish({constant(half_, UInt128{1}), zero()}, difference(a, b));
+
+        division_enter(estimate);
+        const auto d = binary(BinaryOperation::BitOr, half_,
+            binary(BinaryOperation::ShiftLeft, half_, b.high, count), shift_carry(b.low, count));
+        const auto d_low = binary(BinaryOperation::ShiftLeft, half_, b.low, count);
+        const Pair numerator{binary(BinaryOperation::BitOr, half_,
+            binary(BinaryOperation::ShiftLeft, half_, a.high, count), shift_carry(a.low, count)),
+            shift_carry(a.high, count)};
+        const auto trial = divide_normalized(numerator, d);
+        const Pair tail{binary(BinaryOperation::ShiftLeft, half_, a.low, count), trial.high};
+        const Pair product{binary(BinaryOperation::Multiply, half_, trial.low, d_low),
+                           multiply_high(trial.low, d_low)};
+        const auto correction = compared(BinaryOperation::UnsignedGreater, product, tail);
+        const auto quotient = binary(BinaryOperation::Subtract, half_, trial.low, flag(correction));
+        const auto rest = sum(difference(tail, product),
+                              choose(correction, Pair{d_low, d}, Pair{zero(), zero()}));
+        finish({quotient, zero()}, shift_variable(BinaryOperation::ShiftRightLogical, rest, count));
+
+        division_enter(after);
+        const auto result_phi = [&](bool remainder, bool high) {
+            std::vector<PhiIncoming> incoming;
+            for (const auto& [predecessor, result] : results) {
+                const auto pair = remainder ? result.second : result.first;
+                incoming.push_back({predecessor, high ? pair.high : pair.low});
+            }
+            return phi(std::move(incoming));
+        };
+        return {{result_phi(false, false), result_phi(false, true)},
+                {result_phi(true, false), result_phi(true, true)}};
     }
 
     // Restoring division of unsigned values, one quotient bit per pass of a
@@ -1532,6 +1761,7 @@ private:
     hir::Module& module_;
     const Subtarget& subtarget_;
     Diagnostics& diagnostics_;
+    const CompilerOptions& options_;
     unsigned half_bits_;
     hir::TypeId half_;
     hir::TypeId bool_;
@@ -1551,10 +1781,11 @@ private:
 } // namespace
 
 bool expand_wide_integers(ManagedFunction& function, hir::Module& hir_module,
-                          const Subtarget& subtarget, Diagnostics& diagnostics) {
+                          const Subtarget& subtarget, Diagnostics& diagnostics,
+                          const CompilerOptions& options) {
     bool changed = false;
     for (unsigned half = 64; half >= subtarget.selected_integer_bits(); half /= 2)
-        changed |= WideIntegerExpansion(function, hir_module, subtarget, diagnostics, half).run();
+        changed |= WideIntegerExpansion(function, hir_module, subtarget, diagnostics, half, options).run();
     return changed;
 }
 

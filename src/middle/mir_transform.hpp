@@ -87,11 +87,12 @@ canonicalize_bitwise_operations(ManagedFunction& function,
 
 // Splits integers wider than the subtarget's selected integer width into
 // operations on halves, in descending rounds, as inline sequences: division and
-// remainder become a loop. Parameters and call results stay wide and are
-// split after their definitions, and call arguments and returned values are
+// remainder use digit division or a restoring loop. Parameters and call results
+// stay wide and are split after their definitions; call arguments and returns are
 // joined before their uses, so only those boundary forms stay wide.
 bool expand_wide_integers(ManagedFunction& function, hir::Module& hir_module,
-                          const Subtarget& subtarget, Diagnostics& diagnostics);
+                          const Subtarget& subtarget, Diagnostics& diagnostics,
+                          const CompilerOptions& options);
 
 // The widest native vector that the subtarget and -mprefer-vector-width
 // allow for at least two lanes of `element_bits`, or zero.

@@ -23577,7 +23577,7 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
         if (subtarget.selected_integer_bits() < 64 && options.div_by_constant)
             (void)reduce_constant_divisions(function, hir_module, subtarget, options,
                                              subtarget.selected_integer_bits() + 1);
-        (void)expand_wide_integers(function, hir_module, subtarget, diagnostics);
+        (void)expand_wide_integers(function, hir_module, subtarget, diagnostics, options);
     }
 
     // A naked function has no frame: the scalar cells of its inlined

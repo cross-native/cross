@@ -3067,6 +3067,79 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.mips;backend.native;feature.intrinsics;isa.mips64r2;isa.octeon;isa.vr5400;isa.sr71000;isa.gs464;isa.r10000;endian.big;endian.little;opt.${rotate_level}"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endforeach()
+    add_test(NAME cross_wide_division_policy
+        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/wide_division_policy.x
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/wide-division-policy
+            -P "${CMAKE_SOURCE_DIR}/test/middle/wide_division_policy.cmake")
+    set_tests_properties(cross_wide_division_policy PROPERTIES
+        LABELS "check.compile;arch.mips;backend.native;feature.division;feature.model;isa.r3000")
+    foreach(division_level O0 O2 Os Oz)
+        foreach(division_cpu r3000 mips32r2)
+            foreach(division_endian b l)
+                if(division_cpu STREQUAL "mips32r2")
+                    set(division_qemu 24Kf)
+                else()
+                    set(division_qemu R4000)
+                endif()
+                add_test(NAME cross_mips_wide_division_${division_cpu}_${division_endian}_${division_level}
+                    COMMAND "${CMAKE_COMMAND}"
+                        -DCC=$<TARGET_FILE:cross_cc>
+                        -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/wide_division.x
+                        -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/wide-division-${division_cpu}-${division_endian}-${division_level}
+                        -DEXPECTED=P "-DCC_FLAGS=-${division_level};-fno-eval-calls;-mfp32"
+                        -DMIPS_CPUS=${division_cpu} -DMIPS_ENDIANS=${division_endian}
+                        -DMIPS_SINGLE_CASE=ON -DQEMU_CPU=${division_qemu}
+                        -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+                set_tests_properties(cross_mips_wide_division_${division_cpu}_${division_endian}_${division_level}
+                    PROPERTIES LABELS "check.runtime;arch.mips;backend.native;feature.division;feature.integer128;isa.${division_cpu};endian.${division_endian};opt.${division_level}"
+                    SKIP_REGULAR_EXPRESSION "skipping MIPS")
+            endforeach()
+        endforeach()
+        foreach(division_endian b l)
+            if(division_endian STREQUAL "l")
+                set(division_allegrex_check check.runtime)
+            else()
+                set(division_allegrex_check check.compile)
+            endif()
+            add_test(NAME cross_mips_wide_division_allegrex_${division_endian}_${division_level}
+                COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc> -DLD=$<TARGET_FILE:cross_ld>
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/wide_division.x
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/wide-division-allegrex-${division_endian}-${division_level}
+                    -DOPT_LEVEL=-${division_level} -DENDIAN=${division_endian} -DPPSSPP=${CROSS_PPSSPP_HEADLESS}
+                    -P "${CMAKE_SOURCE_DIR}/test/target/mips/wide_division_allegrex.cmake")
+            set_tests_properties(cross_mips_wide_division_allegrex_${division_endian}_${division_level}
+                PROPERTIES LABELS "${division_allegrex_check};arch.mips;backend.native;feature.division;feature.integer128;isa.allegrex;endian.${division_endian};opt.${division_level}"
+                SKIP_REGULAR_EXPRESSION "skipping PSP runtime test")
+            if(division_endian STREQUAL "l")
+                set(division_suffix el)
+            else()
+                set(division_suffix "")
+            endif()
+            add_test(NAME cross_mips_wide_division_n64_${division_endian}_${division_level}
+                COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/wide_division.x
+                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                    -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/wide-division-n64-${division_endian}-${division_level}
+                    -DOPT_LEVEL=-${division_level} -DENDIAN_SUFFIX=${division_suffix} -DENDIAN_CODE=${division_endian}
+                    -P "${CMAKE_SOURCE_DIR}/test/target/mips/wide_division_n64.cmake")
+            set_tests_properties(cross_mips_wide_division_n64_${division_endian}_${division_level}
+                PROPERTIES LABELS "check.runtime;arch.mips;backend.native;feature.division;feature.integer128;isa.mips64;profile.n64;endian.${division_endian};opt.${division_level}"
+                SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        endforeach()
+        add_test(NAME cross_aarch64_wide_division_${division_level}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/wide_division.x
+                -DOPT_LEVEL=-${division_level} "-DFLAGS=-fno-eval-calls"
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-wide-division-${division_level}
+                -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+        set_tests_properties(cross_aarch64_wide_division_${division_level} PROPERTIES
+            LABELS "check.runtime;arch.aarch64;backend.native;feature.division;feature.integer128;endian.little;opt.${division_level}")
+    endforeach()
     # The errata workarounds that CPU entries and -mfix-NAME select.
     add_test(NAME cross_mips_errata
         COMMAND "${CMAKE_COMMAND}"
