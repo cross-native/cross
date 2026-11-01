@@ -130,6 +130,7 @@ enum class LoweringPass : std::uint16_t {
     FoldFloatMemoryOperands,
     FoldVectorMemoryOperands,
     FoldVectorLaneMemory,
+    FoldPromotedExtensions,
     EliminateDeadValues,
     ScheduleBlockLayout,
     ScheduleAcrossBlocks,
@@ -821,6 +822,9 @@ ParameterStoragePlan parameter_storage_plan(
     const DynamicAbiPlans& dynamic_plans,
     const Subtarget& subtarget);
 
+std::optional<SignatureLayout> stable_function_layout(
+    const hir::Module& module, const hir::Function& entity, const Subtarget& subtarget);
+
 // Packed integer forms the emitter can issue at one width. Allocation
 // consults the same table so a colored vector value never reaches an
 // operation that would be chunked or expanded through its spill home.
@@ -1264,6 +1268,65 @@ private:
                                       assignment->pieces.front(), result, code);
         result.uses = {promoted};
         result.operands = {register_operand(promoted)};
+    }
+
+    // A parameter or call result whose ABI piece its sender promotes
+    // arrives extended to its carrier: `instruction` then defines the
+    // carrier and the narrow value is the truncation returned, which
+    // fold_promoted_extensions() relies on. The truncation is free only in
+    // the carrier's register, so values in frame homes keep their form.
+    // Manual and dynamic boundaries promote nothing, and a musttail call
+    // keeps its form.
+    std::optional<machine::Instruction> receive_promoted(
+        const mir::ManagedValue& value, machine::Instruction& instruction) {
+        if ((value.kind != mir::ValueKind::Parameter &&
+             value.kind != mir::ValueKind::Call) ||
+            !options_.machine_combine || instruction.defs.size() != 1 ||
+            !allocates_registers()) {
+            return std::nullopt;
+        }
+        std::optional<SignatureLayout> layout;
+        const ValuePiece* piece = nullptr;
+        if (value.kind == mir::ValueKind::Parameter) {
+            if (!own_layout_ || value.parameter_byte_offset ||
+                value.parameter_address || value.parameter_memory ||
+                value.parameter_index >= own_layout_->call.arguments.size()) {
+                return std::nullopt;
+            }
+            const auto& argument =
+                own_layout_->call.arguments[value.parameter_index];
+            if (argument.indirect || argument.pieces.size() != 1) {
+                return std::nullopt;
+            }
+            piece = &argument.pieces.front();
+        } else {
+            if (instruction.must_tail || instruction.result_slot ||
+                !call_outgoing_area(instruction, &layout, false) || !layout ||
+                layout->results.size() != 1 || layout->results.front().indirect ||
+                layout->results.front().pieces.size() != 1) {
+                return std::nullopt;
+            }
+            piece = &layout->results.front().pieces.front();
+        }
+        const auto narrow = instruction.defs.front();
+        if (piece->promotion == AbiExtensionKind::None ||
+            narrow.kind != machine::RegisterKind::Virtual ||
+            current_.virtual_register_classes[narrow.id] !=
+                machine::VirtualRegisterClass::Integer ||
+            piece->value_bits != narrow.mode.bits ||
+            piece->carrier_bits <= narrow.mode.bits || piece->carrier_bits > 64) {
+            return std::nullopt;
+        }
+        const auto carrier =
+            integer_temporary({piece->carrier_bits}, value.location);
+        instruction.defs.front() = carrier;
+        promoted_[narrow.id] = {carrier, piece->promotion};
+        auto truncation = target_instruction(Opcode::Trunc, value.location);
+        truncation.operands.push_back(register_operand(carrier));
+        truncation.uses.push_back(carrier);
+        truncation.defs.push_back(narrow);
+        truncation.inline_site = value.inline_site;
+        return truncation;
     }
 
     // The function's own result, by its dynamic plan or its ABI model; a
@@ -3005,7 +3068,9 @@ private:
                     promote_call_arguments(managed_value, instruction,
                                            target.instructions);
                 }
+                auto narrow = receive_promoted(managed_value, instruction);
                 target.instructions.push_back(std::move(instruction));
+                if (narrow) target.instructions.push_back(std::move(*narrow));
             }
             auto terminator = lower_terminator(block.terminator);
             terminator.inline_site = block.terminator.inline_site;
@@ -3102,8 +3167,12 @@ private:
         if (!machine::split_entry_parameters(
                 current_,
                 [&](const machine::Instruction& instruction) {
+                    // A promoted parameter's narrow value stands for it.
                     if ((instruction.opcode != Opcode::Parameter &&
-                         instruction.opcode != Opcode::Fparameter) ||
+                         instruction.opcode != Opcode::Fparameter &&
+                         (instruction.opcode != Opcode::Trunc ||
+                          instruction.defs.empty() ||
+                          !promoted_.contains(instruction.defs.front().id))) ||
                         instruction.defs.size() != 1 ||
                         instruction.defs.front().kind !=
                             machine::RegisterKind::Virtual ||
@@ -3750,6 +3819,59 @@ private:
                            instruction.opcode != Opcode::Vphi;
                 });
             entry.instructions.insert(position, std::move(materialize));
+        }
+    }
+
+    // An extension of a received value that its sender promoted the same
+    // way reads the carrier instead; up to the carrier's width it is the
+    // carrier. Narrow comparisons and loads have taken their extensions
+    // first. A truncation that nothing reads any more goes away.
+    void fold_promoted_extensions() {
+        if (promoted_.empty()) return;
+        bool changed = false;
+        for (auto& block : current_.blocks) {
+            for (auto& instruction : block.instructions) {
+                if ((instruction.opcode != Opcode::Sext &&
+                     instruction.opcode != Opcode::Zext) ||
+                    instruction.uses.size() != 1 || instruction.defs.size() != 1 ||
+                    instruction.uses.front().kind != machine::RegisterKind::Virtual) {
+                    continue;
+                }
+                const auto found = promoted_.find(instruction.uses.front().id);
+                if (found == promoted_.end() ||
+                    found->second.promotion != (instruction.opcode == Opcode::Sext
+                                                    ? AbiExtensionKind::Sign
+                                                    : AbiExtensionKind::Zero)) {
+                    continue;
+                }
+                const auto carrier = found->second.carrier;
+                const auto bits = instruction.defs.front().mode.bits;
+                if (bits <= carrier.mode.bits) {
+                    instruction.opcode = bits == carrier.mode.bits
+                        ? Opcode::Reinterpret : Opcode::Trunc;
+                }
+                instruction.uses.front() = carrier;
+                instruction.operands.front() = register_operand(carrier);
+                changed = true;
+            }
+        }
+        if (!changed) return;
+        propagate_machine_copies();
+        std::vector<bool> read(current_.virtual_registers.size());
+        for (const auto& block : current_.blocks) {
+            for (const auto& instruction : block.instructions) {
+                for (const auto& use : instruction.uses) {
+                    if (use.kind == machine::RegisterKind::Virtual) read[use.id] = true;
+                }
+            }
+        }
+        for (auto& block : current_.blocks) {
+            std::erase_if(block.instructions, [&](const machine::Instruction& value) {
+                return value.opcode == Opcode::Trunc && value.defs.size() == 1 &&
+                       value.defs.front().kind == machine::RegisterKind::Virtual &&
+                       promoted_.contains(value.defs.front().id) &&
+                       !read[value.defs.front().id];
+            });
         }
     }
 
@@ -7998,16 +8120,19 @@ private:
         if (changed) schedule_block_layout();
     }
 
+    // Whether allocation gives this function's values registers.
+    bool allocates_registers() const {
+        return options_.register_allocation &&
+               !manual_plans_.find(current_.source) &&
+               std::none_of(current_.stack_slots.begin(),
+                            current_.stack_slots.end(),
+                            [](const machine::StackSlot& slot) {
+                                return slot.hard_register.has_value();
+                            });
+    }
+
     void allocate_registers() {
-        if (!options_.register_allocation ||
-            manual_plans_.find(current_.source) ||
-            std::any_of(current_.stack_slots.begin(),
-                        current_.stack_slots.end(),
-                        [](const machine::StackSlot& slot) {
-                            return slot.hard_register.has_value();
-                        })) {
-            return;
-        }
+        if (!allocates_registers()) return;
         const auto count = current_.virtual_registers.size();
         if (count == 0) return;
         std::vector<bool> eligible(count, false);
@@ -9651,6 +9776,21 @@ private:
                         forbidden[id].insert(scratch->storage_id);
                     }
                 }
+            }
+        }
+        // The narrow value of a received carrier prefers the register in
+        // which the carrier arrives, where its truncation emits nothing.
+        for (const auto& block : current_.blocks) {
+            for (const auto& instruction : block.instructions) {
+                if (instruction.opcode != Opcode::Trunc ||
+                    instruction.defs.size() != 1 || instruction.uses.size() != 1 ||
+                    !promoted_.contains(instruction.defs.front().id)) {
+                    continue;
+                }
+                const auto narrow = instruction.defs.front().id;
+                const auto carrier = instruction.uses.front().id;
+                parameter_endpoints[narrow] = parameter_endpoints[carrier];
+                fixed_result_endpoints[narrow] = fixed_result_endpoints[carrier];
             }
         }
 
@@ -11649,6 +11789,9 @@ private:
         current_.abi = entity.abi;
         current_.entry = {source.entry.value};
         current_.frame.elide_incoming_saves = elide_noreturn_saves(entity);
+        promoted_.clear();
+        own_layout_ = manual_plans_.find(entity.id) || dynamic_plans_.find(entity.id)
+            ? std::nullopt : stable_function_layout(hir_, entity, subtarget_);
         create_registers(source);
         create_stack_slots(source);
         lower_blocks(source);
@@ -11759,6 +11902,9 @@ private:
         add(LoweringPass::FoldVectorLaneMemory,
             Stage::InstructionCombining, "fold-vector-lane-memory",
             &MachineLowerer::fold_vector_lane_memory);
+        add(LoweringPass::FoldPromotedExtensions,
+            Stage::InstructionCombining, "fold-promoted-extensions",
+            &MachineLowerer::fold_promoted_extensions);
         // Remove dead setup before liveness so it cannot create spills or
         // callee-saved obligations.
         add(LoweringPass::EliminateDeadValues, Stage::Canonicalization,
@@ -11816,6 +11962,15 @@ private:
     std::vector<std::optional<machine::VirtualRegisterId>> value_registers_;
     // The home of the hidden pointer to the function's result object.
     std::optional<machine::StackSlotId> result_pointer_home_;
+    // The function's automatic interface; none for a manual or dynamic plan.
+    std::optional<SignatureLayout> own_layout_;
+    // The carrier of a received narrow register, which the sender extended
+    // by `promotion`.
+    struct PromotedValue {
+        machine::Register carrier;
+        AbiExtensionKind promotion{};
+    };
+    std::unordered_map<std::uint32_t, PromotedValue> promoted_;
 };
 
 bool safe_assembly_text(std::string_view text) {

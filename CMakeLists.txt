@@ -7979,6 +7979,14 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/backend/abi/promotion_musttail.cmake")
     set_tests_properties(cross_x86_64_promotion_musttail PROPERTIES
         LABELS "check.compile;diagnostics;arch.x86_64;backend.native;feature.abi;feature.model;feature.musttail")
+    add_test(NAME cross_x86_64_promotion_receivers
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DMODEL=${CMAKE_SOURCE_DIR}/test/backend/abi/narrow_promotion.xm
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/x86-64-promotion-receivers
+                -P "${CMAKE_SOURCE_DIR}/test/backend/abi/promotion_receivers.cmake")
+    set_tests_properties(cross_x86_64_promotion_receivers PROPERTIES
+        LABELS "check.codegen;arch.x86_64;backend.native;feature.abi;feature.model;opt.O2")
     add_test(NAME cross_dynamic_abi
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>

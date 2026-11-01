@@ -6,8 +6,10 @@
 // its type, in a register and on the stack, and Clang callees rely on it;
 // c_carriers reads the arguments it receives as the ints of their carriers.
 // The "promoted" ABI of narrow_promotion.xm also extends results, which the C
-// side reads as ints. cross_checks returns 0, or the number of the failed
-// check.
+// side reads as ints. A receiver relies on the extension of what it receives:
+// cross_sum32 and cross_relay read the narrow arguments that the C side
+// passes, and cross_checks reads promoted results. cross_checks returns 0, or
+// the number of the failed check.
 
 // The bits above the narrow values that the checks pass.
 volatile u32 noise = 0x12340000u32;
@@ -40,6 +42,11 @@ volatile u32 noise = 0x12340000u32;
     global u16 cross_u16(in u32 v) { return (u16)v; }
 
     global i64 cross_forward(in u32 v) { return c_i8((i8)(v + 1u32)); }
+
+    global i32 cross_sum32(in i8 a, in u8 b, in i16 c, in u16 d) {
+        return (i32)a + (i32)b * 3 + (i32)c * 5 + (i32)d * 7;
+    }
+    global i64 cross_relay(in i8 x) { return c_i8(x); }
 }
 
 volatile c_unary indirect = c_i8;
@@ -49,6 +56,8 @@ volatile c_unary indirect = c_i8;
     global u8 promoted_u8(in u32 v) { return (u8)v; }
     global i16 promoted_i16(in u32 v) { return (i16)v; }
     global u16 promoted_u16(in u32 v) { return (u16)v; }
+    [[noinline]] global i8 promoted_low(in u32 v) { return (i8)v; }
+    [[noinline]] global u16 promoted_half(in u32 v) { return (u16)v; }
 }
 
 [[abi("sysv_abi")]] global i32 cross_checks() {
@@ -60,6 +69,8 @@ volatile c_unary indirect = c_i8;
     if (c_bool((n & 0x40000u32) != 0u32) != 1i64) return 5;
     const c_unary f = indirect;
     if (f((i8)(n + 0xfeu32)) != -2i64) return 6;
+    if ((i32)promoted_low(n + 0x80u32) + (i32)promoted_half(n + 0x8001u32) != 32641) return 9;
+    if ((i64)promoted_low(n + 0xfeu32) != -2i64) return 10;
     // A narrow stack argument that only filled its low bytes would leave
     // the ones or zeros of c_fill above them.
     c_fill(-1i64, -1i64, -1i64, -1i64, -1i64, -1i64, -1i64, -1i64, -1i64, -1i64);

@@ -44,6 +44,8 @@ u8 cross_u8(unsigned v);
 i16 cross_i16(unsigned v);
 u16 cross_u16(unsigned v);
 i64 cross_forward(unsigned v);
+int cross_sum32(i8 a, u8 b, i16 c, u16 d);
+i64 cross_relay(i8 x);
 // The "promoted" ABI places these as sysv does and extends their results.
 int promoted_i8(unsigned v);
 unsigned promoted_u8(unsigned v);
@@ -72,6 +74,11 @@ int main(void) {
         return 21;
     }
     if (cross_forward(n + 0x7f) != -128) return 22;
+    if (cross_sum32((i8)(n + 0x80), (u8)(n + 0xab), (i16)(n + 0x8001), (u16)(n + 0xffff)) !=
+        -128 + 0xab * 3 + -32767 * 5 + 0xffff * 7) {
+        return 27;
+    }
+    if (cross_relay((i8)(n + 0xfe)) != -2) return 28;
     if (promoted_i8(n + 0x80) != -128) return 23;
     if (promoted_u8(n + 0xab) != 0xab) return 24;
     if (promoted_i16(n + 0x8001) != -32767) return 25;
