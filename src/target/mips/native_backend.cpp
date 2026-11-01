@@ -1772,6 +1772,42 @@ private:
         return promoted;
     }
 
+    // Copies, appended to `code`, that place a return's pieces in their
+    // result registers, which `returned` then reads; false when a piece has
+    // no general register.
+    bool place_result_pieces(const std::vector<machine::Register>& pieces,
+                             const std::vector<ValuePiece>& layout,
+                             machine::Instruction& returned,
+                             std::vector<machine::Instruction>& code) const {
+        std::vector<machine::Register> registers;
+        for (std::size_t index = 0; index < pieces.size(); ++index) {
+            const auto physical = index < layout.size() &&
+                    layout[index].location.kind == LocationKind::Register
+                ? gpr_id(layout[index].location.reg)
+                : std::nullopt;
+            if (!physical) return false;
+            registers.push_back(
+                machine::Register::physical_register(*physical, pieces[index].mode));
+        }
+        for (std::size_t index = 0; index < pieces.size(); ++index) {
+            machine::Instruction copy;
+            copy.kind = machine::InstructionKind::Copy;
+            copy.location = returned.location;
+            copy.inline_site = returned.inline_site;
+            copy.defs = {registers[index]};
+            copy.uses = {pieces[index]};
+            code.push_back(std::move(copy));
+        }
+        returned.uses = registers;
+        returned.operands.clear();
+        for (const auto value : registers) {
+            returned.operands.push_back(register_operand(value));
+        }
+        returned.result_extension = machine::ExtensionKind::None;
+        returned.result_composition = machine::ResultComposition::None;
+        return true;
+    }
+
     // A call passes each argument narrower than its carrier promoted.
     void promote_call_arguments(const mir::ManagedValue& value,
                                 machine::Instruction& call) {
@@ -3128,13 +3164,17 @@ private:
                 const auto halves =
                     wide_halves(*terminator.value, terminator.location);
                 std::vector<machine::Instruction> code;
+                std::vector<machine::Register> pieces;
                 for (const auto& piece : layout->results.front().pieces) {
-                    const auto source =
-                        wide_piece(halves, piece, terminator.location, code);
-                    result.operands.push_back(register_operand(source));
-                    result.uses.push_back(source);
+                    pieces.push_back(
+                        wide_piece(halves, piece, terminator.location, code));
                 }
-                result.result_composition = machine::ResultComposition::Pieces;
+                if (!place_result_pieces(pieces, layout->results.front().pieces,
+                                         result, code)) {
+                    diagnostics_.error(terminator.location,
+                                       "MIPS piecewise return does not match its ABI "
+                                       "result pieces");
+                }
                 for (auto& instruction : code) prelude_.push_back(std::move(instruction));
                 break;
             }
@@ -4118,34 +4158,6 @@ private:
                 }
                 if (instruction.kind == machine::InstructionKind::Return) {
                     if (!function_abi) continue;
-                    if (instruction.result_composition ==
-                            machine::ResultComposition::Pieces &&
-                        function_layout &&
-                        function_layout->results.size() == 1 &&
-                        function_layout->results.front().pieces.size() ==
-                            instruction.uses.size()) {
-                        // Each piece's value prefers its result register,
-                        // except a loop-carried PHI, whose color follows its
-                        // incoming values; the parallel copy at the return
-                        // resolves overlap.
-                        const auto& pieces =
-                            function_layout->results.front().pieces;
-                        for (std::size_t index = 0;
-                             index < instruction.uses.size(); ++index) {
-                            const auto id = virtual_id(instruction.uses[index]);
-                            const auto physical =
-                                pieces[index].location.kind ==
-                                        LocationKind::Register
-                                    ? physical_register_id(
-                                          pieces[index].location.reg)
-                                    : std::nullopt;
-                            if (id && physical && !phi_values.contains(*id)) {
-                                problem.values[*id].endpoints.push_back(
-                                    static_cast<std::uint16_t>(physical->value));
-                            }
-                        }
-                        continue;
-                    }
                     for (const auto& use : instruction.uses) {
                         const auto id = virtual_id(use);
                         if (!id) continue;
@@ -4177,12 +4189,18 @@ private:
                     continue;
                 }
                 // A copy's source prefers the fixed register it is copied
-                // to, after the parameters' entry registers.
+                // to, after the parameters' entry registers, except a
+                // loop-carried PHI that is one of several pieces of a result,
+                // whose color its incoming values decide.
                 if (instruction.kind == machine::InstructionKind::Copy &&
                     !instruction.has_side_effects && instruction.uses.size() == 1 &&
                     instruction.defs.size() == 1 &&
                     instruction.defs.front().kind == machine::RegisterKind::Physical) {
-                    if (const auto id = virtual_id(instruction.uses.front())) {
+                    const auto& returned = block.instructions.back();
+                    const bool piece = returned.kind == machine::InstructionKind::Return &&
+                        returned.uses.size() > 1;
+                    if (const auto id = virtual_id(instruction.uses.front());
+                        id && !(piece && phi_values.contains(*id))) {
                         problem.values[*id].endpoints.push_back(
                             static_cast<std::uint16_t>(instruction.defs.front().id));
                     }
@@ -4662,26 +4680,26 @@ private:
         };
         for (const auto& block : function.blocks) {
             std::map<std::uint32_t, std::vector<CopyMove>> edges;
+            // The copies that place a return's result form one parallel
+            // copy.
+            std::vector<CopyMove> placed;
             for (const auto& instruction : block.instructions) {
-                if (instruction.kind == machine::InstructionKind::Return &&
-                    instruction.result_composition ==
-                        machine::ResultComposition::Pieces &&
-                    function_layout && function_layout->results.size() == 1 &&
-                    function_layout->results.front().pieces.size() ==
-                        instruction.uses.size()) {
-                    std::vector<CopyMove> moves;
-                    for (std::size_t index = 0;
-                         index < instruction.uses.size(); ++index) {
-                        const auto source = value_end(instruction.uses[index]);
-                        const auto target = physical_end(
-                            function_layout->results.front().pieces[index]);
-                        if (source && target) {
-                            moves.push_back({*source, *target});
-                        }
+                if (instruction.kind == machine::InstructionKind::Copy &&
+                    !instruction.has_side_effects && instruction.uses.size() == 1 &&
+                    instruction.defs.size() == 1 &&
+                    instruction.defs.front().kind == machine::RegisterKind::Physical) {
+                    if (const auto source = value_end(instruction.uses.front())) {
+                        placed.push_back(
+                            {*source, CopyEnd{std::nullopt, instruction.defs.front().id}});
                     }
-                    add_copy(std::move(moves));
                     continue;
                 }
+                if (instruction.kind == machine::InstructionKind::Return) {
+                    if (placed.size() > 1) add_copy(std::move(placed));
+                    placed.clear();
+                    continue;
+                }
+                placed.clear();
                 if (instruction.kind == machine::InstructionKind::Call) {
                     const auto site = classify_call_site(
                         hir_, subtarget_, options_, instruction);
@@ -6352,13 +6370,7 @@ private:
                 pieces.push_back(add(Opcode::Trunc, from,
                                      {piece.value_bits}, std::nullopt));
             }
-            returned.uses = pieces;
-            returned.operands.clear();
-            for (const auto piece : pieces) {
-                returned.operands.push_back(register_operand(piece));
-            }
-            returned.result_extension = machine::ExtensionKind::None;
-            returned.result_composition = machine::ResultComposition::Pieces;
+            (void)place_result_pieces(pieces, result.pieces, returned, added);
             block.instructions.pop_back();
             for (auto& value : added) {
                 block.instructions.push_back(std::move(value));
@@ -18257,20 +18269,25 @@ private:
         bool floating{};
     };
 
-    // A return whose result a copy already placed in its register.
+    // A return whose result copies already placed in its registers.
     static bool placed_result(const machine::Instruction& value) {
-        return value.uses.size() == 1 &&
-            value.uses.front().kind == machine::RegisterKind::Physical;
+        return !value.uses.empty() &&
+            std::all_of(value.uses.begin(), value.uses.end(), [](machine::Register use) {
+                return use.kind == machine::RegisterKind::Physical;
+            });
     }
 
-    // The copy that places a return block's result in its register.
+    // The one copy left to place a return block's result in its registers.
     static const machine::Instruction* result_copy(const machine::Block& block) {
         const auto size = block.instructions.size();
         if (size < 2 || !placed_result(block.instructions.back())) return nullptr;
+        const auto& uses = block.instructions.back().uses;
+        const auto placing = [&](const machine::Instruction& value) {
+            return value.kind == machine::InstructionKind::Copy && value.defs.size() == 1 &&
+                std::find(uses.begin(), uses.end(), value.defs.front()) != uses.end();
+        };
         const auto& copy = block.instructions[size - 2];
-        return copy.kind == machine::InstructionKind::Copy &&
-                copy.defs.size() == 1 &&
-                copy.defs.front() == block.instructions.back().uses.front()
+        return placing(copy) && (size < 3 || !placing(block.instructions[size - 3]))
             ? &copy : nullptr;
     }
 
@@ -18285,19 +18302,6 @@ private:
         // A copy before the return placed the result.
         if (value.uses.empty() || placed_result(value)) {
             return std::optional<ResultMove>{};
-        }
-        if (value.result_composition == machine::ResultComposition::Pieces) {
-            auto moves = piece_result_moves(value);
-            if (!moves) return std::nullopt;
-            std::erase_if(*moves, [&](const ArgumentMove& move) {
-                return argument_location(function, move) == move.target;
-            });
-            if (moves->empty()) return std::optional<ResultMove>{};
-            const auto assigned =
-                assigned_gpr(function, moves->front().source);
-            if (moves->size() != 1 || !assigned) return std::nullopt;
-            return std::optional<ResultMove>{
-                ResultMove{moves->front().target, *assigned, false}};
         }
         const auto& entity = hir_.function(function.source);
         if (!active_signature_ || value.uses.size() != 1 ||
@@ -18717,66 +18721,6 @@ private:
 
     // The moves that place a piecewise return's values in their ABI result
     // registers, when every piece is a register.
-    std::optional<std::vector<ArgumentMove>> piece_result_moves(
-        const machine::Instruction& value) const {
-        if (value.result_composition != machine::ResultComposition::Pieces ||
-            !active_signature_ ||
-            active_signature_->layout.results.size() != 1) {
-            return std::nullopt;
-        }
-        const auto& result = active_signature_->layout.results.front();
-        if (result.indirect || result.pieces.size() != value.uses.size()) {
-            return std::nullopt;
-        }
-        std::vector<ArgumentMove> moves;
-        for (std::size_t index = 0; index < value.uses.size(); ++index) {
-            const auto& piece = result.pieces[index];
-            const auto source = value.uses[index];
-            if (piece.location.kind != LocationKind::Register ||
-                !gpr_id(piece.location.reg) ||
-                source.mode.bits != piece.value_bits ||
-                legalizes_to_pair(source) ||
-                !internal_value_matches_extension(piece, piece.value_bits)) {
-                return std::nullopt;
-            }
-            moves.push_back({source, piece.location.reg, false, false});
-        }
-        return moves;
-    }
-
-    // A piecewise return places each piece in its register as one parallel
-    // copy; the last step fills the transfer's delay slot when it is a
-    // register move.
-    void place_piece_return(const machine::Function& function,
-                            const machine::Instruction& value,
-                            bool fallthrough_epilogue) {
-        const auto moves = piece_result_moves(value);
-        if (!moves) {
-            diagnostics_.error(value.location,
-                               "MIPS piecewise return does not match its ABI "
-                               "result pieces");
-            return;
-        }
-        auto steps = argument_copy_steps(function, *moves);
-        const bool transfers = direct_return() || !fallthrough_epilogue;
-        std::optional<ArgumentStep> delayed;
-        if (transfers && options_.schedule_insns2 && !steps.empty() &&
-            !steps.back().save &&
-            (steps.back().move.temporary || !steps.back().move.copy.empty() ||
-             assigned_gpr(function, steps.back().move.source))) {
-            delayed = steps.back();
-            steps.pop_back();
-        }
-        for (const auto& step : steps) {
-            emit_argument_step(function, step, value.location);
-        }
-        if (!transfers) return;
-        if (direct_return()) instruction("jr", "$ra");
-        else instruction("b", epilogue_label_);
-        if (delayed) emit_argument_step(function, *delayed, value.location);
-        else instruction("nop");
-    }
-
     void emit_result_move(const ResultMove& move, machine::Register value) {
         instruction(move.floating ? (value.mode.bits == 32 ? "mov.s" : "mov.d")
                                   : "move",
@@ -18949,10 +18893,6 @@ private:
                     diagnostics_.error(
                         value.location,
                         "MIPS indirect function results are not implemented yet");
-                } else if (value.result_composition ==
-                           machine::ResultComposition::Pieces) {
-                    place_piece_return(function, value, fallthrough_epilogue);
-                    return;
                 } else {
                     const auto source = value.uses.front();
                     if (!is_floating(hir_, entity.result_type) &&
