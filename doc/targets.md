@@ -931,9 +931,11 @@ spill homes and reloads when needed. With allocation disabled, values use
 frame homes and short-lived register temporaries. An indirect call uses an
 allocated general register. A frame slot that a load or store cannot reach
 from `sp` is reached through `x16`; reserving `x16` diagnoses an access that
-needs it. Members of packed records
-are loaded and stored as aligned ones are, which needs memory that permits
-unaligned accesses: not the memory of an AArch64 CPU whose MMU is off.
+needs it. `-mstrict-align` splits integer accesses below their proven
+alignment into aligned byte, halfword, or word accesses. This covers packed
+members and underaligned typedefs and permits bare-metal execution with the
+MMU off. With `-mno-strict-align` (the default), scalar accesses may use
+unaligned loads and stores and require memory that permits them.
 
 `cc` reports the following with an error at their source location instead:
 floating-point values and conversions, so also records whose ABI pieces go
@@ -951,6 +953,7 @@ Target options:
 | --- | --- |
 | `-march=`, `-mtune=` | A `cpu` model entry ([models.md](models.md#cpu-entries)), listed by `cc --print-cpus`; `-march` also takes `+FEATURE` and `+noFEATURE` modifiers, as in `-march=armv8-a+crc+crypto`. |
 | `-mFEATURE`, `-mno-FEATURE` | The extensions of GCC's AArch64 feature modifiers, such as `fp`, `simd`, `crc`, `crypto`, `aes`, `sha2`, `lse`, `fp16`, `dotprod`, `sve2`, and `sme2`, and the architecture levels `armv8-a` to `armv9.8-a` (see `--print-options=target`) |
+| `-mstrict-align`, `-mno-strict-align` | Split underaligned integer accesses; disabled by default. |
 | `-mrisc-cisc-balance=` | `0` to `100`; the AArch64 profiles set `0`. |
 
 Each architecture level is a feature that requires the level before it and

@@ -141,6 +141,9 @@ std::vector<OptionDefinition> target_options() {
     // option is partial: it selects model entries and the features that the
     // assembler accepts instructions of.
     std::vector<OptionDefinition> result{
+        {"m.strict-align", {}, OptionValueKind::Boolean, false, {}, 0, 0,
+         OptionCategory::Target, false, OptionImplementation::Implemented,
+         "split scalar accesses whose proven alignment is below their width"},
         {"m.arch", {}, OptionValueKind::Text, std::string("generic"), {}, 0, 0,
          OptionCategory::Target, false, OptionImplementation::Partial,
          "AArch64 CPU or architecture level, with +FEATURE and +noFEATURE "

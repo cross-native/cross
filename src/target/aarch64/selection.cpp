@@ -508,13 +508,14 @@ private:
 
     // The low `bits` of the bytes at `address`, which is `alignment`
     // aligned, in a register; the bits above them are zero.
-    Register load_piece(const Address& address, unsigned bits, unsigned alignment) {
+    Register load_piece(const Address& address, unsigned bits, unsigned alignment,
+                        bool is_volatile = false) {
         const auto total = (bits + 7U) / 8U;
         std::optional<Register> value;
         for (unsigned offset = 0; offset < total;) {
             const auto bytes = chunk_bytes(total - offset, alignment);
             auto part = new_register(64);
-            load_bytes(part, advanced(address, offset, bytes), bytes, false, false);
+            load_bytes(part, advanced(address, offset, bytes), bytes, false, is_volatile);
             if (offset != 0) part = compute(Opcode::LslImmediate, 64, {part}, {offset * 8U});
             value = value ? compute(Opcode::Orr, 64, {*value, part}) : part;
             offset += bytes;
@@ -548,7 +549,8 @@ private:
                               ? value(item.operands.back()).type
                               : item.type;
         const auto size = aggregate_bytes(type);
-        const auto alignment = std::min(16U, aggregate_alignment(type));
+        const auto alignment = std::min(16U, resolved_bool(options_, "m.strict-align")
+            ? access_alignment(item, type) : aggregate_alignment(type));
         const auto own = [&](mir::ValueId id) { return Address::in_slot(aggregates_.at(id.value)); };
         switch (item.kind) {
         case ValueKind::Load:
@@ -1316,7 +1318,7 @@ private:
         case ValueKind::Store: {
             const auto data = item.operands.front();
             store(reg(data), Address::in_slot({item.slot->value}),
-                  (bits_of(data) + 7U) / 8U);
+                  (bits_of(data) + 7U) / 8U, access_alignment(item, value(data).type));
             return;
         }
         case ValueKind::PointerLoad: {
@@ -1327,7 +1329,8 @@ private:
         case ValueKind::PointerStore: {
             const auto data = item.operands[1];
             const auto bytes = (bits_of(data) + 7U) / 8U;
-            store(reg(data), address_of(item.operands[0], bytes), bytes);
+            store(reg(data), address_of(item.operands[0], bytes), bytes,
+                  access_alignment(item, value(data).type));
             return;
         }
         case ValueKind::IndexedLoad: {
@@ -1352,7 +1355,7 @@ private:
             if (loads) {
                 load(item, reg(item.id), address, bytes);
             } else {
-                store(reg(data), address, bytes);
+                store(reg(data), address, bytes, access_alignment(item, value(data).type));
             }
             return;
         }
@@ -1891,8 +1894,27 @@ private:
         }
     }
 
+    unsigned access_alignment(const mir::ManagedValue& item, hir::TypeId type) const {
+        if (item.slot) return result_.function.stack_slots[item.slot->value].alignment;
+        const auto alignment = static_cast<unsigned>(hir::layout_alignment(hir_, type, target_).value_or(1));
+        if (item.object) return std::max(alignment, hir_.object(*item.object).minimum_alignment);
+        return item.memory_alignment != 0 ? item.memory_alignment : alignment;
+    }
+
     void load(const mir::ManagedValue& item, Register to, const Address& address,
               unsigned bytes) {
+        const auto alignment = access_alignment(item, item.type);
+        if (resolved_bool(options_, "m.strict-align") && alignment < bytes) {
+            auto from = load_piece(address, bytes * 8U, alignment, item.is_volatile_access);
+            from = extend(from, bytes * 8U, is_signed_integer(hir_, item.type), to.mode.bits);
+            if (to.mode.bits < 64) {
+                define(to.mode.bits <= 8 ? Opcode::Uxtb : to.mode.bits <= 16 ? Opcode::Uxth : Opcode::Uxtw,
+                       to, {from});
+            } else {
+                copy(to, from);
+            }
+            return;
+        }
         load_bytes(to, address, bytes, is_signed_integer(hir_, item.type),
                    item.is_volatile_access);
     }
@@ -1911,7 +1933,11 @@ private:
         emit(std::move(instruction));
     }
 
-    void store(Register data, const Address& address, unsigned bytes) {
+    void store(Register data, const Address& address, unsigned bytes, unsigned alignment = 16) {
+        if (resolved_bool(options_, "m.strict-align") && alignment < bytes) {
+            store_piece(data, address, bytes * 8U, alignment);
+            return;
+        }
         const auto opcode = bytes == 1   ? Opcode::Store8
                             : bytes == 2 ? Opcode::Store16
                             : bytes == 4 ? Opcode::Store32
