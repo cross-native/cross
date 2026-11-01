@@ -449,6 +449,7 @@ private:
         case Opcode::Store16: memory(instruction, "strh", "sturh", operand(0, 32), 1, 2); return;
         case Opcode::Store32: memory(instruction, "str", "stur", operand(0, 32), 1, 4); return;
         case Opcode::Store64: memory(instruction, "str", "stur", operand(0, 64), 1, 8); return;
+        case Opcode::VariadicSave128: memory(instruction, "str", "stur", operand(0, 128), 1, 16); return;
         case Opcode::Brk: line("brk #" + std::to_string(immediate_at(instruction, 0))); return;
         case Opcode::Nop: line("nop"); return;
         default:

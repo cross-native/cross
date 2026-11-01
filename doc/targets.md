@@ -898,7 +898,9 @@ and `cc -c` assembles it with `as`. Code generation covers:
   return, under `x`, `aapcs64`, and ABI models of your own: arguments,
   results, and `out` and `inout` parameters of the types above, in general
   registers and on the stack, also as the pieces that a model splits a
-  value into.
+  value into;
+- variadic calls and definitions using model-defined state, including the
+  AAPCS64 five-field `va_list` and forwarding it to C.
 
 With `-fmachine-combine`, an operation and an operand of its block that only
 it reads, with no call between them, become one instruction: a multiply
@@ -932,7 +934,7 @@ unaligned accesses: not the memory of an AArch64 CPU whose MMU is off.
 
 `cc` reports the following with an error at their source location instead:
 floating-point values and conversions, so also records whose ABI pieces go
-in SIMD and floating-point registers, vectors, variadic functions,
+in SIMD and floating-point registers, vectors,
 `[[naked]]` functions, manual register locations of parameters and results,
 variable-length arrays, atomic operations, thread-local objects, `$::patch`
 values, machine instruction built-ins (`$::_name`), and a `[[musttail]]` call

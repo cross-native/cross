@@ -90,6 +90,8 @@ X(Store8, "aarch64.store.8")
 X(Store16, "aarch64.store.16")
 X(Store32, "aarch64.store.32")
 X(Store64, "aarch64.store.64")
+// Save a complete incoming SIMD argument register for model variadic state.
+X(VariadicSave128, "aarch64.variadic.save.128")
 // brk #1000, as GCC's __builtin_trap, and nop.
 X(Brk, "aarch64.brk")
 X(Nop, "aarch64.nop")

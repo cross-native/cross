@@ -44,6 +44,7 @@ unsigned access_bytes(Opcode opcode) {
     case Opcode::Store32: return 4;
     case Opcode::Load64:
     case Opcode::Store64: return 8;
+    case Opcode::VariadicSave128: return 16;
     default: return 0;
     }
 }

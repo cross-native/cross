@@ -211,6 +211,8 @@ X(Str, "str",
 X(Stur, "stur",
   "rt:w, address:mem_simm9 | reads=rt,memory writes=memory",
   "rt:x, address:mem_simm9 | reads=rt,memory writes=memory")
+X(VariadicStrQ, "str", "rt:q, address:mem128 | reads=rt,memory writes=memory")
+X(VariadicSturQ, "stur", "rt:q, address:mem_simm9 | reads=rt,memory writes=memory")
 X(Ldp, "ldp",
   "rt:x, rt2:x, address:pair64 | reads=memory writes=rt,rt2",
   "rt:x, rt2:x, address:pair64_post | reads=memory writes=rt,rt2")

@@ -49,10 +49,6 @@ public:
                 continue;
             }
             if (!defined) continue;
-            if (function.variadic) {
-                diagnostics.error(function.location,
-                                  "AArch64 code generation does not yet support variadic functions");
-            }
             if (manual_location(function.result_location) ||
                 std::any_of(function.parameters.begin(), function.parameters.end(),
                             [](const hir::Parameter& parameter) {

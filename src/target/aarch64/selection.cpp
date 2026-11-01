@@ -170,6 +170,7 @@ public:
         entry_addresses_.clear();
         entry_code_.clear();
         pending_phi_copies_.clear();
+        variadic_save_.reset();
         auto& function = result_.function;
         const auto& entity = hir_.function(source.source);
         function.source = source.source;
@@ -224,6 +225,8 @@ public:
             block.instructions.insert(block.instructions.begin(),
                                       std::make_move_iterator(captures_.begin()),
                                       std::make_move_iterator(captures_.end()));
+            block_ = &block;
+            save_variadic_registers(entity);
         }
         if (options_.machine_dce) {
             (void)native::eliminate_dead_definitions(function);
@@ -801,6 +804,72 @@ private:
         return function.stack_slots.back().id;
     }
 
+    void lower_variadic_state(const mir::ManagedValue& item) {
+        if (item.variadic_state.value >= abi_->variadic_states.size()) {
+            diagnostics_.error(item.location, "AArch64 variadic state has no ABI model state");
+            return;
+        }
+        const auto resolved = variadic_state_value(
+            abi_->variadic_states[item.variadic_state.value],
+            layout_->call.named_cursors, layout_->call.variadic_stack_offset);
+        if (resolved.base == VariadicStateBase::None) {
+            constant(reg(item.id), static_cast<std::uint64_t>(resolved.offset));
+            return;
+        }
+        machine::StackSlotId slot;
+        auto offset = resolved.offset;
+        if (resolved.base == VariadicStateBase::IncomingArguments) {
+            if (offset < 0) {
+                unsupported(item.location, "variadic home areas below the incoming arguments");
+                return;
+            }
+            slot = incoming_slot(static_cast<std::uint32_t>(offset), 8, item.location);
+            offset = 0;
+        } else {
+            if (!variadic_save_) {
+                variadic_save_ = temporary_slot(
+                    static_cast<std::uint32_t>(variadic_save_area_size(*abi_)),
+                    abi_->variadic_save_alignment, "$variadic.save", item.location);
+            }
+            slot = *variadic_save_;
+        }
+        auto instruction = target(Opcode::StackAddress);
+        instruction.defs = {reg(item.id)};
+        instruction.operands = {machine::StackSlotOperand{slot, static_cast<std::int32_t>(offset), machine::i64}};
+        emit(std::move(instruction));
+    }
+
+    void save_variadic_registers(const hir::Function& entity) {
+        if (!variadic_save_) return;
+        std::vector<Instruction> saves;
+        for (const auto& name : abi_->variadic_save_banks) {
+            const auto bank = std::find_if(abi_->banks.begin(), abi_->banks.end(),
+                [&](const AbiRegisterBank& candidate) { return candidate.canonical_name == name; });
+            if (bank == abi_->banks.end()) continue;
+            const auto bytes = bank->register_bits / 8U;
+            const auto base = variadic_save_bank_offset(*abi_, name);
+            for (std::size_t index = 0; index < bank->arguments.size(); ++index) {
+                const auto physical = physical_register(bank->arguments[index]);
+                if (!physical || (bytes != 8 && bytes != 16)) {
+                    unsupported(entity.location, "this variadic register-save bank");
+                    return;
+                }
+                auto instruction = target(bytes == 16 ? Opcode::VariadicSave128 : Opcode::Store64);
+                instruction.location = entity.location;
+                const auto data = gpr(*physical, bank->register_bits);
+                instruction.uses = {data};
+                instruction.operands = {register_operand(data), machine::StackSlotOperand{
+                    *variadic_save_, static_cast<std::int32_t>(base + index * bytes), data.mode}};
+                instruction.may_store = true;
+                instruction.has_side_effects = true;
+                saves.push_back(std::move(instruction));
+            }
+        }
+        block_->instructions.insert(block_->instructions.begin(),
+                                    std::make_move_iterator(saves.begin()),
+                                    std::make_move_iterator(saves.end()));
+    }
+
     // Comparisons whose only use is a select or branch of their own block
     // are emitted with it; find_folds adds those that a zero extension, or
     // the negation of one, sets as cset or csetm.
@@ -1287,7 +1356,7 @@ private:
         }
         case ValueKind::Call: lower_call(item); return;
         case ValueKind::Intrinsic: lower_intrinsic(item); return;
-        case ValueKind::VariadicState: unsupported(item.location, "variadic functions"); return;
+        case ValueKind::VariadicState: lower_variadic_state(item); return;
         case ValueKind::Splat:
         case ValueKind::ExtractElement:
         case ValueKind::InsertElement: unsupported(item.location, "vector values"); return;
@@ -2320,10 +2389,6 @@ private:
             diagnostics_.error(item.location, "the callee's ABI has no AArch64 model entry");
             return;
         }
-        if (signature->variadic) {
-            unsupported(item.location, "variadic functions");
-            return;
-        }
         if (hir::manual_interface(*signature) || (callee && callee->naked)) {
             unsupported(item.location, "calls through manual register endpoints");
             return;
@@ -2710,6 +2775,7 @@ private:
     const AbiEntry* abi_{};
     std::unordered_map<std::uint32_t, native::CallPreservation> call_preservations_;
     std::optional<SignatureLayout> layout_;
+    std::optional<machine::StackSlotId> variadic_save_;
     std::vector<std::optional<Register>> registers_;
     std::vector<std::uint32_t> uses_;
     std::vector<std::uint32_t> value_blocks_;

@@ -44,10 +44,6 @@ global u32 lane(in u32 a) {
     return v[1];
 }
 ")
-unsupported(variadic 1 8 "${prefix} variadic functions" "global u32 first(in u32 count, ...) {
-    return count;
-}
-")
 unsupported(naked 1 18 "${prefix} naked functions" "[[naked]] global void entry() {
 }
 ")
