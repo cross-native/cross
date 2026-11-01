@@ -661,6 +661,21 @@ if(NOT parameter_halves MATCHES "[\t ]xor[\t ]+\\$v0,(\\$a0,\\$a1|\\$a1,\\$a0)\n
         "call:\n${call_result}\ntail:\n${tail_doubleword}")
 endif()
 
+# Narrow sign extensions: no reader observes a mask before them, and the
+# second shift fills the return's delay slot.
+function_body("${OUTPUT}.enabled.s" mips_narrow_widened narrow_widened)
+function_body("${OUTPUT}.enabled.s" mips_narrow_result narrow_result)
+if(narrow_widened MATCHES "[\t ]andi[\t ]" OR
+   NOT narrow_widened MATCHES
+       "[\t ]sll[\t ]+\\$v0,\\$a0,24\n[\t ]+jr[\t ]+\\$ra\n[\t ]+sra[\t ]+\\$v0,\\$v0,24\n" OR
+   narrow_result MATCHES "[\t ]andi[\t ]" OR
+   NOT narrow_result MATCHES
+       "[\t ]jr[\t ]+\\$ra\n[\t ]+sra[\t ]+\\$v0,\\$v0,24\n")
+    message(FATAL_ERROR
+        "MIPS narrow sign extension kept a mask or an empty delay slot\n"
+        "widened:\n${narrow_widened}\nresult:\n${narrow_result}")
+endif()
+
 # u64 call boundaries: each argument piece is an operand taken from the
 # value that holds its bits, each result piece a definition; the
 # doubleword is assembled only with -fno-machine-combine.

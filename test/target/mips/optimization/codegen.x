@@ -253,6 +253,19 @@ global u64 mips_result_widened(in i32 value) {
     return (u64)(i64)value;
 }
 
+// A sign extension of a word parameter's low byte needs no mask, and its
+// second shift fills the return's delay slot.
+[[abi("o32"), noinline]]
+global u32 mips_narrow_widened(in u32 value) {
+    return (u32)(i8)value;
+}
+
+// An o32 narrow result is promoted by its type.
+[[abi("o32"), noinline]]
+global i8 mips_narrow_result(in u32 a, in u32 b) {
+    return (i8)(a + b);
+}
+
 // A doubleword call result forms in one register from its two pieces.
 [[abi("o32"), noinline]]
 global u64 mips_call_result(in u32 high, in u32 low) {

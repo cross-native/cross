@@ -110,6 +110,7 @@ enum class LoweringPass : std::uint16_t {
     CarryLoopOperations,
     CopyRotatingPhis,
     SplitSignExtensions,
+    FoldUndemandedBits,
 };
 
 // Physical GPR identities use the architectural register numbers.  Machine
@@ -6046,6 +6047,7 @@ private:
         if (!options_.cprop_registers) return false;
 
         const auto& entity = hir_.function(function.source);
+        const auto layout = own_interface_layout(function);
         std::unordered_map<std::uint32_t, machine::Register> replacements;
         std::unordered_set<std::uint32_t> removed_truncations;
         bool changed = false;
@@ -6110,7 +6112,25 @@ private:
                 }
                 if (!eligible || truncations.empty()) continue;
 
+                // The capture takes the truncation's place only where an ABI
+                // piece carries exactly its bits; a narrower capture of a
+                // wider piece would hide the truncation's mask from the
+                // Machine IR folds.
                 const auto replacement = truncations.front();
+                const auto* assignment = layout &&
+                        parameter_index->value < layout->call.arguments.size()
+                    ? &layout->call.arguments[parameter_index->value]
+                    : nullptr;
+                if (!assignment || std::none_of(
+                        assignment->pieces.begin(), assignment->pieces.end(),
+                        [&](const ValuePiece& piece) {
+                            return piece.value_bits == replacement.mode.bits &&
+                                effective_piece_offset(
+                                    piece, source.mode.bits,
+                                    subtarget_.target().data_layout.byte_order) == 0;
+                        })) {
+                    continue;
+                }
                 parameter.defs.front() = replacement;
                 parameter.input_projection = machine::ValueProjection{
                     0, replacement.mode.bits};
@@ -7947,6 +7967,135 @@ private:
         return known;
     }
 
+    // The bits of each integer value's register that some reader observes,
+    // found backward from the readers; a mask or extension whose changes
+    // fall outside them becomes a copy. A MIPS III register holds a word
+    // sign-extended, so a reader of the whole register observes its upper
+    // half too. Only readers decide, never what a definition is known to
+    // hold, so this composes with the known-extension folds.
+    bool fold_undemanded_bits(machine::Function& function) {
+        if (!options_.machine_combine) return false;
+        const auto count = function.virtual_registers.size();
+        const bool mips3 = subtarget_.has_feature(Feature::Mips3);
+        const std::uint64_t all = mips3 ? ~std::uint64_t{0} : 0xffffffffU;
+        const auto low = [](unsigned bits) {
+            return bits >= 64 ? ~std::uint64_t{0} : (std::uint64_t{1} << bits) - 1;
+        };
+        const auto integer = [&](machine::Register value) {
+            return value.kind == machine::RegisterKind::Virtual && value.id < count &&
+                function.virtual_register_classes[value.id] ==
+                    machine::VirtualRegisterClass::Integer &&
+                value.mode.bits <= (mips3 ? 64U : 32U);
+        };
+        // The width an extension or truncation of `bits` acts on, as
+        // normalize_integer() emits it, or 0.
+        const auto normal = [&](unsigned bits) -> unsigned {
+            if (bits <= 8) return 8;
+            if (bits == 16) return 16;
+            return bits == 32 && mips3 ? 32 : 0;
+        };
+        // The source bits behind `wanted` result bits when the result
+        // copies the low `width` bits and fills the rest with zeros or with
+        // copies of bit `width - 1`.
+        const auto extended = [&](std::uint64_t wanted, unsigned width, bool sign) {
+            auto source = wanted & low(width);
+            if (sign && (wanted & ~low(width)) != 0) source |= std::uint64_t{1} << (width - 1);
+            return source;
+        };
+        std::vector<std::uint64_t> demand(count);
+        const auto observed = [&](const machine::Instruction& instruction,
+                                  std::size_t index) -> std::uint64_t {
+            const auto use = instruction.uses[index];
+            const auto def = instruction.defs.size() == 1 ? instruction.defs.front()
+                                                          : machine::Register{};
+            const auto wanted = integer(def) ? demand[def.id] : all;
+            if (instruction.kind != machine::InstructionKind::Target || instruction.patch) {
+                return all;
+            }
+            const auto opcode = decode_opcode(instruction.opcode);
+            const auto* immediate = instruction.operands.size() == 2
+                ? std::get_if<machine::ImmediateOperand>(&instruction.operands[1])
+                : nullptr;
+            switch (opcode) {
+            case Opcode::Store:
+            case Opcode::GlobalStore:
+                return index == 0 ? low(use.mode.bits) : all;
+            case Opcode::PointerStore:
+                return index == 1 ? low(use.mode.bits) : all;
+            case Opcode::Sext:
+            case Opcode::Zext: {
+                const auto width = normal(use.mode.bits);
+                return width ? extended(wanted, width, opcode == Opcode::Sext) : all;
+            }
+            case Opcode::Trunc: {
+                const auto width = normal(def.mode.bits);
+                return width ? extended(wanted, width, width == 32) : all;
+            }
+            case Opcode::And:
+                return immediate && immediate->high == 0 ? wanted & immediate->value : wanted;
+            case Opcode::Or:
+            case Opcode::Xor:
+            case Opcode::Reinterpret:
+            case Opcode::Phi:
+                return wanted;
+            default:
+                return all;
+            }
+        };
+        for (bool grew = true; grew;) {
+            grew = false;
+            for (auto block = function.blocks.rbegin(); block != function.blocks.rend(); ++block) {
+                for (auto instruction = block->instructions.rbegin();
+                     instruction != block->instructions.rend(); ++instruction) {
+                    for (std::size_t index = 0; index < instruction->uses.size(); ++index) {
+                        const auto use = instruction->uses[index];
+                        if (!integer(use)) continue;
+                        const auto need = demand[use.id] | observed(*instruction, index);
+                        if (need != demand[use.id]) {
+                            demand[use.id] = need;
+                            grew = true;
+                        }
+                    }
+                }
+            }
+        }
+        bool changed = false;
+        for (auto& block : function.blocks) {
+            for (auto& instruction : block.instructions) {
+                if (instruction.kind != machine::InstructionKind::Target ||
+                    instruction.patch || instruction.has_side_effects ||
+                    instruction.uses.size() != 1 || instruction.defs.size() != 1 ||
+                    !integer(instruction.defs.front()) || !integer(instruction.uses.front())) {
+                    continue;
+                }
+                const auto opcode = decode_opcode(instruction.opcode);
+                const auto wanted = demand[instruction.defs.front().id];
+                // The bits the operation may change.
+                std::uint64_t changes = all;
+                if (opcode == Opcode::And && instruction.operands.size() == 2) {
+                    const auto* mask =
+                        std::get_if<machine::ImmediateOperand>(&instruction.operands[1]);
+                    if (mask && mask->high == 0) changes = ~mask->value;
+                } else if (opcode == Opcode::Sext || opcode == Opcode::Zext) {
+                    if (const auto width = normal(instruction.uses.front().mode.bits)) {
+                        changes = ~low(width);
+                    }
+                } else if (opcode == Opcode::Trunc) {
+                    if (const auto width = normal(instruction.defs.front().mode.bits)) {
+                        changes = ~low(width);
+                    }
+                } else {
+                    continue;
+                }
+                if (wanted == 0 || (wanted & changes & all) != 0) continue;
+                instruction.opcode = Opcode::Reinterpret;
+                instruction.operands = {machine::RegisterOperand{instruction.uses.front()}};
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
     // A narrow sign extension without SEB or SEH becomes its two shifts,
     // which scheduling and delay slots may then place apart.
     bool split_sign_extensions(machine::Function& function) {
@@ -7995,8 +8144,8 @@ private:
         if (!options_.machine_combine) return false;
         const auto count = function.virtual_registers.size();
         std::vector<const machine::Instruction*> definitions(count);
-        // Whether every reader of a value only stores or sign-extends its
-        // low bits, and the widest of them.
+        // Whether every reader of a value only stores its low bits, and
+        // the widest store.
         std::vector<bool> stored_only(count, true);
         std::vector<unsigned> stored_bits(count);
         // Whether every reader of a value is a return or a call, which reads
@@ -8028,14 +8177,10 @@ private:
                         continue;
                     }
                     if (!boundary) boundary_only[use.id] = false;
-                    // A pointer store's address comes first. A narrow sign
-                    // extension reads only its source's width; a word's
-                    // reads a truncation's sign-extended form.
-                    const bool value_operand = (store &&
+                    // A pointer store's address comes first.
+                    const bool value_operand = store &&
                         (opcode == Opcode::PointerStore ? index == 1
-                                                        : index == 0)) ||
-                        (instruction.kind == machine::InstructionKind::Target &&
-                         opcode == Opcode::Sext && use.mode.bits <= 16);
+                                                        : index == 0);
                     if (!value_operand) {
                         stored_only[use.id] = false;
                     } else {
@@ -8140,14 +8285,10 @@ private:
                         ? std::get_if<machine::ImmediateOperand>(
                               &instruction.operands[1])
                         : nullptr;
-                    const auto width = mask ? static_cast<unsigned>(
-                                                  std::bit_width(mask->value))
-                                            : 0U;
                     redundant = mask && mask->high == 0 &&
                         std::has_single_bit(mask->value + 1) &&
-                        (known.zero <= width ||
-                         (stored_only[target.id] && stored_bits[target.id] != 0 &&
-                          stored_bits[target.id] <= width));
+                        known.zero <= static_cast<unsigned>(
+                                          std::bit_width(mask->value));
                 } else {
                     const auto width = target.mode.bits;
                     const bool canonical = width == 32
@@ -11250,6 +11391,12 @@ private:
              Stage::InstructionCombining, "fold-narrow-extensions"},
             [this](machine::Function& function) {
                 return fold_narrow_extensions(function);
+            });
+        passes.add(
+            {{LoweringPass::FoldUndemandedBits},
+             Stage::InstructionCombining, "fold-undemanded-bits"},
+            [this](machine::Function& function) {
+                return fold_undemanded_bits(function);
             });
         passes.add(
             {{LoweringPass::SelectBitFields},
