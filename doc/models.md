@@ -607,7 +607,7 @@ any other value with zeros, and the default `"none"` leaves those bits
 undefined. The sender fills them in a register and in memory, and the
 receiver may rely on them. Of the pieces of a `"split"` value, only the one
 that holds its top bits is promoted. The shipped `o32` entry promotes
-integers narrower than 32 bits by type.
+integers narrower than 32 bits by type, and `sysv_abi` only such arguments.
 
 When a value's bank has too few registers left, `register_failure`, which
 defaults to the entry's `argument_register_failure` or

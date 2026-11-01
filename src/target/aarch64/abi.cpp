@@ -146,6 +146,7 @@ AbiValue abi_value_for(const hir::Module& module, hir::TypeId id, const TargetIn
     AbiValue result;
     result.mode = scalar_mode(module, id, abi);
     result.transport = transport;
+    result.signed_integer = is_signed_integer(module, id);
     // A value is transported as its type without the type's own request.
     result.alignment_bits = static_cast<std::uint16_t>(std::min<std::uint64_t>(
         hir::natural_alignment(module, id, target).value_or(1) * 8U,

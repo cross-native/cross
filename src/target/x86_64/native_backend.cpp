@@ -541,6 +541,7 @@ AbiValue abi_value_for(const hir::Module& module, hir::TypeId id,
         return result;
     }
     result.mode = abi_scalar_mode(module, id, abi);
+    result.signed_integer = is_signed_integer(module, id);
     return result;
 }
 
@@ -1099,6 +1100,126 @@ private:
         result.opcode = opcode;
         result.location = location;
         return result;
+    }
+
+    // A new integer virtual register of `mode`, with its spill home.
+    machine::Register integer_temporary(machine::IntegerMode mode,
+                                        SourceLocation location) {
+        const machine::VirtualRegisterId id{
+            static_cast<std::uint32_t>(current_.virtual_registers.size())};
+        current_.virtual_registers.push_back(mode);
+        current_.virtual_register_assignments.push_back(std::nullopt);
+        current_.rematerialized_immediates.push_back(std::nullopt);
+        current_.virtual_register_classes.push_back(
+            machine::VirtualRegisterClass::Integer);
+        machine::StackSlot spill;
+        spill.id = {static_cast<std::uint32_t>(current_.stack_slots.size())};
+        spill.kind = machine::StackSlotKind::Spill;
+        spill.size = mode_bytes(mode);
+        spill.alignment = mode_alignment(mode);
+        spill.location = location;
+        spill.name = "$v" + std::to_string(id.value);
+        spill.spill_for = id;
+        current_.stack_slots.push_back(std::move(spill));
+        return machine::Register::virtual_register(id, mode);
+    }
+
+    // The register of MIR value `id` with the carrier bits above it filled
+    // as ABI piece `piece` promotes them, by an extension, or for a constant
+    // a promoted constant, that `code` receives before `user`.
+    machine::Register promote(mir::ValueId id, const ValuePiece& piece,
+                              const machine::Instruction& user,
+                              std::vector<machine::Instruction>& code) {
+        const auto value = reg(id);
+        if (piece.promotion == AbiExtensionKind::None ||
+            value.kind != machine::RegisterKind::Virtual ||
+            value.mode.bits >= piece.carrier_bits ||
+            current_.virtual_register_classes[value.id] !=
+                machine::VirtualRegisterClass::Integer) {
+            return value;
+        }
+        const bool sign = piece.promotion == AbiExtensionKind::Sign;
+        const auto promoted =
+            integer_temporary({piece.carrier_bits}, user.location);
+        machine::Instruction instruction;
+        if (const auto& source = source_->values[id.value];
+            source.kind == mir::ValueKind::ConstantInteger) {
+            const auto mask = [](unsigned bits) {
+                return bits >= 64 ? ~std::uint64_t{0}
+                                  : (std::uint64_t{1} << bits) - 1U;
+            };
+            const auto low = source.integer & mask(value.mode.bits);
+            const bool negative =
+                sign && (low >> (value.mode.bits - 1U)) != 0;
+            instruction = target_instruction(Opcode::Constant, user.location);
+            instruction.operands.push_back(immediate_operand(
+                (negative ? low | ~mask(value.mode.bits) : low) &
+                    mask(piece.carrier_bits),
+                0, promoted.mode));
+        } else {
+            instruction = target_instruction(sign ? Opcode::Sext : Opcode::Zext,
+                                             user.location);
+            instruction.operands.push_back(register_operand(value));
+            instruction.uses.push_back(value);
+        }
+        instruction.defs.push_back(promoted);
+        instruction.inline_site = user.inline_site;
+        code.push_back(std::move(instruction));
+        return promoted;
+    }
+
+    // A call passes each argument that its ABI model promotes extended.
+    void promote_call_arguments(const mir::ManagedValue& value,
+                                machine::Instruction& call,
+                                std::vector<machine::Instruction>& code) {
+        std::optional<SignatureLayout> layout;
+        if (!call_outgoing_area(call, &layout, false) || !layout ||
+            layout->call.arguments.size() != value.call_arguments.size() ||
+            call.operands.size() != value.call_arguments.size() + 1U) {
+            return;
+        }
+        for (std::size_t index = 0; index < value.call_arguments.size();
+             ++index) {
+            const auto& assignment = layout->call.arguments[index];
+            const auto& argument = value.call_arguments[index];
+            if (!argument.value || assignment.indirect ||
+                assignment.pieces.size() != 1) {
+                continue;
+            }
+            call.operands[index + 1U] = register_operand(promote(
+                *argument.value, assignment.pieces.front(), call, code));
+        }
+        call.uses.clear();
+        for (const auto& operand : call.operands) {
+            if (const auto* source =
+                    std::get_if<machine::RegisterOperand>(&operand)) {
+                call.uses.push_back(source->value);
+            }
+        }
+    }
+
+    // A return passes a result that its ABI model promotes extended; after
+    // a tail call the callee's own result stays.
+    void promote_result(const mir::ManagedTerminator& terminator,
+                        machine::Instruction& result,
+                        std::vector<machine::Instruction>& code) {
+        if (terminator.kind != mir::TerminatorKind::Return ||
+            !terminator.value || terminator.in_memory ||
+            (!code.empty() && code.back().must_tail) ||
+            manual_plans_.find(current_.source) ||
+            dynamic_plans_.find(current_.source)) {
+            return;
+        }
+        const auto assignment = classify_function_result(
+            hir_, hir_.function(current_.source), subtarget_);
+        if (!assignment || !*assignment || assignment->indirect ||
+            assignment->pieces.size() != 1) {
+            return;
+        }
+        const auto promoted = promote(*terminator.value,
+                                      assignment->pieces.front(), result, code);
+        result.uses = {promoted};
+        result.operands = {register_operand(promoted)};
     }
 
     // Whether materializing the address of `symbol` takes a second register
@@ -2773,10 +2894,16 @@ private:
                     instruction.has_side_effects = true;
                 }
                 instruction.inline_site = managed_value.inline_site;
+                if (instruction.kind == machine::InstructionKind::Call) {
+                    promote_call_arguments(managed_value, instruction,
+                                           target.instructions);
+                }
                 target.instructions.push_back(std::move(instruction));
             }
-            target.instructions.push_back(lower_terminator(block.terminator));
-            target.instructions.back().inline_site = block.terminator.inline_site;
+            auto terminator = lower_terminator(block.terminator);
+            terminator.inline_site = block.terminator.inline_site;
+            promote_result(block.terminator, terminator, target.instructions);
+            target.instructions.push_back(std::move(terminator));
             current_.blocks.push_back(std::move(target));
             current_.layout.push_back({block.id.value});
         }
@@ -12412,7 +12539,9 @@ std::string_view tail_call_failure(
             caller_result->pieces.front().carrier_bits !=
                 callee_result->pieces.front().carrier_bits ||
             caller_result->pieces.front().extension !=
-                callee_result->pieces.front().extension) {
+                callee_result->pieces.front().extension ||
+            caller_result->pieces.front().promotion !=
+                callee_result->pieces.front().promotion) {
             return "caller and callee result registers are incompatible";
         }
     }

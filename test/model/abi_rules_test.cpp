@@ -515,6 +515,32 @@ bool validate_shipped_abis() {
         return false;
     }
 
+    // sysv promotes an integer argument narrower than 32 bits by its type,
+    // in a register and on the stack, but no result; ms_abi promotes none.
+    auto sysv_i8 = scalar(ScalarMode::integer(8));
+    sysv_i8.signed_integer = true;
+    const auto sysv_u16 = scalar(ScalarMode::integer(16));
+    const auto sysv_narrow = classify_call_arguments(
+        *sysv, std::array{sysv_i8, sysv_u16, i64, i64, i64, i64, sysv_i8});
+    const auto sysv_narrow_result = classify_return(*sysv, sysv_i8);
+    const auto microsoft_narrow =
+        classify_call_arguments(*microsoft, std::array{sysv_i8});
+    if (!sysv_narrow ||
+        !register_is(sysv_narrow.layout.arguments[0], 0, "rdi") ||
+        !promotion_is(sysv_narrow.layout.arguments[0], AbiExtensionKind::Sign) ||
+        sysv_narrow.layout.arguments[0].pieces.front().carrier_bits != 32 ||
+        !promotion_is(sysv_narrow.layout.arguments[1], AbiExtensionKind::Zero) ||
+        !promotion_is(sysv_narrow.layout.arguments[2], AbiExtensionKind::None) ||
+        !stack_is(sysv_narrow.layout.arguments[6], 0, 0) ||
+        !promotion_is(sysv_narrow.layout.arguments[6], AbiExtensionKind::Sign) ||
+        !sysv_narrow_result || !register_is(sysv_narrow_result, 0, "rax") ||
+        sysv_narrow_result.pieces.front().promotion != AbiExtensionKind::None ||
+        !microsoft_narrow ||
+        !promotion_is(microsoft_narrow.layout.arguments[0], AbiExtensionKind::None)) {
+        std::cerr << "sysv narrow integer promotion mismatch\n";
+        return false;
+    }
+
     const std::array microsoft_split{i64, i64, i64, i128};
     const auto microsoft_wide =
         classify_call_arguments(*microsoft, microsoft_split);

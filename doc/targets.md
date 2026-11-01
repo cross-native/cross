@@ -149,6 +149,11 @@ The Cross ABI is not compatible with either C ABI. Across calls it preserves
 register and all SIMD, mask, and x87 state may change. Use `sysv_abi` or
 `ms_abi` at C boundaries.
 
+Under `sysv_abi`, an integer argument narrower than 32 bits travels extended
+to 32 bits by its type, as GCC and Clang pass it and Clang-compiled callees
+expect. The bits above a narrower result, and above any narrower integer
+under `ms_abi`, are unspecified.
+
 `ms_abi` preserves only the low 128 bits of `xmm6`-`xmm15`. The upper
 YMM/ZMM bits and all vector registers 16-31 and mask registers are volatile.
 User ABIs can specify other preserved slices with `call_preserved_views`

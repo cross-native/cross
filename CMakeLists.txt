@@ -3788,6 +3788,24 @@ if(BUILD_TESTING)
         set_tests_properties(cross_aarch64_codegen_interop_${runtime_level} PROPERTIES
             LABELS "check.runtime;arch.aarch64;backend.native;feature.codegen;feature.abi;feature.interop;endian.little;opt.${runtime_level}")
     endforeach()
+    # Integers narrower than 32 bits in the carriers that a user model has
+    # their senders extend, to and from Clang-compiled C.
+    foreach(runtime_level O0 O2)
+        add_test(NAME cross_aarch64_codegen_promotion_${runtime_level}
+            COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc>
+                    -DAS=$<TARGET_FILE:cross_as>
+                    -DLD=$<TARGET_FILE:cross_ld>
+                    -DSOURCE=${aarch64_codegen}/promotion.x
+                    -DC_SOURCE=${aarch64_codegen}/promotion.c
+                    -DCLANG=${CROSS_TEST_CLANG}
+                    -DOPT_LEVEL=-${runtime_level}
+                    "-DFLAGS=--model=${aarch64_codegen}/custom_abi.xm"
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/promotion-${runtime_level}
+                    -P "${aarch64_codegen}/runtime.cmake")
+        set_tests_properties(cross_aarch64_codegen_promotion_${runtime_level} PROPERTIES
+            LABELS "check.runtime;arch.aarch64;backend.native;feature.codegen;feature.abi;feature.model;feature.interop;endian.little;opt.${runtime_level}")
+    endforeach()
     foreach(ra_variant O0 O2 few)
         set(ra_flags "")
         set(ra_level -${ra_variant})
@@ -7675,6 +7693,34 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/backend/abi/aggregate_transport.cmake")
     set_tests_properties(cross_x86_64_aligned_typedef_abi PROPERTIES
         LABELS "check.runtime;arch.x86_64;backend.native;feature.abi;feature.records;feature.calls")
+    # Integers narrower than 32 bits between Cross and Clang-compiled C,
+    # whose callees rely on sysv_abi callers extending them, and in the
+    # carriers of a user model that also extends results.
+    find_program(CROSS_TEST_CLANG NAMES clang)
+    if(cross_default_target MATCHES "^x86_64-.*-linux")
+        foreach(level O0 O2)
+            add_test(NAME cross_x86_64_narrow_promotion_${level}
+                COMMAND "${CMAKE_COMMAND}"
+                        -DCC=$<TARGET_FILE:cross_cc>
+                        -DCLANG=${CROSS_TEST_CLANG}
+                        -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/abi/narrow_promotion.x
+                        -DC_SOURCE=${CMAKE_SOURCE_DIR}/test/backend/abi/narrow_promotion.c
+                        "-DCC_FLAGS=-target;x86_64-unknown-linux-gnu;-${level};--model=${CMAKE_SOURCE_DIR}/test/backend/abi/narrow_promotion.xm"
+                        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/x86-64-narrow-promotion-${level}
+                        -P "${CMAKE_SOURCE_DIR}/test/backend/abi/c_interop.cmake")
+            set_tests_properties(cross_x86_64_narrow_promotion_${level} PROPERTIES
+                LABELS "check.runtime;arch.x86_64;backend.native;feature.abi;feature.interop;feature.model;opt.${level}"
+                SKIP_REGULAR_EXPRESSION "skipping")
+        endforeach()
+    endif()
+    add_test(NAME cross_x86_64_promotion_musttail
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DMODEL=${CMAKE_SOURCE_DIR}/test/backend/abi/narrow_promotion.xm
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/x86-64-promotion-musttail
+                -P "${CMAKE_SOURCE_DIR}/test/backend/abi/promotion_musttail.cmake")
+    set_tests_properties(cross_x86_64_promotion_musttail PROPERTIES
+        LABELS "check.compile;diagnostics;arch.x86_64;backend.native;feature.abi;feature.model;feature.musttail")
     add_test(NAME cross_dynamic_abi
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>

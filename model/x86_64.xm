@@ -700,6 +700,19 @@ abi "sysv_abi" {
         action = "ignore";
     }
 
+    # Integer arguments narrower than 32 bits are promoted to 32 bits by
+    # type, as GCC and Clang pass them; results are not.
+    rule "integer-narrow-argument" {
+        match = ["integer"];
+        action = "direct";
+        bank = "integer";
+        min_bits = 1;
+        max_bits = 31;
+        carrier_bits = 32;
+        promotion = "type";
+        applies_to = ["arguments"];
+    }
+
     rule "integer" {
         match = ["integer", "pointer"];
         action = "split";

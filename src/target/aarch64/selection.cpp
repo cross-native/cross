@@ -2296,9 +2296,18 @@ private:
         }
     }
 
-    // `from` with the register bits above a carrier filled as the ABI piece
-    // requires.
+    // `from` with the carrier bits above an ABI piece filled as it promotes
+    // them.
+    Register promote(Register from, const ValuePiece& piece) {
+        if (piece.promotion == AbiExtensionKind::None) return from;
+        return extend(from, piece.value_bits, piece.promotion == AbiExtensionKind::Sign,
+                      piece.carrier_bits);
+    }
+
+    // `from` promoted, with the register bits above its carrier filled as
+    // the ABI piece requires.
     Register extend_for_piece(Register from, const ValuePiece& piece) {
+        from = promote(from, piece);
         if (piece.extension == AbiExtensionKind::None || piece.carrier_bits >= 64) return from;
         return extend(from, piece.carrier_bits, piece.extension == AbiExtensionKind::Sign, 64);
     }
@@ -2375,9 +2384,9 @@ private:
                     unsupported(item.location, "ABI pieces that straddle 64-bit halves");
                     return;
                 }
-                if (piece.location.kind == LocationKind::Register) {
-                    source = extend_for_piece(*source, piece);
-                }
+                source = piece.location.kind == LocationKind::Register
+                             ? extend_for_piece(*source, piece)
+                             : promote(*source, piece);
                 placements.push_back({*source, &piece});
             }
         }
@@ -2401,8 +2410,11 @@ private:
                 unsupported(item.location, "[[musttail]] calls with stack arguments");
                 return;
             }
-            const auto bytes = (std::min<unsigned>(placement.source.mode.bits,
-                                                   placement.piece->value_bits) + 7U) / 8U;
+            // A promoted piece fills its carrier.
+            const auto bits = placement.piece->promotion != AbiExtensionKind::None
+                                  ? placement.piece->carrier_bits
+                                  : placement.piece->value_bits;
+            const auto bytes = (std::min<unsigned>(placement.source.mode.bits, bits) + 7U) / 8U;
             const auto address = Address::in_slot(
                 *result_.outgoing_arguments,
                 static_cast<std::int64_t>(placement.piece->location.stack_offset));
