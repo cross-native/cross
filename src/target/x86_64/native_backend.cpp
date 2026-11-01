@@ -1216,26 +1216,43 @@ private:
         return promoted;
     }
 
-    // A call passes each argument that its ABI model promotes extended.
+    // A call passes each argument that its ABI model promotes extended,
+    // also one that the model places beside manual endpoints.
     void promote_call_arguments(const mir::ManagedValue& value,
                                 machine::Instruction& call,
                                 std::vector<machine::Instruction>& code) {
-        std::optional<SignatureLayout> layout;
-        if (!call_outgoing_area(call, &layout, false) || !layout ||
-            layout->call.arguments.size() != value.call_arguments.size() ||
-            call.operands.size() != value.call_arguments.size() + 1U) {
-            return;
+        if (call.operands.size() != value.call_arguments.size() + 1U) return;
+        std::vector<ValuePiece> pieces(value.call_arguments.size());
+        if (const auto* manual =
+                manual_plans_.find(call.direct_callee, call.call_signature)) {
+            for (const auto& parameter : manual->parameters) {
+                if (parameter.mode != ParameterMode::In ||
+                    parameter.parameter_index >= pieces.size()) {
+                    continue;
+                }
+                auto& piece = pieces[parameter.parameter_index];
+                piece.promotion = parameter.input.promotion;
+                piece.carrier_bits = parameter.input.carrier_bits;
+            }
+        } else {
+            std::optional<SignatureLayout> layout;
+            if (!call_outgoing_area(call, &layout, false) || !layout ||
+                layout->call.arguments.size() != value.call_arguments.size()) {
+                return;
+            }
+            for (std::size_t index = 0; index < pieces.size(); ++index) {
+                const auto& assignment = layout->call.arguments[index];
+                if (!assignment.indirect && assignment.pieces.size() == 1) {
+                    pieces[index] = assignment.pieces.front();
+                }
+            }
         }
         for (std::size_t index = 0; index < value.call_arguments.size();
              ++index) {
-            const auto& assignment = layout->call.arguments[index];
             const auto& argument = value.call_arguments[index];
-            if (!argument.value || assignment.indirect ||
-                assignment.pieces.size() != 1) {
-                continue;
-            }
-            call.operands[index + 1U] = register_operand(promote(
-                *argument.value, assignment.pieces.front(), call, code));
+            if (!argument.value) continue;
+            call.operands[index + 1U] = register_operand(
+                promote(*argument.value, pieces[index], call, code));
         }
         call.uses.clear();
         for (const auto& operand : call.operands) {
@@ -24549,8 +24566,12 @@ private:
         }
         if (boundary.kind == ManualBoundaryKind::Stack) {
             const auto outgoing = manual_outgoing_offset(plan, boundary);
+            // A promoted value fills its carrier.
+            const auto* source = std::get_if<machine::RegisterOperand>(&operand);
             copy_frame_to_outgoing(
-                source_offset(), outgoing, value_size(hir_, type));
+                source_offset(), outgoing,
+                std::max(value_size(hir_, type),
+                         source ? mode_bytes(source->value.mode) : 0U));
         }
     }
 

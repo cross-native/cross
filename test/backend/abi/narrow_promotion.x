@@ -28,6 +28,10 @@ volatile u32 noise = 0x12340000u32;
     // 0 when a to d, and g to j, hold the values of `round`.
     global i32 c_carriers(in i8 a, in u8 b, in i16 c, in u16 d, in i64 round, in i64 f,
                           in i8 g, in u8 h, in i16 i, in u16 j);
+    // A manual endpoint beside narrow arguments that the model places, in
+    // a register and on the stack, which the C side reads as ints.
+    global i64 c_manual(in u32 fixed "edi", in i8 x, in i64 c, in i64 d, in i64 e,
+                        in i64 f, in u16 y);
 
     global i64 cross_mix(in i8 a, in u8 b, in i16 c, in u16 d, in i64 e, in i64 f,
                          in i8 g, in u8 h, in i16 i, in u16 j) {
@@ -78,6 +82,11 @@ volatile c_unary indirect = c_i8;
                    (u16)(n + 0xffffu32), 0i64, 0i64, (i8)(n + 0x55u32), (u8)(n + 0xabu32),
                    (i16)(n + 0x6834u32), (u16)(n + 0xffffu32)) != 0) {
         return 7;
+    }
+    c_fill(-1i64, -1i64, -1i64, -1i64, -1i64, -1i64, -1i64, -1i64, -1i64, -1i64);
+    if (c_manual(n, (i8)(n + 0x80u32), 0i64, 0i64, 0i64, 0i64, (u16)(n + 0x8001u32)) !=
+        -128i64 * 65536i64 + 0x8001i64) {
+        return 11;
     }
     c_fill(0i64, 0i64, 0i64, 0i64, 0i64, 0i64, 0i64, 0i64, 0i64, 0i64);
     if (c_carriers((i8)(n + 0x80u32), (u8)(n + 0x80u32), (i16)(n + 0x8001u32),

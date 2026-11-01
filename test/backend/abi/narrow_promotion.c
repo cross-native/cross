@@ -19,6 +19,12 @@ i64 c_bool(_Bool x) { return x; }
 
 void c_fill(i64 a, i64 b, i64 c, i64 d, i64 e, i64 f, i64 g, i64 h, i64 i, i64 j) {}
 
+// Cross places x and y beside a manual endpoint as sysv_abi does, extended
+// to their 32-bit carriers, which read as int and unsigned.
+i64 c_manual(unsigned fixed, int x, i64 c, i64 d, i64 e, i64 f, unsigned y) {
+    return (i64)x * 65536 + y;
+}
+
 // Cross passes an i8, u8, i16, and u16 in each half, whose 32-bit carriers
 // read as int and unsigned.
 int c_carriers(int a, unsigned b, int c, unsigned d, i64 round, i64 f, int g, unsigned h,

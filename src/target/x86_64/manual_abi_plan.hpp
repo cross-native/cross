@@ -58,6 +58,10 @@ struct ManualBoundary {
     bool fixed_stack_offset{};
     LifoEndpointForm source_lifo{LifoEndpointForm::none};
     std::vector<ManualRegisterPiece> register_pieces;
+    // How the ABI model promotes a value it places in one piece, and the
+    // carrier it extends that value to.
+    AbiExtensionKind promotion{AbiExtensionKind::None};
+    std::uint16_t carrier_bits{};
 
     [[nodiscard]] bool is_register() const {
         return kind == ManualBoundaryKind::DirectRegister ||

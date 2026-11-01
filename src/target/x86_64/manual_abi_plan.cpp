@@ -279,6 +279,11 @@ std::optional<AbiValue> abi_value(const hir::Module& module,
         result.mode = ScalarMode::floating(static_cast<std::uint16_t>(bits));
     } else if (integer_type(module, type)) {
         result.mode = ScalarMode::integer(static_cast<std::uint16_t>(bits));
+        const auto builtin = item.builtin;
+        result.signed_integer = builtin == BuiltinType::I8 ||
+            builtin == BuiltinType::I16 || builtin == BuiltinType::I32 ||
+            builtin == BuiltinType::I64 || builtin == BuiltinType::I128 ||
+            builtin == BuiltinType::Iptr;
     } else {
         return std::nullopt;
     }
@@ -379,6 +384,10 @@ AutomaticLayout automatic_layout(
         auto boundary = automatic_boundary(
             module, parameter.type, assignment.pieces, indirect,
             classified.layout.call.argument_stack_base_size);
+        if (!indirect && assignment.pieces.size() == 1) {
+            boundary.promotion = assignment.pieces.front().promotion;
+            boundary.carrier_bits = assignment.pieces.front().carrier_bits;
+        }
         if (channel) result.parameters[index].channel = std::move(boundary);
         else result.parameters[index].value = std::move(boundary);
     }
