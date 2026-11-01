@@ -121,6 +121,21 @@ compile_unroll_variant(unroll_risc_no_reorder 0 -fno-reorder-blocks
 compile_unroll_variant(unroll_risc_no_reorder_no_delay 0
                        -fno-reorder-blocks -fno-schedule-insns2
                        -fno-tree-loop-rotate)
+# Record loops at the preset's own unrolling.
+foreach(record_variant "record" "record_no_iv;-fno-ivopts"
+                       "record_no_iv_slsr;-fno-ivopts;-fno-tree-slsr"
+                       "record_no_address_combine;-fno-combine-addresses")
+    list(POP_FRONT record_variant record_name)
+    set(record_flags ${record_variant})
+    execute_process(
+        COMMAND "${CC}" -S -O2 -mprofile=vr4300-o32 ${record_flags} "${SOURCE}"
+                -o "${OUTPUT}.${record_name}.s"
+        RESULT_VARIABLE status OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr)
+    if(NOT status EQUAL 0)
+        message(FATAL_ERROR
+            "${record_name} MIPS record compilation failed\n${stdout}\n${stderr}")
+    endif()
+endforeach()
 execute_process(
     COMMAND "${CC}" -S -O2 -funwind-tables -target mipsel-unknown-elf -mabi=o32
             -march=vr4300 -fno-unroll-loops "${SOURCE}"
@@ -1722,4 +1737,40 @@ if(NOT inner_exit_r3000 MATCHES "[\t ]beq[\t ][^\n]*\n[\t ]+sll[\t ]")
     message(FATAL_ERROR
         "an R3000 test did not lend its fallthrough block's shift to its "
         "slot\n${inner_exit_r3000}")
+endif()
+# A loop over 40-byte records steps a pointer by the record, or by two in
+# the unrolled loop, with the members at displacements and no multiply;
+# without -fivopts the scaled index takes shifts and additions, and also
+# without -ftree-slsr a multiply.
+function_body("${OUTPUT}.record.s" mips_record_sum record_sum)
+function_body("${OUTPUT}.record_no_iv.s" mips_record_sum record_sum_indexed)
+function_body("${OUTPUT}.record_no_iv_slsr.s" mips_record_sum
+              record_sum_multiplied)
+set(record_step "[\t ]addiu[\t ]+\\$[a-z0-9]+,\\$[a-z0-9]+,(40|80)\n")
+if(NOT record_sum MATCHES "${record_step}" OR
+   NOT record_sum MATCHES "[\t ]lwc1[\t ][^\n]*,8\\(" OR
+   record_sum MATCHES "[\t ]multu?[\t ]" OR
+   record_sum_indexed MATCHES "${record_step}" OR
+   record_sum_indexed MATCHES "[\t ]multu?[\t ]" OR
+   NOT record_sum_indexed MATCHES "[\t ]sll[\t ][^\n]*,5\n" OR
+   NOT record_sum_multiplied MATCHES "[\t ]multu[\t ]")
+    message(FATAL_ERROR
+        "a MIPS record loop did not step a pointer by the record without a "
+        "multiply, or -fno-ivopts or -fno-tree-slsr was ignored\n"
+        "O2:\n${record_sum}\nno IVOPTs:\n${record_sum_indexed}\n"
+        "no IVOPTs or SLSR:\n${record_sum_multiplied}")
+endif()
+# velocity[1], 4 bytes into a member 20 bytes into a record, is one
+# displacement; -fno-combine-addresses keeps the member's address.
+function_body("${OUTPUT}.record.s" mips_record_members record_members)
+function_body("${OUTPUT}.record_no_address_combine.s" mips_record_members
+              record_members_uncombined)
+if(NOT record_members MATCHES "[\t ]lwc1[\t ][^\n]*,24\\(" OR
+   record_members MATCHES "[\t ]addiu[\t ][^\n]*,20\n" OR
+   record_members_uncombined MATCHES "[\t ]lwc1[\t ][^\n]*,24\\(")
+    message(FATAL_ERROR
+        "a MIPS member of a member did not take one displacement, or "
+        "-fno-combine-addresses was ignored\n"
+        "O2:\n${record_members}\nno address combining:\n"
+        "${record_members_uncombined}")
 endif()

@@ -1543,7 +1543,7 @@ bool eliminate_redundant_loads(machine::Function& function,
 
 bool eliminate_dead_definitions(
     machine::Function& function,
-    const MachineRegisterPredicate& definition_is_observable) {
+    const MachineRegisterPredicate& definition_is_observable, bool copies) {
     const auto count = function.virtual_registers.size();
     bool any_changed = false;
     bool changed = true;
@@ -1571,7 +1571,9 @@ bool eliminate_dead_definitions(
             std::erase_if(
                 block.instructions,
                 [&](const machine::Instruction& instruction) {
-                    if (instruction.kind != machine::InstructionKind::Target ||
+                    if ((instruction.kind != machine::InstructionKind::Target &&
+                         (!copies ||
+                          instruction.kind != machine::InstructionKind::Copy)) ||
                         instruction.may_load || instruction.may_store ||
                         instruction.has_side_effects || instruction.patch ||
                         instruction.defs.empty()) {

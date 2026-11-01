@@ -111,6 +111,16 @@ std::optional<unsigned> Subtarget::integer_operation_cost(
         target_->cost_model.integer_operation(*this, operation, query));
 }
 
+std::optional<unsigned> Subtarget::integer_operation_instructions(
+    CostedIntegerOperation operation,
+    const IntegerOperationCostQuery& query) const {
+    if (!target_ || !target_->cost_model.integer_operation) return std::nullopt;
+    const auto instructions =
+        target_->cost_model.integer_operation(*this, operation, query);
+    if (!path_latency(instructions)) return std::nullopt;
+    return static_cast<unsigned>(instructions.size());
+}
+
 std::optional<unsigned> Subtarget::bit_operation_cost(
     CostedBitOperation operation, unsigned bits) const {
     if (!target_ || !target_->cost_model.bit_operation) return std::nullopt;

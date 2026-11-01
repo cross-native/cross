@@ -105,6 +105,10 @@ public:
     [[nodiscard]] std::optional<unsigned> integer_operation_cost(
         CostedIntegerOperation operation,
         const IntegerOperationCostQuery& query) const;
+    // The number of those instructions, with the same absent cases.
+    [[nodiscard]] std::optional<unsigned> integer_operation_instructions(
+        CostedIntegerOperation operation,
+        const IntegerOperationCostQuery& query) const;
     // The same for the target's own lowering of a bit operation.
     [[nodiscard]] std::optional<unsigned> bit_operation_cost(
         CostedBitOperation operation, unsigned bits) const;

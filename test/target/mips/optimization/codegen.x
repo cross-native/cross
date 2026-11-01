@@ -1448,3 +1448,34 @@ global u32 mips_slot_cycle(in u32 state, in u32 iterations) {
     }
     return checksum ^ live;
 }
+
+// Records whose size is no power of two: the loop steps a pointer by the
+// record and reads the members at displacements from it.
+struct mips_record { f32 x; f32 y; f32 z; u32 flags; u8 pad[24]; };
+
+[[abi("o32"), noinline]]
+global f32 mips_record_sum(in const struct mips_record *a, in u32 n) {
+    f32 s = 0.0f32;
+    for (u32 i = 0u32; i < n; i = i + 1u32) { s = s + a[i].x + a[i].z; }
+    return s;
+}
+
+// An element of a member array, a displacement from a displacement.
+struct mips_actor {
+    u8 flags;
+    u8 kind;
+    i16 timer;
+    i16 health;
+    u16 yaw;
+    f32 position[3];
+    f32 velocity[3];
+    f32 scale;
+};
+
+[[abi("o32"), noinline]]
+global void mips_record_members(in struct mips_actor *actors, in u32 count) {
+    for (u32 k = 0u32; k < count; ++k) {
+        struct mips_actor *a = &actors[k];
+        a->position[1] = a->position[1] + a->velocity[1];
+    }
+}

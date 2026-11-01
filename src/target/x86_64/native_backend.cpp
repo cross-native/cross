@@ -5821,12 +5821,15 @@ private:
 
     // A scalar pointer access through `base + constant * scale` addresses
     // `displacement(base)` instead, wherever the address is defined and
-    // however many uses it has; the index is never materialized.
+    // however many uses it has, also through a chain of such addresses, such
+    // as a member of a record element, while the displacements sum to 32
+    // bits; the index is never materialized. Such an address that something
+    // else reads, such as a pointer recurrence, adds its displacement.
     void fold_constant_index_addresses() {
         std::unordered_map<std::uint32_t, std::int64_t> constants;
-        std::unordered_map<std::uint32_t, const machine::Instruction*> addresses;
-        for (const auto& block : current_.blocks) {
-            for (const auto& instruction : block.instructions) {
+        std::unordered_map<std::uint32_t, machine::Instruction*> addresses;
+        for (auto& block : current_.blocks) {
+            for (auto& instruction : block.instructions) {
                 if (instruction.defs.size() != 1 ||
                     instruction.defs.front().kind != machine::RegisterKind::Virtual) {
                     continue;
@@ -5847,6 +5850,29 @@ private:
                 }
             }
         }
+        // The displacement of a constant-index address, when it is one
+        // that fits 32 bits.
+        const auto offset = [&](const machine::Instruction& definition)
+            -> std::optional<std::int64_t> {
+            const auto index = definition.uses[1];
+            const auto constant = index.kind == machine::RegisterKind::Virtual
+                ? constants.find(index.id) : constants.end();
+            const auto* scale = std::get_if<machine::ImmediateOperand>(
+                &definition.operands[2]);
+            if (constant == constants.end() || !scale ||
+                scale->value > static_cast<std::uint64_t>(
+                                   std::numeric_limits<std::int32_t>::max())) {
+                return std::nullopt;
+            }
+            const auto displacement =
+                static_cast<__int128>(constant->second) *
+                static_cast<__int128>(scale->value);
+            if (displacement < std::numeric_limits<std::int32_t>::min() ||
+                displacement > std::numeric_limits<std::int32_t>::max()) {
+                return std::nullopt;
+            }
+            return static_cast<std::int64_t>(displacement);
+        };
         for (auto& block : current_.blocks) {
             for (auto& consumer : block.instructions) {
                 const bool load = consumer.opcode == Opcode::PointerLoad ||
@@ -5855,39 +5881,67 @@ private:
                 const bool store = consumer.opcode == Opcode::PointerStore ||
                                    consumer.opcode == Opcode::FpointerStore ||
                                    consumer.opcode == Opcode::VpointerStore;
+                const auto plain = load ? 1U : 2U;
                 if ((!load && !store) || consumer.patch ||
-                    consumer.operands.size() != (load ? 1U : 2U) ||
-                    consumer.uses.empty() ||
-                    consumer.uses.front().kind != machine::RegisterKind::Virtual) {
+                    (consumer.operands.size() != plain &&
+                     consumer.operands.size() != plain + 1U) ||
+                    consumer.uses.empty()) {
                     continue;
                 }
-                const auto address = addresses.find(consumer.uses.front().id);
-                if (address == addresses.end()) continue;
-                const auto& definition = *address->second;
-                const auto index = definition.uses[1];
-                const auto constant = index.kind == machine::RegisterKind::Virtual
-                    ? constants.find(index.id) : constants.end();
-                const auto* scale = std::get_if<machine::ImmediateOperand>(
-                    &definition.operands[2]);
-                if (constant == constants.end() || !scale ||
-                    scale->value > static_cast<std::uint64_t>(
-                                       std::numeric_limits<std::int32_t>::max())) {
-                    continue;
+                std::int64_t displacement = 0;
+                if (consumer.operands.size() != plain) {
+                    const auto* existing = std::get_if<machine::ImmediateOperand>(
+                        &consumer.operands.back());
+                    if (!existing) continue;
+                    displacement = static_cast<std::int64_t>(existing->value);
                 }
-                const auto displacement =
-                    static_cast<__int128>(constant->second) *
-                    static_cast<__int128>(scale->value);
-                if (displacement < std::numeric_limits<std::int32_t>::min() ||
-                    displacement > std::numeric_limits<std::int32_t>::max()) {
-                    continue;
+                bool folded = false;
+                while (consumer.uses.front().kind ==
+                       machine::RegisterKind::Virtual) {
+                    const auto address =
+                        addresses.find(consumer.uses.front().id);
+                    if (address == addresses.end()) break;
+                    const auto& definition = *address->second;
+                    const auto bytes = offset(definition);
+                    if (!bytes) break;
+                    const auto sum = static_cast<__int128>(displacement) + *bytes;
+                    if (sum < std::numeric_limits<std::int32_t>::min() ||
+                        sum > std::numeric_limits<std::int32_t>::max()) {
+                        break;
+                    }
+                    displacement = static_cast<std::int64_t>(sum);
+                    consumer.uses.front() = definition.uses[0];
+                    consumer.operands.front() = definition.operands.front();
+                    folded = true;
                 }
-                const auto base = definition.uses[0];
-                consumer.uses.front() = base;
-                consumer.operands.front() = definition.operands.front();
-                consumer.operands.push_back(machine::ImmediateOperand{
-                    static_cast<std::uint64_t>(static_cast<std::int64_t>(displacement)),
-                    0, machine::i64, true});
+                if (!folded) continue;
+                const machine::ImmediateOperand immediate{
+                    static_cast<std::uint64_t>(displacement), 0, machine::i64,
+                    true};
+                if (consumer.operands.size() == plain) {
+                    consumer.operands.push_back(immediate);
+                } else {
+                    consumer.operands.back() = immediate;
+                }
             }
+        }
+        for (const auto& [id, address] : addresses) {
+            const auto bytes = offset(*address);
+            if (!bytes) continue;
+            auto& instruction = *address;
+            const auto base = instruction.uses[0];
+            instruction.uses = {base};
+            instruction.clobbers.clear();
+            if (*bytes == 0) {
+                instruction.opcode = Opcode::Reinterpret;
+                instruction.operands = {machine::RegisterOperand{base}};
+                continue;
+            }
+            instruction.opcode = Opcode::AddImm;
+            instruction.operands = {
+                machine::RegisterOperand{base},
+                machine::ImmediateOperand{static_cast<std::uint64_t>(*bytes), 0,
+                                          machine::i64, true}};
         }
     }
 
@@ -5954,8 +6008,8 @@ private:
 
     void fold_indexed_memory_addresses() {
         if (!options_.combine_addresses) return;
-        split_indexed_address_scales();
         fold_constant_index_addresses();
+        split_indexed_address_scales();
         std::vector<unsigned> uses(current_.virtual_registers.size());
         for (const auto& block : current_.blocks) {
             for (const auto& instruction : block.instructions) {

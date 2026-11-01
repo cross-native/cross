@@ -5882,11 +5882,31 @@ private:
                 if (!offset || (unaligned_access &&
                                 static_cast<std::int64_t>(offset->value) >
                                     std::numeric_limits<std::int16_t>::max() - 7)) continue;
-                const auto base = definitions[address.id]->uses.front();
+                auto base = definitions[address.id]->uses.front();
+                auto displacement = *offset;
+                // The offset of a member of a member adds while the sum,
+                // up to the last byte of a pair or unaligned access, stays
+                // a displacement.
+                while (base.kind == machine::RegisterKind::Virtual &&
+                       base.id < definitions.size() && definitions[base.id] &&
+                       definitions[base.id]->opcode == Opcode::PointerOffset &&
+                       definitions[base.id]->uses.size() == 1) {
+                    const auto* inner = std::get_if<machine::ImmediateOperand>(
+                        &definitions[base.id]->operands.back());
+                    if (!inner) break;
+                    const auto sum = static_cast<std::int64_t>(displacement.value) +
+                                     static_cast<std::int64_t>(inner->value);
+                    if (sum < std::numeric_limits<std::int16_t>::min() ||
+                        sum > std::numeric_limits<std::int16_t>::max() - 7) {
+                        break;
+                    }
+                    displacement.value = static_cast<std::uint64_t>(sum);
+                    base = definitions[base.id]->uses.front();
+                }
                 instruction.uses.front() = base;
                 instruction.operands.front() =
                     machine::RegisterOperand{base};
-                instruction.operands.push_back(*offset);
+                instruction.operands.push_back(displacement);
                 changed = true;
             }
         }

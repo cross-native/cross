@@ -12538,17 +12538,178 @@ std::unordered_set<std::uint32_t> recurrence_path_values(
     return path;
 }
 
+// The shifted terms of a multiplication by a constant, the first negated
+// when no term adds.
+struct MultiplyExpansion {
+    struct Digit {
+        unsigned shift{};
+        bool subtract{};
+    };
+    std::vector<Digit> digits;
+    bool negated{};
+};
+
+// The operations a preset spends on one expanded multiplication: the
+// RISC/CISC balance scales the budget, so a CISC target keeps its multiply
+// unless a recurrence waits on it.
+unsigned multiply_operation_budget(const CompilerOptions& options) {
+    const auto risc_weight = 100U - std::min(options.risc_cisc_balance, 100U);
+    const unsigned risc_budget =
+        options.optimize_for == OptimizationGoal::Speed ? 5U : 2U;
+    return risc_budget * risc_weight / 100U;
+}
+
+// The shifts and additions that replace a multiplication by `multiplier`
+// (not 0, 1, or -1) at `bits` when the target's costs prefer them: on a
+// loop recurrence (`carried`) at speed when their latency is lower,
+// otherwise when they fit the operation budget and, at speed, cost less
+// than the multiply's latency.
+std::optional<MultiplyExpansion> plan_constant_multiplication(
+    const Subtarget& subtarget, const CompilerOptions& options, unsigned bits,
+    bool is_signed, std::uint64_t multiplier, bool carried) {
+    const bool speed = options.optimize_for == OptimizationGoal::Speed;
+    const auto operation_budget = multiply_operation_budget(options);
+    if (operation_budget == 0 && !carried) return std::nullopt;
+
+    // Non-adjacent signed digits minimize the number of shifted
+    // addends. For example, 3*x becomes (x<<2)-x and 17*x becomes
+    // (x<<4)+x. This is modular arithmetic: a digit at or above the
+    // width vanishes, so the highest remaining digit may subtract.
+    MultiplyExpansion expansion;
+    auto& digits = expansion.digits;
+    auto remaining = multiplier;
+    for (unsigned shift = 0; remaining != 0 && shift < bits;
+         ++shift, remaining >>= 1U) {
+        if ((remaining & 1U) == 0) continue;
+        const bool subtract = (remaining & 3U) == 3U;
+        digits.push_back({shift, subtract});
+        if (subtract) ++remaining;
+        else --remaining;
+    }
+    std::reverse(digits.begin(), digits.end());
+    // An adding digit leads; without one the first term is negated.
+    const auto head = std::find_if(
+        digits.begin(), digits.end(),
+        [](const MultiplyExpansion::Digit& digit) { return !digit.subtract; });
+    const bool negated = head == digits.end();
+    expansion.negated = negated;
+    if (!negated) std::rotate(digits.begin(), head, head + 1);
+    unsigned cost = static_cast<unsigned>(digits.size() - 1U) +
+                    (negated ? 1U : 0U);
+    for (const auto digit : digits) {
+        if (digit.shift != 0) ++cost;
+    }
+    bool latency_choice = false;
+    if (speed && carried) {
+        const IntegerOperationCostQuery query{bits, false};
+        auto latency = std::optional<unsigned>{0};
+        for (std::size_t index = 0; index < digits.size(); ++index) {
+            const auto digit = digits[index];
+            auto term = digit.shift == 0
+                ? std::optional<unsigned>{0}
+                : subtarget.integer_operation_cost(
+                      CostedIntegerOperation::ShiftLeft,
+                      {bits, false, digit.shift});
+            if (!term || !latency) {
+                latency.reset();
+                break;
+            }
+            if (index == 0) {
+                latency = *term;
+                if (negated) {
+                    const auto negate = subtarget.integer_operation_cost(
+                        CostedIntegerOperation::Negate, query);
+                    if (!negate) latency.reset();
+                    else *latency += *negate;
+                }
+            } else {
+                const auto combine = subtarget.integer_operation_cost(
+                    digit.subtract ? CostedIntegerOperation::Subtract
+                                   : CostedIntegerOperation::Add,
+                    query);
+                if (!combine) latency.reset();
+                else *latency = std::max(*latency, *term) + *combine;
+            }
+        }
+        const auto multiply = subtarget.integer_operation_cost(
+            CostedIntegerOperation::Multiply,
+            {bits, is_signed,
+             options.peephole2 ? std::optional{multiplier} : std::nullopt});
+        // The CPU issues the operations issue_width at a time, so
+        // their number also bounds the expansion's time.
+        const auto width = std::max(1U, subtarget.issue_width());
+        if (latency) {
+            latency = std::max(*latency, (cost + width - 1U) / width);
+        }
+        latency_choice = latency && multiply && *latency < *multiply;
+        if (latency && multiply && !latency_choice) return std::nullopt;
+    }
+    if (!latency_choice) {
+        if (cost == 0 || cost > operation_budget) return std::nullopt;
+        if (speed) {
+            const auto multiply = subtarget.integer_operation_cost(
+                CostedIntegerOperation::Multiply, {bits, is_signed});
+            if (multiply && cost >= *multiply) return std::nullopt;
+        }
+    }
+    return expansion;
+}
+
+// Emits the shifts, the negation, and the additions of an expansion of
+// `operand` in order and returns the product: `emit` places an operation,
+// told whether it is the last one, and `amount` makes a shift amount.
+template <typename Emit, typename Amount>
+ValueId emit_multiply_expansion(const MultiplyExpansion& expansion,
+                                ValueId operand, Emit&& emit,
+                                Amount&& amount) {
+    const auto binary = [](BinaryOperation operation, ValueId first,
+                           ValueId second) {
+        ManagedValue value;
+        value.kind = ValueKind::Binary;
+        value.binary = operation;
+        value.operands = {first, second};
+        return value;
+    };
+    const auto& digits = expansion.digits;
+    const bool lone_shift = digits.size() == 1 && !expansion.negated;
+    std::vector<ValueId> terms;
+    terms.reserve(digits.size());
+    for (const auto digit : digits) {
+        if (digit.shift == 0) {
+            terms.push_back(operand);
+            continue;
+        }
+        const auto amount_id = amount(digit.shift);
+        terms.push_back(emit(
+            binary(BinaryOperation::ShiftLeft, operand, amount_id),
+            lone_shift));
+    }
+    auto combined = terms.front();
+    if (expansion.negated) {
+        ManagedValue negation;
+        negation.kind = ValueKind::Unary;
+        negation.unary = UnaryOperation::Negate;
+        negation.operands = {combined};
+        combined = emit(std::move(negation), terms.size() == 1);
+    }
+    for (std::size_t index = 1; index < terms.size(); ++index) {
+        combined = emit(binary(digits[index].subtract
+                                   ? BinaryOperation::Subtract
+                                   : BinaryOperation::Add,
+                               combined, terms[index]),
+                        index + 1U == terms.size());
+    }
+    return combined;
+}
+
 bool reduce_constant_multiplications(ManagedFunction& function,
                                      const hir::Module& hir_module,
                                      const Subtarget& subtarget,
                                      const CompilerOptions& options,
                                      std::span<const CanonicalLoop> loops,
                                      const UseLists& uses) {
-    const auto balance = std::min(options.risc_cisc_balance, 100U);
-    const auto risc_weight = 100U - balance;
     const bool speed = options.optimize_for == OptimizationGoal::Speed;
-    const unsigned risc_budget = speed ? 5U : 2U;
-    const auto operation_budget = risc_budget * risc_weight / 100U;
+    const auto operation_budget = multiply_operation_budget(options);
     std::unordered_set<std::uint32_t> carried;
     if (speed) {
         for (const auto& loop : loops) {
@@ -12567,11 +12728,6 @@ bool reduce_constant_multiplications(ManagedFunction& function,
         }
     }
     if (operation_budget == 0 && carried.empty()) return false;
-
-    struct Digit {
-        unsigned shift{};
-        bool subtract{};
-    };
 
     bool changed = false;
     std::unordered_set<std::uint32_t> removed;
@@ -12650,95 +12806,13 @@ bool reduce_constant_multiplications(ManagedFunction& function,
                 continue;
             }
 
-            // Non-adjacent signed digits minimize the number of shifted
-            // addends. For example, 3*x becomes (x<<2)-x and 17*x becomes
-            // (x<<4)+x. This is modular arithmetic: a digit at or above the
-            // width vanishes, so the highest remaining digit may subtract.
-            std::vector<Digit> digits;
-            auto remaining = multiplier;
-            for (unsigned shift = 0; remaining != 0 && shift < bits;
-                 ++shift, remaining >>= 1U) {
-                if ((remaining & 1U) == 0) continue;
-                const bool subtract = (remaining & 3U) == 3U;
-                digits.push_back({shift, subtract});
-                if (subtract) ++remaining;
-                else --remaining;
-            }
-            std::reverse(digits.begin(), digits.end());
-            // An adding digit leads; without one the first term is negated.
-            const auto head = std::find_if(
-                digits.begin(), digits.end(),
-                [](const Digit& digit) { return !digit.subtract; });
-            const bool negated = head == digits.end();
-            if (!negated) std::rotate(digits.begin(), head, head + 1);
-            unsigned cost = static_cast<unsigned>(digits.size() - 1U) +
-                            (negated ? 1U : 0U);
-            for (const auto digit : digits) {
-                if (digit.shift != 0) ++cost;
-            }
-            bool latency_choice = false;
-            if (speed && carried.contains(id.value)) {
-                const IntegerOperationCostQuery query{bits, false};
-                auto latency = std::optional<unsigned>{0};
-                for (std::size_t index = 0; index < digits.size(); ++index) {
-                    const auto digit = digits[index];
-                    auto term = digit.shift == 0
-                        ? std::optional<unsigned>{0}
-                        : subtarget.integer_operation_cost(
-                              CostedIntegerOperation::ShiftLeft,
-                              {bits, false, digit.shift});
-                    if (!term || !latency) {
-                        latency.reset();
-                        break;
-                    }
-                    if (index == 0) {
-                        latency = *term;
-                        if (negated) {
-                            const auto negate = subtarget.integer_operation_cost(
-                                CostedIntegerOperation::Negate, query);
-                            if (!negate) latency.reset();
-                            else *latency += *negate;
-                        }
-                    } else {
-                        const auto combine = subtarget.integer_operation_cost(
-                            digit.subtract ? CostedIntegerOperation::Subtract
-                                           : CostedIntegerOperation::Add,
-                            query);
-                        if (!combine) latency.reset();
-                        else *latency = std::max(*latency, *term) + *combine;
-                    }
-                }
-                const auto multiply = subtarget.integer_operation_cost(
-                    CostedIntegerOperation::Multiply,
-                    {bits, !unsigned_integer_type(hir_module, source.type),
-                     options.peephole2 ? std::optional{multiplier}
-                                       : std::nullopt});
-                // The CPU issues the operations issue_width at a time, so
-                // their number also bounds the expansion's time.
-                const auto width = std::max(1U, subtarget.issue_width());
-                if (latency) {
-                    latency = std::max(*latency, (cost + width - 1U) / width);
-                }
-                latency_choice = latency && multiply && *latency < *multiply;
-                if (latency && multiply && !latency_choice) {
-                    rewritten.push_back(id);
-                    continue;
-                }
-            }
-            if (!latency_choice) {
-                if (cost == 0 || cost > operation_budget) {
-                    rewritten.push_back(id);
-                    continue;
-                }
-                if (speed) {
-                    const auto multiply = subtarget.integer_operation_cost(
-                        CostedIntegerOperation::Multiply,
-                        {bits, !unsigned_integer_type(hir_module, source.type)});
-                    if (multiply && cost >= *multiply) {
-                        rewritten.push_back(id);
-                        continue;
-                    }
-                }
+            const auto expansion = plan_constant_multiplication(
+                subtarget, options, bits,
+                !unsigned_integer_type(hir_module, source.type), multiplier,
+                speed && carried.contains(id.value));
+            if (!expansion) {
+                rewritten.push_back(id);
+                continue;
             }
 
             // Operations are in the unsigned domain type; the last one, or
@@ -12760,14 +12834,6 @@ bool reduce_constant_multiplications(ManagedFunction& function,
                 replacement.incoming.clear();
                 return id;
             };
-            const auto binary = [](BinaryOperation operation, ValueId first,
-                                   ValueId second) {
-                ManagedValue value;
-                value.kind = ValueKind::Binary;
-                value.binary = operation;
-                value.operands = {first, second};
-                return value;
-            };
             auto operand = variable;
             if (reinterpreted) {
                 ManagedValue value;
@@ -12776,40 +12842,16 @@ bool reduce_constant_multiplications(ManagedFunction& function,
                 value.operands = {variable};
                 operand = emit(std::move(value), false);
             }
-            const bool lone_shift = digits.size() == 1 && !negated;
-            std::vector<ValueId> terms;
-            terms.reserve(digits.size());
-            for (const auto digit : digits) {
-                if (digit.shift == 0) {
-                    terms.push_back(operand);
-                    continue;
-                }
-                ManagedValue amount;
-                amount.location = source.location;
-                amount.inline_site = source.inline_site;
-                amount.type = *domain;
-                amount.kind = ValueKind::ConstantInteger;
-                amount.integer = digit.shift;
-                const auto amount_id = append(std::move(amount));
-                terms.push_back(emit(
-                    binary(BinaryOperation::ShiftLeft, operand, amount_id),
-                    lone_shift));
-            }
-            auto combined = terms.front();
-            if (negated) {
-                ManagedValue negation;
-                negation.kind = ValueKind::Unary;
-                negation.unary = UnaryOperation::Negate;
-                negation.operands = {combined};
-                combined = emit(std::move(negation), terms.size() == 1);
-            }
-            for (std::size_t index = 1; index < terms.size(); ++index) {
-                combined = emit(binary(digits[index].subtract
-                                           ? BinaryOperation::Subtract
-                                           : BinaryOperation::Add,
-                                       combined, terms[index]),
-                                index + 1U == terms.size());
-            }
+            const auto combined = emit_multiply_expansion(
+                *expansion, operand, emit, [&](unsigned shift) {
+                    ManagedValue amount;
+                    amount.location = source.location;
+                    amount.inline_site = source.inline_site;
+                    amount.type = *domain;
+                    amount.kind = ValueKind::ConstantInteger;
+                    amount.integer = shift;
+                    return append(std::move(amount));
+                });
             if (reinterpreted) {
                 auto& replacement = function.values[id.value];
                 replacement.kind = ValueKind::Cast;
@@ -16258,14 +16300,23 @@ void coalesce_equivalent_inductions(ManagedFunction& function,
     }
 }
 
+std::optional<std::uint64_t> affine_phi_offset(
+    const ManagedFunction& function, ValueId value_id, ValueId phi,
+    std::uint64_t maximum_offset);
+
 bool reduce_affine_address_inductions(
     ManagedFunction& function, const hir::Module& hir_module,
-    const TargetInfo& target, const CompilerOptions& options,
+    const Subtarget& subtarget, const CompilerOptions& options,
     std::span<const CanonicalLoop> input_loops) {
+    const auto& target = subtarget.target();
     struct Access {
         ValueId load;
         BlockId block;
         std::uint64_t element_offset{};
+        // The address the access computes: its indexed address, or for a
+        // member of a record element, the element's address.
+        ValueId address;
+        bool member{};
     };
     struct Group {
         ValueId base;
@@ -16328,6 +16379,83 @@ bool reduce_affine_address_inductions(
         return false;
     };
 
+    // Whether a zero-based unsigned index stays below its bound in every
+    // pass, so that it never wraps: the header leaves the loop unless
+    // `index < bound` or `index != bound` holds for a bound defined before
+    // the loop, and a step above one is a power of two of which the bound
+    // is a constant multiple or clears the low bits (an unrolled loop's).
+    const auto bounded_index = [&](const CanonicalLoop& loop, ValueId index,
+                                   std::uint64_t step) {
+        const auto& terminator =
+            function.blocks[loop.header.value].terminator;
+        if (terminator.kind != TerminatorKind::ConditionalBranch ||
+            !terminator.value || terminator.successors.size() != 2 ||
+            !loop.blocks.contains(terminator.successors[0].value) ||
+            loop.blocks.contains(terminator.successors[1].value)) {
+            return false;
+        }
+        const auto& condition = function.values[terminator.value->value];
+        if (condition.kind != ValueKind::Binary ||
+            condition.operands.size() != 2) {
+            return false;
+        }
+        std::optional<ValueId> bound;
+        if (condition.operands[0] == index &&
+            (condition.binary == BinaryOperation::UnsignedLess ||
+             condition.binary == BinaryOperation::NotEqual)) {
+            bound = condition.operands[1];
+        } else if (condition.operands[1] == index &&
+                   condition.binary == BinaryOperation::NotEqual) {
+            bound = condition.operands[0];
+        }
+        if (!bound || bound->value >= definition_blocks.size()) return false;
+        const auto constant =
+            folded_integer_constant(function, hir_module, *bound);
+        const auto definition = definition_blocks[bound->value];
+        if (!constant &&
+            (!definition || loop.blocks.contains(definition->value))) {
+            return false;
+        }
+        if (step == 1) return true;
+        if (!std::has_single_bit(step)) return false;
+        if (constant) return constant->high == 0 && constant->low % step == 0;
+        const auto& masked = function.values[bound->value];
+        if (masked.kind != ValueKind::Binary ||
+            masked.binary != BinaryOperation::BitAnd ||
+            masked.operands.size() != 2) {
+            return false;
+        }
+        return std::any_of(
+            masked.operands.begin(), masked.operands.end(),
+            [&](ValueId operand) {
+                const auto mask =
+                    folded_integer_constant(function, hir_module, operand);
+                return mask && (mask->low & (step - 1U)) == 0;
+            });
+    };
+    // A multiply by an element size that is no power of two is part of the
+    // address arithmetic: no addressing absorbs it. Its latency prices it
+    // for speed, and its instructions with the constant's for size.
+    const auto multiply_latency = [&](std::uint64_t bytes) {
+        return subtarget
+            .integer_operation_cost(
+                CostedIntegerOperation::Multiply,
+                {hir_module.address_bits, false,
+                 options.peephole2 ? std::optional{bytes} : std::nullopt})
+            .value_or(1U);
+    };
+    const auto multiply_instructions = [&](std::uint64_t bytes) {
+        return subtarget
+                   .integer_operation_instructions(
+                       CostedIntegerOperation::Multiply,
+                       {hir_module.address_bits, false,
+                        options.peephole2 ? std::optional{bytes}
+                                          : std::nullopt})
+                   .value_or(1U) +
+               subtarget.integer_constant_materialization_cost(
+                   {hir_module.address_bits, bytes, 0, false});
+    };
+
     // Under a size goal an index's groups take pointer recurrences when that
     // costs no more instructions than their address arithmetic: one shift
     // per scale and an add per group (one per offset where constant offsets
@@ -16343,7 +16471,9 @@ bool reduce_affine_address_inductions(
             const std::vector<bool>& selected) {
             const bool shared =
                 options.tree_reassoc && options.risc_cisc_balance <= 50U;
-            std::unordered_set<std::uint64_t> scales;
+            // Scales and whether they multiply an element size that is no
+            // power of two.
+            std::unordered_map<std::uint64_t, bool> scales;
             std::size_t chosen = 0;
             std::size_t adds = 0;
             std::size_t lows = 0;
@@ -16354,7 +16484,8 @@ bool reduce_affine_address_inductions(
                 const auto& group = groups[index];
                 ++chosen;
                 if (group.element_size * group.scale > 1U) {
-                    scales.insert(group.element_size * group.scale);
+                    scales[group.element_size * group.scale] |=
+                        !std::has_single_bit(group.element_size);
                 }
                 std::unordered_set<std::uint64_t> offsets;
                 for (const auto& access : group.accesses) {
@@ -16466,9 +16597,13 @@ bool reduce_affine_address_inductions(
                     }
                 }
             }
-            std::size_t before = scales.size() + adds;
+            std::size_t scaling = 0;
+            for (const auto& [bytes, multiply] : scales) {
+                scaling += multiply ? multiply_instructions(bytes) : 1U;
+            }
+            std::size_t before = scaling + adds;
             std::size_t after = 2U * chosen + lows;
-            std::size_t before_pass = scales.size() + adds;
+            std::size_t before_pass = scaling + adds;
             if (counts) {
                 before += 2U;
                 ++before_pass;
@@ -16555,11 +16690,16 @@ bool reduce_affine_address_inductions(
             }
             // The pointer recurrence equals the indexed addresses only while
             // the index does not wrap: an index as wide as an address wraps
-            // with it, and signed overflow is undefined without -fwrapv.
-            if (type_bits(hir_module, index_phi.type) < hir_module.address_bits &&
-                (options.wrapv || !signed_type(hir_module, index_phi.type))) {
-                continue;
-            }
+            // with it, signed overflow is undefined without -fwrapv, and the
+            // header's test can bound an unsigned index, whose zero
+            // extensions then view it exactly.
+            const bool narrow =
+                type_bits(hir_module, index_phi.type) < hir_module.address_bits &&
+                (options.wrapv || !signed_type(hir_module, index_phi.type));
+            const bool bounded =
+                narrow && unsigned_integer_type(hir_module, index_phi.type) &&
+                bounded_index(loop, index_phi_id, step.integer);
+            if (narrow && !bounded) continue;
             const auto latch = carried->predecessor;
             const auto update_id = carried->value;
             const auto index_type = index_phi.type;
@@ -16575,7 +16715,9 @@ bool reduce_affine_address_inductions(
             // The index's affine form, through same-width views, its own
             // conversion to an address index, sums, differences, and
             // products and shifts by constants, each of which wraps like an
-            // address or, signed without -fwrapv, does not overflow.
+            // address or, signed without -fwrapv, does not overflow; for a
+            // bounded index, through the zero extension of it or of its sum
+            // with a lane below the step, which stays below the bound.
             const auto affine_offset = [&](ValueId candidate) {
                 constexpr std::uint64_t limit = 1U << 15;
                 std::unordered_map<std::uint32_t, std::optional<Affine>> known;
@@ -16600,13 +16742,26 @@ bool reduce_affine_address_inductions(
                             hir_module,
                             function.values[value.operands.front().value].type);
                         const auto to = type_bits(hir_module, value.type);
+                        // A bounded index is unsigned: a sign extension of
+                        // a view of it is not the index once its top bit
+                        // is set.
                         if ((value.cast == CastOperation::Reinterpret &&
                              to == index_bits) ||
-                            ((value.cast == CastOperation::SignExtend ||
+                            (((value.cast == CastOperation::SignExtend &&
+                               !bounded) ||
                               value.cast == CastOperation::Truncate) &&
                              from == index_bits &&
                              to == hir_module.address_bits)) {
                             result = derive(value.operands.front());
+                        } else if (bounded &&
+                                   value.cast == CastOperation::ZeroExtend &&
+                                   from == index_bits &&
+                                   to == hir_module.address_bits) {
+                            if (const auto lane = affine_phi_offset(
+                                    function, value.operands.front(),
+                                    index_phi_id, step_elements - 1U)) {
+                                result = Affine{1, *lane};
+                            }
                         }
                     } else if (value.kind == ValueKind::Binary &&
                                value.operands.size() == 2 &&
@@ -16684,6 +16839,13 @@ bool reduce_affine_address_inductions(
                     }
                     std::optional<ValueId> base;
                     std::optional<ValueId> index;
+                    auto address_id = id;
+                    // An access to a member of a record element, or to an
+                    // element of an array element, reaches the element's
+                    // address through reinterpretations and constant
+                    // offsets. The element's address takes the recurrence
+                    // and the offsets stay with the access.
+                    bool member = false;
                     // A store shares the recurrence with the loads of its
                     // element; its address is replaced like theirs.
                     const bool store = load.kind == ValueKind::PointerStore &&
@@ -16696,8 +16858,29 @@ bool reduce_affine_address_inductions(
                                           load.operands.size() == 1)) &&
                                load.operands.front().value <
                                    function.values.size()) {
-                        const auto& address =
-                            function.values[load.operands.front().value];
+                        address_id = load.operands.front();
+                        while (true) {
+                            const auto& address =
+                                function.values[address_id.value];
+                            const bool view =
+                                address.kind == ValueKind::Cast &&
+                                address.cast == CastOperation::Reinterpret &&
+                                address.operands.size() == 1 &&
+                                pointer_type(hir_module, address.type) &&
+                                pointer_type(
+                                    hir_module,
+                                    function.values[address.operands[0].value]
+                                        .type);
+                            const bool offset =
+                                address.kind == ValueKind::IndexedAddress &&
+                                address.operands.size() == 2 &&
+                                folded_integer_constant(function, hir_module,
+                                                        address.operands[1]);
+                            if (!view && !offset) break;
+                            address_id = address.operands[0];
+                            member = true;
+                        }
+                        const auto& address = function.values[address_id.value];
                         if (address.kind == ValueKind::IndexedAddress &&
                             address.operands.size() == 2) {
                             base = address.operands[0];
@@ -16720,16 +16903,22 @@ bool reduce_affine_address_inductions(
                         !pointer.pointee) {
                         continue;
                     }
-                    const auto element_size = storage_size(
-                        hir_module,
-                        store ? function.values[load.operands[1].value].type
-                              : load.type,
-                        target);
                     const auto pointee_size =
                         storage_size(hir_module, *pointer.pointee, target);
+                    const auto element_size =
+                        member ? pointee_size
+                               : storage_size(
+                                     hir_module,
+                                     store ? function.values[load.operands[1]
+                                                                 .value]
+                                                 .type
+                                           : load.type,
+                                     target);
                     constexpr auto displacement_limit = static_cast<std::uint64_t>(
                         std::numeric_limits<std::int16_t>::max());
-                    if (element_size == 0 || element_size != pointee_size ||
+                    if ((member && function.values[address_id.value].type !=
+                                       base_value.type) ||
+                        element_size == 0 || element_size != pointee_size ||
                         *offset > displacement_limit / element_size ||
                         step_elements > displacement_limit / element_size /
                                             affine->scale) {
@@ -16748,22 +16937,33 @@ bool reduce_affine_address_inductions(
                                           affine->scale, {}});
                         group = std::prev(groups.end());
                     }
-                    group->accesses.push_back({id, block_id, *offset});
+                    group->accesses.push_back(
+                        {id, block_id, *offset, address_id, member});
                 }
             }
 
-            // A scaled index costs a shift and an add per address, a byte
-            // index an add, unless the target's addressing absorbs them.
+            // A scaled index costs a shift and an add per access, a byte
+            // index an add, unless the target's addressing absorbs them; an
+            // element size that is no power of two adds a multiply per
+            // distinct address, which no addressing absorbs.
             const auto risc_weight =
                 100U - std::min(options.risc_cisc_balance, 100U);
             std::vector<bool> selected(groups.size());
             for (std::size_t index = 0; index < groups.size(); ++index) {
                 const auto& group = groups[index];
                 const auto address_cost = group.element_size == 1 ? 1U : 2U;
-                selected[index] = static_cast<std::uint64_t>(
-                                      group.accesses.size()) *
-                                      address_cost * risc_weight >
-                                  100U;
+                auto weight = static_cast<std::uint64_t>(
+                                  group.accesses.size()) *
+                              address_cost * risc_weight;
+                if (!std::has_single_bit(group.element_size)) {
+                    std::unordered_set<std::uint32_t> addresses;
+                    for (const auto& access : group.accesses) {
+                        addresses.insert(access.address.value);
+                    }
+                    weight += addresses.size() * 100U *
+                              multiply_latency(group.element_size);
+                }
+                selected[index] = weight > 100U;
             }
             if (options.optimize_for == OptimizationGoal::Size ||
                 options.optimize_for == OptimizationGoal::MinimumSize) {
@@ -16836,6 +17036,8 @@ bool reduce_affine_address_inductions(
 
                 std::unordered_map<std::uint64_t, ValueId> offsets;
                 for (const auto& access : group.accesses) {
+                    // The element's address moves below.
+                    if (access.member) continue;
                     auto& block = function.blocks[access.block.value];
                     const auto load_position = std::find(
                         block.values.begin(), block.values.end(), access.load);
@@ -16979,7 +17181,7 @@ bool reduce_affine_address_inductions(
                 widened.cast = signed_type(hir_module, index_type)
                                    ? CastOperation::SignExtend
                                    : CastOperation::ZeroExtend;
-                widened.operands = {bound};
+                widened.operands = {offset};
                 offset = append(std::move(widened));
                 preheader.push_back(offset);
             }
@@ -19182,6 +19384,102 @@ bool split_constant_address_indices(ManagedFunction& function,
             function.values[id.value].operands = {inner_id, displacement_id};
             rewritten.push_back(inner_id);
             rewritten.push_back(displacement_id);
+            rewritten.push_back(id);
+            changed = true;
+        }
+        block.values = std::move(rewritten);
+    }
+    return changed;
+}
+
+// An address of an element whose size is no power of two multiplies its
+// index by that size. Where the target's costs expand an ordinary
+// multiplication by the size into shifts and additions, the address becomes
+// the byte address of that expansion; elsewhere the target keeps scaling it,
+// also when it does not price its multiply, which its addressing may fuse
+// with the addition of the base.
+bool expand_address_scales(ManagedFunction& function, hir::Module& hir_module,
+                           const Subtarget& subtarget,
+                           const CompilerOptions& options) {
+    const auto bits = hir_module.address_bits;
+    const auto domain = hir_module.builtin(BuiltinType::Uptr);
+    const auto byte = hir_module.builtin(BuiltinType::U8);
+    if (bits == 0 || bits > 64 || !domain || !byte ||
+        !subtarget.integer_operation_cost(CostedIntegerOperation::Multiply,
+                                          {bits, false})) {
+        return false;
+    }
+    bool changed = false;
+    for (auto& block : function.blocks) {
+        std::vector<ValueId> rewritten;
+        rewritten.reserve(block.values.size());
+        for (const auto id : block.values) {
+            const auto source = function.values[id.value];
+            const auto* pointer = source.kind == ValueKind::IndexedAddress &&
+                                          source.operands.size() == 2
+                ? &hir_module.type(source.type)
+                : nullptr;
+            const auto size = pointer && pointer->kind == hir::Type::Kind::Pointer &&
+                                      pointer->pointee
+                ? storage_size(hir_module, *pointer->pointee, subtarget.target())
+                : 0U;
+            const auto expansion =
+                size > 1 && !std::has_single_bit(size) &&
+                        !folded_integer_constant(function, hir_module,
+                                                 source.operands[1])
+                    ? plan_constant_multiplication(subtarget, options, bits,
+                                                   false, size, false)
+                    : std::nullopt;
+            if (!expansion) {
+                rewritten.push_back(id);
+                continue;
+            }
+            const auto address_space = pointer->address_space;
+            const auto append = [&](ManagedValue value) {
+                value.id = ValueId{
+                    static_cast<std::uint32_t>(function.values.size())};
+                value.location = source.location;
+                value.inline_site = source.inline_site;
+                const auto appended = value.id;
+                function.values.push_back(std::move(value));
+                rewritten.push_back(appended);
+                return appended;
+            };
+            const auto cast = [&](ValueId operand, hir::TypeId type) {
+                ManagedValue value;
+                value.kind = ValueKind::Cast;
+                value.cast = CastOperation::Reinterpret;
+                value.type = type;
+                value.operands = {operand};
+                return append(std::move(value));
+            };
+            auto index = source.operands[1];
+            if (function.values[index.value].type != *domain) {
+                index = cast(index, *domain);
+            }
+            const auto product = emit_multiply_expansion(
+                *expansion, index,
+                [&](ManagedValue value, bool) {
+                    value.type = *domain;
+                    return append(std::move(value));
+                },
+                [&](unsigned shift) {
+                    ManagedValue amount;
+                    amount.kind = ValueKind::ConstantInteger;
+                    amount.type = *domain;
+                    amount.integer = shift;
+                    return append(std::move(amount));
+                });
+            const auto bytes_type = hir_module.pointer_to(*byte, address_space);
+            ManagedValue address;
+            address.kind = ValueKind::IndexedAddress;
+            address.type = bytes_type;
+            address.operands = {cast(source.operands[0], bytes_type), product};
+            const auto byte_address = append(std::move(address));
+            auto& replacement = function.values[id.value];
+            replacement.kind = ValueKind::Cast;
+            replacement.cast = CastOperation::Reinterpret;
+            replacement.operands = {byte_address};
             rewritten.push_back(id);
             changed = true;
         }
@@ -24158,7 +24456,7 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
             [&](ManagedFunction& function,
                 FunctionAnalysisManager& analyses) {
                 const bool changed = reduce_affine_address_inductions(
-                    function, hir_module, subtarget.target(), options,
+                    function, hir_module, subtarget, options,
                     analyses.loops().canonical_loops());
                 return changed ? PassResult::changed_values()
                                : PassResult::unchanged();
@@ -24183,6 +24481,24 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
                 if (!split_constant_address_indices(function, hir_module,
                                                     options)) {
+                    return PassResult::unchanged();
+                }
+                if (options.tree_fre) {
+                    eliminate_fully_redundant_expressions(
+                        function, hir_module, subtarget,
+                        options.floating_environment);
+                }
+                return PassResult::changed_values();
+            });
+    }
+    // After the address recurrences and splitting, which see the scaled
+    // addresses that remain, outside loops or on indices they do not take.
+    if (options.tree_slsr) {
+        pipeline.add(
+            PassId::StraightLineStrengthReduction,
+            [&](ManagedFunction& function, FunctionAnalysisManager&) {
+                if (!expand_address_scales(function, hir_module, subtarget,
+                                           options)) {
                     return PassResult::unchanged();
                 }
                 if (options.tree_fre) {

@@ -2189,23 +2189,46 @@ private:
             return Address::in_slot({source.slot->value});
         }
         if (source.kind == mir::ValueKind::IndexedAddress) {
-            return indexed_address(source.operands[0], source.operands[1], element_size(source),
-                                   bytes);
+            // An index that the access cannot scale reads the address's own
+            // register, which its lowering computes once for every user.
+            const auto size = element_size(source);
+            if (!constant_of(source.operands[1]) && size != bytes && size != 1) {
+                return Address::at(reg(through_casts(pointer)));
+            }
+            return indexed_address(source.operands[0], source.operands[1], size, bytes);
         }
-        return Address::at(reg(pointer));
+        return Address::at(reg(through_casts(pointer)));
     }
 
     Address indexed_address(mir::ValueId base, mir::ValueId index, std::uint64_t size,
                             unsigned bytes) {
-        const auto& origin = value(through_casts(base));
         if (const auto known = constant_of(index)) {
-            const auto offset = static_cast<std::int64_t>(*known * size);
+            auto offset = static_cast<std::int64_t>(*known * size);
+            // A constant offset from a constant offset, such as a member of
+            // a record element, adds to it while the sum stays encodable.
+            auto root = base;
+            while (true) {
+                const auto& inner = value(through_casts(root));
+                const auto inner_known = inner.kind == mir::ValueKind::IndexedAddress
+                    ? constant_of(inner.operands[1]) : std::nullopt;
+                if (!inner_known) break;
+                const auto sum = offset + static_cast<std::int64_t>(
+                                              *inner_known * element_size(inner));
+                const bool slot =
+                    value(through_casts(inner.operands[0])).kind ==
+                        mir::ValueKind::SlotAddress &&
+                    sum >= 0 && sum <= std::numeric_limits<std::int32_t>::max();
+                if (!slot && !encodable_offset(sum, bytes)) break;
+                offset = sum;
+                root = inner.operands[0];
+            }
+            const auto& origin = value(through_casts(root));
             if (origin.kind == mir::ValueKind::SlotAddress && offset >= 0 &&
                 offset <= std::numeric_limits<std::int32_t>::max()) {
                 return Address::in_slot({origin.slot->value}, offset);
             }
             if (encodable_offset(offset, bytes)) {
-                return Address::at(reg(base), offset);
+                return Address::at(reg(through_casts(root)), offset);
             }
         } else if (size == bytes || size == 1) {
             const auto shift = size == 1 ? 0U : static_cast<unsigned>(std::countr_zero(size));
