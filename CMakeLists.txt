@@ -246,6 +246,7 @@ cross_component(cross_raw_backend)
 add_library(cross_native_backend
     src/backend/native/data_emitter.cpp
     src/backend/native/frame_cfi.cpp
+    src/backend/native/jump_tables.cpp
     src/backend/native/machine_pass.cpp
     src/backend/native/machine_pipeline.cpp
     src/backend/native/machine_print.cpp
@@ -1564,6 +1565,158 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.mips;backend.native;feature.control;opt.${level}"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endforeach()
+    # Dense switches that targets dispatch through jump tables: on x86-64,
+    # and under QEMU on the o32 VR4300 and R3000 in both byte orders, MIPS32
+    # Release 2 and 6, n64 and Release 6 n64 in both byte orders, PIC o32
+    # and n64 code, -mno-shared code, and an image the Cross ld links; and
+    # the MIPS table forms and relocations under each configuration.
+    set(tables_source ${CMAKE_SOURCE_DIR}/test/language/switch/tables.x)
+    foreach(level O0 O2 Os)
+        add_test(NAME cross_switch_tables_${level} COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+            -DSOURCE=${tables_source}
+            -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/switch-tables-${level}
+            -DENTRY=test_entry -DEXPECTED=0 -DCC_FLAGS=-${level}
+            -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+        set_tests_properties(cross_switch_tables_${level} PROPERTIES
+            LABELS "check.runtime;arch.x86_64;backend.native;feature.control;opt.${level}")
+        add_test(NAME cross_mips_jump_tables_${level} COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${tables_source}
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-jump-tables-${level}
+            -DEXPECTED=P -DCC_FLAGS=-${level}
+            -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_mips_jump_tables_${level} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.control;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${level}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
+    foreach(tables_case "mips32r2|mips32r2|MIPS64R2-generic|OFF"
+                        "mips32r6|mips32r6|mips32r6-generic|ON")
+        string(REPLACE "|" ";" tables_fields "${tables_case}")
+        list(GET tables_fields 0 tables_name)
+        list(GET tables_fields 1 tables_cpu)
+        list(GET tables_fields 2 tables_qemu)
+        list(GET tables_fields 3 tables_release6)
+        add_test(NAME cross_mips_jump_tables_${tables_name} COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${tables_source}
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-jump-tables-${tables_name}
+            -DEXPECTED=P -DCC_FLAGS=-O2 -DMIPS_CPUS=${tables_cpu}
+            -DQEMU_CPU=${tables_qemu} -DMIPS_RELEASE6=${tables_release6}
+            -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_mips_jump_tables_${tables_name} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.control;isa.${tables_cpu};endian.big;endian.little;opt.O2"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
+    foreach(tables_case "n64_big|big|-O2 -march=mips64r2|MIPS64R2-generic|OFF|mips64r2"
+                        "n64_little_os|little|-Os -march=mips64r2|MIPS64R2-generic|OFF|mips64r2"
+                        "n64_large|big|-O2 -march=mips64r2 -mcmodel=large|MIPS64R2-generic|OFF|mips64r2"
+                        "n64_r6|little|-O2 -march=mips64r6|I6400|ON|mips64r6")
+        string(REPLACE "|" ";" tables_fields "${tables_case}")
+        list(GET tables_fields 0 tables_name)
+        list(GET tables_fields 1 tables_endian)
+        list(GET tables_fields 2 tables_flags)
+        list(GET tables_fields 3 tables_qemu)
+        list(GET tables_fields 4 tables_release6)
+        list(GET tables_fields 5 tables_isa)
+        add_test(NAME cross_mips_jump_tables_${tables_name} COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${tables_source}
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_n64_entry_start.s
+            -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld
+            -DN64_ENDIAN=${tables_endian} "-DEXTRA_FLAGS=${tables_flags}"
+            -DN64_QEMU_CPU=${tables_qemu} -DMIPS_RELEASE6=${tables_release6}
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-jump-tables-${tables_name}
+            -P "${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake")
+        set_tests_properties(cross_mips_jump_tables_${tables_name} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.control;isa.${tables_isa};profile.n64;endian.${tables_endian}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
+    foreach(tables_case "pic|-O2,-fPIC|-mabicalls|" "pic_O0|-O0,-fPIC|-mabicalls|"
+                        "no_shared|-O2,-mabicalls,-mno-shared|-mabicalls,-mno-shared|"
+                        "pic_ld|-Os,-fPIC|-mabicalls|$<TARGET_FILE:cross_ld>")
+        string(REPLACE "|" ";" tables_fields "${tables_case}")
+        list(GET tables_fields 0 tables_name)
+        list(GET tables_fields 1 tables_flags)
+        list(GET tables_fields 2 tables_as_flags)
+        list(GET tables_fields 3 tables_ld)
+        string(REPLACE "," ";" tables_flags "${tables_flags}")
+        string(REPLACE "," ";" tables_as_flags "${tables_as_flags}")
+        add_test(NAME cross_mips_jump_tables_${tables_name} COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc> -DLD=${tables_ld}
+            -DSOURCE=${tables_source}
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/target/mips/abicalls_start.s
+            -DSTARTUP_AS=$<TARGET_FILE:cross_as>
+            "-DSTARTUP_AS_FLAGS=${tables_as_flags}"
+            -DMIPS_LINKER=${CMAKE_SOURCE_DIR}/test/target/mips/abicalls.ld
+            "-DCC_FLAGS=${tables_flags}"
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-jump-tables-${tables_name}
+            -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_mips_jump_tables_${tables_name} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.control;feature.pic;isa.vr4300;isa.r3000;endian.big;endian.little"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
+    foreach(tables_endian big little)
+        add_test(NAME cross_mips_jump_tables_n64_pic_${tables_endian} COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${tables_source}
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/target/mips/abicalls_n64_start.s
+            -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/abicalls-n64.ld
+            -DN64_ENDIAN=${tables_endian} "-DEXTRA_FLAGS=-O2 -fPIC -march=mips3"
+            -DN64_QEMU_CPU=R4000
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-jump-tables-n64-pic-${tables_endian}
+            -P "${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake")
+        set_tests_properties(cross_mips_jump_tables_n64_pic_${tables_endian} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.control;feature.pic;isa.mips3;profile.n64;endian.${tables_endian};opt.O2"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
+    add_test(NAME cross_mips_jump_tables_ld COMMAND "${CMAKE_COMMAND}"
+        -DCC=$<TARGET_FILE:cross_cc> -DLD=$<TARGET_FILE:cross_ld>
+        -DSOURCE=${tables_source}
+        -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-jump-tables-ld
+        -DEXPECTED=P -DCC_FLAGS=-O2
+        -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+    set_tests_properties(cross_mips_jump_tables_ld PROPERTIES
+        LABELS "check.runtime;arch.mips;backend.native;feature.control;feature.linker;isa.vr4300;isa.r3000;endian.big;endian.little;opt.O2"
+        SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    add_test(NAME cross_mips_jump_tables_codegen COMMAND "${CMAKE_COMMAND}"
+        -DCC=$<TARGET_FILE:cross_cc>
+        -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/jump_tables.x
+        -DMODEL=${CMAKE_SOURCE_DIR}/test/target/mips/jump_tables.xm
+        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-jump-tables-codegen
+        -P "${CMAKE_SOURCE_DIR}/test/target/mips/jump_tables.cmake")
+    set_tests_properties(cross_mips_jump_tables_codegen PROPERTIES
+        LABELS "check.compile;arch.mips;backend.native;feature.control;feature.pic;feature.small_data;isa.vr4300;isa.r3000;isa.mips32r2;isa.mips32r6;isa.allegrex;profile.n64;profile.custom;endian.big;endian.little;opt.O2;opt.Os;opt.Oz")
+    # The tables in a data base of a model, reached off $gp.
+    foreach(level O2 Os)
+        add_test(NAME cross_mips_jump_tables_data_base_${level} COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/jump_tables_small_data.x
+            -DCALLEE_SOURCE=${tables_source}
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/target/mips/small_data_start.s
+            -DMIPS_LINKER=${CMAKE_SOURCE_DIR}/test/target/mips/small-data.ld
+            "-DCC_FLAGS=-${level};--model=${CMAKE_SOURCE_DIR}/test/target/mips/jump_tables.xm;-mdata-bases=jump-table-pool"
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-jump-tables-data-base-${level}
+            -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_mips_jump_tables_data_base_${level} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.control;feature.small_data;profile.custom;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${level}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
+    # Tables without register allocation.
+    add_test(NAME cross_mips_jump_tables_O0_forced COMMAND "${CMAKE_COMMAND}"
+        -DCC=$<TARGET_FILE:cross_cc>
+        -DSOURCE=${tables_source}
+        -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-jump-tables-O0-forced
+        -DEXPECTED=P "-DCC_FLAGS=-O0;-fjump-tables"
+        -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+    set_tests_properties(cross_mips_jump_tables_O0_forced PROPERTIES
+        LABELS "check.runtime;arch.mips;backend.native;feature.control;isa.vr4300;isa.r3000;endian.big;endian.little;opt.O0"
+        SKIP_REGULAR_EXPRESSION "skipping MIPS")
     add_test(NAME cross_noreturn_frames COMMAND "${CMAKE_COMMAND}"
         -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
         -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/noreturn/noreturn.x

@@ -515,7 +515,9 @@ and FPXX objects but not with 64-bit-FPR ones; `-mfpxx` keeps MIPS32 code
 FPXX.
 With 64-bit addresses, symbol addresses use two instructions by default, so
 symbols must lie in the low 2 GB or in the sign-extended KSEG0/KSEG1 range
-unless `-mcmodel=large` is given. Assembly output names general registers by
+unless `-mcmodel=large` is given; for the same reason a jump table holds
+the addresses of its blocks as words, which `lw` sign-extends, and as
+doublewords only under `-mcmodel=large`. Assembly output names general registers by
 number (`$8`) under these ABIs and under ABIs whose `elf_abi_tag` is
 `"eabi32"` ([models.md](models.md)), such as `eabi32`, because assemblers
 read `$t0`–`$t3` there as registers 12–15.
@@ -547,7 +549,9 @@ GOT computes `$gp` from `$t9` on entry, through `_gp_disp` in `o32` and
 `%neg(%gp_rel(...))` with 64-bit addresses, and reaches objects, functions,
 and labels through GOT entries: a symbol of local binding through the entry of
 its 64 KiB page and a `%lo` or `%got_ofst` displacement, any other through its
-own entry. With `-mno-shared` and 32-bit addresses, functions instead take
+own entry; a jump table holds `.gpword` entries, each a block's distance
+from `_gp`, which the dispatch adds to `$gp`. With `-mno-shared` and 32-bit
+addresses, functions instead take
 `$gp` from `__gnu_local_gp`, reach what the group defines with absolute
 addresses and `jal`, and use the GOT only for symbols that it does not define
 or defines weak; with 64-bit addresses `-mno-shared` code is the same as

@@ -161,6 +161,9 @@ struct SymbolOperand {
     std::optional<hir::ObjectId> object;
     std::optional<hir::FunctionId> function{};
     std::optional<hir::LabelId> label{};
+    // The function's own jump table of this index, whose assembler label
+    // the target spells as `name`.
+    std::optional<std::uint32_t> jump_table{};
     friend bool operator==(const SymbolOperand&,
                            const SymbolOperand&) = default;
 };
@@ -413,6 +416,19 @@ struct Block {
     bool reachable{};
 };
 
+// A table of blocks that an indirect branch dispatches through, which the
+// target emits with its function: selector value `base + i` (in the
+// selector's width) reaches `entries[i]` and any other value `fallback`.
+// Without `bounded` no range check guards the table: the selector's value
+// cannot leave it, or doing so is undefined. The branch names the table by
+// its index in `Function::jump_tables`.
+struct JumpTable {
+    std::vector<BlockId> entries;
+    std::uint64_t base{};
+    BlockId fallback;
+    bool bounded{true};
+};
+
 struct Function {
     hir::FunctionId source;
     std::optional<mir::BlockId> source_entry;
@@ -442,6 +458,7 @@ struct Function {
     FrameInfo frame;
     std::vector<Block> blocks;
     std::vector<BlockId> layout;
+    std::vector<JumpTable> jump_tables;
     struct LocalLabel {
         hir::LabelId label;
         BlockId block;

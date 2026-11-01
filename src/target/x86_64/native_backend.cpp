@@ -8,6 +8,7 @@
 #include "backend/native/debug_info.hpp"
 #include "backend/native/function_code.hpp"
 #include "backend/native/frame_cfi.hpp"
+#include "backend/native/jump_tables.hpp"
 #include "backend/native/machine_pass.hpp"
 #include "backend/native/machine_transform.hpp"
 #include "common/control_flow.hpp"
@@ -5171,228 +5172,116 @@ private:
         const auto* table_base = find_register_view("rbx");
         const auto* table_offset = find_register_view("rsi");
         if (!table_base || !table_offset) return;
-        const auto addressable = [&](machine::BlockId block) {
+        native::JumpTablePolicy policy;
+        policy.equality_branch = [](const machine::Block& block)
+            -> std::optional<native::EqualityBranch> {
+            const auto& terminator = block.instructions.back();
+            if (terminator.kind !=
+                    machine::InstructionKind::ConditionalBranch ||
+                terminator.condition_predicate != Opcode::CmpEqImm ||
+                terminator.uses.size() != 1 ||
+                terminator.operands.size() < 4) {
+                return std::nullopt;
+            }
+            const auto* truth = std::get_if<machine::BlockOperand>(
+                &terminator.operands[1]);
+            const auto* falsity = std::get_if<machine::BlockOperand>(
+                &terminator.operands[2]);
+            const auto* constant = std::get_if<machine::ImmediateOperand>(
+                &terminator.operands.back());
+            if (!truth || !falsity || !constant || constant->high != 0) {
+                return std::nullopt;
+            }
+            const auto selector = terminator.uses.front();
+            const auto bits = selector.mode.bits;
+            return native::EqualityBranch{
+                selector,
+                bits >= 64 ? constant->value
+                           : constant->value &
+                                 ((std::uint64_t{1} << bits) - 1U),
+                truth->target, falsity->target, {}};
+        };
+        policy.emits_nothing = [](const machine::Instruction& instruction) {
+            return instruction.kind == machine::InstructionKind::Target &&
+                (instruction.opcode == Opcode::LifetimeStart ||
+                 instruction.opcode == Opcode::LifetimeEnd ||
+                 instruction.opcode == Opcode::IntrinsicNoop);
+        };
+        policy.is_phi = [](const machine::Instruction& instruction) {
+            return instruction.opcode == Opcode::Phi ||
+                instruction.opcode == Opcode::Fphi ||
+                instruction.opcode == Opcode::Vphi;
+        };
+        policy.is_addressable = [&](machine::BlockId block) {
             return source_ && std::any_of(
                 source_->labels.begin(), source_->labels.end(),
                 [&](const mir::ManagedLabel& label) {
                     return label.block.value == block.value;
                 });
         };
-        struct EqualityBranch {
-            machine::Register selector;
-            std::uint64_t constant{};
-            machine::BlockId truth;
-            machine::BlockId falsity;
-        };
-        const auto equality_branch =
-            [&](machine::BlockId id)
-                -> std::optional<EqualityBranch> {
-                if (id.value >= current_.blocks.size()) return std::nullopt;
-                const auto& owner = current_.blocks[id.value];
-                if (owner.instructions.empty()) return std::nullopt;
-                const auto& terminator = owner.instructions.back();
-                if (terminator.kind !=
-                        machine::InstructionKind::ConditionalBranch ||
-                    terminator.condition_predicate != Opcode::CmpEqImm ||
-                    terminator.uses.size() != 1 ||
-                    terminator.operands.size() < 4) {
-                    return std::nullopt;
-                }
-                const auto* truth = std::get_if<machine::BlockOperand>(
-                    &terminator.operands[1]);
-                const auto* falsity = std::get_if<machine::BlockOperand>(
-                    &terminator.operands[2]);
-                const auto* constant =
-                    std::get_if<machine::ImmediateOperand>(
-                        &terminator.operands.back());
-                if (!truth || !falsity || !constant ||
-                    constant->high != 0) {
-                    return std::nullopt;
-                }
-                return EqualityBranch{terminator.uses.front(),
-                                      constant->value,
-                                      truth->target, falsity->target};
-            };
-        const auto marker_only = [](const machine::Block& block) {
-            if (block.instructions.empty()) return false;
-            return std::all_of(
-                block.instructions.begin(), block.instructions.end() - 1,
-                [](const machine::Instruction& instruction) {
-                    return instruction.kind ==
-                               machine::InstructionKind::Target &&
-                        (instruction.opcode == Opcode::LifetimeStart ||
-                         instruction.opcode == Opcode::LifetimeEnd);
-                });
-        };
-        const auto has_phi = [&](machine::BlockId id) {
-            return std::any_of(
-                current_.blocks[id.value].instructions.begin(),
-                current_.blocks[id.value].instructions.end(),
-                [](const machine::Instruction& instruction) {
-                    return instruction.opcode == Opcode::Phi ||
-                        instruction.opcode == Opcode::Fphi ||
-                        instruction.opcode == Opcode::Vphi;
-                });
-        };
-
-        std::unordered_set<std::uint32_t> consumed;
-        for (auto& root : current_.blocks) {
-            if (consumed.contains(root.id.value)) continue;
-            const auto first = equality_branch(root.id);
-            if (!first || first->constant != 0 ||
-                first->selector.mode.bits > 64) {
-                continue;
-            }
-            std::vector<machine::BlockId> chain;
-            std::vector<machine::BlockId> cases;
-            auto current = root.id;
-            auto expected = std::uint64_t{0};
-            auto branch = first;
-            machine::BlockId fallback{};
-            bool valid = true;
-            while (branch && branch->constant == expected &&
-                   branch->selector == first->selector) {
-                const auto& owner = current_.blocks[current.value];
-                if (current != root.id &&
-                    (addressable(current) || !marker_only(owner) ||
-                     owner.predecessors.size() != 1 ||
-                     owner.predecessors.front() != chain.back())) {
-                    valid = false;
-                    break;
-                }
-                chain.push_back(current);
-                cases.push_back(branch->truth);
-                fallback = branch->falsity;
-                const auto next = equality_branch(fallback);
-                if (!next || next->constant != expected + 1 ||
-                    next->selector != first->selector) {
-                    break;
-                }
-                current = fallback;
-                branch = next;
-                ++expected;
-            }
-            if (!valid || cases.size() < 4 ||
-                chain.size() != cases.size()) {
-                continue;
-            }
-            std::size_t selector_uses{};
-            for (const auto& block : current_.blocks) {
-                for (const auto& instruction : block.instructions) {
-                    selector_uses += static_cast<std::size_t>(std::count(
-                        instruction.uses.begin(), instruction.uses.end(),
-                        first->selector));
-                }
-            }
-            const bool destructive_offset =
-                selector_uses == chain.size();
-            const auto selector_definition = std::find_if(
+        // A mask in the ladder's first block bounds the selector.
+        policy.selector_maximum = [](const machine::Block& root,
+                                     machine::Register selector)
+            -> std::optional<std::uint64_t> {
+            const auto definition = std::find_if(
                 root.instructions.begin(), root.instructions.end() - 1,
                 [&](const machine::Instruction& instruction) {
                     return instruction.defs.size() == 1 &&
-                           instruction.defs.front() == first->selector;
+                           instruction.defs.front() == selector;
                 });
-            bool exhaustive_mask = false;
-            const auto& fallback_block = current_.blocks[fallback.value];
-            if (!fallback_block.instructions.empty() &&
-                fallback_block.instructions.back().kind == machine::InstructionKind::Unreachable &&
-                std::all_of(fallback_block.instructions.begin(), fallback_block.instructions.end() - 1,
-                    [](const machine::Instruction& instruction) {
-                        return instruction.opcode == Opcode::IntrinsicNoop ||
-                               instruction.opcode == Opcode::LifetimeStart ||
-                               instruction.opcode == Opcode::LifetimeEnd;
-                    })) exhaustive_mask = true;
-            if (selector_definition != root.instructions.end() - 1 &&
-                selector_definition->opcode == Opcode::AndImm &&
-                !selector_definition->operands.empty()) {
-                if (const auto* mask =
-                        std::get_if<machine::ImmediateOperand>(
-                            &selector_definition->operands.back())) {
-                    exhaustive_mask |= mask->high == 0 && mask->value <= cases.size();
-                }
+            if (definition == root.instructions.end() - 1 ||
+                definition->opcode != Opcode::AndImm ||
+                definition->operands.empty()) {
+                return std::nullopt;
             }
-            std::unordered_set<std::uint32_t> distinct_targets;
-            for (const auto target : cases) {
-                valid &= distinct_targets.insert(target.value).second &&
-                    !has_phi(target);
-            }
-            valid &= distinct_targets.insert(fallback.value).second &&
-                !has_phi(fallback);
-            if (!valid) continue;
+            const auto* mask = std::get_if<machine::ImmediateOperand>(
+                &definition->operands.back());
+            if (!mask || mask->high != 0) return std::nullopt;
+            return mask->value;
+        };
+        policy.goal = options_.optimize_for;
+        // The benchmarked x86-64 dispatch policy (OPTIMIZATIONS.md).
+        policy.benchmarked_minimum = 4;
+        if (!native::form_jump_tables(current_, policy)) return;
 
-            const auto redirect_predecessor =
-                [&](machine::BlockId target,
-                    machine::BlockId old_predecessor) {
-                    auto& predecessors =
-                        current_.blocks[target.value].predecessors;
-                    const auto found = std::find(
-                        predecessors.begin(), predecessors.end(),
-                        old_predecessor);
-                    if (found == predecessors.end()) return false;
-                    if (old_predecessor != root.id &&
-                        std::find(predecessors.begin(), predecessors.end(),
-                                  root.id) != predecessors.end()) {
-                        return false;
+        // Indexed dispatch addresses the table through RBX and an offset
+        // register: the selector's own when nothing else reads it, RSI
+        // otherwise. A direct compare chain needs neither.
+        std::unordered_map<std::uint32_t, std::size_t> selector_uses;
+        for (const auto& block : current_.blocks) {
+            for (const auto& instruction : block.instructions) {
+                for (const auto use : instruction.uses) {
+                    if (use.kind == machine::RegisterKind::Virtual) {
+                        ++selector_uses[use.id];
                     }
-                    *found = root.id;
-                    return true;
-                };
-            for (std::size_t index = 0; index < cases.size(); ++index) {
-                valid &= redirect_predecessor(cases[index], chain[index]);
-            }
-            valid &= redirect_predecessor(fallback, chain.back());
-            if (!valid) continue;
-
-            machine::Instruction jump;
-            jump.kind = machine::InstructionKind::IndirectBranch;
-            jump.location = root.instructions.back().location;
-            jump.inline_site = root.instructions.back().inline_site;
-            jump.uses = {first->selector};
-            const bool direct_dispatch =
-                prefer_direct_dense_dispatch(options_, cases.size());
-            if (!direct_dispatch) {
-                jump.clobbers = {
-                    machine::Register::physical_register(
-                        machine::PhysicalRegisterId{table_base->storage_id},
-                        machine::i64)};
-                if (!destructive_offset) {
-                    jump.clobbers.push_back(
-                        machine::Register::physical_register(
-                            machine::PhysicalRegisterId{
-                                table_offset->storage_id},
-                            machine::i64));
                 }
             }
-            jump.operands.push_back(
-                machine::RegisterOperand{first->selector});
-            jump.operands.push_back(machine::ImmediateOperand{
-                static_cast<std::uint64_t>(cases.size()),
-                0, machine::i64, exhaustive_mask});
-            for (const auto target : cases) {
-                jump.operands.push_back(machine::BlockOperand{target});
+        }
+        for (auto& block : current_.blocks) {
+            if (block.instructions.empty()) continue;
+            auto& jump = block.instructions.back();
+            const auto index = native::jump_table_index(jump);
+            if (!index || !jump.clobbers.empty()) continue;
+            const auto& table = current_.jump_tables[*index];
+            const auto cases =
+                table.entries.size() - (table.bounded ? 0U : 1U);
+            if (prefer_direct_dense_dispatch(options_, cases)) continue;
+            const auto selector = jump.uses.front();
+            const bool destructive_offset =
+                selector.kind == machine::RegisterKind::Virtual &&
+                selector_uses[selector.id] == 1;
+            jump.clobbers = {machine::Register::physical_register(
+                machine::PhysicalRegisterId{table_base->storage_id},
+                machine::i64)};
+            if (!destructive_offset) {
+                jump.clobbers.push_back(machine::Register::physical_register(
+                    machine::PhysicalRegisterId{table_offset->storage_id},
+                    machine::i64));
             }
-            jump.operands.push_back(machine::BlockOperand{fallback});
-            root.instructions.back() = std::move(jump);
-            if (!direct_dispatch) {
-                add_preserved_storage(table_base->storage_id);
-                if (!destructive_offset) {
-                    add_preserved_storage(table_offset->storage_id);
-                }
+            add_preserved_storage(table_base->storage_id);
+            if (!destructive_offset) {
+                add_preserved_storage(table_offset->storage_id);
             }
-            root.successors = cases;
-            root.successors.push_back(fallback);
-            for (std::size_t index = 1; index < chain.size(); ++index) {
-                auto& obsolete = current_.blocks[chain[index].value];
-                machine::Instruction unreachable;
-                unreachable.kind = machine::InstructionKind::Unreachable;
-                unreachable.location = obsolete.location;
-                obsolete.instructions = {std::move(unreachable)};
-                obsolete.predecessors.clear();
-                obsolete.successors.clear();
-                obsolete.reachable = false;
-                consumed.insert(obsolete.id.value);
-            }
-            consumed.insert(root.id.value);
         }
     }
 
@@ -27789,21 +27678,18 @@ private:
             return;
         }
         if (value.kind == machine::InstructionKind::IndirectBranch) {
-            if (value.operands.size() >= 4 &&
-                std::holds_alternative<machine::ImmediateOperand>(
-                    value.operands[1])) {
-                const auto& table_descriptor =
-                    std::get<machine::ImmediateOperand>(
-                        value.operands[1]);
-                const auto count = table_descriptor.value;
-                const bool exhaustive = table_descriptor.is_signed;
-                if (count == 0 || value.uses.size() != 1 ||
-                    value.operands.size() != count + 3) {
+            if (const auto table_index = native::jump_table_index(value)) {
+                if (*table_index >= function.jump_tables.size() ||
+                    value.uses.size() != 1) {
                     diagnostics_.error(
                         value.location,
                         "malformed x86 dense jump-table branch");
                     return;
                 }
+                const auto& descriptor = function.jump_tables[*table_index];
+                const bool exhaustive = !descriptor.bounded;
+                const auto count =
+                    descriptor.entries.size() - (exhaustive ? 1U : 0U);
                 const auto selector = value.uses.front();
                 const auto* assigned =
                     assigned_integer_register(function, selector);
@@ -27811,14 +27697,10 @@ private:
                     ? std::string(assigned->storage_name)
                     : std::string("rax");
                 if (!assigned) load(function, selector, selector_register);
-                const auto fallback =
-                    std::get<machine::BlockOperand>(
-                        value.operands.back()).target;
+                const auto fallback = descriptor.fallback;
                 if (prefer_direct_dense_dispatch(options_, count)) {
                     for (std::size_t index = 0; index < count; ++index) {
-                        const auto target =
-                            std::get<machine::BlockOperand>(
-                                value.operands[index + 2]).target;
+                        const auto target = descriptor.entries[index];
                         instruction(
                             "cmp" + std::string(
                                 1, suffix(selector.mode.bits)),
@@ -27849,14 +27731,8 @@ private:
                 }
                 JumpTable table;
                 table.label = private_label(function, "jump.table");
-                for (std::size_t index = 0; index < count; ++index) {
-                    const auto target =
-                        std::get<machine::BlockOperand>(
-                            value.operands[index + 2]).target;
+                for (const auto target : descriptor.entries) {
                     table.targets.push_back(block_label(function, target));
-                }
-                if (exhaustive) {
-                    table.targets.push_back(block_label(function, fallback));
                 }
                 const auto offset_register = value.clobbers.size() == 1
                     ? selector_register : std::string("rsi");

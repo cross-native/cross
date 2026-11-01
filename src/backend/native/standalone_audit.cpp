@@ -21,7 +21,11 @@ bool audit_standalone(const machine::Module& machine_module,
                 for (const auto& operand : instruction.operands) {
                     const auto* symbol =
                         std::get_if<machine::SymbolOperand>(&operand);
-                    if (!symbol) continue;
+                    if (!symbol ||
+                        (symbol->jump_table &&
+                         *symbol->jump_table < function.jump_tables.size())) {
+                        continue;
+                    }
                     if (symbol->label && symbol->label->value < hir_module.labels.size()) {
                         const auto& label = hir_module.labels.at(symbol->label->value);
                         const auto expected = label.is_global ? label.link_symbol

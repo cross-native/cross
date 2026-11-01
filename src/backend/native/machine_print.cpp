@@ -109,6 +109,14 @@ public:
                          : std::to_string(label.label.value))
                  << ' ' << block_name(label.block) << '\n';
         }
+        for (std::size_t index = 0; index < function_.jump_tables.size(); ++index) {
+            const auto& table = function_.jump_tables[index];
+            out_ << "  jump-table " << index << " base " << table.base
+                 << (table.bounded ? " bounded" : "") << " fallback "
+                 << block_name(table.fallback) << " entries";
+            for (const auto entry : table.entries) out_ << ' ' << block_name(entry);
+            out_ << '\n';
+        }
         // The blocks in layout order, then any the layout omits.
         std::vector<bool> placed(function_.blocks.size());
         for (const auto id : function_.layout) {
