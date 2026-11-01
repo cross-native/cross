@@ -179,6 +179,15 @@ if(NOT argument_slot MATCHES "jal\tmips_passed_on_leaf\n\tsubu\t\\$a1,")
         "the last argument's computation did not fill the call's delay slot\n${argument_slot}")
 endif()
 
+# A constant argument is materialized in its register at each call rather
+# than held in a saved register across the loop.
+function_body("${OUTPUT}.enabled.s" mips_constant_argument constant_argument)
+if(NOT constant_argument MATCHES "li\t\\$a1,1000\n" OR
+   constant_argument MATCHES "li\t\\$s[0-7],1000\n")
+    message(FATAL_ERROR
+        "a constant argument stayed in a saved register across the loop\n${constant_argument}")
+endif()
+
 function_body("${OUTPUT}.enabled.s" mips_shared_epilogue shared_epilogue)
 if(shared_epilogue MATCHES
        "[	 ]b[	 ]+\\.Lcross[.]mips[.][0-9_]+[.]return" OR

@@ -40,6 +40,16 @@ global u32 mips_argument_slot(in u32 a, in u32 b) {
 }
 
 [[abi("o32"), noinline]]
+global u32 mips_constant_argument(in u32 n, in u32 a, in u32 b, in u32 c) {
+    // The first call keeps more values in saved registers than the loop's.
+    u32 total = mips_passed_on_leaf(a, b) + a + b + c;
+    for (u32 i = 0u32; i < n; i = i + 1u32) {
+        total = total + mips_passed_on_leaf(i, 1000u32);
+    }
+    return total;
+}
+
+[[abi("o32"), noinline]]
 global i32 mips_shared_epilogue(in i32 value) {
     i32 left = mips_tail_leaf(value);
     i32 right = mips_tail_leaf(value + 1);

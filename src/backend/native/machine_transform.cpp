@@ -669,18 +669,22 @@ bool hoist_loop_constants(machine::Function& function,
                          return left.size < right.size;
                      });
     // A constant that only PHIs read still costs a copy on every edge, and
-    // one that only calls read a copy into its argument register.
+    // one that only calls or copies into fixed registers read costs a copy
+    // into its argument or result register.
     std::vector<bool> operand_use(function.virtual_registers.size());
     std::vector<bool> operation_use(function.virtual_registers.size());
     for (const auto& block : function.blocks) {
         for (const auto& instruction : block.instructions) {
             if (policy.is_phi(instruction)) continue;
+            const bool placement = instruction.kind == machine::InstructionKind::Call ||
+                (instruction.kind == machine::InstructionKind::Copy &&
+                 instruction.defs.size() == 1 &&
+                 instruction.defs.front().kind == machine::RegisterKind::Physical);
             for (const auto& use : instruction.uses) {
                 if (use.kind == machine::RegisterKind::Virtual &&
                     use.id < operand_use.size()) {
                     operand_use[use.id] = true;
-                    operation_use[use.id] = operation_use[use.id] ||
-                        instruction.kind != machine::InstructionKind::Call;
+                    operation_use[use.id] = operation_use[use.id] || !placement;
                 }
             }
         }
