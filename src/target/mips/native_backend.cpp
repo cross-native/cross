@@ -1809,6 +1809,85 @@ private:
         return true;
     }
 
+    // A call whose every argument one register carries takes them from
+    // Machine IR copies to those registers. Calls with records, cells,
+    // stack pieces, or arguments in several pieces keep the emitter's
+    // placement, which stages memory through scratch registers that an ABI
+    // may also pass arguments in; so do calls through $t9 and calls that
+    // allocate stack dynamically.
+    void place_call_arguments(const mir::ManagedValue& value,
+                              machine::Instruction& call) {
+        if (pic_ != PicModel::None || value.slot ||
+            std::any_of(source_->values.begin(), source_->values.end(),
+                        [](const mir::ManagedValue& item) {
+                            return item.kind == mir::ValueKind::DynamicAlloca;
+                        }) ||
+            (value.callee && hir_.function(*value.callee).naked) ||
+            call.operands.size() != value.call_arguments.size() + 1) {
+            return;
+        }
+        const auto site = classify_call_site(hir_, subtarget_, options_, call);
+        if (!site || site->second.call.arguments.size() != value.call_arguments.size() ||
+            !site->second.call.implicit_register_values.empty() ||
+            (!site->second.results.empty() && site->second.results.front().indirect)) {
+            return;
+        }
+        const auto own_layout = own_interface_layout(current_);
+        std::vector<std::optional<machine::PhysicalRegisterId>> registers;
+        for (std::size_t index = 0; index < value.call_arguments.size(); ++index) {
+            const auto& assignment = site->second.call.arguments[index];
+            const auto& argument = value.call_arguments[index];
+            const auto* operand = std::get_if<machine::RegisterOperand>(&call.operands[index + 1]);
+            if (!operand || argument.in_memory || !argument.value || assignment.indirect ||
+                assignment.pieces.size() != 1 || !assignment.shadows.empty() ||
+                is_aggregate(hir_, argument.type) ||
+                operand->value.kind != machine::RegisterKind::Virtual ||
+                operand->value.id >= current_.virtual_register_classes.size()) {
+                return;
+            }
+            const auto source = operand->value;
+            const bool floating = current_.virtual_register_classes[source.id] ==
+                machine::VirtualRegisterClass::Floating;
+            if ((!floating && current_.virtual_register_classes[source.id] !=
+                                  machine::VirtualRegisterClass::Integer) ||
+                !single_register_argument(assignment, floating, type_bits(hir_, argument.type),
+                                          source.mode.bits, subtarget_) ||
+                (floating && source.mode.bits > 32 && !subtarget_.has_feature(Feature::Mips2))) {
+                return;
+            }
+            const auto& piece = assignment.pieces.front();
+            // A parameter passed on in the register it arrived in stays with
+            // the emitter, which knows that register still holds it.
+            const auto& passed = source_->values[argument.value->value];
+            if (passed.kind == mir::ValueKind::Parameter && own_layout &&
+                passed.parameter_index < own_layout->call.arguments.size() &&
+                own_layout->call.arguments[passed.parameter_index].pieces.size() == 1 &&
+                own_layout->call.arguments[passed.parameter_index].pieces.front().location.reg ==
+                    piece.location.reg) {
+                return;
+            }
+            registers.push_back(floating ? fpr_id(piece.location.reg) : gpr_id(piece.location.reg));
+            if (!registers.back()) return;
+        }
+        for (std::size_t index = 0; index < registers.size(); ++index) {
+            auto& operand = std::get<machine::RegisterOperand>(call.operands[index + 1]);
+            const auto destination =
+                machine::Register::physical_register(*registers[index], operand.value.mode);
+            machine::Instruction copy;
+            copy.kind = machine::InstructionKind::Copy;
+            copy.location = value.location;
+            copy.defs = {destination};
+            copy.uses = {operand.value};
+            prelude_.push_back(std::move(copy));
+            operand.value = destination;
+        }
+        call.uses.clear();
+        for (const auto& operand : call.operands) {
+            if (const auto* source = std::get_if<machine::RegisterOperand>(&operand))
+                call.uses.push_back(source->value);
+        }
+    }
+
     // A call passes each argument narrower than its carrier promoted.
     void promote_call_arguments(const mir::ManagedValue& value,
                                 machine::Instruction& call) {
@@ -2697,8 +2776,9 @@ private:
                 std::any_of(value.call_arguments.begin(),
                             value.call_arguments.end(), wide_argument)) {
                 lower_wide_call(value, result);
-            } else if (has_result(value)) {
-                result.defs.push_back(reg(value.id));
+            } else {
+                place_call_arguments(value, result);
+                if (has_result(value)) result.defs.push_back(reg(value.id));
             }
             if (value.slot) result.result_slot = record_slot(*value.slot);
             if (memory_arguments || value.slot) {
@@ -3542,10 +3622,11 @@ private:
                         [&](const machine::Instruction& instruction) {
                             const auto wide = [&](const machine::Register& value) {
                                 return value.mode.bits > 32 && value.mode.bits <= 64 &&
-                                    (value.kind != machine::RegisterKind::Virtual ||
-                                     value.id >= count ||
-                                     function.virtual_register_classes[value.id] ==
-                                         machine::VirtualRegisterClass::Integer);
+                                    (value.kind == machine::RegisterKind::Physical
+                                         ? value.id < fpr_physical_base
+                                         : value.id >= count ||
+                                               function.virtual_register_classes[value.id] ==
+                                                   machine::VirtualRegisterClass::Integer);
                             };
                             return std::any_of(instruction.uses.begin(),
                                                instruction.uses.end(), wide) ||
@@ -4699,6 +4780,12 @@ private:
                     if (placed.size() > 1) add_copy(std::move(placed));
                     placed.clear();
                     continue;
+                }
+                // The copies that place a call's arguments form one
+                // parallel copy too.
+                if (instruction.kind == machine::InstructionKind::Call &&
+                    placed.size() > 1) {
+                    add_copy(std::move(placed));
                 }
                 placed.clear();
                 if (instruction.kind == machine::InstructionKind::Call) {
@@ -18576,7 +18663,11 @@ private:
             }
             const auto* source = std::get_if<machine::RegisterOperand>(
                 &call.operands[operands.first]);
-            if (!source || aggregate_vreg(function, source->value)) continue;
+            // A copy before the call placed an argument in its register.
+            if (!source || aggregate_vreg(function, source->value) ||
+                source->value.kind == machine::RegisterKind::Physical) {
+                continue;
+            }
             const auto type = call.call_argument_types[index];
             const bool floating = is_floating(hir_, type);
             if (single_register_argument(assignment, floating,
@@ -18631,6 +18722,20 @@ private:
             }
             return std::nullopt;
         };
+        // An instruction that leaves an argument in the register a copy
+        // placed it in may wait in the slot, before the callee runs, when
+        // the emitter places nothing after it.
+        if (candidate.defs.size() == 1 && color(candidate.defs.front()) &&
+            std::any_of(call.uses.begin(), call.uses.end(), [&](machine::Register use) {
+                return use.kind == machine::RegisterKind::Physical &&
+                    use.id == *color(candidate.defs.front());
+            })) {
+            return call_register_moves(function, call, layout).empty() &&
+                layout.call.implicit_register_values.empty() &&
+                call.call_memory_alignments.empty() && !call.result_slot &&
+                std::find(call.live_across_call.begin(), call.live_across_call.end(),
+                          candidate.defs.front()) == call.live_across_call.end();
+        }
         const auto physical = [](const ValuePiece& piece)
             -> std::optional<std::uint32_t> {
             if (piece.location.kind != LocationKind::Register) {
@@ -18791,8 +18896,7 @@ private:
         }
     }
 
-    // The moves that place a piecewise return's values in their ABI result
-    // registers, when every piece is a register.
+    // The move that places a result in its ABI result register.
     void emit_result_move(const ResultMove& move, machine::Register value) {
         instruction(move.floating ? (value.mode.bits == 32 ? "mov.s" : "mov.d")
                                   : "move",
@@ -19134,13 +19238,19 @@ private:
             return assigned_gpr(function, value).has_value();
         };
         if (candidate.kind == machine::InstructionKind::Copy) {
-            // A move between two different assigned registers.
+            // A move between two different assigned registers; MOV.D moves
+            // an FR=0 pair at once, unlike a pair of GPRs.
+            const auto definition = candidate.defs.empty() ? machine::Register{} : candidate.defs.front();
+            const bool floating = definition.kind == machine::RegisterKind::Physical
+                ? definition.id >= fpr_physical_base
+                : definition.id < function.virtual_register_classes.size() &&
+                      function.virtual_register_classes[definition.id] ==
+                          machine::VirtualRegisterClass::Floating;
             return candidate.defs.size() == 1 && candidate.uses.size() == 1 &&
-                allocated(candidate.defs.front()) &&
-                allocated(candidate.uses.front()) &&
-                !same_physical_assignment(function, candidate.defs.front(),
+                allocated(definition) && allocated(candidate.uses.front()) &&
+                !same_physical_assignment(function, definition,
                                           candidate.uses.front()) &&
-                !legalizes_to_pair(candidate.defs.front());
+                (floating || !legalizes_to_pair(definition));
         }
         const auto opcode = decode_opcode(candidate.opcode);
         // A global load is one instruction off a data base's register.
@@ -20282,8 +20392,20 @@ private:
                     continue;
                 }
                 // The operation may already fill the fallthrough block's
-                // own slot or one of its successor's.
+                // own slot, one of its successor's, or that of the first
+                // call after it.
                 if ((own && own->candidate == index) || given == index) {
+                    continue;
+                }
+                const auto call = std::find_if(
+                    instructions.begin() + static_cast<std::ptrdiff_t>(index) + 1,
+                    instructions.end(), [](const machine::Instruction& value) {
+                        return value.kind == machine::InstructionKind::Call;
+                    });
+                if (call != instructions.end() &&
+                    call_slot_candidate(function, *fallthrough,
+                                        static_cast<std::size_t>(call - instructions.begin())) ==
+                        index) {
                     continue;
                 }
                 fallthrough_delays_.emplace(block.id.value,

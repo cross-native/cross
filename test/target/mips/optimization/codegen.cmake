@@ -171,6 +171,14 @@ if(call_position EQUAL -1 OR
         "a passed-on parameter moved back into its argument register\n${passed_on}")
 endif()
 
+# The instruction computing the last argument in its register fills the
+# call's delay slot.
+function_body("${OUTPUT}.enabled.s" mips_argument_slot argument_slot)
+if(NOT argument_slot MATCHES "jal\tmips_passed_on_leaf\n\tsubu\t\\$a1,")
+    message(FATAL_ERROR
+        "the last argument's computation did not fill the call's delay slot\n${argument_slot}")
+endif()
+
 function_body("${OUTPUT}.enabled.s" mips_shared_epilogue shared_epilogue)
 if(shared_epilogue MATCHES
        "[	 ]b[	 ]+\\.Lcross[.]mips[.][0-9_]+[.]return" OR

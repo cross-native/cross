@@ -35,6 +35,11 @@ global u32 mips_passed_on(in u32 a, in u32 b) {
 }
 
 [[abi("o32"), noinline]]
+global u32 mips_argument_slot(in u32 a, in u32 b) {
+    return mips_passed_on_leaf(a * b, a - b) + a;
+}
+
+[[abi("o32"), noinline]]
 global i32 mips_shared_epilogue(in i32 value) {
     i32 left = mips_tail_leaf(value);
     i32 right = mips_tail_leaf(value + 1);
