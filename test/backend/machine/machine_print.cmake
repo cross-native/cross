@@ -86,7 +86,7 @@ if(ARCH STREQUAL "mips")
     expect("${selected}" "\n  %1:i32 = mips.sext %0:i8\n")
     # The parameter arrives sign-extended, so the extension folds away.
     machine_dump(folded fold-narrow-extensions machine_print_widen)
-    expect("${folded}" "\n  return %0:i8\n")
+    expect("${folded}" "\n  $v0:i32 = copy uses(%0:i8)\n  return $v0:i32\n")
     string(FIND "${folded}" "mips.sext" extension)
     if(NOT extension EQUAL -1)
         message(FATAL_ERROR "the extension was not folded\n${folded}")
