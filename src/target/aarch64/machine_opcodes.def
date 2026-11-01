@@ -100,7 +100,7 @@ X(LoadExclusive, "aarch64.load.exclusive")
 X(StoreExclusive, "aarch64.store.exclusive")
 X(ClearExclusive, "aarch64.clear.exclusive")
 X(AtomicFence, "aarch64.atomic.fence")
-// Conditional branches: register, [bit], nonzero, true block, false block.
+// Conditional-branch predicates: register, [bit], nonzero, true/false blocks.
 X(BranchZero, "aarch64.branch.zero")
 X(BranchBit, "aarch64.branch.bit")
 // brk #1000, as GCC's __builtin_trap, and nop.

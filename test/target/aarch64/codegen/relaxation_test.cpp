@@ -5,6 +5,7 @@
 #include "target/aarch64/relaxation.hpp"
 #include "target/aarch64/target.hpp"
 
+#include <algorithm>
 #include <fstream>
 #include <iostream>
 
@@ -60,7 +61,7 @@ machine::Function fixture(unsigned kind, unsigned shape, std::size_t count) {
         condition.operands = {imm(static_cast<unsigned>(Condition::Eq))};
         condition.uses = {flags_register()};
     } else {
-        condition.opcode = machine_opcode(kind == 1 ? Opcode::BranchZero : Opcode::BranchBit);
+        condition.condition_predicate = machine_opcode(kind == 1 ? Opcode::BranchZero : Opcode::BranchBit);
         condition.uses = {gpr(0, 64)};
         condition.operands = {reg(gpr(0, 64))};
         if (kind == 2) condition.operands.push_back(imm(40));
@@ -96,6 +97,9 @@ machine::Function fixture(unsigned kind, unsigned shape, std::size_t count) {
         result(function.blocks[1], 1);
         result(function.blocks[2], 0);
     }
+    std::erase_if(function.blocks, [&](const machine::Block& block) {
+        return std::find(function.layout.begin(), function.layout.end(), block.id) == function.layout.end();
+    });
     return function;
 }
 
@@ -119,19 +123,21 @@ int main(int argc, char** argv) {
         hir.functions[0].link_symbol = name;
         hir.functions[0].unit_ordinal = kind * 4 + shape;
         auto near = fixture(kind, shape, 8);
+        const auto near_blocks = near.blocks.size();
         relax_branches(near);
-        if (near.blocks.size() != 5) return 3;
+        if (near.blocks.size() != near_blocks) return 3;
         auto function = fixture(kind, shape, (kind == 2 ? 32768U : 1048576U) / 16U + 8U);
         function.symbol = name;
         function.abi = entity.abi;
+        const auto expected = function.blocks.size() + (shape == 2 ? 2U : 1U);
         relax_branches(function);
-        const auto expected = shape == 2 ? 7U : 6U;
         if (function.blocks.size() != expected) return 4;
         const auto layout = function.layout;
         relax_branches(function);
         if (function.blocks.size() != expected || function.layout != layout) return 5;
         machine::Module module;
         module.functions.push_back(std::move(function));
+        if (!machine::verify(module, diagnostics)) return 8;
         const auto assembly = emit_assembly(module, hir, *subtarget, options, diagnostics, nullptr);
         if (diagnostics.errors() || assembly.functions.size() != 1) return 6;
         output << assembly.functions.front().text;

@@ -40,8 +40,8 @@ std::uint64_t size_bound(const machine::Instruction& instruction,
 }
 
 std::size_t truth_index(const machine::Instruction& instruction) {
-    return instruction.opcode == Opcode::BranchZero ? 2U :
-           instruction.opcode == Opcode::BranchBit ? 3U : 1U;
+    return instruction.condition_predicate == Opcode::BranchZero ? 2U :
+           instruction.condition_predicate == Opcode::BranchBit ? 3U : 1U;
 }
 
 machine::BlockId target(const machine::Instruction& instruction, std::size_t index) {
@@ -86,7 +86,7 @@ void relax_branches(machine::Function& function) {
                 const auto taken = next && *next == target(instruction, truth) ? falsity : truth;
                 const auto distance = offsets.at(target(instruction, taken).value) - at;
                 at += static_cast<std::int64_t>(size_bound(instruction, function));
-                const auto reach = instruction.opcode == Opcode::BranchBit ? 32768 : 1048576;
+                const auto reach = instruction.condition_predicate == Opcode::BranchBit ? 32768 : 1048576;
                 if (distance >= -reach && distance < reach) continue;
                 // When neither edge falls through, route both through nearby
                 // blocks so changing the layout cannot expose another far edge.

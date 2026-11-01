@@ -578,8 +578,8 @@ private:
                            next);
             return;
         case machine::InstructionKind::ConditionalBranch: {
-            if (instruction.opcode == Opcode::BranchZero || instruction.opcode == Opcode::BranchBit) {
-                const bool bit = instruction.opcode == Opcode::BranchBit;
+            if (instruction.condition_predicate == Opcode::BranchZero || instruction.condition_predicate == Opcode::BranchBit) {
+                const bool bit = instruction.condition_predicate == Opcode::BranchBit;
                 const auto truth = std::get<machine::BlockOperand>(instruction.operands[bit ? 3 : 2]).target;
                 const auto falsity = std::get<machine::BlockOperand>(instruction.operands[bit ? 4 : 3]).target;
                 const bool inverted = next && *next == truth;
