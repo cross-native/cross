@@ -792,6 +792,13 @@ private:
             return {binary(value.binary, half_, a.low, b.low), zero()};
         }
         const bool variable_divisor = !constant_of(b.low) || !constant_of(b.high);
+        const bool digits = variable_divisor && digit_division_profitable();
+        if (digits) {
+            for (const auto& result : divisions_)
+                if (result.dividend == value.operands[0] &&
+                    result.divisor == value.operands[1] && result.is_signed == is_signed)
+                    return remainder ? result.rest : result.quotient;
+        }
         std::optional<ValueId> dividend_negative;
         std::optional<ValueId> divisor_negative;
         if (is_signed) {
@@ -800,7 +807,7 @@ private:
             a = choose(*dividend_negative, negated(a), a);
             b = choose(*divisor_negative, negated(b), b);
         }
-        auto [quotient, rest] = variable_divisor && digit_division_profitable()
+        auto [quotient, rest] = digits
             ? divide_digits(a, b) : divide_loop(a, b);
         if (is_signed) {
             const auto quotient_negative =
@@ -809,6 +816,9 @@ private:
             quotient = choose(quotient_negative, negated(quotient), quotient);
             rest = choose(*dividend_negative, negated(rest), rest);
         }
+        if (digits)
+            divisions_.push_back({value.operands[0], value.operands[1], is_signed,
+                                  quotient, rest});
         return remainder ? rest : quotient;
     }
 
@@ -1481,6 +1491,8 @@ private:
     }
 
     void rebuild(BlockId block) {
+        // Earlier divisions from this original block dominate its continuation.
+        divisions_.clear();
         block_ = block;
         effect_ = function_.blocks[block.value].effect;
         const auto original = function_.blocks[block.value].values;
@@ -1767,6 +1779,14 @@ private:
     hir::TypeId bool_;
     hir::TypeId u32_;
     hir::TypeId index_;
+    struct DivisionResult {
+        ValueId dividend;
+        ValueId divisor;
+        bool is_signed;
+        Pair quotient;
+        Pair rest;
+    };
+    std::vector<DivisionResult> divisions_;
     std::unordered_map<std::uint32_t, Pair> halves_;
     std::unordered_map<std::uint32_t, Pair> placeholders_;
     std::unordered_set<std::uint32_t> kept_;
