@@ -1866,6 +1866,31 @@ private:
             registers.push_back(floating ? fpr_id(piece.location.reg) : gpr_id(piece.location.reg));
             if (!registers.back()) return;
         }
+        // An integer constant takes a fresh register at each call, so it
+        // occupies no register across the calls that pass it. The constants
+        // come before every copy, since a home's store would pass through
+        // scratch registers that an ABI may pass arguments in.
+        for (std::size_t index = 0;
+             options_.rematerialize && index < registers.size(); ++index) {
+            auto& operand = std::get<machine::RegisterOperand>(call.operands[index + 1]);
+            const auto argument = *value.call_arguments[index].value;
+            const auto& passed = source_->values[argument.value];
+            if (passed.kind != mir::ValueKind::ConstantInteger ||
+                operand.value != reg(argument) ||
+                current_.virtual_register_classes[operand.value.id] !=
+                    machine::VirtualRegisterClass::Integer) {
+                continue;
+            }
+            const auto fresh = create_integer_temporary(current_, {operand.value.mode.bits},
+                                                        value.location, "argument");
+            auto constant = target_instruction(Opcode::Constant, value.location);
+            constant.operands.push_back(immediate_operand(
+                passed.integer, passed.integer_high, fresh.mode,
+                is_signed_integer(hir_, passed.type)));
+            constant.defs.push_back(fresh);
+            prelude_.push_back(std::move(constant));
+            operand.value = fresh;
+        }
         for (std::size_t index = 0; index < registers.size(); ++index) {
             auto& operand = std::get<machine::RegisterOperand>(call.operands[index + 1]);
             const auto destination =
@@ -11850,7 +11875,35 @@ private:
              Stage::Canonicalization, "eliminate-redundant-expressions"},
             [this](machine::Function& function) {
                 if (!options_.machine_cse) return false;
-                const auto eligible = [](const machine::Instruction& value) {
+                // A constant that only copies into fixed registers read
+                // stays with each copy: one merged constant would hold a
+                // register across the calls between them.
+                std::vector<bool> placed(function.virtual_registers.size());
+                std::vector<bool> operated(function.virtual_registers.size());
+                for (const auto& block : function.blocks) {
+                    if (!options_.rematerialize) break;
+                    for (const auto& instruction : block.instructions) {
+                        const bool placement =
+                            instruction.kind == machine::InstructionKind::Copy &&
+                            instruction.defs.size() == 1 &&
+                            instruction.defs.front().kind == machine::RegisterKind::Physical;
+                        for (const auto& use : instruction.uses) {
+                            if (use.kind != machine::RegisterKind::Virtual ||
+                                use.id >= placed.size()) {
+                                continue;
+                            }
+                            (placement ? placed : operated)[use.id] = true;
+                        }
+                    }
+                }
+                const auto eligible = [&](const machine::Instruction& value) {
+                    if (decode_opcode(value.opcode) == Opcode::Constant &&
+                        value.defs.size() == 1 &&
+                        value.defs.front().id < placed.size() &&
+                        placed[value.defs.front().id] &&
+                        !operated[value.defs.front().id]) {
+                        return false;
+                    }
                     switch (decode_opcode(value.opcode)) {
                     case Opcode::UnalignedLoadSigned:
                     case Opcode::UnalignedLoadUnsigned:

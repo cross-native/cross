@@ -194,6 +194,15 @@ if(NOT float_word MATCHES "mfc1\t" OR float_word MATCHES "sll\t\\$[a-z0-9]+,\\$[
     message(FATAL_ERROR "a converted word was extended again after MFC1\n${float_word}")
 endif()
 
+function_body("${OUTPUT}.enabled.s" mips_constant_pairs constant_pairs)
+string(REGEX MATCHALL "li\t\\$a1,-1000\n" constant_pair_loads "${constant_pairs}")
+list(LENGTH constant_pair_loads constant_pair_count)
+if(NOT constant_pair_count EQUAL 2 OR
+   constant_pairs MATCHES "li\t\\$s[0-7],-1000\n")
+    message(FATAL_ERROR
+        "the calls shared a constant argument in a saved register\n${constant_pairs}")
+endif()
+
 # A constant argument is materialized in its register at each call rather
 # than held in a saved register across the loop.
 function_body("${OUTPUT}.enabled.s" mips_constant_argument constant_argument)

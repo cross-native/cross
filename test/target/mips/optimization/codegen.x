@@ -40,6 +40,26 @@ global u32 mips_argument_slot(in u32 a, in u32 b) {
 }
 
 [[abi("o32"), noinline]]
+global i16 mips_clamp_leaf(in i32 value, in i16 low, in i16 high) {
+    return value < (i32)low ? low : value > (i32)high ? high : (i16)value;
+}
+
+// Each call takes its constant arguments afresh instead of sharing a saved
+// register that both calls read.
+[[abi("o32"), noinline]]
+global u32 mips_constant_pairs(in const i16 *data, in u32 count) {
+    u32 a = 0u32;
+    u32 b = 1u32;
+    for (u32 k = 0u32; k < count; ++k) {
+        i16 x = mips_clamp_leaf(data[k], -1000i16, 1000i16);
+        i16 y = mips_clamp_leaf(data[k + 1u32], -1000i16, 1000i16);
+        a = a + (u32)x;
+        b = b ^ (u32)y;
+    }
+    return a ^ b;
+}
+
+[[abi("o32"), noinline]]
 global u32 mips_constant_argument(in u32 n, in u32 a, in u32 b, in u32 c) {
     // The first call keeps more values in saved registers than the loop's.
     u32 total = mips_passed_on_leaf(a, b) + a + b + c;
