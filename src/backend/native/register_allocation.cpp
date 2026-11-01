@@ -486,6 +486,13 @@ void color_home_slots(machine::Function& function, const machine::Function& memo
     const auto live = virtual_liveness(memory, is_phi);
     std::vector<std::vector<std::size_t>> neighbors(used.size());
     for (std::size_t b = 0; b < memory.blocks.size(); ++b) {
+        // Every incoming edge writes all of a block's PHI results at once,
+        // so they interfere even when one of them is never read.
+        std::vector<std::size_t> joined;
+        for (const auto& instruction : memory.blocks[b].instructions) {
+            if (is_phi(instruction)) for (auto def : instruction.defs) joined.push_back(def.id);
+        }
+        for (auto a : joined) for (auto c : joined) if (a != c) neighbors[a].push_back(c);
         walk_liveness(memory.blocks[b], live.blocks[b], virtual_identity, is_phi,
             [&](std::size_t i, const LiveSet&, const LiveSet& after) {
                 const auto& instruction = memory.blocks[b].instructions[i];

@@ -113,6 +113,12 @@ global label control_exported:
 
 [[noinline]] static bool both(in bool p, in bool q) { return p && q; }
 
+// Both halves of an unused 128-bit join still receive their edge copies.
+[[noinline]] static u32 unused_join(in u32 a, in u32 b, in u32 c) {
+    const u128 joined = 0u128 * ((c < 7u32) ? (u128)a : (u128)b);
+    return (u32)joined + a;
+}
+
 global u32 test_main() {
     const u64 z = zero;
     const i64 sz = z;
@@ -146,5 +152,7 @@ global u32 test_main() {
     if (!both(p, p) || both(p, q)) return 12u32;
     if (narrowed(0u32 + (u32)z, 5u32) != 116u32 ||
         narrowed(1u32 + (u32)z, 5u32) != 17u32) return 13u32;
+    if (unused_join(5u32 + (u32)z, 9u32, (u32)z) != 5u32 ||
+        unused_join(5u32, 9u32, 8u32 + (u32)z) != 5u32) return 14u32;
     return 0u32;
 }
