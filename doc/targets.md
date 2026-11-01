@@ -972,8 +972,8 @@ reloads when needed. With allocation disabled, values use
 frame homes and short-lived register temporaries. An indirect call uses an
 allocated general register. A frame slot that a load or store cannot reach
 from `sp` is reached through `x16`; reserving `x16` diagnoses an access that
-needs it. `-mstrict-align` splits integer accesses below their proven
-alignment into aligned byte, halfword, or word accesses. This covers packed
+needs it. `-mstrict-align` splits integer and floating accesses below their
+proven alignment into aligned byte, halfword, or word accesses. This covers packed
 members and underaligned typedefs and permits bare-metal execution with the
 MMU off. With `-mno-strict-align` (the default), scalar accesses may use
 unaligned loads and stores and require memory that permits them.
