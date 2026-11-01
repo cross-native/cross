@@ -858,6 +858,10 @@ private:
                     unsupported(entity.location, "this variadic register-save bank");
                     return;
                 }
+                if (*physical >= first_vector && !subtarget_.has_feature("fp")) {
+                    unsupported(entity.location, "variadic SIMD register saves without the fp feature");
+                    return;
+                }
                 auto instruction = target(bytes == 16 ? Opcode::VariadicSave128 : Opcode::Store64);
                 instruction.location = entity.location;
                 const auto data = gpr(*physical, bank->register_bits);
@@ -2376,6 +2380,13 @@ private:
         const ValuePiece* piece;
     };
 
+    static std::vector<const ValuePiece*> argument_pieces(const ArgumentAssignment& assignment) {
+        std::vector<const ValuePiece*> pieces;
+        for (const auto& piece : assignment.pieces) pieces.push_back(&piece);
+        for (const auto& piece : assignment.shadows) pieces.push_back(&piece);
+        return pieces;
+    }
+
     Register slot_address(machine::StackSlotId slot, std::int32_t offset) {
         const auto address = new_register(64);
         auto instruction = target(Opcode::StackAddress);
@@ -2402,7 +2413,8 @@ private:
             copy_slot = temporary_slot(size, 16, "$argument.copy", call.location);
             copy_bytes(Address::in_slot(*copy_slot), Address::in_slot(slot), size, 16);
         }
-        for (const auto& piece : assignment.pieces) {
+        for (const auto* part : argument_pieces(assignment)) {
+            const auto& piece = *part;
             if (piece.value_bit_offset % 8U != 0) {
                 unsupported(call.location, "record pieces that do not start at a byte");
                 return false;
@@ -2474,6 +2486,10 @@ private:
             unsupported(item.location, "calls through manual register endpoints");
             return;
         }
+        if (item.must_tail && !hir_.function(source_->source).variadic_bindings.empty()) {
+            unsupported(item.location, "[[musttail]] calls from functions with bound variadic state");
+            return;
+        }
         std::vector<hir::TypeId> actual;
         for (const auto& argument : item.call_arguments) actual.push_back(argument.type);
         const auto classified = classify_call(hir_, subtarget_, *signature, *abi, actual);
@@ -2524,7 +2540,8 @@ private:
                 diagnostics_.error(item.location, "AArch64 call argument has no value");
                 return;
             }
-            for (const auto& piece : assignment.pieces) {
+            for (const auto* part : argument_pieces(assignment)) {
+                const auto& piece = *part;
                 auto source = piece_of(parts, piece);
                 if (!source) {
                     unsupported(item.location, "ABI pieces that straddle 64-bit halves");
@@ -2550,6 +2567,21 @@ private:
         call.kind = machine::InstructionKind::Call;
         call.must_tail = item.must_tail;
         call.has_side_effects = true;
+        std::vector<std::pair<Register, Register>> implicit;
+        for (const auto& value : layout.call.implicit_register_values) {
+            const auto physical = physical_register(value.reg);
+            if (!physical || *physical >= stack_pointer || value.bits > 64) {
+                unsupported(item.location, "this variadic hidden register value");
+                return;
+            }
+            if (item.must_tail && std::none_of(abi_->call_clobbers.begin(), abi_->call_clobbers.end(),
+                [&](const std::string& name) { return physical_register(name) == *physical; })) {
+                unsupported(item.location,
+                    "[[musttail]] calls that pass arguments in registers the caller preserves");
+                return;
+            }
+            implicit.emplace_back(gpr(*physical, value.bits), constant(value.bits, value.value));
+        }
         for (const auto& placement : placements) {
             if (placement.piece->location.kind != LocationKind::Stack) continue;
             if (item.must_tail) {
@@ -2618,6 +2650,10 @@ private:
             place.defs = {destination};
             place.uses = {placement.source};
             emit(std::move(place));
+            call.uses.push_back(destination);
+        }
+        for (const auto& [destination, source] : implicit) {
+            copy(destination, source);
             call.uses.push_back(destination);
         }
         append_clobbers(call, abi->call_clobbers);

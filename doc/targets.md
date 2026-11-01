@@ -902,7 +902,8 @@ and `cc -c` assembles it with `as`. Code generation covers:
   registers and on the stack, also as the pieces that a model splits a
   value into;
 - variadic calls and definitions using model-defined state, including the
-  AAPCS64 five-field `va_list` and forwarding it to C;
+  AAPCS64 five-field `va_list` and forwarding it to C, and general-register
+  shadows and hidden counts specified by ABI models;
 - atomic integer and pointer loads, stores, exchange, compare-exchange,
   fetch operations, compound updates, and fences for aligned 8-, 16-, 32-,
   and 64-bit objects, using A64 acquire/release accesses and exclusive loops.
@@ -946,7 +947,9 @@ in SIMD and floating-point registers, vectors,
 variable-length arrays, atomics wider than 64 bits, thread-local objects, `$::patch`
 values, machine instruction built-ins (`$::_name`), and a `[[musttail]]` call
 that needs stack arguments, passes an argument in a register that the
-caller's ABI preserves, or passes or returns a record in memory. Mach-O and
+caller's ABI preserves, passes or returns a record in memory, or leaves a
+function with bound variadic state. Variadic state that saves SIMD registers
+requires the `fp` target feature. Mach-O and
 COFF triples (`aarch64-apple-darwin`, Windows) have no code generator.
 
 Target options:

@@ -3821,6 +3821,21 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.aarch64;backend.native;feature.codegen;feature.atomic;endian.little;opt.${runtime_level}")
     endforeach()
     foreach(runtime_level O0 O2)
+        add_test(NAME cross_aarch64_codegen_variadic_model_${runtime_level}
+            COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc>
+                    -DAS=$<TARGET_FILE:cross_as>
+                    -DLD=$<TARGET_FILE:cross_ld>
+                    -DSOURCE=${aarch64_codegen}/variadic_model.x
+                    -DEXTRA_ASSEMBLY=${aarch64_codegen}/variadic_model.s
+                    "-DFLAGS=--model=${aarch64_codegen}/variadic_model.xm"
+                    -DOPT_LEVEL=-${runtime_level}
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/variadic-model-${runtime_level}
+                    -P "${aarch64_codegen}/runtime.cmake")
+        set_tests_properties(cross_aarch64_codegen_variadic_model_${runtime_level} PROPERTIES
+            LABELS "check.runtime;arch.aarch64;backend.native;feature.codegen;feature.abi;feature.model;feature.variadic;endian.little;opt.${runtime_level}")
+    endforeach()
+    foreach(runtime_level O0 O2)
         add_test(NAME cross_aarch64_codegen_variadic_${runtime_level}
             COMMAND "${CMAKE_COMMAND}"
                     -DCC=$<TARGET_FILE:cross_cc>

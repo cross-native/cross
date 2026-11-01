@@ -131,3 +131,26 @@ execute_process(COMMAND "${CC}" -target aarch64-apple-darwin -S "${valid}" -o "$
 if(status EQUAL 0 OR NOT err MATCHES "error: AArch64 code generation supports ELF objects only")
     message(FATAL_ERROR "aarch64-apple-darwin was not rejected\n${out}\n${err}")
 endif()
+
+unsupported(tail_variadic 4 25
+"${prefix} \\[\\[musttail\\]\\] calls from functions with bound variadic state"
+"[[abi(\"aapcs64\")]] global u32 consume(in u32 count, in void *arguments);
+[[abi(\"aapcs64\"), variadic(void *arguments \"va_list\")]]
+global u32 forward(in u32 count, ...) {
+    [[musttail]] return consume(count, arguments);
+}
+")
+
+file(WRITE "${OUTPUT}/variadic_no_fp.x"
+"[[abi(\"aapcs64\")]] global u32 consume(in u32 count, in void *arguments);
+[[abi(\"aapcs64\"), variadic(void *arguments \"va_list\")]]
+global u32 forward(in u32 count, ...) { return consume(count, arguments); }
+")
+foreach(level -O0 -O2)
+    execute_process(COMMAND "${CC}" -target aarch64-none-elf -mno-fp ${level}
+                    -S "${OUTPUT}/variadic_no_fp.x" -o "${OUTPUT}/variadic_no_fp.s"
+                    RESULT_VARIABLE status ERROR_VARIABLE err)
+    if(status EQUAL 0 OR NOT err MATCHES "variadic_no_fp.x:3:8: error: ${prefix} variadic SIMD register saves without the fp feature")
+        message(FATAL_ERROR "variadic saves without fp were not diagnosed\n${err}")
+    endif()
+endforeach()
