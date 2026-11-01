@@ -4,9 +4,10 @@
 // The Machine IR passes around register allocation: a quotient and
 // remainder that share their division, field accesses that share their
 // record's address, constants that leave their loop, copies and dead
-// values that selection leaves, and pointer increments that loads and
-// stores perform after their access. test_main returns 0, or the number of
-// the failed check.
+// values that selection leaves, pointer increments that loads and stores
+// perform after their access, and values that rotate through a loop's PHIs
+// without an exchange on its back edge. test_main returns 0, or the number
+// of the failed check.
 
 volatile u64 zero = 0u64;
 
@@ -68,6 +69,21 @@ static u32 table[64];
     return sum;
 }
 
+[[noinline]] static u32 rotate_hash(in const u16 *items, in u32 count) {
+    u32 a = 0u32;
+    u32 b = 1u32;
+    u32 c = 2u32;
+    u32 hash = 0u32;
+    for (u32 i = 0u32; i < count; ++i) {
+        const u32 next = (u32)items[i];
+        hash = hash * 31u32 + a;
+        a = b;
+        b = c;
+        c = next;
+    }
+    return hash + a + b + c;
+}
+
 global u32 test_main() {
     const u64 z = zero;
     const u32 z32 = (u32)z;
@@ -86,5 +102,9 @@ global u32 test_main() {
     if (words[0] != 0u32 || words[1] != table[0] || words[4] != table[3] || words[5] != 0u32) return 5u32;
     u8 bytes[5] = {1u8, 2u8, 3u8, 250u8, 9u8};
     if (sum_bytes(&bytes[0], &bytes[4]) != 256u64 || sum_bytes(&bytes[2], &bytes[2]) != 0u64) return 6u32;
+    u16 halves[5] = {5u16, 7u16, 11u16, 13u16, 17u16};
+    // The hash is 33 after three items and 31875 after five.
+    if (rotate_hash(&halves[0], 3u32 + z32) != 33u32 + 5u32 + 7u32 + 11u32) return 7u32;
+    if (rotate_hash(&halves[0], 5u32 + z32) != 31875u32 + 11u32 + 13u32 + 17u32) return 8u32;
     return 0u32;
 }

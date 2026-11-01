@@ -5,7 +5,8 @@
 # remainder and one address for a record's fields (-fmachine-cse), constants
 # out of their loop (-fmove-loop-invariants), no dead values
 # (-fmachine-dce), no copies between virtual registers (-fcprop-registers),
-# and post-indexed accesses (-fpeephole2); and each without its option. Cross as and llvm-mc
+# post-indexed accesses (-fpeephole2), and no exchange of rotating loop
+# values (-fschedule-insns); and each without its option. Cross as and llvm-mc
 # encode the results alike.
 
 foreach(required CC AS SOURCE OUTPUT)
@@ -68,6 +69,7 @@ compile(nohoist -fno-move-loop-invariants)
 compile(nodce -fno-machine-dce)
 compile(nocprop -fno-cprop-registers)
 compile(nopeephole -fno-peephole2)
+compile(noschedule -fno-schedule-insns)
 
 count(passes divide_both "udiv " 1)
 count(passes divide_signed "sdiv " 1)
@@ -89,10 +91,12 @@ foreach(function copy_words sum_bytes)
     reject(passes ${function} "add x[0-9]+, x[0-9]+, #")
     reject(nopeephole ${function} "\\], #")
 endforeach()
+reject(passes rotate_hash "eor x")
+expect(noschedule rotate_hash "eor x")
 
 find_program(PYTHON NAMES python3 python)
 find_program(LLVM_MC NAMES llvm-mc)
-foreach(name passes nocse nohoist nodce nocprop nopeephole)
+foreach(name passes nocse nohoist nodce nocprop nopeephole noschedule)
     execute_process(COMMAND "${AS}" -target aarch64-none-elf "${OUTPUT}/${name}.s"
                             -o "${OUTPUT}/${name}.o"
                     RESULT_VARIABLE status ERROR_VARIABLE err)

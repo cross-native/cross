@@ -26,6 +26,7 @@ enum class Pass : std::uint16_t {
     ReuseComparisonFlags,
     EliminateDeadDefinitions,
     HoistLoopConstants,
+    CopyRotatingPhis,
 };
 
 bool virtual_register(const Register& value) {
@@ -737,6 +738,7 @@ constexpr native::MachinePassInfo pass_infos[] = {
     {Pass::ReuseComparisonFlags, Stage::InstructionCombining, "reuse-comparison-flags"},
     {Pass::EliminateDeadDefinitions, Stage::Canonicalization, "eliminate-dead-machine-values"},
     {Pass::HoistLoopConstants, Stage::InstructionCombining, "hoist-loop-constants"},
+    {Pass::CopyRotatingPhis, Stage::Scheduling, "copy-rotating-phis"},
 };
 
 } // namespace
@@ -778,6 +780,19 @@ void optimize_selected(machine::Function& function, const CompilerOptions& optio
     passes.add(pass_infos[6], [&](machine::Function& target) {
         return options.move_loop_invariants && options.register_allocation &&
                hoist_constants(target, colors);
+    });
+    passes.add(pass_infos[7], [&](machine::Function& target) {
+        if (!options.schedule_insns || !options.register_allocation) return false;
+        return native::copy_rotating_phis(
+            target, [](const Instruction& instruction) { return instruction.opcode == Opcode::Phi; },
+            [](machine::Function& owner, const Register& like) {
+                const machine::VirtualRegisterId id{static_cast<std::uint32_t>(owner.virtual_registers.size())};
+                owner.virtual_registers.push_back(like.mode);
+                owner.virtual_register_classes.push_back(owner.virtual_register_classes[like.id]);
+                owner.virtual_register_assignments.push_back(std::nullopt);
+                owner.rematerialized_immediates.push_back(std::nullopt);
+                return Register::virtual_register(id, like.mode);
+            });
     });
     (void)passes.run(function, observer);
 }
