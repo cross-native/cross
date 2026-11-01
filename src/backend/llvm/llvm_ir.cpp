@@ -167,8 +167,16 @@ private:
             module << "declare ";
             if (function.weakref_target) module << "extern_weak ";
             if (raw) module << "dso_local ";
+            std::vector<hir::TypeId> parameter_types;
+            for (const auto& parameter : function.parameters) {
+                parameter_types.push_back(parameter.type);
+            }
+            const auto promotions = llvm_promotions(
+                hir_, options_, *hir::call_signature(hir_, function.id, std::nullopt),
+                parameter_types);
             module << llvm_visibility(function.visibility)
-                   << abi_prefix(function) << ir_type(function.result_type)
+                   << abi_prefix(function) << attribute_prefix(promotions.result)
+                   << ir_type(function.result_type)
                    << ' ' << symbol_name(function.link_symbol) << '(';
             for (std::size_t index = 0;
                  index < function.parameters.size(); ++index) {
@@ -179,7 +187,8 @@ private:
                     *parameter.physical_location != "auto";
                 module << (parameter.mode == ParameterMode::In &&
                                    !manual_cell
-                               ? ir_type(parameter.type)
+                               ? ir_type(parameter.type) +
+                                     attribute_suffix(promotions.arguments[index])
                                : std::string("ptr"));
             }
             if (function.variadic) {

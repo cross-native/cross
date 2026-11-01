@@ -233,6 +233,25 @@ bool is_floating(const hir::Module& module, hir::TypeId id) {
             type.builtin == BuiltinType::Fptr);
 }
 
+// A builtin integer, which LLVM types as iN; and whether it is signed.
+bool builtin_integer(const hir::Module& module, hir::TypeId id) {
+    const auto& type = module.type(id);
+    return type.kind == hir::Type::Kind::Builtin && !is_floating(module, id) &&
+           type.builtin != BuiltinType::Void && type.builtin != BuiltinType::Label;
+}
+
+bool signed_integer(const hir::Module& module, hir::TypeId id) {
+    const auto& type = module.type(id);
+    if (type.kind != hir::Type::Kind::Builtin) return false;
+    switch (type.builtin) {
+    case BuiltinType::I8: case BuiltinType::I16: case BuiltinType::I32:
+    case BuiltinType::I64: case BuiltinType::I128: case BuiltinType::Iptr:
+        return true;
+    default:
+        return false;
+    }
+}
+
 bool is_vector(const hir::Module& module, hir::TypeId id) {
     return module.type(id).kind == hir::Type::Kind::Vector;
 }
@@ -422,15 +441,23 @@ public:
         const auto linkage = entity_.weak
             ? "weak "
             : entity_.linkage == Linkage::Global ? "" : "internal ";
+        std::vector<hir::TypeId> parameter_types;
+        for (const auto& parameter : entity_.parameters) {
+            parameter_types.push_back(parameter.type);
+        }
+        const auto promotions = llvm_promotions(
+            hir_, options_, *hir::call_signature(hir_, entity_.id, std::nullopt),
+            parameter_types);
         out_ << "define " << linkage << llvm_visibility(entity_.visibility)
-             << abi_name()
+             << abi_name() << attribute_prefix(promotions.result)
              << ir_type(hir_, entity_.result_type) << ' '
              << symbol_name(entity_.link_symbol) << '(';
         for (std::size_t index = 0; index < entity_.parameters.size(); ++index) {
             if (index != 0) out_ << ", ";
             const auto& parameter = entity_.parameters[index];
             out_ << (!parameter_cell(parameter)
-                         ? ir_type(hir_, parameter.type)
+                         ? ir_type(hir_, parameter.type) +
+                               attribute_suffix(promotions.arguments[index])
                          : std::string("ptr"))
                  << " %arg" << index;
         }
@@ -1106,7 +1133,14 @@ private:
             out_ << "  ";
             if (!is_void(hir_, value.type)) out_ << result << " = ";
             if (llvm_musttail) out_ << "musttail ";
+            std::vector<hir::TypeId> argument_types;
+            for (const auto& argument : value.call_arguments) {
+                argument_types.push_back(argument.type);
+            }
+            const auto promotions =
+                llvm_promotions(hir_, options_, callee, argument_types);
             out_ << "call " << abi_name(callee.abi, value.location)
+                 << attribute_prefix(promotions.result)
                  << ir_type(hir_, value.type) << ' '
                  << (value.callee
                          ? symbol_name(hir_.function(*value.callee).link_symbol)
@@ -1120,6 +1154,7 @@ private:
                     out_ << ir_type(
                                 hir_,
                                 function_.values[argument.value->value].type)
+                         << attribute_suffix(promotions.arguments[index])
                          << ' ' << reference(*argument.value);
                 } else {
                     out_ << "ptr %mir.slot" << argument.cell->value;
@@ -1608,6 +1643,71 @@ private:
 };
 
 } // namespace
+
+LlvmPromotions llvm_promotions(const hir::Module& hir_module,
+                               const CompilerOptions& options,
+                               const hir::FunctionSignature& signature,
+                               const std::vector<hir::TypeId>& argument_types) {
+    LlvmPromotions result;
+    result.arguments.resize(argument_types.size());
+    const auto* target = target_for_triple(options.target);
+    const auto* abi = target ? find_abi(*target, signature.abi) : nullptr;
+    // Manual endpoints travel as cells.
+    if (!abi || std::any_of(signature.parameters.begin(), signature.parameters.end(),
+                            [](const hir::Parameter& parameter) {
+                                return parameter.physical_location &&
+                                       *parameter.physical_location != "auto";
+                            })) {
+        return result;
+    }
+    const auto direct = [&](std::size_t index) {
+        return index >= signature.parameters.size() ||
+               signature.parameters[index].mode == ParameterMode::In;
+    };
+    const auto value = [&](hir::TypeId type, bool by_value) {
+        auto classified = llvm_abi_value(hir_module, type);
+        classified.transport = by_value ? ValueTransport::Direct
+                                        : ValueTransport::ByReference;
+        classified.signed_integer = signed_integer(hir_module, type);
+        return classified;
+    };
+    std::vector<AbiValue> arguments;
+    for (std::size_t index = 0; index < argument_types.size(); ++index) {
+        arguments.push_back(value(argument_types[index], direct(index)));
+    }
+    std::vector<AbiValue> results;
+    if (!is_void(hir_module, signature.result_type)) {
+        results.push_back(value(signature.result_type, true));
+    }
+    const auto features = enabled_abi_features(options);
+    const auto classified = signature.variadic
+        ? classify_variadic_signature(*abi, arguments, results,
+                                      signature.parameters.size(), features)
+        : classify_signature(*abi, arguments, results, features);
+    if (!classified) return result;
+    const auto attribute = [&](hir::TypeId type, const auto& assignment) {
+        if (!builtin_integer(hir_module, type) || assignment.indirect ||
+            assignment.pieces.size() != 1) {
+            return std::string_view{};
+        }
+        switch (assignment.pieces.front().promotion) {
+        case AbiExtensionKind::Sign: return std::string_view{"signext"};
+        case AbiExtensionKind::Zero: return std::string_view{"zeroext"};
+        default: return std::string_view{};
+        }
+    };
+    for (std::size_t index = 0; index < argument_types.size(); ++index) {
+        if (direct(index)) {
+            result.arguments[index] = attribute(argument_types[index],
+                                                classified.layout.call.arguments[index]);
+        }
+    }
+    if (!results.empty()) {
+        result.result = attribute(signature.result_type,
+                                  classified.layout.results.front());
+    }
+    return result;
+}
 
 std::string llvm_storage_type(const hir::Module& hir_module,
                               const TargetInfo* target, hir::TypeId type) {

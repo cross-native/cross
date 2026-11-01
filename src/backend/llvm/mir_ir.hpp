@@ -9,6 +9,7 @@
 
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace cross {
 
@@ -43,6 +44,26 @@ struct TargetInfo;
 // the tail padding of a typedef's alignment request.
 std::string llvm_storage_type(const hir::Module& hir_module,
                               const TargetInfo* target, hir::TypeId type);
+
+// The attributes, "signext" or "zeroext", of the narrow integer arguments
+// of a call with `argument_types` and of its result that the ABI model of
+// `signature` promotes; empty where it promotes nothing.
+struct LlvmPromotions {
+    std::vector<std::string_view> arguments;
+    std::string_view result;
+};
+LlvmPromotions llvm_promotions(const hir::Module& hir_module,
+                               const CompilerOptions& options,
+                               const hir::FunctionSignature& signature,
+                               const std::vector<hir::TypeId>& argument_types);
+
+// An attribute as it precedes a result type and follows a parameter type.
+inline std::string attribute_prefix(std::string_view attribute) {
+    return attribute.empty() ? std::string{} : std::string(attribute) + ' ';
+}
+inline std::string attribute_suffix(std::string_view attribute) {
+    return attribute.empty() ? std::string{} : ' ' + std::string(attribute);
+}
 
 std::string emit_managed_mir_function(const hir::Module& hir_module,
                                       const mir::ManagedFunction& function,

@@ -7987,6 +7987,14 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/backend/abi/promotion_receivers.cmake")
     set_tests_properties(cross_x86_64_promotion_receivers PROPERTIES
         LABELS "check.codegen;arch.x86_64;backend.native;feature.abi;feature.model;opt.O2")
+    add_test(NAME cross_x86_64_promotion_llvm
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DMODEL=${CMAKE_SOURCE_DIR}/test/backend/abi/narrow_promotion.xm
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/x86-64-promotion-llvm
+                -P "${CMAKE_SOURCE_DIR}/test/backend/abi/promotion_llvm.cmake")
+    set_tests_properties(cross_x86_64_promotion_llvm PROPERTIES
+        LABELS "check.compile;arch.x86_64;backend.llvm;feature.abi;feature.model;feature.ir")
     add_test(NAME cross_dynamic_abi
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>
