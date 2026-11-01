@@ -179,6 +179,21 @@ if(NOT argument_slot MATCHES "jal\tmips_passed_on_leaf\n\tsubu\t\\$a1,")
         "the last argument's computation did not fill the call's delay slot\n${argument_slot}")
 endif()
 
+# MFC1 sign-extends a converted word on MIPS III, so nothing extends it again.
+file(WRITE "${OUTPUT}.float_word.x"
+     "[[abi(\"o32\")]] global i32 mips_float_word(in f32 x) { return (i32)x; }\n")
+execute_process(
+    COMMAND "${CC}" -S -O2 -mprofile=vr4300-o32 "${OUTPUT}.float_word.x"
+            -o "${OUTPUT}.float_word.s"
+    RESULT_VARIABLE status ERROR_VARIABLE stderr)
+if(NOT status EQUAL 0)
+    message(FATAL_ERROR "float_word compilation failed\n${stderr}")
+endif()
+function_body("${OUTPUT}.float_word.s" mips_float_word float_word)
+if(NOT float_word MATCHES "mfc1\t" OR float_word MATCHES "sll\t\\$[a-z0-9]+,\\$[a-z0-9]+,0\n")
+    message(FATAL_ERROR "a converted word was extended again after MFC1\n${float_word}")
+endif()
+
 # A constant argument is materialized in its register at each call rather
 # than held in a saved register across the loop.
 function_body("${OUTPUT}.enabled.s" mips_constant_argument constant_argument)

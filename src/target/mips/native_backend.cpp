@@ -22135,6 +22135,11 @@ void AssemblyEmitter::emit_cast(const machine::Function& function,
             instruction(std::string("trunc.w") + source_suffix,
                         "$f2," + input);
             move_fpr_to_gpr("f2", output, 32);
+            // MFC1 sign-extends the word it moves on MIPS III.
+            if (target.mode.bits == 32) {
+                commit_gpr(function, target, output, value.location);
+                return;
+            }
         } else {
             if (!subtarget_.has_feature(Feature::Fp64)) {
                 diagnostics_.error(
