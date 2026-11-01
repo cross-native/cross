@@ -12351,13 +12351,21 @@ std::optional<UInt128> folded_integer_constant(
     if (value.kind == ValueKind::ConstantInteger) {
         return mask_to(UInt128{value.integer, value.integer_high}, bits);
     }
-    if (value.kind != ValueKind::Cast || value.operands.size() != 1) {
+    if ((value.kind != ValueKind::Cast && value.kind != ValueKind::Unary) ||
+        value.operands.size() != 1) {
         return std::nullopt;
     }
     const auto source_id = value.operands.front();
     if (source_id.value >= function.values.size()) return std::nullopt;
     const auto folded = folded_integer_constant(function, hir_module, source_id);
     if (!folded) return std::nullopt;
+    if (value.kind == ValueKind::Unary) {
+        if (value.unary == UnaryOperation::Negate)
+            return mask_to(negate(*folded), bits);
+        if (value.unary == UnaryOperation::BitNot)
+            return mask_to(bit_not(*folded), bits);
+        return *folded == UInt128{} ? UInt128{1} : UInt128{};
+    }
     return fold_integer_cast(
         value.cast, *folded,
         type_bits(hir_module, function.values[source_id.value].type), bits);
@@ -13308,7 +13316,8 @@ bool reduce_floating_divisions(ManagedFunction& function,
 bool reduce_constant_divisions(ManagedFunction& function,
                                const hir::Module& hir_module,
                                const Subtarget& subtarget,
-                               const CompilerOptions& options) {
+                               const CompilerOptions& options,
+                               unsigned minimum_bits = 32) {
     const auto boolean = hir_module.builtin(BuiltinType::Bool);
     if (!boolean) return false;
     bool changed = false;
@@ -13331,7 +13340,7 @@ bool reduce_constant_divisions(ManagedFunction& function,
                 (!quotient &&
                  candidate.binary != BinaryOperation::SignedRemainder &&
                  candidate.binary != BinaryOperation::UnsignedRemainder) ||
-                !integer_type(hir_module, candidate.type) || bits < 32 ||
+                !integer_type(hir_module, candidate.type) || bits < minimum_bits ||
                 type_bits(hir_module,
                           function.values[candidate.operands[0].value]
                               .type) != bits) {
@@ -23538,6 +23547,11 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
     // Integers wider than the target selects become pairs of halves at
     // every level, before the passes that optimize the halves.
     for (auto& function : module.functions) {
+        // Preserve reciprocal multiplication before word expansion hides
+        // doubleword divisions from scalar strength reduction.
+        if (subtarget.selected_integer_bits() < 64 && options.div_by_constant)
+            (void)reduce_constant_divisions(function, hir_module, subtarget, options,
+                                             subtarget.selected_integer_bits() + 1);
         (void)expand_wide_integers(function, hir_module, subtarget, diagnostics);
     }
 

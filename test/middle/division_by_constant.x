@@ -218,8 +218,18 @@ CHECK_WIDTH(check_u16, U16_DIVISORS)
 CHECK_WIDTH(check_i16, I16_DIVISORS)
 CHECK_WIDTH(check_u32, U32_DIVISORS)
 CHECK_WIDTH(check_i32, I32_DIVISORS)
-CHECK_WIDTH(check_u64, U64_DIVISORS)
-CHECK_WIDTH(check_i64, I64_DIVISORS)
+// Word legalization makes the unoptimized wide checks much larger. Keep
+// every divisor and input while bounding each function's frame and branches.
+#define DEFINE_WIDE_CHECK(T, UT, D, CODE) \
+    [[noinline]] global i32 check_##CODE() { \
+        CHECK_DIVISION(T, UT, D, CODE) return 0; \
+    }
+U64_DIVISORS(DEFINE_WIDE_CHECK)
+I64_DIVISORS(DEFINE_WIDE_CHECK)
+#define CALL_WIDE_CHECK(T, UT, D, CODE) \
+    if (check_##CODE() != 0) return CODE;
+[[noinline]] global i32 check_u64() { U64_DIVISORS(CALL_WIDE_CHECK) return 0; }
+[[noinline]] global i32 check_i64() { I64_DIVISORS(CALL_WIDE_CHECK) return 0; }
 
 // 128-bit operations have no divide instruction: shifts, comparisons, and a
 // multiply for a dividend widened from 64 bits replace the software divide.
@@ -267,9 +277,16 @@ global u128 samples128[8] = {
         if (remainder_##CODE(x) != x % d) return CODE + 10000; \
     }
 
+#define DEFINE_WIDE128_CHECK(T, UT, D, CODE) \
+    [[noinline]] global i32 check_##CODE() { \
+        CHECK_DIVISION128(T, UT, D, CODE) return 0; \
+    }
+U128_DIVISORS(DEFINE_WIDE128_CHECK)
+I128_DIVISORS(DEFINE_WIDE128_CHECK)
+
 [[noinline]] global i32 check_128() {
-    U128_DIVISORS(CHECK_DIVISION128)
-    I128_DIVISORS(CHECK_DIVISION128)
+    U128_DIVISORS(CALL_WIDE_CHECK)
+    I128_DIVISORS(CALL_WIDE_CHECK)
     divisor_u128 = 10u128;
     for (u32 index = 0u32; index < 8u32; index++) {
         u64 x = (u64)samples128[index];

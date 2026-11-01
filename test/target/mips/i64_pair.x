@@ -119,11 +119,6 @@ global u64 mips_pair_record(in u64 value) {
 }
 
 [[runtime_only, noinline]]
-global u64 mips_pair_patch() {
-    return $::patch(0x1122334455667788u64);
-}
-
-[[runtime_only, noinline]]
 global u64 mips_pair_intrinsics(in u64 value, in u32 count) {
     return $::bswap($::rotl(value, count)) ^ $::rotr(value, count) ^
            (u64)$::popcount(value) ^ ((u64)$::clz(value) << 32u32) ^
@@ -198,6 +193,5 @@ global i32 mips_pair_test() {
     if (mips_pair_intrinsics(0x0123456789abcdefu64, 64u32) != 0xeeeeeee9eeeeeeceu64) return 0;
     if (mips_pair_intrinsics(0x0123456789abcdefu64, 65u32) != 0x5e0af5a70b5fa0d5u64) return 0;
     if (mips_pair_intrinsics(0u64, 0u32) != 0x0000404000000000u64) return 0;
-    if (mips_pair_patch() != 0x1122334455667788u64) return 0;
     return passed;
 }

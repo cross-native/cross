@@ -2286,17 +2286,17 @@ private:
                     else zero(to[i]);
                     continue;
                 }
-                if (rest == 0) { copy(to[i], left[from]); continue; }
+                if (rest == 0) { copy(to[i], left[static_cast<unsigned>(from)]); continue; }
                 const auto near = create_integer_temporary(current_, machine::i32, location, "wide.shift");
                 code.push_back(shift_instruction(is_left ? Opcode::Shl
                     : sign && from == static_cast<int>(left.size()) - 1 ? Opcode::ShrS : Opcode::ShrU,
-                    near, left[from], rest, location));
+                    near, left[static_cast<unsigned>(from)], rest, location));
                 const int across = from + (is_left ? -1 : 1);
                 if (across < 0 || across >= static_cast<int>(left.size())) copy(to[i], near);
                 else {
                     const auto far = create_integer_temporary(current_, machine::i32, location, "wide.shift");
                     code.push_back(shift_instruction(is_left ? Opcode::ShrU : Opcode::Shl,
-                                                     far, left[across], 32 - rest, location));
+                                                     far, left[static_cast<unsigned>(across)], 32 - rest, location));
                     code.push_back(register_instruction(Opcode::Or, to[i], {near, far}, location));
                 }
             }
@@ -9324,8 +9324,7 @@ private:
             return id && function.virtual_register_classes[*id] ==
                 machine::VirtualRegisterClass::Integer;
         };
-        // Doubleword integers are word pairs before MIPS III, and wider
-        // ones always take several registers.
+        // Only widths that fit a GPR can move into the integer bank.
         const auto pair = [&](const machine::Register& value) {
             return value.mode.bits > 64 ||
                 (value.mode.bits > 32 &&
@@ -12872,12 +12871,12 @@ private:
         const auto* immediate = std::get_if<machine::ImmediateOperand>(&value.operands.front());
         if (!immediate) return false;
         if (value.opcode != Opcode::Fconstant) {
-            return !legalizes_to_pair(target) && prefer_integer_literal(*immediate);
+            return prefer_integer_literal(*immediate);
         }
-        const auto pair_fpr = legalizes_to_pair(target) ? assigned_fpr(function, target)
+        const auto pair_fpr = doubleword_transfer(target) ? assigned_fpr(function, target)
                                                         : std::nullopt;
         if (pair_fpr && immediate->value == 0) return false;
-        if (legalizes_to_pair(target) &&
+        if (doubleword_transfer(target) &&
             !(pair_fpr && (prefer_float_literal(*immediate) ||
                            fpr_words_through_memory(subtarget_)))) {
             return false;
@@ -14758,7 +14757,7 @@ private:
                     target.id < function.virtual_register_classes.size() &&
                     function.virtual_register_classes[target.id] ==
                         machine::VirtualRegisterClass::Integer &&
-                    !legalizes_to_pair(target) && target.mode.bits <= 64;
+                    target.mode.bits <= 64;
                 const auto source_gpr = assigned_gpr(
                     function, source->value);
                 const auto target_gpr = assigned_gpr(function, target);
@@ -16139,7 +16138,8 @@ private:
         instruction(opcode, reg_name(source) + "," + memory_operand);
     }
 
-    bool legalizes_to_pair(machine::Register value) const {
+    // Doubles transferred between FPRs and word-sized ABI carriers.
+    bool doubleword_transfer(machine::Register value) const {
         return value.mode.bits > 32 && value.mode.bits <= 64 &&
                !subtarget_.has_feature(Feature::Mips3);
     }
@@ -17381,7 +17381,7 @@ private:
         const auto shift = effective_piece_offset(
             piece, value_bits, subtarget_.target().data_layout.byte_order);
         if (extension == machine::ExtensionKind::None &&
-            !legalizes_to_pair(source) && shift == 0 &&
+            !doubleword_transfer(source) && shift == 0 &&
             piece.value_bits >= value_bits &&
             piece.location.kind == LocationKind::Register &&
             internal_value_matches_extension(piece, value_bits)) {
@@ -17393,7 +17393,7 @@ private:
                 return;
             }
         }
-        if (legalizes_to_pair(source)) {
+        if (doubleword_transfer(source)) {
             // ABI endpoints may include every ordinary caller-saved GPR.
             // Use the compiler-owned assembler temporary so placing one
             // piece cannot destroy an argument/result placed earlier.
@@ -17417,7 +17417,7 @@ private:
                                   extension == machine::ExtensionKind::Sign);
             }
         }
-        if (!legalizes_to_pair(source) && shift != 0) {
+        if (!doubleword_transfer(source) && shift != 0) {
             if (extension != machine::ExtensionKind::None &&
                 shift >= source.mode.bits) {
                 if (extension == machine::ExtensionKind::Sign)
@@ -17498,9 +17498,9 @@ private:
             piece, source.mode.bits,
             subtarget_.target().data_layout.byte_order);
         const auto assigned = assigned_fpr(function, source);
-        if (assigned && !legalizes_to_pair(source)) {
+        if (assigned && !doubleword_transfer(source)) {
             move_fpr_to_gpr(*assigned, "at", source.mode.bits);
-        } else if (legalizes_to_pair(source)) {
+        } else if (doubleword_transfer(source)) {
             const bool high = shift >= 32;
             if (assigned) {
                 move_fpr_word(function, source, *assigned, high, "at",
@@ -17520,7 +17520,7 @@ private:
             load_integer_memory("at", memory(offset), source.mode.bits,
                                 false);
         }
-        if (!legalizes_to_pair(source) && shift != 0) {
+        if (!doubleword_transfer(source) && shift != 0) {
             instruction("dsrl", "$at,$at," + std::to_string(shift));
         }
         apply_abi_register_extension("at", piece);
@@ -18685,7 +18685,7 @@ private:
         }
         const auto bits = type_bits(hir_, entity.result_type);
         const auto assigned = assigned_gpr(function, source);
-        if (!assigned || legalizes_to_pair(source) ||
+        if (!assigned || doubleword_transfer(source) ||
             effective_piece_offset(
                 piece, bits, subtarget_.target().data_layout.byte_order) !=
                 0 ||
@@ -19448,7 +19448,7 @@ private:
                 allocated(definition) && allocated(candidate.uses.front()) &&
                 !same_physical_assignment(function, definition,
                                           candidate.uses.front()) &&
-                (floating || !legalizes_to_pair(definition));
+                (floating || !doubleword_transfer(definition));
         }
         const auto opcode = decode_opcode(candidate.opcode);
         // A global load is one instruction off a data base's register.
@@ -19478,7 +19478,7 @@ private:
                             allocated) &&
                 (floating ? candidate.defs.front().mode.bits <= 32 ||
                                 single_doubleword_fpr_access(true)
-                          : !legalizes_to_pair(candidate.defs.front()));
+                          : !doubleword_transfer(candidate.defs.front()));
         }
         if (candidate.may_load || candidate.may_store ||
             candidate.defs.size() != 1) {
@@ -19606,10 +19606,6 @@ private:
             const auto bits = opcode == Opcode::Trunc
                 ? candidate.defs.front().mode.bits
                 : candidate.uses.front().mode.bits;
-            if (legalizes_to_pair(candidate.uses.front()) ||
-                legalizes_to_pair(candidate.defs.front())) {
-                return false;
-            }
             if (bits == 8 || bits == 16) {
                 return opcode != Opcode::Sext || selects_sign_extension(subtarget_);
             }
@@ -19716,7 +19712,7 @@ private:
                            (source.mode.bits > 32 &&
                             !single_doubleword_fpr_access(false))
                      : !assigned_gpr(function, source) ||
-                           legalizes_to_pair(source)) {
+                           doubleword_transfer(source)) {
             return false;
         }
         return !pointer || assigned_gpr(function, candidate.uses.front());
@@ -21970,30 +21966,7 @@ void AssemblyEmitter::emit_cast(const machine::Function& function,
             commit_fpr(function, target, fpr, value.location);
             return;
         }
-        if (source.mode.bits > 32 && target.mode.bits > 32 &&
-            !subtarget_.has_feature(Feature::Mips3)) {
-            // The word pair's home is the doubleword's memory image.
-            const auto source_fpr = assigned_fpr(function, source);
-            const auto target_fpr = assigned_fpr(function, target);
-            if (source_fpr && !target_float) {
-                instruction("sdc1", reg_name(*source_fpr) + "," +
-                                        memory(vreg_offset(function, target,
-                                                           value.location)));
-            } else if (target_fpr && !source_float) {
-                instruction("ldc1", reg_name(*target_fpr) + "," +
-                                        memory(vreg_offset(function, source,
-                                                           value.location)));
-            } else if (source_float && target_float) {
-                copy_vreg(function, target, source, value.location);
-            } else {
-                load_pair_memory(
-                    "t0", "t1",
-                    vreg_offset(function, source, value.location));
-                store_pair_memory(
-                    "t0", "t1",
-                    vreg_offset(function, target, value.location));
-            }
-        } else if (source_float && target_float) {
+        if (source_float && target_float) {
             copy_vreg(function, target, source, value.location);
         } else if (source_float) {
             const auto input = input_fpr(function, source, "f0",
@@ -22426,7 +22399,7 @@ void AssemblyEmitter::emit_phi_edge_copies(
                 target.id < function.virtual_register_classes.size() &&
                 function.virtual_register_classes[target.id] ==
                     machine::VirtualRegisterClass::Integer &&
-                !legalizes_to_pair(target) && target.mode.bits <= 64;
+                target.mode.bits <= 64;
             const bool scalar_floating =
                 target.kind == machine::RegisterKind::Virtual &&
                 target.id < function.virtual_register_classes.size() &&
@@ -22620,7 +22593,7 @@ void AssemblyEmitter::emit_phi_edge_copies(
                        vreg_offset(function, copy.target, copy.location),
                        frame_base(), *temporary->frame_offset,
                        copy.target.mode.bits / 8U);
-        } else if (legalizes_to_pair(copy.target)) {
+        } else if (doubleword_transfer(copy.target)) {
             pairs.push_back(copy);
         } else {
             copy_vreg(function, copy.target, copy.source, copy.location);
@@ -22802,13 +22775,13 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
             return;
         }
         const auto pair_fpr = opcode == Opcode::Fconstant &&
-                legalizes_to_pair(target)
+                doubleword_transfer(target)
             ? assigned_fpr(function, target) : std::nullopt;
         if (pair_fpr && immediate.value == 0) {
             zero_fpr_pair(*pair_fpr);
             return;
         }
-        if (legalizes_to_pair(target) &&
+        if (doubleword_transfer(target) &&
             !(pair_fpr && (prefer_float_literal(immediate) ||
                            fpr_words_through_memory(subtarget_)))) {
             const auto low = static_cast<std::uint32_t>(immediate.value);
@@ -22911,8 +22884,6 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
         const auto& symbol =
             std::get<machine::SymbolOperand>(value.operands.front());
         const auto* base = object_data_base(hir_, options_, symbol);
-        const bool load = opcode == Opcode::GlobalLoadSigned ||
-                          opcode == Opcode::GlobalLoadUnsigned;
         // Data-base and TLS scalar accesses use their displacement directly.
         auto access = base && opcode != Opcode::GlobalAddress
             ? "%gp_rel(" + symbol_expression(symbol) + ")(" +

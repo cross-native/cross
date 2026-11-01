@@ -5,5 +5,6 @@
 global i32 mips_pair_entry();
 
 global u32 test_entry() {
+    if ($::patch(0x1122334455667788u64) != 0x1122334455667788u64) return 2u32;
     return mips_pair_entry() == 0xfffffi32 ? 0u32 : 1u32;
 }

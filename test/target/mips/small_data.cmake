@@ -92,9 +92,13 @@ expect(o32-O0 "${text}"
     "\taddiu\t[$][a-z0-9]+,[$]gp,%gp_rel[(]table[)]\n")
 reject(o32-O0 "${text}" "%(hi|lo)[(](counter|seed|total|table|outside_small)")
 
-# Before MIPS III a doubleword is a word pair off one address.
+# Before MIPS III each half is an ordinary word access off the data base.
 compile(r3000 -O2 -mprofile=r3000-o32 -mdata-bases=mips-gp)
-expect(r3000 "${text}" "\taddiu\t[$]t0,[$]gp,%gp_rel[(]total[)]\n")
+expect(r3000 "${text}"
+    "\tlw\t[$][a-z0-9]+,%gp_rel[(]total[)][(][$]gp[)]\n"
+    "\tlw\t[$][a-z0-9]+,%gp_rel[(]total[+]4[)][(][$]gp[)]\n"
+    "\tsw\t[$][a-z0-9]+,%gp_rel[(]total[)][(][$]gp[)]\n"
+    "\tsw\t[$][a-z0-9]+,%gp_rel[(]total[+]4[)][(][$]gp[)]\n")
 
 # 64-bit addresses use the doubleword forms and numeric register names.
 compile(n64 -O2 -mprofile=mips64-n64 -mdata-bases=mips-gp)
