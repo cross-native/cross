@@ -112,6 +112,7 @@ enum class LoweringPass : std::uint16_t {
     SplitSignExtensions,
     FoldUndemandedBits,
     EliminateIdentityCopies,
+    FoldExtendedShifts,
 };
 
 // Physical GPR identities use the architectural register numbers.  Machine
@@ -8149,6 +8150,71 @@ private:
         return changed;
     }
 
+    // A sign extension of the top bits of a word that a right shift brought
+    // down is one arithmetic shift of the word.
+    bool fold_extended_shifts(machine::Function& function) {
+        if (!options_.machine_combine) return false;
+        const auto count = function.virtual_registers.size();
+        std::vector<const machine::Instruction*> definitions(count);
+        for (const auto& block : function.blocks) {
+            for (const auto& instruction : block.instructions) {
+                for (const auto definition : instruction.defs) {
+                    if (definition.kind == machine::RegisterKind::Virtual &&
+                        definition.id < count) {
+                        definitions[definition.id] = &instruction;
+                    }
+                }
+            }
+        }
+        const auto definition_of = [&](machine::Register value)
+            -> const machine::Instruction* {
+            if (value.kind != machine::RegisterKind::Virtual || value.id >= count) {
+                return nullptr;
+            }
+            auto* found = definitions[value.id];
+            // Copies keep the bits.
+            while (found && found->kind == machine::InstructionKind::Target &&
+                   decode_opcode(found->opcode) == Opcode::Reinterpret &&
+                   found->uses.size() == 1 &&
+                   found->uses.front().kind == machine::RegisterKind::Virtual &&
+                   found->uses.front().id < count) {
+                found = definitions[found->uses.front().id];
+            }
+            return found;
+        };
+        bool changed = false;
+        for (auto& block : function.blocks) {
+            for (auto& instruction : block.instructions) {
+                if (instruction.kind != machine::InstructionKind::Target ||
+                    decode_opcode(instruction.opcode) != Opcode::Sext ||
+                    instruction.uses.size() != 1 || instruction.defs.size() != 1 ||
+                    instruction.patch || instruction.defs.front().mode.bits != 32) {
+                    continue;
+                }
+                const auto width = instruction.uses.front().mode.bits;
+                const auto* shift = definition_of(instruction.uses.front());
+                const auto* amount = shift && shift->operands.size() == 2
+                    ? std::get_if<machine::ImmediateOperand>(&shift->operands[1])
+                    : nullptr;
+                if ((width != 8 && width != 16) || !shift || !amount ||
+                    shift->kind != machine::InstructionKind::Target ||
+                    (decode_opcode(shift->opcode) != Opcode::ShrU &&
+                     decode_opcode(shift->opcode) != Opcode::ShrS) ||
+                    shift->uses.size() != 1 || shift->defs.front().mode.bits != 32 ||
+                    amount->value + width != 32) {
+                    continue;
+                }
+                const auto source = shift->uses.front();
+                instruction.opcode = Opcode::ShrS;
+                instruction.uses = {source};
+                instruction.operands = {register_operand(source),
+                                        immediate_operand(amount->value, 0, machine::i32)};
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
     // A narrow sign extension without SEB or SEH becomes its two shifts,
     // which scheduling and delay slots may then place apart.
     bool split_sign_extensions(machine::Function& function) {
@@ -11451,6 +11517,12 @@ private:
              Stage::InstructionCombining, "fold-undemanded-bits"},
             [this](machine::Function& function) {
                 return fold_undemanded_bits(function);
+            });
+        passes.add(
+            {{LoweringPass::FoldExtendedShifts},
+             Stage::InstructionCombining, "fold-extended-shifts"},
+            [this](machine::Function& function) {
+                return fold_extended_shifts(function);
             });
         passes.add(
             {{LoweringPass::SelectBitFields},

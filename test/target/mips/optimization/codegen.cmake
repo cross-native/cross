@@ -666,6 +666,12 @@ endif()
 function_body("${OUTPUT}.enabled.s" mips_narrow_widened narrow_widened)
 function_body("${OUTPUT}.enabled.s" mips_narrow_result narrow_result)
 function_body("${OUTPUT}.enabled.s" mips_expected_tail expected_tail)
+function_body("${OUTPUT}.enabled.s" mips_top_byte top_byte)
+if(NOT top_byte MATCHES "[\t ]sra[\t ]+\\$v0,\\$a0,24\n" OR
+   top_byte MATCHES "[\t ](srl|sll)[\t ]")
+    message(FATAL_ERROR
+        "MIPS sign extension of a top byte is not one shift\n${top_byte}")
+endif()
 if(NOT expected_tail MATCHES "[\t ]j[\t ]+mips_narrow_widened\n" OR
    expected_tail MATCHES "[\t ]jal[\t ]")
     message(FATAL_ERROR

@@ -266,6 +266,12 @@ global i8 mips_narrow_result(in u32 a, in u32 b) {
     return (i8)(a + b);
 }
 
+// A sign extension of a word's top byte is one arithmetic shift.
+[[abi("o32"), noinline]]
+global i32 mips_top_byte(in u32 value) {
+    return (i32)(i8)(value >> 24u32);
+}
+
 // A call's result that an expectation passes on still leaves as a tail call
 // once the copy to the result register goes away.
 [[abi("o32"), noinline]]
