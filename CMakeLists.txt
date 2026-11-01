@@ -261,6 +261,7 @@ add_library(cross_native_backend
     src/target/aarch64/emission.cpp
     src/target/aarch64/frame.cpp
     src/target/aarch64/machine.cpp
+    src/target/aarch64/passes.cpp
     src/target/aarch64/relaxation.cpp
     src/target/aarch64/selection.cpp
     src/target/backend.cpp
@@ -4164,6 +4165,101 @@ if(BUILD_TESTING)
                     -P "${aarch64_codegen}/runtime.cmake")
         set_tests_properties(cross_aarch64_codegen_fusions_${fusion_variant} PROPERTIES
             LABELS "check.runtime;arch.aarch64;backend.native;feature.codegen;feature.optimization;endian.little;opt.${fusion_level}")
+    endforeach()
+    # Branches on one register (-fcompare-branch-fusion) and loops laid out
+    # to test at their bottom (-freorder-blocks): the forms, and the results
+    # with the options and without them.
+    add_test(NAME cross_aarch64_codegen_branch_forms
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DAS=$<TARGET_FILE:cross_as>
+                -DSOURCE=${aarch64_codegen}/branches.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/branch-forms
+                -P "${aarch64_codegen}/branches.cmake")
+    set_tests_properties(cross_aarch64_codegen_branch_forms PROPERTIES
+        LABELS "check.compile;arch.aarch64;backend.native;feature.codegen;feature.control;feature.optimization;feature.assembler;opt.O2")
+    foreach(branch_variant O0 O2 O2-no-compare-fusion O2-no-reorder Os O3)
+        string(REGEX MATCH "^O[0-9gs]" branch_level "${branch_variant}")
+        set(branch_flags "-fcheck-machine-writes")
+        if(branch_variant STREQUAL "O2-no-compare-fusion")
+            string(APPEND branch_flags " -fno-compare-branch-fusion")
+        elseif(branch_variant STREQUAL "O2-no-reorder")
+            string(APPEND branch_flags " -fno-reorder-blocks")
+        endif()
+        add_test(NAME cross_aarch64_codegen_branches_${branch_variant}
+            COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc>
+                    -DAS=$<TARGET_FILE:cross_as>
+                    -DLD=$<TARGET_FILE:cross_ld>
+                    -DSOURCE=${aarch64_codegen}/branches.x
+                    -DOPT_LEVEL=-${branch_level}
+                    "-DFLAGS=${branch_flags}"
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/branches-${branch_variant}
+                    -P "${aarch64_codegen}/runtime.cmake")
+        set_tests_properties(cross_aarch64_codegen_branches_${branch_variant} PROPERTIES
+            LABELS "check.runtime;arch.aarch64;backend.native;feature.codegen;feature.control;feature.optimization;endian.little;opt.${branch_level}")
+    endforeach()
+    # The Machine IR passes before register allocation: their results with
+    # each option and without it.
+    add_test(NAME cross_aarch64_codegen_machine_pass_forms
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DAS=$<TARGET_FILE:cross_as>
+                -DSOURCE=${aarch64_codegen}/machine_passes.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/machine-pass-forms
+                -P "${aarch64_codegen}/machine_passes.cmake")
+    set_tests_properties(cross_aarch64_codegen_machine_pass_forms PROPERTIES
+        LABELS "check.compile;arch.aarch64;backend.native;feature.codegen;feature.optimization;feature.assembler;opt.O2")
+    foreach(pass_variant O0 O2 O2-no-passes Os O3)
+        string(REGEX MATCH "^O[0-9gs]" pass_level "${pass_variant}")
+        set(pass_flags "-fcheck-machine-writes")
+        if(pass_variant STREQUAL "O2-no-passes")
+            string(APPEND pass_flags " -fno-cprop-registers -fno-machine-cse -fno-machine-load-cse"
+                                     " -fno-machine-dce -fno-move-loop-invariants")
+        endif()
+        add_test(NAME cross_aarch64_codegen_machine_passes_${pass_variant}
+            COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc>
+                    -DAS=$<TARGET_FILE:cross_as>
+                    -DLD=$<TARGET_FILE:cross_ld>
+                    -DSOURCE=${aarch64_codegen}/machine_passes.x
+                    -DOPT_LEVEL=-${pass_level}
+                    "-DFLAGS=${pass_flags}"
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/machine-passes-${pass_variant}
+                    -P "${aarch64_codegen}/runtime.cmake")
+        set_tests_properties(cross_aarch64_codegen_machine_passes_${pass_variant} PROPERTIES
+            LABELS "check.runtime;arch.aarch64;backend.native;feature.codegen;feature.optimization;endian.little;opt.${pass_level}")
+    endforeach()
+    # Long products, extended indices, the zero register, and loads that
+    # keep their extension (-fmachine-combine), and neg: the forms, and the
+    # results with the option and without it.
+    add_test(NAME cross_aarch64_codegen_selection_forms
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DAS=$<TARGET_FILE:cross_as>
+                -DSOURCE=${aarch64_codegen}/selection_forms.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/selection-forms
+                -P "${aarch64_codegen}/selection_forms.cmake")
+    set_tests_properties(cross_aarch64_codegen_selection_forms PROPERTIES
+        LABELS "check.compile;arch.aarch64;backend.native;feature.codegen;feature.optimization;feature.assembler;opt.O2")
+    foreach(form_variant O0 O2 O2-no-machine-combine Os O3)
+        string(REGEX MATCH "^O[0-9gs]" form_level "${form_variant}")
+        set(form_flags "-fcheck-machine-writes")
+        if(form_variant STREQUAL "O2-no-machine-combine")
+            string(APPEND form_flags " -fno-machine-combine")
+        endif()
+        add_test(NAME cross_aarch64_codegen_selections_${form_variant}
+            COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc>
+                    -DAS=$<TARGET_FILE:cross_as>
+                    -DLD=$<TARGET_FILE:cross_ld>
+                    -DSOURCE=${aarch64_codegen}/selection_forms.x
+                    -DOPT_LEVEL=-${form_level}
+                    "-DFLAGS=${form_flags}"
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/selections-${form_variant}
+                    -P "${aarch64_codegen}/runtime.cmake")
+        set_tests_properties(cross_aarch64_codegen_selections_${form_variant} PROPERTIES
+            LABELS "check.runtime;arch.aarch64;backend.native;feature.codegen;feature.optimization;endian.little;opt.${form_level}")
     endforeach()
     add_test(NAME cross_aarch64_codegen_errors
         COMMAND "${CMAKE_COMMAND}"

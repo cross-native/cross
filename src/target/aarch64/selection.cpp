@@ -137,6 +137,11 @@ bool encodable_offset(std::int64_t offset, unsigned bytes) {
     return offset >= 0 && offset % bytes == 0 && offset / bytes <= 4095;
 }
 
+// How an indexed address extends its index: not at all (an x register), or
+// a w register zero- or sign-extended, in the order of the operand that
+// follows the shift.
+enum class IndexExtend : std::uint8_t { None, Unsigned, Signed };
+
 // An address operand of a load or store: a frame slot plus an offset, a
 // base plus an offset, a base plus a shifted index, or a base plus the low
 // 12 bits of a symbol.
@@ -147,6 +152,7 @@ struct Address {
     Register index{};
     std::int64_t offset{};
     unsigned shift{};
+    IndexExtend extend{};
     machine::SymbolOperand symbol{};
 
     static Address in_slot(machine::StackSlotId slot, std::int64_t offset = 0) {
@@ -162,12 +168,14 @@ struct Address {
         result.offset = offset;
         return result;
     }
-    static Address indexed(Register base, Register index, unsigned shift) {
+    static Address indexed(Register base, Register index, unsigned shift,
+                           IndexExtend extend = IndexExtend::None) {
         Address result;
         result.kind = Kind::Indexed;
         result.base = base;
         result.index = index;
         result.shift = shift;
+        result.extend = extend;
         return result;
     }
     static Address low(Register page, machine::SymbolOperand symbol) {
@@ -259,9 +267,6 @@ public:
             block_ = &block;
             save_variadic_registers(entity);
         }
-        if (options_.machine_dce) {
-            (void)native::eliminate_dead_definitions(function);
-        }
         if (diagnostics_.errors() != errors) return std::nullopt;
         return std::move(result_);
     }
@@ -322,13 +327,14 @@ private:
         return block_->instructions.back();
     }
 
-    // An instruction that defines `to` from registers and immediates.
+    // An instruction that defines `to` from registers and immediates. The
+    // zero register is an operand that no value occupies.
     Instruction& define(Opcode opcode, Register to, std::initializer_list<Register> from,
                         std::initializer_list<std::uint64_t> immediates = {}) {
         auto result = target(opcode);
         for (const auto source : from) {
             result.operands.push_back(register_operand(source));
-            result.uses.push_back(source);
+            if (!is_zero_register(source)) result.uses.push_back(source);
         }
         for (const auto immediate : immediates) result.operands.push_back(immediate_operand(immediate));
         result.defs.push_back(to);
@@ -347,6 +353,39 @@ private:
         const auto to = new_floating(bits);
         define(opcode, to, from, immediates);
         return to;
+    }
+
+    static bool is_zero_register(Register value) {
+        return value.kind == machine::RegisterKind::Physical && value.id == zero_register;
+    }
+
+    // The value that `id`, a zero or sign extension, extends, unless its
+    // load defines it (find_folds).
+    std::optional<mir::ValueId> extension_source(mir::ValueId id, bool& is_signed) const {
+        const auto& cast = value(id);
+        if (cast.kind != mir::ValueKind::Cast ||
+            (cast.cast != mir::CastOperation::ZeroExtend && cast.cast != mir::CastOperation::SignExtend) ||
+            load_extensions_.contains(id.value) || !held(cast.operands[0])) {
+            return std::nullopt;
+        }
+        is_signed = cast.cast == mir::CastOperation::SignExtend;
+        return cast.operands[0];
+    }
+
+    // The register of an integer operand, or the zero register where the
+    // operand is the constant zero (-fmachine-combine): only where a
+    // register field of 31 names the zero register, as a store's data and
+    // the sources of csel.
+    Register zero_or_register(mir::ValueId id) {
+        const auto& source = value(id);
+        const auto bits = bits_of(id);
+        if (options_.machine_combine && bits <= 64 &&
+            (source.kind == mir::ValueKind::ConstantInteger ||
+             source.kind == mir::ValueKind::ConstantFloating) &&
+            (source.integer & low_mask(bits)) == 0 && !wide_.contains(id.value)) {
+            return gpr(zero_register, operation_bits(bits));
+        }
+        return reg(id);
     }
 
     void copy(Register to, Register from) {
@@ -567,8 +606,13 @@ private:
             return Address::at(sum);
         }
         case Address::Kind::Indexed: {
+            auto index = address.index;
+            if (address.extend != IndexExtend::None) {
+                index = compute(address.extend == IndexExtend::Signed ? Opcode::Sxtw : Opcode::Uxtw,
+                                64, {index});
+            }
             const auto sum = new_register(64);
-            define(Opcode::AddShifted, sum, {address.base, address.index}, {address.shift});
+            define(Opcode::AddShifted, sum, {address.base, index}, {address.shift});
             return advanced(Address::at(sum), delta, bytes);
         }
         case Address::Kind::Symbol: {
@@ -1041,6 +1085,8 @@ private:
     // end of a block, so an operation that a user absorbs absorbs nothing.
     void find_folds() {
         folded_.clear();
+        extended_loads_.clear();
+        load_extensions_.clear();
         calls_.assign(source_->values.size(), 0);
         if (!options_.machine_combine) return;
         for (const auto& block : source_->blocks) {
@@ -1075,6 +1121,30 @@ private:
                 if (extension != *at) folded_.insert(extension.value);
                 fused_.insert(cast.operands[0].value);
             }
+        }
+        // A narrow load that only an extension reads loads the extended
+        // value into the extension's register where the load is.
+        for (const auto& item : source_->values) {
+            if (item.kind != mir::ValueKind::Cast ||
+                (item.cast != mir::CastOperation::ZeroExtend &&
+                 item.cast != mir::CastOperation::SignExtend) ||
+                fused_.contains(item.id.value) || folded_.contains(item.id.value) ||
+                !registers_[item.id.value] || floating_register(*registers_[item.id.value])) {
+                continue;
+            }
+            const auto operand = item.operands[0];
+            const auto& loaded = value(operand);
+            const auto bits = bits_of(operand);
+            if ((loaded.kind != mir::ValueKind::Load && loaded.kind != mir::ValueKind::PointerLoad &&
+                 loaded.kind != mir::ValueKind::IndexedLoad && loaded.kind != mir::ValueKind::GlobalLoad) ||
+                uses_[operand.value] != 1 || !registers_[operand.value] ||
+                !is_general_scalar(hir_, loaded.type) || (bits != 8 && bits != 16 && bits != 32) ||
+                bits_of(item.id) <= bits || fused_.contains(operand.value) ||
+                folded_.contains(operand.value)) {
+                continue;
+            }
+            extended_loads_.emplace(operand.value, item.id);
+            load_extensions_.insert(item.id.value);
         }
     }
 
@@ -1355,7 +1425,10 @@ private:
                 // ends the lifetimes of its slots.
                 if (item.kind == mir::ValueKind::LifetimeEnd) continue;
             }
-            if (fused_.contains(id.value) || folded_.contains(id.value)) continue;
+            if (fused_.contains(id.value) || folded_.contains(id.value) ||
+                load_extensions_.contains(id.value)) {
+                continue;
+            }
             if (item.kind != mir::ValueKind::Phi && !pending_phi_copies_.empty()) {
                 flush_phi_copies();
             }
@@ -1467,7 +1540,7 @@ private:
         }
         case ValueKind::Store: {
             const auto data = item.operands.front();
-            store(reg(data), Address::in_slot({item.slot->value}),
+            store(zero_or_register(data), Address::in_slot({item.slot->value}),
                   (bits_of(data) + 7U) / 8U, access_alignment(item, value(data).type));
             return;
         }
@@ -1479,7 +1552,7 @@ private:
         case ValueKind::PointerStore: {
             const auto data = item.operands[1];
             const auto bytes = (bits_of(data) + 7U) / 8U;
-            store(reg(data), address_of(item.operands[0], bytes), bytes,
+            store(zero_or_register(data), address_of(item.operands[0], bytes), bytes,
                   access_alignment(item, value(data).type));
             return;
         }
@@ -1505,7 +1578,7 @@ private:
             if (loads) {
                 load(item, reg(item.id), address, bytes);
             } else {
-                store(reg(data), address, bytes, access_alignment(item, value(data).type));
+                store(zero_or_register(data), address, bytes, access_alignment(item, value(data).type));
             }
             return;
         }
@@ -2057,9 +2130,15 @@ private:
                 return Address::at(reg(base), offset);
             }
         } else if (size == bytes || size == 1) {
-            return Address::indexed(
-                reg(base), reg(index),
-                size == 1 ? 0U : static_cast<unsigned>(std::countr_zero(size)));
+            const auto shift = size == 1 ? 0U : static_cast<unsigned>(std::countr_zero(size));
+            // A 32-bit index that a cast extends, which the access extends.
+            bool is_signed = false;
+            const auto source = extension_source(index, is_signed);
+            if (options_.machine_combine && source && bits_of(index) == 64 && bits_of(*source) == 32) {
+                return Address::indexed(reg(base), reg(*source), shift,
+                                        is_signed ? IndexExtend::Signed : IndexExtend::Unsigned);
+            }
+            return Address::indexed(reg(base), reg(index), shift);
         }
         const auto address = new_register(64);
         scaled_sum(address, reg(base), index, size);
@@ -2082,6 +2161,7 @@ private:
             instruction.operands.push_back(register_operand(address.base));
             instruction.operands.push_back(register_operand(address.index));
             instruction.operands.push_back(immediate_operand(address.shift));
+            instruction.operands.push_back(immediate_operand(static_cast<unsigned>(address.extend)));
             instruction.uses.push_back(address.base);
             instruction.uses.push_back(address.index);
             break;
@@ -2102,6 +2182,12 @@ private:
 
     void load(const mir::ManagedValue& item, Register to, const Address& address,
               unsigned bytes) {
+        auto is_signed = is_signed_integer(hir_, item.type);
+        // A load that its only use extends defines the extension.
+        if (const auto found = extended_loads_.find(item.id.value); found != extended_loads_.end()) {
+            to = reg(found->second);
+            is_signed = value(found->second).cast == mir::CastOperation::SignExtend;
+        }
         const auto alignment = access_alignment(item, item.type);
         if (resolved_bool(options_, "m.strict-align") && alignment < bytes) {
             auto from = load_piece(address, bytes * 8U, alignment, item.is_volatile_access);
@@ -2110,7 +2196,7 @@ private:
                 move(to, to.mode.bits < 64 ? compute(Opcode::Uxtw, 32, {from}) : from);
                 return;
             }
-            from = extend(from, bytes * 8U, is_signed_integer(hir_, item.type), to.mode.bits);
+            from = extend(from, bytes * 8U, is_signed, to.mode.bits);
             if (to.mode.bits < 64) {
                 define(to.mode.bits <= 8 ? Opcode::Uxtb : to.mode.bits <= 16 ? Opcode::Uxth : Opcode::Uxtw,
                        to, {from});
@@ -2119,15 +2205,14 @@ private:
             }
             return;
         }
-        load_bytes(to, address, bytes, is_signed_integer(hir_, item.type),
-                   item.is_volatile_access);
+        load_bytes(to, address, bytes, is_signed, item.is_volatile_access);
     }
 
     void load_bytes(Register to, const Address& address, unsigned bytes, bool is_signed,
                     bool is_volatile) {
         const auto opcode = bytes == 1   ? (is_signed ? Opcode::LoadS8 : Opcode::LoadU8)
                             : bytes == 2 ? (is_signed ? Opcode::LoadS16 : Opcode::LoadU16)
-                            : bytes == 4 ? Opcode::Load32
+                            : bytes == 4 ? (is_signed && to.mode.bits > 32 ? Opcode::LoadS32 : Opcode::Load32)
                                          : Opcode::Load64;
         auto instruction = target(opcode);
         append_address(instruction, address);
@@ -2139,6 +2224,7 @@ private:
 
     void store(Register data, const Address& address, unsigned bytes, unsigned alignment = 16) {
         if (resolved_bool(options_, "m.strict-align") && alignment < bytes) {
+            if (is_zero_register(data)) data = constant(data.mode.bits, 0);
             if (floating_register(data)) {
                 const auto bits = new_register(data.mode.bits);
                 move(bits, data);
@@ -2153,7 +2239,7 @@ private:
                                          : Opcode::Store64;
         auto instruction = target(opcode);
         instruction.operands.push_back(register_operand(data));
-        instruction.uses.push_back(data);
+        if (!is_zero_register(data)) instruction.uses.push_back(data);
         append_address(instruction, address);
         instruction.may_store = true;
         instruction.has_side_effects = true;
@@ -2355,8 +2441,18 @@ private:
             }
             if (folded && binary_is(*folded, BinaryOperation::Multiply)) {
                 const auto& product = value(*folded);
+                if (const auto factors = long_product(product)) {
+                    define(factors->is_signed ? (add ? Opcode::Smaddl : Opcode::Smsubl)
+                                              : (add ? Opcode::Umaddl : Opcode::Umsubl),
+                           to, {factors->left, factors->right, reg(other)});
+                    return;
+                }
                 define(add ? Opcode::Madd : Opcode::Msub, to,
                        {reg(product.operands[0]), reg(product.operands[1]), reg(other)});
+                return;
+            }
+            if (!add && !folded && constant_of(left) && value_of(*constant_of(left)) == 0) {
+                define(Opcode::Neg, to, {reg(right)});
                 return;
             }
             if (folded) {
@@ -2367,6 +2463,11 @@ private:
             return;
         }
         case BinaryOperation::Multiply:
+            if (const auto factors = long_product(item)) {
+                define(factors->is_signed ? Opcode::Smull : Opcode::Umull, to,
+                       {factors->left, factors->right});
+                return;
+            }
             define(Opcode::Mul, to, {reg(left), reg(right)});
             return;
         case BinaryOperation::SignedDivide:
@@ -2464,6 +2565,44 @@ private:
             unsupported(item.location, "this integer operation");
             return;
         }
+    }
+
+    // The w registers whose extensions a 64-bit product multiplies
+    // (-fmachine-combine): two 32-bit values that casts extend alike, or one
+    // and a constant that such an extension keeps.
+    struct LongFactors {
+        Register left;
+        Register right;
+        bool is_signed{};
+    };
+
+    std::optional<LongFactors> long_product(const mir::ManagedValue& product) {
+        if (!options_.machine_combine || bits_of(product.id) != 64) return std::nullopt;
+        struct Extended {
+            mir::ValueId source;
+            bool is_signed{};
+        };
+        const auto extended = [&](mir::ValueId id) -> std::optional<Extended> {
+            bool is_signed = false;
+            const auto source = extension_source(id, is_signed);
+            if (!source || bits_of(*source) != 32) return std::nullopt;
+            return Extended{*source, is_signed};
+        };
+        const auto left = extended(product.operands[0]);
+        const auto right = extended(product.operands[1]);
+        if (left && right && left->is_signed == right->is_signed) {
+            return LongFactors{reg(left->source), reg(right->source), left->is_signed};
+        }
+        for (const auto& [factor, other] : {std::pair{left, product.operands[1]},
+                                            std::pair{right, product.operands[0]}}) {
+            const auto known = constant_of(other);
+            if (!factor || !known) continue;
+            const bool fits = factor->is_signed ? sign_extended(*known, 32) == *known
+                                                : *known <= 0xffffffffU;
+            if (!fits) continue;
+            return LongFactors{reg(factor->source), constant(32, *known), factor->is_signed};
+        }
+        return std::nullopt;
     }
 
     // A shift amount, which the instruction reads at the operation's width.
@@ -2565,7 +2704,7 @@ private:
             if (other == source) return conditional(Opcode::Cinc, invert(holds), {reg(source)});
             return conditional(Opcode::Csinc, holds, {reg(other), reg(source)});
         }
-        conditional(Opcode::Csel, condition, {reg(truth), reg(falsity)});
+        conditional(Opcode::Csel, condition, {zero_or_register(truth), zero_or_register(falsity)});
     }
 
     void lower_intrinsic(const mir::ManagedValue& item) {
@@ -3159,6 +3298,82 @@ private:
         return true;
     }
 
+    // Branches on one register (-fcompare-branch-fusion): cbz or cbnz on a
+    // 32- or 64-bit value's equality with zero, tbz or tbnz on its sign bit
+    // or on the one bit that a claimed and keeps, and tbnz on bit 0 of a
+    // bool, which holds 0 or 1. Their operands precede the two targets.
+    bool register_branch(mir::ValueId condition, Instruction& result) {
+        if (!options_.compare_branch_fusion) return false;
+        // A bit of an extension is a bit of its source: the same one, or
+        // for a sign extension the source's sign bit.
+        const auto on_bit = [&](mir::ValueId tested, unsigned bit, bool set) {
+            bool is_signed = false;
+            if (const auto source = extension_source(tested, is_signed)) {
+                const auto from = bits_of(*source);
+                if (bit < from) {
+                    tested = *source;
+                } else if (is_signed) {
+                    tested = *source;
+                    bit = from - 1U;
+                }
+            }
+            const auto source = reg(tested);
+            result.condition_predicate = machine_opcode(Opcode::BranchBit);
+            result.operands = {register_operand(source), immediate_operand(bit),
+                               immediate_operand(set ? 1U : 0U)};
+            result.uses = {source};
+            return true;
+        };
+        const auto on_zero = [&](Register tested, bool nonzero) {
+            result.condition_predicate = machine_opcode(Opcode::BranchZero);
+            result.operands = {register_operand(tested), immediate_operand(nonzero ? 1U : 0U)};
+            result.uses = {tested};
+            return true;
+        };
+        if (!fused_.contains(condition.value)) return on_bit(condition, 0, true);
+        const auto& compare = value(condition);
+        if (floating_operands(compare)) return false;
+        auto holds = *comparison_condition(compare.binary);
+        auto left = compare.operands[0];
+        auto right = compare.operands[1];
+        if (constant_of(left) && !constant_of(right)) {
+            std::swap(left, right);
+            holds = swapped(holds);
+        }
+        const auto known = constant_of(right);
+        if (!known) return false;
+        const auto bits = bits_of(left);
+        const auto k = *known & low_mask(bits);
+        const bool equality = holds == Condition::Eq || holds == Condition::Ne;
+        if (folded_.contains(left.value)) {
+            if (!equality || k != 0) return false;
+            const auto& inner = value(left);
+            if (inner.kind == mir::ValueKind::Cast) {
+                const auto source = inner.operands[0];
+                if (bits_of(source) < 32) return false;
+                return on_zero(reg(source), holds == Condition::Ne);
+            }
+            if (!binary_is(left, mir::BinaryOperation::BitAnd)) return false;
+            const auto [source, mask] = ordered_operands(inner);
+            const auto m = constant_of(mask);
+            if (!m || std::popcount(*m & low_mask(bits)) != 1) return false;
+            return on_bit(source, static_cast<unsigned>(std::countr_zero(*m & low_mask(bits))),
+                          holds == Condition::Ne);
+        }
+        // Unsigned x > 0 and x >= 1 test x != 0, and their inversions x == 0.
+        if (bits >= 32 && ((k == 0 && (equality || holds == Condition::Hi || holds == Condition::Ls)) ||
+                           (k == 1 && (holds == Condition::Hs || holds == Condition::Lo)))) {
+            return on_zero(reg(left), holds == Condition::Ne || holds == Condition::Hi ||
+                                          holds == Condition::Hs);
+        }
+        // x < 0 and x <= -1 test the sign bit, x >= 0 and x > -1 its clear.
+        if ((k == 0 && (holds == Condition::Lt || holds == Condition::Ge)) ||
+            (k == low_mask(bits) && (holds == Condition::Le || holds == Condition::Gt))) {
+            return on_bit(left, bits - 1U, holds == Condition::Lt || holds == Condition::Le);
+        }
+        return false;
+    }
+
     void lower_terminator(const mir::ManagedTerminator& terminator) {
         Instruction result;
         switch (terminator.kind) {
@@ -3206,6 +3421,12 @@ private:
             break;
         case mir::TerminatorKind::ConditionalBranch: {
             result.kind = machine::InstructionKind::ConditionalBranch;
+            if (register_branch(*terminator.value, result)) {
+                for (const auto successor : terminator.successors) {
+                    result.operands.push_back(block_operand(successor.value));
+                }
+                break;
+            }
             Condition condition = Condition::Ne;
             if (fused_.contains(terminator.value->value)) {
                 condition = emit_comparison(value(*terminator.value));
@@ -3265,6 +3486,10 @@ private:
     // before each value in its block.
     std::unordered_set<std::uint32_t> folded_;
     std::vector<std::uint32_t> calls_;
+    // Narrow loads that define the extension that is their only use, and
+    // those extensions.
+    std::unordered_map<std::uint32_t, mir::ValueId> extended_loads_;
+    std::unordered_set<std::uint32_t> load_extensions_;
     // The low and high halves of each 128-bit integer.
     std::unordered_map<std::uint32_t, std::pair<Register, Register>> wide_;
     // General registers that hold the bits of a floating register, by id.

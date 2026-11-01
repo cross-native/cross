@@ -8,6 +8,7 @@
 #include "target/aarch64/emission.hpp"
 #include "target/aarch64/frame.hpp"
 #include "target/aarch64/machine.hpp"
+#include "target/aarch64/passes.hpp"
 #include "target/aarch64/selection.hpp"
 #include "target/aarch64/relaxation.hpp"
 #include "backend/native/register_allocation.hpp"
@@ -104,14 +105,18 @@ public:
                                   Diagnostics& diagnostics) const override {
         machine::Module result;
         const native::MachinePrinter printer(options, machine_names(), hir_module, diagnostics);
-        // AArch64 has no named machine passes.
-        printer.check({});
+        printer.check(selected_passes());
         auto selected = select_module(managed_module, hir_module, subtarget, options, diagnostics);
         for (auto& function : selected) {
-            printer.print(native::MachinePoint::Selection, function.function);
             const auto& entity = hir_module.function(function.function.source);
             const auto* abi = abi_model(entity.abi);
             auto file = allocation_register_file(subtarget, options, *abi);
+            const auto colors = [&](std::size_t index) {
+                return static_cast<unsigned>(std::count_if(
+                    file.classes[index].order.begin(), file.classes[index].order.end(),
+                    [&](const auto& candidate) { return !file.reserved.contains(candidate.first); }));
+            };
+            optimize_selected(function.function, options, {colors(0), colors(1)}, printer);
             native::AllocationPolicy policy;
             policy.enabled = options.register_allocation;
             policy.is_phi = [](const machine::Instruction& instruction) { return instruction.opcode == Opcode::Phi; };
@@ -183,6 +188,7 @@ public:
                         return code;
                     }, diagnostics)) return false;
             (void)mark_frame_accesses(function, *abi_model(function.abi), options, diagnostics);
+            optimize_allocated(function, options);
             native::physicalize_registers(function);
             relax_branches(function);
         }

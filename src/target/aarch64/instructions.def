@@ -25,6 +25,12 @@ X(Madd, "madd",
 X(Msub, "msub",
   "rd:x, rn:x, rm:x, ra:x | reads=rn,rm,ra writes=rd",
   "rd:w, rn:w, rm:w, ra:w | reads=rn,rm,ra writes=rd")
+X(Smull, "smull", "rd:x, rn:w, rm:w | reads=rn,rm writes=rd")
+X(Umull, "umull", "rd:x, rn:w, rm:w | reads=rn,rm writes=rd")
+X(Smaddl, "smaddl", "rd:x, rn:w, rm:w, ra:x | reads=rn,rm,ra writes=rd")
+X(Umaddl, "umaddl", "rd:x, rn:w, rm:w, ra:x | reads=rn,rm,ra writes=rd")
+X(Smsubl, "smsubl", "rd:x, rn:w, rm:w, ra:x | reads=rn,rm,ra writes=rd")
+X(Umsubl, "umsubl", "rd:x, rn:w, rm:w, ra:x | reads=rn,rm,ra writes=rd")
 X(Sdiv, "sdiv",
   "rd:x, rn:x, rm:x | reads=rn,rm writes=rd",
   "rd:w, rn:w, rm:w | reads=rn,rm writes=rd")

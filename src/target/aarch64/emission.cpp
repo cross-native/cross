@@ -188,6 +188,7 @@ private:
         };
         constexpr std::string_view first_def[] = {
             "mov", "movz", "movn", "movk", "adr", "adrp", "add", "sub", "neg", "mul", "madd", "msub",
+            "smull", "umull", "smaddl", "umaddl", "smsubl", "umsubl",
             "sdiv", "udiv", "and", "orr", "eor", "bic", "orn", "eon", "mvn", "lsl", "lsr", "asr",
             "lslv", "lsrv", "asrv", "ror", "rorv", "ubfx", "sbfx", "clz", "rbit", "rev", "rev16",
             "sxtb", "sxth", "sxtw", "uxtb", "uxth", "cset", "csetm", "csel", "csinc", "cinc", "ldr",
@@ -302,6 +303,13 @@ private:
         }
         if (const auto* index = std::get_if<machine::RegisterOperand>(&second)) {
             const auto shift = immediate_at(instruction, first + 2);
+            // A w index register that the access zero- or sign-extends.
+            const auto extend = instruction.operands.size() > first + 3 ? immediate_at(instruction, first + 3) : 0U;
+            if (extend != 0) {
+                print(scaled, "[" + base + ", " + narrow(index->value) + (extend == 2 ? ", sxtw" : ", uxtw") +
+                                  (shift != 0 ? " #" + std::to_string(shift) : "") + "]");
+                return;
+            }
             print(scaled, "[" + base + ", " + wide(index->value) +
                               (shift != 0 ? ", lsl #" + std::to_string(shift) : "") + "]");
             return;
@@ -434,6 +442,22 @@ private:
             line(std::string(opcode == Opcode::Madd ? "madd " : "msub ") + def(width) + ", " +
                  operand(0, width) + ", " + operand(1, width) + ", " + operand(2, width));
             return;
+        case Opcode::Smull:
+        case Opcode::Umull:
+            line(std::string(opcode == Opcode::Smull ? "smull " : "umull ") + def(64) + ", " +
+                 operand(0, 32) + ", " + operand(1, 32));
+            return;
+        case Opcode::Smaddl:
+        case Opcode::Umaddl:
+        case Opcode::Smsubl:
+        case Opcode::Umsubl: {
+            const auto* mnemonic = opcode == Opcode::Smaddl   ? "smaddl "
+                                   : opcode == Opcode::Umaddl ? "umaddl "
+                                   : opcode == Opcode::Smsubl ? "smsubl "
+                                                              : "umsubl ";
+            line(mnemonic + def(64) + ", " + operand(0, 32) + ", " + operand(1, 32) + ", " + operand(2, 64));
+            return;
+        }
         case Opcode::Sxtb: two("sxtb", width, 32); return;
         case Opcode::Sxth: two("sxth", width, 32); return;
         case Opcode::Sxtw: two("sxtw", 64, 32); return;

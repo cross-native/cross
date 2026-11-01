@@ -1,0 +1,32 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+#include "backend/native/machine_pass.hpp"
+#include "middle/machine_ir.hpp"
+
+#include <span>
+#include <utility>
+
+namespace cross {
+struct CompilerOptions;
+}
+
+namespace cross::aarch64 {
+
+// The passes that optimize_selected runs, for --print-machine-after.
+[[nodiscard]] std::span<const native::MachinePassInfo> selected_passes();
+
+// The Machine IR passes between selection and register allocation: copy
+// propagation, redundant expressions and loads, dead definitions, and loop
+// constants, for which `colors` gives the allocatable general and floating
+// registers.
+void optimize_selected(machine::Function& function, const CompilerOptions& options,
+                       std::pair<unsigned, unsigned> colors,
+                       const native::MachinePassObserver& observer);
+
+// Control flow after PHI copies: blocks that only jump are bypassed, the
+// blocks are laid out, and loops that test at the top rotate.
+void optimize_allocated(machine::Function& function, const CompilerOptions& options);
+
+} // namespace cross::aarch64
