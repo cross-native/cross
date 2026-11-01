@@ -1382,8 +1382,9 @@ private:
         }
     }
 
-    // The forms that join and split 128-bit integers, whose other
-    // operations MIR has expanded into operations on the halves.
+    // Fences and ordered accesses become barriers and acquire or release
+    // forms; read-modify-write operations stay one pseudo until
+    // expand_atomics builds their exclusive loops.
     void lower_atomic(const mir::ManagedValue& item) {
         using mir::AtomicOperation;
         const auto order = item.memory_order;
@@ -1437,6 +1438,8 @@ private:
         emit(std::move(instruction));
     }
 
+    // The forms that join and split 128-bit integers, whose other
+    // operations MIR has expanded into operations on the halves.
     void lower_wide(const mir::ManagedValue& item) {
         using mir::ValueKind;
         const auto halves = [&](mir::ValueId id) { return wide_.at(id.value); };
