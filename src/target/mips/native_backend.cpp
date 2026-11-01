@@ -3168,15 +3168,23 @@ private:
                 }
                 auto source = piece ? promote(source_id, *piece, terminator.location)
                                     : reg(source_id);
-                // One general register carries the result: a copy places it
-                // there, except a call's result, which may leave as a tail
-                // call.
-                const auto physical = piece ? gpr_id(piece->location.reg) : std::nullopt;
-                if (physical && returned.kind != mir::ValueKind::Call &&
-                    source.kind == machine::RegisterKind::Virtual &&
-                    source.id < current_.virtual_register_classes.size() &&
-                    current_.virtual_register_classes[source.id] ==
-                        machine::VirtualRegisterClass::Integer) {
+                // One register of the value's own bank carries the result: a
+                // copy places it there, except a call's result, which keeps
+                // its form so that the call may leave as a tail call.
+                const auto bank = source.kind == machine::RegisterKind::Virtual &&
+                        source.id < current_.virtual_register_classes.size()
+                    ? std::optional{current_.virtual_register_classes[source.id]}
+                    : std::nullopt;
+                const auto physical = !piece || !bank ? std::nullopt
+                    : *bank == machine::VirtualRegisterClass::Integer
+                        ? gpr_id(piece->location.reg)
+                    // MIPS I moves a doubleword between FPRs as two words.
+                    : *bank == machine::VirtualRegisterClass::Floating &&
+                            (source.mode.bits <= 32 ||
+                             subtarget_.has_feature(Feature::Mips2))
+                        ? fpr_id(piece->location.reg)
+                        : std::nullopt;
+                if (physical && returned.kind != mir::ValueKind::Call) {
                     const auto destination =
                         machine::Register::physical_register(*physical, source.mode);
                     machine::Instruction copy;
