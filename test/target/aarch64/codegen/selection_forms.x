@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Selection forms of AArch64: products of extended words (smull, umull,
-// smaddl, umaddl, smsubl, umsubl), neg, indices that the access extends,
+// smaddl, umaddl, smsubl, umsubl), neg, csneg and csinv, indices that the
+// access extends,
 // the zero register as stored data and as a csel source, and loads whose
 // extension the load already performed. The expected values were computed
 // independently of the compiler. test_main returns 0, or the number of the
@@ -32,6 +33,11 @@ const u64 expected[6][9] = {
 [[noinline]] static u64 product_constant(in u32 a) { return (u64)a * 1000000u64; }
 [[noinline]] static i64 product_negative(in i32 a) { return (i64)a * -3i64; }
 [[noinline]] static u32 negate(in u32 a) { return 0u32 - a; }
+[[noinline]] static i32 absolute(in i32 a, in i32 b) {
+    const i32 difference = a - b;
+    return difference < 0i32 ? -difference : difference;
+}
+[[noinline]] static u32 invert_if(in u32 a, in u32 c) { return c != 0u32 ? ~a : a; }
 
 [[noinline]] static u32 load_unsigned(in const u32 *items, in u32 k) { return items[k]; }
 [[noinline]] static i32 load_signed(in const i32 *items, in i32 k) { return items[k]; }
@@ -80,5 +86,7 @@ global u32 test_main() {
     if (widened_load(&halves[0], (const i8 *)&bytes[0]) != 2u32 + 0xffffff80u32) return 14u32;
     u64 longs[5] = {1u64, 0x100000000u64, 3u64, 4u64, 5u64};
     if (index_sum(&longs[0], 5u32 + z) != 0x10000000du64 || index_sum(&longs[0], z) != 0u64) return 15u32;
+    if (absolute(3i32 + (i32)z, 10i32) != 7i32 || absolute(10i32 + (i32)z, 3i32) != 7i32) return 16u32;
+    if (invert_if(0x0f0f0000u32 + z, 1u32) != 0xf0f0ffffu32 || invert_if(5u32 + z, 0u32) != 5u32) return 17u32;
     return 0u32;
 }

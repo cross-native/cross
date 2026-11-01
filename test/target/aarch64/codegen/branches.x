@@ -3,9 +3,10 @@
 
 // Branches on one register and loop layout: zero tests of 32- and 64-bit
 // values, unsigned tests against 0 and 1, sign tests at each width, one-bit
-// masks, bools, and loops whose test the layout moves to the bottom. A call
-// in each arm keeps the branches from becoming selects. test_main returns 0,
-// or the number of the failed check.
+// masks, bools, and loops whose test the layout moves to the bottom; and
+// branches and selects on chains of comparisons. A call in each arm keeps
+// the branches from becoming selects. test_main returns 0, or the number of
+// the failed check.
 
 volatile u64 zero = 0u64;
 
@@ -92,6 +93,35 @@ volatile u64 zero = 0u64;
     return bits;
 }
 
+// Chains of comparisons: an or, an and, three comparisons, a constant
+// beyond the conditional compare's immediate, and selects on floating and
+// integer chains.
+[[noinline]] static u32 either(in i32 a, in i32 b) {
+    u32 bits = 0u32;
+    if (a > 10i32 || b < -3i32) bits = mark(bits, 1u32);
+    return bits;
+}
+
+[[noinline]] static u32 both(in u32 a, in u32 b) {
+    u32 bits = 0u32;
+    if (a == 7u32 && b != 100u32) bits = mark(bits, 1u32);
+    return bits;
+}
+
+[[noinline]] static u32 three(in u64 a, in u64 b, in u64 c) {
+    u32 bits = 0u32;
+    if (a < b || b < c || c == 0u64) bits = mark(bits, 1u32);
+    return bits;
+}
+
+[[noinline]] static f64 outside(in f64 x, in f64 low, in f64 high) {
+    return (x < low || x > high) ? 0.0 : x;
+}
+
+[[noinline]] static u32 inside(in u32 x, in u32 low, in u32 high) {
+    return (x >= low && x <= high) ? x : 0u32;
+}
+
 // Loops that test at the top: the layout puts each test after its body,
 // and the entry takes a copy of it.
 [[noinline]] static void copy_words(in u32 *target, in const u32 *source, in u32 count) {
@@ -156,5 +186,26 @@ global u32 test_main() {
         return 14u32;
     }
     if (bits_set(0xf0f0u64 + z) != 8u32 || bits_set(z) != 0u32) return 15u32;
+    if (either(11i32 + (i32)z32, 0i32) != 1u32 || either(10i32, -4i32 + (i32)z32) != 1u32 ||
+        either(10i32 + (i32)z32, -3i32) != 0u32) {
+        return 16u32;
+    }
+    if (both(7u32 + z32, 99u32) != 1u32 || both(7u32 + z32, 100u32) != 0u32 ||
+        both(8u32 + z32, 99u32) != 0u32) {
+        return 17u32;
+    }
+    if (three(1u64 + z, 2u64, 3u64) != 1u32 || three(3u64 + z, 1u64, 2u64) != 1u32 ||
+        three(3u64 + z, 2u64, 0u64) != 1u32 || three(3u64 + z, 3u64, 2u64) != 0u32) {
+        return 18u32;
+    }
+    const f64 nan = (f64)z / (f64)z;
+    if (outside(0.5 + (f64)z, 1.0, 2.0) != 0.0 || outside(2.5 + (f64)z, 1.0, 2.0) != 0.0 ||
+        outside(1.5 + (f64)z, 1.0, 2.0) != 1.5 || outside(nan, 1.0, 2.0) == outside(nan, 1.0, 2.0)) {
+        return 19u32;
+    }
+    if (inside(5u32 + z32, 5u32, 9u32) != 5u32 || inside(9u32 + z32, 5u32, 9u32) != 9u32 ||
+        inside(10u32 + z32, 5u32, 9u32) != 0u32 || inside(4u32 + z32, 5u32, 9u32) != 0u32) {
+        return 20u32;
+    }
     return 0u32;
 }

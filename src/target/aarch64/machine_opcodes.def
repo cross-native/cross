@@ -84,6 +84,14 @@ X(Csetm, "aarch64.csetm")
 X(Csel, "aarch64.csel")
 X(Csinc, "aarch64.csinc")
 X(Cinc, "aarch64.cinc")
+// The other source negated or inverted where the condition fails.
+X(Csneg, "aarch64.csneg")
+X(Csinv, "aarch64.csinv")
+// Compare where the condition holds and otherwise set the flags operand:
+// registers, an unsigned 5-bit immediate, or its negation.
+X(Ccmp, "aarch64.ccmp")
+X(CcmpImmediate, "aarch64.ccmp.immediate")
+X(CcmnImmediate, "aarch64.ccmn.immediate")
 // Loads by access width and extension, and stores by width. Their address
 // is a frame slot, a base and an offset, a base and a shifted index, or a
 // base and the low 12 bits of a symbol.
@@ -141,6 +149,7 @@ X(FcmpZero, "aarch64.fcmp.zero")
 X(Fcmpe, "aarch64.fcmpe")
 X(FcmpeZero, "aarch64.fcmpe.zero")
 X(Fccmp, "aarch64.fccmp")
+X(Fccmpe, "aarch64.fccmpe")
 X(Fcsel, "aarch64.fcsel")
 // Conversions: between f32 and f64, from w or x integers, and to them
 // rounding toward zero.

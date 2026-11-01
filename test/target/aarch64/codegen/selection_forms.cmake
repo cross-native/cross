@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # The assembly of selection_forms.x under -fmachine-combine: long products,
-# extended indices, the zero register, and loads without their extension;
+# csneg and csinv, extended indices, the zero register, and loads without
+# their extension;
 # neg in every case; and none of the others without the option. Cross as
 # and llvm-mc encode the forms alike.
 
@@ -60,6 +61,10 @@ expect(combined product_added "umaddl x0, w0, w1, x2\n")
 expect(combined product_subtracted "smsubl x0, w0, w1, x2\n")
 expect(combined product_constant "umull x0, w0, w[0-9]+\n")
 expect(combined negate "neg w0, w0\n")
+expect(combined absolute "csneg w0, w[0-9]+, w[0-9]+, ge\n")
+expect(combined invert_if "csinv w0, w0, w0, eq\n")
+reject(plain absolute "csneg ")
+reject(plain invert_if "csinv ")
 expect(plain negate "neg w0, w0\n")
 expect(combined load_unsigned "ldr w0, \\[x0, w1, uxtw #2\\]\n")
 expect(combined load_signed "ldr w0, \\[x0, w1, sxtw #2\\]\n")

@@ -160,6 +160,20 @@ X(Cinc, "cinc",
 X(Csetm, "csetm",
   "rd:x, cond:cond_inverted | reads=nzcv writes=rd",
   "rd:w, cond:cond_inverted | reads=nzcv writes=rd")
+X(Csneg, "csneg",
+  "rd:x, rn:x, rm:x, cond:cond | reads=rn,rm,nzcv writes=rd",
+  "rd:w, rn:w, rm:w, cond:cond | reads=rn,rm,nzcv writes=rd")
+X(Csinv, "csinv",
+  "rd:x, rn:x, rm:x, cond:cond | reads=rn,rm,nzcv writes=rd",
+  "rd:w, rn:w, rm:w, cond:cond | reads=rn,rm,nzcv writes=rd")
+X(Ccmp, "ccmp",
+  "rn:x, rm:x, flags:uimm4, cond:cond | reads=rn,rm,nzcv writes=nzcv",
+  "rn:x, imm:uimm5, flags:uimm4, cond:cond | reads=rn,nzcv writes=nzcv",
+  "rn:w, rm:w, flags:uimm4, cond:cond | reads=rn,rm,nzcv writes=nzcv",
+  "rn:w, imm:uimm5, flags:uimm4, cond:cond | reads=rn,nzcv writes=nzcv")
+X(Ccmn, "ccmn",
+  "rn:x, imm:uimm5, flags:uimm4, cond:cond | reads=rn,nzcv writes=nzcv",
+  "rn:w, imm:uimm5, flags:uimm4, cond:cond | reads=rn,nzcv writes=nzcv")
 X(Fmov, "fmov",
   "rd:s, rn:s | reads=rn writes=rd",
   "rd:d, rn:d | reads=rn writes=rd",
@@ -216,6 +230,9 @@ X(Fcmpe, "fcmpe",
   "rn:s, zero:fzero | reads=rn,fpcr writes=nzcv,fpsr",
   "rn:d, zero:fzero | reads=rn,fpcr writes=nzcv,fpsr")
 X(Fccmp, "fccmp",
+  "rn:s, rm:s, flags:uimm4, cond:cond | reads=rn,rm,nzcv,fpcr writes=nzcv,fpsr",
+  "rn:d, rm:d, flags:uimm4, cond:cond | reads=rn,rm,nzcv,fpcr writes=nzcv,fpsr")
+X(Fccmpe, "fccmpe",
   "rn:s, rm:s, flags:uimm4, cond:cond | reads=rn,rm,nzcv,fpcr writes=nzcv,fpsr",
   "rn:d, rm:d, flags:uimm4, cond:cond | reads=rn,rm,nzcv,fpcr writes=nzcv,fpsr")
 X(Fcsel, "fcsel",

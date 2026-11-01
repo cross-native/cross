@@ -191,7 +191,7 @@ private:
             "smull", "umull", "smaddl", "umaddl", "smsubl", "umsubl",
             "sdiv", "udiv", "and", "orr", "eor", "bic", "orn", "eon", "mvn", "lsl", "lsr", "asr",
             "lslv", "lsrv", "asrv", "ror", "rorv", "ubfx", "sbfx", "clz", "rbit", "rev", "rev16",
-            "sxtb", "sxth", "sxtw", "uxtb", "uxth", "cset", "csetm", "csel", "csinc", "cinc", "ldr",
+            "sxtb", "sxth", "sxtw", "uxtb", "uxth", "cset", "csetm", "csel", "csinc", "cinc", "csneg", "csinv", "ldr",
             "ldrb", "ldrsb", "ldrh", "ldrsh", "ldrsw", "ldur", "ldurb", "ldursb", "ldurh", "ldursh",
             "ldursw", "ldar", "ldarb", "ldarh", "ldxr", "ldxrb", "ldxrh", "ldaxr", "ldaxrb", "ldaxrh",
             "stxr", "stxrb", "stxrh", "stlxr", "stlxrb", "stlxrh"};
@@ -200,7 +200,8 @@ private:
             if (auto unit = reg_at(end + 1)) actual.insert(*unit);
             if (mnemonic == "ldp") if (auto unit = reg_at(text.find(',') + 1)) actual.insert(*unit);
         } else if (mnemonic == "cmp" || mnemonic == "cmn" || mnemonic == "tst" || mnemonic == "fcmp" ||
-                   mnemonic == "fcmpe" || mnemonic == "fccmp") actual.insert(flags);
+                   mnemonic == "fcmpe" || mnemonic == "fccmp" || mnemonic == "fccmpe" || mnemonic == "ccmp" ||
+                   mnemonic == "ccmn") actual.insert(flags);
         else if (std::find(std::begin(floating_first_def), std::end(floating_first_def), mnemonic) !=
                  std::end(floating_first_def)) {
             if (auto unit = reg_at(end + 1)) actual.insert(*unit);
@@ -491,9 +492,24 @@ private:
             return;
         case Opcode::Csel:
         case Opcode::Csinc:
-            line(std::string(opcode == Opcode::Csel ? "csel " : "csinc ") + def(width) + ", " +
-                 operand(0, width) + ", " + operand(1, width) + ", " + condition(2));
+        case Opcode::Csneg:
+        case Opcode::Csinv:
+            line(std::string(opcode == Opcode::Csel    ? "csel "
+                             : opcode == Opcode::Csinc ? "csinc "
+                             : opcode == Opcode::Csneg ? "csneg "
+                                                       : "csinv ") +
+                 def(width) + ", " + operand(0, width) + ", " + operand(1, width) + ", " + condition(2));
             return;
+        case Opcode::Ccmp:
+        case Opcode::CcmpImmediate:
+        case Opcode::CcmnImmediate: {
+            const auto bits = register_at(instruction, 0).mode.bits > 32 ? 64U : 32U;
+            const bool registers = opcode == Opcode::Ccmp;
+            line(std::string(opcode == Opcode::CcmnImmediate ? "ccmn " : "ccmp ") + operand(0, bits) + ", " +
+                 (registers ? operand(1, bits) : "#" + std::to_string(immediate_at(instruction, 1))) + ", #" +
+                 std::to_string(immediate_at(instruction, 2)) + ", " + condition(3));
+            return;
+        }
         case Opcode::LoadU8: memory(instruction, "ldrb", "ldurb", def(32), 0, 1); return;
         case Opcode::LoadS8: memory(instruction, "ldrsb", "ldursb", def(width), 0, 1); return;
         case Opcode::LoadU16: memory(instruction, "ldrh", "ldurh", def(32), 0, 2); return;
@@ -563,10 +579,11 @@ private:
                  (zero ? std::string("#0.0") : operand(1, bits)));
             return;
         }
-        case Opcode::Fccmp: {
+        case Opcode::Fccmp:
+        case Opcode::Fccmpe: {
             const auto bits = register_at(instruction, 0).mode.bits;
-            line("fccmp " + operand(0, bits) + ", " + operand(1, bits) + ", #" +
-                 std::to_string(immediate_at(instruction, 2)) + ", " + condition(3));
+            line(std::string(opcode == Opcode::Fccmp ? "fccmp " : "fccmpe ") + operand(0, bits) + ", " +
+                 operand(1, bits) + ", #" + std::to_string(immediate_at(instruction, 2)) + ", " + condition(3));
             return;
         }
         case Opcode::Fcsel:

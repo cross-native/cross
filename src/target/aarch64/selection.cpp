@@ -249,6 +249,7 @@ public:
         create_registers();
         find_fused_comparisons();
         find_folds();
+        find_compare_chains();
         for (const auto& block : source.blocks) lower_block(block);
         for (const auto& label : source.labels) {
             function.labels.push_back({label.label, {label.block.value}});
@@ -755,12 +756,7 @@ private:
             // A copy from the selected value's slot.
             const auto truth = slot_address(aggregates_.at(item.operands[1].value), 0);
             const auto falsity = slot_address(aggregates_.at(item.operands[2].value), 0);
-            Condition condition = Condition::Ne;
-            if (fused_.contains(item.operands[0].value)) {
-                condition = emit_comparison(value(item.operands[0]));
-            } else {
-                compare_zero(reg(item.operands[0]), 8);
-            }
+            const auto condition = set_flags(item.operands[0]);
             const auto chosen = new_register(64);
             define(Opcode::Csel, chosen, {truth, falsity}, {static_cast<std::uint64_t>(condition)})
                 .uses.push_back(flags_register());
@@ -1061,6 +1057,82 @@ private:
         }
     }
 
+    // The comparisons of an or (`any`) or an and in their order.
+    struct Chain {
+        bool any{};
+        std::vector<mir::ValueId> comparisons;
+    };
+
+    // A branch or select on an and or an or of comparisons, possibly
+    // nested, each of which only it reads in its block, compares the first
+    // and then each other one conditionally (ccmp, ccmn, fccmp, fccmpe):
+    // where the chain is still undecided, and otherwise with flags that keep
+    // its outcome. A comparison after the first claims no operand.
+    void find_compare_chains() {
+        chains_.clear();
+        chained_.clear();
+        const auto chain_of = [&](mir::ValueId condition, std::uint32_t block) -> std::optional<Chain> {
+            const auto& top = value(condition);
+            if (top.kind != mir::ValueKind::Binary ||
+                (top.binary != mir::BinaryOperation::BitOr && top.binary != mir::BinaryOperation::BitAnd) ||
+                bits_of(condition) > 8 || uses_[condition.value] != 1 || block_of(condition) != block ||
+                fused_.contains(condition.value) || folded_.contains(condition.value)) {
+                return std::nullopt;
+            }
+            Chain chain{top.binary == mir::BinaryOperation::BitOr, {}};
+            std::vector<mir::ValueId> inner;
+            const auto alone = [&](mir::ValueId id) {
+                return uses_[id.value] == 1 && block_of(id) == block && !fused_.contains(id.value) &&
+                       !folded_.contains(id.value);
+            };
+            std::vector<mir::ValueId> pending{condition};
+            while (!pending.empty()) {
+                const auto id = pending.back();
+                pending.pop_back();
+                const auto& item = value(id);
+                if (item.kind == mir::ValueKind::Binary && item.binary == top.binary) {
+                    if (id != condition && !alone(id)) return std::nullopt;
+                    inner.push_back(id);
+                    // Left operands come first.
+                    pending.push_back(item.operands[1]);
+                    pending.push_back(item.operands[0]);
+                    continue;
+                }
+                if (item.kind != mir::ValueKind::Binary || !comparison_condition(item.binary) ||
+                    item.operands.size() != 2 || !compared_type(value(item.operands[0]).type) ||
+                    !alone(id) || !held(item.operands[0]) || !held(item.operands[1]) ||
+                    mir::may_trap_floating(item, *source_, hir_, options_.floating_environment) ||
+                    (!chain.comparisons.empty() &&
+                     (folded_.contains(item.operands[0].value) || folded_.contains(item.operands[1].value))) ||
+                    chain.comparisons.size() == 4) {
+                    return std::nullopt;
+                }
+                chain.comparisons.push_back(id);
+            }
+            if (chain.comparisons.size() < 2) return std::nullopt;
+            for (const auto id : inner) chained_.insert(id.value);
+            for (const auto id : chain.comparisons) chained_.insert(id.value);
+            return chain;
+        };
+        for (const auto& block : source_->blocks) {
+            if (options_.compare_select_fusion) {
+                for (const auto id : block.values) {
+                    const auto& item = value(id);
+                    if (item.kind != mir::ValueKind::Select || item.operands.empty()) continue;
+                    if (auto chain = chain_of(item.operands[0], block.id.value)) {
+                        chains_.emplace(item.operands[0].value, std::move(*chain));
+                    }
+                }
+            }
+            if (options_.compare_branch_fusion &&
+                block.terminator.kind == mir::TerminatorKind::ConditionalBranch && block.terminator.value) {
+                if (auto chain = chain_of(*block.terminator.value, block.id.value)) {
+                    chains_.emplace(block.terminator.value->value, std::move(*chain));
+                }
+            }
+        }
+    }
+
     std::optional<std::uint32_t> block_of(mir::ValueId id) {
         if (value_blocks_.empty()) {
             value_blocks_.assign(source_->values.size(), std::numeric_limits<std::uint32_t>::max());
@@ -1350,7 +1422,11 @@ private:
         }
         if (item.kind == mir::ValueKind::Select) {
             for (const auto arm : {item.operands[2], item.operands[1]}) {
-                if (increment_source(arm) && foldable(arm, item)) return arm;
+                if ((increment_source(arm) || unary_is(arm, mir::UnaryOperation::Negate) ||
+                     unary_is(arm, mir::UnaryOperation::BitNot)) &&
+                    foldable(arm, item)) {
+                    return arm;
+                }
             }
             return std::nullopt;
         }
@@ -1426,7 +1502,7 @@ private:
                 if (item.kind == mir::ValueKind::LifetimeEnd) continue;
             }
             if (fused_.contains(id.value) || folded_.contains(id.value) ||
-                load_extensions_.contains(id.value)) {
+                load_extensions_.contains(id.value) || chained_.contains(id.value)) {
                 continue;
             }
             if (item.kind != mir::ValueKind::Phi && !pending_phi_copies_.empty()) {
@@ -1773,12 +1849,7 @@ private:
             }
             return;
         case ValueKind::Select: {
-            Condition condition = Condition::Ne;
-            if (fused_.contains(item.operands[0].value)) {
-                condition = emit_comparison(value(item.operands[0]));
-            } else {
-                compare_zero(reg(item.operands[0]), 8);
-            }
+            const auto condition = set_flags(item.operands[0]);
             const auto truth = halves(item.operands[1]);
             const auto falsity = halves(item.operands[2]);
             const auto [low, high] = halves(item.id);
@@ -2398,6 +2469,104 @@ private:
         return condition;
     }
 
+    // Sets the flags for a branch or select on `condition` and returns the
+    // condition that holds where it is true.
+    Condition set_flags(mir::ValueId condition) {
+        if (const auto found = chains_.find(condition.value); found != chains_.end()) {
+            return emit_chain(found->second);
+        }
+        if (fused_.contains(condition.value)) return emit_comparison(value(condition));
+        compare_zero(reg(condition), 8);
+        return Condition::Ne;
+    }
+
+    // Flags under which `condition` holds.
+    static std::uint64_t flags_holding(Condition condition) {
+        constexpr std::uint64_t n = 8, z = 4, c = 2, v = 1;
+        switch (condition) {
+        case Condition::Eq:
+        case Condition::Ls:
+        case Condition::Le: return z;
+        case Condition::Hs:
+        case Condition::Hi: return c;
+        case Condition::Mi:
+        case Condition::Lt: return n;
+        case Condition::Vs: return v;
+        default: return 0;
+        }
+    }
+
+    Condition emit_chain(const Chain& chain) {
+        auto holds = emit_comparison(value(chain.comparisons.front()));
+        for (std::size_t index = 1; index < chain.comparisons.size(); ++index) {
+            // An or compares where the chain fails so far, an and where it
+            // holds; elsewhere the flags make the next condition hold or
+            // fail alike.
+            const auto when = chain.any ? invert(holds) : holds;
+            holds = emit_conditional_comparison(value(chain.comparisons[index]), when, chain.any);
+        }
+        return holds;
+    }
+
+    // Compares as emit_comparison does where `when` holds and otherwise sets
+    // flags under which the returned condition holds (`otherwise_holds`) or
+    // fails.
+    Condition emit_conditional_comparison(const mir::ManagedValue& compare, Condition when,
+                                          bool otherwise_holds) {
+        auto left = compare.operands[0];
+        auto right = compare.operands[1];
+        const auto finish = [&](Opcode opcode, Condition holds, std::initializer_list<Register> from,
+                                std::optional<std::uint64_t> immediate) {
+            auto instruction = target(opcode);
+            for (const auto source : from) {
+                instruction.operands.push_back(register_operand(source));
+                instruction.uses.push_back(source);
+            }
+            if (immediate) instruction.operands.push_back(immediate_operand(*immediate));
+            instruction.operands.push_back(
+                immediate_operand(flags_holding(otherwise_holds ? holds : invert(holds))));
+            instruction.operands.push_back(immediate_operand(static_cast<std::uint64_t>(when)));
+            instruction.uses.push_back(flags_register());
+            instruction.defs.push_back(flags_register());
+            emit(std::move(instruction));
+            return holds;
+        };
+        if (floating_operands(compare)) {
+            auto holds = *floating_condition(compare.binary);
+            if (zero_constant(left) && !zero_constant(right)) {
+                std::swap(left, right);
+                holds = floating_swapped(holds);
+            }
+            const bool quiet = holds == Condition::Eq || holds == Condition::Ne;
+            auto b = reg(right);
+            if (zero_constant(right)) {
+                b = new_floating(bits_of(right));
+                floating_constant(b, 0);
+            }
+            return finish(quiet ? Opcode::Fccmp : Opcode::Fccmpe, holds, {reg(left), b}, std::nullopt);
+        }
+        auto holds = *comparison_condition(compare.binary);
+        if (constant_of(left) && !constant_of(right)) {
+            std::swap(left, right);
+            holds = swapped(holds);
+        }
+        const auto bits = bits_of(left);
+        const auto width = operation_bits(bits);
+        const bool is_signed = signed_condition(holds);
+        auto a = bits < 32 ? extend(reg(left), bits, is_signed) : reg(left);
+        if (auto known = constant_of(right)) {
+            *known = bits < 32 ? (is_signed ? sign_extended(*known, bits) & low_mask(32) : *known & low_mask(bits))
+                               : *known & low_mask(width);
+            const auto negated = (~*known + 1U) & low_mask(width);
+            if (*known <= 31) return finish(Opcode::CcmpImmediate, holds, {a}, *known);
+            if (negated <= 31) return finish(Opcode::CcmnImmediate, holds, {a}, negated);
+            return finish(Opcode::Ccmp, holds, {a, constant(width, *known)}, std::nullopt);
+        }
+        auto b = reg(right);
+        if (bits < 32) b = extend(b, bits, is_signed);
+        return finish(Opcode::Ccmp, holds, {a, b}, std::nullopt);
+    }
+
     void lower_binary(const mir::ManagedValue& item) {
         using mir::BinaryOperation;
         const auto to = reg(item.id);
@@ -2658,12 +2827,7 @@ private:
 
     void lower_select(const mir::ManagedValue& item) {
         const auto condition_value = item.operands[0];
-        Condition condition = Condition::Ne;
-        if (fused_.contains(condition_value.value)) {
-            condition = emit_comparison(value(condition_value));
-        } else {
-            compare_zero(reg(condition_value), 8);
-        }
+        const auto condition = set_flags(condition_value);
         const auto to = reg(item.id);
         const auto truth = item.operands[1];
         const auto falsity = item.operands[2];
@@ -2695,14 +2859,18 @@ private:
             }
         }
         // An increment that csinc adds where its condition fails, or cinc
-        // where the other value is the incremented one.
+        // where the other value is the incremented one; a negation or a
+        // complement that csneg or csinv applies there.
         for (const auto arm : {falsity, truth}) {
             if (!folded_.contains(arm.value)) continue;
-            const auto source = *increment_source(arm);
             const auto other = arm == falsity ? truth : falsity;
             const auto holds = arm == falsity ? condition : invert(condition);
-            if (other == source) return conditional(Opcode::Cinc, invert(holds), {reg(source)});
-            return conditional(Opcode::Csinc, holds, {reg(other), reg(source)});
+            if (const auto source = increment_source(arm)) {
+                if (other == *source) return conditional(Opcode::Cinc, invert(holds), {reg(*source)});
+                return conditional(Opcode::Csinc, holds, {reg(other), reg(*source)});
+            }
+            return conditional(unary_is(arm, mir::UnaryOperation::Negate) ? Opcode::Csneg : Opcode::Csinv,
+                               holds, {zero_or_register(other), reg(value(arm).operands[0])});
         }
         conditional(Opcode::Csel, condition, {zero_or_register(truth), zero_or_register(falsity)});
     }
@@ -3330,6 +3498,7 @@ private:
             result.uses = {tested};
             return true;
         };
+        if (chains_.contains(condition.value)) return false;
         if (!fused_.contains(condition.value)) return on_bit(condition, 0, true);
         const auto& compare = value(condition);
         if (floating_operands(compare)) return false;
@@ -3427,12 +3596,7 @@ private:
                 }
                 break;
             }
-            Condition condition = Condition::Ne;
-            if (fused_.contains(terminator.value->value)) {
-                condition = emit_comparison(value(*terminator.value));
-            } else {
-                compare_zero(reg(*terminator.value), 8);
-            }
+            const auto condition = set_flags(*terminator.value);
             result.operands.push_back(immediate_operand(static_cast<std::uint64_t>(condition)));
             for (const auto successor : terminator.successors) {
                 result.operands.push_back(block_operand(successor.value));
@@ -3482,6 +3646,10 @@ private:
     std::vector<std::uint32_t> uses_;
     std::vector<std::uint32_t> value_blocks_;
     std::unordered_set<std::uint32_t> fused_;
+    // Conditions that compare a chain of comparisons, by value, and the
+    // values that such chains emit.
+    std::unordered_map<std::uint32_t, Chain> chains_;
+    std::unordered_set<std::uint32_t> chained_;
     // Operations that their user's instruction computes, and the calls
     // before each value in its block.
     std::unordered_set<std::uint32_t> folded_;
