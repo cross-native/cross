@@ -23,6 +23,7 @@ enum class Pass : std::uint16_t {
     EliminateRedundantExtensions,
     EliminateRedundantExpressions,
     EliminateRedundantLoads,
+    ReuseComparisonFlags,
     EliminateDeadDefinitions,
     HoistLoopConstants,
 };
@@ -330,6 +331,140 @@ bool plain_load(const Instruction& instruction) {
     }
 }
 
+bool writes_flags(const Instruction& instruction) {
+    const auto flag = [](const Register& value) {
+        return value.kind == machine::RegisterKind::Physical && value.id == flags;
+    };
+    return std::any_of(instruction.defs.begin(), instruction.defs.end(), flag) ||
+           std::any_of(instruction.clobbers.begin(), instruction.clobbers.end(), flag);
+}
+
+// The operand that holds the condition of an instruction that reads the
+// flags through one.
+std::optional<std::size_t> condition_operand(const Instruction& instruction) {
+    if (instruction.kind == machine::InstructionKind::ConditionalBranch) {
+        if (!instruction.condition_predicate.empty()) return std::nullopt;
+        return 0;
+    }
+    if (instruction.kind != machine::InstructionKind::Target) return std::nullopt;
+    switch (decode_opcode(instruction.opcode)) {
+    case Opcode::Cset:
+    case Opcode::Csetm: return 0;
+    case Opcode::Cinc: return 1;
+    case Opcode::Csel:
+    case Opcode::Csinc:
+    case Opcode::Csneg:
+    case Opcode::Csinv:
+    case Opcode::Fcsel: return 2;
+    case Opcode::Ccmp:
+    case Opcode::CcmpImmediate:
+    case Opcode::CcmnImmediate:
+    case Opcode::Fccmp:
+    case Opcode::Fccmpe: return 3;
+    default: return std::nullopt;
+    }
+}
+
+Condition condition_at(const Instruction& instruction, std::size_t index) {
+    return static_cast<Condition>(std::get<machine::ImmediateOperand>(instruction.operands[index]).value);
+}
+
+void set_condition(Instruction& instruction, std::size_t index, Condition condition) {
+    std::get<machine::ImmediateOperand>(instruction.operands[index]).value = static_cast<std::uint64_t>(condition);
+}
+
+// A value that cset or csetm sets is tested again where the flags it read
+// still hold, as a bool that two selects or a select and a branch read: a
+// tst or a comparison with zero that only equality conditions read, or a
+// branch on its bit 0 or on its zero, reads those flags instead
+// (-fmachine-combine).
+bool reuse_comparison_flags(machine::Function& function) {
+    bool changed = false;
+    for (auto& block : function.blocks) {
+        auto& code = block.instructions;
+        // The condition that holds where each value that a cset or csetm of
+        // the current flags set is nonzero.
+        std::unordered_map<std::uint32_t, Condition> sets;
+        const auto set_condition_of = [&](const Register& value) -> std::optional<Condition> {
+            if (!virtual_register(value)) return std::nullopt;
+            const auto found = sets.find(value.id);
+            if (found == sets.end()) return std::nullopt;
+            return found->second;
+        };
+        for (std::size_t index = 0; index < code.size(); ++index) {
+            auto& instruction = code[index];
+            if (instruction.kind == machine::InstructionKind::ConditionalBranch &&
+                instruction.uses.size() == 1) {
+                const auto holds = set_condition_of(instruction.uses.front());
+                const bool zero = instruction.condition_predicate == Opcode::BranchZero;
+                const bool bit = instruction.condition_predicate == Opcode::BranchBit &&
+                                 std::get<machine::ImmediateOperand>(instruction.operands[1]).value == 0;
+                if (holds && (zero || bit)) {
+                    const bool nonzero = std::get<machine::ImmediateOperand>(instruction.operands[zero ? 1 : 2]).value != 0;
+                    std::vector<machine::Operand> operands{
+                        machine::ImmediateOperand{static_cast<std::uint64_t>(nonzero ? *holds : invert(*holds)), 0,
+                                                  machine::i64, false}};
+                    operands.insert(operands.end(), instruction.operands.end() - 2, instruction.operands.end());
+                    instruction.operands = std::move(operands);
+                    instruction.condition_predicate = {};
+                    instruction.uses = {Register::physical_register({flags}, machine::i64)};
+                    changed = true;
+                    continue;
+                }
+            }
+            if (writes_flags(instruction) && instruction.defs.size() == 1 && instruction.uses.size() == 1 &&
+                instruction.clobbers.empty()) {
+                const auto opcode = decode_opcode(instruction.opcode);
+                const auto immediate = instruction.operands.size() == 2
+                                           ? std::get_if<machine::ImmediateOperand>(&instruction.operands[1])
+                                           : nullptr;
+                const auto holds = set_condition_of(instruction.uses.front());
+                const bool test = immediate && ((opcode == Opcode::TstImmediate && (immediate->value & 1U) != 0) ||
+                                                (opcode == Opcode::CmpImmediate && immediate->value == 0));
+                if (holds && test) {
+                    // Every reader up to the next write of the flags tests
+                    // equality.
+                    std::vector<std::size_t> readers;
+                    bool equality = true;
+                    for (auto later = index + 1; later < code.size() && equality; ++later) {
+                        if (const auto at = condition_operand(code[later])) {
+                            const auto condition = condition_at(code[later], *at);
+                            equality = condition == Condition::Eq || condition == Condition::Ne;
+                            readers.push_back(later);
+                        } else if (std::any_of(code[later].uses.begin(), code[later].uses.end(),
+                                               [](const Register& use) {
+                                                   return use.kind == machine::RegisterKind::Physical &&
+                                                          use.id == flags;
+                                               })) {
+                            equality = false;
+                        }
+                        if (writes_flags(code[later])) break;
+                    }
+                    if (equality && !readers.empty()) {
+                        for (const auto later : readers) {
+                            const auto at = *condition_operand(code[later]);
+                            set_condition(code[later], at,
+                                          condition_at(code[later], at) == Condition::Ne ? *holds : invert(*holds));
+                        }
+                        code.erase(code.begin() + static_cast<std::ptrdiff_t>(index));
+                        --index;
+                        changed = true;
+                        continue;
+                    }
+                }
+            }
+            if (writes_flags(instruction)) sets.clear();
+            const auto opcode = decode_opcode(instruction.opcode);
+            if (instruction.kind == machine::InstructionKind::Target &&
+                (opcode == Opcode::Cset || opcode == Opcode::Csetm) && instruction.defs.size() == 1 &&
+                virtual_register(instruction.defs.front())) {
+                sets.insert_or_assign(instruction.defs.front().id, condition_at(instruction, 0));
+            }
+        }
+    }
+    return changed;
+}
+
 bool hoist_constants(machine::Function& function, std::pair<unsigned, unsigned> colors) {
     native::LoopConstantPolicy policy;
     policy.is_constant = [](const Instruction& instruction) {
@@ -468,6 +603,92 @@ bool flag_comparison(const Instruction& instruction) {
     }
 }
 
+// A load or store at a register base without an offset, followed in its
+// block by an add of a 9-bit signed immediate to that base register that
+// nothing between reads or writes, adds it after the access instead
+// (post-indexed, -fpeephole2): the access then defines the sum as well.
+bool post_index(machine::Function& function) {
+    const auto color = [&](const Register& value) -> std::optional<std::uint32_t> {
+        if (value.kind == machine::RegisterKind::Physical) return value.id;
+        if (value.id >= function.virtual_register_assignments.size() ||
+            !function.virtual_register_assignments[value.id]) {
+            return std::nullopt;
+        }
+        return function.virtual_register_assignments[value.id]->value;
+    };
+    const auto data_first = [](Opcode opcode) -> std::optional<std::size_t> {
+        switch (opcode) {
+        case Opcode::LoadU8:
+        case Opcode::LoadS8:
+        case Opcode::LoadU16:
+        case Opcode::LoadS16:
+        case Opcode::Load32:
+        case Opcode::LoadS32:
+        case Opcode::Load64: return 0;
+        case Opcode::Store8:
+        case Opcode::Store16:
+        case Opcode::Store32:
+        case Opcode::Store64: return 1;
+        default: return std::nullopt;
+        }
+    };
+    bool changed = false;
+    for (auto& block : function.blocks) {
+        auto& code = block.instructions;
+        for (std::size_t index = 0; index < code.size(); ++index) {
+            const auto& add = code[index];
+            const auto opcode = decode_opcode(add.opcode);
+            if (add.kind != machine::InstructionKind::Target ||
+                (opcode != Opcode::AddImmediate && opcode != Opcode::SubImmediate) || add.defs.size() != 1 ||
+                add.uses.size() != 1 || add.defs.front().mode.bits != 64) {
+                continue;
+            }
+            const auto magnitude = std::get<machine::ImmediateOperand>(add.operands[1]).value;
+            const auto amount = opcode == Opcode::AddImmediate ? static_cast<std::int64_t>(magnitude)
+                                                               : -static_cast<std::int64_t>(magnitude);
+            const auto base = color(add.uses.front());
+            if (amount < -256 || amount > 255 || !base || color(add.defs.front()) != base) continue;
+            const auto touches = [&](const Instruction& instruction) {
+                for (const auto* registers : {&instruction.defs, &instruction.uses, &instruction.clobbers}) {
+                    for (const auto& value : *registers) {
+                        if (color(value) == base) return true;
+                    }
+                }
+                return false;
+            };
+            for (auto at = index; at-- > 0;) {
+                auto& access = code[at];
+                if (access.kind == machine::InstructionKind::Call) break;
+                if (!touches(access)) continue;
+                const auto first = access.kind == machine::InstructionKind::Target
+                                       ? data_first(decode_opcode(access.opcode))
+                                       : std::nullopt;
+                // A volatile load keeps its own form.
+                if (!first || access.operands.size() != *first + 2 || (access.may_load && access.has_side_effects) ||
+                    !access.clobbers.empty()) {
+                    break;
+                }
+                const auto* address = std::get_if<machine::RegisterOperand>(&access.operands[*first]);
+                const auto* offset = std::get_if<machine::ImmediateOperand>(&access.operands[*first + 1]);
+                const auto data = *first == 1 ? std::get<machine::RegisterOperand>(access.operands[0]).value
+                                              : access.defs.front();
+                if (!address || !offset || offset->value != 0 || color(address->value) != base ||
+                    color(data) == base) {
+                    break;
+                }
+                access.operands.push_back(
+                    machine::ImmediateOperand{static_cast<std::uint64_t>(amount), 0, machine::i64, true});
+                access.defs.push_back(add.defs.front());
+                code.erase(code.begin() + static_cast<std::ptrdiff_t>(index));
+                --index;
+                changed = true;
+                break;
+            }
+        }
+    }
+    return changed;
+}
+
 // A jump to a block that only compares and branches takes a copy of that
 // test where the copy can fall through to one of its targets, as the jump
 // into a loop whose test the layout put at its bottom: the copy is one
@@ -513,6 +734,7 @@ constexpr native::MachinePassInfo pass_infos[] = {
     {Pass::EliminateRedundantExtensions, Stage::InstructionCombining, "eliminate-redundant-extensions"},
     {Pass::EliminateRedundantExpressions, Stage::Canonicalization, "eliminate-redundant-expressions"},
     {Pass::EliminateRedundantLoads, Stage::Canonicalization, "eliminate-redundant-loads"},
+    {Pass::ReuseComparisonFlags, Stage::InstructionCombining, "reuse-comparison-flags"},
     {Pass::EliminateDeadDefinitions, Stage::Canonicalization, "eliminate-dead-machine-values"},
     {Pass::HoistLoopConstants, Stage::InstructionCombining, "hoist-loop-constants"},
 };
@@ -548,9 +770,12 @@ void optimize_selected(machine::Function& function, const CompilerOptions& optio
         return options.machine_load_cse && native::eliminate_redundant_loads(target, plain_load);
     });
     passes.add(pass_infos[4], [&](machine::Function& target) {
-        return options.machine_dce && eliminate_dead_definitions(target);
+        return options.machine_combine && reuse_comparison_flags(target);
     });
     passes.add(pass_infos[5], [&](machine::Function& target) {
+        return options.machine_dce && eliminate_dead_definitions(target);
+    });
+    passes.add(pass_infos[6], [&](machine::Function& target) {
         return options.move_loop_invariants && options.register_allocation &&
                hoist_constants(target, colors);
     });
@@ -558,6 +783,7 @@ void optimize_selected(machine::Function& function, const CompilerOptions& optio
 }
 
 void optimize_allocated(machine::Function& function, const CompilerOptions& options) {
+    if (options.peephole2 && options.register_allocation) (void)post_index(function);
     if (!options.reorder_blocks || !options.register_allocation) return;
     (void)thread_jumps(function);
     (void)native::schedule_block_layout(function, [&](machine::BlockId block) {

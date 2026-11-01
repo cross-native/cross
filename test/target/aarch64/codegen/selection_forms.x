@@ -38,6 +38,10 @@ const u64 expected[6][9] = {
     return difference < 0i32 ? -difference : difference;
 }
 [[noinline]] static u32 invert_if(in u32 a, in u32 c) { return c != 0u32 ? ~a : a; }
+[[noinline]] static u64 element_pair(in const u64 *items, in u32 k) {
+    const u64 *at = &items[k];
+    return at[0] + at[3];
+}
 
 [[noinline]] static u32 load_unsigned(in const u32 *items, in u32 k) { return items[k]; }
 [[noinline]] static i32 load_signed(in const i32 *items, in i32 k) { return items[k]; }
@@ -88,5 +92,6 @@ global u32 test_main() {
     if (index_sum(&longs[0], 5u32 + z) != 0x10000000du64 || index_sum(&longs[0], z) != 0u64) return 15u32;
     if (absolute(3i32 + (i32)z, 10i32) != 7i32 || absolute(10i32 + (i32)z, 3i32) != 7i32) return 16u32;
     if (invert_if(0x0f0f0000u32 + z, 1u32) != 0xf0f0ffffu32 || invert_if(5u32 + z, 0u32) != 5u32) return 17u32;
+    if (element_pair(&longs[0], 1u32 + z) != 0x100000005u64) return 19u32;
     return 0u32;
 }

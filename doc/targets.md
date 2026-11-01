@@ -930,10 +930,32 @@ an extension compared for equality with zero, and a negation compared for
 equality (`tst`, `cmn`); a field of a right shift, cut by a contiguous low
 mask, or taken from a left shift or an extension (`ubfx`, `sbfx`); and
 selects of constants that differ by one or of 0 and -1, of a value and an
-increment, or as a comparison's zero extension and its negation (`cset`,
-`csetm`, `cinc`, `csinc`). Under `-ffp-contract=fast`, which `-ffast-math`
-implies, a floating multiplication added or subtracted rounds once with its
-user (`fmadd`, `fmsub`, `fnmsub`).
+increment, negation, or complement, or as a comparison's zero extension and
+its negation (`cset`, `csetm`, `cinc`, `csinc`, `csneg`, `csinv`). The option
+also selects the 64-bit product of two 32-bit values that extend alike, or
+of one and a constant that such an extension keeps, alone or added or
+subtracted (`smull`, `umull`, `smaddl`, `umaddl`, `smsubl`, `umsubl`); an
+index that extends a 32-bit value in the access (`[x0, w1, uxtw #2]`); the
+zero register as stored data and as a `csel` source; a narrow load whose
+only use extends it as one extending load; and no extension or low mask of
+a value whose register already holds the result. Under
+`-ffp-contract=fast`, which `-ffast-math` implies, a floating multiplication
+added or subtracted rounds once with its user (`fmadd`, `fmsub`, `fnmsub`).
+
+With `-fcompare-branch-fusion`, a branch on a 32- or 64-bit value's equality
+with zero, on a sign, on one bit that an `and` keeps, or on a `bool` tests
+the register (`cbz`, `cbnz`, `tbz`, `tbnz`). A branch on a chain of up to
+four comparisons joined by `&&` or by `||`, and with
+`-fcompare-select-fusion` a select on one, compares the first and the others
+conditionally (`ccmp`, `ccmn`, `fccmp`, `fccmpe`). Before register
+allocation, `-fcprop-registers` propagates copies, `-fmachine-cse` and
+`-fmachine-load-cse` merge equal operations and loads of a block, such as
+the division of a quotient and its remainder, `-fmachine-dce` removes values
+that nothing reads, and `-fmove-loop-invariants` moves constants out of
+loops while registers remain. With `-freorder-blocks`, blocks that only jump
+are bypassed, blocks are laid out by static branch frequencies so that a
+loop tests at its bottom, and when optimizing for speed a jump to a block
+that only compares and branches takes a copy of that test.
 
 The AArch64 profiles declare the IEEE default floating environment: FPCR
 masks every exception, keeps denormals, and does not substitute the default
@@ -956,11 +978,14 @@ chosen operand's bits; under a profile that traps the invalid-operation
 exception, two `fcmp` and two `fcsel`; with `-ffinite-math-only` and
 `-fno-signed-zeros`, which `-ffast-math` gives, `fminnm` and `fmaxnm`.
 
-A function with frame storage or calls keeps a frame record (`stp x29, x30`
-and `mov x29, sp`) and a 16-byte aligned stack, and saves the registers that
-its ABI preserves and its code changes, such as `x19` and `x20` when it
-passes a seventeenth and eighteenth argument under `x`, and `d8`–`d15` when
-floating values live across calls in them. `-funwind-tables`
+A function keeps a 16-byte aligned stack and saves the registers that its
+ABI preserves and its code changes, such as `x19` and `x20` when it passes a
+seventeenth and eighteenth argument under `x`, and `d8`–`d15` when floating
+values live across calls in them. With `-fno-omit-frame-pointer` (`-O0` and
+`-Og`), a function with frame storage or calls also keeps a frame record
+(`stp x29, x30` and `mov x29, sp`); with `-fomit-frame-pointer`, it keeps
+none and saves `x30` with the other registers where it makes a call other
+than a tail call. `-funwind-tables`
 and `-g` describe its frame with CFI, and `-g` also gives line rows and the
 frame slots of local objects. `-ffunction-sections`, `-fdata-sections`,
 `[[section]]`, `[[weak]]`, and `[[visibility]]` apply as on the other ELF

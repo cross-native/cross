@@ -607,13 +607,13 @@ private:
             return Address::at(sum);
         }
         case Address::Kind::Indexed: {
-            auto index = address.index;
-            if (address.extend != IndexExtend::None) {
-                index = compute(address.extend == IndexExtend::Signed ? Opcode::Sxtw : Opcode::Uxtw,
-                                64, {index});
-            }
             const auto sum = new_register(64);
-            define(Opcode::AddShifted, sum, {address.base, index}, {address.shift});
+            if (address.extend != IndexExtend::None) {
+                define(Opcode::AddExtended, sum, {address.base, address.index},
+                       {address.shift, static_cast<std::uint64_t>(address.extend)});
+            } else {
+                define(Opcode::AddShifted, sum, {address.base, address.index}, {address.shift});
+            }
             return advanced(Address::at(sum), delta, bytes);
         }
         case Address::Kind::Symbol: {
@@ -2135,11 +2135,18 @@ private:
             return;
         }
         const auto scaled = reg(index);
+        const auto shift = static_cast<std::uint64_t>(std::countr_zero(size));
+        bool is_signed = false;
+        const auto source = extension_source(index, is_signed);
         if (size == 0) {
             copy(to, base);
+        } else if (std::has_single_bit(size) && shift <= 4 && options_.machine_combine && source &&
+                   bits_of(index) == 64 && bits_of(*source) == 32) {
+            // An index that extends a 32-bit value, which the add extends.
+            define(Opcode::AddExtended, to, {base, reg(*source)},
+                   {shift, static_cast<std::uint64_t>(is_signed ? IndexExtend::Signed : IndexExtend::Unsigned)});
         } else if (std::has_single_bit(size)) {
-            define(Opcode::AddShifted, to, {base, scaled},
-                   {static_cast<std::uint64_t>(std::countr_zero(size))});
+            define(Opcode::AddShifted, to, {base, scaled}, {shift});
         } else {
             const auto factor = constant(64, size);
             define(Opcode::Madd, to, {scaled, factor, base});

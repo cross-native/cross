@@ -24,6 +24,9 @@ X(Adr, "aarch64.adr")
 X(Add, "aarch64.add")
 X(AddImmediate, "aarch64.add.immediate")
 X(AddShifted, "aarch64.add.shifted")
+// x = x + a w register zero- or sign-extended and shifted left by 0-4: its
+// immediates are the shift and the extension (1 unsigned, 2 signed).
+X(AddExtended, "aarch64.add.extended")
 X(Sub, "aarch64.sub")
 X(SubImmediate, "aarch64.sub.immediate")
 X(Neg, "aarch64.neg")
@@ -94,7 +97,9 @@ X(CcmpImmediate, "aarch64.ccmp.immediate")
 X(CcmnImmediate, "aarch64.ccmn.immediate")
 // Loads by access width and extension, and stores by width. Their address
 // is a frame slot, a base and an offset, a base and a shifted index, or a
-// base and the low 12 bits of a symbol.
+// base and the low 12 bits of a symbol. A base and an offset of zero may
+// add a third immediate, an amount that the access adds to the base after
+// it (post-indexed): the instruction then also defines the base's sum.
 X(LoadU8, "aarch64.load.u8")
 X(LoadS8, "aarch64.load.s8")
 X(LoadU16, "aarch64.load.u16")

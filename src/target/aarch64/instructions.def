@@ -7,7 +7,8 @@ X(Add, "add",
   "rd:x, rn:x, rm:x, shift:shift64=0 | reads=rn,rm writes=rd",
   "rd:w, rn:w, rm:w, shift:shift32=0 | reads=rn,rm writes=rd",
   "rd:xsp, rn:xsp, imm:uimm12_lsl12 | reads=rn writes=rd",
-  "rd:wsp, rn:wsp, imm:uimm12_lsl12 | reads=rn writes=rd")
+  "rd:wsp, rn:wsp, imm:uimm12_lsl12 | reads=rn writes=rd",
+  "rd:xsp, rn:xsp, rm:w, extend:extend64_w | reads=rn,rm writes=rd")
 X(Sub, "sub",
   "rd:x, rn:x, rm:x, shift:shift64=0 | reads=rn,rm writes=rd",
   "rd:w, rn:w, rm:w, shift:shift32=0 | reads=rn,rm writes=rd",
@@ -267,7 +268,9 @@ X(FloatLdr, "ldr",
   "rt:s, address:mem32 | reads=memory writes=rt",
   "rt:d, address:mem64 | reads=memory writes=rt",
   "rt:s, address:mem32_reg | reads=memory writes=rt",
-  "rt:d, address:mem64_reg | reads=memory writes=rt")
+  "rt:d, address:mem64_reg | reads=memory writes=rt",
+  "rt:s, address:mem_post | reads=memory writes=rt",
+  "rt:d, address:mem_post | reads=memory writes=rt")
 X(FloatLdur, "ldur",
   "rt:b, address:mem_simm9 | reads=memory writes=rt",
   "rt:h, address:mem_simm9 | reads=memory writes=rt",
@@ -279,7 +282,9 @@ X(FloatStr, "str",
   "rt:s, address:mem32 | reads=rt,memory writes=memory",
   "rt:d, address:mem64 | reads=rt,memory writes=memory",
   "rt:s, address:mem32_reg | reads=rt,memory writes=memory",
-  "rt:d, address:mem64_reg | reads=rt,memory writes=memory")
+  "rt:d, address:mem64_reg | reads=rt,memory writes=memory",
+  "rt:s, address:mem_post | reads=rt,memory writes=memory",
+  "rt:d, address:mem_post | reads=rt,memory writes=memory")
 X(FloatStur, "stur",
   "rt:b, address:mem_simm9 | reads=rt,memory writes=memory",
   "rt:h, address:mem_simm9 | reads=rt,memory writes=memory",
@@ -287,27 +292,33 @@ X(FloatStur, "stur",
   "rt:d, address:mem_simm9 | reads=rt,memory writes=memory")
 X(Ldrb, "ldrb",
   "rt:w, address:mem8 | reads=memory writes=rt",
-  "rt:w, address:mem8_reg | reads=memory writes=rt")
+  "rt:w, address:mem8_reg | reads=memory writes=rt",
+  "rt:w, address:mem_post | reads=memory writes=rt")
 X(Ldurb, "ldurb",
   "rt:w, address:mem_simm9 | reads=memory writes=rt")
 X(Ldrsb, "ldrsb",
   "rt:w, address:mem8 | reads=memory writes=rt",
   "rt:x, address:mem8 | reads=memory writes=rt",
   "rt:w, address:mem8_reg | reads=memory writes=rt",
-  "rt:x, address:mem8_reg | reads=memory writes=rt")
+  "rt:x, address:mem8_reg | reads=memory writes=rt",
+  "rt:w, address:mem_post | reads=memory writes=rt",
+  "rt:x, address:mem_post | reads=memory writes=rt")
 X(Ldursb, "ldursb",
   "rt:w, address:mem_simm9 | reads=memory writes=rt",
   "rt:x, address:mem_simm9 | reads=memory writes=rt")
 X(Ldrh, "ldrh",
   "rt:w, address:mem16 | reads=memory writes=rt",
-  "rt:w, address:mem16_reg | reads=memory writes=rt")
+  "rt:w, address:mem16_reg | reads=memory writes=rt",
+  "rt:w, address:mem_post | reads=memory writes=rt")
 X(Ldurh, "ldurh",
   "rt:w, address:mem_simm9 | reads=memory writes=rt")
 X(Ldrsh, "ldrsh",
   "rt:w, address:mem16 | reads=memory writes=rt",
   "rt:x, address:mem16 | reads=memory writes=rt",
   "rt:w, address:mem16_reg | reads=memory writes=rt",
-  "rt:x, address:mem16_reg | reads=memory writes=rt")
+  "rt:x, address:mem16_reg | reads=memory writes=rt",
+  "rt:w, address:mem_post | reads=memory writes=rt",
+  "rt:x, address:mem_post | reads=memory writes=rt")
 X(Ldursh, "ldursh",
   "rt:w, address:mem_simm9 | reads=memory writes=rt",
   "rt:x, address:mem_simm9 | reads=memory writes=rt")
@@ -315,30 +326,37 @@ X(Ldr, "ldr",
   "rt:w, address:mem32 | reads=memory writes=rt",
   "rt:x, address:mem64 | reads=memory writes=rt",
   "rt:w, address:mem32_reg | reads=memory writes=rt",
-  "rt:x, address:mem64_reg | reads=memory writes=rt")
+  "rt:x, address:mem64_reg | reads=memory writes=rt",
+  "rt:w, address:mem_post | reads=memory writes=rt",
+  "rt:x, address:mem_post | reads=memory writes=rt")
 X(Ldur, "ldur",
   "rt:w, address:mem_simm9 | reads=memory writes=rt",
   "rt:x, address:mem_simm9 | reads=memory writes=rt")
 X(Ldrsw, "ldrsw",
   "rt:x, address:mem32 | reads=memory writes=rt",
-  "rt:x, address:mem32_reg | reads=memory writes=rt")
+  "rt:x, address:mem32_reg | reads=memory writes=rt",
+  "rt:x, address:mem_post | reads=memory writes=rt")
 X(Ldursw, "ldursw",
   "rt:x, address:mem_simm9 | reads=memory writes=rt")
 X(Strb, "strb",
   "rt:w, address:mem8 | reads=rt,memory writes=memory",
-  "rt:w, address:mem8_reg | reads=rt,memory writes=memory")
+  "rt:w, address:mem8_reg | reads=rt,memory writes=memory",
+  "rt:w, address:mem_post | reads=rt,memory writes=memory")
 X(Sturb, "sturb",
   "rt:w, address:mem_simm9 | reads=rt,memory writes=memory")
 X(Strh, "strh",
   "rt:w, address:mem16 | reads=rt,memory writes=memory",
-  "rt:w, address:mem16_reg | reads=rt,memory writes=memory")
+  "rt:w, address:mem16_reg | reads=rt,memory writes=memory",
+  "rt:w, address:mem_post | reads=rt,memory writes=memory")
 X(Sturh, "sturh",
   "rt:w, address:mem_simm9 | reads=rt,memory writes=memory")
 X(Str, "str",
   "rt:w, address:mem32 | reads=rt,memory writes=memory",
   "rt:x, address:mem64 | reads=rt,memory writes=memory",
   "rt:w, address:mem32_reg | reads=rt,memory writes=memory",
-  "rt:x, address:mem64_reg | reads=rt,memory writes=memory")
+  "rt:x, address:mem64_reg | reads=rt,memory writes=memory",
+  "rt:w, address:mem_post | reads=rt,memory writes=memory",
+  "rt:x, address:mem_post | reads=rt,memory writes=memory")
 X(Stur, "stur",
   "rt:w, address:mem_simm9 | reads=rt,memory writes=memory",
   "rt:x, address:mem_simm9 | reads=rt,memory writes=memory")

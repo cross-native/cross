@@ -1,11 +1,12 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// The Machine IR passes between selection and register allocation: a
-// quotient and remainder that share their division, field accesses that
-// share their record's address, constants that leave their loop, and
-// copies and dead values that selection leaves. test_main returns 0, or the
-// number of the failed check.
+// The Machine IR passes around register allocation: a quotient and
+// remainder that share their division, field accesses that share their
+// record's address, constants that leave their loop, copies and dead
+// values that selection leaves, and pointer increments that loads and
+// stores perform after their access. test_main returns 0, or the number of
+// the failed check.
 
 volatile u64 zero = 0u64;
 
@@ -45,6 +46,28 @@ static u32 table[64];
     return s;
 }
 
+[[noinline]] static void copy_words(in u32 *target, in const u32 *source, in u32 count) {
+    u32 left = count;
+    u32 *to = target;
+    const u32 *from = source;
+    while (left != 0u32) {
+        *to = *from;
+        ++to;
+        ++from;
+        --left;
+    }
+}
+
+[[noinline]] static u64 sum_bytes(in const u8 *first, in const u8 *end) {
+    u64 sum = 0u64;
+    const u8 *at = first;
+    while (at != end) {
+        sum = sum + *at;
+        ++at;
+    }
+    return sum;
+}
+
 global u32 test_main() {
     const u64 z = zero;
     const u32 z32 = (u32)z;
@@ -58,5 +81,10 @@ global u32 test_main() {
     if (touch(3u32 + z32, 0x45u32) != 30u32 + 5u32 + 3u32 || items[3].x != 4i16) return 3u32;
     const u32 last = fill(1u32 + z32);
     if (table[0] != 1u32 * 1664525u32 + 1013904223u32 || table[63] != last) return 4u32;
+    u32 words[6] = {0u32, 0u32, 0u32, 0u32, 0u32, 0u32};
+    copy_words(&words[1], &table[0], 4u32 + z32);
+    if (words[0] != 0u32 || words[1] != table[0] || words[4] != table[3] || words[5] != 0u32) return 5u32;
+    u8 bytes[5] = {1u8, 2u8, 3u8, 250u8, 9u8};
+    if (sum_bytes(&bytes[0], &bytes[4]) != 256u64 || sum_bytes(&bytes[2], &bytes[2]) != 0u64) return 6u32;
     return 0u32;
 }

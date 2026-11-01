@@ -295,6 +295,12 @@ private:
         }
         const auto base = wide(register_at(instruction, first));
         const auto& second = instruction.operands[first + 1];
+        // A post-indexed access adds its amount to the base after it.
+        if (instruction.operands.size() > first + 2 && std::holds_alternative<machine::ImmediateOperand>(second)) {
+            print(scaled, "[" + base + "], #" +
+                              std::to_string(static_cast<std::int64_t>(immediate_at(instruction, first + 2))));
+            return;
+        }
         if (const auto* offset = std::get_if<machine::ImmediateOperand>(&second)) {
             if (!immediate(base, static_cast<std::int64_t>(offset->value))) {
                 diagnostics_.error(instruction.location,
@@ -434,6 +440,13 @@ private:
             const auto shift = immediate_at(instruction, 2);
             line("add " + def(width) + ", " + operand(0, width) + ", " + operand(1, width) +
                  (shift != 0 ? ", lsl #" + std::to_string(shift) : ""));
+            return;
+        }
+        case Opcode::AddExtended: {
+            const auto shift = immediate_at(instruction, 2);
+            line("add " + def(64) + ", " + operand(0, 64) + ", " + operand(1, 32) +
+                 (immediate_at(instruction, 3) == 2 ? ", sxtw" : ", uxtw") +
+                 (shift != 0 ? " #" + std::to_string(shift) : ""));
             return;
         }
         case Opcode::Neg: two("neg", width, width); return;

@@ -4,8 +4,8 @@
 # The assembly of machine_passes.x: one division for a quotient and its
 # remainder and one address for a record's fields (-fmachine-cse), constants
 # out of their loop (-fmove-loop-invariants), no dead values
-# (-fmachine-dce), and no copies between virtual registers
-# (-fcprop-registers); and each without its option. Cross as and llvm-mc
+# (-fmachine-dce), no copies between virtual registers (-fcprop-registers),
+# and post-indexed accesses (-fpeephole2); and each without its option. Cross as and llvm-mc
 # encode the results alike.
 
 foreach(required CC AS SOURCE OUTPUT)
@@ -67,13 +67,14 @@ compile(nocse -fno-machine-cse)
 compile(nohoist -fno-move-loop-invariants)
 compile(nodce -fno-machine-dce)
 compile(nocprop -fno-cprop-registers)
+compile(nopeephole -fno-peephole2)
 
 count(passes divide_both "udiv " 1)
 count(passes divide_signed "sdiv " 1)
-count(passes touch "add x[0-9]+, x[0-9]+, x[0-9]+, lsl #3\n" 1)
+count(passes touch "add x[0-9]+, x[0-9]+, [wx][0-9]+, (lsl|uxtw) #3\n" 1)
 count(nocse divide_both "udiv " 2)
 count(nocse divide_signed "sdiv " 2)
-count(nocse touch "add x[0-9]+, x[0-9]+, x[0-9]+, lsl #3\n" 3)
+count(nocse touch "add x[0-9]+, x[0-9]+, [wx][0-9]+, (lsl|uxtw) #3\n" 3)
 # The loop's constants are materialized before its first block.
 expect(passes fill "movk [^\n]+\n(\t[^\n]+\n)*\\.L[^\n]+:\n\tmadd ")
 reject(passes fill "movk [^\n]+\n\tmadd ")
@@ -82,10 +83,16 @@ reject(passes divide_both "movz ")
 expect(nodce divide_both "movz ")
 reject(passes fill "mov x[0-9]+, x[0-9]+\n")
 expect(nocprop fill "mov x[0-9]+, x[0-9]+\n")
+expect(passes copy_words "ldr (w[0-9]+), \\[x[0-9]+\\], #4\n\tstr w[0-9]+, \\[x[0-9]+\\], #4\n")
+expect(passes sum_bytes "ldrb w[0-9]+, \\[x[0-9]+\\], #1\n")
+foreach(function copy_words sum_bytes)
+    reject(passes ${function} "add x[0-9]+, x[0-9]+, #")
+    reject(nopeephole ${function} "\\], #")
+endforeach()
 
 find_program(PYTHON NAMES python3 python)
 find_program(LLVM_MC NAMES llvm-mc)
-foreach(name passes nocse nohoist nodce nocprop)
+foreach(name passes nocse nohoist nodce nocprop nopeephole)
     execute_process(COMMAND "${AS}" -target aarch64-none-elf "${OUTPUT}/${name}.s"
                             -o "${OUTPUT}/${name}.o"
                     RESULT_VARIABLE status ERROR_VARIABLE err)

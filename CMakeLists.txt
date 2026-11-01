@@ -4265,6 +4265,37 @@ if(BUILD_TESTING)
         set_tests_properties(cross_aarch64_codegen_selections_${form_variant} PROPERTIES
             LABELS "check.runtime;arch.aarch64;backend.native;feature.codegen;feature.optimization;endian.little;opt.${form_level}")
     endforeach()
+    # Bools that selects and other users read through the flags that set
+    # them (-fmachine-combine): the forms, and the results with the option
+    # and without it.
+    add_test(NAME cross_aarch64_codegen_flag_reuse_forms
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DAS=$<TARGET_FILE:cross_as>
+                -DSOURCE=${aarch64_codegen}/flag_reuse.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/flag-reuse-forms
+                -P "${aarch64_codegen}/flag_reuse.cmake")
+    set_tests_properties(cross_aarch64_codegen_flag_reuse_forms PROPERTIES
+        LABELS "check.compile;arch.aarch64;backend.native;feature.codegen;feature.optimization;feature.assembler;opt.O2")
+    foreach(reuse_variant O0 O2 O2-no-machine-combine O3)
+        string(REGEX MATCH "^O[0-9gs]" reuse_level "${reuse_variant}")
+        set(reuse_flags "-fcheck-machine-writes")
+        if(reuse_variant STREQUAL "O2-no-machine-combine")
+            string(APPEND reuse_flags " -fno-machine-combine")
+        endif()
+        add_test(NAME cross_aarch64_codegen_flag_reuse_${reuse_variant}
+            COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc>
+                    -DAS=$<TARGET_FILE:cross_as>
+                    -DLD=$<TARGET_FILE:cross_ld>
+                    -DSOURCE=${aarch64_codegen}/flag_reuse.x
+                    -DOPT_LEVEL=-${reuse_level}
+                    "-DFLAGS=${reuse_flags}"
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/flag-reuse-${reuse_variant}
+                    -P "${aarch64_codegen}/runtime.cmake")
+        set_tests_properties(cross_aarch64_codegen_flag_reuse_${reuse_variant} PROPERTIES
+            LABELS "check.runtime;arch.aarch64;backend.native;feature.codegen;feature.optimization;endian.little;opt.${reuse_level}")
+    endforeach()
     add_test(NAME cross_aarch64_codegen_errors
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>
