@@ -37,22 +37,12 @@ def test_parse_levels_accepts_speed_and_size_presets() -> None:
         driver.parse_levels(TARGET, "O3,O1")
 
 
-def test_floating_kernels_are_unsupported_for_every_pipeline() -> None:
-    """Native Cross compiles integer kernels only, so every pipeline omits
-    the floating-point ones through the floating exclusion macros."""
+def test_every_kernel_is_supported() -> None:
+    """Native Cross compiles the integer and floating-point kernels, so no
+    pipeline omits any and no exclusion macro applies."""
 
-    unsupported = {
-        value.name for value in driver.KERNELS if not driver.supported(value, TARGET)
-    }
-    assert unsupported == {
-        value.name for value in driver.KERNELS if "float" in value.requires
-    }
-    integer = {"game_fixed", "game_slots", "game_states", "game_list"}
-    assert integer.isdisjoint(unsupported)
-    assert driver.exclusion_flags(TARGET) == (
-        "-DBENCHMARK_WITHOUT_FLOAT",
-        "-DBENCHMARK_WITHOUT_FLOAT_INTRINSICS",
-    )
+    assert all(driver.supported(value, TARGET) for value in driver.KERNELS)
+    assert driver.exclusion_flags(TARGET) == ()
 
 
 def test_compilers_target_cortex_a57_freestanding() -> None:

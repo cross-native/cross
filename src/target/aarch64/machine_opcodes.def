@@ -106,3 +106,38 @@ X(BranchBit, "aarch64.branch.bit")
 // brk #1000, as GCC's __builtin_trap, and nop.
 X(Brk, "aarch64.brk")
 X(Nop, "aarch64.nop")
+// Scalar floating point on s or d registers by the mode of their result. A
+// floating constant is fmov of an 8-bit immediate, or of the zero register
+// for +0.0, by its bits; the other fmov forms move bits between a general
+// and a floating register.
+X(FmovImmediate, "aarch64.fmov.immediate")
+X(FmovToGeneral, "aarch64.fmov.to.general")
+X(FmovFromGeneral, "aarch64.fmov.from.general")
+X(Fadd, "aarch64.fadd")
+X(Fsub, "aarch64.fsub")
+X(Fmul, "aarch64.fmul")
+X(Fdiv, "aarch64.fdiv")
+X(Fneg, "aarch64.fneg")
+X(Fabs, "aarch64.fabs")
+X(Fsqrt, "aarch64.fsqrt")
+X(Fminnm, "aarch64.fminnm")
+X(Fmaxnm, "aarch64.fmaxnm")
+// rd = ra + rn * rm, ra - rn * rm, and rn * rm - ra, each rounded once.
+X(Fmadd, "aarch64.fmadd")
+X(Fmsub, "aarch64.fmsub")
+X(Fnmsub, "aarch64.fnmsub")
+// Quiet and signaling comparisons, with a register or with zero; fccmp
+// compares where its condition holds and otherwise sets its flags operand.
+X(Fcmp, "aarch64.fcmp")
+X(FcmpZero, "aarch64.fcmp.zero")
+X(Fcmpe, "aarch64.fcmpe")
+X(FcmpeZero, "aarch64.fcmpe.zero")
+X(Fccmp, "aarch64.fccmp")
+X(Fcsel, "aarch64.fcsel")
+// Conversions: between f32 and f64, from w or x integers, and to them
+// rounding toward zero.
+X(Fcvt, "aarch64.fcvt")
+X(Scvtf, "aarch64.scvtf")
+X(Ucvtf, "aarch64.ucvtf")
+X(Fcvtzs, "aarch64.fcvtzs")
+X(Fcvtzu, "aarch64.fcvtzu")

@@ -154,6 +154,114 @@ X(Cinc, "cinc",
 X(Csetm, "csetm",
   "rd:x, cond:cond_inverted | reads=nzcv writes=rd",
   "rd:w, cond:cond_inverted | reads=nzcv writes=rd")
+X(Fmov, "fmov",
+  "rd:s, rn:s | reads=rn writes=rd",
+  "rd:d, rn:d | reads=rn writes=rd",
+  "rd:s, imm:fp8 | writes=rd",
+  "rd:d, imm:fp8 | writes=rd",
+  "rd:w, rn:s | reads=rn writes=rd",
+  "rd:s, rn:w | reads=rn writes=rd",
+  "rd:x, rn:d | reads=rn writes=rd",
+  "rd:d, rn:x | reads=rn writes=rd")
+X(Fadd, "fadd",
+  "rd:s, rn:s, rm:s | reads=rn,rm,fpcr writes=rd,fpsr",
+  "rd:d, rn:d, rm:d | reads=rn,rm,fpcr writes=rd,fpsr")
+X(Fsub, "fsub",
+  "rd:s, rn:s, rm:s | reads=rn,rm,fpcr writes=rd,fpsr",
+  "rd:d, rn:d, rm:d | reads=rn,rm,fpcr writes=rd,fpsr")
+X(Fmul, "fmul",
+  "rd:s, rn:s, rm:s | reads=rn,rm,fpcr writes=rd,fpsr",
+  "rd:d, rn:d, rm:d | reads=rn,rm,fpcr writes=rd,fpsr")
+X(Fdiv, "fdiv",
+  "rd:s, rn:s, rm:s | reads=rn,rm,fpcr writes=rd,fpsr",
+  "rd:d, rn:d, rm:d | reads=rn,rm,fpcr writes=rd,fpsr")
+X(Fminnm, "fminnm",
+  "rd:s, rn:s, rm:s | reads=rn,rm,fpcr writes=rd,fpsr",
+  "rd:d, rn:d, rm:d | reads=rn,rm,fpcr writes=rd,fpsr")
+X(Fmaxnm, "fmaxnm",
+  "rd:s, rn:s, rm:s | reads=rn,rm,fpcr writes=rd,fpsr",
+  "rd:d, rn:d, rm:d | reads=rn,rm,fpcr writes=rd,fpsr")
+X(Fneg, "fneg",
+  "rd:s, rn:s | reads=rn,fpcr writes=rd,fpsr",
+  "rd:d, rn:d | reads=rn,fpcr writes=rd,fpsr")
+X(Fabs, "fabs",
+  "rd:s, rn:s | reads=rn,fpcr writes=rd,fpsr",
+  "rd:d, rn:d | reads=rn,fpcr writes=rd,fpsr")
+X(Fsqrt, "fsqrt",
+  "rd:s, rn:s | reads=rn,fpcr writes=rd,fpsr",
+  "rd:d, rn:d | reads=rn,fpcr writes=rd,fpsr")
+X(Fmadd, "fmadd",
+  "rd:s, rn:s, rm:s, ra:s | reads=rn,rm,ra,fpcr writes=rd,fpsr",
+  "rd:d, rn:d, rm:d, ra:d | reads=rn,rm,ra,fpcr writes=rd,fpsr")
+X(Fmsub, "fmsub",
+  "rd:s, rn:s, rm:s, ra:s | reads=rn,rm,ra,fpcr writes=rd,fpsr",
+  "rd:d, rn:d, rm:d, ra:d | reads=rn,rm,ra,fpcr writes=rd,fpsr")
+X(Fnmsub, "fnmsub",
+  "rd:s, rn:s, rm:s, ra:s | reads=rn,rm,ra,fpcr writes=rd,fpsr",
+  "rd:d, rn:d, rm:d, ra:d | reads=rn,rm,ra,fpcr writes=rd,fpsr")
+X(Fcmp, "fcmp",
+  "rn:s, rm:s | reads=rn,rm,fpcr writes=nzcv,fpsr",
+  "rn:d, rm:d | reads=rn,rm,fpcr writes=nzcv,fpsr",
+  "rn:s, zero:fzero | reads=rn,fpcr writes=nzcv,fpsr",
+  "rn:d, zero:fzero | reads=rn,fpcr writes=nzcv,fpsr")
+X(Fcmpe, "fcmpe",
+  "rn:s, rm:s | reads=rn,rm,fpcr writes=nzcv,fpsr",
+  "rn:d, rm:d | reads=rn,rm,fpcr writes=nzcv,fpsr",
+  "rn:s, zero:fzero | reads=rn,fpcr writes=nzcv,fpsr",
+  "rn:d, zero:fzero | reads=rn,fpcr writes=nzcv,fpsr")
+X(Fccmp, "fccmp",
+  "rn:s, rm:s, flags:uimm4, cond:cond | reads=rn,rm,nzcv,fpcr writes=nzcv,fpsr",
+  "rn:d, rm:d, flags:uimm4, cond:cond | reads=rn,rm,nzcv,fpcr writes=nzcv,fpsr")
+X(Fcsel, "fcsel",
+  "rd:s, rn:s, rm:s, cond:cond | reads=rn,rm,nzcv writes=rd",
+  "rd:d, rn:d, rm:d, cond:cond | reads=rn,rm,nzcv writes=rd")
+X(Fcvt, "fcvt",
+  "rd:s, rn:d | reads=rn,fpcr writes=rd,fpsr",
+  "rd:d, rn:s | reads=rn,fpcr writes=rd,fpsr")
+X(Scvtf, "scvtf",
+  "rd:s, rn:w | reads=rn,fpcr writes=rd,fpsr",
+  "rd:d, rn:w | reads=rn,fpcr writes=rd,fpsr",
+  "rd:s, rn:x | reads=rn,fpcr writes=rd,fpsr",
+  "rd:d, rn:x | reads=rn,fpcr writes=rd,fpsr")
+X(Ucvtf, "ucvtf",
+  "rd:s, rn:w | reads=rn,fpcr writes=rd,fpsr",
+  "rd:d, rn:w | reads=rn,fpcr writes=rd,fpsr",
+  "rd:s, rn:x | reads=rn,fpcr writes=rd,fpsr",
+  "rd:d, rn:x | reads=rn,fpcr writes=rd,fpsr")
+X(Fcvtzs, "fcvtzs",
+  "rd:w, rn:s | reads=rn,fpcr writes=rd,fpsr",
+  "rd:x, rn:s | reads=rn,fpcr writes=rd,fpsr",
+  "rd:w, rn:d | reads=rn,fpcr writes=rd,fpsr",
+  "rd:x, rn:d | reads=rn,fpcr writes=rd,fpsr")
+X(Fcvtzu, "fcvtzu",
+  "rd:w, rn:s | reads=rn,fpcr writes=rd,fpsr",
+  "rd:x, rn:s | reads=rn,fpcr writes=rd,fpsr",
+  "rd:w, rn:d | reads=rn,fpcr writes=rd,fpsr",
+  "rd:x, rn:d | reads=rn,fpcr writes=rd,fpsr")
+X(FloatLdr, "ldr",
+  "rt:b, address:mem8 | reads=memory writes=rt",
+  "rt:h, address:mem16 | reads=memory writes=rt",
+  "rt:s, address:mem32 | reads=memory writes=rt",
+  "rt:d, address:mem64 | reads=memory writes=rt",
+  "rt:s, address:mem32_reg | reads=memory writes=rt",
+  "rt:d, address:mem64_reg | reads=memory writes=rt")
+X(FloatLdur, "ldur",
+  "rt:b, address:mem_simm9 | reads=memory writes=rt",
+  "rt:h, address:mem_simm9 | reads=memory writes=rt",
+  "rt:s, address:mem_simm9 | reads=memory writes=rt",
+  "rt:d, address:mem_simm9 | reads=memory writes=rt")
+X(FloatStr, "str",
+  "rt:b, address:mem8 | reads=rt,memory writes=memory",
+  "rt:h, address:mem16 | reads=rt,memory writes=memory",
+  "rt:s, address:mem32 | reads=rt,memory writes=memory",
+  "rt:d, address:mem64 | reads=rt,memory writes=memory",
+  "rt:s, address:mem32_reg | reads=rt,memory writes=memory",
+  "rt:d, address:mem64_reg | reads=rt,memory writes=memory")
+X(FloatStur, "stur",
+  "rt:b, address:mem_simm9 | reads=rt,memory writes=memory",
+  "rt:h, address:mem_simm9 | reads=rt,memory writes=memory",
+  "rt:s, address:mem_simm9 | reads=rt,memory writes=memory",
+  "rt:d, address:mem_simm9 | reads=rt,memory writes=memory")
 X(Ldrb, "ldrb",
   "rt:w, address:mem8 | reads=memory writes=rt",
   "rt:w, address:mem8_reg | reads=memory writes=rt")

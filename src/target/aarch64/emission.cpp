@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <charconv>
 #include <sstream>
 #include <string>
 
@@ -39,6 +40,25 @@ AssemblySymbolVisibility assembly_visibility(hir::SymbolVisibility visibility) {
     case hir::SymbolVisibility::Internal: return AssemblySymbolVisibility::Internal;
     }
     return AssemblySymbolVisibility::Default;
+}
+
+// The floating instructions that write their first operand, for the
+// write audit.
+constexpr std::string_view floating_first_def[] = {
+    "fmov", "fadd", "fsub", "fmul", "fdiv", "fneg", "fabs", "fsqrt", "fminnm", "fmaxnm",
+    "fmadd", "fmsub", "fnmsub", "fcsel", "fcvt", "scvtf", "ucvtf", "fcvtzs", "fcvtzu"};
+
+// The decimal spelling of the floating value with `bits_value` (32 or 64
+// bits), an fmov immediate: exact, with a fraction point.
+std::string floating_text(std::uint64_t bits_value, unsigned bits) {
+    const double number =
+        bits == 32 ? static_cast<double>(std::bit_cast<float>(static_cast<std::uint32_t>(bits_value)))
+                   : std::bit_cast<double>(bits_value);
+    char buffer[32];
+    const auto end = std::to_chars(std::begin(buffer), std::end(buffer), number).ptr;
+    std::string text(std::begin(buffer), end);
+    if (text.find_first_of(".e") == std::string::npos) text += ".0";
+    return text;
 }
 
 // The instructions that put `value` of `bits` (32 or 64) in `rd`: one
@@ -178,7 +198,12 @@ private:
         if (std::find(std::begin(first_def), std::end(first_def), mnemonic) != std::end(first_def) || mnemonic == "ldp") {
             if (auto unit = reg_at(end + 1)) actual.insert(*unit);
             if (mnemonic == "ldp") if (auto unit = reg_at(text.find(',') + 1)) actual.insert(*unit);
-        } else if (mnemonic == "cmp" || mnemonic == "cmn" || mnemonic == "tst") actual.insert(flags);
+        } else if (mnemonic == "cmp" || mnemonic == "cmn" || mnemonic == "tst" || mnemonic == "fcmp" ||
+                   mnemonic == "fcmpe" || mnemonic == "fccmp") actual.insert(flags);
+        else if (std::find(std::begin(floating_first_def), std::end(floating_first_def), mnemonic) !=
+                 std::end(floating_first_def)) {
+            if (auto unit = reg_at(end + 1)) actual.insert(*unit);
+        }
         else if (mnemonic == "bl" || mnemonic == "blr") actual.insert(link_register);
         else if (!mnemonic.starts_with("b.") && std::find(std::begin(no_def), std::end(no_def), mnemonic) == std::end(no_def)) {
             diagnostics_.error(emitted_->location, "AArch64 write audit has no effects for '" + std::string(mnemonic) + "'");
@@ -317,6 +342,12 @@ private:
         const auto condition = [&](std::size_t index) {
             return std::string(
                 condition_name(static_cast<Condition>(immediate_at(instruction, index))));
+        };
+        // A floating operation of `sources` registers at the result's width.
+        const auto floating = [&](std::string_view mnemonic, std::size_t sources) {
+            auto text = std::string(mnemonic) + ' ' + def(width);
+            for (std::size_t index = 0; index < sources; ++index) text += ", " + operand(index, width);
+            line(text);
         };
         switch (opcode) {
         case Opcode::MovImmediate:
@@ -476,6 +507,63 @@ private:
             return;
         case Opcode::Brk: line("brk #" + std::to_string(immediate_at(instruction, 0))); return;
         case Opcode::Nop: line("nop"); return;
+        case Opcode::FmovImmediate: {
+            const auto value = immediate_at(instruction, 0);
+            line("fmov " + def(width) + ", " +
+                 (value == 0 ? register_name(zero_register, width)
+                             : "#" + floating_text(value, width)));
+            return;
+        }
+        case Opcode::FmovToGeneral:
+        case Opcode::FmovFromGeneral: two("fmov", width, width); return;
+        case Opcode::Fadd: floating("fadd", 2); return;
+        case Opcode::Fsub: floating("fsub", 2); return;
+        case Opcode::Fmul: floating("fmul", 2); return;
+        case Opcode::Fdiv: floating("fdiv", 2); return;
+        case Opcode::Fminnm: floating("fminnm", 2); return;
+        case Opcode::Fmaxnm: floating("fmaxnm", 2); return;
+        case Opcode::Fneg: floating("fneg", 1); return;
+        case Opcode::Fabs: floating("fabs", 1); return;
+        case Opcode::Fsqrt: floating("fsqrt", 1); return;
+        case Opcode::Fmadd: floating("fmadd", 3); return;
+        case Opcode::Fmsub: floating("fmsub", 3); return;
+        case Opcode::Fnmsub: floating("fnmsub", 3); return;
+        case Opcode::Fcmp:
+        case Opcode::Fcmpe:
+        case Opcode::FcmpZero:
+        case Opcode::FcmpeZero: {
+            const auto bits = register_at(instruction, 0).mode.bits;
+            const bool signaling = opcode == Opcode::Fcmpe || opcode == Opcode::FcmpeZero;
+            const bool zero = opcode == Opcode::FcmpZero || opcode == Opcode::FcmpeZero;
+            line(std::string(signaling ? "fcmpe " : "fcmp ") + operand(0, bits) + ", " +
+                 (zero ? std::string("#0.0") : operand(1, bits)));
+            return;
+        }
+        case Opcode::Fccmp: {
+            const auto bits = register_at(instruction, 0).mode.bits;
+            line("fccmp " + operand(0, bits) + ", " + operand(1, bits) + ", #" +
+                 std::to_string(immediate_at(instruction, 2)) + ", " + condition(3));
+            return;
+        }
+        case Opcode::Fcsel:
+            line("fcsel " + def(width) + ", " + operand(0, width) + ", " + operand(1, width) + ", " +
+                 condition(2));
+            return;
+        // Conversions name each register at its own width.
+        case Opcode::Fcvt:
+        case Opcode::Scvtf:
+        case Opcode::Ucvtf:
+        case Opcode::Fcvtzs:
+        case Opcode::Fcvtzu: {
+            const auto from = register_at(instruction, 0).mode.bits > 32 ? 64U : 32U;
+            const auto* mnemonic = opcode == Opcode::Fcvt    ? "fcvt "
+                                   : opcode == Opcode::Scvtf ? "scvtf "
+                                   : opcode == Opcode::Ucvtf ? "ucvtf "
+                                   : opcode == Opcode::Fcvtzs ? "fcvtzs "
+                                                              : "fcvtzu ";
+            line(mnemonic + def(width) + ", " + operand(0, from));
+            return;
+        }
         default:
             diagnostics_.error(instruction.location,
                                "internal error: AArch64 emission met opcode '" +
@@ -544,6 +632,13 @@ private:
                 const bool load = !instruction.defs.empty();
                 const auto value = load ? instruction.defs.front() : instruction.uses.front();
                 const auto bytes = value.mode.bits <= 8 ? 1U : value.mode.bits <= 16 ? 2U : value.mode.bits <= 32 ? 4U : 8U;
+                // A SIMD and floating-point register moves the view of the
+                // access's width.
+                if (vector_register(physical(value))) {
+                    memory(instruction, load ? "ldr" : "str", load ? "ldur" : "stur",
+                           register_name(physical(value), bytes * 8U), 0, bytes);
+                    return;
+                }
                 const auto data = register_name(physical(value), bytes > 4 ? 64 : 32);
                 memory(instruction, load ? (bytes == 1 ? "ldrb" : bytes == 2 ? "ldrh" : "ldr")
                                          : (bytes == 1 ? "strb" : bytes == 2 ? "strh" : "str"),
@@ -555,7 +650,8 @@ private:
             const auto from = physical(instruction.uses.front());
             if (to != from) {
                 const auto bits = instruction.defs.front().mode.bits > 32 ? 64U : 32U;
-                line("mov " + register_name(to, bits) + ", " + register_name(from, bits));
+                line((vector_register(to) || vector_register(from) ? "fmov " : "mov ") +
+                     register_name(to, bits) + ", " + register_name(from, bits));
             }
             return;
         }

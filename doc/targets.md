@@ -807,8 +807,8 @@ linker gives `_gp` before such code runs, and its linker script keeps
 | `aarch64-none-elf` | ELF | `aarch64-elf` | `x` |
 
 The AArch64 target describes A64 code with little-endian ELF64 objects and
-64-bit pointers. `cc` compiles an integer subset of Cross for it
-([AArch64 code generation](#aarch64-code-generation)), `as` assembles A64
+64-bit pointers. `cc` compiles integer and scalar floating-point code for
+it ([AArch64 code generation](#aarch64-code-generation)), `as` assembles A64
 into relocatable objects ([invoke.md](invoke.md#assembling)) with the
 instructions of `model/aarch64_instructions.xm`
 ([models.md](models.md#aarch64-instructions)), and `ld` links AArch64
@@ -882,11 +882,24 @@ and `cc -c` assembles it with `as`. Code generation covers:
   for a remainder), extension, and truncation, and the bit intrinsics
   ([Bit intrinsics](#bit-intrinsics)); a 128-bit integer is a pair of
   general registers, and its operations are sequences on the halves;
+- `f32` and `f64` (and `fptr`, which is `f64`) in the `s` and `d` views of
+  the SIMD and floating-point registers: `fadd`, `fsub`, `fmul`, `fdiv`,
+  `fneg`, the floating intrinsics, comparisons as values (`cset`), selects
+  (`fcsel`, and `csel` by a floating comparison), and branches, conversions
+  to and from integers of every width (`scvtf`, `ucvtf`, `fcvtzs`, and
+  `fcvtzu`, after an extension of an integer narrower than 32 bits; out of
+  range, where the result is undefined, they saturate), between `f32` and
+  `f64` (`fcvt`), and of bits through unions (`fmov` between general and
+  floating registers); as arguments and results in SIMD and floating-point
+  registers and on the stack, also as the members of homogeneous aggregates
+  and the floating pieces of `x`'s records, and through `fmov` in general
+  registers where an ABI model of your own places them;
 - constants, with `movz`, `movn`, `movk`, or one `orr` of a logical
-  immediate;
-- loads and stores of every integer width, signed and unsigned, in frame
-  slots, global objects, and through pointers, with immediate offsets, scaled
-  indexes, and the low 12 bits of a symbol;
+  immediate; floating constants with `fmov` of an 8-bit immediate, of the
+  zero register for +0.0, or of their bits from a general register;
+- loads and stores of every integer width, signed and unsigned, and of
+  `f32` and `f64`, in frame slots, global objects, and through pointers,
+  with immediate offsets, scaled indexes, and the low 12 bits of a symbol;
 - addresses of objects, functions, and labels in the small code model:
   `adrp` and `add`, and under `-fpic` a load from the GOT for a symbol that
   another module may preempt;
@@ -918,19 +931,44 @@ equality (`tst`, `cmn`); a field of a right shift, cut by a contiguous low
 mask, or taken from a left shift or an extension (`ubfx`, `sbfx`); and
 selects of constants that differ by one or of 0 and -1, of a value and an
 increment, or as a comparison's zero extension and its negation (`cset`,
-`csetm`, `cinc`, `csinc`).
+`csetm`, `cinc`, `csinc`). Under `-ffp-contract=fast`, which `-ffast-math`
+implies, a floating multiplication added or subtracted rounds once with its
+user (`fmadd`, `fmsub`, `fnmsub`).
+
+The AArch64 profiles declare the IEEE default floating environment: FPCR
+masks every exception, keeps denormals, and does not substitute the default
+NaN (FPCR.DN clear). Code that runs with traps or flushing needs a profile
+that declares them ([models.md](models.md#profiles)); under one, an
+operation that may trap stays where the source executes it. The relational
+operators compile to `fcmpe`, which raises the invalid-operation exception
+for every NaN; `==`, `!=`, and the truth value of a floating operand use
+`fcmp`, which raises it only for a signaling NaN. An invalid operation
+produces the positive quiet NaN 0x7fc00000 for `f32` and
+0x7ff8000000000000 for `f64`. An operation or conversion with a NaN operand
+produces that NaN, quieted, with its sign and the leading bits of its
+payload; of two NaN operands, the first signaling one, otherwise the first
+one, so `+` and `*`, whose operands the compiler may swap, give either one.
+Compile-time evaluation produces the same NaNs. Unary `-`, `$::fabs`, and
+`$::copysign` change only the sign bit (`fneg`, `fabs`, and for
+`$::copysign` a `tst` of the sign and `fcsel`), and `$::sqrt` is `fsqrt`.
+`$::fmin` and `$::fmax` are `fcmp`, `fccmp`, and `fcsel`, which keep the
+chosen operand's bits; under a profile that traps the invalid-operation
+exception, two `fcmp` and two `fcsel`; with `-ffinite-math-only` and
+`-fno-signed-zeros`, which `-ffast-math` gives, `fminnm` and `fmaxnm`.
 
 A function with frame storage or calls keeps a frame record (`stp x29, x30`
 and `mov x29, sp`) and a 16-byte aligned stack, and saves the registers that
 its ABI preserves and its code changes, such as `x19` and `x20` when it
-passes a seventeenth and eighteenth argument under `x`. `-funwind-tables`
+passes a seventeenth and eighteenth argument under `x`, and `d8`–`d15` when
+floating values live across calls in them. `-funwind-tables`
 and `-g` describe its frame with CFI, and `-g` also gives line rows and the
 frame slots of local objects. `-ffunction-sections`, `-fdata-sections`,
 `[[section]]`, `[[weak]]`, and `[[visibility]]` apply as on the other ELF
 targets.
 
-`-fregister-allocation` assigns integer values to general registers, with
-spill homes and reloads when needed. With allocation disabled, values use
+`-fregister-allocation` assigns integer values to general registers and
+floating values to SIMD and floating-point registers, with spill homes and
+reloads when needed. With allocation disabled, values use
 frame homes and short-lived register temporaries. An indirect call uses an
 allocated general register. A frame slot that a load or store cannot reach
 from `sp` is reached through `x16`; reserving `x16` diagnoses an access that
@@ -941,8 +979,8 @@ MMU off. With `-mno-strict-align` (the default), scalar accesses may use
 unaligned loads and stores and require memory that permits them.
 
 `cc` reports the following with an error at their source location instead:
-floating-point values and conversions, so also records whose ABI pieces go
-in SIMD and floating-point registers, vectors,
+`f80` and `f128` values, floating-point values without the `fp` extension
+(`-mno-fp`), vectors,
 `[[naked]]` functions, manual register locations of parameters and results,
 variable-length arrays, atomics wider than 64 bits, thread-local objects, `$::patch`
 values, machine instruction built-ins (`$::_name`), and a `[[musttail]]` call

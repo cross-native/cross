@@ -51,8 +51,13 @@ inline constexpr std::uint32_t first_vector = 32;
 inline constexpr std::uint32_t flags = 64;
 inline constexpr std::uint32_t zero_register = 65;
 
-// A general register, sp, or the zero register as a value of `bits`.
+// A general register, sp, the zero register, or a SIMD and floating-point
+// register as a value of `bits`.
 [[nodiscard]] machine::Register gpr(std::uint32_t number, unsigned bits);
+// Whether `number` is one of the SIMD and floating-point registers v0-v31.
+[[nodiscard]] constexpr bool vector_register(std::uint32_t number) {
+    return number >= first_vector && number < flags;
+}
 [[nodiscard]] machine::Register flags_register();
 // The storage a model register name gives: x0-x30 and their w views, sp,
 // the views of v0-v31, and nzcv; none for other names.

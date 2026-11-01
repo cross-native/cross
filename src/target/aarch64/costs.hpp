@@ -40,10 +40,15 @@ inline std::vector<InstructionCostId> bit_operation_instructions(
     return {};
 }
 
-// csel chooses between integers of at most 64 bits without a branch.
-inline std::vector<InstructionCostId> select_instructions(const Subtarget&,
+// csel chooses between integers of at most 64 bits without a branch, and
+// fcsel between f32 or f64 values.
+inline std::vector<InstructionCostId> select_instructions(const Subtarget& subtarget,
                                                           const SelectCostQuery& query) {
-    if (query.floating || query.bits == 0 || query.bits > 64) return {};
+    if (query.bits == 0 || query.bits > 64) return {};
+    if (query.floating) {
+        if ((query.bits != 32 && query.bits != 64) || !subtarget.has_feature("fp")) return {};
+        return {Instruction::Fcsel};
+    }
     return {Instruction::Csel};
 }
 

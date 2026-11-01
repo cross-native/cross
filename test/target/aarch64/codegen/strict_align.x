@@ -41,6 +41,21 @@ volatile struct packed_values globals[3] = {};
 
 [[noinline]] static struct packed_values copy(in struct packed_values p) { return p; }
 
+// Floating members gather their bytes in general registers.
+[[packed]] struct packed_floats {
+    u8 guard;
+    f32 single;
+    f64 double;
+};
+volatile struct packed_floats floats = {};
+[[noinline]] static void write_floats(in volatile struct packed_floats *p, in f32 s, in f64 d) {
+    p->single = s;
+    p->double = d;
+}
+[[noinline]] static f64 read_floats(in const volatile struct packed_floats *p) {
+    return (f64)p->single + p->double;
+}
+
 global u32 test_main() {
     for (u32 i = 0u32; i < 3u32; ++i) {
         write(&globals[i], 0x8123456789abcdefu64 + i);
@@ -60,5 +75,8 @@ global u32 test_main() {
     word_write((word_u64 *)&buffer[20], 0x8877665544332211u64);
     if (word_read((const word_u64 *)&buffer[20]) != 0x8877665544332211u64) return 6u32;
     if (buffer[18] != 0xa5u8 || buffer[19] != 0xa5u8 || buffer[28] != 0xa5u8) return 7u32;
+    floats.guard = 0x5au8;
+    write_floats(&floats, 1.5f32, -2.25);
+    if (read_floats(&floats) != -0.75 || floats.guard != 0x5au8) return 8u32;
     return 0u32;
 }

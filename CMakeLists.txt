@@ -3918,6 +3918,128 @@ if(BUILD_TESTING)
         set_tests_properties(cross_aarch64_codegen_promotion_${runtime_level} PROPERTIES
             LABELS "check.runtime;arch.aarch64;backend.native;feature.codegen;feature.abi;feature.model;feature.interop;endian.little;opt.${runtime_level}")
     endforeach()
+    # Scalar floating point: arithmetic, comparisons, conversions, constants,
+    # memory, allocation, and calls under both ABIs at every preset, in the
+    # variants, and with four allocatable SIMD and floating-point registers;
+    # calls to and from Clang-compiled C; ABI models that place floating
+    # values in general and unusual SIMD registers, against an assembly
+    # probe; the shared floating intrinsic and NaN tests; fused multiply-adds
+    # with and without contraction; and the forms in the assembly.
+    foreach(floating_variant O0 Og O1 O2 O3 Os Oz pic linux unwind few)
+        set(floating_level -O2)
+        set(floating_target aarch64-none-elf)
+        set(floating_flags "")
+        set(floating_labels "opt.O2")
+        if(floating_variant MATCHES "^O")
+            set(floating_level -${floating_variant})
+            set(floating_labels "opt.${floating_variant}")
+        elseif(floating_variant STREQUAL "pic")
+            set(floating_flags "-fpic")
+            set(floating_labels "opt.O2;feature.pic")
+        elseif(floating_variant STREQUAL "linux")
+            set(floating_target aarch64-unknown-linux-gnu)
+        elseif(floating_variant STREQUAL "unwind")
+            set(floating_flags "-funwind-tables -g -ffunction-sections -fdata-sections")
+            set(floating_labels "opt.O2;feature.debug;feature.object")
+        else()
+            set(floating_flags "--model=${aarch64_codegen}/floating_abi.xm -mprofile=fp-few -fcheck-machine-writes")
+            set(floating_labels "opt.O2;feature.register-allocation;feature.model")
+        endif()
+        add_test(NAME cross_aarch64_codegen_floating_${floating_variant}
+            COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc>
+                    -DAS=$<TARGET_FILE:cross_as>
+                    -DLD=$<TARGET_FILE:cross_ld>
+                    -DSOURCE=${aarch64_codegen}/floating.x
+                    -DOPT_LEVEL=${floating_level}
+                    -DTARGET=${floating_target}
+                    "-DFLAGS=${floating_flags}"
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/floating-${floating_variant}
+                    -P "${aarch64_codegen}/runtime.cmake")
+        set_tests_properties(cross_aarch64_codegen_floating_${floating_variant} PROPERTIES
+            LABELS "check.runtime;arch.aarch64;backend.native;feature.codegen;feature.floating;feature.abi;feature.records;endian.little;${floating_labels}")
+    endforeach()
+    foreach(runtime_level O0 O2)
+        add_test(NAME cross_aarch64_codegen_floating_interop_${runtime_level}
+            COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc>
+                    -DAS=$<TARGET_FILE:cross_as>
+                    -DLD=$<TARGET_FILE:cross_ld>
+                    -DSOURCE=${aarch64_codegen}/floating_interop.x
+                    -DC_SOURCE=${aarch64_codegen}/floating_interop.c
+                    -DCLANG=${CROSS_TEST_CLANG}
+                    -DOPT_LEVEL=-${runtime_level}
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/floating-interop-${runtime_level}
+                    -P "${aarch64_codegen}/runtime.cmake")
+        set_tests_properties(cross_aarch64_codegen_floating_interop_${runtime_level} PROPERTIES
+            LABELS "check.runtime;arch.aarch64;backend.native;feature.codegen;feature.floating;feature.abi;feature.interop;feature.records;endian.little;opt.${runtime_level}")
+        add_test(NAME cross_aarch64_codegen_floating_abi_${runtime_level}
+            COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc>
+                    -DAS=$<TARGET_FILE:cross_as>
+                    -DLD=$<TARGET_FILE:cross_ld>
+                    -DSOURCE=${aarch64_codegen}/floating_abi.x
+                    -DOPT_LEVEL=-${runtime_level}
+                    "-DFLAGS=--model=${aarch64_codegen}/floating_abi.xm"
+                    -DEXTRA_ASSEMBLY=${aarch64_codegen}/floating_abi_probe.s
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/floating-abi-${runtime_level}
+                    -P "${aarch64_codegen}/runtime.cmake")
+        set_tests_properties(cross_aarch64_codegen_floating_abi_${runtime_level} PROPERTIES
+            LABELS "check.runtime;arch.aarch64;backend.native;feature.codegen;feature.floating;feature.abi;feature.model;feature.frame;endian.little;opt.${runtime_level}")
+        foreach(shared_case floating_intrinsics nan_runtime)
+            if(shared_case STREQUAL "floating_intrinsics")
+                set(shared_source ${CMAKE_SOURCE_DIR}/test/language/semantics/floating_intrinsics.x)
+                set(shared_labels "feature.intrinsics;feature.evaluation")
+            else()
+                set(shared_source ${CMAKE_SOURCE_DIR}/test/middle/floating_environment/nan_runtime.x)
+                set(shared_labels "feature.evaluation;frontend")
+            endif()
+            string(REPLACE "_" "-" shared_name "${shared_case}")
+            add_test(NAME cross_aarch64_codegen_${shared_case}_${runtime_level}
+                COMMAND "${CMAKE_COMMAND}"
+                        -DCC=$<TARGET_FILE:cross_cc>
+                        -DAS=$<TARGET_FILE:cross_as>
+                        -DLD=$<TARGET_FILE:cross_ld>
+                        "-DSOURCE=${shared_source};${aarch64_codegen}/entry_unsigned.x"
+                        -DOPT_LEVEL=-${runtime_level}
+                        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/${shared_name}-${runtime_level}
+                        -P "${aarch64_codegen}/runtime.cmake")
+            set_tests_properties(cross_aarch64_codegen_${shared_case}_${runtime_level} PROPERTIES
+                LABELS "check.runtime;arch.aarch64;backend.native;feature.codegen;feature.floating;${shared_labels};endian.little;opt.${runtime_level}")
+        endforeach()
+    endforeach()
+    foreach(contract_variant O2-fast Og-fast O2 O0-fast)
+        string(REGEX MATCH "^O[0-9g]" contract_level "${contract_variant}")
+        set(contract_flags "")
+        if(contract_variant MATCHES "-fast$")
+            set(contract_flags "-ffp-contract=fast")
+            if(NOT contract_level STREQUAL "O0")
+                string(APPEND contract_flags " -DFUSED")
+            endif()
+        endif()
+        add_test(NAME cross_aarch64_codegen_floating_contract_${contract_variant}
+            COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc>
+                    -DAS=$<TARGET_FILE:cross_as>
+                    -DLD=$<TARGET_FILE:cross_ld>
+                    -DSOURCE=${aarch64_codegen}/floating_contract.x
+                    -DOPT_LEVEL=-${contract_level}
+                    "-DFLAGS=${contract_flags}"
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/floating-contract-${contract_variant}
+                    -P "${aarch64_codegen}/runtime.cmake")
+        set_tests_properties(cross_aarch64_codegen_floating_contract_${contract_variant} PROPERTIES
+            LABELS "check.runtime;arch.aarch64;backend.native;feature.codegen;feature.floating;feature.optimization;endian.little;opt.${contract_level}")
+    endforeach()
+    add_test(NAME cross_aarch64_codegen_floating_forms
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DAS=$<TARGET_FILE:cross_as>
+                -DSOURCE=${aarch64_codegen}/floating_forms.x
+                -DMODEL=${CMAKE_SOURCE_DIR}/test/middle/floating_environment/environments.xm
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/floating-forms
+                -P "${aarch64_codegen}/floating_forms.cmake")
+    set_tests_properties(cross_aarch64_codegen_floating_forms PROPERTIES
+        LABELS "check.compile;arch.aarch64;backend.native;feature.codegen;feature.floating;feature.optimization;feature.model;feature.assembler;feature.debug;opt.O0;opt.O2")
     foreach(ra_variant O0 O2 few)
         set(ra_flags "")
         set(ra_level -${ra_variant})

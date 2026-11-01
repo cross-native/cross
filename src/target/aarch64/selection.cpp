@@ -7,6 +7,7 @@
 #include "target/aarch64/abi.hpp"
 #include "target/aarch64/atomic.hpp"
 #include "target/aarch64/machine.hpp"
+#include "target/operand_encoders.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -102,6 +103,33 @@ bool signed_condition(Condition condition) {
            condition == Condition::Gt || condition == Condition::Ge;
 }
 
+// The condition after fcmp that holds where a floating comparison does: eq,
+// mi, ls, gt, and ge are false for unordered operands and ne is true, and
+// each one's inversion holds exactly where it does not.
+std::optional<Condition> floating_condition(mir::BinaryOperation operation) {
+    using mir::BinaryOperation;
+    switch (operation) {
+    case BinaryOperation::Equal: return Condition::Eq;
+    case BinaryOperation::NotEqual: return Condition::Ne;
+    case BinaryOperation::SignedLess: return Condition::Mi;
+    case BinaryOperation::SignedLessEqual: return Condition::Ls;
+    case BinaryOperation::SignedGreater: return Condition::Gt;
+    case BinaryOperation::SignedGreaterEqual: return Condition::Ge;
+    default: return std::nullopt;
+    }
+}
+
+// The floating condition that holds with the operands exchanged.
+Condition floating_swapped(Condition condition) {
+    switch (condition) {
+    case Condition::Mi: return Condition::Gt;
+    case Condition::Gt: return Condition::Mi;
+    case Condition::Ls: return Condition::Ge;
+    case Condition::Ge: return Condition::Ls;
+    default: return condition;
+    }
+}
+
 // Whether an immediate offset fits a load or store of `bytes`: scaled and
 // unsigned, or unscaled from -256 to 255.
 bool encodable_offset(std::int64_t offset, unsigned bytes) {
@@ -166,6 +194,7 @@ public:
         value_blocks_.clear();
         captures_.clear();
         wide_.clear();
+        floating_bits_.clear();
         aggregates_.clear();
         result_addresses_.clear();
         entry_addresses_.clear();
@@ -240,16 +269,30 @@ public:
 private:
     // --- Registers and instructions ---
 
-    Register new_register(unsigned bits) {
+    Register new_register(unsigned bits,
+                          machine::VirtualRegisterClass kind = machine::VirtualRegisterClass::Integer) {
         auto& function = result_.function;
         const machine::VirtualRegisterId id{
             static_cast<std::uint32_t>(function.virtual_registers.size())};
         const auto mode = mode_of_bits(bits);
         function.virtual_registers.push_back(mode);
-        function.virtual_register_classes.push_back(machine::VirtualRegisterClass::Integer);
+        function.virtual_register_classes.push_back(kind);
         function.virtual_register_assignments.push_back(std::nullopt);
         function.rematerialized_immediates.push_back(std::nullopt);
         return Register::virtual_register(id, mode);
+    }
+
+    // A register of a SIMD and floating-point register's s or d view.
+    Register new_floating(unsigned bits) {
+        return new_register(bits, machine::VirtualRegisterClass::Floating);
+    }
+
+    // Whether `value` is, or is allocated to, a SIMD and floating-point
+    // register.
+    bool floating_register(Register value) const {
+        if (value.kind == machine::RegisterKind::Physical) return vector_register(value.id);
+        return result_.function.virtual_register_classes[value.id] ==
+               machine::VirtualRegisterClass::Floating;
     }
 
     const mir::ManagedValue& value(mir::ValueId id) const { return source_->values[id.value]; }
@@ -299,12 +342,63 @@ private:
         return to;
     }
 
+    Register compute_floating(Opcode opcode, unsigned bits, std::initializer_list<Register> from,
+                              std::initializer_list<std::uint64_t> immediates = {}) {
+        const auto to = new_floating(bits);
+        define(opcode, to, from, immediates);
+        return to;
+    }
+
     void copy(Register to, Register from) {
+        // A copy of a general register's low bits holds the bits it holds.
+        if (const auto found = floating_bits(from);
+            found && to.kind == machine::RegisterKind::Virtual && to.mode.bits <= from.mode.bits) {
+            floating_bits_.insert_or_assign(to.id, *found);
+        }
         Instruction result;
         result.kind = machine::InstructionKind::Copy;
         result.defs = {to};
         result.uses = {from};
         emit(std::move(result));
+    }
+
+    // The floating register whose low bits `value`, a general register that
+    // fmov or copies of it defined, holds.
+    std::optional<Register> floating_bits(Register value) const {
+        if (value.kind != machine::RegisterKind::Virtual) return std::nullopt;
+        const auto found = floating_bits_.find(value.id);
+        if (found == floating_bits_.end()) return std::nullopt;
+        return found->second;
+    }
+
+    // Moves `from` into `to`: a copy within a register class, fmov between
+    // a general and a floating register. Bits that a general register took
+    // from a floating one go back as a copy of that register.
+    void move(Register to, Register from) {
+        if (floating_register(to) == floating_register(from)) {
+            copy(to, from);
+            return;
+        }
+        if (floating_register(to)) {
+            if (const auto found = floating_bits(from); found && to.mode.bits <= from.mode.bits) {
+                copy(to, *found);
+                return;
+            }
+            define(Opcode::FmovFromGeneral, to, {from});
+            return;
+        }
+        define(Opcode::FmovToGeneral, to, {from});
+        if (to.kind == machine::RegisterKind::Virtual && from.kind == machine::RegisterKind::Virtual) {
+            floating_bits_.insert_or_assign(to.id, from);
+        }
+    }
+
+    // `from` in a general register: itself, or its bits moved there.
+    Register general(Register from) {
+        if (!floating_register(from)) return from;
+        const auto to = new_register(from.mode.bits);
+        move(to, from);
+        return to;
     }
 
     void constant(Register to, std::uint64_t bits_value) {
@@ -349,10 +443,23 @@ private:
                (entry.builtin == BuiltinType::I128 || entry.builtin == BuiltinType::U128);
     }
 
+    // An f32 or f64 value; fptr is f64 on AArch64.
+    bool floating_scalar(hir::TypeId type) const {
+        if (!is_floating(hir_, type)) return false;
+        const auto bits = type_bits(hir_, type);
+        return bits == 32 || bits == 64;
+    }
+
     // Why the backend cannot hold a value of `type`, or empty.
     std::string_view unsupported_type(hir::TypeId type) const {
         if (is_void(hir_, type) || is_general_scalar(hir_, type) || wide_integer(type)) return {};
-        if (is_floating(hir_, type)) return "floating-point values";
+        if (is_floating(hir_, type)) {
+            if (!floating_scalar(type)) return type_bits(hir_, type) == 80 ? "f80 values" : "f128 values";
+            if (!subtarget_.has_feature("fp")) {
+                return "floating-point values without the fp extension";
+            }
+            return {};
+        }
         if (is_vector(hir_, type)) return "vector values";
         if (is_aggregate(hir_, type)) {
             return hir::natural_size(hir_, type, target_) ? std::string_view{}
@@ -410,7 +517,9 @@ private:
                                                    item.location));
                 continue;
             }
-            registers_[item.id.value] = new_register(type_bits(hir_, item.type));
+            registers_[item.id.value] = is_floating(hir_, item.type)
+                                            ? new_floating(type_bits(hir_, item.type))
+                                            : new_register(type_bits(hir_, item.type));
         }
     }
 
@@ -708,7 +817,9 @@ private:
                 value = value ? compute(Opcode::Orr, width, {*value, part}) : part;
             }
             if (value) {
-                copy(to, *value);
+                move(to, *value);
+            } else if (floating_register(to)) {
+                floating_constant(to, 0);
             } else {
                 constant(to, 0);
             }
@@ -888,7 +999,7 @@ private:
             return compare.kind == mir::ValueKind::Binary &&
                    comparison_condition(compare.binary) && uses_[condition.value] == 1 &&
                    block_of(condition) == block && compare.operands.size() == 2 &&
-                   is_general_scalar(hir_, value(compare.operands[0]).type);
+                   compared_type(value(compare.operands[0]).type);
         };
         for (const auto& block : source_->blocks) {
             for (const auto id : block.values) {
@@ -981,11 +1092,23 @@ private:
                            [&](mir::ValueId operand) { return held(operand); });
     }
 
+    // Whether a comparison of values of `type` is one instruction.
+    bool compared_type(hir::TypeId type) const {
+        return is_general_scalar(hir_, type) || floating_scalar(type);
+    }
+
     // Whether `id` is a comparison of scalars that `user` may emit.
     bool compared(mir::ValueId id, const mir::ManagedValue& user) {
         const auto& compare = value(id);
         return compare.kind == mir::ValueKind::Binary && comparison_condition(compare.binary) &&
-               is_general_scalar(hir_, value(compare.operands[0]).type) && foldable(id, user);
+               compared_type(value(compare.operands[0]).type) && foldable(id, user);
+    }
+
+    // Whether an operation reads floating values.
+    bool floating_operands(const mir::ManagedValue& item) const {
+        return std::any_of(item.operands.begin(), item.operands.end(), [&](mir::ValueId operand) {
+            return is_floating(hir_, value(operand).type);
+        });
     }
 
     bool binary_is(mir::ValueId id, mir::BinaryOperation operation) const {
@@ -1143,6 +1266,18 @@ private:
     std::optional<mir::ValueId> folded_operand(const mir::ManagedValue& item) {
         using mir::BinaryOperation;
         if (!registers_[item.id.value]) return std::nullopt;
+        if (floating_operands(item)) {
+            // A product that a fused multiply-add adds or subtracts, where
+            // contraction is permitted.
+            if (item.kind != mir::ValueKind::Binary || !floating_contraction(options_) ||
+                (item.binary != BinaryOperation::Add && item.binary != BinaryOperation::Subtract)) {
+                return std::nullopt;
+            }
+            for (const auto side : {item.operands[1], item.operands[0]}) {
+                if (binary_is(side, BinaryOperation::Multiply) && foldable(side, item)) return side;
+            }
+            return std::nullopt;
+        }
         if (item.kind == mir::ValueKind::Select) {
             for (const auto arm : {item.operands[2], item.operands[1]}) {
                 if (increment_source(arm) && foldable(arm, item)) return arm;
@@ -1224,7 +1359,18 @@ private:
             if (item.kind != mir::ValueKind::Phi && !pending_phi_copies_.empty()) {
                 flush_phi_copies();
             }
+            const auto first = block_->instructions.size();
             lower_value(item);
+            // A floating operation that may raise a trapped exception stays
+            // where the source runs it, even when its result is unused.
+            if (mir::may_trap_floating(item, *source_, hir_, options_.floating_environment)) {
+                for (auto at = first; at < block_->instructions.size(); ++at) {
+                    auto& instruction = block_->instructions[at];
+                    if (instruction.kind == machine::InstructionKind::Target) {
+                        instruction.has_side_effects = true;
+                    }
+                }
+            }
         }
         location_ = block.terminator.location;
         site_ = block.terminator.inline_site;
@@ -1268,7 +1414,7 @@ private:
         switch (item.kind) {
         case ValueKind::Parameter: lower_parameter(item); return;
         case ValueKind::ConstantInteger: constant(reg(item.id), item.integer); return;
-        case ValueKind::ConstantFloating: unsupported(item.location, "floating-point values"); return;
+        case ValueKind::ConstantFloating: floating_constant(reg(item.id), item.integer); return;
         case ValueKind::LabelAddress: lower_label_address(item); return;
         case ValueKind::FunctionAddress:
             symbol_address(reg(item.id),
@@ -1607,6 +1753,13 @@ private:
                     bytes, item.location);
                 load_bytes(reg(item.id), Address::in_slot(slot), bytes,
                            is_signed_integer(hir_, item.type), false);
+            } else if (const auto physical = physical_register(piece->location.reg);
+                       physical && vector_register(*physical)) {
+                // The unit's fmov dies where its reads take the floating
+                // register.
+                const auto unit = new_floating(bits);
+                capture_into(unit, *physical);
+                move(reg(item.id), unit);
             } else if (const auto part = incoming_piece(*piece, bits, item.location)) {
                 copy(reg(item.id), *part);
             }
@@ -1630,18 +1783,9 @@ private:
             const auto bits = std::min<unsigned>(64, std::max<unsigned>(piece.value_bits, 8));
             const auto to = whole ? targets.front() : new_register(bits);
             if (piece.location.kind == LocationKind::Register) {
-                const auto physical = physical_register(piece.location.reg);
-                if (!physical || *physical >= stack_pointer) {
-                    unsupported(item.location, "parameters in SIMD and floating-point registers");
-                    return;
-                }
-                Instruction capture;
-                capture.kind = machine::InstructionKind::Copy;
-                capture.location = location_;
-                capture.inline_site = site_;
-                capture.defs = {to};
-                capture.uses = {gpr(*physical, to.mode.bits)};
-                captures_.push_back(std::move(capture));
+                const auto physical = transport_register(piece.location.reg, item.location);
+                if (!physical) return;
+                capture_into(to, *physical);
             } else {
                 const auto bytes = (to.mode.bits + 7U) / 8U;
                 const auto slot = incoming_slot(
@@ -1655,23 +1799,42 @@ private:
         if (!whole) compose(targets, parts);
     }
 
+    // The register that an ABI location names, if it can carry a value:
+    // x0-x30 or v0-v31.
+    std::optional<std::uint32_t> transport_register(const std::string& name,
+                                                    SourceLocation location) {
+        const auto physical = physical_register(name);
+        if (physical && (*physical < stack_pointer || vector_register(*physical))) return physical;
+        unsupported(location, "ABI locations in registers other than x0-x30 and v0-v31");
+        return std::nullopt;
+    }
+
+    // Captures incoming register `physical` into `to` at entry. A value of
+    // the other register class is captured in a register of the incoming
+    // one and moved to `to` where the capture's user is.
+    void capture_into(Register to, std::uint32_t physical) {
+        auto into = to;
+        if (vector_register(physical) != floating_register(to)) {
+            into = vector_register(physical) ? new_floating(to.mode.bits) : new_register(to.mode.bits);
+        }
+        Instruction capture;
+        capture.kind = machine::InstructionKind::Copy;
+        capture.location = location_;
+        capture.inline_site = site_;
+        capture.defs = {into};
+        capture.uses = {gpr(physical, into.mode.bits)};
+        captures_.push_back(std::move(capture));
+        if (into != to) move(to, into);
+    }
+
     // The register or stack value of an incoming piece, captured at entry.
     std::optional<Register> incoming_piece(const ValuePiece& piece, unsigned bits,
                                            SourceLocation location) {
         const auto to = new_register(bits);
         if (piece.location.kind == LocationKind::Register) {
-            const auto physical = physical_register(piece.location.reg);
-            if (!physical || *physical >= stack_pointer) {
-                unsupported(location, "parameters in SIMD and floating-point registers");
-                return std::nullopt;
-            }
-            Instruction capture;
-            capture.kind = machine::InstructionKind::Copy;
-            capture.location = location_;
-            capture.inline_site = site_;
-            capture.defs = {to};
-            capture.uses = {gpr(*physical, to.mode.bits)};
-            captures_.push_back(std::move(capture));
+            const auto physical = transport_register(piece.location.reg, location);
+            if (!physical) return std::nullopt;
+            capture_into(to, *physical);
             return to;
         }
         const auto bytes = (bits + 7U) / 8U;
@@ -1711,12 +1874,41 @@ private:
                 continue;
             }
             const auto bits = piece.value_bits > 32 ? 64U : 32U;
+            const auto aligned =
+                std::min(result_.function.stack_slots[slot.value].alignment, offset_alignment(offset));
+            // A whole s or d view is stored from its register.
+            if (floating_piece(piece, aligned)) {
+                const auto part = new_floating(bits);
+                capture_into(part, *physical_register(piece.location.reg));
+                store(part, Address::in_slot(slot, offset), bits / 8U);
+                continue;
+            }
             const auto part = incoming_piece(piece, bits, item.location);
             if (!part) return;
-            store_piece(*part, Address::in_slot(slot, offset), piece.value_bits,
-                        std::min(result_.function.stack_slots[slot.value].alignment,
-                                 offset_alignment(offset)));
+            store_piece(*part, Address::in_slot(slot, offset), piece.value_bits, aligned);
         }
+    }
+
+    // Whether `piece` of a record travels in the whole s or d view of a SIMD
+    // and floating-point register and its bytes in memory are `alignment`
+    // aligned, so that one ldr or str of that view moves them.
+    static bool floating_piece(const ValuePiece& piece, unsigned alignment) {
+        if (piece.location.kind != LocationKind::Register) return false;
+        const auto physical = physical_register(piece.location.reg);
+        return physical && vector_register(*physical) &&
+               (piece.value_bits == 32 || piece.value_bits == 64) &&
+               alignment >= piece.value_bits / 8U;
+    }
+
+    // The bits of `piece` of a record at `address`, which is `alignment`
+    // aligned: in a floating register for a floating piece, otherwise in a
+    // general register.
+    Register load_transported(const Address& address, const ValuePiece& piece,
+                              unsigned alignment) {
+        if (!floating_piece(piece, alignment)) return load_piece(address, piece.value_bits, alignment);
+        const auto to = new_floating(piece.value_bits);
+        load_bytes(to, address, piece.value_bits / 8U, false, false);
+        return to;
     }
 
     void lower_label_address(const mir::ManagedValue& item) {
@@ -1913,6 +2105,11 @@ private:
         const auto alignment = access_alignment(item, item.type);
         if (resolved_bool(options_, "m.strict-align") && alignment < bytes) {
             auto from = load_piece(address, bytes * 8U, alignment, item.is_volatile_access);
+            // A floating value's bytes gather in a general register first.
+            if (floating_register(to)) {
+                move(to, to.mode.bits < 64 ? compute(Opcode::Uxtw, 32, {from}) : from);
+                return;
+            }
             from = extend(from, bytes * 8U, is_signed_integer(hir_, item.type), to.mode.bits);
             if (to.mode.bits < 64) {
                 define(to.mode.bits <= 8 ? Opcode::Uxtb : to.mode.bits <= 16 ? Opcode::Uxth : Opcode::Uxtw,
@@ -1942,6 +2139,11 @@ private:
 
     void store(Register data, const Address& address, unsigned bytes, unsigned alignment = 16) {
         if (resolved_bool(options_, "m.strict-align") && alignment < bytes) {
+            if (floating_register(data)) {
+                const auto bits = new_register(data.mode.bits);
+                move(bits, data);
+                data = bits;
+            }
             store_piece(data, address, bytes * 8U, alignment);
             return;
         }
@@ -1964,6 +2166,18 @@ private:
         const auto operand = item.operands.front();
         const auto from = reg(operand);
         const auto to = reg(item.id);
+        if (floating_operands(item)) {
+            if (item.unary == mir::UnaryOperation::Negate) {
+                define(Opcode::Fneg, to, {from});
+                return;
+            }
+            // The truth value of a floating operand is its quiet comparison
+            // with zero.
+            flag_instruction(Opcode::FcmpZero, {from});
+            define(Opcode::Cset, to, {}, {static_cast<std::uint64_t>(Condition::Eq)})
+                .uses.push_back(flags_register());
+            return;
+        }
         switch (item.unary) {
         case mir::UnaryOperation::Negate:
             // The negation of a comparison's zero extension.
@@ -2040,6 +2254,7 @@ private:
     // Emits the comparison and returns the condition that is true when it
     // holds.
     Condition emit_comparison(const mir::ManagedValue& compare) {
+        if (floating_operands(compare)) return emit_floating_comparison(compare);
         auto condition = *comparison_condition(compare.binary);
         auto left = compare.operands[0];
         auto right = compare.operands[1];
@@ -2100,6 +2315,10 @@ private:
     void lower_binary(const mir::ManagedValue& item) {
         using mir::BinaryOperation;
         const auto to = reg(item.id);
+        if (floating_operands(item) && !comparison_condition(item.binary)) {
+            lower_floating_binary(item);
+            return;
+        }
         if (comparison_condition(item.binary)) {
             const auto holds = emit_comparison(item);
             define(Opcode::Cset, to, {}, {static_cast<std::uint64_t>(holds)})
@@ -2281,8 +2500,20 @@ private:
             return;
         }
         case CastOperation::Truncate:
-        case CastOperation::Reinterpret: copy(to, from); return;
-        default: unsupported(item.location, "floating-point conversions"); return;
+        case CastOperation::Reinterpret: move(to, from); return;
+        case CastOperation::FloatExtend:
+        case CastOperation::FloatTruncate: define(Opcode::Fcvt, to, {from}); return;
+        // Narrow integers convert from their extension to 32 bits.
+        case CastOperation::SignedIntegerToFloat:
+            define(Opcode::Scvtf, to, {extend(from, from_bits, true)});
+            return;
+        case CastOperation::UnsignedIntegerToFloat:
+            define(Opcode::Ucvtf, to, {extend(from, from_bits, false)});
+            return;
+        // Out of range, the result is undefined, and fcvtzs and fcvtzu
+        // saturate; a narrow result's bits above it are unspecified.
+        case CastOperation::FloatToSignedInteger: define(Opcode::Fcvtzs, to, {from}); return;
+        case CastOperation::FloatToUnsignedInteger: define(Opcode::Fcvtzu, to, {from}); return;
         }
     }
 
@@ -2297,6 +2528,12 @@ private:
         const auto to = reg(item.id);
         const auto truth = item.operands[1];
         const auto falsity = item.operands[2];
+        if (floating_register(to)) {
+            define(Opcode::Fcsel, to, {reg(truth), reg(falsity)},
+                   {static_cast<std::uint64_t>(condition)})
+                .uses.push_back(flags_register());
+            return;
+        }
         const auto conditional = [&](Opcode opcode, Condition when,
                                      std::initializer_list<Register> from) {
             define(opcode, to, from, {static_cast<std::uint64_t>(when)})
@@ -2367,12 +2604,142 @@ private:
                    {reg(operand)});
             return;
         }
-        default:
-            unsupported(item.location, mir::floating_intrinsic_operation(item.intrinsic)
-                                           ? "floating-point intrinsics"
-                                           : "this intrinsic");
+        case IntrinsicOperation::Sqrt:
+            define(Opcode::Fsqrt, reg(item.id), {reg(item.operands.front())});
+            return;
+        case IntrinsicOperation::Fabs:
+            define(Opcode::Fabs, reg(item.id), {reg(item.operands.front())});
+            return;
+        case IntrinsicOperation::Copysign: {
+            // x's magnitude, negated where y's sign bit is set; fabs, fneg,
+            // and fcsel copy NaNs unchanged and raise nothing.
+            const auto bits = bits_of(item.id);
+            const auto sign = general(reg(item.operands[1]));
+            flag_instruction(Opcode::TstImmediate, {sign}, std::uint64_t{1} << (bits - 1U));
+            const auto magnitude = compute_floating(Opcode::Fabs, bits, {reg(item.operands[0])});
+            const auto negative = compute_floating(Opcode::Fneg, bits, {magnitude});
+            define(Opcode::Fcsel, reg(item.id), {negative, magnitude},
+                   {static_cast<std::uint64_t>(Condition::Ne)})
+                .uses.push_back(flags_register());
             return;
         }
+        case IntrinsicOperation::Fmin:
+        case IntrinsicOperation::Fmax: lower_min_max(item); return;
+        default: unsupported(item.location, "this intrinsic"); return;
+        }
+    }
+
+    // --- Floating point ---
+
+    // minNum and maxNum: y where x is a NaN or y orders strictly beyond x,
+    // otherwise x, so equal operands such as zeros of opposite sign yield x
+    // and the bits of the operand chosen are kept. fminnm and fmaxnm order
+    // -0 below +0 and quiet a signaling NaN, so they serve only without
+    // NaNs and signed zeros.
+    void lower_min_max(const mir::ManagedValue& item) {
+        const bool minimum = item.intrinsic == mir::IntrinsicOperation::Fmin;
+        const auto x = reg(item.operands[0]);
+        const auto y = reg(item.operands[1]);
+        const auto to = reg(item.id);
+        if (options_.finite_math_only && !options_.signed_zeros) {
+            define(minimum ? Opcode::Fminnm : Opcode::Fmaxnm, to, {x, y});
+            return;
+        }
+        const auto beyond = static_cast<std::uint64_t>(minimum ? Condition::Mi : Condition::Gt);
+        if ((options_.floating_environment.traps &
+             floating::exception_set(floating::Exception::Invalid)) != 0) {
+            // A signaling NaN raises invalid whichever operand it is, which
+            // fcmp y, x does; fcmp x, x then finds a NaN x.
+            flag_instruction(Opcode::Fcmp, {y, x});
+            const auto ordered = new_floating(bits_of(item.id));
+            define(Opcode::Fcsel, ordered, {y, x}, {beyond}).uses.push_back(flags_register());
+            flag_instruction(Opcode::Fcmp, {x, x});
+            define(Opcode::Fcsel, to, {y, ordered}, {static_cast<std::uint64_t>(Condition::Vs)})
+                .uses.push_back(flags_register());
+            return;
+        }
+        // fcmp x, x finds a NaN x; fccmp then compares y with x, or sets
+        // the flags so that `beyond` holds.
+        flag_instruction(Opcode::Fcmp, {x, x});
+        auto compare = target(Opcode::Fccmp);
+        compare.operands = {register_operand(y), register_operand(x),
+                            immediate_operand(minimum ? 8U : 0U),
+                            immediate_operand(static_cast<std::uint64_t>(Condition::Vc))};
+        compare.uses = {y, x, flags_register()};
+        compare.defs = {flags_register()};
+        emit(std::move(compare));
+        define(Opcode::Fcsel, to, {y, x}, {beyond}).uses.push_back(flags_register());
+    }
+
+    // Whether `id` is the floating constant +0.0 or -0.0.
+    bool zero_constant(mir::ValueId id) const {
+        const auto& source = value(id);
+        return source.kind == mir::ValueKind::ConstantFloating &&
+               (source.integer & low_mask(bits_of(id) - 1U)) == 0;
+    }
+
+    // Puts the floating constant with `bits_value` in `to`: fmov of an 8-bit
+    // immediate or, for +0.0, of the zero register; otherwise fmov of its
+    // bits from a general register.
+    void floating_constant(Register to, std::uint64_t bits_value) {
+        const auto bits = to.mode.bits;
+        bits_value &= low_mask(bits);
+        const double number =
+            bits == 32 ? static_cast<double>(std::bit_cast<float>(static_cast<std::uint32_t>(bits_value)))
+                       : std::bit_cast<double>(bits_value);
+        if (bits_value == 0 || encoders::fp8(number)) {
+            define(Opcode::FmovImmediate, to, {}, {bits_value});
+            return;
+        }
+        define(Opcode::FmovFromGeneral, to, {constant(bits, bits_value)});
+    }
+
+    // Emits fcmp, or for a relational operator fcmpe, which also signals a
+    // quiet NaN, and returns the condition that holds when the comparison
+    // does.
+    Condition emit_floating_comparison(const mir::ManagedValue& compare) {
+        auto condition = *floating_condition(compare.binary);
+        const bool quiet = condition == Condition::Eq || condition == Condition::Ne;
+        auto left = compare.operands[0];
+        auto right = compare.operands[1];
+        if (zero_constant(left) && !zero_constant(right)) {
+            std::swap(left, right);
+            condition = floating_swapped(condition);
+        }
+        if (zero_constant(right)) {
+            flag_instruction(quiet ? Opcode::FcmpZero : Opcode::FcmpeZero, {reg(left)});
+        } else {
+            flag_instruction(quiet ? Opcode::Fcmp : Opcode::Fcmpe, {reg(left), reg(right)});
+        }
+        return condition;
+    }
+
+    void lower_floating_binary(const mir::ManagedValue& item) {
+        using mir::BinaryOperation;
+        const auto to = reg(item.id);
+        const auto left = item.operands[0];
+        const auto right = item.operands[1];
+        // A product that the instruction adds or subtracts, rounding once:
+        // fmadd adds it, fmsub subtracts it, and fnmsub subtracts from it.
+        for (const auto side : {right, left}) {
+            if (!folded_.contains(side.value)) continue;
+            const auto& product = value(side);
+            const auto other = side == right ? left : right;
+            const auto opcode = item.binary == BinaryOperation::Add ? Opcode::Fmadd
+                                : side == right                     ? Opcode::Fmsub
+                                                                    : Opcode::Fnmsub;
+            define(opcode, to, {reg(product.operands[0]), reg(product.operands[1]), reg(other)});
+            return;
+        }
+        Opcode opcode{};
+        switch (item.binary) {
+        case BinaryOperation::Add: opcode = Opcode::Fadd; break;
+        case BinaryOperation::Subtract: opcode = Opcode::Fsub; break;
+        case BinaryOperation::Multiply: opcode = Opcode::Fmul; break;
+        case BinaryOperation::SignedDivide: opcode = Opcode::Fdiv; break;
+        default: unsupported(item.location, "this floating-point operation"); return;
+        }
+        define(opcode, to, {reg(left), reg(right)});
     }
 
     // --- Calls ---
@@ -2440,9 +2807,9 @@ private:
                                     offset_alignment(piece.location.stack_offset)));
                 continue;
             }
-            placements.push_back({load_piece(Address::in_slot(slot, offset), piece.value_bits,
-                                             offset_alignment(offset)),
-                                  &piece});
+            placements.push_back(
+                {load_transported(Address::in_slot(slot, offset), piece, offset_alignment(offset)),
+                 &piece});
         }
         return true;
     }
@@ -2464,7 +2831,7 @@ private:
     // `from` with the carrier bits above an ABI piece filled as it promotes
     // them.
     Register promote(Register from, const ValuePiece& piece) {
-        if (piece.promotion == AbiExtensionKind::None) return from;
+        if (piece.promotion == AbiExtensionKind::None || floating_register(from)) return from;
         return extend(from, piece.value_bits, piece.promotion == AbiExtensionKind::Sign,
                       piece.carrier_bits);
     }
@@ -2473,7 +2840,10 @@ private:
     // the ABI piece requires.
     Register extend_for_piece(Register from, const ValuePiece& piece) {
         from = promote(from, piece);
-        if (piece.extension == AbiExtensionKind::None || piece.carrier_bits >= 64) return from;
+        if (piece.extension == AbiExtensionKind::None || piece.carrier_bits >= 64 ||
+            floating_register(from)) {
+            return from;
+        }
         return extend(from, piece.carrier_bits, piece.extension == AbiExtensionKind::Sign, 64);
     }
 
@@ -2531,6 +2901,8 @@ private:
             std::vector<Register> parts;
             if (argument.value) {
                 parts = chunks(*argument.value);
+                // A floating value that the ABI splits travels as its bits.
+                if (assignment.pieces.size() != 1) parts.front() = general(parts.front());
             } else if (argument.cell) {
                 const auto address = new_register(64);
                 auto instruction = target(Opcode::StackAddress);
@@ -2630,11 +3002,8 @@ private:
         }
         for (const auto& placement : placements) {
             if (placement.piece->location.kind != LocationKind::Register) continue;
-            const auto physical = physical_register(placement.piece->location.reg);
-            if (!physical || *physical >= stack_pointer) {
-                unsupported(item.location, "arguments in SIMD and floating-point registers");
-                return;
-            }
+            const auto physical = transport_register(placement.piece->location.reg, item.location);
+            if (!physical) return;
             // The epilogue before a tail transfer restores the registers
             // the function's own ABI preserves.
             if (item.must_tail &&
@@ -2648,11 +3017,7 @@ private:
                 return;
             }
             const auto destination = gpr(*physical, placement.source.mode.bits);
-            Instruction place;
-            place.kind = machine::InstructionKind::Copy;
-            place.defs = {destination};
-            place.uses = {placement.source};
-            emit(std::move(place));
+            move(destination, placement.source);
             call.uses.push_back(destination);
         }
         for (const auto& [destination, source] : implicit) {
@@ -2679,14 +3044,12 @@ private:
         } else if (has_result(item) && held(item.id) && !item.must_tail) {
             const auto bits = aggregate_result ? 64U : chunks(item.id).front().mode.bits;
             for (const auto& piece : layout.results.front().pieces) {
-                const auto physical = piece.location.kind == LocationKind::Register
-                                          ? physical_register(piece.location.reg)
-                                          : std::nullopt;
-                if (!physical || *physical >= stack_pointer) {
-                    unsupported(item.location,
-                                "results in SIMD and floating-point registers or memory");
+                if (piece.location.kind != LocationKind::Register) {
+                    unsupported(item.location, "results that the ABI returns in memory");
                     return;
                 }
+                const auto physical = transport_register(piece.location.reg, item.location);
+                if (!physical) return;
                 const auto view = gpr(*physical, std::min<unsigned>(bits, 64));
                 call.defs.push_back(view);
                 results.emplace_back(view, &piece);
@@ -2717,9 +3080,15 @@ private:
         if (aggregate_result) {
             const auto slot = aggregates_.at(item.id.value);
             for (const auto& [physical, piece] : results) {
-                const auto part = new_register(64);
-                copy(part, gpr(physical.id, 64));
                 const auto offset = piece->value_bit_offset / 8U;
+                if (floating_piece(*piece, offset_alignment(offset))) {
+                    const auto part = new_floating(piece->value_bits);
+                    copy(part, gpr(physical.id, piece->value_bits));
+                    store(part, Address::in_slot(slot, offset), piece->value_bits / 8U);
+                    continue;
+                }
+                const auto part = new_register(64);
+                move(part, gpr(physical.id, 64));
                 store_piece(part, Address::in_slot(slot, offset), piece->value_bits,
                             offset_alignment(offset));
             }
@@ -2728,13 +3097,13 @@ private:
         const auto targets = chunks(item.id);
         if (targets.size() == 1 && results.size() == 1 &&
             results.front().second->value_bit_offset == 0) {
-            copy(targets.front(), results.front().first);
+            move(targets.front(), results.front().first);
             return;
         }
         std::vector<std::pair<Register, const ValuePiece*>> parts;
         for (const auto& [physical, piece] : results) {
             const auto part = new_register(64);
-            copy(part, gpr(physical.id, 64));
+            move(part, gpr(physical.id, 64));
             parts.emplace_back(part, piece);
         }
         compose(targets, parts);
@@ -2771,26 +3140,20 @@ private:
         }
         std::vector<std::pair<Register, std::uint32_t>> placed;
         for (const auto& piece : assignment.pieces) {
-            const auto physical = piece.location.kind == LocationKind::Register
-                                      ? physical_register(piece.location.reg)
-                                      : std::nullopt;
-            if (!physical || *physical >= stack_pointer) {
-                unsupported(terminator.location,
-                            "results in SIMD and floating-point registers or memory");
+            if (piece.location.kind != LocationKind::Register) {
+                unsupported(terminator.location, "results that the ABI returns in memory");
                 return false;
             }
+            const auto physical = transport_register(piece.location.reg, terminator.location);
+            if (!physical) return false;
             const auto offset = piece.value_bit_offset / 8U;
-            placed.emplace_back(load_piece(Address::in_slot(slot, offset), piece.value_bits,
-                                           offset_alignment(offset)),
-                                *physical);
+            placed.emplace_back(
+                load_transported(Address::in_slot(slot, offset), piece, offset_alignment(offset)),
+                *physical);
         }
         for (const auto& [source, physical] : placed) {
-            const auto destination = gpr(physical, 64);
-            Instruction place;
-            place.kind = machine::InstructionKind::Copy;
-            place.defs = {destination};
-            place.uses = {source};
-            emit(std::move(place));
+            const auto destination = gpr(physical, source.mode.bits);
+            move(destination, source);
             result.uses.push_back(destination);
         }
         return true;
@@ -2810,17 +3173,19 @@ private:
                     unsupported(terminator.location, "results that the ABI returns in memory");
                     return;
                 }
-                const auto parts = chunks(*terminator.value);
+                auto parts = chunks(*terminator.value);
+                // A floating value that the ABI splits travels as its bits.
+                if (layout_->results.front().pieces.size() != 1) {
+                    parts.front() = general(parts.front());
+                }
                 std::vector<std::pair<Register, std::uint32_t>> placed;
                 for (const auto& piece : layout_->results.front().pieces) {
-                    const auto physical = piece.location.kind == LocationKind::Register
-                                              ? physical_register(piece.location.reg)
-                                              : std::nullopt;
-                    if (!physical || *physical >= stack_pointer) {
-                        unsupported(terminator.location,
-                                    "results in SIMD and floating-point registers or memory");
+                    if (piece.location.kind != LocationKind::Register) {
+                        unsupported(terminator.location, "results that the ABI returns in memory");
                         return;
                     }
+                    const auto physical = transport_register(piece.location.reg, terminator.location);
+                    if (!physical) return;
                     const auto source = piece_of(parts, piece);
                     if (!source) {
                         unsupported(terminator.location, "ABI pieces that straddle 64-bit halves");
@@ -2830,11 +3195,7 @@ private:
                 }
                 for (const auto& [source, physical] : placed) {
                     const auto destination = gpr(physical, source.mode.bits);
-                    Instruction place;
-                    place.kind = machine::InstructionKind::Copy;
-                    place.defs = {destination};
-                    place.uses = {source};
-                    emit(std::move(place));
+                    move(destination, source);
                     result.uses.push_back(destination);
                 }
             }
@@ -2906,6 +3267,8 @@ private:
     std::vector<std::uint32_t> calls_;
     // The low and high halves of each 128-bit integer.
     std::unordered_map<std::uint32_t, std::pair<Register, Register>> wide_;
+    // General registers that hold the bits of a floating register, by id.
+    std::unordered_map<std::uint32_t, Register> floating_bits_;
     // The frame slot of each record or array value.
     std::unordered_map<std::uint32_t, machine::StackSlotId> aggregates_;
     // The incoming addresses of the function's result in memory.

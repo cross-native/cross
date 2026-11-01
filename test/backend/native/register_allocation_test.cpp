@@ -365,7 +365,8 @@ bool phi_cycle_test(bool homes) {
         }
         return code;
     };
-    bool ok = expect(native::materialize_phi_copies(f, file, is_phi, swapped, diagnostics), "materialize PHI cycle");
+    bool ok = expect(native::materialize_phi_copies(f, file, {{0, 0, 0}}, is_phi, swapped, diagnostics),
+                     "materialize PHI cycle");
     std::uint64_t registers[3] = {30, 20, 0}, memory[4] = {30, 20, 0, 0};
     for (const auto& instruction : f.blocks[0].instructions) {
         if (instruction.opcode.value == 4) registers[instruction.defs.front().id] = registers[instruction.uses[0].id] ^ registers[instruction.uses[1].id];
@@ -420,10 +421,59 @@ bool mixed_phi_cycle_test(bool wide_reader) {
     std::ostringstream errors; Diagnostics diagnostics(errors);
     auto scratch_destination = f;
     scratch_destination.virtual_register_assignments[6] = machine::PhysicalRegisterId{0};
-    ok &= expect(!native::materialize_phi_copies(scratch_destination, file, is_phi, {}, diagnostics),
+    ok &= expect(!native::materialize_phi_copies(scratch_destination, file, {{0, 0, 0}}, is_phi, {}, diagnostics),
                  "independent copy check rejects a scratch PHI destination");
-    ok &= expect(native::materialize_phi_copies(f, file, is_phi, {}, diagnostics), "mixed-width cycle preserves reader and home widths");
+    ok &= expect(native::materialize_phi_copies(f, file, {{0, 0, 0}}, is_phi, {}, diagnostics),
+                 "mixed-width cycle preserves reader and home widths");
     if (!ok) std::cerr << errors.str();
+    return ok;
+}
+
+// A register cycle that the target cannot swap passes through a register
+// free at the edge: one that no value live after the copies holds and that
+// the function may write.
+bool unswappable_phi_cycle_test() {
+    const auto cycle = [](bool preserved, bool saved, bool live) {
+        auto file = tiny_file(3);
+        machine::Function f;
+        f.entry = {0}; f.blocks.resize(2);
+        f.blocks[0].id = {0}; f.blocks[0].successors = {{1}};
+        f.blocks[1].id = {1}; f.blocks[1].predecessors = {{0}};
+        f.virtual_registers.assign(5, machine::i64);
+        f.virtual_register_classes.assign(5, machine::VirtualRegisterClass::Integer);
+        f.virtual_register_assignments = {machine::PhysicalRegisterId{0}, machine::PhysicalRegisterId{1},
+            machine::PhysicalRegisterId{1}, machine::PhysicalRegisterId{0}, machine::PhysicalRegisterId{2}};
+        machine::Instruction define; define.opcode = 2; define.defs = {reg(4)};
+        machine::Instruction branch; branch.kind = machine::InstructionKind::Branch;
+        branch.operands = {machine::BlockOperand{{1}}};
+        f.blocks[0].instructions = {define, branch};
+        for (unsigned i = 0; i < 2; ++i) {
+            machine::Instruction phi; phi.opcode = 1; phi.defs = {reg(i)}; phi.uses = {reg(i + 2)};
+            phi.operands = {machine::BlockOperand{{0}}, machine::RegisterOperand{reg(i + 2)}};
+            f.blocks[1].instructions.push_back(phi);
+        }
+        machine::Instruction use; use.opcode = 3; use.uses = {reg(0), reg(1)};
+        if (live) use.uses.push_back(reg(4));
+        f.blocks[1].instructions.push_back(use);
+        if (saved) f.callee_saved_registers = {machine::PhysicalRegisterId{2}};
+        std::ostringstream errors; Diagnostics diagnostics(errors);
+        const auto unswappable = [](machine::Register, machine::Register, const machine::Instruction&) {
+            return std::vector<machine::Instruction>{};
+        };
+        const native::CallPreservation own{{0, 0, preserved ? std::uint16_t{64} : std::uint16_t{0}}};
+        const bool materialized = native::materialize_phi_copies(f, file, own, is_phi, unswappable, diagnostics);
+        std::uint64_t registers[3] = {30, 20, 10};
+        for (const auto& instruction : f.blocks[0].instructions) {
+            if (instruction.kind == machine::InstructionKind::Copy) {
+                registers[instruction.defs[0].id] = registers[instruction.uses[0].id];
+            }
+        }
+        return std::pair{materialized, materialized && registers[0] == 20 && registers[1] == 30};
+    };
+    bool ok = expect(cycle(false, false, false).second, "an unswappable cycle passes through a free register");
+    ok &= expect(cycle(true, true, false).second, "a preserved register that the function saves is free");
+    ok &= expect(!cycle(true, false, false).first, "a preserved register that the function keeps is not free");
+    ok &= expect(!cycle(false, false, true).first, "a register live after the copies is not free");
     return ok;
 }
 
@@ -594,4 +644,4 @@ bool preservation_test() {
                   p.preserves({1}, 32) && !p.preserves({2}, 64), "preserved view widths");
 }
 }
-int main() { return liveness_test() && preservation_test() && register_file_test() && pair_candidate_test() && verifier_test() && allocation_test() && constraint_test() && degree_eviction_test() && phi_cycle_test(false) && phi_cycle_test(true) && mixed_phi_cycle_test(false) && mixed_phi_cycle_test(true) && parallel_verifier_test() && home_verifier_test() && implicit_home_verifier_test() && home_color_test() ? 0 : 1; }
+int main() { return liveness_test() && preservation_test() && register_file_test() && pair_candidate_test() && verifier_test() && allocation_test() && constraint_test() && degree_eviction_test() && phi_cycle_test(false) && phi_cycle_test(true) && mixed_phi_cycle_test(false) && mixed_phi_cycle_test(true) && unswappable_phi_cycle_test() && parallel_verifier_test() && home_verifier_test() && implicit_home_verifier_test() && home_color_test() ? 0 : 1; }

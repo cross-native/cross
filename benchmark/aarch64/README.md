@@ -26,20 +26,14 @@ The Cross and C sources reuse the paired templates in
 (`aapcs64`) of the GCC-built runner. Kernels belong to the game-shaped,
 64-bit integer, and f64 floating groups that the
 [MIPS benchmark](../mips32/README.md) describes, and the report scores each
-group separately. Native Cross compiles an integer subset of Cross for AArch64
-([doc/targets.md](../../doc/targets.md#aarch64-code-generation)) without
-floating point, so the six `floating` kernels, the four `game` kernels that
-use `f32` (`game_rng`, `game_angles`, `game_transform`, and `game_collide`),
-and the five `scene` kernels are unsupported. Every pipeline omits them: the
-`floating` and `scene` units are not built, and the `game` unit is compiled
-with `BENCHMARK_WITHOUT_FLOAT` defined, which keeps its integer kernels. The
-report lists the omitted kernels with the error that native Cross gives for
-each whole unit.
+group separately. Native Cross compiles the integer and scalar
+floating-point code of every kernel for AArch64
+([doc/targets.md](../../doc/targets.md#aarch64-code-generation)).
 
 GCC and Clang compile with `-mcpu=cortex-a57 -ffreestanding -fno-builtin
 -ffp-contract=off -fomit-frame-pointer`, and Cross with
 `-mprofile=aarch64-elf -march=cortex-a57 -ffp-contract=off`. GCC and Clang may
-vectorize with Advanced SIMD; native Cross uses general registers only. Every
+vectorize with Advanced SIMD; native Cross uses scalar instructions only. Every
 generated native Cross object must have no undefined symbols. GCC and LLVM
 competitors may use compiler-runtime helpers from the selected `libgcc`; the
 driver validates and names every reference, links only the required archive

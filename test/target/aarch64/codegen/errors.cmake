@@ -15,12 +15,13 @@ file(MAKE_DIRECTORY "${OUTPUT}")
 set(prefix "AArch64 code generation does not yet support")
 
 # Writes SOURCE to NAME.x and expects one error at LINE:COLUMN whose text
-# matches MESSAGE, at -O0 and -O2.
+# matches MESSAGE, at -O0 and -O2, with the options in FLAGS.
+set(FLAGS "")
 function(unsupported name line column message source)
     file(WRITE "${OUTPUT}/${name}.x" "${source}")
     foreach(level -O0 -O2)
         file(REMOVE "${OUTPUT}/${name}.s")
-        execute_process(COMMAND "${CC}" -target aarch64-none-elf ${level} -S "${OUTPUT}/${name}.x"
+        execute_process(COMMAND "${CC}" -target aarch64-none-elf ${level} ${FLAGS} -S "${OUTPUT}/${name}.x"
                                 -o "${OUTPUT}/${name}.s"
                         RESULT_VARIABLE status OUTPUT_VARIABLE out ERROR_VARIABLE err)
         string(REGEX MATCHALL "error:" errors "${err}")
@@ -34,8 +35,13 @@ function(unsupported name line column message source)
     endforeach()
 endfunction()
 
-unsupported(floating 1 25 "${prefix} floating-point values" "global f64 scale(in f64 x) {
-    return x * 2.0f64;
+unsupported(f128 1 26 "${prefix} f128 values" "global f128 copy(in f128 x) {
+    return x;
+}
+")
+unsupported(f80 2 16 "${prefix} f80 values" "global f64 round(in f64 x) {
+    f80 wide = x;
+    return wide;
 }
 ")
 unsupported(vector 3 15 "${prefix} vector values" "typedef u32 u32x4 [[vector_size(16)]];
@@ -52,6 +58,20 @@ unsupported(manual 1 8 "${prefix} manual register endpoints; use a registered AB
     return a;
 }
 ")
+unsupported(floating_vector 3 15 "${prefix} vector values" "typedef f32 f32x4 [[vector_size(16)]];
+global f32 lane(in f32 a) {
+    f32x4 v = (f32x4)a;
+    return v[1];
+}
+")
+# Cross calls no software floating-point routines.
+set(FLAGS -mno-fp)
+unsupported(nofp 1 25 "${prefix} floating-point values without the fp extension"
+"global f64 scale(in f64 x) {
+    return x * 2.0f64;
+}
+")
+set(FLAGS "")
 unsupported(vla 2 9 "${prefix} variable-length arrays" "global u32 sum(in u32 n) {
     u32 values[n];
     values[0] = n;

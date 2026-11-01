@@ -37,9 +37,9 @@ Without `-S` or `-E`, `-o FILE` writes an object, as `-c` does.
 target and object format. `-save-temps` keeps the assembly beside the object,
 named like it with `.s`. `cc` never runs another program: not a C compiler,
 LLVM's code generator, an assembler, or a linker. For AArch64 triples, `-S`
-and `-c` compile the integer subset that
+and `-c` compile the subset that
 [targets.md](targets.md#aarch64-code-generation) lists, and `cc` reports the
-rest, such as floating-point code, as an error at its source location.
+rest, such as vector code, as an error at its source location.
 
 `-fstack-usage` writes one line per emitted function, in output order:
 `FILE:LINE:COLUMN:NAME`, a tab, the bytes, a tab, and `static` or `dynamic`.

@@ -1,7 +1,8 @@
 // Bare-metal startup for QEMU's virt machine: calls test_main with
 // canaries in the registers that the AAPCS64 and Cross ABIs preserve, and
 // exits through semihosting with test_main's result, or with 200 plus the
-// number of the first register that the call changed.
+// number of the first register that the call changed: 19-29 for x19-x29,
+// 31 for sp, and 40-47 for the low halves of v8-v15.
 	.section .text.start,"ax",@progbits
 	.globl	_start
 	.type	_start, %function
@@ -23,6 +24,22 @@ _start:
 	mov	x27, #0x2700
 	mov	x28, #0x2800
 	mov	x29, #0x2900
+	mov	x1, #0x85a
+	fmov	d8, x1
+	mov	x1, #0x95a
+	fmov	d9, x1
+	mov	x1, #0xa5a
+	fmov	d10, x1
+	mov	x1, #0xb5a
+	fmov	d11, x1
+	mov	x1, #0xc5a
+	fmov	d12, x1
+	mov	x1, #0xd5a
+	fmov	d13, x1
+	mov	x1, #0xe5a
+	fmov	d14, x1
+	mov	x1, #0xf5a
+	fmov	d15, x1
 	adrp	x1, saved_sp
 	mov	x2, sp
 	str	x2, [x1, :lo12:saved_sp]
@@ -76,6 +93,46 @@ _start:
 	mov	x1, #29
 	mov	x2, #0x2900
 	cmp	x29, x2
+	b.ne	2f
+	mov	x1, #40
+	mov	x2, #0x85a
+	fmov	x3, d8
+	cmp	x3, x2
+	b.ne	2f
+	mov	x1, #41
+	mov	x2, #0x95a
+	fmov	x3, d9
+	cmp	x3, x2
+	b.ne	2f
+	mov	x1, #42
+	mov	x2, #0xa5a
+	fmov	x3, d10
+	cmp	x3, x2
+	b.ne	2f
+	mov	x1, #43
+	mov	x2, #0xb5a
+	fmov	x3, d11
+	cmp	x3, x2
+	b.ne	2f
+	mov	x1, #44
+	mov	x2, #0xc5a
+	fmov	x3, d12
+	cmp	x3, x2
+	b.ne	2f
+	mov	x1, #45
+	mov	x2, #0xd5a
+	fmov	x3, d13
+	cmp	x3, x2
+	b.ne	2f
+	mov	x1, #46
+	mov	x2, #0xe5a
+	fmov	x3, d14
+	cmp	x3, x2
+	b.ne	2f
+	mov	x1, #47
+	mov	x2, #0xf5a
+	fmov	x3, d15
+	cmp	x3, x2
 	b.ne	2f
 	b	exit
 1:	mov	x1, #31

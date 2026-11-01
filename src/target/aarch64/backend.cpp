@@ -117,7 +117,8 @@ public:
             policy.is_phi = [](const machine::Instruction& instruction) { return instruction.opcode == Opcode::Phi; };
             if (options.rematerialize) policy.is_rematerializable = [](const machine::Instruction& instruction) {
                 return instruction.opcode == Opcode::MovImmediate || instruction.opcode == Opcode::Adrp ||
-                       instruction.opcode == Opcode::AdrpGot || instruction.opcode == Opcode::Adr;
+                       instruction.opcode == Opcode::AdrpGot || instruction.opcode == Opcode::Adr ||
+                       instruction.opcode == Opcode::FmovImmediate;
             };
             policy.call_split = [](std::size_t uses, std::size_t calls) { return uses + 1 >= 2 * calls; };
             policy.save_cost = [](const native::DenseSet& saved, std::uint16_t unit) {
@@ -163,10 +164,13 @@ public:
             const auto file = allocation_register_file(subtarget, options, *abi_model(function.abi));
             const auto own = function_preservation(file, subtarget, options, hir_module.function(function.source));
             if (!native::verify_allocation(function, file, own, is_phi, diagnostics)) return false;
-            if (!native::materialize_phi_copies(function, file, is_phi,
+            // Three eor exchange general registers; a cycle of floating ones
+            // goes through a free register.
+            if (!native::materialize_phi_copies(function, file, own, is_phi,
                     [](machine::Register a, machine::Register b, const machine::Instruction& near) {
-                        a.mode = b.mode = machine::i64;
                         std::vector<machine::Instruction> code;
+                        if (vector_register(a.id) || vector_register(b.id)) return code;
+                        a.mode = b.mode = machine::i64;
                         for (int step = 0; step < 3; ++step) {
                             machine::Instruction instruction;
                             instruction.opcode = Opcode::Eor;

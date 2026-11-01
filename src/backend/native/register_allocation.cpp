@@ -959,8 +959,9 @@ AllocationResult allocate_registers(machine::Function& function, const RegisterF
     return Allocator(function, file, own, policy, diagnostics).run();
 }
 
-bool materialize_phi_copies(machine::Function& function, const RegisterFile&,
-    const InstructionPredicate& is_phi, const RegisterSwap& swap, Diagnostics& diagnostics) {
+bool materialize_phi_copies(machine::Function& function, const RegisterFile& file,
+    const CallPreservation& own, const InstructionPredicate& is_phi, const RegisterSwap& swap,
+    Diagnostics& diagnostics) {
     const auto same_location = [&](const CopyLocation& a, const CopyLocation& b) {
         if (a.index() != b.index()) return false;
         if (const auto* reg = std::get_if<Register>(&a)) return reg->id == std::get<Register>(b).id;
@@ -973,6 +974,35 @@ bool materialize_phi_copies(machine::Function& function, const RegisterFile&,
     std::unordered_map<std::uint32_t, std::size_t> blocks;
     for (const auto& slot : function.stack_slots) if (slot.spill_for) homes[slot.spill_for->value] = slot.id;
     for (std::size_t b = 0; b < function.blocks.size(); ++b) blocks.emplace(function.blocks[b].id.value, b);
+    // A register that block `from`'s copies `edge` may use as a temporary:
+    // outside the values live after it and the copies' locations, and one
+    // the function may write, preferring the class of `like`.
+    std::optional<MachineLiveness> units;
+    const auto free_register = [&](std::size_t from, const std::vector<ParallelMove>& edge,
+                                   Register like) -> std::optional<Register> {
+        if (!units) units = unit_liveness(function, file.units.size(), is_phi, true);
+        DenseSet busy(file.units.size());
+        units->blocks[from].out.each([&](std::size_t unit) { busy.insert(unit); });
+        for (const auto& move : edge) {
+            for (const auto* place : {&move.to, &move.from}) {
+                if (const auto* reg = std::get_if<Register>(place)) busy.insert(reg->id);
+            }
+        }
+        DenseSet saved(file.units.size());
+        for (const auto unit : function.callee_saved_registers) saved.insert(unit.value);
+        std::vector<const RegisterClass*> classes;
+        for (const auto& cls : file.classes) {
+            const bool holds_like = std::any_of(cls.order.begin(), cls.order.end(),
+                [&](RegisterCandidate candidate) { return candidate.first == like.id; });
+            classes.insert(holds_like ? classes.begin() : classes.end(), &cls);
+        }
+        for (const auto* cls : classes) for (const auto candidate : cls->order) {
+            if (candidate.count != 1 || busy.contains(candidate.first) || !file.available(candidate) ||
+                (own.preserved_bits[candidate.first] && !saved.contains(candidate.first))) continue;
+            return Register::physical_register({candidate.first}, like.mode);
+        }
+        return std::nullopt;
+    };
     const auto location = [&](Register reg) -> CopyLocation {
         if (!virtual_reg(reg)) return reg;
         if (auto color = function.virtual_register_assignments[reg.id]) return Register::physical_register(*color, reg.mode);
@@ -1035,13 +1065,14 @@ bool materialize_phi_copies(machine::Function& function, const RegisterFile&,
                     continue;
                 }
                 auto first = moves.begin();
-                if (!scratch) {
+                // Without an edge scratch every location is a register; the
+                // target may swap a pair, and otherwise returns no code.
+                std::vector<Instruction> instructions;
+                if (!scratch && swap) {
+                    instructions = swap(std::get<Register>(first->to), std::get<Register>(first->from), near);
+                }
+                if (!instructions.empty()) {
                     const auto a = std::get<Register>(first->to), b = std::get<Register>(first->from);
-                    if (!swap) {
-                        diagnostics.error(near.location, "parallel copy cycle needs a target register swap");
-                        return false;
-                    }
-                    auto instructions = swap(a, b, near);
                     auto left_reg = a, right_reg = b; left_reg.mode = right_reg.mode = machine::i64;
                     swaps.push_back({code.size(), instructions.size(), left_reg, right_reg});
                     code.insert(code.end(), std::make_move_iterator(instructions.begin()), std::make_move_iterator(instructions.end()));
@@ -1064,11 +1095,27 @@ bool materialize_phi_copies(machine::Function& function, const RegisterFile&,
                         if (reader.bits > mode.bits) mode = reader;
                     }
                     std::visit([&](auto& place) { place.mode = mode; }, saved);
-                    const CopyLocation temp = machine::StackSlotOperand{temporary->id, 0, mode};
-                    transfer(temp, saved);
+                    // The saved value goes to the frame's cycle slot, or
+                    // without an edge scratch to a free register.
+                    std::optional<CopyLocation> temp;
+                    if (!scratch) {
+                        if (auto reg = free_register(blocks.at(predecessor.value), parallel, std::get<Register>(saved))) {
+                            temp = *reg;
+                        }
+                    }
+                    if (!temp && temporary != function.stack_slots.end()) {
+                        temp = machine::StackSlotOperand{temporary->id, 0, mode};
+                    }
+                    if (!temp) {
+                        diagnostics.error(near.location, "a parallel copy cycle has no free register");
+                        return false;
+                    }
+                    transfer(*temp, saved);
                     for (auto& move : moves) if (same_location(move.from, saved)) {
+                        auto read = *temp;
                         const auto read_mode = std::visit([](const auto& place) { return place.mode; }, move.from);
-                        move.from = machine::StackSlotOperand{temporary->id, 0, read_mode};
+                        std::visit([&](auto& place) { place.mode = read_mode; }, read);
+                        move.from = read;
                     }
                 }
             }

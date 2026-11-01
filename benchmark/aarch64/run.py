@@ -146,8 +146,9 @@ class AArch64(driver.Target):
     directory = Path(__file__).resolve().parent
     address_mask = (1 << 64) - 1
     instruction_bytes = 4
-    # Native Cross compiles an integer subset of Cross for AArch64.
-    cross_features = frozenset()
+    # Native Cross compiles integer and scalar floating-point code for
+    # AArch64.
+    cross_features = frozenset({"float", "float_intrinsics"})
     levels = ("O2", "O3", "Os", "Oz")
     default_levels = "O3,Oz"
     default_gcc = "aarch64-none-elf-gcc"
@@ -171,8 +172,7 @@ class AArch64(driver.Target):
         "llc": "Cross MIR -> LLVM IR -> opt -> llc AArch64",
     }
     report_limits = (
-        "Native Cross compiles an integer subset for AArch64; kernels that need floating point are omitted from every pipeline and listed above.",
-        "GCC and Clang use `-mcpu=cortex-a57` and Cross `-march=cortex-a57`. GCC and Clang may vectorize with Advanced SIMD; native Cross uses general registers only.",
+        "GCC and Clang use `-mcpu=cortex-a57` and Cross `-march=cortex-a57`. GCC and Clang may vectorize with Advanced SIMD; native Cross uses scalar instructions only.",
         "PMCCNTR_EL0 under QEMU `-icount` counts executed instructions; it does not model Cortex-A57 issue width, latencies, caches, or branch prediction.",
         "The optional LLVM-MCA layer uses LLVM's Cortex-A57 scheduling model. It preserves executed paths and intra-TB dependencies but not cross-TB dependencies, branch prediction, caches, or TLBs; independently repeating every TB can overstate dependencies for calls and other non-self-loop blocks.",
     )
