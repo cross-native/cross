@@ -199,6 +199,29 @@ bool validate_shipped_abis() {
         return false;
     }
 
+    // o32 promotes a narrower integer by its type, in a register and on the
+    // stack; a word fills its carrier and needs no promotion.
+    auto o32_i8 = scalar(ScalarMode::integer(8));
+    o32_i8.signed_integer = true;
+    const auto o32_u16 = scalar(ScalarMode::integer(16));
+    const auto o32_narrow = classify_call_arguments(
+        *o32, std::array{o32_i8, o32_u16, o32_i32, o32_i32, o32_i8},
+        o32_hard);
+    const auto promotion_is = [](const ArgumentAssignment& value,
+                                 AbiExtensionKind promotion) {
+        return value.pieces.size() == 1 &&
+               value.pieces.front().promotion == promotion;
+    };
+    if (!o32_narrow ||
+        !promotion_is(o32_narrow.layout.arguments[0], AbiExtensionKind::Sign) ||
+        !promotion_is(o32_narrow.layout.arguments[1], AbiExtensionKind::Zero) ||
+        !promotion_is(o32_narrow.layout.arguments[2], AbiExtensionKind::None) ||
+        !stack_is(o32_narrow.layout.arguments[4], 0, 16) ||
+        !promotion_is(o32_narrow.layout.arguments[4], AbiExtensionKind::Sign)) {
+        std::cerr << "o32 narrow integer promotion mismatch\n";
+        return false;
+    }
+
     const auto o32_leading_float = classify_call_arguments(
         *o32, std::array{o32_f32, o32_f32, o32_i32}, o32_hard);
     const auto o32_after_integer = classify_call_arguments(

@@ -74,6 +74,8 @@ struct AbiValue {
     std::vector<std::uint32_t> element_offsets_bits;
     // An aggregate that is a union rather than a structure.
     bool union_value{};
+    // A signed integer, which a Type promotion sign-extends.
+    bool signed_integer{};
 
     AbiValue() = default;
     explicit AbiValue(
@@ -111,6 +113,8 @@ struct ValuePiece {
     // the caller may address the argument's own object, which the callee
     // must not modify. Otherwise the callee owns the memory it addresses.
     bool callee_copies{};
+    // Defined carrier bits above value_bits, in a register or in memory.
+    AbiExtensionKind promotion{AbiExtensionKind::None};
 };
 
 // The piece that carries bytes [byte, byte + bytes) of a record argument, in

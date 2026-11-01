@@ -547,6 +547,7 @@ AbiValue abi_value_for(const hir::Module& module, hir::TypeId id,
     AbiValue result;
     result.mode = scalar_mode(module, id, abi);
     result.transport = transport;
+    result.signed_integer = is_signed_integer(module, id);
     // A value is transported as its type without the type's own request.
     result.alignment_bits = static_cast<std::uint16_t>(std::min<std::uint64_t>(
         hir::natural_alignment(module, id, target).value_or(1) * 8U,
@@ -1731,6 +1732,70 @@ private:
         return result;
     }
 
+    // The register of MIR value `id` with the carrier bits above it filled
+    // as its ABI piece promotes them.
+    machine::Register promote(mir::ValueId id, const ValuePiece& piece,
+                              SourceLocation location) {
+        const auto value = reg(id);
+        if (piece.promotion == AbiExtensionKind::None ||
+            value.kind != machine::RegisterKind::Virtual ||
+            value.mode.bits >= piece.carrier_bits ||
+            value.id >= current_.virtual_register_classes.size() ||
+            current_.virtual_register_classes[value.id] !=
+                machine::VirtualRegisterClass::Integer) {
+            return value;
+        }
+        const bool sign = piece.promotion == AbiExtensionKind::Sign;
+        const auto promoted = create_integer_temporary(
+            current_, {piece.carrier_bits}, location, "promoted");
+        if (const auto& source = source_->values[id.value];
+            source.kind == mir::ValueKind::ConstantInteger) {
+            const auto low = source.integer &
+                ((std::uint64_t{1} << value.mode.bits) - 1);
+            const bool negative = sign && ((low >> (value.mode.bits - 1)) & 1U);
+            auto result = target_instruction(Opcode::Constant, location);
+            result.operands.push_back(immediate_operand(
+                negative ? low | ~((std::uint64_t{1} << value.mode.bits) - 1) : low,
+                0, promoted.mode, negative));
+            result.defs.push_back(promoted);
+            prelude_.push_back(std::move(result));
+            return promoted;
+        }
+        prelude_.push_back(register_instruction(sign ? Opcode::Sext : Opcode::Zext,
+                                                promoted, {value}, location));
+        return promoted;
+    }
+
+    // A call passes each argument narrower than its carrier promoted.
+    void promote_call_arguments(const mir::ManagedValue& value,
+                                machine::Instruction& call) {
+        const auto narrow = [](const machine::Operand& operand) {
+            const auto* source = std::get_if<machine::RegisterOperand>(&operand);
+            return source && source->value.mode.bits < 32;
+        };
+        if (std::none_of(call.operands.begin() + 1, call.operands.end(), narrow)) return;
+        const auto site = classify_call_site(hir_, subtarget_, options_, call);
+        if (!site || site->second.call.arguments.size() != value.call_arguments.size() ||
+            call.operands.size() != value.call_arguments.size() + 1) {
+            return;
+        }
+        for (std::size_t index = 0; index < value.call_arguments.size(); ++index) {
+            const auto& assignment = site->second.call.arguments[index];
+            const auto& argument = value.call_arguments[index];
+            auto* operand = std::get_if<machine::RegisterOperand>(&call.operands[index + 1]);
+            if (!operand || !argument.value || assignment.indirect ||
+                assignment.pieces.size() != 1) {
+                continue;
+            }
+            operand->value = promote(*argument.value, assignment.pieces.front(), value.location);
+        }
+        call.uses.clear();
+        for (const auto& operand : call.operands) {
+            if (const auto* source = std::get_if<machine::RegisterOperand>(&operand))
+                call.uses.push_back(source->value);
+        }
+    }
+
     machine::Instruction shift_instruction(machine::TargetOpcodeId opcode,
                                            machine::Register to,
                                            machine::Register from,
@@ -2582,6 +2647,7 @@ private:
                         {static_cast<std::uint16_t>(hir_.address_bits)}));
                 }
             }
+            promote_call_arguments(value, result);
             const bool wide_result =
                 has_result(value) && wide_integer(value.type);
             if (wide_result ||
@@ -3069,7 +3135,18 @@ private:
             if (terminator.value) {
                 auto source_id = *terminator.value;
                 const auto& returned = source_->values[source_id.value];
-                if (returned.kind == mir::ValueKind::Cast &&
+                const auto layout = own_interface_layout(current_);
+                const ValuePiece* piece =
+                    layout && layout->results.size() == 1 &&
+                            !layout->results.front().indirect &&
+                            layout->results.front().pieces.size() == 1 &&
+                            layout->results.front().pieces.front().location.kind ==
+                                LocationKind::Register
+                        ? &layout->results.front().pieces.front()
+                        : nullptr;
+                // The emitter places the pieces of a wider result from the
+                // widening's source.
+                if (!piece && returned.kind == mir::ValueKind::Cast &&
                     returned.operands.size() == 1 &&
                     (returned.cast == mir::CastOperation::ZeroExtend ||
                      returned.cast == mir::CastOperation::SignExtend) &&
@@ -3083,7 +3160,8 @@ private:
                             ? machine::ExtensionKind::Zero
                             : machine::ExtensionKind::Sign;
                 }
-                const auto source = reg(source_id);
+                const auto source = piece ? promote(source_id, *piece, terminator.location)
+                                          : reg(source_id);
                 result.operands.push_back(register_operand(source));
                 result.uses.push_back(source);
             }
@@ -7704,7 +7782,8 @@ private:
         const std::vector<const machine::Instruction*>& definitions,
         unsigned depth = 0) const {
         KnownExtension known;
-        if (definition.kind != machine::InstructionKind::Target ||
+        if ((definition.kind != machine::InstructionKind::Target &&
+             definition.kind != machine::InstructionKind::Call) ||
             definition.defs.size() != 1 || definition.patch || depth > 8) {
             return known;
         }
@@ -7722,7 +7801,49 @@ private:
             if (width <= 16) return width == 16 ? 16 : 0;
             return width == 32 && mips3 ? 32 : 0;
         };
+        // A whole integer parameter or call result of `type`, which the
+        // emitter captures canonical.
+        const auto captured = [&](hir::TypeId type) {
+            if (naked_ || is_aggregate(hir_, type) || is_floating(hir_, type) ||
+                type_bits(hir_, type) != bits) {
+                return known;
+            }
+            const auto width = normal_width(bits);
+            if (width == 32 ||
+                (width != 0 && (is_signed_integer(hir_, type) ||
+                                is_address_value(hir_, type)))) {
+                known.sign = width;
+            } else if (width != 0) {
+                known.zero = width;
+            }
+            return known;
+        };
+        if (definition.kind == machine::InstructionKind::Call) {
+            const auto signature = hir::call_signature(
+                hir_, definition.direct_callee, definition.call_signature);
+            if (!signature || definition.result_slot ||
+                definition.result_composition !=
+                    machine::ResultComposition::None) {
+                return known;
+            }
+            known = captured(signature->result_type);
+            if (known.zero <= 64) known.sign = std::min(known.sign, known.zero + 1);
+            return known;
+        }
         switch (decode_opcode(definition.opcode)) {
+        case Opcode::Parameter: {
+            const auto& entity = hir_.function(current_.source);
+            const auto* index = definition.operands.empty()
+                ? nullptr
+                : std::get_if<machine::ImmediateOperand>(&definition.operands[0]);
+            if (definition.input_projection || definition.parameter_memory ||
+                !index || index->value >= entity.parameters.size() ||
+                entity.parameters[index->value].mode != ParameterMode::In) {
+                break;
+            }
+            known = captured(entity.parameters[index->value].type);
+            break;
+        }
         case Opcode::LoadUnsigned:
         case Opcode::PointerLoadUnsigned:
         case Opcode::IndexedLoadUnsigned:
@@ -7833,6 +7954,9 @@ private:
         // the widest store.
         std::vector<bool> stored_only(count, true);
         std::vector<unsigned> stored_bits(count);
+        // Whether every reader of a value is a return or a call, which reads
+        // its register as an ABI piece.
+        std::vector<bool> boundary_only(count, true);
         for (const auto& block : function.blocks) {
             for (const auto& instruction : block.instructions) {
                 for (const auto& definition : instruction.defs) {
@@ -7842,6 +7966,11 @@ private:
                     }
                 }
                 const auto opcode = decode_opcode(instruction.opcode);
+                const bool boundary =
+                    instruction.kind == machine::InstructionKind::Call ||
+                    (instruction.kind == machine::InstructionKind::Return &&
+                     instruction.result_composition ==
+                         machine::ResultComposition::None);
                 const bool store =
                     instruction.kind == machine::InstructionKind::Target &&
                     (opcode == Opcode::Store || opcode == Opcode::PointerStore ||
@@ -7853,6 +7982,7 @@ private:
                         use.id >= count) {
                         continue;
                     }
+                    if (!boundary) boundary_only[use.id] = false;
                     // A pointer store's address comes first.
                     const bool value_operand = store &&
                         (opcode == Opcode::PointerStore ? index == 1
@@ -7872,6 +8002,7 @@ private:
                         reg->value.kind == machine::RegisterKind::Virtual &&
                         reg->value.id < count) {
                         stored_only[reg->value.id] = false;
+                        boundary_only[reg->value.id] = false;
                     }
                 }
             }
@@ -7976,10 +8107,44 @@ private:
                 if (redundant) folded.push_back(&instruction);
             }
         }
+        // A return or call takes the source of an extension that its ABI
+        // piece promotes anyway; any other reader takes a copy.
+        std::unordered_map<std::uint32_t, machine::Register> promoted;
         for (auto* instruction : folded) {
+            const auto opcode = decode_opcode(instruction->opcode);
+            const auto target = instruction->defs.front();
+            if ((opcode == Opcode::Sext || opcode == Opcode::Zext) &&
+                boundary_only[target.id]) {
+                promoted.emplace(target.id, instruction->uses.front());
+            }
             instruction->opcode = Opcode::Reinterpret;
             instruction->operands = {
                 machine::RegisterOperand{instruction->uses.front()}};
+        }
+        if (!promoted.empty()) {
+            const auto source = [&](machine::Register value) {
+                const auto found = value.kind == machine::RegisterKind::Virtual
+                    ? promoted.find(value.id) : promoted.end();
+                return found == promoted.end() ? value : found->second;
+            };
+            for (auto& block : function.blocks) {
+                for (auto& instruction : block.instructions) {
+                    if (instruction.kind != machine::InstructionKind::Return &&
+                        instruction.kind != machine::InstructionKind::Call) {
+                        continue;
+                    }
+                    for (auto& use : instruction.uses) use = source(use);
+                    for (auto& operand : instruction.operands) {
+                        if (auto* reg = std::get_if<machine::RegisterOperand>(&operand))
+                            reg->value = source(reg->value);
+                    }
+                }
+                std::erase_if(block.instructions, [&](const machine::Instruction& value) {
+                    return value.defs.size() == 1 &&
+                        value.defs.front().kind == machine::RegisterKind::Virtual &&
+                        promoted.contains(value.defs.front().id);
+                });
+            }
         }
         return changed || !folded.empty();
     }
@@ -15254,6 +15419,22 @@ private:
             subtarget_.has_feature(Feature::Mips3);
     }
 
+    // Whether a whole value of `bits` arrives in the form that
+    // canonicalize_integer_value() with `sign` gives it: a narrower value
+    // promoted to its carrier, which a MIPS III register holds
+    // sign-canonical when the carrier is a word that the ABI sign-extends
+    // or that LW loads.
+    bool abi_supplies_canonical(const ValuePiece& piece, unsigned bits,
+                                bool sign) const {
+        if (abi_supplies_canonical_word(piece, bits)) return true;
+        return bits < 32 && piece.value_bits == bits &&
+            piece.promotion == (sign ? AbiExtensionKind::Sign
+                                     : AbiExtensionKind::Zero) &&
+            (!subtarget_.has_feature(Feature::Mips3) || piece.carrier_bits == 64 ||
+             piece.extension == AbiExtensionKind::Sign ||
+             piece.location.kind == LocationKind::Stack);
+    }
+
     // A value of at most 32 bits is sign-canonical above bit 31: word
     // operations, narrow loads, and ANDI masks all produce that form.
     bool internal_value_matches_extension(const ValuePiece& piece,
@@ -16131,8 +16312,7 @@ private:
             pieces.front().value_bits >= value_bits) {
             load_abi_piece(function, pieces.front(), abi, "t0",
                            parameter_entry);
-            if (!abi_supplies_canonical_word(
-                    pieces.front(), value_bits)) {
+            if (!abi_supplies_canonical(pieces.front(), value_bits, sign)) {
                 canonicalize_integer_value("t0", value_bits, sign);
             }
             return;
@@ -16366,11 +16546,10 @@ private:
                                             reg_name(piece.location.reg));
                 }
                 const auto bits = type_bits(hir_, parameter.type);
-                if (!abi_supplies_canonical_word(piece, bits)) {
-                    canonicalize_integer_value(
-                        *destination, bits,
-                        is_signed_integer(hir_, parameter.type) ||
-                            is_address_value(hir_, parameter.type));
+                const bool sign = is_signed_integer(hir_, parameter.type) ||
+                    is_address_value(hir_, parameter.type);
+                if (!abi_supplies_canonical(piece, bits, sign)) {
+                    canonicalize_integer_value(*destination, bits, sign);
                 }
                 return;
             }
@@ -16505,12 +16684,11 @@ private:
                 const auto& piece = pieces.front();
                 load_abi_piece(function, piece, *active_signature_->abi,
                                *assigned, true);
-                if (!abi_supplies_canonical_word(piece, bits) &&
+                const bool sign = is_signed_integer(hir_, parameter.type) ||
+                    is_address_value(hir_, parameter.type);
+                if (!abi_supplies_canonical(piece, bits, sign) &&
                     !canonical_stack_word(piece, bits)) {
-                    canonicalize_integer_value(
-                        *assigned, bits,
-                        is_signed_integer(hir_, parameter.type) ||
-                            is_address_value(hir_, parameter.type));
+                    canonicalize_integer_value(*assigned, bits, sign);
                 }
                 return;
             }
@@ -16926,12 +17104,10 @@ private:
                     instruction("move", reg_name(*destination) + "," +
                                             reg_name(source));
                 }
-                if (!abi_supplies_canonical_word(
-                        assignment.pieces.front(), bits)) {
-                    canonicalize_integer_value(
-                        *destination, bits,
-                        is_signed_integer(hir_, callee.result_type) ||
-                            is_address_value(hir_, callee.result_type));
+                const bool sign = is_signed_integer(hir_, callee.result_type) ||
+                    is_address_value(hir_, callee.result_type);
+                if (!abi_supplies_canonical(assignment.pieces.front(), bits, sign)) {
+                    canonicalize_integer_value(*destination, bits, sign);
                 }
                 return;
             }
@@ -17159,7 +17335,8 @@ private:
                 left.value_bit_offset != right.value_bit_offset ||
                 left.value_bits != right.value_bits ||
                 left.carrier_bits != right.carrier_bits ||
-                left.extension != right.extension) {
+                left.extension != right.extension ||
+                left.promotion != right.promotion) {
                 return false;
             }
         }

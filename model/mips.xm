@@ -450,6 +450,7 @@ abi "o32" {
         max_bits = 32;
         carrier_bits = 32;
         extension = "sign";
+        promotion = "type";
     }
 
     rule "integer-wide-argument" {
@@ -586,8 +587,7 @@ abi "o32" {
 
 # MIPS n64 places every argument in one 64-bit slot sequence: slot k travels
 # in a0-a7 or f12-f19 according to the value class, so both banks share one
-# cursor.  Carriers are 64 bits wide and narrower integers arrive sign
-# extended, which is the SImode-canonical form the backend already keeps.
+# cursor.  Carriers are 64 bits wide, and narrower integers arrive extended.
 # There is no caller home area; unnamed floating arguments use integer slots.
 # A variadic definition stores its unnamed argument registers in its own
 # frame directly below the stack arguments, so arg_area, like GCC's va_list,
@@ -696,6 +696,30 @@ abi "n64" {
     rule "zero" {
         match = ["zero"];
         action = "ignore";
+        requires_features = ["mips3"];
+    }
+
+    # Integers narrower than 32 bits are promoted by type, 32-bit ones with
+    # their sign.
+    rule "integer-narrow" {
+        match = ["integer"];
+        action = "direct";
+        bank = "integer";
+        min_bits = 1;
+        max_bits = 31;
+        carrier_bits = 64;
+        promotion = "type";
+        requires_features = ["mips3"];
+    }
+
+    rule "integer-word" {
+        match = ["integer"];
+        action = "direct";
+        bank = "integer";
+        min_bits = 32;
+        max_bits = 32;
+        carrier_bits = 64;
+        promotion = "sign";
         requires_features = ["mips3"];
     }
 
@@ -1008,6 +1032,7 @@ abi "eabi32" {
         min_bits = 1;
         max_bits = 32;
         carrier_bits = 32;
+        promotion = "type";
     }
 
     rule "integer-wide-argument" {

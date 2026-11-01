@@ -23,6 +23,7 @@ struct PieceRequest {
     ScalarKind kind{ScalarKind::Integer};
     // An indirect piece whose callee copies the value it addresses.
     bool callee_copies{};
+    AbiExtensionKind promotion{AbiExtensionKind::None};
 };
 
 struct LoweredValue {
@@ -286,6 +287,23 @@ std::optional<LoweredValue> lower_value(const AbiEntry& abi,
                 return static_cast<std::uint16_t>(
                     std::max<unsigned>(bits, rule->carrier_bits));
             };
+            // The carrier bits above a narrower integer piece.
+            const auto promotion = [&](std::uint16_t bits) {
+                if (bits >= carrier(bits) || (kind != ScalarKind::Integer &&
+                                              kind != ScalarKind::Pointer)) {
+                    return AbiExtensionKind::None;
+                }
+                switch (rule->promotion) {
+                case AbiPromotionKind::None: break;
+                case AbiPromotionKind::Zero: return AbiExtensionKind::Zero;
+                case AbiPromotionKind::Sign: return AbiExtensionKind::Sign;
+                case AbiPromotionKind::Type:
+                    return value.signed_integer && kind == ScalarKind::Integer
+                        ? AbiExtensionKind::Sign
+                        : AbiExtensionKind::Zero;
+                }
+                return AbiExtensionKind::None;
+            };
 
             switch (rule->action) {
     case AbiRuleAction::Direct:
@@ -295,7 +313,7 @@ std::optional<LoweredValue> lower_value(const AbiEntry& abi,
         }
         result.pieces.push_back(
             {bank, 0, effective_bits, carrier(effective_bits), 0,
-             rule->extension, kind});
+             rule->extension, kind, false, promotion(effective_bits)});
         break;
     case AbiRuleAction::Split:
     case AbiRuleAction::Coerce: {
@@ -307,9 +325,12 @@ std::optional<LoweredValue> lower_value(const AbiEntry& abi,
             const auto bits = static_cast<std::uint16_t>(
                 std::min<std::uint32_t>(
                     unit_bits, effective_bits - offset));
+            // Only the top piece holds the value's sign.
+            const bool top = offset + bits >= effective_bits;
             result.pieces.push_back(
                 {bank, offset, bits, carrier(bits), 0,
-                 rule->extension, kind});
+                 rule->extension, kind, false,
+                 top ? promotion(bits) : AbiExtensionKind::None});
         }
         break;
     }
@@ -519,7 +540,7 @@ ValuePiece register_piece(std::string reg,
             static_cast<std::uint16_t>(request.value_bit_offset),
             request.value_bits, request.carrier_bits,
             request.indirect_value_bits, request.extension,
-            request.callee_copies};
+            request.callee_copies, request.promotion};
 }
 
 ValuePiece stack_piece(std::size_t offset,
@@ -528,7 +549,7 @@ ValuePiece stack_piece(std::size_t offset,
             static_cast<std::uint16_t>(request.value_bit_offset),
             request.value_bits, request.carrier_bits,
             request.indirect_value_bits, AbiExtensionKind::None,
-            request.callee_copies};
+            request.callee_copies, request.promotion};
 }
 
 AbiRegisterFailure failure_policy(const AbiEntry& abi,

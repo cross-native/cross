@@ -1695,6 +1695,23 @@ private:
         return std::nullopt;
     }
 
+    std::optional<AbiPromotionKind> abi_promotion(
+        std::string_view spelling, unsigned line) {
+        static constexpr std::pair<std::string_view, AbiPromotionKind>
+            promotions[] = {
+                {"none", AbiPromotionKind::None},
+                {"zero", AbiPromotionKind::Zero},
+                {"sign", AbiPromotionKind::Sign},
+                {"type", AbiPromotionKind::Type},
+            };
+        const auto found = std::find_if(
+            std::begin(promotions), std::end(promotions),
+            [&](const auto& item) { return item.first == spelling; });
+        if (found != std::end(promotions)) return found->second;
+        fail(line, "unknown ABI promotion '" + std::string(spelling) + "'");
+        return std::nullopt;
+    }
+
     // One entry, or without address_bits one per address width of the
     // architecture's triples, each checked at its width.
     std::optional<std::vector<AbiEntry>> make_abi(
@@ -2002,7 +2019,7 @@ private:
             if (!known_properties(
                     block.properties,
                     {"match", "action", "bank", "min_bits", "max_bits",
-                     "unit_bits", "carrier_bits", "extension",
+                     "unit_bits", "carrier_bits", "extension", "promotion",
                      "max_elements",
                      "cursor_alignment", "cursor_advance",
                      "argument_limit", "requires_unused_banks",
@@ -2066,6 +2083,12 @@ private:
                 const auto parsed = abi_extension(*value, block.line);
                 if (!parsed) return std::nullopt;
                 rule.extension = *parsed;
+            }
+            if (const auto value =
+                    text_property(block.properties, "promotion")) {
+                const auto parsed = abi_promotion(*value, block.line);
+                if (!parsed) return std::nullopt;
+                rule.promotion = *parsed;
             }
             if (const auto value =
                     unsigned_property(block.properties, "max_elements")) {
@@ -2707,6 +2730,15 @@ private:
                          " uses extension without a direct register transport");
                 return false;
             }
+            if (rule.promotion != AbiPromotionKind::None &&
+                rule.action != AbiRuleAction::Direct &&
+                rule.action != AbiRuleAction::Split &&
+                rule.action != AbiRuleAction::Coerce) {
+                fail(rule_line,
+                     rule_model +
+                         " uses promotion without a direct transport");
+                return false;
+            }
             const auto rule_failure = [&](bool arguments) {
                 if (rule.failure_override) return rule.failure;
                 return arguments ? abi.argument_register_failure
@@ -2740,6 +2772,14 @@ private:
                 fail(rule_line,
                      rule_model +
                          " uses extension with a non-integer register bank");
+                return false;
+            }
+            if (rule.promotion != AbiPromotionKind::None &&
+                bank != abi.banks.end() &&
+                bank->register_class != "integer") {
+                fail(rule_line,
+                     rule_model +
+                         " uses promotion with a non-integer register bank");
                 return false;
             }
             if (!needs_bank && !rule.bank.empty()) {

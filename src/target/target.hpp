@@ -97,6 +97,10 @@ enum class AbiRuleAction {
 // carrier. This is an ABI wire-format guarantee, not source signedness.
 enum class AbiExtensionKind : std::uint8_t { None, Zero, Sign };
 
+// How the sender fills the carrier bits above a narrower piece; Type extends
+// as the value's type does.
+enum class AbiPromotionKind : std::uint8_t { None, Zero, Sign, Type };
+
 enum class AbiRegisterFailure {
     Stack,
     Partial,
@@ -183,6 +187,7 @@ struct AbiRule {
     unsigned unit_bits{};
     unsigned carrier_bits{};
     AbiExtensionKind extension{AbiExtensionKind::None};
+    AbiPromotionKind promotion{AbiPromotionKind::None};
     unsigned max_elements{~0U};
     // Register cursors are counted in model-defined slots rather than bytes.
     // Some ABIs align a value to an even slot and/or consume more slots than

@@ -501,6 +501,7 @@ A `rule` block places values:
 | `unit_bits` | integer | see below | no |
 | `carrier_bits` | integer | `0` | no |
 | `extension` | text | `"none"` | no |
+| `promotion` | text | `"none"` | no |
 | `copy` | text | `"caller"` | no |
 | `register_failure` | text | the entry's | no |
 | `cursor_alignment` | integer or `"value"` | `1` | no |
@@ -588,7 +589,8 @@ copy as it starts, as GCC's MIPS EABI does for named arguments.
 
 `carrier_bits` is the smallest register width that a piece occupies: a
 narrower piece fills the low part of a `carrier_bits`-wide carrier, and the
-carrier bits above the piece are undefined. In an `"integer"`-class bank, a
+carrier bits above the piece are undefined unless `promotion` defines them.
+In an `"integer"`-class bank, a
 `"direct"`, `"split"`, or `"coerce"` rule may set `extension` to `"zero"` or
 `"sign"`, which fills the register bits above `carrier_bits` by zero- or
 sign-extending the carrier; the default `"none"` leaves them undefined.
@@ -597,6 +599,15 @@ Extension belongs to the transfer, not to the source type: the shipped
 on 64-bit CPUs. Stack pieces and the copies made by a `variadic_shadow` are
 not extended, and a `"flatten"` rule does not extend fields; use `"direct"`
 or `"coerce"` for an aggregate that needs extension.
+
+A rule that may set `extension` may also set `promotion`, which fills the
+carrier bits above a narrower integer or pointer piece: `"zero"` and
+`"sign"` extend the piece, `"type"` extends a signed integer with its sign and
+any other value with zeros, and the default `"none"` leaves those bits
+undefined. The sender fills them in a register and in memory, and the
+receiver may rely on them. Of the pieces of a `"split"` value, only the one
+that holds its top bits is promoted. The shipped `o32` entry promotes
+integers narrower than 32 bits by type.
 
 When a value's bank has too few registers left, `register_failure`, which
 defaults to the entry's `argument_register_failure` or
