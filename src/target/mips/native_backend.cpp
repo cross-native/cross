@@ -374,6 +374,14 @@ unsigned word_instructions(std::uint32_t word) {
                ? 1U : 2U;
 }
 
+// Whether one LI materializes a constant of `bits` bits: a word that a
+// 16-bit form or LUI alone loads, sign-extended where it is wider.
+bool single_instruction_constant(std::uint64_t low, std::uint64_t high, unsigned bits) {
+    const auto word = static_cast<std::int32_t>(static_cast<std::uint32_t>(low));
+    return high == 0 && word_instructions(static_cast<std::uint32_t>(word)) == 1 &&
+        (bits <= 32 || static_cast<std::int64_t>(low) == word);
+}
+
 // The cycles a preserved register costs a call: its save and its restore.
 constexpr std::uint64_t preserved_register_cycles = 2;
 
@@ -1878,7 +1886,9 @@ private:
             if (passed.kind != mir::ValueKind::ConstantInteger ||
                 operand.value != reg(argument) ||
                 current_.virtual_register_classes[operand.value.id] !=
-                    machine::VirtualRegisterClass::Integer) {
+                    machine::VirtualRegisterClass::Integer ||
+                !single_instruction_constant(passed.integer, passed.integer_high,
+                                             operand.value.mode.bits)) {
                 continue;
             }
             const auto fresh = create_integer_temporary(current_, {operand.value.mode.bits},
@@ -11897,8 +11907,12 @@ private:
                     }
                 }
                 const auto eligible = [&](const machine::Instruction& value) {
+                    const auto* immediate = value.operands.empty() ? nullptr
+                        : std::get_if<machine::ImmediateOperand>(&value.operands.front());
                     if (decode_opcode(value.opcode) == Opcode::Constant &&
-                        value.defs.size() == 1 &&
+                        value.defs.size() == 1 && immediate &&
+                        single_instruction_constant(immediate->value, immediate->high,
+                                                    value.defs.front().mode.bits) &&
                         value.defs.front().id < placed.size() &&
                         placed[value.defs.front().id] &&
                         !operated[value.defs.front().id]) {
