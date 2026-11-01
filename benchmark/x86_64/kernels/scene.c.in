@@ -1,0 +1,623 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include <stddef.h>
+#include <stdint.h>
+
+#if defined(__GNUC__) || defined(__clang__)
+#define BENCH_NOINLINE __attribute__((noinline))
+#else
+#define BENCH_NOINLINE
+#endif
+
+// Scene kernels: f32 matrix, vector, angle, collision, and actor updates
+// over records with narrow fields. Every kernel uses float, so
+// BENCHMARK_WITHOUT_FLOAT omits the whole unit, and
+// BENCHMARK_WITHOUT_FLOAT_INTRINSICS omits the kernel that needs a square root.
+
+#ifndef BENCHMARK_WITHOUT_FLOAT
+union scene_bits {
+    float value;
+    uint32_t bits;
+};
+
+static uint32_t scene_float_bits(float value) {
+    union scene_bits view;
+    view.value = value;
+    return view.bits;
+}
+
+static const float scene_sine_quarter[65] = {
+    0.0f, 0.024541229f, 0.0490676761f, 0.0735645667f,
+    0.0980171412f, 0.122410677f, 0.146730468f, 0.170961887f,
+    0.195090324f, 0.219101235f, 0.242980182f, 0.266712755f,
+    0.290284663f, 0.313681751f, 0.336889863f, 0.359895051f,
+    0.382683426f, 0.405241311f, 0.427555084f, 0.449611336f,
+    0.471396744f, 0.492898196f, 0.514102757f, 0.534997642f,
+    0.555570245f, 0.575808167f, 0.59569931f, 0.615231574f,
+    0.634393275f, 0.653172851f, 0.671558976f, 0.689540565f,
+    0.707106769f, 0.724247098f, 0.740951121f, 0.757208824f,
+    0.773010433f, 0.78834641f, 0.803207517f, 0.817584813f,
+    0.831469595f, 0.84485358f, 0.857728601f, 0.870086968f,
+    0.881921291f, 0.893224299f, 0.903989315f, 0.914209783f,
+    0.923879504f, 0.932992816f, 0.941544056f, 0.949528158f,
+    0.956940353f, 0.963776052f, 0.970031261f, 0.975702107f,
+    0.980785251f, 0.985277653f, 0.989176512f, 0.992479563f,
+    0.99518472f, 0.997290432f, 0.99879545f, 0.999698818f,
+    1.0f,
+};
+
+// Binary angles: 65536 units per turn, looked up in 256 steps.
+static float scene_sin(uint16_t angle) {
+    uint32_t step = (uint32_t)angle >> 8;
+    uint32_t index = step & 63u;
+    if ((step & 64u) != 0) {
+        index = 64u - index;
+    }
+    float value = scene_sine_quarter[index];
+    return (step & 128u) != 0 ? -value : value;
+}
+
+static float scene_cos(uint16_t angle) {
+    return scene_sin((uint16_t)(angle + 16384u));
+}
+
+static uint32_t scene_seed;
+
+static uint32_t scene_random(void) {
+    scene_seed = scene_seed * 1664525u + 1013904223u;
+    return scene_seed >> 8;
+}
+
+struct scene_matrix {
+    float m[4][4];
+};
+
+static struct scene_matrix scene_view;
+static struct scene_matrix scene_model;
+static struct scene_matrix scene_world;
+static float scene_objects[64][4];
+static uint16_t scene_object_yaw[64];
+static uint16_t scene_object_pitch[64];
+static int16_t scene_screen[64][4][2];
+
+static const float scene_quad[4][3] = {
+    {-8.0f, -8.0f, 0.0f},
+    {8.0f, -8.0f, 0.0f},
+    {8.0f, 8.0f, 0.0f},
+    {-8.0f, 8.0f, 0.0f},
+};
+
+static void scene_multiply(struct scene_matrix *result, const struct scene_matrix *a,
+                           const struct scene_matrix *b) {
+    for (uint32_t i = 0; i < 4u; ++i) {
+        for (uint32_t j = 0; j < 4u; ++j) {
+            result->m[i][j] = a->m[i][0] * b->m[0][j] + a->m[i][1] * b->m[1][j] +
+                           a->m[i][2] * b->m[2][j] + a->m[i][3] * b->m[3][j];
+        }
+    }
+}
+
+static void scene_place(struct scene_matrix *result, uint16_t yaw, uint16_t pitch,
+                        const float *object) {
+    float sy = scene_sin(yaw);
+    float cy = scene_cos(yaw);
+    float sp = scene_sin(pitch);
+    float cp = scene_cos(pitch);
+    float scale = object[3];
+    result->m[0][0] = cy * scale;
+    result->m[0][1] = sy * sp * scale;
+    result->m[0][2] = sy * cp * scale;
+    result->m[0][3] = object[0];
+    result->m[1][0] = 0.0f;
+    result->m[1][1] = cp * scale;
+    result->m[1][2] = -(sp * scale);
+    result->m[1][3] = object[1];
+    result->m[2][0] = -(sy * scale);
+    result->m[2][1] = cy * sp * scale;
+    result->m[2][2] = cy * cp * scale;
+    result->m[2][3] = object[2];
+    result->m[3][0] = 0.0f;
+    result->m[3][1] = 0.0f;
+    result->m[3][2] = 0.0f;
+    result->m[3][3] = 1.0f;
+}
+
+BENCH_NOINLINE uint64_t @PREFIX@game_matrix(uint64_t state, size_t iterations) {
+    scene_seed = (uint32_t)state ^ 0x5bd1e995u;
+    for (uint32_t k = 0; k < 64u; ++k) {
+        uint32_t r = scene_random();
+        scene_objects[k][0] = (float)(int32_t)(r & 127u) - 64.0f;
+        scene_objects[k][1] = (float)(int32_t)((r >> 7) & 63u) - 32.0f;
+        scene_objects[k][2] = (float)(int32_t)((r >> 13) & 127u) - 64.0f;
+        scene_objects[k][3] = (float)(int32_t)((r >> 20) & 3u) * 0.25f + 0.5f;
+        scene_object_yaw[k] = (uint16_t)r;
+        scene_object_pitch[k] = (uint16_t)(r >> 3);
+    }
+    uint16_t camera = (uint16_t)(state >> 40);
+    float cc = scene_cos(camera);
+    float sc = scene_sin(camera);
+    scene_view.m[0][0] = cc;
+    scene_view.m[0][1] = 0.0f;
+    scene_view.m[0][2] = -sc;
+    scene_view.m[0][3] = 0.0f;
+    scene_view.m[1][0] = 0.0f;
+    scene_view.m[1][1] = 1.0f;
+    scene_view.m[1][2] = 0.0f;
+    scene_view.m[1][3] = -16.0f;
+    scene_view.m[2][0] = sc;
+    scene_view.m[2][1] = 0.0f;
+    scene_view.m[2][2] = cc;
+    scene_view.m[2][3] = 320.0f;
+    scene_view.m[3][0] = 0.0f;
+    scene_view.m[3][1] = 0.0f;
+    scene_view.m[3][2] = 0.0f;
+    scene_view.m[3][3] = 1.0f;
+    uint32_t hash = 0;
+    uint32_t visible = 0;
+    for (size_t n = 0; n < iterations; ++n) {
+        size_t k = n & 63u;
+        scene_object_yaw[k] = (uint16_t)(scene_object_yaw[k] + 1213u);
+        scene_object_pitch[k] = (uint16_t)(scene_object_pitch[k] + 371u);
+        scene_place(&scene_model, scene_object_yaw[k], scene_object_pitch[k],
+                    scene_objects[k]);
+        scene_multiply(&scene_world, &scene_view, &scene_model);
+        for (uint32_t v = 0; v < 4u; ++v) {
+            float x = scene_quad[v][0];
+            float y = scene_quad[v][1];
+            float z = scene_quad[v][2];
+            float cx = scene_world.m[0][0] * x + scene_world.m[0][1] * y +
+                       scene_world.m[0][2] * z + scene_world.m[0][3];
+            float cy = scene_world.m[1][0] * x + scene_world.m[1][1] * y +
+                       scene_world.m[1][2] * z + scene_world.m[1][3];
+            float cz = scene_world.m[2][0] * x + scene_world.m[2][1] * y +
+                       scene_world.m[2][2] * z + scene_world.m[2][3];
+            float inverse = 1.0f / cz;
+            float sx = cx * inverse * 512.0f + 160.0f;
+            float sy = cy * inverse * 512.0f + 120.0f;
+            int16_t px = (int16_t)(int32_t)sx;
+            int16_t py = (int16_t)(int32_t)sy;
+            scene_screen[k][v][0] = px;
+            scene_screen[k][v][1] = py;
+            if (px >= 0 && px < 320 && py >= 0 && py < 240) {
+                visible = visible + 1u;
+            }
+            hash = hash * 31u + (uint32_t)(uint16_t)px;
+            hash = hash * 31u + (uint32_t)(uint16_t)py;
+        }
+    }
+    return ((uint64_t)visible << 32) | (uint64_t)hash;
+}
+
+#ifndef BENCHMARK_WITHOUT_FLOAT_INTRINSICS
+static float scene_vertex[48][3];
+static uint16_t scene_triangle[64][3];
+static uint8_t scene_shade[64];
+static int8_t scene_packed[64][3];
+static float scene_mover[3];
+static float scene_goal[3];
+
+static float scene_normalize(float *v) {
+    float length2 = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
+    if (length2 < 0.0009765625f) {
+        v[0] = 0.0f;
+        v[1] = 1.0f;
+        v[2] = 0.0f;
+        return 0.0f;
+    }
+    float length = __builtin_sqrtf(length2);
+    float inverse = 1.0f / length;
+    v[0] = v[0] * inverse;
+    v[1] = v[1] * inverse;
+    v[2] = v[2] * inverse;
+    return length;
+}
+
+BENCH_NOINLINE uint64_t @PREFIX@game_normals(uint64_t state, size_t iterations) {
+    scene_seed = (uint32_t)(state >> 32) | 1u;
+    for (uint32_t k = 0; k < 48u; ++k) {
+        uint32_t r = scene_random();
+        scene_vertex[k][0] = (float)(int32_t)((k & 7u) * 4u) - 14.0f;
+        scene_vertex[k][1] = (float)(int32_t)(r & 15u) * 0.25f - 2.0f;
+        scene_vertex[k][2] = (float)(int32_t)((k >> 3) * 4u) - 10.0f;
+    }
+    for (uint32_t t = 0; t < 64u; ++t) {
+        uint32_t cell = t >> 1;
+        uint32_t base = (cell / 7u) * 8u + cell % 7u;
+        if ((t & 1u) == 0) {
+            scene_triangle[t][0] = (uint16_t)base;
+            scene_triangle[t][1] = (uint16_t)(base + 8u);
+            scene_triangle[t][2] = (uint16_t)(base + 1u);
+        } else {
+            scene_triangle[t][0] = (uint16_t)(base + 1u);
+            scene_triangle[t][1] = (uint16_t)(base + 8u);
+            scene_triangle[t][2] = (uint16_t)(base + 9u);
+        }
+    }
+    float light[3];
+    light[0] = (float)(int32_t)(state & 7u) - 3.0f;
+    light[1] = 6.0f;
+    light[2] = (float)(int32_t)((state >> 3) & 7u) - 4.0f;
+    scene_normalize(light);
+    scene_mover[0] = 0.0f;
+    scene_mover[1] = 0.0f;
+    scene_mover[2] = 0.0f;
+    scene_goal[0] = scene_vertex[47][0];
+    scene_goal[1] = scene_vertex[47][1];
+    scene_goal[2] = scene_vertex[47][2];
+    uint32_t hash = 0;
+    uint32_t arrivals = 0;
+    for (size_t n = 0; n < iterations; ++n) {
+        float *bump = scene_vertex[n & 31u];
+        bump[1] = bump[1] + 0.125f;
+        if (bump[1] > 4.0f) {
+            bump[1] = bump[1] - 8.0f;
+        }
+        size_t t = n & 63u;
+        const float *a = scene_vertex[scene_triangle[t][0]];
+        const float *b = scene_vertex[scene_triangle[t][1]];
+        const float *c = scene_vertex[scene_triangle[t][2]];
+        float e1x = b[0] - a[0];
+        float e1y = b[1] - a[1];
+        float e1z = b[2] - a[2];
+        float e2x = c[0] - a[0];
+        float e2y = c[1] - a[1];
+        float e2z = c[2] - a[2];
+        float normal[3];
+        normal[0] = e1y * e2z - e1z * e2y;
+        normal[1] = e1z * e2x - e1x * e2z;
+        normal[2] = e1x * e2y - e1y * e2x;
+        scene_normalize(normal);
+        float lit = normal[0] * light[0] + normal[1] * light[1] + normal[2] * light[2];
+        if (lit < 0.0f) {
+            lit = 0.0f;
+        }
+        float intensity = lit * 0.75f + 0.25f;
+        uint8_t shade = (uint8_t)(int32_t)(intensity * 255.0f);
+        scene_shade[t] = shade;
+        scene_packed[t][0] = (int8_t)(int32_t)(normal[0] * 127.0f);
+        scene_packed[t][1] = (int8_t)(int32_t)(normal[1] * 127.0f);
+        scene_packed[t][2] = (int8_t)(int32_t)(normal[2] * 127.0f);
+        hash = hash * 31u + shade;
+        hash = hash * 31u + (uint32_t)(uint8_t)scene_packed[t][0];
+        hash = hash * 31u + (uint32_t)(uint8_t)scene_packed[t][2];
+        float direction[3];
+        direction[0] = scene_goal[0] - scene_mover[0];
+        direction[1] = scene_goal[1] - scene_mover[1];
+        direction[2] = scene_goal[2] - scene_mover[2];
+        float distance = scene_normalize(direction);
+        if (distance > 0.75f) {
+            scene_mover[0] = scene_mover[0] + direction[0] * 0.75f;
+            scene_mover[1] = scene_mover[1] + direction[1] * 0.75f;
+            scene_mover[2] = scene_mover[2] + direction[2] * 0.75f;
+        } else {
+            const float *next = scene_vertex[(n * 7u) % 48u];
+            scene_mover[0] = scene_goal[0];
+            scene_mover[1] = scene_goal[1];
+            scene_mover[2] = scene_goal[2];
+            scene_goal[0] = next[0];
+            scene_goal[1] = next[1];
+            scene_goal[2] = next[2];
+            arrivals = arrivals + 1u;
+        }
+    }
+    hash = hash * 31u + scene_float_bits(scene_mover[0]);
+    hash = hash * 31u + scene_float_bits(scene_mover[2]);
+    return ((uint64_t)arrivals << 32) | (uint64_t)hash;
+}
+#endif
+
+static const uint16_t scene_atan_table[65] = {
+    0, 163, 326, 489, 651, 813, 975, 1136, 1297,
+    1457, 1617, 1775, 1933, 2090, 2246, 2401, 2555, 2708,
+    2860, 3010, 3159, 3307, 3453, 3599, 3742, 3884, 4025,
+    4164, 4302, 4438, 4572, 4705, 4836, 4966, 5094, 5220,
+    5344, 5467, 5589, 5708, 5826, 5943, 6058, 6171, 6282,
+    6392, 6500, 6607, 6712, 6815, 6917, 7018, 7117, 7214,
+    7310, 7405, 7498, 7589, 7679, 7768, 7856, 7942, 8026,
+    8110, 8192,
+};
+
+// The binary angle of (x, y): octant folding around a 64-step table.
+static uint16_t scene_atan2(float y, float x) {
+    float ax = x < 0.0f ? -x : x;
+    float ay = y < 0.0f ? -y : y;
+    if (ax == 0.0f && ay == 0.0f) {
+        return 0;
+    }
+    uint32_t angle;
+    if (ay <= ax) {
+        angle = scene_atan_table[(int32_t)(ay / ax * 64.0f + 0.5f)];
+    } else {
+        angle = 16384u - scene_atan_table[(int32_t)(ax / ay * 64.0f + 0.5f)];
+    }
+    if (x < 0.0f) {
+        angle = 32768u - angle;
+    }
+    if (y < 0.0f) {
+        angle = 65536u - angle;
+    }
+    return (uint16_t)angle;
+}
+
+struct scene_walker {
+    float x;
+    float z;
+    uint16_t yaw;
+    uint16_t target;
+    int16_t turn;
+    uint8_t speed;
+    uint8_t laps;
+};
+
+static struct scene_walker scene_walkers[16];
+static float scene_waypoints[8][2];
+
+BENCH_NOINLINE uint64_t @PREFIX@game_heading(uint64_t state, size_t iterations) {
+    scene_seed = (uint32_t)state + (uint32_t)(state >> 32);
+    for (uint32_t k = 0; k < 8u; ++k) {
+        uint32_t r = scene_random();
+        uint16_t angle = (uint16_t)(k * 8192u + (r & 1023u));
+        scene_waypoints[k][0] = scene_cos(angle) * 40.0f;
+        scene_waypoints[k][1] = scene_sin(angle) * 40.0f;
+    }
+    for (uint32_t k = 0; k < 16u; ++k) {
+        uint32_t r = scene_random();
+        scene_walkers[k].x = (float)(int32_t)(r & 63u) - 32.0f;
+        scene_walkers[k].z = (float)(int32_t)((r >> 6) & 63u) - 32.0f;
+        scene_walkers[k].yaw = (uint16_t)(r >> 3);
+        scene_walkers[k].target = (uint16_t)k;
+        scene_walkers[k].turn = (int16_t)(512u + ((r >> 12) & 1535u));
+        scene_walkers[k].speed = (uint8_t)(4u + ((r >> 4) & 11u));
+        scene_walkers[k].laps = 0;
+    }
+    uint32_t hash = 0;
+    for (size_t n = 0; n < iterations; ++n) {
+        struct scene_walker *w = &scene_walkers[n & 15u];
+        const float *goal = scene_waypoints[w->target & 7u];
+        float dx = goal[0] - w->x;
+        float dz = goal[1] - w->z;
+        uint16_t want = scene_atan2(dz, dx);
+        int16_t diff = (int16_t)(uint16_t)(want - w->yaw);
+        if (diff > w->turn) {
+            diff = w->turn;
+        } else if (diff < -w->turn) {
+            diff = (int16_t)-w->turn;
+        }
+        w->yaw = (uint16_t)(w->yaw + diff);
+        float speed = (float)w->speed * 0.125f;
+        w->x = w->x + scene_cos(w->yaw) * speed;
+        w->z = w->z + scene_sin(w->yaw) * speed;
+        float ax = dx < 0.0f ? -dx : dx;
+        float az = dz < 0.0f ? -dz : dz;
+        if (ax + az < 2.0f) {
+            w->target = (uint16_t)(w->target + 1u);
+            w->laps = (uint8_t)(w->laps + 1u);
+        }
+        hash = hash * 31u + w->yaw;
+    }
+    uint32_t laps = 0;
+    for (uint32_t k = 0; k < 16u; ++k) {
+        laps = laps + scene_walkers[k].laps;
+        hash = hash * 31u + scene_float_bits(scene_walkers[k].x);
+    }
+    return ((uint64_t)laps << 32) | (uint64_t)hash;
+}
+
+struct scene_body {
+    float x;
+    float y;
+    float z;
+    float vx;
+    float vy;
+    float vz;
+    float radius;
+    float hx;
+    float hy;
+    float hz;
+};
+
+static struct scene_body scene_bodies[32];
+
+BENCH_NOINLINE uint64_t @PREFIX@game_bounds(uint64_t state, size_t iterations) {
+    scene_seed = (uint32_t)(state >> 16);
+    for (uint32_t k = 0; k < 32u; ++k) {
+        uint32_t r = scene_random();
+        struct scene_body *body = &scene_bodies[k];
+        body->x = (float)(int32_t)(r & 63u) - 32.0f;
+        body->y = (float)(int32_t)((r >> 6) & 31u) - 16.0f;
+        body->z = (float)(int32_t)((r >> 11) & 63u) - 32.0f;
+        uint32_t s = scene_random();
+        body->vx = (float)(int32_t)(s & 15u) * 0.125f - 1.0f;
+        body->vy = (float)(int32_t)((s >> 4) & 15u) * 0.0625f - 0.5f;
+        body->vz = (float)(int32_t)((s >> 8) & 15u) * 0.125f - 1.0f;
+        body->radius = (float)(int32_t)((s >> 12) & 7u) * 0.5f + 2.0f;
+        body->hx = body->radius * 0.75f;
+        body->hy = body->radius;
+        body->hz = body->radius * 0.5f;
+    }
+    uint32_t spheres = 0;
+    uint32_t boxes = 0;
+    for (size_t n = 0; n < iterations; ++n) {
+        size_t i = n & 31u;
+        struct scene_body *a = &scene_bodies[i];
+        a->x = a->x + a->vx;
+        a->y = a->y + a->vy;
+        a->z = a->z + a->vz;
+        if (a->x < -40.0f || a->x > 40.0f) {
+            a->vx = -a->vx;
+        }
+        if (a->y < -20.0f || a->y > 20.0f) {
+            a->vy = -a->vy;
+        }
+        if (a->z < -40.0f || a->z > 40.0f) {
+            a->vz = -a->vz;
+        }
+        for (size_t j = 0; j < 32u; ++j) {
+            if (j == i) {
+                continue;
+            }
+            const struct scene_body *b = &scene_bodies[j];
+            float reach = a->radius + b->radius;
+            float dx = b->x - a->x;
+            if (dx > reach || dx < -reach) {
+                continue;
+            }
+            float dy = b->y - a->y;
+            if (dy > reach || dy < -reach) {
+                continue;
+            }
+            float dz = b->z - a->z;
+            if (dz > reach || dz < -reach) {
+                continue;
+            }
+            if (dx * dx + dy * dy + dz * dz >= reach * reach) {
+                continue;
+            }
+            spheres = spheres + 1u;
+            float ox = a->hx + b->hx - (dx < 0.0f ? -dx : dx);
+            if (ox <= 0.0f) {
+                continue;
+            }
+            if ((dy < 0.0f ? -dy : dy) >= a->hy + b->hy) {
+                continue;
+            }
+            if ((dz < 0.0f ? -dz : dz) >= a->hz + b->hz) {
+                continue;
+            }
+            boxes = boxes + 1u;
+            float push = ox * 0.5f;
+            a->x = dx > 0.0f ? a->x - push : a->x + push;
+        }
+    }
+    uint32_t hash = spheres;
+    for (uint32_t k = 0; k < 32u; ++k) {
+        hash = hash * 31u + scene_float_bits(scene_bodies[k].x);
+        hash = hash * 31u + scene_float_bits(scene_bodies[k].z);
+    }
+    return ((uint64_t)boxes << 32) | (uint64_t)hash;
+}
+
+enum {
+    SCENE_ACTIVE = 1,
+    SCENE_GROUNDED = 2,
+    SCENE_VISIBLE = 4,
+    SCENE_HURT = 8,
+};
+
+struct scene_actor {
+    uint8_t flags;
+    uint8_t kind;
+    int16_t timer;
+    int16_t health;
+    uint16_t yaw;
+    float position[3];
+    float velocity[3];
+    float scale;
+};
+
+static struct scene_actor scene_actors[40];
+
+static void scene_spawn(struct scene_actor *actor) {
+    uint32_t r = scene_random();
+    actor->flags = SCENE_ACTIVE;
+    actor->kind = (uint8_t)(r & 3u);
+    actor->timer = (int16_t)(64u + ((r >> 2) & 127u));
+    actor->health = (int16_t)(1u + ((r >> 9) & 7u));
+    actor->yaw = (uint16_t)(r >> 4);
+    actor->position[0] = (float)(int32_t)((r >> 12) & 63u) - 32.0f;
+    actor->position[1] = (float)(int32_t)((r >> 18) & 15u);
+    actor->position[2] = (float)(int32_t)((r >> 6) & 63u) - 32.0f;
+    actor->velocity[0] = 0.0f;
+    actor->velocity[1] = 0.0f;
+    actor->velocity[2] = 0.0f;
+    actor->scale = 1.0f;
+}
+
+BENCH_NOINLINE uint64_t @PREFIX@game_actors(uint64_t state, size_t iterations) {
+    scene_seed = (uint32_t)state ^ (uint32_t)(state >> 29);
+    for (uint32_t k = 0; k < 40u; ++k) {
+        scene_spawn(&scene_actors[k]);
+    }
+    uint32_t visible = 0;
+    uint32_t spawned = 0;
+    uint32_t hurt = 0;
+    for (size_t frame = 0; frame < iterations; ++frame) {
+        uint16_t orbit = (uint16_t)(frame * 640u);
+        float player_x = scene_cos(orbit) * 24.0f;
+        float player_z = scene_sin(orbit) * 24.0f;
+        for (uint32_t k = 0; k < 40u; ++k) {
+            struct scene_actor *a = &scene_actors[k];
+            if ((a->flags & SCENE_ACTIVE) == 0) {
+                a->timer = (int16_t)(a->timer - 1);
+                if (a->timer <= 0) {
+                    scene_spawn(a);
+                    spawned = spawned + 1u;
+                }
+                continue;
+            }
+            a->velocity[1] = a->velocity[1] - 0.5f;
+            switch (a->kind) {
+            case 0:
+                a->yaw = (uint16_t)(a->yaw + 1024u);
+                a->velocity[0] = scene_cos(a->yaw) * 0.5f;
+                a->velocity[2] = scene_sin(a->yaw) * 0.5f;
+                break;
+            case 1:
+                a->velocity[0] = a->velocity[0] + (player_x - a->position[0]) * 0.0625f;
+                a->velocity[2] = a->velocity[2] + (player_z - a->position[2]) * 0.0625f;
+                break;
+            case 2:
+                if ((a->flags & SCENE_GROUNDED) != 0) {
+                    a->velocity[1] = 4.0f;
+                }
+                break;
+            default:
+                a->scale = a->scale * 0.96875f;
+                break;
+            }
+            a->position[0] = a->position[0] + a->velocity[0];
+            a->position[1] = a->position[1] + a->velocity[1];
+            a->position[2] = a->position[2] + a->velocity[2];
+            if (a->position[1] < 0.0f) {
+                a->position[1] = 0.0f;
+                a->velocity[1] = -(a->velocity[1] * 0.5f);
+                a->flags = (uint8_t)(a->flags | SCENE_GROUNDED);
+                a->velocity[0] = a->velocity[0] * 0.875f;
+                a->velocity[2] = a->velocity[2] * 0.875f;
+            } else {
+                a->flags = (uint8_t)(a->flags & ~SCENE_GROUNDED);
+            }
+            float dx = a->position[0] - player_x;
+            float dz = a->position[2] - player_z;
+            if (dx * dx + dz * dz < 16.0f) {
+                a->health = (int16_t)(a->health - 1);
+                a->flags = (uint8_t)(a->flags | SCENE_HURT);
+                hurt = hurt + 1u;
+            } else {
+                a->flags = (uint8_t)(a->flags & ~SCENE_HURT);
+            }
+            if (dx > -48.0f && dx < 48.0f && dz > -48.0f && dz < 48.0f) {
+                a->flags = (uint8_t)(a->flags | SCENE_VISIBLE);
+                visible = visible + 1u;
+            } else {
+                a->flags = (uint8_t)(a->flags & ~SCENE_VISIBLE);
+            }
+            a->timer = (int16_t)(a->timer - 1);
+            if (a->timer <= 0 || a->health <= 0 || a->scale < 0.25f) {
+                a->flags = 0;
+                a->timer = 16;
+            }
+        }
+    }
+    uint32_t hash = spawned * 65536u + hurt;
+    for (uint32_t k = 0; k < 40u; ++k) {
+        const struct scene_actor *a = &scene_actors[k];
+        hash = hash * 31u + a->flags;
+        hash = hash * 31u + (uint32_t)(uint16_t)a->timer;
+        hash = hash * 31u + scene_float_bits(a->position[0]);
+        hash = hash * 31u + scene_float_bits(a->position[1]);
+    }
+    return ((uint64_t)visible << 32) | (uint64_t)hash;
+}
+#endif

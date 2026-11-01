@@ -311,6 +311,14 @@ class Target:
         raise NotImplementedError
 
 
+# Cross's LLVM IR does not mark functions freestanding, so `opt` would turn
+# copy and fill loops into calls of library functions that no image links.
+OPT_FREESTANDING: tuple[str, ...] = (
+    "--disable-builtin=memcpy",
+    "--disable-builtin=memmove",
+    "--disable-builtin=memset",
+)
+
 BASE_COMPILERS: tuple[str, ...] = (
     "cross",
     "gcc-gimple",
@@ -333,6 +341,7 @@ def kernel(
 
 
 FLOAT = ("float",)
+SQRT = ("float", "float_intrinsics")
 KERNELS: tuple[Kernel, ...] = (
     kernel("mix", "integer", "scalar", "scalar", 1024),
     kernel("divide", "integer", "scalar", "scalar", 64),
@@ -371,7 +380,71 @@ KERNELS: tuple[Kernel, ...] = (
     kernel("game_angles", "game-floating", "game", "scalar", 512, FLOAT),
     kernel("game_transform", "game-floating", "game", "scalar", 512, FLOAT),
     kernel("game_collide", "game-floating", "game", "scalar", 64, FLOAT),
+    kernel("game_matrix", "game-math", "scene", "scalar", 128, FLOAT),
+    kernel("game_normals", "game-math", "scene", "scalar", 256, SQRT),
+    kernel("game_heading", "game-math", "scene", "scalar", 512, FLOAT),
+    kernel("game_bounds", "game-objects", "scene", "scalar", 128, FLOAT),
+    kernel("game_actors", "game-objects", "scene", "scalar", 32, FLOAT),
+    kernel("game_fixed16", "game-logic", "logic", "scalar", 1024),
+    kernel("game_states", "game-logic", "logic", "scalar", 128),
+    kernel("game_accessors", "game-logic", "logic", "scalar", 512),
+    kernel("game_random", "game-logic", "logic", "scalar", 256),
+    kernel("game_sort", "game-data", "logic", "scalar", 32),
+    kernel("game_copy", "game-data", "logic", "scalar", 128),
+    kernel("game_list", "game-data", "logic", "scalar", 256),
+    kernel("game_decimal", "game-data", "logic", "scalar", 256),
 )
+
+# Every category belongs to one group, and no reported score mixes groups:
+# 64-bit integer work favors a compiler that keeps u64 values in 64-bit
+# registers, which o32 GCC splits into register pairs and libgcc calls.
+GROUPS: Mapping[str, str] = {
+    "game": "game-shaped (32-bit, narrow, f32)",
+    "int64": "64-bit integer",
+    "f64": "f64 floating",
+}
+CATEGORY_GROUPS: Mapping[str, str] = {
+    "integer": "int64",
+    "bitwise": "int64",
+    "calls": "int64",
+    "reduction": "int64",
+    "streaming": "int64",
+    "memory-dependency": "int64",
+    "indirect": "int64",
+    "pointer-chasing": "int64",
+    "branching": "int64",
+    "selection": "int64",
+    "search": "int64",
+    "fp-throughput": "f64",
+    "fp-dependency": "f64",
+    "game-integer": "game",
+    "game-floating": "game",
+    "game-math": "game",
+    "game-objects": "game",
+    "game-logic": "game",
+    "game-data": "game",
+}
+
+
+def grouped_categories(kernels: Sequence[Kernel]) -> dict[str, tuple[str, ...]]:
+    """Return each group's categories among `kernels`, in report order."""
+
+    categories = tuple(dict.fromkeys(value.category for value in kernels))
+    return {
+        group: members
+        for group in GROUPS
+        if (members := tuple(c for c in categories if CATEGORY_GROUPS[c] == group))
+    }
+
+
+# Kernel features that a comparison pipeline cannot compile on any target.
+# Each such pipeline omits the kernels that need one; ratios against it use
+# the kernels both pipelines ran.
+PIPELINE_GAPS: Mapping[str, frozenset[str]] = {
+    # The GCC GIMPLE serializer does not represent $::sqrt and its kin.
+    "gcc-gimple": frozenset({"float_intrinsics"}),
+    "gcc-rtl": frozenset({"float_intrinsics"}),
+}
 
 
 def supported(value: Kernel, target: Target) -> bool:
@@ -380,15 +453,28 @@ def supported(value: Kernel, target: Target) -> bool:
     return set(value.requires) <= target.cross_features
 
 
-def exclusion_flags(target: Target) -> tuple[str, ...]:
-    """Return the macros that omit kernels a target cannot compile.
+def available(value: Kernel, compiler: str) -> bool:
+    """Return whether a pipeline compiles a kernel that native Cross supports."""
+
+    return not set(value.requires) & PIPELINE_GAPS.get(compiler, frozenset())
+
+
+def exclusion_flags(target: Target, compiler: str | None = None) -> tuple[str, ...]:
+    """Return the macros that omit kernels a target or pipeline cannot compile.
 
     Kernel units guard such code with `#ifndef BENCHMARK_WITHOUT_<FEATURE>`.
     """
 
-    missing = {name for value in KERNELS for name in value.requires}
-    missing -= target.cross_features
+    required = {name for value in KERNELS for name in value.requires}
+    missing = required - target.cross_features
+    missing |= required & PIPELINE_GAPS.get(compiler or "", frozenset())
     return tuple(f"-DBENCHMARK_WITHOUT_{name.upper()}" for name in sorted(missing))
+
+
+def pipeline_kernels(kernels: Sequence[Kernel], compiler: str) -> tuple[Kernel, ...]:
+    """Return the selected kernels that a pipeline compiles."""
+
+    return tuple(value for value in kernels if available(value, compiler))
 
 
 def resolve_tool(value: str, description: str) -> Path:
@@ -1018,7 +1104,9 @@ async def inspect_object(
     expected = {
         value.name
         for value in KERNELS
-        if value.unit == unit and supported(value, config.target)
+        if value.unit == unit
+        and supported(value, config.target)
+        and available(value, compiler)
     }
     if unit_sizes.keys() != expected:
         missing = sorted(expected - unit_sizes.keys())
@@ -1027,7 +1115,11 @@ async def inspect_object(
             f"{path.name} function-size symbols disagree with {unit}: "
             f"missing={missing}, unexpected={unexpected}"
         )
-    selected = {value.name for value in config.kernels if value.unit == unit}
+    selected = {
+        value.name
+        for value in pipeline_kernels(config.kernels, compiler)
+        if value.unit == unit
+    }
     kernel_sizes = {
         name: size for name, size in unit_sizes.items() if name in selected
     }
@@ -1059,7 +1151,7 @@ async def build_unit(
     stem = f"{compiler}-{level}-{unit}"
     object_path = config.output_dir / f"{stem}.o"
     prefix = "bench_"
-    exclusions = exclusion_flags(target)
+    exclusions = exclusion_flags(target, compiler)
     if compiler in {"cross", "gcc-gimple", "gcc-rtl", "llc"}:
         source = config.output_dir / f"{stem}.x"
         write_rendered(
@@ -1165,6 +1257,7 @@ async def build_unit(
             (
                 config.tools.opt,
                 f"-{level}",
+                *OPT_FREESTANDING,
                 input_ir,
                 "-S",
                 "-o",
@@ -1231,7 +1324,15 @@ async def probe_llc(config: Configuration) -> tuple[bool, str]:
             "-o",
             input_ir,
         ),
-        (config.tools.opt, "-O3", input_ir, "-S", "-o", optimized_ir),
+        (
+            config.tools.opt,
+            "-O3",
+            *OPT_FREESTANDING,
+            input_ir,
+            "-S",
+            "-o",
+            optimized_ir,
+        ),
         (
             config.tools.llc,
             "-O3",
@@ -1326,16 +1427,18 @@ def runner_replacements(
     }
 
 
-async def build_runner(config: Configuration) -> tuple[Path, Path]:
-    """Build the shared benchmark runner and the target's startup object."""
+async def build_runner(
+    config: Configuration, kernels: Sequence[Kernel], name: str = "runner"
+) -> tuple[Path, Path]:
+    """Build the benchmark runner of some kernels and the target's startup."""
 
-    source = config.output_dir / "runner.c"
-    runner_object = config.output_dir / "runner.o"
+    source = config.output_dir / f"{name}.c"
+    runner_object = config.output_dir / f"{name}.o"
     startup_object = config.output_dir / "startup.o"
     write_rendered(
         RUNNER_TEMPLATE,
         source,
-        runner_replacements(config, config.kernels, config.samples),
+        runner_replacements(config, kernels, config.samples),
     )
     await run_command(
         (
@@ -1548,7 +1651,11 @@ async def run_variant(
         )
     return (
         parse_runtime_output(
-            executed.stdout, compiler, level, config.samples, config.kernels
+            executed.stdout,
+            compiler,
+            level,
+            config.samples,
+            pipeline_kernels(config.kernels, compiler),
         ),
         image_record,
     )
@@ -1678,7 +1785,7 @@ async def run_pipeline_metrics(
     for level in config.levels:
         for compiler in compilers:
             print(f"modeling pipeline {compiler}/{level} ...", flush=True)
-            for value in config.kernels:
+            for value in pipeline_kernels(config.kernels, compiler):
                 records.append(
                     await measure_pipeline_kernel(
                         config,
@@ -1716,77 +1823,202 @@ def geometric_mean(values: Iterable[float]) -> float:
     return math.exp(sum(math.log(value) for value in materialized) / len(materialized))
 
 
-def runtime_score(records: Sequence[RuntimeRecord], compiler: str, level: str) -> float:
-    """Return the equal-category-weighted ticks-per-work score."""
-
-    selected = [
-        value
-        for value in records
-        if value.compiler == compiler and value.level == level
-    ]
-    categories: defaultdict[str, list[float]] = defaultdict(list)
-    for value in selected:
-        categories[value.category].append(value.ticks_per_unit)
-    if not categories:
-        raise BenchmarkError(f"no runtime records for {compiler}/{level}")
-    return geometric_mean(geometric_mean(values) for values in categories.values())
-
-
-def category_score(
-    records: Sequence[RuntimeRecord], compiler: str, level: str, category: str
-) -> float:
-    """Return one category's equal-kernel geometric mean."""
-
-    return geometric_mean(
-        value.ticks_per_unit
-        for value in records
-        if value.compiler == compiler
-        and value.level == level
-        and value.category == category
-    )
-
-
-def pipeline_field_score(
-    records: Sequence[PipelineRecord], compiler: str, level: str, field: str
-) -> float:
-    """Return an equal-category-weighted pipeline-record field."""
-
-    selected = [
-        value
-        for value in records
-        if value.compiler == compiler and value.level == level
-    ]
-    categories: defaultdict[str, list[float]] = defaultdict(list)
-    for value in selected:
-        categories[value.category].append(float(getattr(value, field)))
-    if not categories:
-        raise BenchmarkError(f"no pipeline records for {compiler}/{level}")
-    return geometric_mean(geometric_mean(values) for values in categories.values())
-
-
-def pipeline_score(
-    records: Sequence[PipelineRecord], compiler: str, level: str
-) -> float:
-    """Return the equal-category-weighted modeled-cycle score."""
-
-    return pipeline_field_score(records, compiler, level, "cycles_per_unit")
-
-
-def pipeline_category_score(
-    records: Sequence[PipelineRecord],
+def score(
+    records: Sequence[RuntimeRecord | PipelineRecord],
     compiler: str,
     level: str,
-    category: str,
+    field: str,
+    categories: Iterable[str],
 ) -> float:
-    """Return one category's modeled-cycle geometric mean."""
+    """Return the equal-category-weighted geometric mean of a record field.
 
-    return geometric_mean(
-        value.cycles_per_unit
+    Each category's kernels reduce to their geometric mean first, so a
+    category with more kernels does not weigh more.
+    """
+
+    wanted = frozenset(categories)
+    by_category: defaultdict[str, list[float]] = defaultdict(list)
+    for value in records:
+        if (
+            value.compiler == compiler
+            and value.level == level
+            and value.category in wanted
+        ):
+            by_category[value.category].append(float(getattr(value, field)))
+    if not by_category:
+        raise BenchmarkError(f"no {field} records for {compiler}/{level}")
+    return geometric_mean(geometric_mean(values) for values in by_category.values())
+
+
+def unit_groups(kernels: Sequence[Kernel]) -> dict[str, str]:
+    """Return the group of each source unit whose kernels share one group."""
+
+    owners: defaultdict[str, set[str]] = defaultdict(set)
+    for value in kernels:
+        owners[value.unit].add(CATEGORY_GROUPS[value.category])
+    return {
+        unit: next(iter(members))
+        for unit, members in owners.items()
+        if len(members) == 1
+    }
+
+
+def ratio(
+    records: Sequence[RuntimeRecord | PipelineRecord],
+    compiler: str,
+    level: str,
+    field: str,
+    categories: Iterable[str],
+) -> float | None:
+    """Return Cross's score divided by a pipeline's, over the kernels both ran.
+
+    None means the pipeline ran none of the categories' kernels.
+    """
+
+    wanted = frozenset(categories)
+    ran = {
+        value.kernel
         for value in records
         if value.compiler == compiler
         and value.level == level
-        and value.category == category
+        and value.category in wanted
+    }
+    if not ran:
+        return None
+    common = [value for value in records if value.kernel in ran]
+    return score(common, "cross", level, field, wanted) / score(
+        common, compiler, level, field, wanted
     )
+
+
+def format_ratio(value: float | None) -> str:
+    """Format a `Cross / pipeline` ratio, or `n/a` without common kernels."""
+
+    return "n/a" if value is None else f"{value:.3f}x"
+
+
+def value_table(
+    records: Sequence[PipelineRecord],
+    compilers: Sequence[str],
+    level: str,
+    groups: Mapping[str, Sequence[str]],
+    field: str,
+    unit: str,
+) -> list[str]:
+    """Render each pipeline's own group scores of a record field."""
+
+    rows = [
+        "| pipeline | "
+        + " | ".join(f"{GROUPS[group]} {unit}" for group in groups)
+        + " |",
+        "|---|" + "---:|" * len(groups),
+    ]
+    for compiler in compilers:
+        rows.append(
+            f"| {compiler} | "
+            + " | ".join(
+                f"{score(records, compiler, level, field, categories):.4f}"
+                for categories in groups.values()
+            )
+            + " |"
+        )
+    return rows
+
+
+def group_table(
+    records: Sequence[RuntimeRecord | PipelineRecord],
+    peers: Sequence[str],
+    level: str,
+    groups: Mapping[str, Sequence[str]],
+    kernels: Sequence[Kernel],
+    field: str,
+    unit: str,
+) -> list[str]:
+    """Render each group's Cross score and its `Cross / peer` ratios."""
+
+    rows = [
+        f"| group | kernels | cross {unit} | "
+        + " | ".join(f"Cross / {compiler}" for compiler in peers)
+        + " |",
+        "|---|---:|---:|" + "---:|" * len(peers),
+    ]
+    for group, categories in groups.items():
+        cross = score(records, "cross", level, field, categories)
+        count = sum(value.category in categories for value in kernels)
+        rows.append(
+            f"| {GROUPS[group]} | {count} | {cross:.4f} | "
+            + " | ".join(
+                format_ratio(ratio(records, compiler, level, field, categories))
+                for compiler in peers
+            )
+            + " |"
+        )
+    return rows
+
+
+def category_table(
+    records: Sequence[RuntimeRecord | PipelineRecord],
+    compilers: Sequence[str],
+    level: str,
+    groups: Mapping[str, Sequence[str]],
+    field: str,
+) -> list[str]:
+    """Render `Cross / pipeline` ratios of each category's score."""
+
+    rows = [
+        "| category | group | " + " | ".join(compilers) + " |",
+        "|---|---|" + "---:|" * len(compilers),
+    ]
+    for group, categories in groups.items():
+        for category in categories:
+            rows.append(
+                f"| {category} | {group} | "
+                + " | ".join(
+                    format_ratio(ratio(records, compiler, level, field, (category,)))
+                    for compiler in compilers
+                )
+                + " |"
+            )
+    return rows
+
+
+def kernel_table(
+    records: Sequence[RuntimeRecord | PipelineRecord],
+    compilers: Sequence[str],
+    level: str,
+    kernels: Sequence[Kernel],
+    field: str,
+) -> list[str]:
+    """Render one row of per-work values for each kernel."""
+
+    values = {
+        (value.compiler, value.kernel): float(getattr(value, field))
+        for value in records
+        if value.level == level
+    }
+    rows = [
+        "| kernel | group | " + " | ".join(compilers) + " | Cross / fastest peer |",
+        "|---|---|" + "---:|" * (len(compilers) + 1),
+    ]
+    for kernel_value in kernels:
+        scores = {
+            compiler: values.get((compiler, kernel_value.name))
+            for compiler in compilers
+        }
+        best_peer = min(
+            value
+            for compiler, value in scores.items()
+            if compiler != "cross" and value is not None
+        )
+        rows.append(
+            f"| {kernel_value.name} | {CATEGORY_GROUPS[kernel_value.category]} | "
+            + " | ".join(
+                "n/a" if scores[name] is None else f"{scores[name]:.4f}"
+                for name in compilers
+            )
+            + f" | {scores['cross'] / best_peer:.3f}x |"
+        )
+    return rows
 
 
 def write_csv_files(
@@ -1984,30 +2216,119 @@ def generate_report(
         for unit, message in unsupported_probes.items():
             lines.append(f"- Native Cross on the whole `{unit}` unit: {message}")
         lines.append("")
-    for level in config.levels:
-        lines.extend((f"## {level}", "", "### Aggregate", ""))
-        lines.append(
-            "| pipeline | ticks/work | Cross / row | text bytes | Cross / row | load bytes |"
+    groups = grouped_categories(config.kernels)
+    owners = unit_groups(config.kernels)
+    peers = [compiler for compiler in compilers if compiler != "cross"]
+    omitted = {
+        compiler: [value for value in config.kernels if not available(value, compiler)]
+        for compiler in compilers
+    }
+    partial = {
+        compiler: {value.unit for value in omitted[compiler]} for compiler in compilers
+    }
+    if any(omitted.values()):
+        lines.extend(
+            (
+                "## Pipeline omissions",
+                "",
+                "These pipelines cannot compile some kernels on any target, so their "
+                "images omit them and their ratios use the kernels both pipelines ran; "
+                "their linked-image sizes exclude the omitted code:",
+                "",
+            )
         )
-        lines.append("|---|---:|---:|---:|---:|---:|")
-        cross_runtime = runtime_score(runtimes, "cross", level)
+        for compiler, values in omitted.items():
+            if values:
+                gaps = sorted(
+                    {name for value in values for name in value.requires}
+                    & PIPELINE_GAPS[compiler]
+                )
+                lines.append(
+                    f"- `{compiler}` omits {', '.join(value.name for value in values)} "
+                    f"(needs {', '.join(gaps)})."
+                )
+        lines.append("")
+    ordered = sorted(
+        config.kernels,
+        key=lambda value: list(GROUPS).index(CATEGORY_GROUPS[value.category]),
+    )
+    for level in config.levels:
+        lines.extend((f"## {level}", "", "### Runtime by group", ""))
+        lines.extend(
+            group_table(
+                runtimes, peers, level, groups, config.kernels,
+                "ticks_per_unit", "ticks/work",
+            )
+        )
+        lines.extend(
+            (
+                "",
+                "A group score is the geometric mean over the group's categories of "
+                "each category's geometric-mean ticks per work unit. Ratio cells are "
+                "`Cross / pipeline`; `> 1` means native Cross is slower. No score "
+                "mixes groups.",
+                "",
+                "### Text size by group",
+                "",
+            )
+        )
+        text_rows = {
+            (build.compiler, build.level, build.unit): build.text_bytes
+            for build in builds
+        }
+        lines.append(
+            "| group | units | cross bytes | "
+            + " | ".join(f"Cross / {compiler}" for compiler in peers)
+            + " |"
+        )
+        lines.append("|---|---|---:|" + "---:|" * len(peers))
+        for group in groups:
+            units = [unit for unit, owner in owners.items() if owner == group]
+            if not units:
+                continue
+            cells = []
+            for compiler in peers:
+                complete = [unit for unit in units if unit not in partial[compiler]]
+                cells.append(
+                    format_ratio(
+                        sum(text_rows[("cross", level, unit)] for unit in complete)
+                        / sum(text_rows[(compiler, level, unit)] for unit in complete)
+                        if complete
+                        else None
+                    )
+                )
+            cross_total = sum(text_rows[("cross", level, unit)] for unit in units)
+            lines.append(
+                f"| {GROUPS[group]} | {', '.join(units)} | {cross_total} | "
+                + " | ".join(cells)
+                + " |"
+            )
+        lines.extend(
+            (
+                "",
+                "Cells sum the executable text of the source units whose kernels all "
+                "belong to the group, over the units each pipeline compiled with all "
+                "their kernels; compiler-runtime helpers that peers call are charged "
+                "to the linked image below, not to a unit.",
+                "",
+                "### Linked image",
+                "",
+                "| pipeline | text bytes | Cross / row | load bytes |",
+                "|---|---:|---:|---:|",
+            )
+        )
         level_images = {
             value.compiler: value for value in images if value.level == level
         }
         cross_text = level_images["cross"].benchmark_text_bytes
         for compiler in compilers:
-            score = runtime_score(runtimes, compiler, level)
             image = level_images[compiler]
-            text = image.benchmark_text_bytes
-            load = image.benchmark_load_bytes
             lines.append(
-                f"| {compiler} | {score:.4f} | {cross_runtime / score:.3f}x | "
-                f"{text} | {cross_text / text:.3f}x | {load} |"
+                f"| {compiler} | {image.benchmark_text_bytes} | "
+                f"{cross_text / image.benchmark_text_bytes:.3f}x | "
+                f"{image.benchmark_load_bytes} |"
             )
-        lines.extend(
-            ("", "`Cross / row > 1` means native Cross is slower or larger.", "")
-        )
-        lines.extend(("### Runtime support", ""))
+        lines.extend(("", "### Runtime support", ""))
         lines.append(
             "| pipeline | referenced compiler-runtime symbols | support/padding text | support/padding load |"
         )
@@ -2019,63 +2340,45 @@ def generate_report(
                 f"| {compiler} | {symbols} | {image.support_text_bytes} | "
                 f"{image.support_load_bytes} |"
             )
-        lines.append("")
-        categories = tuple(dict.fromkeys(value.category for value in config.kernels))
-        lines.extend(("### Runtime categories", ""))
-        lines.append("| category | " + " | ".join(compilers) + " |")
-        lines.append("|---|" + "---:|" * len(compilers))
-        for category in categories:
-            cross = category_score(runtimes, "cross", level, category)
-            ratios = [
-                f"{cross / category_score(runtimes, compiler, level, category):.3f}x"
-                for compiler in compilers
-            ]
-            lines.append(f"| {category} | " + " | ".join(ratios) + " |")
+        lines.extend(("", "### Runtime categories", ""))
+        lines.extend(
+            category_table(runtimes, compilers, level, groups, "ticks_per_unit")
+        )
         lines.extend(("", "Each cell is `Cross ticks / pipeline ticks`.", ""))
         if pipelines:
-            lines.extend(("### Path-weighted LLVM-MCA estimate", ""))
-            lines.append(
-                "| pipeline | modeled cycles/work | Cross / row | "
-                "instructions/work | resource lower bound/work |"
+            lines.extend(("### Path-weighted LLVM-MCA estimate by group", ""))
+            lines.extend(
+                group_table(
+                    pipelines, peers, level, groups, config.kernels,
+                    "cycles_per_unit", "cycles/work",
+                )
             )
-            lines.append("|---|---:|---:|---:|---:|")
-            cross_pipeline = pipeline_score(pipelines, "cross", level)
-            for compiler in compilers:
-                score = pipeline_score(pipelines, compiler, level)
-                instructions = pipeline_field_score(
-                    pipelines, compiler, level, "instructions_per_unit"
-                )
-                throughput = pipeline_field_score(
-                    pipelines,
-                    compiler,
-                    level,
-                    "throughput_cycles_per_unit",
-                )
-                lines.append(
-                    f"| {compiler} | {score:.4f} | "
-                    f"{cross_pipeline / score:.3f}x | {instructions:.4f} | "
-                    f"{throughput:.4f} |"
-                )
             lines.extend(
                 (
                     "",
-                    "Modeled cycles use dependency/resource simulation; the resource "
-                    "column is LLVM-MCA's `BlockRThroughput` lower bound. Both are "
-                    "weighted by QEMU dynamic TB executions.",
-                    "",
-                    "#### Modeled-cycle categories",
+                    "Modeled cycles use LLVM-MCA dependency/resource simulation "
+                    "weighted by QEMU dynamic TB executions. Instructions and "
+                    "LLVM-MCA's `BlockRThroughput` resource lower bound per work unit:",
                     "",
                 )
             )
-            lines.append("| category | " + " | ".join(compilers) + " |")
-            lines.append("|---|" + "---:|" * len(compilers))
-            for category in categories:
-                cross = pipeline_category_score(pipelines, "cross", level, category)
-                ratios = [
-                    f"{cross / pipeline_category_score(pipelines, compiler, level, category):.3f}x"
-                    for compiler in compilers
-                ]
-                lines.append(f"| {category} | " + " | ".join(ratios) + " |")
+            lines.extend(
+                value_table(
+                    pipelines, compilers, level, groups,
+                    "instructions_per_unit", "instructions/work",
+                )
+            )
+            lines.append("")
+            lines.extend(
+                value_table(
+                    pipelines, compilers, level, groups,
+                    "throughput_cycles_per_unit", "resource bound/work",
+                )
+            )
+            lines.extend(("", "#### Modeled-cycle categories", ""))
+            lines.extend(
+                category_table(pipelines, compilers, level, groups, "cycles_per_unit")
+            )
             lines.extend(
                 (
                     "",
@@ -2085,23 +2388,14 @@ def generate_report(
             )
             if config.cost_cpu is not None:
                 lines.extend(
-                    (
-                        f"### Path-weighted `{config.cost_cpu}` cost model",
-                        "",
-                        "| pipeline | modeled cycles/work | Cross / row |",
-                        "|---|---:|---:|",
+                    (f"### Path-weighted `{config.cost_cpu}` cost model by group", "")
+                )
+                lines.extend(
+                    group_table(
+                        pipelines, peers, level, groups, config.kernels,
+                        "cost_model_cycles_per_unit", "cycles/work",
                     )
                 )
-                cross_model = pipeline_field_score(
-                    pipelines, "cross", level, "cost_model_cycles_per_unit"
-                )
-                for compiler in compilers:
-                    score = pipeline_field_score(
-                        pipelines, compiler, level, "cost_model_cycles_per_unit"
-                    )
-                    lines.append(
-                        f"| {compiler} | {score:.4f} | {cross_model / score:.3f}x |"
-                    )
                 lines.extend(
                     (
                         "",
@@ -2112,98 +2406,41 @@ def generate_report(
                         "themselves are priced in steady state. Cache misses and "
                         "cross-block dependencies are not modeled.",
                         "",
+                        "#### Cost-model categories",
+                        "",
                     )
                 )
+                lines.extend(
+                    category_table(
+                        pipelines, compilers, level, groups,
+                        "cost_model_cycles_per_unit",
+                    )
+                )
+                lines.append("")
         if level == "O3":
             lines.extend(("### Kernel runtime", ""))
-            lines.append(
-                "| kernel | " + " | ".join(compilers) + " | Cross / fastest peer |"
+            lines.extend(
+                kernel_table(runtimes, compilers, level, ordered, "ticks_per_unit")
             )
-            lines.append("|---|" + "---:|" * (len(compilers) + 1))
-            for kernel_value in config.kernels:
-                scores = {
-                    compiler: next(
-                        value.ticks_per_unit
-                        for value in runtimes
-                        if value.compiler == compiler
-                        and value.level == level
-                        and value.kernel == kernel_value.name
-                    )
-                    for compiler in compilers
-                }
-                peers = {
-                    compiler: score
-                    for compiler, score in scores.items()
-                    if compiler != "cross"
-                }
-                best_peer = min(peers.values())
-                lines.append(
-                    f"| {kernel_value.name} | "
-                    + " | ".join(f"{scores[name]:.4f}" for name in compilers)
-                    + f" | {scores['cross'] / best_peer:.3f}x |"
-                )
             lines.extend(("", "Runtime cells are ticks per declared work unit.", ""))
             if pipelines:
                 lines.extend(("### Kernel modeled pipeline cost", ""))
-                lines.append(
-                    "| kernel | " + " | ".join(compilers) + " | Cross / fastest peer |"
+                lines.extend(
+                    kernel_table(
+                        pipelines, compilers, level, ordered, "cycles_per_unit"
+                    )
                 )
-                lines.append("|---|" + "---:|" * (len(compilers) + 1))
-                for kernel_value in config.kernels:
-                    scores = {
-                        compiler: next(
-                            value.cycles_per_unit
-                            for value in pipelines
-                            if value.compiler == compiler
-                            and value.level == level
-                            and value.kernel == kernel_value.name
-                        )
-                        for compiler in compilers
-                    }
-                    best_peer = min(
-                        score
-                        for compiler, score in scores.items()
-                        if compiler != "cross"
-                    )
-                    lines.append(
-                        f"| {kernel_value.name} | "
-                        + " | ".join(f"{scores[name]:.4f}" for name in compilers)
-                        + f" | {scores['cross'] / best_peer:.3f}x |"
-                    )
                 lines.extend(
                     ("", "Cells are modeled cycles per declared work unit.", "")
                 )
                 if config.cost_cpu is not None:
+                    lines.extend((f"### Kernel `{config.cost_cpu}` cost model", ""))
                     lines.extend(
-                        (f"### Kernel `{config.cost_cpu}` cost model", "")
-                    )
-                    lines.append(
-                        "| kernel | "
-                        + " | ".join(compilers)
-                        + " | Cross / fastest peer |"
-                    )
-                    lines.append("|---|" + "---:|" * (len(compilers) + 1))
-                    for kernel_value in config.kernels:
-                        scores = {
-                            compiler: next(
-                                value.cost_model_cycles_per_unit
-                                for value in pipelines
-                                if value.compiler == compiler
-                                and value.level == level
-                                and value.kernel == kernel_value.name
-                            )
-                            for compiler in compilers
-                        }
-                        best_peer = min(
-                            score
-                            for compiler, score in scores.items()
-                            if compiler != "cross"
+                        kernel_table(
+                            pipelines, compilers, level, ordered,
+                            "cost_model_cycles_per_unit",
                         )
-                        lines.append(
-                            f"| {kernel_value.name} | "
-                            + " | ".join(f"{scores[name]:.4f}" for name in compilers)
-                            + f" | {scores['cross'] / best_peer:.3f}x |"
-                        )
+                    )
                     lines.extend(
                         ("", "Cells are modeled cycles per declared work unit.", "")
                     )
@@ -2216,20 +2453,26 @@ def generate_report(
             }
             lines.extend(("### Kernel function size", ""))
             lines.append(
-                "| kernel | " + " | ".join(compilers) + " | Cross / smallest peer |"
+                "| kernel | group | "
+                + " | ".join(compilers)
+                + " | Cross / smallest peer |"
             )
-            lines.append("|---|" + "---:|" * (len(compilers) + 1))
-            for kernel_value in config.kernels:
+            lines.append("|---|---|" + "---:|" * (len(compilers) + 1))
+            for kernel_value in ordered:
                 sizes = {
-                    compiler: size_rows[(compiler, kernel_value.name)]
+                    compiler: size_rows.get((compiler, kernel_value.name))
                     for compiler in compilers
                 }
                 best_peer = min(
-                    size for compiler, size in sizes.items() if compiler != "cross"
+                    sizes[compiler] for compiler in peers if sizes[compiler] is not None
                 )
                 lines.append(
                     f"| {kernel_value.name} | "
-                    + " | ".join(str(sizes[name]) for name in compilers)
+                    f"{CATEGORY_GROUPS[kernel_value.category]} | "
+                    + " | ".join(
+                        "n/a" if sizes[name] is None else str(sizes[name])
+                        for name in compilers
+                    )
                     + f" | {sizes['cross'] / best_peer:.3f}x |"
                 )
             lines.extend(
@@ -2535,20 +2778,29 @@ async def async_main(target: Target, argv: Sequence[str]) -> int:
             print(f"  {unit}: {message}", flush=True)
 
     builds: list[BuildRecord] = []
-    selected_units = tuple(dict.fromkeys(value.unit for value in config.kernels))
     for level in config.levels:
         for compiler in compilers:
             print(f"building {compiler}/{level} ...", flush=True)
-            for unit in selected_units:
+            kernels = pipeline_kernels(config.kernels, compiler)
+            for unit in dict.fromkeys(value.unit for value in kernels):
                 builds.append(await build_unit(config, compiler, level, unit))
 
-    runner_object, startup_object = await build_runner(config)
-    runner_size = await measure_sections(config, runner_object)
-    startup_size = await measure_sections(config, startup_object)
-    harness_size = (
-        runner_size[0] + startup_size[0],
-        runner_size[1] + startup_size[1],
-    )
+    # Pipelines that omit kernels call the rest from a runner of their own.
+    runners: dict[tuple[str, ...], tuple[Path, tuple[int, int]]] = {}
+    for compiler in compilers:
+        key = tuple(value.name for value in pipeline_kernels(config.kernels, compiler))
+        if key in runners:
+            continue
+        name = f"runner-{compiler}" if runners else "runner"
+        runner_object, startup_object = await build_runner(
+            config, pipeline_kernels(config.kernels, compiler), name
+        )
+        runner_size = await measure_sections(config, runner_object)
+        startup_size = await measure_sections(config, startup_object)
+        runners[key] = (
+            runner_object,
+            (runner_size[0] + startup_size[0], runner_size[1] + startup_size[1]),
+        )
     runtimes: list[RuntimeRecord] = []
     images: list[ImageRecord] = []
     for level in config.levels:
@@ -2558,6 +2810,10 @@ async def async_main(target: Target, argv: Sequence[str]) -> int:
                 value
                 for value in builds
                 if value.compiler == compiler and value.level == level
+            ]
+            kernels = pipeline_kernels(config.kernels, compiler)
+            runner_object, harness_size = runners[
+                tuple(value.name for value in kernels)
             ]
             variant_runtimes, image = await run_variant(
                 config,

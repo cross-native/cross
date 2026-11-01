@@ -1,0 +1,842 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// Logic kernels: 8-, 16-, and 32-bit integer game code: fixed-point
+// particles, a state machine, accessor calls, random draws, sorting, block
+// copies, linked lists, and number formatting. The global logic_* functions
+// stand for code in other translation units and use the C ABI.
+
+static u32 logic_seed;
+
+static u32 logic_random() {
+    logic_seed = logic_seed * 1664525u32 + 1013904223u32;
+    return logic_seed >> 8;
+}
+
+static const i16 logic_sine_q14[65] = {
+    0, 402, 804, 1205, 1606, 2006, 2404, 2801, 3196,
+    3590, 3981, 4370, 4756, 5139, 5520, 5897, 6270, 6639,
+    7005, 7366, 7723, 8076, 8423, 8765, 9102, 9434, 9760,
+    10080, 10394, 10702, 11003, 11297, 11585, 11866, 12140, 12406,
+    12665, 12916, 13160, 13395, 13623, 13842, 14053, 14256, 14449,
+    14635, 14811, 14978, 15137, 15286, 15426, 15557, 15679, 15791,
+    15893, 15986, 16069, 16143, 16207, 16261, 16305, 16340, 16364,
+    16379, 16384,
+};
+
+// Q14 sine of a binary angle (65536 units per turn) in 256 steps.
+static i32 logic_sin(in u16 angle) {
+    u32 step = (u32)angle >> 8;
+    u32 index = step & 63u32;
+    if ((step & 64u32) != 0u32) {
+        index = 64u32 - index;
+    }
+    i32 value = logic_sine_q14[index];
+    return (step & 128u32) != 0u32 ? -value : value;
+}
+
+static i32 logic_cos(in u16 angle) {
+    return logic_sin((u16)(angle + 16384u32));
+}
+
+static i16 logic_saturate(in i32 value, in i32 limit) {
+    if (value > limit) {
+        return (i16)limit;
+    }
+    if (value < -limit) {
+        return (i16)(-limit);
+    }
+    return (i16)value;
+}
+
+struct logic_particle {
+    i16 x;
+    i16 y;
+    i16 vx;
+    i16 vy;
+    u16 spin;
+    i16 life;
+    u8 color;
+    u8 flags;
+};
+
+static struct logic_particle logic_particles[32];
+
+static void logic_emit(in struct logic_particle *particle) {
+    u32 r = logic_random();
+    particle->x = (i16)((r & 1023u32) - 512u32);
+    particle->y = 0;
+    particle->vx = (i16)(((r >> 10) & 511u32) - 256u32);
+    particle->vy = (i16)(256u32 + ((r >> 15) & 511u32));
+    particle->spin = (u16)((r & 2047u32) - 1024u32);
+    particle->life = (i16)(32u32 + ((r >> 4) & 63u32));
+    particle->color = 255;
+    particle->flags = (u8)((r >> 20) & 14u32);
+}
+
+[[abi("@ABI@"), link_name("@PREFIX@game_fixed16"), noinline]]
+global u64 benchmark_game_fixed16(in u64 state, in uptr iterations) {
+    logic_seed = (u32)state ^ 0x9e3779b9u32;
+    for (u32 k = 0u32; k < 32u32; ++k) {
+        logic_emit(&logic_particles[k]);
+    }
+    i32 target_x = (i32)((u32)(state >> 32) & 2047u32) - 1024;
+    i32 target_y = 4096;
+    u32 hash = 0u32;
+    u32 near = 0u32;
+    u32 bounces = 0u32;
+    for (uptr n = 0; n < iterations; ++n) {
+        struct logic_particle *p = &logic_particles[n & 31];
+        i32 c = logic_cos(p->spin);
+        i32 s = logic_sin(p->spin);
+        i32 vx = (p->vx * c - p->vy * s) >> 14;
+        i32 vy = (p->vx * s + p->vy * c) >> 14;
+        p->vx = logic_saturate(vx, 2047);
+        p->vy = logic_saturate(vy - 24, 2047);
+        i32 x = p->x + p->vx;
+        i32 y = p->y + p->vy;
+        if (y < -8192) {
+            y = -16384 - y;
+            p->vy = (i16)(-p->vy * 3 / 4);
+            p->flags = (u8)(p->flags | 1u32);
+            bounces = bounces + 1u32;
+        }
+        p->x = logic_saturate(x, 32767);
+        p->y = logic_saturate(y, 32767);
+        p->color = (u8)((p->color * 15) >> 4);
+        i32 dx = p->x - target_x;
+        if (dx < 0) {
+            dx = -dx;
+        }
+        i32 dy = p->y - target_y;
+        if (dy < 0) {
+            dy = -dy;
+        }
+        i32 distance = dx > dy ? dx + (dy >> 1) : dy + (dx >> 1);
+        if (distance < 2048) {
+            near = near + 1u32;
+        }
+        p->life = (i16)(p->life - 1);
+        if (p->life <= 0) {
+            logic_emit(p);
+        }
+        hash = hash * 31u32 + (u32)(u16)p->x;
+        hash = hash * 31u32 + (u32)(u16)p->y + p->color;
+    }
+    return ((u64)(near * 65536u32 + bounces) << 32) | (u64)hash;
+}
+
+enum {
+    LOGIC_IDLE,
+    LOGIC_WALK,
+    LOGIC_RUN,
+    LOGIC_JUMP,
+    LOGIC_FALL,
+    LOGIC_LAND,
+    LOGIC_ATTACK,
+    LOGIC_HURT,
+    LOGIC_DEAD,
+    LOGIC_RESPAWN,
+};
+
+enum {
+    PAD_A = 1,
+    PAD_B = 2,
+    PAD_LEFT = 4,
+    PAD_RIGHT = 8,
+    PAD_RUN = 16,
+    PAD_HIT = 32,
+};
+
+struct logic_agent {
+    u8 state;
+    u8 previous;
+    i16 timer;
+    i16 x;
+    i16 y;
+    i16 vx;
+    i16 vy;
+    u16 input;
+    u8 health;
+    u8 combo;
+};
+
+static struct logic_agent logic_agents[8];
+
+static u16 logic_pad(in u32 r) {
+    u32 pad = 0u32;
+    if ((r & 7u32) == 0u32) {
+        pad |= PAD_A;
+    }
+    if ((r & 56u32) == 0u32) {
+        pad |= PAD_B;
+    }
+    if ((r & 192u32) == 192u32) {
+        pad |= PAD_LEFT;
+    } else if ((r & 192u32) == 64u32) {
+        pad |= PAD_RIGHT;
+    }
+    if ((r & 1536u32) != 0u32) {
+        pad |= PAD_RUN;
+    }
+    if (((r >> 11) & 63u32) == 0u32) {
+        pad |= PAD_HIT;
+    }
+    return (u16)pad;
+}
+
+[[abi("@ABI@"), link_name("@PREFIX@game_states"), noinline]]
+global u64 benchmark_game_states(in u64 state, in uptr iterations) {
+    logic_seed = (u32)(state >> 24) ^ 0x2545f491u32;
+    for (u32 k = 0u32; k < 8u32; ++k) {
+        struct logic_agent *a = &logic_agents[k];
+        a->state = LOGIC_IDLE;
+        a->previous = LOGIC_IDLE;
+        a->timer = 0;
+        a->x = (i16)(k * 100u32);
+        a->y = 0;
+        a->vx = 0;
+        a->vy = 0;
+        a->input = 0;
+        a->health = 100;
+        a->combo = 0;
+    }
+    u32 transitions = 0u32;
+    u32 hash = 0u32;
+    for (uptr frame = 0; frame < iterations; ++frame) {
+        for (u32 k = 0u32; k < 8u32; ++k) {
+            struct logic_agent *a = &logic_agents[k];
+            if ((frame & 3) == 0) {
+                a->input = logic_pad(logic_random());
+            }
+            u16 pad = a->input;
+            u32 next = a->state;
+            i32 side = (pad & PAD_LEFT) != 0 ? -1 : 1;
+            switch (a->state) {
+            case LOGIC_IDLE:
+                a->vx = 0;
+                if ((pad & PAD_HIT) != 0) {
+                    next = LOGIC_HURT;
+                } else if ((pad & PAD_A) != 0) {
+                    next = LOGIC_JUMP;
+                } else if ((pad & PAD_B) != 0) {
+                    next = LOGIC_ATTACK;
+                } else if ((pad & (PAD_LEFT | PAD_RIGHT)) != 0) {
+                    next = LOGIC_WALK;
+                }
+                break;
+            case LOGIC_WALK:
+                a->vx = (i16)(side * 2);
+                if ((pad & PAD_HIT) != 0) {
+                    next = LOGIC_HURT;
+                } else if ((pad & PAD_A) != 0) {
+                    next = LOGIC_JUMP;
+                } else if ((pad & PAD_RUN) != 0 && a->timer > 8) {
+                    next = LOGIC_RUN;
+                } else if ((pad & (PAD_LEFT | PAD_RIGHT)) == 0) {
+                    next = LOGIC_IDLE;
+                }
+                break;
+            case LOGIC_RUN:
+                a->vx = (i16)(side * 5);
+                if ((pad & PAD_HIT) != 0) {
+                    next = LOGIC_HURT;
+                } else if ((pad & PAD_A) != 0) {
+                    next = LOGIC_JUMP;
+                } else if ((pad & PAD_RUN) == 0) {
+                    next = LOGIC_WALK;
+                }
+                break;
+            case LOGIC_JUMP:
+                if (a->timer == 0) {
+                    a->vy = 12;
+                }
+                a->vy = (i16)(a->vy - 1);
+                if ((pad & PAD_B) != 0) {
+                    next = LOGIC_ATTACK;
+                } else if (a->vy <= 0) {
+                    next = LOGIC_FALL;
+                }
+                break;
+            case LOGIC_FALL:
+                a->vy = (i16)(a->vy - 1);
+                if (a->vy < -10) {
+                    a->vy = -10;
+                }
+                if (a->y + a->vy <= 0) {
+                    a->y = 0;
+                    a->vy = 0;
+                    next = LOGIC_LAND;
+                }
+                break;
+            case LOGIC_LAND:
+                a->vx = (i16)(a->vx / 2);
+                if (a->timer >= 3) {
+                    next = (pad & (PAD_LEFT | PAD_RIGHT)) != 0 ? LOGIC_WALK : LOGIC_IDLE;
+                }
+                break;
+            case LOGIC_ATTACK:
+                if (a->timer == 0) {
+                    a->combo = (u8)(a->combo < 3 ? a->combo + 1 : 1);
+                }
+                if (a->timer >= 6) {
+                    next = a->y > 0 ? LOGIC_FALL : LOGIC_IDLE;
+                }
+                break;
+            case LOGIC_HURT:
+                if (a->timer == 0) {
+                    a->health = (u8)(a->health > 15 ? a->health - 15 : 0);
+                    a->vx = (i16)(-side * 3);
+                }
+                if (a->health == 0) {
+                    next = LOGIC_DEAD;
+                } else if (a->timer >= 8) {
+                    next = a->y > 0 ? LOGIC_FALL : LOGIC_IDLE;
+                }
+                break;
+            case LOGIC_DEAD:
+                a->vx = 0;
+                if (a->timer >= 30) {
+                    next = LOGIC_RESPAWN;
+                }
+                break;
+            default:
+                a->x = (i16)(k * 100u32);
+                a->y = 0;
+                a->vy = 0;
+                a->health = 100;
+                a->combo = 0;
+                next = LOGIC_IDLE;
+                break;
+            }
+            a->x = (i16)(a->x + a->vx);
+            if (a->x < -2000) {
+                a->x = -2000;
+            } else if (a->x > 2000) {
+                a->x = 2000;
+            }
+            a->y = (i16)(a->y + a->vy);
+            if (a->y < 0) {
+                a->y = 0;
+            }
+            if (next != a->state) {
+                a->previous = a->state;
+                a->state = (u8)next;
+                a->timer = 0;
+                transitions = transitions + 1u32;
+            } else {
+                a->timer = (i16)(a->timer + 1);
+            }
+            hash = hash * 31u32 + (u32)a->state * 7u32 + (u32)(u16)a->x;
+        }
+    }
+    for (u32 k = 0u32; k < 8u32; ++k) {
+        hash = hash * 31u32 + logic_agents[k].health;
+        hash = hash * 31u32 + logic_agents[k].combo;
+    }
+    return ((u64)transitions << 32) | (u64)hash;
+}
+
+struct logic_object {
+    u8 flags;
+    u8 kind;
+    i16 health;
+    i16 x;
+    i16 y;
+    u16 angle;
+    u8 color;
+    u8 team;
+};
+
+static struct logic_object logic_objects[17];
+
+[[abi("@ABI@"), noinline]] {
+    global u8 logic_get_flags(in const struct logic_object *object) {
+        return object->flags;
+    }
+
+    global void logic_set_flags(in struct logic_object *object, in u8 flags) {
+        object->flags = flags;
+    }
+
+    global i16 logic_get_health(in const struct logic_object *object) {
+        return object->health;
+    }
+
+    global i16 logic_clamp16(in i32 value, in i16 low, in i16 high) {
+        if (value < low) {
+            return low;
+        }
+        if (value > high) {
+            return high;
+        }
+        return (i16)value;
+    }
+
+    global void logic_add_health(in struct logic_object *object, in i16 delta) {
+        object->health = logic_clamp16(object->health + delta, 0, 100);
+    }
+
+    global i8 logic_sign(in i32 value) {
+        return (i8)(value > 0 ? 1 : value < 0 ? -1 : 0);
+    }
+
+    global u8 logic_lerp8(in u8 from, in u8 to, in u8 amount) {
+        return (u8)(from + ((((i32)to - (i32)from) * amount) >> 8));
+    }
+
+    global u16 logic_octant_angle(in i16 dx, in i16 dy) {
+        i32 ax = dx < 0 ? -dx : dx;
+        i32 ay = dy < 0 ? -dy : dy;
+        if (ax == 0 && ay == 0) {
+            return 0;
+        }
+        u32 angle;
+        if (ay <= ax) {
+            angle = (u32)(ay * 8192 / ax);
+        } else {
+            angle = 16384u32 - (u32)(ax * 8192 / ay);
+        }
+        if (dx < 0) {
+            angle = 32768u32 - angle;
+        }
+        if (dy < 0) {
+            angle = 65536u32 - angle;
+        }
+        return (u16)angle;
+    }
+
+    global u8 logic_is_near(in const struct logic_object *a,
+                            in const struct logic_object *b, in i16 range) {
+        i32 dx = a->x - b->x;
+        i32 dy = a->y - b->y;
+        if (dx < 0) {
+            dx = -dx;
+        }
+        if (dy < 0) {
+            dy = -dy;
+        }
+        return (u8)(dx < range && dy < range);
+    }
+}
+
+[[abi("@ABI@"), link_name("@PREFIX@game_accessors"), noinline]]
+global u64 benchmark_game_accessors(in u64 state, in uptr iterations) {
+    logic_seed = (u32)state ^ 0x68e31da4u32;
+    for (u32 k = 0u32; k < 17u32; ++k) {
+        u32 r = logic_random();
+        struct logic_object *o = &logic_objects[k];
+        o->flags = (u8)(r & 3u32);
+        o->kind = (u8)((r >> 2) & 3u32);
+        o->health = (i16)((r >> 4) & 127u32);
+        o->x = (i16)(((r >> 8) & 2047u32) - 1024u32);
+        o->y = (i16)(((r >> 12) & 2047u32) - 1024u32);
+        o->angle = 0;
+        o->color = (u8)(r >> 16);
+        o->team = (u8)(k & 1u32);
+    }
+    struct logic_object *player = &logic_objects[16];
+    u32 hash = 0u32;
+    u32 near = 0u32;
+    for (uptr n = 0; n < iterations; ++n) {
+        struct logic_object *o = &logic_objects[n & 15];
+        u8 flags = logic_get_flags(o);
+        if ((flags & 1u32) != 0u32) {
+            i16 health = logic_get_health(o);
+            logic_add_health(o, (i16)(logic_sign(64 - health) * 3));
+            i16 dx = logic_clamp16(player->x - o->x, -1000, 1000);
+            i16 dy = logic_clamp16(player->y - o->y, -1000, 1000);
+            o->angle = logic_octant_angle(dx, dy);
+            o->color = logic_lerp8(o->color, (u8)(health * 2), 48);
+            if (logic_is_near(o, player, 300) != 0) {
+                flags = (u8)(flags | 4u32);
+                near = near + 1u32;
+            } else {
+                flags = (u8)(flags & ~4u32);
+            }
+            o->x = (i16)(o->x + logic_sign(dx) * 5);
+            o->y = (i16)(o->y + logic_sign(dy) * 5);
+            if ((n & 63) == 63) {
+                flags = (u8)(flags & ~1u32);
+            }
+            logic_set_flags(o, flags);
+        } else {
+            logic_set_flags(o, (u8)(flags | ((n >> 4) & 1)));
+        }
+        player->x = (i16)(player->x + ((n & 256) != 0 ? 3 : -3));
+        player->y = (i16)(player->y + ((n & 128) != 0 ? 2 : -2));
+        hash = hash * 31u32 + o->angle;
+        hash = hash * 31u32 + o->color;
+    }
+    for (u32 k = 0u32; k < 16u32; ++k) {
+        hash = hash * 31u32 + (u32)(u16)logic_objects[k].health;
+        hash = hash * 31u32 + (u32)(u16)logic_objects[k].x;
+    }
+    return ((u64)near << 32) | (u64)hash;
+}
+
+static u32 logic_lcg;
+
+static u16 logic_rand16() {
+    logic_lcg = logic_lcg * 1103515245u32 + 12345u32;
+    return (u16)(logic_lcg >> 16);
+}
+
+static u16 logic_rand_range(in u16 range) {
+    return (u16)(logic_rand16() % range);
+}
+
+static i16 logic_rand_spread(in i16 spread) {
+    return (i16)((i32)logic_rand_range((u16)(spread * 2 + 1)) - spread);
+}
+
+static const u8 logic_weights[8] = {40, 25, 12, 9, 6, 4, 3, 1};
+static u16 logic_histogram[8];
+
+static u8 logic_rand_pick() {
+    u32 roll = logic_rand_range(100);
+    u8 kind = 0;
+    while (roll >= logic_weights[kind]) {
+        roll = roll - logic_weights[kind];
+        ++kind;
+    }
+    return kind;
+}
+
+[[abi("@ABI@"), link_name("@PREFIX@game_random"), noinline]]
+global u64 benchmark_game_random(in u64 state, in uptr iterations) {
+    logic_lcg = (u32)(state >> 8);
+    for (u32 k = 0u32; k < 8u32; ++k) {
+        logic_histogram[k] = 0;
+    }
+    u32 hash = 0u32;
+    u32 criticals = 0u32;
+    for (uptr frame = 0; frame < iterations; ++frame) {
+        logic_rand16();
+        logic_rand16();
+        u8 kind = logic_rand_pick();
+        u32 count = 1u32 + logic_rand_range(4);
+        for (u32 c = 0u32; c < count; ++c) {
+            i16 x = logic_rand_spread(160);
+            i16 y = logic_rand_spread(120);
+            u16 delay = logic_rand_range((u16)(30u32 + kind * 10u32));
+            logic_histogram[kind] = (u16)(logic_histogram[kind] + 1u32);
+            hash = hash * 31u32 + (u32)(u16)x;
+            hash = hash * 31u32 + (u32)(u16)y + delay;
+        }
+        if (logic_rand_range(100) < 15u32) {
+            criticals = criticals + 1u32;
+        }
+        u32 die = logic_rand16() % 6u32 + 1u32;
+        u32 angle = logic_rand16() & 0xfff0u32;
+        hash = hash * 31u32 + die * 65536u32 + angle;
+    }
+    for (u32 k = 0u32; k < 8u32; ++k) {
+        hash = hash * 31u32 + logic_histogram[k];
+    }
+    return ((u64)criticals << 32) | (u64)hash;
+}
+
+struct logic_draw {
+    u16 depth;
+    u8 layer;
+    u8 flags;
+    u16 id;
+    i16 x;
+};
+
+static struct logic_draw logic_draws[48];
+
+static u32 logic_draw_key(in const struct logic_draw *draw) {
+    return ((u32)draw->layer << 16) | draw->depth;
+}
+
+static void logic_sort_draws(in struct logic_draw *draws, in u32 count) {
+    for (u32 i = 1u32; i < count; ++i) {
+        struct logic_draw item = draws[i];
+        u32 key = logic_draw_key(&item);
+        u32 j = i;
+        while (j > 0u32 && logic_draw_key(&draws[j - 1u32]) > key) {
+            draws[j] = draws[j - 1u32];
+            --j;
+        }
+        draws[j] = item;
+    }
+}
+
+[[abi("@ABI@"), link_name("@PREFIX@game_sort"), noinline]]
+global u64 benchmark_game_sort(in u64 state, in uptr iterations) {
+    logic_seed = (u32)state ^ (u32)(state >> 32);
+    for (u32 k = 0u32; k < 48u32; ++k) {
+        u32 r = logic_random();
+        struct logic_draw *d = &logic_draws[k];
+        d->depth = (u16)(r & 4095u32);
+        d->layer = (u8)((r >> 12) & 3u32);
+        d->flags = (u8)(r >> 14);
+        d->id = (u16)k;
+        d->x = (i16)((r >> 16) & 255u32);
+    }
+    u32 hash = 0u32;
+    u32 sum = 0u32;
+    for (uptr frame = 0; frame < iterations; ++frame) {
+        for (u32 k = 0u32; k < 48u32; ++k) {
+            u32 r = logic_random();
+            struct logic_draw *d = &logic_draws[k];
+            d->depth = (u16)(d->depth + (r & 63u32) - 31u32);
+            if ((r & 0x3f00u32) == 0u32) {
+                d->layer = (u8)((d->layer + 1u32) & 3u32);
+            }
+        }
+        logic_sort_draws(logic_draws, 48u32);
+        for (u32 k = 0u32; k < 48u32; ++k) {
+            hash = hash * 31u32 + logic_draws[k].id;
+        }
+        sum = sum + logic_draws[0].depth + logic_draws[47].x;
+    }
+    return ((u64)sum << 32) | (u64)hash;
+}
+
+static u32 logic_word_source[64];
+static u32 logic_word_target[64];
+static u8 logic_byte_source[256];
+static u8 logic_byte_target[256];
+static u16 logic_pixels[320];
+
+struct logic_record {
+    u32 id;
+    u16 kind;
+    u8 name[6];
+    i32 value;
+    u32 links[2];
+};
+
+static struct logic_record logic_records[8];
+static struct logic_record logic_template;
+
+static void logic_copy_words(in u32 *target, in const u32 *source, in u32 count) {
+    while (count != 0u32) {
+        *target = *source;
+        ++target;
+        ++source;
+        --count;
+    }
+}
+
+static void logic_copy_bytes(in u8 *target, in const u8 *source, in u32 count) {
+    for (u32 k = 0u32; k < count; ++k) {
+        target[k] = source[k];
+    }
+}
+
+static void logic_fill16(in u16 *target, in u16 value, in u32 count) {
+    for (u32 k = 0u32; k < count; ++k) {
+        target[k] = value;
+    }
+}
+
+static void logic_fill8(in u8 *target, in u8 value, in u32 count) {
+    while (count != 0u32) {
+        *target = value;
+        ++target;
+        --count;
+    }
+}
+
+[[abi("@ABI@"), link_name("@PREFIX@game_copy"), noinline]]
+global u64 benchmark_game_copy(in u64 state, in uptr iterations) {
+    u32 seed = (u32)state;
+    for (u32 k = 0u32; k < 64u32; ++k) {
+        seed = seed * 1664525u32 + 1013904223u32;
+        logic_word_source[k] = seed;
+        logic_word_target[k] = 0u32;
+    }
+    for (u32 k = 0u32; k < 256u32; ++k) {
+        seed = seed * 1664525u32 + 1013904223u32;
+        logic_byte_source[k] = (u8)(seed >> 24);
+        logic_byte_target[k] = 0;
+    }
+    for (u32 k = 0u32; k < 320u32; ++k) {
+        logic_pixels[k] = 0;
+    }
+    logic_template.id = seed;
+    logic_template.kind = 7;
+    for (u32 k = 0u32; k < 6u32; ++k) {
+        logic_template.name[k] = (u8)('a' + k);
+    }
+    logic_template.value = -5;
+    logic_template.links[0] = seed >> 3;
+    logic_template.links[1] = seed >> 5;
+    for (u32 k = 0u32; k < 8u32; ++k) {
+        logic_records[k] = logic_template;
+    }
+    u32 hash = 0u32;
+    for (uptr n = 0; n < iterations; ++n) {
+        logic_copy_words(logic_word_target, logic_word_source + (n & 7),
+                         16u32 + (u32)(n & 31));
+        logic_copy_bytes(logic_byte_target + (n & 3),
+                         logic_byte_source + ((n >> 2) & 3),
+                         32u32 + (u32)(n & 63));
+        logic_fill16(logic_pixels + (n & 15), (u16)(n * 0x0421),
+                     128u32 + (u32)(n & 63));
+        logic_fill8(logic_byte_target + 128, (u8)n, 16u32 + (u32)(n & 15));
+        struct logic_record *record = &logic_records[n & 7];
+        *record = logic_template;
+        record->value = (i32)n;
+        logic_word_source[n & 63] ^= (u32)n;
+        logic_byte_source[n & 255] = (u8)(logic_byte_source[n & 255] + 1u32);
+        hash = hash * 31u32 + logic_word_target[n & 15];
+        hash = hash * 31u32 + logic_byte_target[n & 63];
+        hash = hash * 31u32 + logic_pixels[n & 127];
+        hash = hash * 31u32 + (u32)logic_records[(n + 3) & 7].value;
+    }
+    u32 sum = 0u32;
+    for (u32 k = 0u32; k < 256u32; ++k) {
+        sum = sum * 31u32 + logic_byte_target[k];
+    }
+    for (u32 k = 0u32; k < 8u32; ++k) {
+        sum = sum * 31u32 + logic_records[k].links[1] + logic_records[k].name[5];
+    }
+    return ((u64)sum << 32) | (u64)hash;
+}
+
+struct logic_node {
+    struct logic_node *next;
+    u16 id;
+    u8 kind;
+    u8 flags;
+    i16 x;
+    i16 y;
+};
+
+static struct logic_node logic_nodes[64];
+static struct logic_node *logic_rooms[4];
+
+[[abi("@ABI@"), link_name("@PREFIX@game_list"), noinline]]
+global u64 benchmark_game_list(in u64 state, in uptr iterations) {
+    logic_seed = (u32)(state >> 4);
+    for (u32 k = 0u32; k < 4u32; ++k) {
+        logic_rooms[k] = 0;
+    }
+    for (u32 k = 0u32; k < 64u32; ++k) {
+        u32 index = (k * 37u32) & 63u32;
+        struct logic_node *node = &logic_nodes[index];
+        u32 r = logic_random();
+        node->id = (u16)index;
+        node->kind = (u8)(r & 7u32);
+        node->flags = (u8)((r >> 3) & 1u32);
+        node->x = (i16)(((r >> 4) & 1023u32) - 512u32);
+        node->y = (i16)(((r >> 14) & 1023u32) - 512u32);
+        node->next = logic_rooms[k & 3u32];
+        logic_rooms[k & 3u32] = node;
+    }
+    i32 px = 0;
+    i32 py = 0;
+    u32 hash = 0u32;
+    u32 moved = 0u32;
+    for (uptr n = 0; n < iterations; ++n) {
+        u32 room = (u32)(n & 3);
+        i32 best = 0x7fffffff;
+        u32 best_id = 0xffffu32;
+        u32 count = 0u32;
+        u32 kinds = 0u32;
+        for (struct logic_node *node = logic_rooms[room]; node != 0; node = node->next) {
+            i32 dx = node->x - px;
+            if (dx < 0) {
+                dx = -dx;
+            }
+            i32 dy = node->y - py;
+            if (dy < 0) {
+                dy = -dy;
+            }
+            if (dx + dy < best) {
+                best = dx + dy;
+                best_id = node->id;
+            }
+            kinds = kinds + node->kind;
+            count = count + 1u32;
+            node->x = (i16)(node->x + ((n & 4) != 0 ? 1 : -1));
+        }
+        struct logic_node **link = &logic_rooms[room];
+        while (*link != 0) {
+            struct logic_node *node = *link;
+            if ((node->flags & 1u32) != 0u32 && ((node->id ^ (u32)n) & 3u32) == 0u32) {
+                *link = node->next;
+                node->next = logic_rooms[(room + 1u32) & 3u32];
+                logic_rooms[(room + 1u32) & 3u32] = node;
+                moved = moved + 1u32;
+            } else {
+                link = &node->next;
+            }
+        }
+        struct logic_node *toggled = &logic_nodes[(n * 13) & 63];
+        toggled->flags = (u8)(toggled->flags ^ 1u32);
+        px = px + ((n & 8) != 0 ? 7 : -7);
+        py = py + ((n & 16) != 0 ? 5 : -5);
+        hash = hash * 31u32 + best_id;
+        hash = hash * 31u32 + count * 256u32 + kinds;
+    }
+    return ((u64)moved << 32) | (u64)hash;
+}
+
+static u8 logic_text[48];
+
+static u32 logic_format_u32(in u8 *text, in u32 value, in u32 width) {
+    u8 digits[10];
+    u32 count = 0u32;
+    do {
+        digits[count] = (u8)('0' + value % 10u32);
+        value = value / 10u32;
+        ++count;
+    } while (value != 0u32);
+    while (count < width) {
+        digits[count] = '0';
+        ++count;
+    }
+    for (u32 k = 0u32; k < count; ++k) {
+        text[k] = digits[count - 1u32 - k];
+    }
+    return count;
+}
+
+static u32 logic_format_s32(in u8 *text, in i32 value) {
+    if (value < 0) {
+        text[0] = '-';
+        return 1u32 + logic_format_u32(text + 1, 0u32 - (u32)value, 1u32);
+    }
+    return logic_format_u32(text, (u32)value, 1u32);
+}
+
+[[abi("@ABI@"), link_name("@PREFIX@game_decimal"), noinline]]
+global u64 benchmark_game_decimal(in u64 state, in uptr iterations) {
+    u32 score = (u32)state & 0xfffffu32;
+    u32 ticks = (u32)(state >> 32) & 0xffffu32;
+    logic_seed = (u32)state;
+    u32 hash = 0u32;
+    u32 total = 0u32;
+    for (uptr n = 0; n < iterations; ++n) {
+        score = score + (((u32)n * 37u32) & 1023u32) + 1u32;
+        ticks = ticks + 17u32;
+        u32 length = logic_format_u32(logic_text, score, 8u32);
+        logic_text[length] = ' ';
+        length = length + 1u32;
+        length = length + logic_format_u32(logic_text + length, ticks / 3600u32, 2u32);
+        logic_text[length] = ':';
+        length = length + 1u32;
+        length = length + logic_format_u32(logic_text + length, (ticks / 60u32) % 60u32, 2u32);
+        logic_text[length] = '.';
+        length = length + 1u32;
+        length = length + logic_format_u32(logic_text + length, ticks % 60u32, 2u32);
+        logic_text[length] = ' ';
+        length = length + 1u32;
+        length = length + logic_format_s32(logic_text + length,
+                                           (i32)(logic_random() & 0x1ffffu32) - 65536);
+        logic_text[length] = ' ';
+        length = length + 1u32;
+        length = length + logic_format_u32(logic_text + length, (u32)(n & 255), 3u32);
+        for (u32 k = 0u32; k < length; ++k) {
+            hash = hash * 31u32 + logic_text[k];
+        }
+        total = total + length;
+    }
+    return ((u64)total << 32) | (u64)hash;
+}

@@ -29,7 +29,9 @@ first take a geometric mean within each category and then weight categories
 equally; the robust speed gate also has to survive removing any one category.
 Code size is built as seven separate scalar, call, linear-memory,
 indirect-memory, control, floating, and game units and is checked again after
-removing any one unit.
+removing any one unit. The `scene` and `logic` templates beside them belong to
+the bare-metal [MIPS](../mips32/README.md) and [AArch64](../aarch64/README.md)
+corpora only.
 
 Build Cross into `build/` as described in [doc/install.md](../../doc/install.md)
 (or pass another compiler with `--cross-cc`), then run from the repository root:

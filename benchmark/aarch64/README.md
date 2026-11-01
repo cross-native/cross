@@ -16,19 +16,25 @@ through:
 
 The driver capability-probes direct Clang lowering and the Cross
 LLVM-IR-to-`llc` path, and adds their rows only when a complete AArch64 `u64`
-probe succeeds.
+probe succeeds. Cross's LLVM IR does not mark functions freestanding, so the
+`llc` path runs `opt` with `--disable-builtin` for `memcpy`, `memmove`, and
+`memset`; otherwise `opt` would turn copy and fill loops into calls of
+functions that no image links.
 
-The Cross and C sources reuse the paired scalar, call, memory, indirect,
-control, floating, and game corpus in `benchmark/x86_64/kernels`; their
-global functions use the AAPCS64 C ABI (`aapcs64`) of the GCC-built runner.
-Native Cross compiles an integer subset of Cross for AArch64
+The Cross and C sources reuse the paired templates in
+`benchmark/x86_64/kernels`; their global functions use the AAPCS64 C ABI
+(`aapcs64`) of the GCC-built runner. Kernels belong to the game-shaped,
+64-bit integer, and f64 floating groups that the
+[MIPS benchmark](../mips32/README.md) describes, and the report scores each
+group separately. Native Cross compiles an integer subset of Cross for AArch64
 ([doc/targets.md](../../doc/targets.md#aarch64-code-generation)) without
-floating point, so the six `floating` kernels and the four `game` kernels that
-use `f32` (`game_rng`, `game_angles`, `game_transform`, and `game_collide`)
-are unsupported. Every pipeline omits them: the `floating` unit is not built,
-and the `game` unit is compiled with `BENCHMARK_WITHOUT_FLOAT` defined, which
-keeps its integer kernels. The report lists the omitted kernels with the error
-that native Cross gives for each whole unit.
+floating point, so the six `floating` kernels, the four `game` kernels that
+use `f32` (`game_rng`, `game_angles`, `game_transform`, and `game_collide`),
+and the five `scene` kernels are unsupported. Every pipeline omits them: the
+`floating` and `scene` units are not built, and the `game` unit is compiled
+with `BENCHMARK_WITHOUT_FLOAT` defined, which keeps its integer kernels. The
+report lists the omitted kernels with the error that native Cross gives for
+each whole unit.
 
 GCC and Clang compile with `-mcpu=cortex-a57 -ffreestanding -fno-builtin
 -ffp-contract=off -fomit-frame-pointer`, and Cross with

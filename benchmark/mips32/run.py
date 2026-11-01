@@ -138,6 +138,7 @@ def gcc_flags(level: str) -> tuple[str, ...]:
         "-fno-asynchronous-unwind-tables",
         "-fno-ident",
         "-ffp-contract=off",
+        "-fno-math-errno",
         "-fno-lto",
     )
 
@@ -164,6 +165,7 @@ def clang_flags(level: str) -> tuple[str, ...]:
         "-fno-asynchronous-unwind-tables",
         "-fno-ident",
         "-ffp-contract=off",
+        "-fno-math-errno",
         "-fno-lto",
     )
 
@@ -308,15 +310,15 @@ class Mips32(driver.Target):
     directory = Path(__file__).resolve().parent
     address_mask = 0xFFFFFFFF
     instruction_bytes = 4
-    cross_features = frozenset({"float"})
+    cross_features = frozenset({"float", "float_intrinsics"})
     levels = ("O3", "Oz")
     default_levels = "O3,Oz"
     default_gcc = "mips64-elf-gcc"
     default_qemu = "qemu-system-mips64"
     runtime_metric = (
         "Runtime metric: median QEMU `-icount` CP0 Count ticks; lower is "
-        "better. This is a deterministic dynamic-execution proxy, not a "
-        "VR4300 hardware-cycle claim."
+        "better. One tick is 6.25 executed instructions of any kind, so ticks "
+        "compare dynamic instruction counts, not VR4300 cycles."
     )
     mca_triple = "mips64-unknown-elf"
     mca_cpu = "mips3"
@@ -338,7 +340,7 @@ class Mips32(driver.Target):
     }
     report_limits = (
         "GCC is tuned for `vr4300`; LLVM exposes only generic `mips3` here.",
-        "CP0 Count under QEMU `-icount` is useful for relative dynamic work but does not model VR4300 cache and pipeline timing.",
+        "CP0 Count under QEMU `-icount` counts executed instructions; it does not model VR4300 multiply, divide, and floating-point latencies, interlocks, or caches. The `vr4300` cost-model tables price those latencies.",
         "The optional LLVM-MCA layer uses LLVM's hypothetical one-wide generic MIPS3 scheduling model, not a calibrated VR4300. It preserves executed paths and intra-TB dependencies but not cross-TB dependencies, branch prediction, caches, or TLBs; independently repeating every TB can overstate dependencies for calls and other non-self-loop blocks.",
     )
     runner_fields = {

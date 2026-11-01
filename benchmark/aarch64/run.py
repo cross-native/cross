@@ -24,6 +24,7 @@ C_FLAGS = (
     "-fno-asynchronous-unwind-tables",
     "-fno-ident",
     "-ffp-contract=off",
+    "-fno-math-errno",
     "-fno-lto",
 )
 

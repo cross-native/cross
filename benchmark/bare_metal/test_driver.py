@@ -236,6 +236,69 @@ def test_verify_checksums_rejects_pipeline_disagreement() -> None:
         driver.verify_checksums(records)
 
 
+def test_every_category_has_one_group_and_several_kernels() -> None:
+    """Group scores cover every kernel, and no category is a single program."""
+
+    categories = {value.category for value in driver.KERNELS}
+    assert categories == set(driver.CATEGORY_GROUPS)
+    assert set(driver.CATEGORY_GROUPS.values()) == set(driver.GROUPS)
+    for category in categories:
+        assert sum(value.category == category for value in driver.KERNELS) >= 2
+    groups = driver.grouped_categories(driver.KERNELS)
+    assert list(groups) == ["game", "int64", "f64"]
+    listed = sorted(c for members in groups.values() for c in members)
+    assert listed == sorted(categories)
+
+
+def test_unit_groups_attribute_only_single_group_units() -> None:
+    """Unit text counts toward a group only when all its kernels belong to it."""
+
+    kernels = (
+        driver.Kernel("a", "game-logic", "logic", "scalar", 1),
+        driver.Kernel("b", "game-data", "logic", "scalar", 1),
+        driver.Kernel("c", "integer", "mixed", "scalar", 1),
+        driver.Kernel("d", "game-math", "mixed", "scalar", 1),
+    )
+    assert driver.unit_groups(kernels) == {"logic": "game"}
+    assert driver.grouped_categories(kernels) == {
+        "game": ("game-logic", "game-data", "game-math"),
+        "int64": ("integer",),
+    }
+
+
+def test_group_scores_weigh_categories_equally() -> None:
+    """A category's kernels reduce to one mean before categories combine."""
+
+    def record(compiler: str, category: str, kernel: str, ticks: float):
+        return driver.RuntimeRecord(compiler, "O3", category, kernel, 1, 1, ticks, "0")
+
+    records = [
+        record("cross", "game-logic", "a", 1.0),
+        record("cross", "game-logic", "b", 4.0),
+        record("cross", "game-data", "c", 8.0),
+        record("cross", "integer", "d", 100.0),
+        record("gcc", "game-logic", "a", 2.0),
+        record("gcc", "game-logic", "b", 8.0),
+        record("gcc", "game-data", "c", 8.0),
+        record("gcc", "integer", "d", 1.0),
+    ]
+    game = ("game-logic", "game-data")
+    cross = driver.score(records, "cross", "O3", "ticks_per_unit", game)
+    assert cross == pytest.approx(4.0)
+    kernels = tuple(
+        driver.Kernel(value.kernel, value.category, "u", "scalar", 1)
+        for value in records[:4]
+    )
+    rows = driver.group_table(
+        records, ("gcc",), "O3", driver.grouped_categories(kernels), kernels,
+        "ticks_per_unit", "ticks/work",
+    )
+    assert rows[2] == "| game-shaped (32-bit, narrow, f32) | 3 | 4.0000 | 0.707x |"
+    assert rows[3] == "| 64-bit integer | 1 | 100.0000 | 100.000x |"
+    with pytest.raises(driver.BenchmarkError):
+        driver.score(records, "clang", "O3", "ticks_per_unit", game)
+
+
 def test_geometric_mean_requires_positive_values() -> None:
     """Ratio aggregation must not silently accept missing or invalid scores."""
 
@@ -252,10 +315,40 @@ def test_availability_omits_kernels_and_defines_exclusions() -> None:
     assert omitted == {
         "polynomial", "dot", "axpy", "quotient", "recurrence", "iir",
         "game_rng", "game_angles", "game_transform", "game_collide",
+        "game_matrix", "game_normals", "game_heading", "game_bounds", "game_actors",
     }
-    assert driver.exclusion_flags(target) == ("-DBENCHMARK_WITHOUT_FLOAT",)
-    target.cross_features = frozenset({"float"})
+    assert driver.exclusion_flags(target) == (
+        "-DBENCHMARK_WITHOUT_FLOAT",
+        "-DBENCHMARK_WITHOUT_FLOAT_INTRINSICS",
+    )
+    target.cross_features = frozenset({"float", "float_intrinsics"})
     assert driver.exclusion_flags(target) == ()
+    assert driver.exclusion_flags(target, "gcc") == ()
+
+
+def test_pipeline_gaps_omit_kernels_from_that_pipeline_only() -> None:
+    """A serializer pipeline omits the kernels it cannot compile, and its
+    ratios compare only the kernels both pipelines ran."""
+
+    target = IntegerTarget()
+    target.cross_features = frozenset({"float", "float_intrinsics"})
+    assert driver.exclusion_flags(target, "gcc-gimple") == (
+        "-DBENCHMARK_WITHOUT_FLOAT_INTRINSICS",
+    )
+    kept = driver.pipeline_kernels(driver.KERNELS, "gcc-rtl")
+    omitted = set(driver.KERNELS) - set(kept)
+    assert {value.name for value in omitted} == {"game_normals"}
+    assert driver.pipeline_kernels(driver.KERNELS, "gcc") == driver.KERNELS
+    records = [
+        driver.RuntimeRecord("cross", "O3", "game-math", "a", 1, 1, 2.0, "0"),
+        driver.RuntimeRecord("cross", "O3", "game-math", "b", 1, 1, 50.0, "0"),
+        driver.RuntimeRecord("gcc-rtl", "O3", "game-math", "a", 1, 1, 4.0, "0"),
+    ]
+    assert driver.ratio(records, "gcc-rtl", "O3", "ticks_per_unit", ("game-math",)) == (
+        pytest.approx(0.5)
+    )
+    assert driver.ratio(records, "gcc", "O3", "ticks_per_unit", ("game-math",)) is None
+    assert driver.format_ratio(None) == "n/a"
 
 
 def guarded_kernels(text: str, definition: str) -> dict[str, frozenset[str]]:

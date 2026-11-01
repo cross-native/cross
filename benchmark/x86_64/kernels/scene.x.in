@@ -1,0 +1,620 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// Scene kernels: f32 matrix, vector, angle, collision, and actor updates
+// over records with narrow fields. Every kernel uses f32, so
+// BENCHMARK_WITHOUT_FLOAT omits the whole unit, and
+// BENCHMARK_WITHOUT_FLOAT_INTRINSICS omits the kernel that needs $::sqrt.
+
+#ifndef BENCHMARK_WITHOUT_FLOAT
+union scene_bits {
+    f32 value;
+    u32 bits;
+};
+
+static u32 scene_float_bits(in f32 value) {
+    union scene_bits view;
+    view.value = value;
+    return view.bits;
+}
+
+static const f32 scene_sine_quarter[65] = {
+    0.0f32, 0.024541229f32, 0.0490676761f32, 0.0735645667f32,
+    0.0980171412f32, 0.122410677f32, 0.146730468f32, 0.170961887f32,
+    0.195090324f32, 0.219101235f32, 0.242980182f32, 0.266712755f32,
+    0.290284663f32, 0.313681751f32, 0.336889863f32, 0.359895051f32,
+    0.382683426f32, 0.405241311f32, 0.427555084f32, 0.449611336f32,
+    0.471396744f32, 0.492898196f32, 0.514102757f32, 0.534997642f32,
+    0.555570245f32, 0.575808167f32, 0.59569931f32, 0.615231574f32,
+    0.634393275f32, 0.653172851f32, 0.671558976f32, 0.689540565f32,
+    0.707106769f32, 0.724247098f32, 0.740951121f32, 0.757208824f32,
+    0.773010433f32, 0.78834641f32, 0.803207517f32, 0.817584813f32,
+    0.831469595f32, 0.84485358f32, 0.857728601f32, 0.870086968f32,
+    0.881921291f32, 0.893224299f32, 0.903989315f32, 0.914209783f32,
+    0.923879504f32, 0.932992816f32, 0.941544056f32, 0.949528158f32,
+    0.956940353f32, 0.963776052f32, 0.970031261f32, 0.975702107f32,
+    0.980785251f32, 0.985277653f32, 0.989176512f32, 0.992479563f32,
+    0.99518472f32, 0.997290432f32, 0.99879545f32, 0.999698818f32,
+    1.0f32,
+};
+
+// Binary angles: 65536 units per turn, looked up in 256 steps.
+static f32 scene_sin(in u16 angle) {
+    u32 step = (u32)angle >> 8;
+    u32 index = step & 63u32;
+    if ((step & 64u32) != 0u32) {
+        index = 64u32 - index;
+    }
+    f32 value = scene_sine_quarter[index];
+    return (step & 128u32) != 0u32 ? -value : value;
+}
+
+static f32 scene_cos(in u16 angle) {
+    return scene_sin((u16)(angle + 16384u32));
+}
+
+static u32 scene_seed;
+
+static u32 scene_random() {
+    scene_seed = scene_seed * 1664525u32 + 1013904223u32;
+    return scene_seed >> 8;
+}
+
+struct scene_matrix {
+    f32 m[4][4];
+};
+
+static struct scene_matrix scene_view;
+static struct scene_matrix scene_model;
+static struct scene_matrix scene_world;
+static f32 scene_objects[64][4];
+static u16 scene_object_yaw[64];
+static u16 scene_object_pitch[64];
+static i16 scene_screen[64][4][2];
+
+static const f32 scene_quad[4][3] = {
+    {-8.0f32, -8.0f32, 0.0f32},
+    {8.0f32, -8.0f32, 0.0f32},
+    {8.0f32, 8.0f32, 0.0f32},
+    {-8.0f32, 8.0f32, 0.0f32},
+};
+
+static void scene_multiply(in struct scene_matrix *result,
+                           in const struct scene_matrix *a,
+                           in const struct scene_matrix *b) {
+    for (u32 i = 0u32; i < 4u32; ++i) {
+        for (u32 j = 0u32; j < 4u32; ++j) {
+            result->m[i][j] = a->m[i][0] * b->m[0][j] + a->m[i][1] * b->m[1][j] +
+                           a->m[i][2] * b->m[2][j] + a->m[i][3] * b->m[3][j];
+        }
+    }
+}
+
+static void scene_place(in struct scene_matrix *result, in u16 yaw, in u16 pitch,
+                        in const f32 *object) {
+    f32 sy = scene_sin(yaw);
+    f32 cy = scene_cos(yaw);
+    f32 sp = scene_sin(pitch);
+    f32 cp = scene_cos(pitch);
+    f32 scale = object[3];
+    result->m[0][0] = cy * scale;
+    result->m[0][1] = sy * sp * scale;
+    result->m[0][2] = sy * cp * scale;
+    result->m[0][3] = object[0];
+    result->m[1][0] = 0.0f32;
+    result->m[1][1] = cp * scale;
+    result->m[1][2] = -(sp * scale);
+    result->m[1][3] = object[1];
+    result->m[2][0] = -(sy * scale);
+    result->m[2][1] = cy * sp * scale;
+    result->m[2][2] = cy * cp * scale;
+    result->m[2][3] = object[2];
+    result->m[3][0] = 0.0f32;
+    result->m[3][1] = 0.0f32;
+    result->m[3][2] = 0.0f32;
+    result->m[3][3] = 1.0f32;
+}
+
+[[abi("@ABI@"), link_name("@PREFIX@game_matrix"), noinline]]
+global u64 benchmark_game_matrix(in u64 state, in uptr iterations) {
+    scene_seed = (u32)state ^ 0x5bd1e995u32;
+    for (u32 k = 0u32; k < 64u32; ++k) {
+        u32 r = scene_random();
+        scene_objects[k][0] = (f32)(i32)(r & 127u32) - 64.0f32;
+        scene_objects[k][1] = (f32)(i32)((r >> 7) & 63u32) - 32.0f32;
+        scene_objects[k][2] = (f32)(i32)((r >> 13) & 127u32) - 64.0f32;
+        scene_objects[k][3] = (f32)(i32)((r >> 20) & 3u32) * 0.25f32 + 0.5f32;
+        scene_object_yaw[k] = (u16)r;
+        scene_object_pitch[k] = (u16)(r >> 3);
+    }
+    u16 camera = (u16)(state >> 40);
+    f32 cc = scene_cos(camera);
+    f32 sc = scene_sin(camera);
+    scene_view.m[0][0] = cc;
+    scene_view.m[0][1] = 0.0f32;
+    scene_view.m[0][2] = -sc;
+    scene_view.m[0][3] = 0.0f32;
+    scene_view.m[1][0] = 0.0f32;
+    scene_view.m[1][1] = 1.0f32;
+    scene_view.m[1][2] = 0.0f32;
+    scene_view.m[1][3] = -16.0f32;
+    scene_view.m[2][0] = sc;
+    scene_view.m[2][1] = 0.0f32;
+    scene_view.m[2][2] = cc;
+    scene_view.m[2][3] = 320.0f32;
+    scene_view.m[3][0] = 0.0f32;
+    scene_view.m[3][1] = 0.0f32;
+    scene_view.m[3][2] = 0.0f32;
+    scene_view.m[3][3] = 1.0f32;
+    u32 hash = 0u32;
+    u32 visible = 0u32;
+    for (uptr n = 0; n < iterations; ++n) {
+        uptr k = n & 63;
+        scene_object_yaw[k] = (u16)(scene_object_yaw[k] + 1213u32);
+        scene_object_pitch[k] = (u16)(scene_object_pitch[k] + 371u32);
+        scene_place(&scene_model, scene_object_yaw[k], scene_object_pitch[k],
+                    scene_objects[k]);
+        scene_multiply(&scene_world, &scene_view, &scene_model);
+        for (u32 v = 0u32; v < 4u32; ++v) {
+            f32 x = scene_quad[v][0];
+            f32 y = scene_quad[v][1];
+            f32 z = scene_quad[v][2];
+            f32 cx = scene_world.m[0][0] * x + scene_world.m[0][1] * y +
+                     scene_world.m[0][2] * z + scene_world.m[0][3];
+            f32 cy = scene_world.m[1][0] * x + scene_world.m[1][1] * y +
+                     scene_world.m[1][2] * z + scene_world.m[1][3];
+            f32 cz = scene_world.m[2][0] * x + scene_world.m[2][1] * y +
+                     scene_world.m[2][2] * z + scene_world.m[2][3];
+            f32 inverse = 1.0f32 / cz;
+            f32 sx = cx * inverse * 512.0f32 + 160.0f32;
+            f32 sy = cy * inverse * 512.0f32 + 120.0f32;
+            i16 px = (i16)(i32)sx;
+            i16 py = (i16)(i32)sy;
+            scene_screen[k][v][0] = px;
+            scene_screen[k][v][1] = py;
+            if (px >= 0 && px < 320 && py >= 0 && py < 240) {
+                visible = visible + 1u32;
+            }
+            hash = hash * 31u32 + (u32)(u16)px;
+            hash = hash * 31u32 + (u32)(u16)py;
+        }
+    }
+    return ((u64)visible << 32) | (u64)hash;
+}
+
+#ifndef BENCHMARK_WITHOUT_FLOAT_INTRINSICS
+static f32 scene_vertex[48][3];
+static u16 scene_triangle[64][3];
+static u8 scene_shade[64];
+static i8 scene_packed[64][3];
+static f32 scene_mover[3];
+static f32 scene_goal[3];
+
+static f32 scene_normalize(in f32 *v) {
+    f32 length2 = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
+    if (length2 < 0.0009765625f32) {
+        v[0] = 0.0f32;
+        v[1] = 1.0f32;
+        v[2] = 0.0f32;
+        return 0.0f32;
+    }
+    f32 length = $::sqrt(length2);
+    f32 inverse = 1.0f32 / length;
+    v[0] = v[0] * inverse;
+    v[1] = v[1] * inverse;
+    v[2] = v[2] * inverse;
+    return length;
+}
+
+[[abi("@ABI@"), link_name("@PREFIX@game_normals"), noinline]]
+global u64 benchmark_game_normals(in u64 state, in uptr iterations) {
+    scene_seed = (u32)(state >> 32) | 1u32;
+    for (u32 k = 0u32; k < 48u32; ++k) {
+        u32 r = scene_random();
+        scene_vertex[k][0] = (f32)(i32)((k & 7u32) * 4u32) - 14.0f32;
+        scene_vertex[k][1] = (f32)(i32)(r & 15u32) * 0.25f32 - 2.0f32;
+        scene_vertex[k][2] = (f32)(i32)((k >> 3) * 4u32) - 10.0f32;
+    }
+    for (u32 t = 0u32; t < 64u32; ++t) {
+        u32 cell = t >> 1;
+        u32 base = (cell / 7u32) * 8u32 + cell % 7u32;
+        if ((t & 1u32) == 0u32) {
+            scene_triangle[t][0] = (u16)base;
+            scene_triangle[t][1] = (u16)(base + 8u32);
+            scene_triangle[t][2] = (u16)(base + 1u32);
+        } else {
+            scene_triangle[t][0] = (u16)(base + 1u32);
+            scene_triangle[t][1] = (u16)(base + 8u32);
+            scene_triangle[t][2] = (u16)(base + 9u32);
+        }
+    }
+    f32 light[3];
+    light[0] = (f32)(i32)(state & 7u64) - 3.0f32;
+    light[1] = 6.0f32;
+    light[2] = (f32)(i32)((state >> 3) & 7u64) - 4.0f32;
+    scene_normalize(light);
+    scene_mover[0] = 0.0f32;
+    scene_mover[1] = 0.0f32;
+    scene_mover[2] = 0.0f32;
+    scene_goal[0] = scene_vertex[47][0];
+    scene_goal[1] = scene_vertex[47][1];
+    scene_goal[2] = scene_vertex[47][2];
+    u32 hash = 0u32;
+    u32 arrivals = 0u32;
+    for (uptr n = 0; n < iterations; ++n) {
+        f32 *bump = scene_vertex[n & 31];
+        bump[1] = bump[1] + 0.125f32;
+        if (bump[1] > 4.0f32) {
+            bump[1] = bump[1] - 8.0f32;
+        }
+        uptr t = n & 63;
+        const f32 *a = scene_vertex[scene_triangle[t][0]];
+        const f32 *b = scene_vertex[scene_triangle[t][1]];
+        const f32 *c = scene_vertex[scene_triangle[t][2]];
+        f32 e1x = b[0] - a[0];
+        f32 e1y = b[1] - a[1];
+        f32 e1z = b[2] - a[2];
+        f32 e2x = c[0] - a[0];
+        f32 e2y = c[1] - a[1];
+        f32 e2z = c[2] - a[2];
+        f32 normal[3];
+        normal[0] = e1y * e2z - e1z * e2y;
+        normal[1] = e1z * e2x - e1x * e2z;
+        normal[2] = e1x * e2y - e1y * e2x;
+        scene_normalize(normal);
+        f32 lit = normal[0] * light[0] + normal[1] * light[1] + normal[2] * light[2];
+        if (lit < 0.0f32) {
+            lit = 0.0f32;
+        }
+        f32 intensity = lit * 0.75f32 + 0.25f32;
+        u8 shade = (u8)(i32)(intensity * 255.0f32);
+        scene_shade[t] = shade;
+        scene_packed[t][0] = (i8)(i32)(normal[0] * 127.0f32);
+        scene_packed[t][1] = (i8)(i32)(normal[1] * 127.0f32);
+        scene_packed[t][2] = (i8)(i32)(normal[2] * 127.0f32);
+        hash = hash * 31u32 + shade;
+        hash = hash * 31u32 + (u32)(u8)scene_packed[t][0];
+        hash = hash * 31u32 + (u32)(u8)scene_packed[t][2];
+        f32 direction[3];
+        direction[0] = scene_goal[0] - scene_mover[0];
+        direction[1] = scene_goal[1] - scene_mover[1];
+        direction[2] = scene_goal[2] - scene_mover[2];
+        f32 distance = scene_normalize(direction);
+        if (distance > 0.75f32) {
+            scene_mover[0] = scene_mover[0] + direction[0] * 0.75f32;
+            scene_mover[1] = scene_mover[1] + direction[1] * 0.75f32;
+            scene_mover[2] = scene_mover[2] + direction[2] * 0.75f32;
+        } else {
+            const f32 *next = scene_vertex[(n * 7) % 48];
+            scene_mover[0] = scene_goal[0];
+            scene_mover[1] = scene_goal[1];
+            scene_mover[2] = scene_goal[2];
+            scene_goal[0] = next[0];
+            scene_goal[1] = next[1];
+            scene_goal[2] = next[2];
+            arrivals = arrivals + 1u32;
+        }
+    }
+    hash = hash * 31u32 + scene_float_bits(scene_mover[0]);
+    hash = hash * 31u32 + scene_float_bits(scene_mover[2]);
+    return ((u64)arrivals << 32) | (u64)hash;
+}
+#endif
+
+static const u16 scene_atan_table[65] = {
+    0, 163, 326, 489, 651, 813, 975, 1136, 1297,
+    1457, 1617, 1775, 1933, 2090, 2246, 2401, 2555, 2708,
+    2860, 3010, 3159, 3307, 3453, 3599, 3742, 3884, 4025,
+    4164, 4302, 4438, 4572, 4705, 4836, 4966, 5094, 5220,
+    5344, 5467, 5589, 5708, 5826, 5943, 6058, 6171, 6282,
+    6392, 6500, 6607, 6712, 6815, 6917, 7018, 7117, 7214,
+    7310, 7405, 7498, 7589, 7679, 7768, 7856, 7942, 8026,
+    8110, 8192,
+};
+
+// The binary angle of (x, y): octant folding around a 64-step table.
+static u16 scene_atan2(in f32 y, in f32 x) {
+    f32 ax = x < 0.0f32 ? -x : x;
+    f32 ay = y < 0.0f32 ? -y : y;
+    if (ax == 0.0f32 && ay == 0.0f32) {
+        return 0;
+    }
+    u32 angle;
+    if (ay <= ax) {
+        angle = scene_atan_table[(i32)(ay / ax * 64.0f32 + 0.5f32)];
+    } else {
+        angle = 16384u32 - scene_atan_table[(i32)(ax / ay * 64.0f32 + 0.5f32)];
+    }
+    if (x < 0.0f32) {
+        angle = 32768u32 - angle;
+    }
+    if (y < 0.0f32) {
+        angle = 65536u32 - angle;
+    }
+    return (u16)angle;
+}
+
+struct scene_walker {
+    f32 x;
+    f32 z;
+    u16 yaw;
+    u16 target;
+    i16 turn;
+    u8 speed;
+    u8 laps;
+};
+
+static struct scene_walker scene_walkers[16];
+static f32 scene_waypoints[8][2];
+
+[[abi("@ABI@"), link_name("@PREFIX@game_heading"), noinline]]
+global u64 benchmark_game_heading(in u64 state, in uptr iterations) {
+    scene_seed = (u32)state + (u32)(state >> 32);
+    for (u32 k = 0u32; k < 8u32; ++k) {
+        u32 r = scene_random();
+        u16 angle = (u16)(k * 8192u32 + (r & 1023u32));
+        scene_waypoints[k][0] = scene_cos(angle) * 40.0f32;
+        scene_waypoints[k][1] = scene_sin(angle) * 40.0f32;
+    }
+    for (u32 k = 0u32; k < 16u32; ++k) {
+        u32 r = scene_random();
+        scene_walkers[k].x = (f32)(i32)(r & 63u32) - 32.0f32;
+        scene_walkers[k].z = (f32)(i32)((r >> 6) & 63u32) - 32.0f32;
+        scene_walkers[k].yaw = (u16)(r >> 3);
+        scene_walkers[k].target = (u16)k;
+        scene_walkers[k].turn = (i16)(512u32 + ((r >> 12) & 1535u32));
+        scene_walkers[k].speed = (u8)(4u32 + ((r >> 4) & 11u32));
+        scene_walkers[k].laps = 0;
+    }
+    u32 hash = 0u32;
+    for (uptr n = 0; n < iterations; ++n) {
+        struct scene_walker *w = &scene_walkers[n & 15];
+        const f32 *goal = scene_waypoints[w->target & 7u32];
+        f32 dx = goal[0] - w->x;
+        f32 dz = goal[1] - w->z;
+        u16 want = scene_atan2(dz, dx);
+        i16 diff = (i16)(u16)(want - w->yaw);
+        if (diff > w->turn) {
+            diff = w->turn;
+        } else if (diff < -w->turn) {
+            diff = (i16)(-w->turn);
+        }
+        w->yaw = (u16)(w->yaw + diff);
+        f32 speed = (f32)w->speed * 0.125f32;
+        w->x = w->x + scene_cos(w->yaw) * speed;
+        w->z = w->z + scene_sin(w->yaw) * speed;
+        f32 ax = dx < 0.0f32 ? -dx : dx;
+        f32 az = dz < 0.0f32 ? -dz : dz;
+        if (ax + az < 2.0f32) {
+            w->target = (u16)(w->target + 1u32);
+            w->laps = (u8)(w->laps + 1u32);
+        }
+        hash = hash * 31u32 + w->yaw;
+    }
+    u32 laps = 0u32;
+    for (u32 k = 0u32; k < 16u32; ++k) {
+        laps = laps + scene_walkers[k].laps;
+        hash = hash * 31u32 + scene_float_bits(scene_walkers[k].x);
+    }
+    return ((u64)laps << 32) | (u64)hash;
+}
+
+struct scene_body {
+    f32 x;
+    f32 y;
+    f32 z;
+    f32 vx;
+    f32 vy;
+    f32 vz;
+    f32 radius;
+    f32 hx;
+    f32 hy;
+    f32 hz;
+};
+
+static struct scene_body scene_bodies[32];
+
+[[abi("@ABI@"), link_name("@PREFIX@game_bounds"), noinline]]
+global u64 benchmark_game_bounds(in u64 state, in uptr iterations) {
+    scene_seed = (u32)(state >> 16);
+    for (u32 k = 0u32; k < 32u32; ++k) {
+        u32 r = scene_random();
+        struct scene_body *body = &scene_bodies[k];
+        body->x = (f32)(i32)(r & 63u32) - 32.0f32;
+        body->y = (f32)(i32)((r >> 6) & 31u32) - 16.0f32;
+        body->z = (f32)(i32)((r >> 11) & 63u32) - 32.0f32;
+        u32 s = scene_random();
+        body->vx = (f32)(i32)(s & 15u32) * 0.125f32 - 1.0f32;
+        body->vy = (f32)(i32)((s >> 4) & 15u32) * 0.0625f32 - 0.5f32;
+        body->vz = (f32)(i32)((s >> 8) & 15u32) * 0.125f32 - 1.0f32;
+        body->radius = (f32)(i32)((s >> 12) & 7u32) * 0.5f32 + 2.0f32;
+        body->hx = body->radius * 0.75f32;
+        body->hy = body->radius;
+        body->hz = body->radius * 0.5f32;
+    }
+    u32 spheres = 0u32;
+    u32 boxes = 0u32;
+    for (uptr n = 0; n < iterations; ++n) {
+        uptr i = n & 31;
+        struct scene_body *a = &scene_bodies[i];
+        a->x = a->x + a->vx;
+        a->y = a->y + a->vy;
+        a->z = a->z + a->vz;
+        if (a->x < -40.0f32 || a->x > 40.0f32) {
+            a->vx = -a->vx;
+        }
+        if (a->y < -20.0f32 || a->y > 20.0f32) {
+            a->vy = -a->vy;
+        }
+        if (a->z < -40.0f32 || a->z > 40.0f32) {
+            a->vz = -a->vz;
+        }
+        for (uptr j = 0; j < 32; ++j) {
+            if (j == i) {
+                continue;
+            }
+            const struct scene_body *b = &scene_bodies[j];
+            f32 reach = a->radius + b->radius;
+            f32 dx = b->x - a->x;
+            if (dx > reach || dx < -reach) {
+                continue;
+            }
+            f32 dy = b->y - a->y;
+            if (dy > reach || dy < -reach) {
+                continue;
+            }
+            f32 dz = b->z - a->z;
+            if (dz > reach || dz < -reach) {
+                continue;
+            }
+            if (dx * dx + dy * dy + dz * dz >= reach * reach) {
+                continue;
+            }
+            spheres = spheres + 1u32;
+            f32 ox = a->hx + b->hx - (dx < 0.0f32 ? -dx : dx);
+            if (ox <= 0.0f32) {
+                continue;
+            }
+            if ((dy < 0.0f32 ? -dy : dy) >= a->hy + b->hy) {
+                continue;
+            }
+            if ((dz < 0.0f32 ? -dz : dz) >= a->hz + b->hz) {
+                continue;
+            }
+            boxes = boxes + 1u32;
+            f32 push = ox * 0.5f32;
+            a->x = dx > 0.0f32 ? a->x - push : a->x + push;
+        }
+    }
+    u32 hash = spheres;
+    for (u32 k = 0u32; k < 32u32; ++k) {
+        hash = hash * 31u32 + scene_float_bits(scene_bodies[k].x);
+        hash = hash * 31u32 + scene_float_bits(scene_bodies[k].z);
+    }
+    return ((u64)boxes << 32) | (u64)hash;
+}
+
+enum {
+    SCENE_ACTIVE = 1,
+    SCENE_GROUNDED = 2,
+    SCENE_VISIBLE = 4,
+    SCENE_HURT = 8,
+};
+
+struct scene_actor {
+    u8 flags;
+    u8 kind;
+    i16 timer;
+    i16 health;
+    u16 yaw;
+    f32 position[3];
+    f32 velocity[3];
+    f32 scale;
+};
+
+static struct scene_actor scene_actors[40];
+
+static void scene_spawn(in struct scene_actor *actor) {
+    u32 r = scene_random();
+    actor->flags = SCENE_ACTIVE;
+    actor->kind = (u8)(r & 3u32);
+    actor->timer = (i16)(64u32 + ((r >> 2) & 127u32));
+    actor->health = (i16)(1u32 + ((r >> 9) & 7u32));
+    actor->yaw = (u16)(r >> 4);
+    actor->position[0] = (f32)(i32)((r >> 12) & 63u32) - 32.0f32;
+    actor->position[1] = (f32)(i32)((r >> 18) & 15u32);
+    actor->position[2] = (f32)(i32)((r >> 6) & 63u32) - 32.0f32;
+    actor->velocity[0] = 0.0f32;
+    actor->velocity[1] = 0.0f32;
+    actor->velocity[2] = 0.0f32;
+    actor->scale = 1.0f32;
+}
+
+[[abi("@ABI@"), link_name("@PREFIX@game_actors"), noinline]]
+global u64 benchmark_game_actors(in u64 state, in uptr iterations) {
+    scene_seed = (u32)state ^ (u32)(state >> 29);
+    for (u32 k = 0u32; k < 40u32; ++k) {
+        scene_spawn(&scene_actors[k]);
+    }
+    u32 visible = 0u32;
+    u32 spawned = 0u32;
+    u32 hurt = 0u32;
+    for (uptr frame = 0; frame < iterations; ++frame) {
+        u16 orbit = (u16)(frame * 640);
+        f32 player_x = scene_cos(orbit) * 24.0f32;
+        f32 player_z = scene_sin(orbit) * 24.0f32;
+        for (u32 k = 0u32; k < 40u32; ++k) {
+            struct scene_actor *a = &scene_actors[k];
+            if ((a->flags & SCENE_ACTIVE) == 0) {
+                a->timer = (i16)(a->timer - 1);
+                if (a->timer <= 0) {
+                    scene_spawn(a);
+                    spawned = spawned + 1u32;
+                }
+                continue;
+            }
+            a->velocity[1] = a->velocity[1] - 0.5f32;
+            switch (a->kind) {
+            case 0:
+                a->yaw = (u16)(a->yaw + 1024u32);
+                a->velocity[0] = scene_cos(a->yaw) * 0.5f32;
+                a->velocity[2] = scene_sin(a->yaw) * 0.5f32;
+                break;
+            case 1:
+                a->velocity[0] = a->velocity[0] + (player_x - a->position[0]) * 0.0625f32;
+                a->velocity[2] = a->velocity[2] + (player_z - a->position[2]) * 0.0625f32;
+                break;
+            case 2:
+                if ((a->flags & SCENE_GROUNDED) != 0) {
+                    a->velocity[1] = 4.0f32;
+                }
+                break;
+            default:
+                a->scale = a->scale * 0.96875f32;
+                break;
+            }
+            a->position[0] = a->position[0] + a->velocity[0];
+            a->position[1] = a->position[1] + a->velocity[1];
+            a->position[2] = a->position[2] + a->velocity[2];
+            if (a->position[1] < 0.0f32) {
+                a->position[1] = 0.0f32;
+                a->velocity[1] = -(a->velocity[1] * 0.5f32);
+                a->flags = (u8)(a->flags | SCENE_GROUNDED);
+                a->velocity[0] = a->velocity[0] * 0.875f32;
+                a->velocity[2] = a->velocity[2] * 0.875f32;
+            } else {
+                a->flags = (u8)(a->flags & ~SCENE_GROUNDED);
+            }
+            f32 dx = a->position[0] - player_x;
+            f32 dz = a->position[2] - player_z;
+            if (dx * dx + dz * dz < 16.0f32) {
+                a->health = (i16)(a->health - 1);
+                a->flags = (u8)(a->flags | SCENE_HURT);
+                hurt = hurt + 1u32;
+            } else {
+                a->flags = (u8)(a->flags & ~SCENE_HURT);
+            }
+            if (dx > -48.0f32 && dx < 48.0f32 && dz > -48.0f32 && dz < 48.0f32) {
+                a->flags = (u8)(a->flags | SCENE_VISIBLE);
+                visible = visible + 1u32;
+            } else {
+                a->flags = (u8)(a->flags & ~SCENE_VISIBLE);
+            }
+            a->timer = (i16)(a->timer - 1);
+            if (a->timer <= 0 || a->health <= 0 || a->scale < 0.25f32) {
+                a->flags = 0;
+                a->timer = 16;
+            }
+        }
+    }
+    u32 hash = spawned * 65536u32 + hurt;
+    for (u32 k = 0u32; k < 40u32; ++k) {
+        const struct scene_actor *a = &scene_actors[k];
+        hash = hash * 31u32 + a->flags;
+        hash = hash * 31u32 + (u32)(u16)a->timer;
+        hash = hash * 31u32 + scene_float_bits(a->position[0]);
+        hash = hash * 31u32 + scene_float_bits(a->position[1]);
+    }
+    return ((u64)visible << 32) | (u64)hash;
+}
+#endif
