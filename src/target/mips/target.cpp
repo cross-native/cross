@@ -736,7 +736,7 @@ TargetInfo make_target(ByteOrder order, std::vector<TriplePrefix> prefixes) {
     // %gp_rel offsets are relative to _gp, which $gp holds.
     result.data_base_registers = {"gp"};
     // 64-bit integers are native from MIPS III and word pairs before it.
-    result.selected_integer_bits = 64;
+    result.selected_integer_bits = integer_register_bits;
     result.integrated_assembler = &mips::assemble;
     result.elf_machine = mips::em_mips;
     result.linker = &mips::make_linker_target;

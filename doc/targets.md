@@ -390,9 +390,9 @@ argument register (`$4`, `$6`, `$8`, or `$10`), or on the stack from a
 slots run out, `eabi32` from an even argument register, and both return it
 in `v0`, `v1`, `a0`, and `a1`. `x32` and `x64` pass it in the next argument
 registers and return it in `v0`, `v1`, `a0`, and `a1` or in `v0` and `v1`.
-Its operations are inline sequences on 64-bit halves, which are word pairs
-before MIPS III; a division or remainder by a divisor other than a power of
-two is a loop of 128 steps, and a conversion from `f32` or `f64` uses only
+Its operations are inline sequences on native register-sized parts: 32 bits
+before MIPS III and 64 bits from MIPS III. A division or remainder by a
+divisor other than a power of two is a loop of 128 steps, and a conversion from `f32` or `f64` uses only
 integer instructions, so it works on MIPS I too.
 
 `n64` passes a structure or union of any size as GCC does: in the remaining

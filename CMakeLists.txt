@@ -3451,6 +3451,8 @@ if(BUILD_TESTING)
             "mips2_o2|mips2|BE|32|R4000|-O2|-target mips-unknown-elf -mabi=o32 -march=mips2|-"
             "mips32_o2|mips32|BE|32|24Kf|-O2|-target mips-unknown-elf -mabi=o32 -march=mips32|-"
             "mips32_le_o2|mips32|LE|32|24Kf|-O2|-target mipsel-unknown-elf -mabi=o32 -march=mips32|-"
+            "mips32r2_o2|mips32r2|BE|32|24Kf|-O2|-target mips-unknown-elf -mabi=o32 -march=mips32r2|-"
+            "mips32r2_le_o2|mips32r2|LE|32|24Kf|-O2|-target mipsel-unknown-elf -mabi=o32 -march=mips32r2|-"
             "x32_o2|vr4300|BE|32|R4000|-O2|-target mips-unknown-elf -march=vr4300 -fno-private-abi|-"
             "x32_r3000_le_o2|r3000|LE|32|R4000|-O2|-target mipsel-unknown-elf -march=r3000 -fno-private-abi|-"
             "eabi32_o2|vr4300|BE|32|R4000|-O2|-target mips-unknown-elf -mabi=eabi32 -march=vr4300 -fno-private-abi|eabi32"
@@ -3541,6 +3543,39 @@ if(BUILD_TESTING)
     # 128-bit placement and inline sequences in the assembly, and the
     # 128-bit atomics, naked interfaces, patch values, and vectors MIPS
     # diagnoses.
+    add_test(NAME cross_mips_split64_codegen COMMAND "${CMAKE_COMMAND}"
+        -DCC=$<TARGET_FILE:cross_cc>
+        -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/i64_pair.x
+        -DATOMIC_SOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/split64_atomic_error.x
+        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-split64-codegen
+        -P "${CMAKE_SOURCE_DIR}/test/target/mips/split64_codegen.cmake")
+    set_tests_properties(cross_mips_split64_codegen PROPERTIES
+        LABELS "check.compile;arch.mips;backend.native;feature.integer64;feature.atomic;isa.r3000;isa.mips32r2;isa.allegrex;endian.big;endian.little;opt.O2")
+    foreach(split_cpu r3000 mips32r2)
+        foreach(split_endian b l)
+            foreach(split_level O0 O2 Os)
+                if(split_cpu STREQUAL "r3000")
+                    set(split_host R4000)
+                else()
+                    set(split_host 24Kf)
+                endif()
+                add_test(NAME cross_mips_split64_${split_cpu}_${split_endian}_${split_level}
+                    COMMAND "${CMAKE_COMMAND}"
+                        -DCC=$<TARGET_FILE:cross_cc>
+                        -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/split64_runtime.x
+                        -DCALLEE_SOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/i64_pair.x
+                        -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-split64-${split_cpu}-${split_endian}-${split_level}
+                        -DMIPS_CPUS=${split_cpu} -DMIPS_ENDIANS=${split_endian}
+                        -DMIPS_SINGLE_CASE=ON -DQEMU_CPU=${split_host}
+                        -DEXPECTED=P "-DCC_FLAGS=-${split_level};-fno-eval-calls"
+                        -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+                set_tests_properties(cross_mips_split64_${split_cpu}_${split_endian}_${split_level} PROPERTIES
+                    LABELS "check.runtime;arch.mips;backend.native;feature.integer64;feature.intrinsics;feature.abi;isa.${split_cpu};endian.${split_endian};opt.${split_level}"
+                    SKIP_REGULAR_EXPRESSION "skipping MIPS")
+            endforeach()
+        endforeach()
+    endforeach()
     add_test(NAME cross_mips_int128 COMMAND "${CMAKE_COMMAND}"
         -DCC=$<TARGET_FILE:cross_cc>
         -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/int128_errors.x

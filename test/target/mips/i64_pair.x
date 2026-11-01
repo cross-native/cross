@@ -99,6 +99,37 @@ global void mips_pair_out(out u64 value) {
     value = 0x89abcdef01234567u64;
 }
 
+struct pair_record {
+    u32 before;
+    volatile u64 value;
+    u32 after;
+};
+
+global struct pair_record pair_fields;
+
+[[runtime_only, noinline]]
+global u64 mips_pair_record(in u64 value) {
+    pair_fields.before = 0x13579bdfu32;
+    pair_fields.after = 0x2468ace0u32;
+    pair_fields.value = value;
+    u64 loaded = pair_fields.value;
+    if (pair_fields.before != 0x13579bdfu32 || pair_fields.after != 0x2468ace0u32)
+        return 0u64;
+    return loaded;
+}
+
+[[runtime_only, noinline]]
+global u64 mips_pair_patch() {
+    return $::patch(0x1122334455667788u64);
+}
+
+[[runtime_only, noinline]]
+global u64 mips_pair_intrinsics(in u64 value, in u32 count) {
+    return $::bswap($::rotl(value, count)) ^ $::rotr(value, count) ^
+           (u64)$::popcount(value) ^ ((u64)$::clz(value) << 32u32) ^
+           ((u64)$::ctz(value) << 40u32);
+}
+
 [[runtime_only, noinline, link_name("mips_pair_entry")]]
 global i32 mips_pair_test() {
     i32 passed = 0;
@@ -157,5 +188,16 @@ global i32 mips_pair_test() {
     if (produced == 0x89abcdef01234567u64) passed |= 0x40000;
     if (mips_phi_volatile_after(5u32, &mips_pair_volatile_cell) == 5u32 &&
         mips_pair_volatile_cell == 4u32) passed |= 0x80000;
+    if (mips_pair_record(0x89abcdef01234567u64) != 0x89abcdef01234567u64) return 0;
+    if (mips_pair_intrinsics(0x0123456789abcdefu64, 0u32) != 0xeeeeeee9eeeeeeceu64) return 0;
+    if (mips_pair_intrinsics(0x0123456789abcdefu64, 1u32) != 0x5e0af5a70b5fa0d5u64) return 0;
+    if (mips_pair_intrinsics(0x0123456789abcdefu64, 31u32) != 0xa0f50a59f5a05f2bu64) return 0;
+    if (mips_pair_intrinsics(0x0123456789abcdefu64, 32u32) != 0xeeeeeee9eeeeeeceu64) return 0;
+    if (mips_pair_intrinsics(0x0123456789abcdefu64, 33u32) != 0x0b5fa0f25e0af580u64) return 0;
+    if (mips_pair_intrinsics(0x0123456789abcdefu64, 63u32) != 0xf5a05f0ca0f50a7eu64) return 0;
+    if (mips_pair_intrinsics(0x0123456789abcdefu64, 64u32) != 0xeeeeeee9eeeeeeceu64) return 0;
+    if (mips_pair_intrinsics(0x0123456789abcdefu64, 65u32) != 0x5e0af5a70b5fa0d5u64) return 0;
+    if (mips_pair_intrinsics(0u64, 0u32) != 0x0000404000000000u64) return 0;
+    if (mips_pair_patch() != 0x1122334455667788u64) return 0;
     return passed;
 }

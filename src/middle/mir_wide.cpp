@@ -35,25 +35,26 @@ void replace_effect_uses(ManagedFunction& function, EffectId from, EffectId to) 
         if (block.terminator.effect == from) block.terminator.effect = to;
 }
 
-// Splits 128-bit integers into 64-bit halves. Parameters and call results
+// Splits integers into halves at one width. Parameters and call results
 // keep their type and are split after their definitions; call arguments and
 // returned values are joined from their halves, so the target sees only
-// those boundary forms at 128 bits: truncations, logical right shifts by
-// 64, zero extensions, left shifts by 64, and their bitwise or.
+// those boundary forms: truncations, logical right shifts by the half
+// width, zero extensions, left shifts by that width, and their bitwise or.
 class WideIntegerExpansion {
 public:
     WideIntegerExpansion(ManagedFunction& function, hir::Module& module,
-                         const Subtarget& subtarget, Diagnostics& diagnostics)
+                         const Subtarget& subtarget, Diagnostics& diagnostics,
+                         unsigned half_bits)
         : function_(function), module_(module), subtarget_(subtarget),
           diagnostics_(diagnostics),
-          half_bits_(subtarget.target().selected_integer_bits),
-          half_(*module.builtin(BuiltinType::U64)),
+          half_bits_(half_bits),
+          half_(*module.builtin(half_bits == 64 ? BuiltinType::U64 : BuiltinType::U32)),
           bool_(*module.builtin(BuiltinType::Bool)),
           u32_(*module.builtin(BuiltinType::U32)),
           index_(*module.builtin(BuiltinType::Uptr)) {}
 
     bool run() {
-        if (half_bits_ != 64 || !uses_wide_values()) return false;
+        if (!uses_wide_values()) return false;
         if (!supported()) return false;
         for (const auto block : block_order()) rebuild(block);
         for (const auto& [id, placeholder] : placeholders_) {
@@ -88,8 +89,7 @@ private:
     bool wide(hir::TypeId id) const {
         const auto& type = module_.type(id);
         return type.kind == hir::Type::Kind::Builtin &&
-               (type.builtin == BuiltinType::I128 ||
-                type.builtin == BuiltinType::U128);
+               integer_bits(id) == 2 * half_bits_;
     }
 
     unsigned floating_bits(hir::TypeId id) const {
@@ -144,8 +144,8 @@ private:
         bool valid = true;
         const auto reject = [&](const ManagedValue& value, std::string what) {
             diagnostics_.error(value.location,
-                               what + " on a 128-bit integer has no runtime-free "
-                                      "lowering for the target");
+                               what + " on a " + std::to_string(2 * half_bits_) +
+                                   "-bit integer has no runtime-free lowering for the target");
             valid = false;
         };
         for (const auto& block : function_.blocks) {
@@ -168,10 +168,10 @@ private:
                 case ValueKind::Call:
                     break;
                 case ValueKind::Binary:
-                    if (value.binary == BinaryOperation::UnsignedMultiplyHigh ||
-                        value.binary == BinaryOperation::SignedMultiplyHigh) {
+                    if (half_bits_ == 64 &&
+                        (value.binary == BinaryOperation::UnsignedMultiplyHigh ||
+                         value.binary == BinaryOperation::SignedMultiplyHigh))
                         reject(value, "a multiply-high");
-                    }
                     break;
                 case ValueKind::Cast: {
                     const auto source = function_.values[value.operands[0].value].type;
@@ -183,7 +183,8 @@ private:
                     case CastOperation::Truncate:
                         break;
                     case CastOperation::Reinterpret:
-                        if (!wide(source) || !wide(value.type))
+                        if (integer_bits(source) != integer_bits(value.type) &&
+                            floating_bits(other) != 2 * half_bits_)
                             reject(value, "a bit reinterpretation");
                         break;
                     case CastOperation::SignedIntegerToFloat:
@@ -209,7 +210,7 @@ private:
                     reject(value, "an atomic operation");
                     break;
                 case ValueKind::PatchValue:
-                    reject(value, "a patch value");
+                    if (half_bits_ == 64) reject(value, "a patch value");
                     break;
                 case ValueKind::MachineInstruction:
                     reject(value, "a machine instruction");
@@ -436,7 +437,7 @@ private:
     }
 
     Pair constant_pair(UInt128 value) {
-        return {constant(half_, UInt128{value.low}), constant(half_, UInt128{value.high})};
+        return {constant(half_, value), constant(half_, shift_right(value, half_bits_))};
     }
 
     // The full-width value of a wide operand: a kept boundary value itself,
@@ -447,7 +448,8 @@ private:
         const auto pair = halves(id);
         const auto low = constant_of(pair.low);
         const auto high = constant_of(pair.high);
-        if (low && high) return constant(type, UInt128{low->low, high->low});
+        if (low && high)
+            return constant(type, bit_or(*low, shift_left(*high, half_bits_)));
         return binary(
             BinaryOperation::BitOr, type,
             cast(CastOperation::ZeroExtend, type, pair.low),
@@ -512,7 +514,7 @@ private:
     ValueId multiply_high(ValueId x, ValueId y) {
         const auto l = constant_of(x);
         const auto r = constant_of(y);
-        if (l && r) return constant(half_, UInt128{multiply(*l, *r).high});
+        if (l && r) return constant(half_, shift_right(multiply(*l, *r), half_bits_));
         if ((l && *l == UInt128{}) || (r && *r == UInt128{})) return zero();
         if (subtarget_.integer_operation_cost(CostedIntegerOperation::MultiplyHigh,
                                               {half_bits_, false})) {
@@ -554,6 +556,26 @@ private:
                    binary(BinaryOperation::Multiply, half_, a.low, b.high)),
             binary(BinaryOperation::Multiply, half_, a.high, b.low));
         return {low, high};
+    }
+
+    Pair high_product(Pair a, Pair b, bool sign) {
+        const auto full_product = [&](ValueId x, ValueId y) {
+            return Pair{binary(BinaryOperation::Multiply, half_, x, y),
+                        multiply_high(x, y)};
+        };
+        const auto ll = full_product(a.low, b.low);
+        const auto lh = full_product(a.low, b.high);
+        const auto hl = full_product(a.high, b.low);
+        const auto hh = full_product(a.high, b.high);
+        const auto middle = sum(sum(Pair{ll.high, zero()},
+                                    Pair{lh.low, zero()}), Pair{hl.low, zero()});
+        auto high = sum(sum(hh, Pair{lh.high, zero()}),
+                        sum(Pair{hl.high, zero()}, Pair{middle.high, zero()}));
+        if (sign) {
+            high = difference(high, choose(negative(a), b, Pair{zero(), zero()}));
+            high = difference(high, choose(negative(b), a, Pair{zero(), zero()}));
+        }
+        return high;
     }
 
     // A shift by a constant number of bits below the full width.
@@ -733,10 +755,10 @@ private:
         const auto low = constant_of(x.low);
         const auto high = constant_of(x.high);
         if (!low || !high) return std::nullopt;
-        const UInt128 value{low->low, high->low};
+        const auto value = bit_or(*low, shift_left(*high, half_bits_));
         if (value == UInt128{} || bit_and(value, subtract(value, UInt128{1})) != UInt128{})
             return std::nullopt;
-        for (unsigned bit = 0; bit < 128; ++bit)
+        for (unsigned bit = 0; bit < 2 * half_bits_; ++bit)
             if (value == shift_left(UInt128{1}, bit)) return bit;
         return std::nullopt;
     }
@@ -748,7 +770,7 @@ private:
                                value.binary == BinaryOperation::UnsignedRemainder;
         // A power of two shifts and masks; a signed dividend adds the
         // divisor less one when it is negative.
-        if (const auto bit = power_of_two(b); bit && (!is_signed || *bit < 127)) {
+        if (const auto bit = power_of_two(b); bit && (!is_signed || *bit < 2 * half_bits_ - 1)) {
             auto dividend = a;
             if (is_signed && *bit != 0) {
                 const auto sign = shift_constant(BinaryOperation::ShiftRightArithmetic,
@@ -967,21 +989,23 @@ private:
             return add(std::move(value));
         };
         // The leading word is bits 127-97 of the normalized value.
-        const auto leading = shifted(BinaryOperation::ShiftRightLogical, normal.high, 33);
+        const auto leading = half_bits_ == 64
+            ? shifted(BinaryOperation::ShiftRightLogical, normal.high, 33)
+            : shifted(BinaryOperation::ShiftRightLogical, normal.high, 1);
         ValueId rounded;
         ValueId exponent;
         if (bits == 32) {
             const auto below = binary(
                 BinaryOperation::BitOr, half_,
                 binary(BinaryOperation::BitAnd, half_, normal.high,
-                       constant(half_, UInt128{0x1ffffffffULL})),
+                       constant(half_, mask_to(bit_not(UInt128{}), half_bits_ - 31))),
                 normal.low);
             const auto word = binary(BinaryOperation::BitOr, half_, leading,
                                      flag(compare(BinaryOperation::NotEqual, below, zero())));
             rounded = convert(word);
             // The leading word counts in units of 2^(97 - zeros).
             exponent = binary(BinaryOperation::Subtract, u32_,
-                              constant(u32_, UInt128{127 + 97}), zeros);
+                              constant(u32_, UInt128{127 + 2 * half_bits_ - 31}), zeros);
             const auto scale_bits = binary(BinaryOperation::ShiftLeft, u32_, exponent,
                                            constant(u32_, UInt128{23}));
             ManagedValue scale;
@@ -994,11 +1018,16 @@ private:
         // The second word is bits 96-66.
         const auto second = binary(
             BinaryOperation::BitAnd, half_,
-            shifted(BinaryOperation::ShiftRightLogical, normal.high, 2), word_mask);
-        const auto below = binary(BinaryOperation::BitOr, half_,
-                                  binary(BinaryOperation::BitAnd, half_, normal.high,
-                                         constant(half_, UInt128{3})),
-                                  normal.low);
+            half_bits_ == 64
+                ? shifted(BinaryOperation::ShiftRightLogical, normal.high, 2)
+                : shift_constant(BinaryOperation::ShiftRightLogical, normal, 2).low,
+            word_mask);
+        const auto below = half_bits_ == 64
+            ? binary(BinaryOperation::BitOr, half_,
+                     binary(BinaryOperation::BitAnd, half_, normal.high,
+                            constant(half_, UInt128{3})), normal.low)
+            : binary(BinaryOperation::BitAnd, half_, normal.low,
+                     constant(half_, UInt128{3}));
         const auto last = binary(BinaryOperation::BitOr, half_, second,
                                  flag(compare(BinaryOperation::NotEqual, below, zero())));
         const auto upper = floating_binary(BinaryOperation::Multiply, convert(leading),
@@ -1006,10 +1035,11 @@ private:
         rounded = floating_binary(BinaryOperation::Add, upper, convert(last));
         // The words count in units of 2^(66 - zeros).
         exponent = binary(BinaryOperation::Subtract, u32_,
-                          constant(u32_, UInt128{1023 + 66}), zeros);
-        const auto scale_bits = shifted(BinaryOperation::ShiftLeft,
-                                        cast(CastOperation::ZeroExtend, half_, exponent),
-                                        52);
+                          constant(u32_, UInt128{1023 + 2 * half_bits_ - 62}), zeros);
+        const auto u64 = *module_.builtin(BuiltinType::U64);
+        const auto scale_bits = binary(BinaryOperation::ShiftLeft, u64,
+                                       cast(CastOperation::ZeroExtend, u64, exponent),
+                                       constant(u64, UInt128{52}));
         ManagedValue scale;
         scale.kind = ValueKind::Cast;
         scale.cast = CastOperation::Reinterpret;
@@ -1023,6 +1053,32 @@ private:
     // exponent. Values of magnitude below one give zero; a value out of
     // range has no defined result.
     Pair from_floating(ValueId value, unsigned bits) {
+        if (half_bits_ == 32 && bits == 64) {
+            const auto u64 = *module_.builtin(BuiltinType::U64);
+            const auto raw_value = cast(CastOperation::Reinterpret, u64, value);
+            split(raw_value);
+            const auto raw = halves(raw_value);
+            const auto exponent = binary(BinaryOperation::BitAnd, half_,
+                shifted(BinaryOperation::ShiftRightLogical, raw.high, 20),
+                constant(half_, UInt128{0x7ff}));
+            const Pair significand{raw.low,
+                binary(BinaryOperation::BitOr, half_,
+                    binary(BinaryOperation::BitAnd, half_, raw.high,
+                           constant(half_, UInt128{0xfffff})),
+                    constant(half_, UInt128{0x100000}))};
+            const auto point = constant(half_, UInt128{1023 + 52});
+            const auto left = compare(BinaryOperation::UnsignedGreaterEqual, exponent, point);
+            const auto small = compare(BinaryOperation::UnsignedLess, exponent,
+                                       constant(half_, UInt128{1023}));
+            const auto raised = shift_variable(BinaryOperation::ShiftLeft, significand,
+                binary(BinaryOperation::Subtract, half_, exponent, point));
+            const auto lowered = shift_variable(BinaryOperation::ShiftRightLogical, significand,
+                binary(BinaryOperation::Subtract, half_, point, exponent));
+            const auto magnitude = choose(small, Pair{zero(), zero()}, choose(left, raised, lowered));
+            const auto sign = compare(BinaryOperation::NotEqual,
+                shifted(BinaryOperation::ShiftRightLogical, raw.high, 31), zero());
+            return choose(sign, negated(magnitude), magnitude);
+        }
         const auto word = bits == 32 ? *module_.builtin(BuiltinType::U32) : half_;
         ManagedValue reinterpret;
         reinterpret.kind = ValueKind::Cast;
@@ -1221,6 +1277,11 @@ private:
             if (wide(value.type)) split(id);
             return;
         }
+        if (value.kind == ValueKind::PatchValue && wide(value.type)) {
+            keep(id);
+            split(id);
+            return;
+        }
         if (value.kind == ValueKind::Call) {
             // The ordinary operands repeat the value arguments after an
             // indirect call's target.
@@ -1238,6 +1299,23 @@ private:
             // A must-tail call's result is only returned, as it is.
             if (wide(value.type) && value.must_tail) kept_.insert(id.value);
             else if (wide(value.type)) split(id);
+            return;
+        }
+        const auto larger = [&](hir::TypeId type) {
+            return integer_bits(type) > 2 * half_bits_;
+        };
+        if (larger(value.type) ||
+            std::any_of(value.operands.begin(), value.operands.end(),
+                        [&](ValueId source) { return larger(function_.values[source.value].type); }) ||
+            (value.kind == ValueKind::Cast && value.cast == CastOperation::Reinterpret &&
+             (floating_bits(value.type) == 2 * half_bits_ ||
+              floating_bits(function_.values[value.operands[0].value].type) == 2 * half_bits_))) {
+            auto operands = value.operands;
+            for (auto& source : operands)
+                if (wide(function_.values[source.value].type)) source = join(source);
+            function_.values[id.value].operands = std::move(operands);
+            keep(id);
+            if (wide(value.type)) split(id);
             return;
         }
         if (value.kind == ValueKind::Phi) {
@@ -1328,6 +1406,10 @@ private:
         case BinaryOperation::Add: result(id, sum(a, b)); return;
         case BinaryOperation::Subtract: result(id, difference(a, b)); return;
         case BinaryOperation::Multiply: result(id, product(a, b)); return;
+        case BinaryOperation::UnsignedMultiplyHigh:
+        case BinaryOperation::SignedMultiplyHigh:
+            result(id, high_product(a, b, value.binary == BinaryOperation::SignedMultiplyHigh));
+            return;
         case BinaryOperation::BitAnd:
         case BinaryOperation::BitOr:
         case BinaryOperation::BitXor:
@@ -1470,8 +1552,10 @@ private:
 
 bool expand_wide_integers(ManagedFunction& function, hir::Module& hir_module,
                           const Subtarget& subtarget, Diagnostics& diagnostics) {
-    if (subtarget.target().selected_integer_bits >= 128) return false;
-    return WideIntegerExpansion(function, hir_module, subtarget, diagnostics).run();
+    bool changed = false;
+    for (unsigned half = 64; half >= subtarget.selected_integer_bits(); half /= 2)
+        changed |= WideIntegerExpansion(function, hir_module, subtarget, diagnostics, half).run();
+    return changed;
 }
 
 } // namespace cross::mir

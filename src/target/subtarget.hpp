@@ -117,6 +117,7 @@ public:
     [[nodiscard]] std::optional<std::vector<InstructionCostId>>
     vector_operation(const VectorOperationCostQuery& query) const;
     [[nodiscard]] unsigned integer_register_bits() const;
+    [[nodiscard]] unsigned selected_integer_bits() const;
     // The instructions of one load or store, zero when it has none; without
     // a target description, one for a naturally aligned integer that fits a
     // general register.

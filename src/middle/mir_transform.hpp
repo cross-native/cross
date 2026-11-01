@@ -85,8 +85,8 @@ canonicalize_bitwise_operations(ManagedFunction& function,
                                         const hir::Module& hir_module,
                                         const Subtarget& subtarget);
 
-// Splits each integer twice as wide as the target's `selected_integer_bits`
-// into operations on its two halves, as inline sequences: division and
+// Splits integers wider than the subtarget's selected integer width into
+// operations on halves, in descending rounds, as inline sequences: division and
 // remainder become a loop. Parameters and call results stay wide and are
 // split after their definitions, and call arguments and returned values are
 // joined before their uses, so only those boundary forms stay wide.

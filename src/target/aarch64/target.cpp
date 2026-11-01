@@ -223,7 +223,7 @@ TargetInfo make_target() {
     // encodes.
     result.instruction_model = &instruction_model;
     // MIR splits 128-bit integers into 64-bit halves.
-    result.selected_integer_bits = 64;
+    result.selected_integer_bits = [](const Subtarget&) { return 64U; };
     result.lock_free_atomic_widths = {{8, {}}, {16, {}}, {32, {}}, {64, {}}};
     result.integrated_assembler = &aarch64::assemble;
     result.elf_machine = aarch64::em_aarch64;

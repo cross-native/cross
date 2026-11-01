@@ -1302,21 +1302,22 @@ private:
         zero_registers_.clear();
         for (const auto& value : source.values) {
             if (!has_result(value)) continue;
-            // A 128-bit integer, which MIR keeps only at ABI boundaries, is
-            // its two 64-bit halves.
+            // MIR keeps wide integers only at boundaries; each has native
+            // register-sized pieces.
             if (wide_integer(value.type)) {
-                const auto half = [&] {
+                std::vector<machine::Register> words;
+                const machine::IntegerMode mode{static_cast<std::uint16_t>(subtarget_.selected_integer_bits())};
+                for (unsigned bit = 0; bit < type_bits(hir_, value.type); bit += mode.bits) {
                     const machine::VirtualRegisterId id{static_cast<std::uint32_t>(
                         current_.virtual_registers.size())};
-                    current_.virtual_registers.push_back(machine::i64);
+                    current_.virtual_registers.push_back(mode);
                     current_.virtual_register_assignments.push_back(std::nullopt);
                     current_.rematerialized_immediates.push_back(std::nullopt);
                     current_.virtual_register_classes.push_back(
                         machine::VirtualRegisterClass::Integer);
-                    return machine::Register::virtual_register(id, machine::i64);
-                };
-                const auto low = half();
-                wide_registers_.emplace(value.id.value, std::pair{low, half()});
+                    words.push_back(machine::Register::virtual_register(id, mode));
+                }
+                wide_registers_.emplace(value.id.value, std::move(words));
                 continue;
             }
             if (is_aggregate(hir_, value.type) &&
@@ -1331,10 +1332,6 @@ private:
                                    "managed value has no fixed MIPS machine mode");
                 continue;
             }
-            // MIPS I/II legalize 64-bit integers to a pair of 32-bit GPR
-            // words in the assembly emitter.  Keeping the SSA value intact
-            // here lets target-independent MIR optimizations reason about an
-            // ordinary i64/u64 value without inventing a public pair type.
             if (is_floating(hir_, value.type) &&
                 !subtarget_.has_feature(Feature::HardFloat)) {
                 diagnostics_.error(
@@ -1688,8 +1685,8 @@ private:
     bool wide_integer(hir::TypeId id) const {
         const auto& type = hir_.type(id);
         return type.kind == hir::Type::Kind::Builtin &&
-               (type.builtin == BuiltinType::I128 ||
-                type.builtin == BuiltinType::U128);
+               !is_floating(hir_, id) &&
+               type_bits(hir_, id) > subtarget_.selected_integer_bits();
     }
 
     using WidePair = std::pair<machine::Register, machine::Register>;
@@ -1697,10 +1694,10 @@ private:
     WidePair wide_halves(mir::ValueId id, SourceLocation location) {
         if (const auto found = wide_registers_.find(id.value);
             found != wide_registers_.end()) {
-            return found->second;
+            return {found->second[0], found->second[1]};
         }
         diagnostics_.error(location,
-                           "MIPS selection met a 128-bit value without halves");
+                           "MIPS selection met a wide value without halves");
         const auto stand_in = create_integer_temporary(current_, machine::i64,
                                                        location, "wide");
         return {stand_in, stand_in};
@@ -1960,6 +1957,33 @@ private:
         return narrow;
     }
 
+    machine::Register wide_piece(mir::ValueId id, const ValuePiece& piece,
+                                 SourceLocation location,
+                                 std::vector<machine::Instruction>& code) {
+        if (subtarget_.has_feature(Feature::Mips3))
+            return wide_piece(wide_halves(id, location), piece, location, code);
+        const auto bits = type_bits(hir_, source_->values[id.value].type);
+        const auto offset = effective_piece_offset(
+            piece, bits, subtarget_.target().data_layout.byte_order);
+        const auto& words = wide_registers_.at(id.value);
+        if (piece.value_bits == 0 || offset % 32 + piece.value_bits > 32) {
+            diagnostics_.error(location, "MIPS wide integer ABI piece exceeds a word");
+            return words.front();
+        }
+        auto part = words[offset / 32];
+        if (offset % 32 != 0) {
+            const auto shifted = create_integer_temporary(current_, machine::i32,
+                                                           location, "wide.piece");
+            code.push_back(shift_instruction(Opcode::ShrU, shifted, part, offset % 32, location));
+            part = shifted;
+        }
+        if (piece.value_bits == 32) return part;
+        const auto narrow = create_integer_temporary(current_, {piece.value_bits},
+                                                      location, "wide.piece");
+        code.push_back(register_instruction(Opcode::Trunc, narrow, {part}, location));
+        return narrow;
+    }
+
     // The halves of a 128-bit value from registers holding its ABI pieces.
     void compose_wide(const WidePair& halves,
                       const std::vector<std::pair<machine::Register,
@@ -1999,6 +2023,51 @@ private:
             }
             code.push_back(value ? copy_instruction(target, *value, location)
                                  : constant_instruction(target, 0, location));
+        }
+    }
+
+    void compose_wide(mir::ValueId id,
+                      const std::vector<std::pair<machine::Register, const ValuePiece*>>& pieces,
+                      SourceLocation location, std::vector<machine::Instruction>& code) {
+        if (subtarget_.has_feature(Feature::Mips3)) {
+            compose_wide(wide_halves(id, location), pieces, location, code);
+            return;
+        }
+        const auto bits = type_bits(hir_, source_->values[id.value].type);
+        const auto order = subtarget_.target().data_layout.byte_order;
+        const auto& words = wide_registers_.at(id.value);
+        for (unsigned word = 0; word < words.size(); ++word) {
+            std::optional<machine::Register> joined;
+            for (const auto& [source, piece] : pieces) {
+                const auto offset = effective_piece_offset(*piece, bits, order);
+                if (offset / 32 != word) continue;
+                if (piece->value_bits == 0 || offset % 32 + piece->value_bits > 32) {
+                    diagnostics_.error(location, "MIPS wide integer ABI piece exceeds a word");
+                    continue;
+                }
+                auto part = source;
+                if (part.mode.bits != 32) {
+                    const auto extended = create_integer_temporary(current_, machine::i32,
+                                                                    location, "wide.part");
+                    code.push_back(register_instruction(Opcode::Zext, extended, {part}, location));
+                    part = extended;
+                }
+                if (offset % 32 != 0) {
+                    const auto shifted = create_integer_temporary(current_, machine::i32,
+                                                                   location, "wide.part");
+                    code.push_back(shift_instruction(Opcode::Shl, shifted, part, offset % 32, location));
+                    part = shifted;
+                }
+                if (joined) {
+                    const auto merged = create_integer_temporary(current_, machine::i32,
+                                                                  location, "wide.part");
+                    code.push_back(register_instruction(Opcode::Or, merged, {*joined, part}, location));
+                    part = merged;
+                }
+                joined = part;
+            }
+            code.push_back(joined ? copy_instruction(words[word], *joined, location)
+                                  : constant_instruction(words[word], 0, location));
         }
     }
 
@@ -2044,10 +2113,9 @@ private:
                                     location)) {
                 return;
             }
-            const auto halves = wide_halves(*argument.value, location);
             for (const auto& piece : assignment.pieces) {
                 operands.push_back(
-                    register_operand(wide_piece(halves, piece, location, code)));
+                    register_operand(wide_piece(*argument.value, piece, location, code)));
             }
             counts.push_back(static_cast<std::uint16_t>(assignment.pieces.size()));
         }
@@ -2078,15 +2146,175 @@ private:
         }
         call.result_composition = machine::ResultComposition::Pieces;
         std::vector<machine::Instruction> composition;
-        compose_wide(wide_halves(value.id, location), pieces, location,
+        compose_wide(value.id, pieces, location,
                      composition);
         for (auto& instruction : composition)
             postlude_.push_back(std::move(instruction));
     }
 
+    machine::Instruction lower_word_boundary(const mir::ManagedValue& value) {
+        using mir::ValueKind;
+        const auto location = value.location;
+        std::vector<machine::Instruction> code;
+        const auto words = [&](mir::ValueId id) -> const std::vector<machine::Register>& {
+            return wide_registers_.at(id.value);
+        };
+        const auto copy = [&](machine::Register to, machine::Register from) {
+            code.push_back(copy_instruction(to, from, location));
+        };
+        const auto zero = [&](machine::Register to) {
+            code.push_back(constant_instruction(to, 0, location));
+        };
+        switch (value.kind) {
+        case ValueKind::Parameter: {
+            const auto layout = own_interface_layout(current_);
+            const auto* assignment = layout && value.parameter_index < layout->call.arguments.size()
+                ? &layout->call.arguments[value.parameter_index] : nullptr;
+            if (!assignment || !direct_wide_pieces(assignment->pieces, assignment->indirect, location))
+                break;
+            std::vector<std::pair<machine::Register, const ValuePiece*>> pieces;
+            for (const auto& piece : assignment->pieces) {
+                const auto target = create_integer_temporary(current_, {piece.value_bits},
+                                                               location, "parameter.piece");
+                auto capture = target_instruction(Opcode::Parameter, location);
+                capture.operands = {immediate_operand(value.parameter_index, 0, machine::i32)};
+                capture.defs = {target};
+                capture.input_projection = machine::ValueProjection{
+                    static_cast<std::uint16_t>(effective_piece_offset(piece,
+                        type_bits(hir_, value.type), subtarget_.target().data_layout.byte_order)),
+                    piece.value_bits};
+                code.push_back(std::move(capture));
+                pieces.emplace_back(target, &piece);
+            }
+            compose_wide(value.id, pieces, location, code);
+            break;
+        }
+        case ValueKind::PatchValue: {
+            auto patch = target_instruction(Opcode::Patch, location);
+            patch.operands = {immediate_operand(value.integer, value.integer_high, machine::i64)};
+            patch.defs = words(value.id);
+            patch.patch = machine::PatchSite{value.patch_id, 64, value.patch_sink};
+            patch.has_side_effects = true;
+            return patch;
+        }
+        case ValueKind::ConstantInteger:
+            for (unsigned i = 0; i < words(value.id).size(); ++i)
+                code.push_back(constant_instruction(words(value.id)[i],
+                    ((i < 2 ? value.integer : value.integer_high) >> (32 * (i % 2))) & 0xffffffffU,
+                    location));
+            break;
+        case ValueKind::Cast: {
+            const auto source_id = value.operands.front();
+            const auto source_type = source_->values[source_id.value].type;
+            const bool from_wide = wide_integer(source_type);
+            const bool to_wide = wide_integer(value.type);
+            if (value.cast == mir::CastOperation::Reinterpret && is_floating(hir_, source_type)) {
+                const auto source = reg(source_id);
+                for (unsigned i = 0; i < words(value.id).size(); ++i) {
+                    auto extract = register_instruction(Opcode::Freinterpret, words(value.id)[i],
+                                                         {source}, location);
+                    extract.input_projection = machine::ValueProjection{
+                        static_cast<std::uint16_t>(i * 32), 32};
+                    code.push_back(std::move(extract));
+                }
+            } else if (value.cast == mir::CastOperation::Reinterpret && is_floating(hir_, value.type)) {
+                const auto& parts = words(source_id);
+                code.push_back(register_instruction(Opcode::Freinterpret, reg(value.id),
+                                                     {parts[0], parts[1]}, location));
+            } else if (from_wide && to_wide) {
+                const auto& from = words(source_id);
+                const auto& to = words(value.id);
+                for (unsigned i = 0; i < to.size(); ++i) {
+                    if (i < from.size()) copy(to[i], from[i]);
+                    else if (value.cast == mir::CastOperation::SignExtend)
+                        code.push_back(shift_instruction(Opcode::ShrS, to[i], from.back(), 31, location));
+                    else zero(to[i]);
+                }
+            } else if (from_wide) {
+                const auto target = reg(value.id);
+                const auto low = words(source_id).front();
+                code.push_back(target.mode.bits == 32 ? copy_instruction(target, low, location)
+                    : register_instruction(Opcode::Trunc, target, {low}, location));
+            } else {
+                const auto source = reg(source_id);
+                const auto& to = words(value.id);
+                const bool sign = value.cast == mir::CastOperation::SignExtend;
+                code.push_back(source.mode.bits == 32 ? copy_instruction(to[0], source, location)
+                    : register_instruction(sign ? Opcode::Sext : Opcode::Zext, to[0], {source}, location));
+                for (unsigned i = 1; i < to.size(); ++i) {
+                    if (sign) code.push_back(shift_instruction(Opcode::ShrS, to[i], to[0], 31, location));
+                    else zero(to[i]);
+                }
+            }
+            break;
+        }
+        case ValueKind::Binary: {
+            const auto& left = words(value.operands[0]);
+            const auto& to = words(value.id);
+            if (value.binary == mir::BinaryOperation::BitOr ||
+                value.binary == mir::BinaryOperation::BitAnd ||
+                value.binary == mir::BinaryOperation::BitXor) {
+                const auto& right = words(value.operands[1]);
+                for (unsigned i = 0; i < to.size(); ++i) {
+                    const bool lzero = zero_registers_.contains(left[i].id);
+                    const bool rzero = zero_registers_.contains(right[i].id);
+                    if ((lzero || rzero) && value.binary == mir::BinaryOperation::BitAnd) zero(to[i]);
+                    else if (lzero || rzero) copy(to[i], lzero ? right[i] : left[i]);
+                    else code.push_back(register_instruction(integer_binary_opcode(value.binary),
+                                                               to[i], {left[i], right[i]}, location));
+                }
+                break;
+            }
+            const auto& count = source_->values[value.operands[1].value];
+            if (count.kind != ValueKind::ConstantInteger ||
+                (value.binary != mir::BinaryOperation::ShiftLeft &&
+                 value.binary != mir::BinaryOperation::ShiftRightLogical &&
+                 value.binary != mir::BinaryOperation::ShiftRightArithmetic)) {
+                diagnostics_.error(location, "MIPS selection met unexpanded wide integer arithmetic");
+                break;
+            }
+            const auto amount = static_cast<unsigned>(count.integer % (32 * to.size()));
+            const bool is_left = value.binary == mir::BinaryOperation::ShiftLeft;
+            const bool sign = value.binary == mir::BinaryOperation::ShiftRightArithmetic;
+            const auto whole = amount / 32;
+            const auto rest = amount % 32;
+            for (unsigned i = 0; i < to.size(); ++i) {
+                const int from = static_cast<int>(i) + (is_left ? -static_cast<int>(whole)
+                                                                              : static_cast<int>(whole));
+                if (from < 0 || from >= static_cast<int>(left.size())) {
+                    if (sign) code.push_back(shift_instruction(Opcode::ShrS, to[i], left.back(), 31, location));
+                    else zero(to[i]);
+                    continue;
+                }
+                if (rest == 0) { copy(to[i], left[from]); continue; }
+                const auto near = create_integer_temporary(current_, machine::i32, location, "wide.shift");
+                code.push_back(shift_instruction(is_left ? Opcode::Shl
+                    : sign && from == static_cast<int>(left.size()) - 1 ? Opcode::ShrS : Opcode::ShrU,
+                    near, left[from], rest, location));
+                const int across = from + (is_left ? -1 : 1);
+                if (across < 0 || across >= static_cast<int>(left.size())) copy(to[i], near);
+                else {
+                    const auto far = create_integer_temporary(current_, machine::i32, location, "wide.shift");
+                    code.push_back(shift_instruction(is_left ? Opcode::ShrU : Opcode::Shl,
+                                                     far, left[across], 32 - rest, location));
+                    code.push_back(register_instruction(Opcode::Or, to[i], {near, far}, location));
+                }
+            }
+            break;
+        }
+        default:
+            diagnostics_.error(location, "MIPS selection met an unexpanded wide integer boundary");
+            break;
+        }
+        if (code.empty()) return target_instruction(Opcode::Invalid, location);
+        for (unsigned i = 0; i + 1 < code.size(); ++i) prelude_.push_back(std::move(code[i]));
+        return std::move(code.back());
+    }
+
     // An ABI boundary or one of the forms that join and split 128-bit values
     // around it: everything else MIR has split into halves.
     machine::Instruction lower_wide(const mir::ManagedValue& value) {
+        if (!subtarget_.has_feature(Feature::Mips3)) return lower_word_boundary(value);
         using mir::ValueKind;
         std::vector<machine::Instruction> code;
         const auto location = value.location;
@@ -3242,13 +3470,11 @@ private:
                                         terminator.location)) {
                     break;
                 }
-                const auto halves =
-                    wide_halves(*terminator.value, terminator.location);
                 std::vector<machine::Instruction> code;
                 std::vector<machine::Register> pieces;
                 for (const auto& piece : layout->results.front().pieces) {
                     pieces.push_back(
-                        wide_piece(halves, piece, terminator.location, code));
+                        wide_piece(*terminator.value, piece, terminator.location, code));
                 }
                 if (!place_result_pieces(pieces, layout->results.front().pieces,
                                          result, code)) {
@@ -3610,30 +3836,7 @@ private:
     // The GPR colors of `function`'s values, preferred first.
     std::vector<machine::PhysicalRegisterId> allocatable_gprs(
         const machine::Function& function) const {
-        const auto count = function.virtual_registers.size();
         std::vector<machine::PhysicalRegisterId> integer_colors;
-        // Before MIPS III, 64-bit integers are legalized to word pairs whose
-        // expansions use these registers as fixed scratches.
-        const bool pair_scratch = !subtarget_.has_feature(Feature::Mips3) &&
-            std::any_of(function.blocks.begin(), function.blocks.end(),
-                [&](const machine::Block& block) {
-                    return std::any_of(
-                        block.instructions.begin(), block.instructions.end(),
-                        [&](const machine::Instruction& instruction) {
-                            const auto wide = [&](const machine::Register& value) {
-                                return value.mode.bits > 32 && value.mode.bits <= 64 &&
-                                    (value.kind == machine::RegisterKind::Physical
-                                         ? value.id < fpr_physical_base
-                                         : value.id >= count ||
-                                               function.virtual_register_classes[value.id] ==
-                                                   machine::VirtualRegisterClass::Integer);
-                            };
-                            return std::any_of(instruction.uses.begin(),
-                                               instruction.uses.end(), wide) ||
-                                   std::any_of(instruction.defs.begin(),
-                                               instruction.defs.end(), wide);
-                        });
-                });
         // An abicalls call loads the callee's address into $t9 after the
         // arguments are in place.
         const bool calls_through_t9 = pic_ != PicModel::None &&
@@ -3645,39 +3848,35 @@ private:
                             return instruction.kind == machine::InstructionKind::Call;
                         });
                 });
-        if (!pair_scratch) {
-            // These registers are never implicit emitter scratches on the
-            // native-width scalar path. They are preferred because they
-            // require no prologue save under o32/EABI.
-            for (const auto id : {2U, 3U, 4U, 5U, 6U, 7U,
-                                  14U, 15U, 24U, 25U}) {
-                if (id != 25 || !calls_through_t9) integer_colors.push_back({id});
-            }
-            const bool needs_atomic_compare_scratch = std::any_of(
-                function.blocks.begin(), function.blocks.end(),
-                [](const machine::Block& block) {
-                    return std::any_of(
-                        block.instructions.begin(), block.instructions.end(),
-                        [](const machine::Instruction& instruction) {
-                            return decode_opcode(instruction.opcode) ==
-                                Opcode::AtomicCompareExchange;
-                        });
-                });
-            // The pair legalizer owns t4/t5 only on pre-MIPS-III targets.
-            // Keep them available to native-width scalar code unless the one
-            // LL/SC expansion that explicitly needs both appears.
-            if (!needs_atomic_compare_scratch) {
-                integer_colors.push_back({12});
-                integer_colors.push_back({13});
-            }
-            if (scratch_colors_) {
-                integer_colors.push_back({10});
-                integer_colors.push_back({11});
-            }
-            if (low_scratch_colors_) {
-                integer_colors.push_back({8});
-                integer_colors.push_back({9});
-            }
+        // These registers are never implicit emitter scratches on the
+        // native-width scalar path. They are preferred because they
+        // require no prologue save under o32/EABI.
+        for (const auto id : {2U, 3U, 4U, 5U, 6U, 7U,
+                              14U, 15U, 24U, 25U}) {
+            if (id != 25 || !calls_through_t9) integer_colors.push_back({id});
+        }
+        const bool needs_atomic_compare_scratch = std::any_of(
+            function.blocks.begin(), function.blocks.end(),
+            [](const machine::Block& block) {
+                return std::any_of(
+                    block.instructions.begin(), block.instructions.end(),
+                    [](const machine::Instruction& instruction) {
+                        return decode_opcode(instruction.opcode) ==
+                            Opcode::AtomicCompareExchange;
+                    });
+            });
+        // The compare-exchange expansion needs both t4 and t5.
+        if (!needs_atomic_compare_scratch) {
+            integer_colors.push_back({12});
+            integer_colors.push_back({13});
+        }
+        if (scratch_colors_) {
+            integer_colors.push_back({10});
+            integer_colors.push_back({11});
+        }
+        if (low_scratch_colors_) {
+            integer_colors.push_back({8});
+            integer_colors.push_back({9});
         }
         for (std::uint32_t id = 16; id <= 23; ++id) {
             if (function.frame.cfa_anchor_register &&
@@ -5373,6 +5572,18 @@ private:
             };
             for (const auto& block : function.blocks) {
                 for (const auto& instruction : block.instructions) {
+                    if (instruction.opcode == Opcode::Freinterpret &&
+                        (instruction.input_projection || instruction.uses.size() == 2)) {
+                        const auto keep = [&](machine::Register value) {
+                            const auto id = virtual_id(value);
+                            if (id && value.mode.bits == 64 &&
+                                function.virtual_register_classes[*id] ==
+                                    machine::VirtualRegisterClass::Floating)
+                                word_homes.insert(*id);
+                        };
+                        for (const auto value : instruction.uses) keep(value);
+                        for (const auto value : instruction.defs) keep(value);
+                    }
                     if ((instruction.opcode == Opcode::Parameter ||
                          instruction.opcode == Opcode::Fparameter) &&
                         function_layout && !instruction.defs.empty() &&
@@ -12315,7 +12526,7 @@ private:
     std::vector<std::optional<machine::VirtualRegisterId>> value_registers_;
     // The low and high halves of each 128-bit value, and the halves that
     // selection defined as zero.
-    std::unordered_map<std::uint32_t, WidePair> wide_registers_;
+    std::unordered_map<std::uint32_t, std::vector<machine::Register>> wide_registers_;
     std::unordered_set<std::uint32_t> zero_registers_;
     std::unordered_map<std::uint32_t,
                        std::vector<machine::PhysicalRegisterId>>
@@ -14882,8 +15093,8 @@ private:
         const auto bits = pointer
             ? hir_.address_bits
             : type_bits(hir_, entity.parameters[index].type);
-        // A 128-bit parameter's captures each move one piece.
-        if (bits > 64) {
+        // A wide parameter's captures each move one native piece.
+        if (bits > subtarget_.selected_integer_bits()) {
             for (const auto& block : function.blocks) {
                 for (const auto& instruction : block.instructions) {
                     const auto* operand = instruction.opcode == Opcode::Parameter &&
@@ -15986,17 +16197,7 @@ private:
                 delayed_register_ = std::string(reg);
             }
         };
-        if (legalizes_to_pair(scalar)) {
-            const auto low = scratch();
-            const auto high = scratch();
-            if (!load) load_vreg_pair(function, scalar, low, high, value.location);
-            const auto left = load ? "lwl" : "swl";
-            const auto right = load ? "lwr" : "swr";
-            halves(left, right, low, word_offset(0, false), 4);
-            halves(left, right, high, word_offset(0, true), 4);
-            if (load) store_vreg_pair(function, scalar, low, high, value.location);
-            return;
-        }
+
         const auto bits = scalar.mode.bits;
         // Big-endian memory holds a halfword's high byte first.
         const std::int64_t high_byte = little ? 1 : 0;
@@ -16279,9 +16480,6 @@ private:
         } else if (floating) {
             load_fvreg(function, source, "f0", location);
             store_fvreg(function, target, "f0", location);
-        } else if (legalizes_to_pair(target)) {
-            load_vreg_pair(function, source, "t0", "t1", location);
-            store_vreg_pair(function, target, "t0", "t1", location);
         } else {
             load_vreg(function, source, "t0", location);
             store_vreg(function, target, "t0", location);
@@ -21084,8 +21282,7 @@ private:
     // Instruction and control-flow emission are defined in the following
     // section; ABI transport is intentionally complete before target opcode
     // selection so o32 never depends on LLVM's calling-convention lowering.
-    void emit_integer_pair_binary(const machine::Function& function,
-                                  const machine::Instruction& value);
+
     void emit_integer_binary(const machine::Function& function,
                              const machine::Instruction& value);
     void emit_floating_binary(const machine::Function& function,
@@ -21282,468 +21479,6 @@ private:
     std::unordered_set<std::uint32_t> short_loop_blocks_;
 };
 
-void AssemblyEmitter::emit_integer_pair_binary(
-    const machine::Function& function,
-    const machine::Instruction& value) {
-    const auto* immediate = value.operands.size() >= 2
-        ? std::get_if<machine::ImmediateOperand>(&value.operands[1])
-        : nullptr;
-    if (immediate && !value.uses.empty() && !value.defs.empty()) {
-        // A shift by a constant moves words and shifts them by fixed amounts.
-        const auto opcode = decode_opcode(value.opcode);
-        const auto amount = static_cast<unsigned>(immediate->value % 64U);
-        const auto by = [](unsigned bits) { return "," + std::to_string(bits); };
-        load_vreg_pair(function, value.uses.front(), "t0", "t1", value.location);
-        if (amount == 0) {
-            instruction("move", "$t4,$t0");
-            instruction("move", "$t5,$t1");
-        } else if (opcode == Opcode::Shl && amount >= 32) {
-            instruction("sll", "$t5,$t0" + by(amount - 32));
-            instruction("move", "$t4,$zero");
-        } else if (opcode == Opcode::Shl) {
-            instruction("sll", "$t5,$t1" + by(amount));
-            instruction("srl", "$t6,$t0" + by(32 - amount));
-            instruction("or", "$t5,$t5,$t6");
-            instruction("sll", "$t4,$t0" + by(amount));
-        } else {
-            const std::string shift = opcode == Opcode::ShrS ? "sra" : "srl";
-            if (amount >= 32) {
-                instruction(shift, "$t4,$t1" + by(amount - 32));
-            } else {
-                instruction("srl", "$t4,$t0" + by(amount));
-                instruction("sll", "$t6,$t1" + by(32 - amount));
-                instruction("or", "$t4,$t4,$t6");
-            }
-            if (amount < 32) {
-                instruction(shift, "$t5,$t1" + by(amount));
-            } else if (opcode == Opcode::ShrS) {
-                instruction("sra", "$t5,$t1,31");
-            } else {
-                instruction("move", "$t5,$zero");
-            }
-        }
-        store_vreg_pair(function, value.defs.front(), "t4", "t5", value.location);
-        return;
-    }
-    if (value.uses.size() < 2 || value.defs.empty()) return;
-    const auto left = value.uses[0];
-    const auto right = value.uses[1];
-    const auto target = value.defs.front();
-    const auto opcode = decode_opcode(value.opcode);
-    load_vreg_pair(function, left, "t0", "t1", value.location);
-    if (legalizes_to_pair(right)) {
-        load_vreg_pair(function, right, "t2", "t3", value.location);
-    } else {
-        load_vreg(function, right, "t2", value.location);
-        instruction("move", "$t3,$zero");
-    }
-
-    const auto store_pair = [&] {
-        store_vreg_pair(function, target, "t4", "t5", value.location);
-    };
-    const auto store_boolean = [&] {
-        store_vreg(function, target, "t4", value.location);
-    };
-    const auto emit_less = [&](bool is_signed, bool reverse) {
-        const auto left_low = reverse ? "t2" : "t0";
-        const auto left_high = reverse ? "t3" : "t1";
-        const auto right_low = reverse ? "t0" : "t2";
-        const auto right_high = reverse ? "t1" : "t3";
-        instruction(is_signed ? "slt" : "sltu",
-                    "$t4," + reg_name(left_high) + "," +
-                        reg_name(right_high));
-        instruction("xor", "$t6," + reg_name(left_high) + "," +
-                               reg_name(right_high));
-        instruction("sltiu", "$t6,$t6,1");
-        instruction("sltu", "$t7," + reg_name(left_low) + "," +
-                                reg_name(right_low));
-        instruction("and", "$t7,$t7,$t6");
-        instruction("or", "$t4,$t4,$t7");
-    };
-
-    switch (opcode) {
-    case Opcode::Add:
-        instruction("addu", "$t4,$t0,$t2");
-        instruction("sltu", "$t6,$t4,$t0");
-        instruction("addu", "$t5,$t1,$t3");
-        instruction("addu", "$t5,$t5,$t6");
-        store_pair();
-        return;
-    case Opcode::Sub:
-        instruction("sltu", "$t6,$t0,$t2");
-        instruction("subu", "$t4,$t0,$t2");
-        instruction("subu", "$t5,$t1,$t3");
-        instruction("subu", "$t5,$t5,$t6");
-        store_pair();
-        return;
-    case Opcode::Mul:
-        if (release6(subtarget_)) {
-            instruction("mulu", "$t4,$t0,$t2");
-            instruction("muhu", "$t5,$t0,$t2");
-            instruction("mul", "$t6,$t0,$t3");
-            instruction("addu", "$t5,$t5,$t6");
-            instruction("mul", "$t6,$t1,$t2");
-            instruction("addu", "$t5,$t5,$t6");
-            store_pair();
-            return;
-        }
-        instruction("multu", "$t0,$t2");
-        instruction("mflo", "$t4");
-        instruction("mfhi", "$t5");
-        instruction("multu", "$t0,$t3");
-        instruction("mflo", "$t6");
-        instruction("addu", "$t5,$t5,$t6");
-        instruction("multu", "$t1,$t2");
-        instruction("mflo", "$t6");
-        instruction("addu", "$t5,$t5,$t6");
-        store_pair();
-        return;
-    case Opcode::And:
-    case Opcode::Or:
-    case Opcode::Xor: {
-        const auto mnemonic = opcode == Opcode::And ? "and" :
-                              opcode == Opcode::Or ? "or" : "xor";
-        instruction(mnemonic, "$t4,$t0,$t2");
-        instruction(mnemonic, "$t5,$t1,$t3");
-        store_pair();
-        return;
-    }
-    case Opcode::CmpEq:
-    case Opcode::CmpNe:
-        instruction("xor", "$t4,$t0,$t2");
-        instruction("xor", "$t5,$t1,$t3");
-        instruction("or", "$t4,$t4,$t5");
-        instruction(opcode == Opcode::CmpEq ? "sltiu" : "sltu",
-                    opcode == Opcode::CmpEq ? "$t4,$t4,1"
-                                            : "$t4,$zero,$t4");
-        store_boolean();
-        return;
-    case Opcode::CmpSlt: emit_less(true, false); store_boolean(); return;
-    case Opcode::CmpUlt: emit_less(false, false); store_boolean(); return;
-    case Opcode::CmpSgt: emit_less(true, true); store_boolean(); return;
-    case Opcode::CmpUgt: emit_less(false, true); store_boolean(); return;
-    case Opcode::CmpSle:
-        emit_less(true, true);
-        instruction("xori", "$t4,$t4,1");
-        store_boolean();
-        return;
-    case Opcode::CmpUle:
-        emit_less(false, true);
-        instruction("xori", "$t4,$t4,1");
-        store_boolean();
-        return;
-    case Opcode::CmpSge:
-        emit_less(true, false);
-        instruction("xori", "$t4,$t4,1");
-        store_boolean();
-        return;
-    case Opcode::CmpUge:
-        emit_less(false, false);
-        instruction("xori", "$t4,$t4,1");
-        store_boolean();
-        return;
-    case Opcode::Shl:
-    case Opcode::ShrS:
-    case Opcode::ShrU:
-    case Opcode::Rotl:
-    case Opcode::Rotr: {
-        if (options_.machine_combine &&
-            options_.optimize_for == OptimizationGoal::Speed) {
-            const auto below_word = local_label(function);
-            const auto rotate_word = local_label(function);
-            const auto done = local_label(function);
-            instruction("andi", "$t2,$t2,63");
-            instruction("move", "$t4,$t0");
-            instruction("move", "$t5,$t1");
-            instruction("beq", "$t2,$zero," + done);
-            instruction("nop");
-            instruction("sltiu", "$t6,$t2,32");
-            instruction("bne", "$t6,$zero," + below_word);
-            instruction("nop");
-            instruction("addiu", "$t2,$t2,-32");
-
-            if (opcode == Opcode::Shl) {
-                instruction("move", "$t4,$zero");
-                instruction("sllv", "$t5,$t0,$t2");
-            } else if (opcode == Opcode::ShrU ||
-                       opcode == Opcode::ShrS) {
-                instruction(opcode == Opcode::ShrS ? "srav" : "srlv",
-                            "$t4,$t1,$t2");
-                instruction(opcode == Opcode::ShrS ? "sra" : "move",
-                            opcode == Opcode::ShrS ? "$t5,$t1,31"
-                                                   : "$t5,$zero");
-            } else {
-                instruction("beq", "$t2,$zero," + rotate_word);
-                instruction("nop");
-                instruction("subu", "$t7,$zero,$t2");
-                if (opcode == Opcode::Rotl) {
-                    instruction("sllv", "$t4,$t1,$t2");
-                    instruction("srlv", "$t6,$t0,$t7");
-                    instruction("or", "$t4,$t4,$t6");
-                    instruction("sllv", "$t5,$t0,$t2");
-                    instruction("srlv", "$t6,$t1,$t7");
-                    instruction("or", "$t5,$t5,$t6");
-                } else {
-                    instruction("srlv", "$t4,$t1,$t2");
-                    instruction("sllv", "$t6,$t0,$t7");
-                    instruction("or", "$t4,$t4,$t6");
-                    instruction("srlv", "$t5,$t0,$t2");
-                    instruction("sllv", "$t6,$t1,$t7");
-                    instruction("or", "$t5,$t5,$t6");
-                }
-            }
-            instruction("b", done);
-            instruction("nop");
-
-            if (opcode == Opcode::Rotl || opcode == Opcode::Rotr) {
-                output_ << rotate_word << ":\n";
-                instruction("move", "$t4,$t1");
-                instruction("move", "$t5,$t0");
-                instruction("b", done);
-                instruction("nop");
-            }
-
-            output_ << below_word << ":\n";
-            instruction("subu", "$t7,$zero,$t2");
-            if (opcode == Opcode::Shl) {
-                instruction("sllv", "$t4,$t0,$t2");
-                instruction("sllv", "$t5,$t1,$t2");
-                instruction("srlv", "$t6,$t0,$t7");
-                instruction("or", "$t5,$t5,$t6");
-            } else if (opcode == Opcode::ShrU ||
-                       opcode == Opcode::ShrS) {
-                instruction("srlv", "$t4,$t0,$t2");
-                instruction("sllv", "$t6,$t1,$t7");
-                instruction("or", "$t4,$t4,$t6");
-                instruction(opcode == Opcode::ShrS ? "srav" : "srlv",
-                            "$t5,$t1,$t2");
-            } else if (opcode == Opcode::Rotl) {
-                instruction("sllv", "$t4,$t0,$t2");
-                instruction("srlv", "$t6,$t1,$t7");
-                instruction("or", "$t4,$t4,$t6");
-                instruction("sllv", "$t5,$t1,$t2");
-                instruction("srlv", "$t6,$t0,$t7");
-                instruction("or", "$t5,$t5,$t6");
-            } else {
-                instruction("srlv", "$t4,$t0,$t2");
-                instruction("sllv", "$t6,$t1,$t7");
-                instruction("or", "$t4,$t4,$t6");
-                instruction("srlv", "$t5,$t1,$t2");
-                instruction("sllv", "$t6,$t0,$t7");
-                instruction("or", "$t5,$t5,$t6");
-            }
-            output_ << done << ":\n";
-            store_pair();
-            return;
-        }
-
-        const auto loop = local_label(function);
-        const auto done = local_label(function);
-        instruction("andi", "$t2,$t2,63");
-        instruction("move", "$t4,$t0");
-        instruction("move", "$t5,$t1");
-        instruction("beq", "$t2,$zero," + done);
-        instruction("nop");
-        output_ << loop << ":\n";
-        if (opcode == Opcode::Shl || opcode == Opcode::Rotl) {
-            instruction("srl", "$t6,$t4,31");
-            if (opcode == Opcode::Rotl) {
-                instruction("srl", "$t7,$t5,31");
-            }
-            instruction("sll", "$t5,$t5,1");
-            instruction("or", "$t5,$t5,$t6");
-            instruction("sll", "$t4,$t4,1");
-            if (opcode == Opcode::Rotl) {
-                instruction("or", "$t4,$t4,$t7");
-            }
-        } else {
-            instruction("sll", "$t6,$t5,31");
-            if (opcode == Opcode::Rotr) {
-                instruction("andi", "$t7,$t4,1");
-            }
-            instruction("srl", "$t4,$t4,1");
-            instruction("or", "$t4,$t4,$t6");
-            instruction(opcode == Opcode::ShrS ? "sra" : "srl",
-                        "$t5,$t5,1");
-            if (opcode == Opcode::Rotr) {
-                instruction("sll", "$t7,$t7,31");
-                instruction("or", "$t5,$t5,$t7");
-            }
-        }
-        instruction("addiu", "$t2,$t2,-1");
-        instruction("bne", "$t2,$zero," + loop);
-        instruction("nop");
-        output_ << done << ":\n";
-        store_pair();
-        return;
-    }
-    case Opcode::Sdiv:
-    case Opcode::Srem:
-    case Opcode::Udiv:
-    case Opcode::Urem: {
-        const bool is_signed = opcode == Opcode::Sdiv ||
-                               opcode == Opcode::Srem;
-        const bool remainder = opcode == Opcode::Srem ||
-                               opcode == Opcode::Urem;
-        const auto left_ready = local_label(function);
-        const auto right_ready = local_label(function);
-        const auto loop = local_label(function);
-        const auto subtract = local_label(function);
-        const auto next = local_label(function);
-        const auto quotient_ready = local_label(function);
-        const auto remainder_ready = local_label(function);
-        if (is_signed) {
-            instruction("srl", "$a0,$t1,31");
-            instruction("srl", "$a1,$t3,31");
-            instruction("xor", "$a0,$a0,$a1");
-            instruction("srl", "$a1,$t1,31");
-            instruction("bgez", "$t1," + left_ready);
-            instruction("nop");
-            instruction("subu", "$t0,$zero,$t0");
-            instruction("sltu", "$t7,$zero,$t0");
-            instruction("subu", "$t1,$zero,$t1");
-            instruction("subu", "$t1,$t1,$t7");
-            output_ << left_ready << ":\n";
-            instruction("bgez", "$t3," + right_ready);
-            instruction("nop");
-            instruction("subu", "$t2,$zero,$t2");
-            instruction("sltu", "$t7,$zero,$t2");
-            instruction("subu", "$t3,$zero,$t3");
-            instruction("subu", "$t3,$t3,$t7");
-            output_ << right_ready << ":\n";
-        }
-        instruction("move", "$t4,$zero");
-        instruction("move", "$t5,$zero");
-        instruction("li", "$t6,64");
-        output_ << loop << ":\n";
-        instruction("srl", "$t7,$t1,31");
-        instruction("sll", "$t8,$t5,1");
-        instruction("srl", "$t9,$t4,31");
-        instruction("or", "$t5,$t8,$t9");
-        instruction("sll", "$t4,$t4,1");
-        instruction("or", "$t4,$t4,$t7");
-        // The dividend is kept as a low/high pair in t0/t1.  After its
-        // current top bit has entered the remainder, shift the quotient
-        // candidate left as one 64-bit value: t0's top bit crosses into t1.
-        instruction("srl", "$t7,$t0,31");
-        instruction("sll", "$t1,$t1,1");
-        instruction("or", "$t1,$t1,$t7");
-        instruction("sll", "$t0,$t0,1");
-        instruction("sltu", "$t7,$t5,$t3");
-        instruction("bne", "$t7,$zero," + next);
-        instruction("nop");
-        instruction("sltu", "$t7,$t3,$t5");
-        instruction("bne", "$t7,$zero," + subtract);
-        instruction("nop");
-        instruction("sltu", "$t7,$t4,$t2");
-        instruction("bne", "$t7,$zero," + next);
-        instruction("nop");
-        output_ << subtract << ":\n";
-        instruction("sltu", "$t7,$t4,$t2");
-        instruction("subu", "$t4,$t4,$t2");
-        instruction("subu", "$t5,$t5,$t3");
-        instruction("subu", "$t5,$t5,$t7");
-        instruction("ori", "$t0,$t0,1");
-        output_ << next << ":\n";
-        instruction("addiu", "$t6,$t6,-1");
-        instruction("bne", "$t6,$zero," + loop);
-        instruction("nop");
-        if (is_signed) {
-            instruction("beq", "$a0,$zero," + quotient_ready);
-            instruction("nop");
-            instruction("subu", "$t0,$zero,$t0");
-            instruction("sltu", "$t7,$zero,$t0");
-            instruction("subu", "$t1,$zero,$t1");
-            instruction("subu", "$t1,$t1,$t7");
-            output_ << quotient_ready << ":\n";
-            instruction("beq", "$a1,$zero," + remainder_ready);
-            instruction("nop");
-            instruction("subu", "$t4,$zero,$t4");
-            instruction("sltu", "$t7,$zero,$t4");
-            instruction("subu", "$t5,$zero,$t5");
-            instruction("subu", "$t5,$t5,$t7");
-            output_ << remainder_ready << ":\n";
-        }
-        if (!remainder) {
-            instruction("move", "$t4,$t0");
-            instruction("move", "$t5,$t1");
-        }
-        store_pair();
-        return;
-    }
-    case Opcode::Mulhu:
-    case Opcode::Mulhs: {
-        // The high 64 bits of the 128-bit product, from the four 32-bit
-        // products of the words: t6/t7 accumulate bits 64-127, and the
-        // carries out of bits 32-63 (t5) and 64-95 (t7's start) go up.
-        // The low and high words of a product: Release 6's MULU and MUHU,
-        // or one MULTU and MFLO and MFHI.
-        const bool r6 = release6(subtarget_);
-        const auto product = [&](std::string_view left_word, std::string_view right_word) {
-            if (!r6) instruction("multu", std::string(left_word) + "," + std::string(right_word));
-        };
-        const auto word = [&](bool high, std::string_view destination,
-                              std::string_view left_word, std::string_view right_word) {
-            if (r6) {
-                instruction(high ? "muhu" : "mulu", std::string(destination) + "," +
-                                                        std::string(left_word) + "," +
-                                                        std::string(right_word));
-            } else {
-                instruction(high ? "mfhi" : "mflo", destination);
-            }
-        };
-        product("$t0", "$t2");
-        word(true, "$t4", "$t0", "$t2");
-        product("$t0", "$t3");
-        word(false, "$t5", "$t0", "$t3");
-        word(true, "$t6", "$t0", "$t3");
-        instruction("addu", "$t4,$t4,$t5");
-        instruction("sltu", "$t5,$t4,$t5");
-        product("$t1", "$t2");
-        word(false, "$t7", "$t1", "$t2");
-        instruction("addu", "$t4,$t4,$t7");
-        instruction("sltu", "$t7,$t4,$t7");
-        instruction("addu", "$t5,$t5,$t7");
-        word(true, "$t7", "$t1", "$t2");
-        instruction("addu", "$t6,$t6,$t7");
-        instruction("sltu", "$t7,$t6,$t7");
-        instruction("addu", "$t6,$t6,$t5");
-        instruction("sltu", "$t5,$t6,$t5");
-        instruction("addu", "$t7,$t7,$t5");
-        product("$t1", "$t3");
-        word(false, "$t5", "$t1", "$t3");
-        instruction("addu", "$t6,$t6,$t5");
-        instruction("sltu", "$t5,$t6,$t5");
-        instruction("addu", "$t7,$t7,$t5");
-        word(true, "$t5", "$t1", "$t3");
-        instruction("addu", "$t7,$t7,$t5");
-        if (opcode == Opcode::Mulhs) {
-            // A negative operand's unsigned value exceeds its signed one by
-            // 2^64, which adds the other operand to the high half.
-            for (const auto& [sign, low, high] :
-                 {std::tuple{"$t1", "$t2", "$t3"},
-                  std::tuple{"$t3", "$t0", "$t1"}}) {
-                instruction("sra", std::string("$t5,") + sign + ",31");
-                instruction("and", std::string("$t4,") + low + ",$t5");
-                instruction("and", std::string("$t5,") + high + ",$t5");
-                instruction("sltu", "$at,$t6,$t4");
-                instruction("subu", "$t6,$t6,$t4");
-                instruction("subu", "$t7,$t7,$t5");
-                instruction("subu", "$t7,$t7,$at");
-            }
-        }
-        instruction("move", "$t4,$t6");
-        instruction("move", "$t5,$t7");
-        store_pair();
-        return;
-    }
-    default:
-        diagnostics_.error(value.location,
-                           "unknown MIPS pair-legalized integer operation");
-        return;
-    }
-}
-
 void AssemblyEmitter::emit_integer_binary(
     const machine::Function& function,
     const machine::Instruction& value) {
@@ -21758,10 +21493,6 @@ void AssemblyEmitter::emit_integer_binary(
     const auto right = immediate ? machine::Register{} : value.uses[1];
     const auto target = value.defs.front();
     const bool wide = left.mode.bits > 32;
-    if (wide && !subtarget_.has_feature(Feature::Mips3)) {
-        emit_integer_pair_binary(function, value);
-        return;
-    }
     const auto opcode = decode_opcode(value.opcode);
     const auto left_gpr = input_gpr(function, left, "t0", value.location);
     const auto right_gpr = immediate ? std::string_view{}
@@ -22201,41 +21932,44 @@ void AssemblyEmitter::emit_cast(const machine::Function& function,
     if (opcode == Opcode::Sext || opcode == Opcode::Zext ||
         opcode == Opcode::Trunc || opcode == Opcode::Reinterpret) {
         const bool sign = opcode == Opcode::Sext;
-        if (legalizes_to_pair(source) && legalizes_to_pair(target)) {
-            copy_vreg(function, target, source, value.location);
-        } else if (legalizes_to_pair(source)) {
-            load_vreg_pair(function, source, "t0", "t1", value.location);
-            normalize_integer("t0", target.mode.bits, sign);
-            store_vreg(function, target, "t0", value.location);
-        } else if (legalizes_to_pair(target)) {
-            load_vreg(function, source, "t0", value.location);
-            normalize_integer("t0", source.mode.bits, sign);
-            if (sign) instruction("sra", "$t1,$t0,31");
-            else instruction("move", "$t1,$zero");
-            store_vreg_pair(function, target, "t0", "t1", value.location);
-        } else {
-            const auto input = input_gpr(function, source, "t0",
-                                         value.location);
-            const auto output = output_gpr(function, target, "t0");
-            // MIPS III `lw` sign-extends into the 64-bit physical GPR even
-            // when the Machine IR value is unsigned.  Extension semantics
-            // are determined by the source width; normalizing to the wider
-            // destination is a no-op and used to leak those sign bits into
-            // u32 -> u64 casts.  Truncation instead normalizes the retained
-            // destination width.  Reinterpretation preserves all bits.
-            if (opcode == Opcode::Sext || opcode == Opcode::Zext) {
-                normalize_integer(output, input, source.mode.bits, sign);
-            } else if (opcode == Opcode::Trunc) {
-                canonicalize_integer_value(output, input, target.mode.bits,
-                                           false);
-            } else if (output != input) {
-                instruction("move", reg_name(output) + "," + reg_name(input));
-            }
-            commit_gpr(function, target, output, value.location);
+        const auto input = input_gpr(function, source, "t0",
+                                     value.location);
+        const auto output = output_gpr(function, target, "t0");
+        // MIPS III `lw` sign-extends into the 64-bit physical GPR even
+        // when the Machine IR value is unsigned.  Extension semantics
+        // are determined by the source width; normalizing to the wider
+        // destination is a no-op and used to leak those sign bits into
+        // u32 -> u64 casts.  Truncation instead normalizes the retained
+        // destination width.  Reinterpretation preserves all bits.
+        if (opcode == Opcode::Sext || opcode == Opcode::Zext) {
+            normalize_integer(output, input, source.mode.bits, sign);
+        } else if (opcode == Opcode::Trunc) {
+            canonicalize_integer_value(output, input, target.mode.bits,
+                                       false);
+        } else if (output != input) {
+            instruction("move", reg_name(output) + "," + reg_name(input));
         }
+        commit_gpr(function, target, output, value.location);
         return;
     }
     if (opcode == Opcode::Freinterpret) {
+        if (value.input_projection && source_float && source.mode.bits == 64 &&
+            target.mode.bits == 32) {
+            const auto fpr = input_fpr(function, source, "f0", value.location);
+            const auto output = output_gpr(function, target, "t0");
+            move_fpr_word(function, source, fpr, value.input_projection->bit_offset != 0,
+                          output, value.location);
+            commit_gpr(function, target, output, value.location);
+            return;
+        }
+        if (value.uses.size() == 2 && target_float) {
+            const auto low = input_gpr(function, source, "t0", value.location);
+            const auto high = input_gpr(function, value.uses[1], "t1", value.location);
+            const auto fpr = output_fpr(function, target, "f0");
+            move_words_to_fpr(function, target, low, high, fpr, value.location);
+            commit_fpr(function, target, fpr, value.location);
+            return;
+        }
         if (source.mode.bits > 32 && target.mode.bits > 32 &&
             !subtarget_.has_feature(Feature::Mips3)) {
             // The word pair's home is the doubleword's memory image.
@@ -22347,16 +22081,6 @@ void AssemblyEmitter::emit_cast(const machine::Function& function,
                 "full-range u64-to-float conversion is not implemented in the MIPS slice yet");
             return;
         }
-        // Without 64-bit GPRs, a word pair reaches the 64-bit FPR through
-        // MTC1 and MTHC1.
-        if (use_long && legalizes_to_pair(source)) {
-            load_vreg_pair(function, source, "t0", "t1", value.location);
-            const auto output = output_fpr(function, target, "f2");
-            move_words_to_fpr(function, source, "t0", "t1", output, value.location);
-            instruction(destination + "l", reg_name(output) + "," + reg_name(output));
-            commit_fpr(function, target, output, value.location);
-            return;
-        }
         // The integer travels into the result register and converts there.
         // A narrow source's register bits above its width are unspecified;
         // extended by its signedness it is an exact word, never negative
@@ -22447,12 +22171,7 @@ void AssemblyEmitter::emit_cast(const machine::Function& function,
             }
             instruction(std::string("trunc.l") + source_suffix,
                         "$f2," + input);
-            if (legalizes_to_pair(target)) {
-                move_fpr_word(function, target, "f2", false, "t0", value.location);
-                move_fpr_word(function, target, "f2", true, "t1", value.location);
-                store_vreg_pair(function, target, "t0", "t1", value.location);
-                return;
-            }
+
             move_fpr_to_gpr("f2", output, 64);
         }
         canonicalize_integer_value(
@@ -22890,10 +22609,8 @@ void AssemblyEmitter::emit_phi_edge_copies(
                    vreg_offset(function, copy.source, copy.location),
                    copy.target.mode.bits / 8U);
     }
-    // Pre-MIPS-III register-pair phis retain their established lowering until
-    // the paired-GPR class gains a dedicated allocator: their stack homes
-    // take one parallel copy, which holds a cycle member in $t2/$t3, free
-    // wherever pairs are.
+    // Uncolored doubles on 32-bit CPUs copy their memory images in parallel;
+    // a cycle member stays in t2/t3 until its destination is ready.
     std::vector<Copy> pairs;
     for (const auto& copy : fallback_copies) {
         if (aggregate_vreg(function, copy.target)) {
@@ -22959,9 +22676,6 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
                 instruction(scalar.mode.bits == 32 ? "lwc1" : "ldc1",
                             "$f0," + memory(carrier));
                 store_fvreg(function, scalar, "f0", value.location);
-            } else if (legalizes_to_pair(scalar)) {
-                load_pair_memory("t1", "t2", carrier);
-                store_vreg_pair(function, scalar, "t1", "t2", value.location);
             } else {
                 load_integer_memory("t1", memory(carrier), scalar.mode.bits,
                                     opcode == Opcode::UnalignedLoadSigned);
@@ -22973,9 +22687,6 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
                     input_fpr(function, scalar, "f0", value.location);
                 instruction(scalar.mode.bits == 32 ? "swc1" : "sdc1",
                             reg_name(source) + "," + memory(carrier));
-            } else if (legalizes_to_pair(scalar)) {
-                load_vreg_pair(function, scalar, "t1", "t2", value.location);
-                store_pair_memory("t1", "t2", carrier);
             } else {
                 const auto source =
                     input_gpr(function, scalar, "t1", value.location);
@@ -23050,12 +22761,12 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
         const auto& immediate =
             std::get<machine::ImmediateOperand>(value.operands.front());
         if (opcode == Opcode::Patch) {
-            if (!value.patch || target.mode.bits > 64) {
+            if (!value.patch || value.patch->field_bits > 64) {
                 diagnostics_.error(value.location,
                                    "MIPS patch field must be a scalar no wider than 64 bits");
                 return;
             }
-            const auto bytes = std::max(1U, (target.mode.bits + 7U) / 8U);
+            const auto bytes = std::max(1U, (value.patch->field_bits + 7U) / 8U);
             const auto end = ".Lcross.patch.value." +
                              std::to_string(value.patch->identity) + ".end";
             if (emitted_patch_cells_.insert(value.patch->identity).second) {
@@ -23073,16 +22784,21 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
                 output_ << end << ":\n.p2align 2\n" << after << ":\n";
             }
             const auto field = end + "-" + std::to_string(bytes);
-            materialize_symbol_address("t0", field);
-            if (legalizes_to_pair(target)) {
-                load_pair_memory("t1", "t2", 0, "t0");
-                store_vreg_pair(function, target, "t1", "t2",
-                                value.location);
-            } else {
-                load_integer_memory("t1", "0($t0)", target.mode.bits,
-                                    false);
-                store_vreg(function, target, "t1", value.location);
+            if (value.defs.size() == 2) {
+                materialize_symbol_address("at", field);
+                for (unsigned i = 0; i < 2; ++i) {
+                    const auto word = value.defs[i];
+                    const auto destination = output_gpr(function, word, "t1");
+                    load_integer_memory(destination, memory(word_offset(0, i != 0), "at"), 32, false);
+                    commit_gpr(function, word, destination, value.location);
+                }
+                return;
             }
+            materialize_symbol_address("t0", field);
+            load_integer_memory("t1", "0($t0)", target.mode.bits,
+                                false);
+            store_vreg(function, target, "t1", value.location);
+
             return;
         }
         const auto pair_fpr = opcode == Opcode::Fconstant &&
@@ -23197,12 +22913,8 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
         const auto* base = object_data_base(hir_, options_, symbol);
         const bool load = opcode == Opcode::GlobalLoadSigned ||
                           opcode == Opcode::GlobalLoadUnsigned;
-        const bool pair = load ? legalizes_to_pair(value.defs.front())
-            : opcode == Opcode::GlobalStore &&
-                  legalizes_to_pair(value.uses.front());
-        // A data base reaches a scalar directly off its register; word
-        // pairs and addresses go through a register.
-        auto access = base && opcode != Opcode::GlobalAddress && !pair
+        // Data-base and TLS scalar accesses use their displacement directly.
+        auto access = base && opcode != Opcode::GlobalAddress
             ? "%gp_rel(" + symbol_expression(symbol) + ")(" +
                   reg_name(base->base) + ")"
             : std::string("0($t0)");
@@ -23210,13 +22922,13 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
             ? output_gpr(function, value.defs.front(), "t0")
             : std::string_view{"t0"};
         const auto* tls_object = thread_local_object(hir_, symbol);
-        if (opcode != Opcode::GlobalAddress && !pair && tls_object) {
+        if (opcode != Opcode::GlobalAddress && tls_object) {
             // A scalar access adds the low part of the address itself.
             access = thread_local_high("t0", symbol, *tls_object) + "($t0)";
-        } else if (opcode != Opcode::GlobalAddress && !pair && !base &&
+        } else if (opcode != Opcode::GlobalAddress && !base &&
                    got_symbol(pic_, hir_, symbol)) {
             access = got_high("t0", symbol) + "($t0)";
-        } else if (opcode == Opcode::GlobalAddress || !base || pair) {
+        } else if (opcode == Opcode::GlobalAddress || !base) {
             materialize_object_address(address, symbol);
         }
         if (opcode == Opcode::GlobalAddress) {
@@ -23225,16 +22937,10 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
         } else if (opcode == Opcode::GlobalLoadSigned ||
                    opcode == Opcode::GlobalLoadUnsigned) {
             const auto target = value.defs.front();
-            if (pair) {
-                load_pair_memory("t1", "t2", 0, "t0");
-                store_vreg_pair(function, target, "t1", "t2",
-                                value.location);
-            } else {
-                const auto destination = output_gpr(function, target, "t1");
-                load_integer_memory(destination, access, target.mode.bits,
-                                    opcode == Opcode::GlobalLoadSigned);
-                commit_gpr(function, target, destination, value.location);
-            }
+            const auto destination = output_gpr(function, target, "t1");
+            load_integer_memory(destination, access, target.mode.bits,
+                                opcode == Opcode::GlobalLoadSigned);
+            commit_gpr(function, target, destination, value.location);
         } else if (opcode == Opcode::FglobalLoad) {
             const auto target = value.defs.front();
             const auto destination = output_fpr(function, target, "f0");
@@ -23248,10 +22954,6 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
                     function, source, "f0", value.location);
                 instruction(source.mode.bits == 32 ? "swc1" : "sdc1",
                             reg_name(source_fpr) + "," + access);
-            } else if (pair) {
-                load_vreg_pair(function, source, "t1", "t2",
-                               value.location);
-                store_pair_memory("t1", "t2", 0, "t0");
             } else {
                 const auto source_gpr = input_gpr(
                     function, source, "t1", value.location);
@@ -23331,17 +23033,11 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
                             slot.offset;
         if (opcode == Opcode::LoadSigned || opcode == Opcode::LoadUnsigned) {
             const auto target = value.defs.front();
-            if (legalizes_to_pair(target)) {
-                load_pair_memory("t0", "t1", offset);
-                store_vreg_pair(function, target, "t0", "t1",
-                                value.location);
-            } else {
-                const auto destination = output_gpr(function, target, "t0");
-                load_integer_memory(destination, memory(offset),
-                                    target.mode.bits,
-                                    opcode == Opcode::LoadSigned);
-                commit_gpr(function, target, destination, value.location);
-            }
+            const auto destination = output_gpr(function, target, "t0");
+            load_integer_memory(destination, memory(offset),
+                                target.mode.bits,
+                                opcode == Opcode::LoadSigned);
+            commit_gpr(function, target, destination, value.location);
         } else if (opcode == Opcode::Fload) {
             const auto target = value.defs.front();
             const auto destination = output_fpr(function, target, "f0");
@@ -23356,16 +23052,11 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
                         reg_name(source_fpr) + "," + memory(offset));
         } else {
             const auto source = value.uses.front();
-            if (legalizes_to_pair(source)) {
-                load_vreg_pair(function, source, "t0", "t1",
-                               value.location);
-                store_pair_memory("t0", "t1", offset);
-            } else {
-                const auto source_gpr = input_gpr(
-                    function, source, "t0", value.location);
-                store_integer_memory(source_gpr, memory(offset),
-                                     source.mode.bits);
-            }
+            const auto source_gpr = input_gpr(
+                function, source, "t0", value.location);
+            store_integer_memory(source_gpr, memory(offset),
+                                 source.mode.bits);
+
         }
         return;
     }
@@ -23398,20 +23089,12 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
         if (opcode == Opcode::PointerLoadSigned ||
             opcode == Opcode::PointerLoadUnsigned) {
             const auto target = value.defs.front();
-            if (legalizes_to_pair(target)) {
-                load_pair_memory("t1", "t2",
-                                 static_cast<std::int64_t>(displacement),
-                                 address);
-                store_vreg_pair(function, target, "t1", "t2",
-                                value.location);
-            } else {
-                const auto destination = output_gpr(function, target, "t1");
-                load_integer_memory(destination,
-                                    memory_operand(address),
-                                    target.mode.bits,
-                                    opcode == Opcode::PointerLoadSigned);
-                commit_gpr(function, target, destination, value.location);
-            }
+            const auto destination = output_gpr(function, target, "t1");
+            load_integer_memory(destination,
+                                memory_operand(address),
+                                target.mode.bits,
+                                opcode == Opcode::PointerLoadSigned);
+            commit_gpr(function, target, destination, value.location);
         } else if (opcode == Opcode::FpointerLoad) {
             const auto target = value.defs.front();
             const auto destination = output_fpr(function, target, "f0");
@@ -23428,19 +23111,12 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
                             memory_operand(address));
         } else {
             const auto source = value.uses[1];
-            if (legalizes_to_pair(source)) {
-                load_vreg_pair(function, source, "t1", "t2",
-                               value.location);
-                store_pair_memory("t1", "t2",
-                                  static_cast<std::int64_t>(displacement),
-                                  address);
-            } else {
-                const auto source_gpr = input_gpr(
-                    function, source, "t1", value.location);
-                store_integer_memory(
-                    source_gpr, memory_operand(address),
-                    source.mode.bits);
-            }
+            const auto source_gpr = input_gpr(
+                function, source, "t1", value.location);
+            store_integer_memory(
+                source_gpr, memory_operand(address),
+                source.mode.bits);
+
         }
         return;
     }
@@ -23448,8 +23124,7 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
         opcode == Opcode::IndexedLoadUnsigned ||
         opcode == Opcode::FindexedLoad) {
         const auto target = value.defs.front();
-        const auto address = opcode != Opcode::FindexedLoad &&
-                !legalizes_to_pair(target)
+        const auto address = opcode != Opcode::FindexedLoad
             ? output_gpr(function, target, "t0")
             : std::string_view{"t0"};
         form_indexed_address(function, value, address);
@@ -23467,44 +23142,16 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
                         reg_name(destination) + "," + memory_operand);
             commit_fpr(function, target, destination, value.location);
         } else {
-            if (legalizes_to_pair(target)) {
-                load_pair_memory("t1", "t2", 0, address);
-                store_vreg_pair(function, target, "t1", "t2",
-                                value.location);
-            } else {
-                load_integer_memory(address, memory_operand,
-                                    target.mode.bits,
-                                    opcode == Opcode::IndexedLoadSigned);
-                commit_gpr(function, target, address, value.location);
-            }
+            load_integer_memory(address, memory_operand,
+                                target.mode.bits,
+                                opcode == Opcode::IndexedLoadSigned);
+            commit_gpr(function, target, address, value.location);
         }
         return;
     }
     if (opcode == Opcode::Neg || opcode == Opcode::Not ||
         opcode == Opcode::Iszero) {
         const auto source = value.uses.front();
-        if (legalizes_to_pair(source)) {
-            load_vreg_pair(function, source, "t0", "t1", value.location);
-            if (opcode == Opcode::Neg) {
-                instruction("subu", "$t2,$zero,$t0");
-                instruction("sltu", "$t4,$zero,$t2");
-                instruction("subu", "$t3,$zero,$t1");
-                instruction("subu", "$t3,$t3,$t4");
-                store_vreg_pair(function, value.defs.front(), "t2", "t3",
-                                value.location);
-            } else if (opcode == Opcode::Not) {
-                instruction("nor", "$t2,$t0,$zero");
-                instruction("nor", "$t3,$t1,$zero");
-                store_vreg_pair(function, value.defs.front(), "t2", "t3",
-                                value.location);
-            } else {
-                instruction("or", "$t2,$t0,$t1");
-                instruction("sltiu", "$t2,$t2,1");
-                store_vreg(function, value.defs.front(), "t2",
-                           value.location);
-            }
-            return;
-        }
         const auto source_gpr = input_gpr(
             function, source, "t0", value.location);
         const auto target = value.defs.front();

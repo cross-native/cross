@@ -152,12 +152,14 @@ foreach(text pair pair_mips1 pair_cross_be pair_cross_le)
     endforeach()
 endforeach()
 
-if(pair MATCHES "addiu[\t ]+[$]10,[$]10,-1" OR
-   NOT pair MATCHES "sltiu[\t ]+[$]14,[$]10,32" OR
-   NOT pair_baseline MATCHES "addiu[\t ]+[$]10,[$]10,-1")
-    message(FATAL_ERROR
-        "independent MIPS machine-combine control did not select the constant-time i64 shift expansion\noptimized:\n${pair}\nbaseline:\n${pair_baseline}")
-endif()
+# Wide shifts are legalized in MIR at every optimization setting. Both
+# machine-combine settings must use word shifts instead of a per-bit loop.
+foreach(text pair pair_baseline)
+    if(NOT "${${text}}" MATCHES "[\t ]sllv[\t ]" OR
+       NOT "${${text}}" MATCHES "[\t ]srlv[\t ]")
+        message(FATAL_ERROR "i64 shift legalization is missing word shifts\n${${text}}")
+    endif()
+endforeach()
 
 file(READ "${baseline_assembly}" baseline)
 if(baseline MATCHES "# rotrv|# movn" OR

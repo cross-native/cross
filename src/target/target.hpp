@@ -1031,7 +1031,7 @@ struct TargetInfo {
     std::vector<std::string_view> data_base_registers{};
     // The widest integer the native backend selects. MIR splits integers
     // twice as wide into halves first (mir::expand_wide_integers).
-    unsigned selected_integer_bits{128};
+    unsigned (*selected_integer_bits)(const Subtarget&){};
     // Cross's own assembler; none while objects of the target still go
     // through llvm-mc.
     IntegratedAssembler integrated_assembler{};

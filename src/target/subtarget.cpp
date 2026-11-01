@@ -153,6 +153,11 @@ unsigned Subtarget::integer_register_bits() const {
         ? target_->cost_model.integer_register_bits(*this) : 64U;
 }
 
+unsigned Subtarget::selected_integer_bits() const {
+    return target_ && target_->selected_integer_bits
+        ? target_->selected_integer_bits(*this) : 128U;
+}
+
 unsigned Subtarget::memory_access_instructions(
     const MemoryAccessCostQuery& query) const {
     if (target_ && target_->cost_model.memory_access)
