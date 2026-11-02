@@ -9000,9 +9000,20 @@ private:
             });
         // A zero-extended dword is its source's register with the upper
         // half cleared, which the source's readers ignore, so the two may
-        // share a register.
+        // share a register. That pays where emission can then drop the
+        // extension: with -fpeephole2, in a function without calls.
         std::vector<std::optional<std::uint32_t>> dword_source(count);
+        const bool share_dwords = options_.peephole2 &&
+            std::none_of(current_.blocks.begin(), current_.blocks.end(),
+                         [](const machine::Block& block) {
+                             return std::any_of(
+                                 block.instructions.begin(), block.instructions.end(),
+                                 [](const machine::Instruction& value) {
+                                     return value.kind == machine::InstructionKind::Call;
+                                 });
+                         });
         for (const auto& block : current_.blocks) {
+            if (!share_dwords) break;
             for (const auto& instruction : block.instructions) {
                 if (instruction.opcode != Opcode::Zext ||
                     instruction.defs.size() != 1 ||
