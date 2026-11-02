@@ -14,9 +14,9 @@ foreach(required CC AS SOURCE OUTPUT)
 endforeach()
 file(MAKE_DIRECTORY "${OUTPUT}")
 
-# The loops stay scalar: their forms are under test, not their vectors.
+# The loops keep scalar indexed addressing to exercise selection forms.
 function(compile name)
-    execute_process(COMMAND "${CC}" -target aarch64-none-elf -O2 -fno-tree-loop-vectorize ${ARGN}
+    execute_process(COMMAND "${CC}" -target aarch64-none-elf -O2 -fno-tree-loop-vectorize -fno-ivopts ${ARGN}
                             -S "${SOURCE}"
                             -o "${OUTPUT}/${name}.s"
                     RESULT_VARIABLE status OUTPUT_VARIABLE out ERROR_VARIABLE err)

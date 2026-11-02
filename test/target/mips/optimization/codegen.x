@@ -928,9 +928,27 @@ global void mips_wide_masks(in u64 *result, in u64 x) {
 
 // The inner loop's exit test, which heads it, moves to its latch, where a
 // pointer increment fills the test's delay slot; the outer loop enters the
-// inner one through the original test.
+// inner one through the original test. Every pass consumes its element, so
+// the pointer recurrence has a guaranteed access.
 [[abi("o32"), noinline]]
 global u32 mips_inner_exit_test(in const u32 *cells, in u32 rounds) {
+    u32 hits = 0u32;
+    for (u32 n = 0u32; n < rounds; ++n) {
+        u32 k = n & 15u32;
+        for (u32 j = 0u32; j < 16u32; ++j) {
+            u32 cell = cells[j];
+            hits = hits + cell;
+            if (j != k && cell > cells[k]) {
+                hits = hits + 1u32;
+            }
+        }
+    }
+    return hits;
+}
+
+// Conditional loads retain indexed addresses for the fallthrough-slot test.
+[[abi("o32"), noinline]]
+global u32 mips_inner_conditional_load(in const u32 *cells, in u32 rounds) {
     u32 hits = 0u32;
     for (u32 n = 0u32; n < rounds; ++n) {
         u32 k = n & 15u32;
@@ -953,7 +971,9 @@ global u32 mips_inner_exit_count(in const u32 *cells, in u32 rounds,
     for (u32 n = 0u32; n < rounds; ++n) {
         u32 k = n & 15u32;
         for (u32 j = 0u32; j < count; ++j) {
-            if (j != k && cells[j] > cells[k]) {
+            u32 cell = cells[j];
+            hits = hits + cell;
+            if (j != k && cell > cells[k]) {
                 hits = hits + 1u32;
             }
         }

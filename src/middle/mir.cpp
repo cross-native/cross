@@ -17190,11 +17190,33 @@ bool reduce_affine_address_inductions(
                 const auto delta = step_elements * group.scale;
                 if (original && group.scale > 0 &&
                     std::all_of(group.accesses.begin(), group.accesses.end(),
-                                [](const Access& access) { return access.element_offset >= 0; }) &&
-                    std::any_of(group.accesses.begin(), group.accesses.end(), [&](const Access& access) {
-                        return access.element_offset >= delta - 1 &&
-                               dominators.dominates(access.block, latch);
-                    })) return false;
+                                [](const Access& access) { return access.element_offset >= 0; })) {
+                    if (std::any_of(group.accesses.begin(), group.accesses.end(),
+                                    [&](const Access& access) {
+                            return access.element_offset >= delta - 1 &&
+                                   dominators.dominates(access.block, latch);
+                        })) return false;
+                    // A known object extent can cover the final pointer
+                    // even when a strided pass does not access every lane.
+                    auto base = group.base;
+                    while (function.values[base.value].kind == ValueKind::Cast &&
+                           function.values[base.value].cast == CastOperation::Reinterpret &&
+                           function.values[base.value].operands.size() == 1) {
+                        base = function.values[base.value].operands[0];
+                    }
+                    const auto& address = function.values[base.value];
+                    const auto object_type =
+                        address.kind == ValueKind::GlobalAddress && address.object
+                            ? std::optional{hir_module.object(*address.object).type}
+                        : address.kind == ValueKind::SlotAddress && address.slot
+                            ? std::optional{function.slots[address.slot->value].type}
+                            : std::nullopt;
+                    const auto extent = object_type
+                        ? storage_size(hir_module, *object_type, target) / group.element_size : 0;
+                    const auto end = bounds ? integer_constant(bounds->bound) : std::nullopt;
+                    if (end && *end >= 0 && static_cast<std::uint64_t>(*end) <=
+                            extent / static_cast<std::uint64_t>(group.scale)) return false;
+                }
                 if (!bounds || !single_exit) return true;
                 std::optional<std::int64_t> low;
                 std::optional<std::int64_t> high;

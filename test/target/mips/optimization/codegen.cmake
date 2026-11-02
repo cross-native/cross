@@ -1309,21 +1309,21 @@ if(NOT range_test MATCHES "[\t ]subu[\t ][^\n]*,\\$zero," OR
         "a MIPS negation did not subtract from $zero, or -fno-tree-reassoc "
         "was ignored\nenabled:\n${range_test}\nwithout:\n${range_branches}")
 endif()
-# When neither successor of a latch follows it, the branch-likely back edge
-# runs the body's first load in its slot, and the exit's jump, after any PHI
-# copies, follows that slot.
+# The branch-likely back edge runs the body's first load in its slot.
+# Pointer recurrences can make the exit fall through; otherwise its jump
+# and any PHI copies follow the slot.
 function_body("${OUTPUT}.unroll_risc.s" mips_rounds_sum rounds_sum)
 function_body("${OUTPUT}.unroll_risc.s" mips_rounds_sum64 rounds_sum64)
 function_body("${OUTPUT}.unroll_risc_no_delay.s" mips_rounds_sum64
               rounds_sum64_no_delay)
 if(NOT rounds_sum MATCHES
-       "[\t ]bnel[\t ][^\n]*\n[\t ]+lw[\t ][^\n]*\n[\t ]+b[\t ]" OR
+       "[\t ]bnel[\t ][^\n]*\n[\t ]+lw[\t ][^\n]*\n" OR
    NOT rounds_sum64 MATCHES
-       "[\t ]bnel[\t ][^\n]*\n[\t ]+ld[\t ][^\n]*\n[\t ]+b[\t ][^\n]*\n[\t ]+move[\t ]" OR
+       "[\t ]bnel[\t ][^\n]*\n[\t ]+ld[\t ][^\n]*\n" OR
    rounds_sum64_no_delay MATCHES "[\t ]bnel[\t ]")
     message(FATAL_ERROR
-        "a MIPS latch with both successors out of line left its back "
-        "edge's delay slot empty, or -fno-schedule-insns2 was ignored\n"
+        "a MIPS latch left its back edge's delay slot empty, or "
+        "-fno-schedule-insns2 was ignored\n"
         "${rounds_sum}\n${rounds_sum64}\nwithout:\n${rounds_sum64_no_delay}")
 endif()
 # Elements at `row * 4 + k` share a pointer recurrence that steps by a row
@@ -1732,7 +1732,7 @@ endif()
 # Without branch-likely forms (R3000), a test whose fallthrough block starts
 # with a load, which a MIPS I slot cannot take, runs that block's next
 # operation, the index shift, in its slot.
-function_body("${OUTPUT}.size_r3000.s" mips_inner_exit_test inner_exit_r3000)
+function_body("${OUTPUT}.size_r3000.s" mips_inner_conditional_load inner_exit_r3000)
 if(NOT inner_exit_r3000 MATCHES "[\t ]beq[\t ][^\n]*\n[\t ]+sll[\t ]")
     message(FATAL_ERROR
         "an R3000 test did not lend its fallthrough block's shift to its "

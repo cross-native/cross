@@ -131,6 +131,36 @@ static struct r12 a12[256];
 static struct r16 a16[256];
 static struct r36 a36[256];
 
+[[noinline]] global u32 static_stride() {
+    u32 c = 0u32;
+    for (u32 i = 0u32; i < 16u32; ++i) c += a12[i * 3u32].x;
+    return c;
+}
+
+#define ELEMENT(T, NAME) \
+[[noinline]] global u32 element_down_##NAME(in const T *a, in u32 n) { \
+    u32 c = 0u32; \
+    for (u32 j = n; j > 0u32; --j) c += (u32)a[j - 1u32]; \
+    return c; \
+} \
+[[noinline]] global u32 element_from_##NAME(in const T *a, in u32 k, in u32 n) { \
+    u32 c = 0u32; \
+    for (u32 j = k; j < n; ++j) c += (u32)a[j]; \
+    return c; \
+} \
+[[noinline]] global void element_reverse_##NAME(in T *d, in const T *a) { \
+    for (u32 j = 0u32; j < 40u32; ++j) d[j] = a[39u32 - j]; \
+}
+ELEMENT(u8, u8)
+ELEMENT(u16, u16)
+ELEMENT(u64, u64)
+static u8 small8[40];
+static u16 small16[40];
+static u64 small64[40];
+static u8 result8[40];
+static u16 result16[40];
+static u64 result64[40];
+
 u32 sum(in u32 k, in u32 n) {
     if (k >= n) return 0u32;
     return (n - k) * (3u32 * (k + n - 1u32) + 2u32) / 2u32;
@@ -159,10 +189,34 @@ global u32 test_entry() {
         a36[i].x = 0u32;
     }
     for (u32 i = 0u32; i < 40u32; ++i) {
+        small8[i] = (u8)(3u32 * i + 1u32);
+        small16[i] = (u16)(3u32 * i + 1u32);
+        small64[i] = (u64)(3u32 * i + 1u32);
+    }
+#define CHECK_ELEMENT(NAME, ARRAY) \
+    for (u32 n = 0u32; n <= 40u32; ++n) { \
+        if (element_down_##NAME(ARRAY, opaque(n)) != sum(0u32, n)) return 13u32; \
+        for (u32 k = 0u32; k <= 40u32; ++k) { \
+            if (element_from_##NAME(ARRAY, opaque(k), opaque(n)) != sum(k, n)) return 14u32; \
+        } \
+    }
+    CHECK_ELEMENT(u8, small8)
+    CHECK_ELEMENT(u16, small16)
+    CHECK_ELEMENT(u64, small64)
+    element_reverse_u8(result8, small8);
+    element_reverse_u16(result16, small16);
+    element_reverse_u64(result64, small64);
+    for (u32 i = 0u32; i < 40u32; ++i) {
+        u32 expected = 3u32 * (39u32 - i) + 1u32;
+        if ((u32)result8[i] != expected || (u32)result16[i] != expected ||
+            (u32)result64[i] != expected) return 15u32;
+    }
+    for (u32 i = 0u32; i < 40u32; ++i) {
         bodies[i].x = (i32)(3u32 * i + 1u32);
         bodies[i].y = (i32)(5u32 * i + 2u32);
         bodies[i].radius = (i32)(7u32 * i + 3u32);
     }
+    if (static_stride() != 1096u32) return 16u32;
     CHECK(u8, u8, 254u32)
     CHECK(u16, u16, 254u32)
     CHECK(u32, u32, 254u32)
