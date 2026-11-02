@@ -127,6 +127,11 @@ struct MemoryUnit {
 bool copy_records_by_units(ManagedFunction& function, hir::Module& module,
                            const Subtarget& subtarget, const CompilerOptions& options);
 
+// Turn constant-offset accesses to contained local records into scalar cells,
+// after record copies have been expanded. Scalar promotion builds their SSA.
+bool scalarize_local_records(ManagedFunction& function, hir::Module& module,
+                             const Subtarget& subtarget);
+
 // Whether a target reads record argument `index` of a call from memory.
 using RecordArgumentFilter = std::function<bool(const ManagedValue& call, std::size_t index)>;
 

@@ -24031,7 +24031,7 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
     // Scalar cells are a source-language ownership device, not a mandate for
     // machine stack traffic. Promote eligible cells before the remaining SSA
     // passes so loops, the allocator, and target selection see their values.
-    if (options.tree_copy_prop) {
+    if (options.tree_copy_prop || options.tree_sra) {
         FunctionPassManager promotion;
         promotion.add(
             PassId::PromoteScalarSlots,
@@ -24045,8 +24045,11 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
     // before the passes that forward and remove the units, and before any
     // pass forwards a record, which the order of their units relies on.
     if (options.tree_sra) {
-        for (auto& function : module.functions)
+        for (auto& function : module.functions) {
             (void)copy_records_by_units(function, hir_module, subtarget, options);
+            if (scalarize_local_records(function, hir_module, subtarget))
+                promote_scalar_slots(function, hir_module);
+        }
     }
     // Integers wider than the target selects become pairs of halves at
     // every level, before the passes that optimize the halves.

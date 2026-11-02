@@ -11705,6 +11705,68 @@ if(BUILD_TESTING)
         -P "${CMAKE_SOURCE_DIR}/test/middle/required_constants_errors.cmake")
     set_tests_properties(cross_required_constants_errors PROPERTIES
         LABELS "check.compile;diagnostics;arch.x86_64;arch.mips;middle;feature.evaluation")
+    # Local record addresses exposed by inlining, and conservative exclusions.
+    foreach(mode O0 O2 Os no-sra no-inline independent)
+        set(sra_flags -${mode} -fno-eval-calls)
+        if(mode STREQUAL "no-sra")
+            set(sra_flags -O2 -fno-tree-sra -fno-eval-calls)
+        elseif(mode STREQUAL "no-inline")
+            set(sra_flags -O2 -fno-inline -fno-eval-calls)
+        elseif(mode STREQUAL "independent")
+            set(sra_flags -O2 -fno-tree-copy-prop -fno-eval-calls)
+        endif()
+        add_test(NAME cross_sra_inline_x86_64_${mode}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/sra_inline.x
+                -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/sra-inline-x86_64-${mode}
+                -DENTRY=test_entry -DEXPECTED=0 "-DCC_FLAGS=${sra_flags}"
+                -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+        set_tests_properties(cross_sra_inline_x86_64_${mode} PROPERTIES
+            LABELS "check.runtime;arch.x86_64;backend.native;middle;feature.records;feature.optimization;opt.${mode}")
+        string(JOIN " " sra_aarch64_flags -mstrict-align ${sra_flags})
+        add_test(NAME cross_sra_inline_aarch64_${mode}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/sra_inline.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/sra-inline-aarch64-${mode}
+                "-DFLAGS=${sra_aarch64_flags}"
+                -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+        set_tests_properties(cross_sra_inline_aarch64_${mode} PROPERTIES
+            LABELS "check.runtime;arch.aarch64;backend.native;middle;feature.records;feature.optimization;opt.${mode}"
+            SKIP_REGULAR_EXPRESSION "skipping:")
+        foreach(cpu r3000 vr4300)
+            foreach(endian b l)
+                if(endian STREQUAL b)
+                    set(endian_label big)
+                else()
+                    set(endian_label little)
+                endif()
+                set(name cross_sra_inline_mips_${cpu}_${endian}_${mode})
+                add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc>
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/sra_inline.x
+                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/sra-inline-${cpu}-${endian}-${mode}
+                    -DMIPS_CPUS=${cpu} -DMIPS_ENDIANS=${endian} -DMIPS_SINGLE_CASE=ON
+                    -DEXPECTED=P "-DCC_FLAGS=${sra_flags}"
+                    -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+                set_tests_properties(${name} PROPERTIES
+                    LABELS "check.runtime;arch.mips;backend.native;middle;feature.records;feature.optimization;profile.o32;isa.${cpu};endian.${endian_label};opt.${mode}"
+                    SKIP_REGULAR_EXPRESSION "skipping MIPS")
+            endforeach()
+        endforeach()
+    endforeach()
+    foreach(arch mips aarch64)
+        add_test(NAME cross_sra_inline_codegen_${arch} COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc> -DTARGET=${arch}
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/sra_inline.x
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/sra-inline-codegen-${arch}
+            -P "${CMAKE_SOURCE_DIR}/test/middle/sra_inline.cmake")
+        set_tests_properties(cross_sra_inline_codegen_${arch} PROPERTIES
+            LABELS "check.compile;arch.${arch};backend.native;middle;feature.records;feature.optimization")
+    endforeach()
     add_test(NAME cross_aggregate_members COMMAND "${CMAKE_COMMAND}"
         -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
         -DLLVM_TEXT=${CROSS_ENABLE_LLVM_TEXT}

@@ -62,6 +62,7 @@ public:
                    const TargetInfo& target);
     [[nodiscard]] std::optional<MemoryAccess> access(
         const ManagedValue& value) const;
+    [[nodiscard]] MemoryAddress decompose(ValueId id) const;
     [[nodiscard]] bool may_alias(const MemoryAccess& left,
                                  const MemoryAccess& right) const {
         return mir::may_alias(left, right);
@@ -84,7 +85,6 @@ private:
     // constant or the address has no variable part yet.
     bool displace(MemoryAddress& address, ValueId index,
                   std::uint64_t scale) const;
-    MemoryAddress decompose(ValueId id) const;
 
     const ManagedFunction& function_;
     const hir::Module& module_;

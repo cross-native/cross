@@ -1417,6 +1417,269 @@ bool copy_records_by_units(ManagedFunction& function, hir::Module& module,
     return AggregateCopyExpansion(function, module, subtarget, options).run();
 }
 
+bool scalarize_local_records(ManagedFunction& function, hir::Module& module,
+                             const Subtarget& subtarget) {
+    if (!function.labels.empty()) return false;
+    const auto& target = subtarget.target();
+    const AccessAnalysis analysis(function, module, target);
+    const auto original_slots = function.slots.size();
+    const auto original_values = function.values.size();
+    std::vector<bool> eligible(original_slots);
+    for (const auto& slot : function.slots) {
+        eligible[slot.id.value] = copied_record(module, slot.type) &&
+            !slot.source_parameter && !slot.result && !slot.is_volatile &&
+            !slot.physical_location && !slot.live_on_return && !analysis.addressed(slot.id);
+    }
+    struct Access {
+        SlotId slot;
+        std::uint64_t offset;
+        unsigned bytes;
+        hir::TypeId type;
+        bool store;
+    };
+    std::vector<std::optional<Access>> accesses(original_values);
+    std::vector<bool> used(original_slots);
+    std::vector<std::unordered_map<std::uint64_t, unsigned>> widths(original_slots);
+    for (const auto& value : function.values) {
+        if (value.slot && value.kind != ValueKind::SlotAddress &&
+            value.kind != ValueKind::LifetimeStart && value.kind != ValueKind::LifetimeEnd &&
+            value.kind != ValueKind::Load && value.kind != ValueKind::Store)
+            eligible[value.slot->value] = false;
+        if (!load_kind(value.kind) && !store_kind(value.kind)) continue;
+        auto address = value.slot
+            ? MemoryAddress{MemoryAddress::Base::Slot, value.slot->value, std::nullopt, 0, 0}
+            : !value.operands.empty() ? analysis.decompose(value.operands[0]) : MemoryAddress{};
+        if (address.base != MemoryAddress::Base::Slot || !eligible[address.id]) continue;
+        const auto memory = analysis.access(value);
+        const bool store = store_kind(value.kind);
+        const auto type = store ? function.values[value.operands[stored_operand(value)].value].type
+                                : value.type;
+        const auto& description = module.type(type);
+        // Integer cells also carry the representations of pointers and ordinary
+        // floating scalars. Other representations keep their existing storage.
+        const bool scalar = description.kind == hir::Type::Kind::Pointer ||
+                            description.kind == hir::Type::Kind::Builtin;
+        const auto size = module.record(*module.type(function.slots[address.id].type).record).size;
+        if (!memory || memory->address.index || memory->address.offset < 0 ||
+            !scalar || description.is_atomic || memory->size > 8 ||
+            !std::has_single_bit(memory->size) ||
+            static_cast<std::uint64_t>(memory->address.offset) + memory->size > size) {
+            eligible[address.id] = false;
+            continue;
+        }
+        accesses[value.id.value] = Access{SlotId{address.id},
+            static_cast<std::uint64_t>(memory->address.offset),
+            static_cast<unsigned>(memory->size), type, store};
+        used[address.id] = true;
+        auto& width = widths[address.id][static_cast<std::uint64_t>(memory->address.offset)];
+        width = std::max(width, static_cast<unsigned>(memory->size));
+    }
+    for (std::size_t index = 0; index < original_slots; ++index)
+        eligible[index] = eligible[index] && used[index];
+    if (std::none_of(eligible.begin(), eligible.end(), [](bool x) { return x; })) return false;
+
+    struct Cell { SlotId slot; std::uint64_t offset; unsigned bytes; };
+    std::vector<std::vector<Cell>> cells(original_slots);
+    const auto unsigned_type = [&](unsigned bytes) {
+        return *module.builtin(bytes == 1 ? BuiltinType::U8 : bytes == 2 ? BuiltinType::U16
+            : bytes == 4 ? BuiltinType::U32 : BuiltinType::U64);
+    };
+    for (std::size_t index = 0; index < original_slots; ++index) {
+        if (!eligible[index]) continue;
+        const auto source = function.slots[index];
+        const auto size = module.record(*module.type(source.type).record).size;
+        for (std::uint64_t offset = 0; offset < size;) {
+            // Keep the units the accesses already move. Combining narrower
+            // units would add packing and unpacking around every copy.
+            const auto found = widths[index].find(offset);
+            const auto width = found == widths[index].end() ? 1U : found->second;
+            const auto bytes = static_cast<unsigned>(std::bit_floor(std::min<std::uint64_t>(
+                size - offset, std::min(width, subtarget.integer_register_bits() / 8U))));
+            ManagedSlot cell;
+            cell.id = SlotId{static_cast<std::uint32_t>(function.slots.size())};
+            cell.location = source.location;
+            cell.type = unsigned_type(bytes);
+            cells[index].push_back({cell.id, offset, bytes});
+            function.slots.push_back(std::move(cell));
+            offset += bytes;
+        }
+    }
+    const bool big = target.data_layout.byte_order == ByteOrder::Big;
+    std::unordered_set<std::uint32_t> removed;
+    ValueReplacements replacements;
+    // New cell operations join the effect chain below, before promotion.
+    const auto append = [&](std::vector<ValueId>& list, const ManagedValue& anchor, ManagedValue value) {
+        value.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
+        value.location = anchor.location;
+        value.inline_site = anchor.inline_site;
+        list.push_back(value.id);
+        function.values.push_back(std::move(value));
+        return function.values.back().id;
+    };
+    const auto constant = [](hir::TypeId type, std::uint64_t bits) {
+        ManagedValue value;
+        value.kind = ValueKind::ConstantInteger;
+        value.type = type;
+        value.integer = bits;
+        return value;
+    };
+    const auto load = [&](const Cell& cell) {
+        ManagedValue value;
+        value.kind = ValueKind::Load;
+        value.type = function.slots[cell.slot.value].type;
+        value.slot = cell.slot;
+        return value;
+    };
+    const auto store = [&](const Cell& cell, ValueId source) {
+        ManagedValue value;
+        value.kind = ValueKind::Store;
+        value.type = *module.builtin(BuiltinType::Void);
+        value.slot = cell.slot;
+        value.operands = {source};
+        return value;
+    };
+    const auto initialize = [&](std::vector<ValueId>& list, const ManagedValue& anchor, std::size_t slot) {
+        // Unassigned bytes (including padding) may start at zero. Full writes
+        // replace this value; partial writes can then merge without an
+        // uninitialized read of the rest of the register unit.
+        for (const auto& cell : cells[slot]) {
+            const auto zero = append(list, anchor, constant(unsigned_type(cell.bytes), 0));
+            append(list, anchor, store(cell, zero));
+        }
+    };
+    for (auto& block : function.blocks) {
+        std::vector<ValueId> values;
+        if (block.id == function.entry) {
+            ManagedValue anchor;
+            anchor.location = block.location;
+            // Parameters must remain the leading operations of the entry.
+            for (const auto id : block.values) {
+                if (function.values[id.value].kind != ValueKind::Parameter) break;
+                values.push_back(id);
+            }
+            for (std::size_t slot = 0; slot < original_slots; ++slot)
+                if (eligible[slot]) initialize(values, anchor, slot);
+        }
+        for (const auto id : block.values) {
+            const auto original = function.values[id.value];
+            if (block.id == function.entry && original.kind == ValueKind::Parameter) continue;
+            if (original.slot && eligible[original.slot->value] &&
+                (original.kind == ValueKind::LifetimeStart || original.kind == ValueKind::LifetimeEnd)) {
+                if (original.kind == ValueKind::LifetimeStart)
+                    initialize(values, original, original.slot->value);
+                removed.insert(id.value);
+                continue;
+            }
+            const auto address = analysis.decompose(id);
+            if (address.base == MemoryAddress::Base::Slot && eligible[address.id]) {
+                removed.insert(id.value);
+                continue;
+            }
+            if (!accesses[id.value] || !eligible[accesses[id.value]->slot.value]) {
+                values.push_back(id);
+                continue;
+            }
+            const auto access = *accesses[id.value];
+            const auto add = [&](ManagedValue value) { return append(values, original, std::move(value)); };
+            const auto cast = [&](ValueId source, hir::TypeId type, CastOperation operation) {
+                if (function.values[source.value].type == type) return source;
+                ManagedValue value;
+                value.kind = ValueKind::Cast;
+                value.type = type;
+                value.cast = operation;
+                value.operands = {source};
+                return add(std::move(value));
+            };
+            const auto binary = [&](BinaryOperation operation, hir::TypeId type, ValueId left, ValueId right) {
+                ManagedValue value;
+                value.kind = ValueKind::Binary;
+                value.type = type;
+                value.binary = operation;
+                value.operands = {left, right};
+                return add(std::move(value));
+            };
+            const auto shift = [&](ValueId source, unsigned bits, hir::TypeId type, bool left) {
+                return bits == 0 ? source : binary(left ? BinaryOperation::ShiftLeft
+                    : BinaryOperation::ShiftRightLogical, type, source, add(constant(type, bits)));
+            };
+            const auto resize = [&](ValueId source, unsigned from, unsigned to) {
+                return cast(source, unsigned_type(to), from > to ? CastOperation::Truncate
+                    : from < to ? CastOperation::ZeroExtend : CastOperation::Reinterpret);
+            };
+            const auto mask = [](unsigned bytes) {
+                return bytes == 8 ? ~std::uint64_t{0} : (std::uint64_t{1} << (bytes * 8U)) - 1U;
+            };
+            std::optional<ValueId> assembled;
+            const auto source = access.store ? std::optional<ValueId>{cast(
+                original.operands[stored_operand(original)], unsigned_type(access.bytes), CastOperation::Reinterpret)}
+                : std::nullopt;
+            for (const auto& cell : cells[access.slot.value]) {
+                const auto first = std::max(cell.offset, access.offset);
+                const auto end = std::min(cell.offset + cell.bytes, access.offset + access.bytes);
+                if (first >= end) continue;
+                const auto bytes = static_cast<unsigned>(end - first);
+                const auto position = [&](std::uint64_t offset, unsigned size) {
+                    return static_cast<unsigned>(big ? offset + size - end : first - offset) * 8U;
+                };
+                const auto cell_shift = position(cell.offset, cell.bytes);
+                const auto access_shift = position(access.offset, access.bytes);
+                const auto type = unsigned_type(cell.bytes);
+                if (access.store) {
+                    auto part = shift(*source, access_shift, unsigned_type(access.bytes), false);
+                    part = resize(part, access.bytes, cell.bytes);
+                    if (bytes != cell.bytes)
+                        part = binary(BinaryOperation::BitAnd, type, part, add(constant(type, mask(bytes))));
+                    part = shift(part, cell_shift, type, true);
+                    if (bytes != cell.bytes) {
+                        const auto old = binary(BinaryOperation::BitAnd, type, add(load(cell)),
+                            add(constant(type, mask(cell.bytes) ^ (mask(bytes) << cell_shift))));
+                        part = binary(BinaryOperation::BitOr, type, old, part);
+                    }
+                    add(store(cell, part));
+                } else {
+                    auto part = shift(add(load(cell)), cell_shift, type, false);
+                    part = resize(part, cell.bytes, access.bytes);
+                    if (bytes != access.bytes)
+                        part = binary(BinaryOperation::BitAnd, unsigned_type(access.bytes), part,
+                            add(constant(unsigned_type(access.bytes), mask(bytes))));
+                    part = shift(part, access_shift, unsigned_type(access.bytes), true);
+                    assembled = assembled ? binary(BinaryOperation::BitOr, unsigned_type(access.bytes),
+                        *assembled, part) : part;
+                }
+            }
+            if (!access.store) replacements.add(id, cast(*assembled, access.type, CastOperation::Reinterpret));
+            removed.insert(id.value);
+        }
+        block.values = std::move(values);
+    }
+    replacements.apply(function);
+    remove_effectful_values(function, removed);
+    for (auto& block : function.blocks) {
+        auto effect = block.effect;
+        for (const auto id : block.values) {
+            auto& value = function.values[id.value];
+            if ((value.kind == ValueKind::Load || value.kind == ValueKind::Store) && !value.effect_output) {
+                ManagedEffect added;
+                added.id = EffectId{static_cast<std::uint32_t>(function.effects.size())};
+                added.kind = EffectKind::Operation;
+                added.location = value.location;
+                added.operation = id;
+                value.effect_output = added.id;
+                function.effects.push_back(std::move(added));
+            }
+            if (!value.effect_output) continue;
+            value.effect_input = effect;
+            function.effects[value.effect_output->value].input = effect;
+            effect = *value.effect_output;
+        }
+        block.terminator.effect = effect;
+    }
+    for (auto& effect : function.effects)
+        for (auto& incoming : effect.incoming)
+            incoming.effect = function.blocks[incoming.predecessor.value].terminator.effect;
+    return true;
+}
+
 bool lower_record_parameters(ManagedFunction& function, hir::Module& module,
                              const Subtarget& subtarget, const CompilerOptions& options,
                              const std::vector<ArgumentAssignment>& arguments) {
