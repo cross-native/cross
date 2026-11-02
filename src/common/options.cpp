@@ -558,8 +558,11 @@ std::span<const OptionDefinition> common_option_definitions() {
         {"f.peel-limit", {}, OptionValueKind::Unsigned,
          std::uint64_t{0}, {}, 0, 4096, OptionCategory::Optimization, true,
          OptionImplementation::Implemented,
-         "maximum repetitions of a completely peeled loop and MIR "
-         "operations its copies keep"},
+         "maximum MIR operations the copies of a completely peeled loop keep"},
+        {"f.peel-times", {}, OptionValueKind::Unsigned,
+         std::uint64_t{16}, {}, 0, 4096, OptionCategory::Optimization, true,
+         OptionImplementation::Implemented,
+         "maximum passes of a completely peeled loop"},
         {"f.size-loop-growth", {}, OptionValueKind::Unsigned,
          std::uint64_t{0}, {}, 0, 64, OptionCategory::Optimization, true,
          OptionImplementation::Implemented,
@@ -1127,6 +1130,8 @@ bool resolve_registered_options(
         resolved_unsigned(options, "f.unroll-factor", 2));
     options.peel_limit = static_cast<unsigned>(
         resolved_unsigned(options, "f.peel-limit"));
+    options.peel_times = static_cast<unsigned>(
+        resolved_unsigned(options, "f.peel-times", 16));
     options.thread_jumps_limit = static_cast<unsigned>(
         resolved_unsigned(options, "f.thread-jumps-limit"));
     options.size_loop_growth = static_cast<unsigned>(

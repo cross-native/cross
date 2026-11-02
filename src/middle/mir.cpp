@@ -18949,19 +18949,21 @@ std::size_t kept_operations(const ManagedFunction& function,
 
 // Plans the complete peeling of a canonical loop with one latch and one
 // exit edge, from a block that runs in every iteration, whose test the
-// header recurrences decide, when it repeats at most `limit` times and its
+// header recurrences decide, when it makes at most `times` passes and its
 // copies keep at most `limit` operations, as `kept_operations` counts them
 // for the folding that `folds` and `objects` describe, of at most 16 times
 // as many that they hold before folding. With `extent_bounds`, a loop whose
 // test reads memory may instead be bounded by an access to an object of
-// known extent, when its copies have at most `limit` operations.
+// known extent, when it makes at most `times` passes and its copies have at
+// most `limit` operations.
 std::optional<CompletePeel> plan_complete_peel(
     const ManagedFunction& function, const hir::Module& hir_module,
     const TargetInfo& target, const floating::Environment& environment,
     const ConstantObjects* objects, bool folds,
     const DominatorTree& dominators,
     const std::vector<std::optional<BlockId>>& definitions,
-    const CanonicalLoop& loop, unsigned limit, bool extent_bounds) {
+    const CanonicalLoop& loop, unsigned limit, unsigned times,
+    bool extent_bounds) {
     if (std::any_of(function.labels.begin(), function.labels.end(),
                     [&](const ManagedLabel& label) {
                         return loop.blocks.contains(label.block.value);
@@ -19022,9 +19024,9 @@ std::optional<CompletePeel> plan_complete_peel(
             function.effects[exit.effect.value].kind != EffectKind::Phi) {
             return std::nullopt;
         }
-        const auto passes =
-            extent_bounded_passes(function, hir_module, target, environment,
-                                  definitions, loop, latch, limit / size);
+        const auto passes = extent_bounded_passes(
+            function, hir_module, target, environment, definitions, loop,
+            latch, std::min(static_cast<unsigned>(limit / size), times));
         if (!passes) return std::nullopt;
         peel.backedges = *passes - 1U;
         peel.bounded = true;
@@ -19048,12 +19050,18 @@ std::optional<CompletePeel> plan_complete_peel(
             }
         }
     }
+    // A loop tested at its header runs only that test in its last pass,
+    // which does not count.
+    const unsigned final_pass = peel.exiting == loop.header ? 0U : 1U;
     std::size_t kept = 0;
     for (unsigned backedges = 0;; ++backedges) {
         IterationEvaluator evaluate(function, hir_module, state);
         const auto condition = evaluate(*terminator.value);
         if (!condition) return std::nullopt;
         const bool leaves = (*condition != UInt128{}) == exit_on_true;
+        if (backedges + (leaves ? 0U : 1U) + final_pass > times) {
+            return std::nullopt;
+        }
         kept += kept_operations(function, hir_module, target, objects, folds,
                                 loop, peel.exiting, leaves, evaluate);
         if (kept > limit) return std::nullopt;
@@ -19061,8 +19069,7 @@ std::optional<CompletePeel> plan_complete_peel(
             peel.backedges = backedges;
             return peel;
         }
-        if (backedges + 1U > limit ||
-            (backedges + 2U) * size > 16U * std::size_t{limit}) {
+        if ((backedges + 2U) * size > 16U * std::size_t{limit}) {
             return std::nullopt;
         }
         std::unordered_map<std::uint32_t, UInt128> next;
@@ -19513,7 +19520,8 @@ bool peel_loops_completely(ManagedFunction& function,
             peel = plan_complete_peel(
                 function, hir_module, target, options.floating_environment,
                 objects, options.tree_ccp, dominators, definitions, loop,
-                options.peel_limit, options.loop_bounds_from_extents);
+                options.peel_limit, options.peel_times,
+                options.loop_bounds_from_extents);
             if (peel) break;
         }
         if (!peel) return changed;

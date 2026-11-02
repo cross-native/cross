@@ -63,3 +63,11 @@ global u32 mixed(in u32 factor) {
     for (u32 i = 0u32; i < 64u32; ++i) total = (total ^ table[i & 7u32]) * factor + i;
     return total;
 }
+
+// Seventeen passes that keep four operations each: one pass more than the
+// default -fpeel-times allows.
+global u32 seventeen(in u32 factor) {
+    u32 total = 1u32;
+    for (u32 i = 0u32; i < 17u32; ++i) total = (total ^ table[i & 7u32]) * factor + i;
+    return total;
+}

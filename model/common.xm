@@ -110,6 +110,7 @@ optimization "O2" {
     f.unroll-factor = 2;
     f.unroll-register-pressure = true;
     f.peel-limit = 72;
+    f.peel-times = 16;
     f.thread-jumps-limit = 6;
     f.vector-interleave = 2;
     f.inline-limit = 96;

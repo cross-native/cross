@@ -193,6 +193,7 @@ struct CompilerOptions {
     unsigned if_conversion_memory_limit{12};
     unsigned unroll_factor{2};
     unsigned peel_limit{};
+    unsigned peel_times{16};
     unsigned thread_jumps_limit{};
     unsigned size_loop_growth{};
     unsigned vector_interleave{2};

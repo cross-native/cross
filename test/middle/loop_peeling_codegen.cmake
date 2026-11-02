@@ -6,7 +6,8 @@
 # values, on x86-64 and MIPS. A search bounded by the extent of the array it
 # reads is peeled too under -floop-bounds-from-extents, and stays a loop
 # without it. The limit counts the operations that the copies keep, without
-# the ones that fold in them, on x86-64, MIPS, and AArch64.
+# the ones that fold in them, and -fpeel-times bounds the passes, on x86-64,
+# MIPS, and AArch64.
 
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
@@ -124,15 +125,32 @@ foreach(target mips aarch64)
     endforeach()
 endforeach()
 
-# The 64 copies of `mixed` keep 256 operations: -fpeel-limit=256 makes them,
-# and 255 leaves one loop with one multiplication.
+# The 64 copies of `mixed` keep 256 operations: with 64 passes allowed,
+# -fpeel-limit=256 makes them, and 255 leaves one loop with one
+# multiplication.
 set(function mixed)
 set(x86_multiply "\timull\t")
 set(mips_multiply "\tmultu?\t")
 set(aarch64_multiply "\t(mul|madd) ")
 foreach(target x86 mips aarch64)
-    compile(${target}-mixed-256 -O3 -fno-unroll-loops -fpeel-limit=256 ${${target}})
+    compile(${target}-mixed-256 -O3 -fno-unroll-loops -fpeel-times=64
+            -fpeel-limit=256 ${${target}})
     expect_count(${target}-mixed-256 "${${target}_multiply}" 64)
-    compile(${target}-mixed-255 -O3 -fno-unroll-loops -fpeel-limit=255 ${${target}})
+    compile(${target}-mixed-255 -O3 -fno-unroll-loops -fpeel-times=64
+            -fpeel-limit=255 ${${target}})
     expect_count(${target}-mixed-255 "${${target}_multiply}" 1)
+endforeach()
+
+# `seventeen` makes one pass more than the default -fpeel-times allows and
+# stays one loop; -fpeel-times=17 makes its copies, which keep 68
+# operations, so -fpeel-limit=67 still leaves the loop.
+set(function seventeen)
+foreach(target x86 mips aarch64)
+    compile(${target}-seventeen -O2 -fno-unroll-loops ${${target}})
+    expect_count(${target}-seventeen "${${target}_multiply}" 1)
+    compile(${target}-seventeen-times -O2 -fpeel-times=17 ${${target}})
+    expect_count(${target}-seventeen-times "${${target}_multiply}" 17)
+    compile(${target}-seventeen-limit -O2 -fno-unroll-loops -fpeel-times=17
+            -fpeel-limit=67 ${${target}})
+    expect_count(${target}-seventeen-limit "${${target}_multiply}" 1)
 endforeach()

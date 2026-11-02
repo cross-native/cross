@@ -6073,7 +6073,7 @@ if(BUILD_TESTING)
     # Complete peeling of loops with a constant trip count, or bounded by
     # the extent of an array they search, on x86-64, MIPS, and AArch64.
     foreach(peel_mode O0 O1-peel-loops O2 O3 Os O2-no-peel-loops O2-peel-limit
-                      O2-no-loop-bounds)
+                      O2-peel-times O2-no-loop-bounds)
         string(REGEX MATCH "^O[0-9s]" peel_level "${peel_mode}")
         if(peel_mode STREQUAL "O1-peel-loops")
             set(peel_flags "-O1;-fpeel-loops;-fpeel-limit=96")
@@ -6082,7 +6082,9 @@ if(BUILD_TESTING)
         elseif(peel_mode STREQUAL "O2-no-loop-bounds")
             set(peel_flags "-O2;-fno-loop-bounds-from-extents")
         elseif(peel_mode STREQUAL "O2-peel-limit")
-            set(peel_flags "-O2;-fpeel-limit=4096")
+            set(peel_flags "-O2;-fpeel-limit=4096;-fpeel-times=4096")
+        elseif(peel_mode STREQUAL "O2-peel-times")
+            set(peel_flags "-O2;-fpeel-times=17")
         else()
             set(peel_flags "-${peel_mode}")
         endif()
@@ -6097,10 +6099,12 @@ if(BUILD_TESTING)
         set_tests_properties(cross_runtime_loop_peeling_${peel_mode} PROPERTIES
             LABELS "check.runtime;arch.x86_64;backend.native;middle;feature.optimization;opt.${peel_level}")
     endforeach()
-    foreach(peel_mode O2 O3 O2-no-peel-loops O2-no-loop-bounds)
+    foreach(peel_mode O2 O3 O2-no-peel-loops O2-peel-times O2-no-loop-bounds)
         string(REGEX MATCH "^O[0-9s]" peel_level "${peel_mode}")
         if(peel_mode STREQUAL "O2-no-peel-loops")
             set(peel_flags "-O2;-fno-peel-loops")
+        elseif(peel_mode STREQUAL "O2-peel-times")
+            set(peel_flags "-O2;-fpeel-times=17")
         elseif(peel_mode STREQUAL "O2-no-loop-bounds")
             set(peel_flags "-O2;-fno-loop-bounds-from-extents")
         else()
@@ -6118,17 +6122,22 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.mips;backend.native;middle;feature.optimization;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${peel_level}"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endforeach()
-    foreach(peel_level O2 O3)
-        add_test(NAME cross_runtime_loop_peeling_aarch64_${peel_level}
+    foreach(peel_mode O2 O3 O2-peel-times)
+        string(REGEX MATCH "^O[0-9s]" peel_level "${peel_mode}")
+        set(peel_flags "-fno-eval-calls")
+        if(peel_mode STREQUAL "O2-peel-times")
+            set(peel_flags "-fno-eval-calls -fpeel-times=17")
+        endif()
+        add_test(NAME cross_runtime_loop_peeling_aarch64_${peel_mode}
             COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>
                 -DAS=$<TARGET_FILE:cross_as>
                 -DLD=$<TARGET_FILE:cross_ld>
                 -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/loop_peeling.x
-                -DOPT_LEVEL=-${peel_level} -DFLAGS=-fno-eval-calls
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-loop-peeling-aarch64-${peel_level}
+                -DOPT_LEVEL=-${peel_level} "-DFLAGS=${peel_flags}"
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-loop-peeling-aarch64-${peel_mode}
                 -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
-        set_tests_properties(cross_runtime_loop_peeling_aarch64_${peel_level} PROPERTIES
+        set_tests_properties(cross_runtime_loop_peeling_aarch64_${peel_mode} PROPERTIES
             LABELS "check.runtime;arch.aarch64;backend.native;middle;feature.optimization;endian.little;opt.${peel_level}")
     endforeach()
     add_test(NAME cross_loop_peeling_codegen

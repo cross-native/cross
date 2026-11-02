@@ -212,6 +212,17 @@ int main() {
                 "direct optimization controls are gated by O0") &&
          ok;
 
+    const auto peel_o2 = parse({"cc", "-O2"});
+    const auto peel_o3 = parse({"cc", "-O3"});
+    const auto peel_times = parse({"cc", "-fpeel-times=17", "-O3"});
+    ok = expect(peel_o2 && peel_o3 && peel_times &&
+                    peel_o2->peel_limit == 72 && peel_o2->peel_times == 16 &&
+                    peel_o3->peel_limit == 192 && peel_o3->peel_times == 16 &&
+                    peel_times->peel_limit == 192 &&
+                    peel_times->peel_times == 17,
+                "peeling presets or an explicit -fpeel-times did not resolve") &&
+         ok;
+
     for (const auto* level : {"-O0", "-Og", "-O1", "-O2", "-O3", "-Os", "-Oz"}) {
         const auto preset = parse({"cc", level});
         const bool enabled = std::string(level) != "-O0" && std::string(level) != "-Og";

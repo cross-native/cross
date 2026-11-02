@@ -7,8 +7,9 @@
 // read after the loop, branches, calls, and volatile accesses in the body,
 // nested and triangular loops, loops over constant tables, whose entries
 // fold in each copy, next to writable ones, whose loads stay, floating
-// bodies, and loops left in place because they have a second exit or too
-// many iterations, or because their copies would keep too many operations.
+// bodies, and loops left in place because they have a second exit, make
+// more passes than -fpeel-times allows, or have copies that would keep too
+// many operations.
 // Searches whose exit test reads memory are peeled to the extent of the
 // array they index, with each pass keeping its test, and keep their results
 // when the inputs stop them at any pass, the last one included. test_entry
@@ -231,6 +232,13 @@ static const u16 primes[8] = {2u16, 3u16, 5u16, 7u16, 11u16, 13u16, 17u16, 19u16
 [[noinline]] global u32 mixing(in u32 factor) {
     u32 total = 1u32;
     for (u32 i = 0u32; i < 64u32; ++i) total = (total ^ table[i & 7u32]) * factor + i;
+    return total;
+}
+
+// Seventeen passes, one more than the default -fpeel-times allows.
+[[noinline]] global u32 seventeen(in u32 factor) {
+    u32 total = 1u32;
+    for (u32 i = 0u32; i < 17u32; ++i) total = (total ^ table[i & 7u32]) * factor + i;
     return total;
 }
 
@@ -463,6 +471,9 @@ global u32 test_entry() {
     expected = 1u32;
     for (u32 i = 0u32; i < opaque(64u32); ++i) expected = (expected ^ table[i & 7u32]) * 3u32 + i;
     if ($::runtime(mixing(3u32)) != expected) return 24u32;
+    expected = 1u32;
+    for (u32 i = 0u32; i < opaque(17u32); ++i) expected = (expected ^ table[i & 7u32]) * 5u32 + i;
+    if ($::runtime(seventeen(5u32)) != expected) return 28u32;
     // (2x + y / 2 + 3z + 4, -3x / 2 + y + z / 4 + 60) at x, y = -8 and 8.
     const f32 near[8] = {-16.0f32, 64.0f32, 16.0f32, 40.0f32,
                          24.0f32, 56.0f32, -8.0f32, 80.0f32};
