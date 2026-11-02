@@ -78,6 +78,26 @@ std::optional<OperandType> operand_type(std::string_view name) {
           std::tuple{std::string_view{"q"}, Id::Q, 128U}}) {
         if (name == spelling) return reg(type, "simd", bits, true);
     }
+    // Vector registers by arrangement and lists of one, which no built-in
+    // takes.
+    for (std::size_t index = 0; index < vector_arrangements.size(); ++index) {
+        const auto& arrangement = vector_arrangements[index];
+        if (name == "v" + std::string(arrangement)) {
+            return reg(static_cast<Id>(static_cast<unsigned>(Id::V8B) + index), "simd", 0, false);
+        }
+        if (name == "list_v" + std::string(arrangement)) {
+            return reg(static_cast<Id>(static_cast<unsigned>(Id::ListV8B) + index), "simd", 0, false);
+        }
+    }
+    // Lanes: the field value is the index times 32 plus the register.
+    for (const auto& [spelling, type, lanes] :
+         {std::tuple{std::string_view{"lane_b"}, Id::LaneB, 16}, std::tuple{std::string_view{"lane_h"}, Id::LaneH, 8},
+          std::tuple{std::string_view{"lane_s"}, Id::LaneS, 4}, std::tuple{std::string_view{"lane_d"}, Id::LaneD, 2}}) {
+        if (name != spelling) continue;
+        auto result = reg(type, "simd", 0, false);
+        result.maximum = lanes * 32 - 1;
+        return result;
+    }
     // Immediates whose field value is not the value itself, which no
     // built-in takes: field values from 0 to `maximum`.
     const auto encoded = [](Id type, std::int64_t maximum) {

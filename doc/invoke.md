@@ -530,7 +530,9 @@ For an AArch64 target `as` reads the A64 syntax of GNU as and LLVM MC: `//`
 comments, and `#` comments only at the start of a line; `#` before an
 immediate, which may be left out; registers in either case, with `fp` and
 `lr` for `x29` and `x30`; memory operands `[base, offset]`, `[base, offset]!`,
-`[base], offset`, and `[base, index, extend #amount]`; and the relocation
+`[base], offset`, and `[base, index, extend #amount]`; vector registers by
+arrangement (`v0.4s`), their lanes (`v0.s[1]`), and lists of one register
+(`{v0.4s}`); and the relocation
 operators, written before a symbol as in `adrp x0, :got:name` and `ldr x0,
 [x0, :got_lo12:name]`: `:lo12:`, `:pg_hi21:`, `:pg_hi21_nc:`, `:got:`,
 `:got_lo12:`, the TLS operators (`:tprel_hi12:`, `:tprel_lo12:`,
@@ -547,7 +549,11 @@ extract, shifts, multiply and divide, conditional select and compare, and the
 literals, unprivileged, exclusive, and acquire-release forms and the `lse`
 atomics, the branches, `adr` and `adrp`, exception generation, hints,
 barriers, `mrs` and `msr`, and scalar floating point, with half precision
-under `fp16`; and the aliases of GNU as, among them `mov`, `cmp`, `cmn`,
+under `fp16`; Advanced SIMD (`simd`) integer and floating arithmetic,
+logic, comparisons, and shifts of vectors, conversions, `xtn`, `uxtl`, and
+`sxtl`, `dup`, `ins`, and `umov`, the reductions `addv`, `addp`, `umaxp`, and
+`faddp`, `movi` and `fmov` immediates, and `ld1` and `st1` of one register;
+and the aliases of GNU as, among them `mov`, `cmp`, `cmn`,
 `tst`, `neg`, `mvn`, `lsl`, `lsr`, `asr`, and `ror` by an immediate, `mul`,
 `sxtb` to `uxth`, `cset`, `cinc`, and the bit-field extracts and inserts.
 `.arch NAME`, `.cpu NAME` (each with `+FEATURE` and `+noFEATURE`), and
@@ -565,7 +571,7 @@ signed TLS move relocation (`:tprel_g2:`, `:tprel_g1:`, `:tprel_g0:`,
 written as a `movn`. Unlike GNU as and LLVM MC, `as` takes `:lo12:` and the
 unsigned `:abs_g` operators of constants, and `movz` immediates that only
 layout settles; `prfm` with an unscaled offset becomes `prfum` as in GNU as.
-Advanced SIMD, SVE, pointer authentication, `sys` and its aliases (`dc`,
+Other Advanced SIMD instructions, SVE, pointer authentication, `sys` and its aliases (`dc`,
 `ic`, `tlbi`, `at`), `ldr REG, =value` and literal pools (`.ltorg`, `.pool`),
 `.req`, `.tlsdesccall`, `.variant_pcs`, and big-endian and ILP32 objects are
 not available.

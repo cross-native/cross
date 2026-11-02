@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -36,6 +37,30 @@ enum class OperandTypeId : std::uint16_t {
     S,
     D,
     Q,
+    // Vector registers by arrangement, such as v0.4s.
+    V8B,
+    V16B,
+    V4H,
+    V8H,
+    V2S,
+    V4S,
+    V1D,
+    V2D,
+    // A lane of a vector register, such as v0.s[1]: its index times 32 plus
+    // the register's number.
+    LaneB,
+    LaneH,
+    LaneS,
+    LaneD,
+    // A list of one vector register, such as {v0.4s}.
+    ListV8B,
+    ListV16B,
+    ListV4H,
+    ListV8H,
+    ListV2S,
+    ListV4S,
+    ListV1D,
+    ListV2D,
     Immediate,
     // Encoded immediates.
     Bitmask32,
@@ -84,6 +109,11 @@ enum class OperandTypeId : std::uint16_t {
     Adr21,
     Page21,
 };
+
+// The vector arrangements in the order of the V8B..V2D and ListV8B..ListV2D
+// operand types.
+inline constexpr std::array<std::string_view, 8> vector_arrangements{
+    "8b", "16b", "4h", "8h", "2s", "4s", "1d", "2d"};
 
 // The operand type that AArch64 instruction entries name `name`.
 [[nodiscard]] std::optional<OperandType> operand_type(std::string_view name);

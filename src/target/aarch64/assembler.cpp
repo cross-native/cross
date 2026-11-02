@@ -54,16 +54,32 @@ bool blank(char c) { return c == ' ' || c == '\t' || c == '\r'; }
 // ---------------------------------------------------------------------------
 // Registers and named operand values
 
-enum class RegisterKind : std::uint8_t { X, W, Sp, Wsp, Xzr, Wzr, B, H, S, D, Q };
+enum class RegisterKind : std::uint8_t { X, W, Sp, Wsp, Xzr, Wzr, B, H, S, D, Q, V };
 
 struct Register {
     RegisterKind kind{};
     unsigned number{};
+    // For a vector register, its index in vector_arrangements.
+    unsigned arrangement{};
     friend bool operator==(Register, Register) = default;
 };
 
+// The number of a SIMD and floating-point register v0-v31 spelled after
+// its view letter, as in "17" of "v17".
+std::optional<unsigned> simd_number(std::string_view digits) {
+    unsigned value{};
+    const auto* end = digits.data() + digits.size();
+    const auto parsed = std::from_chars(digits.data(), end, value);
+    if (digits.empty() || parsed.ec != std::errc{} || parsed.ptr != end || value > 31 ||
+        (digits.size() > 1 && digits[0] == '0')) {
+        return std::nullopt;
+    }
+    return value;
+}
+
 // The register `text` names, in any case: x0-x30, w0-w30, sp, wsp, xzr,
-// wzr, fp (x29), lr (x30), and b0-b31, h0-h31, s0-s31, d0-d31, q0-q31.
+// wzr, fp (x29), lr (x30), b0-b31, h0-h31, s0-s31, d0-d31, q0-q31, and the
+// vector registers v0-v31 with an arrangement, such as v0.4s.
 std::optional<Register> parse_register(std::string_view text) {
     const auto name = lower(text);
     if (name == "sp") return Register{RegisterKind::Sp, 31};
@@ -72,6 +88,14 @@ std::optional<Register> parse_register(std::string_view text) {
     if (name == "wzr") return Register{RegisterKind::Wzr, 31};
     if (name == "fp") return Register{RegisterKind::X, 29};
     if (name == "lr") return Register{RegisterKind::X, 30};
+    if (const auto dot = name.find('.'); name.starts_with('v') && dot != std::string::npos) {
+        const auto number = simd_number(std::string_view(name).substr(1, dot - 1));
+        const auto arrangement = std::find(vector_arrangements.begin(), vector_arrangements.end(),
+                                           std::string_view(name).substr(dot + 1));
+        if (!number || arrangement == vector_arrangements.end()) return std::nullopt;
+        return Register{RegisterKind::V, *number,
+                        static_cast<unsigned>(arrangement - vector_arrangements.begin())};
+    }
     if (name.size() < 2 || name.size() > 3) return std::nullopt;
     RegisterKind kind{};
     unsigned limit = 31;
@@ -95,8 +119,9 @@ std::optional<Register> parse_register(std::string_view text) {
     return Register{kind, value};
 }
 
-bool register_fits(OperandTypeId type, RegisterKind kind) {
+bool register_fits(OperandTypeId type, Register reg) {
     using Id = OperandTypeId;
+    const auto kind = reg.kind;
     switch (type) {
     case Id::X: return kind == RegisterKind::X || kind == RegisterKind::Xzr;
     case Id::W: return kind == RegisterKind::W || kind == RegisterKind::Wzr;
@@ -107,11 +132,29 @@ bool register_fits(OperandTypeId type, RegisterKind kind) {
     case Id::S: return kind == RegisterKind::S;
     case Id::D: return kind == RegisterKind::D;
     case Id::Q: return kind == RegisterKind::Q;
+    case Id::V8B:
+    case Id::V16B:
+    case Id::V4H:
+    case Id::V8H:
+    case Id::V2S:
+    case Id::V4S:
+    case Id::V1D:
+    case Id::V2D:
+        return kind == RegisterKind::V &&
+               reg.arrangement == static_cast<unsigned>(type) - static_cast<unsigned>(Id::V8B);
     default: return false;
     }
 }
 
-std::string_view register_expectation(OperandTypeId type) {
+// The arrangement of a vector register or list type.
+std::string_view arrangement_of(OperandTypeId type) {
+    const auto first = static_cast<unsigned>(type) >= static_cast<unsigned>(OperandTypeId::ListV8B)
+                           ? OperandTypeId::ListV8B
+                           : OperandTypeId::V8B;
+    return vector_arrangements[static_cast<unsigned>(type) - static_cast<unsigned>(first)];
+}
+
+std::string register_expectation(OperandTypeId type) {
     using Id = OperandTypeId;
     switch (type) {
     case Id::X: return "a 64-bit general register, x0-x30 or xzr";
@@ -123,8 +166,50 @@ std::string_view register_expectation(OperandTypeId type) {
     case Id::S: return "a 32-bit SIMD and floating-point register, s0-s31";
     case Id::D: return "a 64-bit SIMD and floating-point register, d0-d31";
     case Id::Q: return "a 128-bit SIMD and floating-point register, q0-q31";
+    case Id::V8B:
+    case Id::V16B:
+    case Id::V4H:
+    case Id::V8H:
+    case Id::V2S:
+    case Id::V4S:
+    case Id::V1D:
+    case Id::V2D:
+        return "a vector register such as v0." + std::string(arrangement_of(type));
     default: return "a register";
     }
+}
+
+// A lane of a vector register, `vN.T[INDEX]` with T one of b, h, s, d.
+struct Lane {
+    char element{};
+    unsigned number{};
+    unsigned index{};
+};
+
+std::optional<Lane> parse_lane(std::string_view text) {
+    const auto name = lower(text);
+    const auto dot = name.find('.');
+    const auto open = name.find('[');
+    if (!name.starts_with('v') || dot == std::string::npos || open != dot + 2 ||
+        !name.ends_with(']') || std::string_view("bhsd").find(name[dot + 1]) == std::string_view::npos) {
+        return std::nullopt;
+    }
+    const auto number = simd_number(std::string_view(name).substr(1, dot - 1));
+    unsigned index{};
+    const auto digits = std::string_view(name).substr(open + 1, name.size() - open - 2);
+    const auto* end = digits.data() + digits.size();
+    const auto parsed = std::from_chars(digits.data(), end, index);
+    if (!number || digits.empty() || parsed.ec != std::errc{} || parsed.ptr != end) return std::nullopt;
+    return Lane{name[dot + 1], *number, index};
+}
+
+// The register of a list of one vector register, `{vN.T}`.
+std::optional<Register> parse_list(std::string_view text) {
+    if (text.size() < 2 || text.front() != '{' || text.back() != '}') return std::nullopt;
+    text = text.substr(1, text.size() - 2);
+    while (!text.empty() && (text.front() == ' ' || text.front() == '\t')) text.remove_prefix(1);
+    while (!text.empty() && (text.back() == ' ' || text.back() == '\t')) text.remove_suffix(1);
+    return parse_register(text);
 }
 
 struct Named {
@@ -1112,10 +1197,50 @@ Outcome Aarch64Target::parse_operand(Assembler& as, const Cursor& cursor,
     case Id::S:
     case Id::D:
     case Id::Q:
-        if (!reg || !register_fits(id, reg->kind)) {
-            return mismatch("expected " + std::string(register_expectation(id)));
-        }
+    case Id::V8B:
+    case Id::V16B:
+    case Id::V4H:
+    case Id::V8H:
+    case Id::V2S:
+    case Id::V4S:
+    case Id::V1D:
+    case Id::V2D:
+        if (!reg || !register_fits(id, *reg)) return mismatch("expected " + register_expectation(id));
         return parsed(reg->number);
+    case Id::ListV8B:
+    case Id::ListV16B:
+    case Id::ListV4H:
+    case Id::ListV8H:
+    case Id::ListV2S:
+    case Id::ListV4S:
+    case Id::ListV1D:
+    case Id::ListV2D: {
+        const auto arrangement = arrangement_of(id);
+        const auto listed = parse_list(text);
+        if (!listed || listed->kind != RegisterKind::V ||
+            vector_arrangements[listed->arrangement] != arrangement) {
+            return mismatch("expected a list of one vector register such as {v0." +
+                            std::string(arrangement) + "}");
+        }
+        return parsed(listed->number);
+    }
+    case Id::LaneB:
+    case Id::LaneH:
+    case Id::LaneS:
+    case Id::LaneD: {
+        const char element = "bhsd"[static_cast<unsigned>(id) - static_cast<unsigned>(Id::LaneB)];
+        const auto lane = parse_lane(text);
+        if (!lane || lane->element != element) {
+            return mismatch(std::string("expected a lane of a vector register such as v0.") + element +
+                            "[0]");
+        }
+        const auto lanes = static_cast<unsigned>(operand.type.maximum + 1) / 32U;
+        if (lane->index >= lanes) {
+            return misfit(value.location, "lane index " + std::to_string(lane->index) +
+                                              " is out of range [0, " + std::to_string(lanes - 1) + "]");
+        }
+        return parsed(static_cast<std::int64_t>(lane->index * 32U + lane->number));
+    }
     case Id::Condition:
     case Id::InvertedCondition: {
         const auto condition = find_named(conditions, text);
@@ -1242,8 +1367,8 @@ Outcome Aarch64Target::parse_operand(Assembler& as, const Cursor& cursor,
         break;
     }
     // Immediates and labels.
-    if (reg || text.empty() || text.front() == '[' || !modifier_keyword(text).empty() ||
-        find_named(conditions, text)) {
+    if (reg || text.empty() || text.front() == '[' || text.front() == '{' || parse_lane(text) ||
+        !modifier_keyword(text).empty() || find_named(conditions, text)) {
         return mismatch(operand.type.kind == OperandKind::Label ? "expected a label"
                                                                 : "expected an immediate");
     }
@@ -1465,7 +1590,7 @@ Outcome Aarch64Target::parse_memory(Assembler& as, const Cursor& cursor,
     const auto& parts = memory->parts;
     const auto text_of = [&](Item part) { return source.substr(part.begin, part.end - part.begin); };
     const auto base = parse_register(text_of(parts[0]));
-    if (!base || !register_fits(Id::XSp, base->kind)) {
+    if (!base || !register_fits(Id::XSp, *base)) {
         return mismatch("expected x0-x30 or sp as the base register");
     }
     value.base = base->number;
@@ -1492,8 +1617,8 @@ Outcome Aarch64Target::parse_memory(Assembler& as, const Cursor& cursor,
             return mismatch("expected a register offset such as [x0, x1, lsl #3]");
         }
         const auto index = parse_register(text_of(parts[1]));
-        const bool x = index && register_fits(Id::X, index->kind);
-        const bool w = index && register_fits(Id::W, index->kind);
+        const bool x = index && register_fits(Id::X, *index);
+        const bool w = index && register_fits(Id::W, *index);
         if (!x && !w) return mismatch("expected an index register such as [x0, x1]", parts[1].begin);
         unsigned option = 3;  // lsl
         std::optional<std::int64_t> amount;

@@ -994,3 +994,351 @@
 	ucvtf d0, x1, #64 // ucvtf/d-x-fixed
 	ucvtf h0, x1, #64 // ucvtf/h-x-fixed
 	fjcvtzs w2, d3 // fjcvtzs
+	add v1.8b, v18.8b, v31.8b // add/v8b
+	add v1.16b, v18.16b, v31.16b // add/v16b
+	add v1.4h, v18.4h, v31.4h // add/v4h
+	add v1.8h, v18.8h, v31.8h // add/v8h
+	add v1.2s, v18.2s, v31.2s // add/v2s
+	add v1.4s, v18.4s, v31.4s // add/v4s
+	add v1.2d, v18.2d, v31.2d // add/v2d
+	sub v1.8b, v18.8b, v31.8b // sub/v8b
+	sub v1.16b, v18.16b, v31.16b // sub/v16b
+	sub v1.4h, v18.4h, v31.4h // sub/v4h
+	sub v1.8h, v18.8h, v31.8h // sub/v8h
+	sub v1.2s, v18.2s, v31.2s // sub/v2s
+	sub v1.4s, v18.4s, v31.4s // sub/v4s
+	sub v1.2d, v18.2d, v31.2d // sub/v2d
+	mul v1.8b, v18.8b, v31.8b // mul/v8b
+	mul v1.16b, v18.16b, v31.16b // mul/v16b
+	mul v1.4h, v18.4h, v31.4h // mul/v4h
+	mul v1.8h, v18.8h, v31.8h // mul/v8h
+	mul v1.2s, v18.2s, v31.2s // mul/v2s
+	mul v1.4s, v18.4s, v31.4s // mul/v4s
+	cmeq v1.8b, v18.8b, v31.8b // cmeq/v8b
+	cmeq v1.16b, v18.16b, v31.16b // cmeq/v16b
+	cmeq v1.4h, v18.4h, v31.4h // cmeq/v4h
+	cmeq v1.8h, v18.8h, v31.8h // cmeq/v8h
+	cmeq v1.2s, v18.2s, v31.2s // cmeq/v2s
+	cmeq v1.4s, v18.4s, v31.4s // cmeq/v4s
+	cmeq v1.2d, v18.2d, v31.2d // cmeq/v2d
+	cmgt v1.8b, v18.8b, v31.8b // cmgt/v8b
+	cmgt v1.16b, v18.16b, v31.16b // cmgt/v16b
+	cmgt v1.4h, v18.4h, v31.4h // cmgt/v4h
+	cmgt v1.8h, v18.8h, v31.8h // cmgt/v8h
+	cmgt v1.2s, v18.2s, v31.2s // cmgt/v2s
+	cmgt v1.4s, v18.4s, v31.4s // cmgt/v4s
+	cmgt v1.2d, v18.2d, v31.2d // cmgt/v2d
+	cmge v1.8b, v18.8b, v31.8b // cmge/v8b
+	cmge v1.16b, v18.16b, v31.16b // cmge/v16b
+	cmge v1.4h, v18.4h, v31.4h // cmge/v4h
+	cmge v1.8h, v18.8h, v31.8h // cmge/v8h
+	cmge v1.2s, v18.2s, v31.2s // cmge/v2s
+	cmge v1.4s, v18.4s, v31.4s // cmge/v4s
+	cmge v1.2d, v18.2d, v31.2d // cmge/v2d
+	cmhi v1.8b, v18.8b, v31.8b // cmhi/v8b
+	cmhi v1.16b, v18.16b, v31.16b // cmhi/v16b
+	cmhi v1.4h, v18.4h, v31.4h // cmhi/v4h
+	cmhi v1.8h, v18.8h, v31.8h // cmhi/v8h
+	cmhi v1.2s, v18.2s, v31.2s // cmhi/v2s
+	cmhi v1.4s, v18.4s, v31.4s // cmhi/v4s
+	cmhi v1.2d, v18.2d, v31.2d // cmhi/v2d
+	cmhs v1.8b, v18.8b, v31.8b // cmhs/v8b
+	cmhs v1.16b, v18.16b, v31.16b // cmhs/v16b
+	cmhs v1.4h, v18.4h, v31.4h // cmhs/v4h
+	cmhs v1.8h, v18.8h, v31.8h // cmhs/v8h
+	cmhs v1.2s, v18.2s, v31.2s // cmhs/v2s
+	cmhs v1.4s, v18.4s, v31.4s // cmhs/v4s
+	cmhs v1.2d, v18.2d, v31.2d // cmhs/v2d
+	cmtst v1.8b, v18.8b, v31.8b // cmtst/v8b
+	cmtst v1.16b, v18.16b, v31.16b // cmtst/v16b
+	cmtst v1.4h, v18.4h, v31.4h // cmtst/v4h
+	cmtst v1.8h, v18.8h, v31.8h // cmtst/v8h
+	cmtst v1.2s, v18.2s, v31.2s // cmtst/v2s
+	cmtst v1.4s, v18.4s, v31.4s // cmtst/v4s
+	cmtst v1.2d, v18.2d, v31.2d // cmtst/v2d
+	sshl v1.8b, v18.8b, v31.8b // sshl/v8b
+	sshl v1.16b, v18.16b, v31.16b // sshl/v16b
+	sshl v1.4h, v18.4h, v31.4h // sshl/v4h
+	sshl v1.8h, v18.8h, v31.8h // sshl/v8h
+	sshl v1.2s, v18.2s, v31.2s // sshl/v2s
+	sshl v1.4s, v18.4s, v31.4s // sshl/v4s
+	sshl v1.2d, v18.2d, v31.2d // sshl/v2d
+	ushl v1.8b, v18.8b, v31.8b // ushl/v8b
+	ushl v1.16b, v18.16b, v31.16b // ushl/v16b
+	ushl v1.4h, v18.4h, v31.4h // ushl/v4h
+	ushl v1.8h, v18.8h, v31.8h // ushl/v8h
+	ushl v1.2s, v18.2s, v31.2s // ushl/v2s
+	ushl v1.4s, v18.4s, v31.4s // ushl/v4s
+	ushl v1.2d, v18.2d, v31.2d // ushl/v2d
+	addp v1.8b, v18.8b, v31.8b // addp/v8b
+	addp v1.16b, v18.16b, v31.16b // addp/v16b
+	addp v1.4h, v18.4h, v31.4h // addp/v4h
+	addp v1.8h, v18.8h, v31.8h // addp/v8h
+	addp v1.2s, v18.2s, v31.2s // addp/v2s
+	addp v1.4s, v18.4s, v31.4s // addp/v4s
+	addp v1.2d, v18.2d, v31.2d // addp/v2d
+	umaxp v1.8b, v18.8b, v31.8b // umaxp/v8b
+	umaxp v1.16b, v18.16b, v31.16b // umaxp/v16b
+	umaxp v1.4h, v18.4h, v31.4h // umaxp/v4h
+	umaxp v1.8h, v18.8h, v31.8h // umaxp/v8h
+	umaxp v1.2s, v18.2s, v31.2s // umaxp/v2s
+	umaxp v1.4s, v18.4s, v31.4s // umaxp/v4s
+	mla v1.8b, v18.8b, v31.8b // mla/v8b
+	mla v1.16b, v18.16b, v31.16b // mla/v16b
+	mla v1.4h, v18.4h, v31.4h // mla/v4h
+	mla v1.8h, v18.8h, v31.8h // mla/v8h
+	mla v1.2s, v18.2s, v31.2s // mla/v2s
+	mla v1.4s, v18.4s, v31.4s // mla/v4s
+	mls v1.8b, v18.8b, v31.8b // mls/v8b
+	mls v1.16b, v18.16b, v31.16b // mls/v16b
+	mls v1.4h, v18.4h, v31.4h // mls/v4h
+	mls v1.8h, v18.8h, v31.8h // mls/v8h
+	mls v1.2s, v18.2s, v31.2s // mls/v2s
+	mls v1.4s, v18.4s, v31.4s // mls/v4s
+	and v1.8b, v18.8b, v31.8b // and/v8b
+	and v1.16b, v18.16b, v31.16b // and/v16b
+	bic v1.8b, v18.8b, v31.8b // bic/v8b
+	bic v1.16b, v18.16b, v31.16b // bic/v16b
+	orr v1.8b, v18.8b, v31.8b // orr/v8b
+	orr v1.16b, v18.16b, v31.16b // orr/v16b
+	orn v1.8b, v18.8b, v31.8b // orn/v8b
+	orn v1.16b, v18.16b, v31.16b // orn/v16b
+	eor v1.8b, v18.8b, v31.8b // eor/v8b
+	eor v1.16b, v18.16b, v31.16b // eor/v16b
+	bsl v1.8b, v18.8b, v31.8b // bsl/v8b
+	bsl v1.16b, v18.16b, v31.16b // bsl/v16b
+	bit v1.8b, v18.8b, v31.8b // bit/v8b
+	bit v1.16b, v18.16b, v31.16b // bit/v16b
+	bif v1.8b, v18.8b, v31.8b // bif/v8b
+	bif v1.16b, v18.16b, v31.16b // bif/v16b
+	mov v1.8b, v18.8b // mov/v8b
+	mov v1.16b, v18.16b // mov/v16b
+	fadd v1.2s, v18.2s, v31.2s // fadd/v2s
+	fadd v1.4s, v18.4s, v31.4s // fadd/v4s
+	fadd v1.2d, v18.2d, v31.2d // fadd/v2d
+	fsub v1.2s, v18.2s, v31.2s // fsub/v2s
+	fsub v1.4s, v18.4s, v31.4s // fsub/v4s
+	fsub v1.2d, v18.2d, v31.2d // fsub/v2d
+	fmul v1.2s, v18.2s, v31.2s // fmul/v2s
+	fmul v1.4s, v18.4s, v31.4s // fmul/v4s
+	fmul v1.2d, v18.2d, v31.2d // fmul/v2d
+	fdiv v1.2s, v18.2s, v31.2s // fdiv/v2s
+	fdiv v1.4s, v18.4s, v31.4s // fdiv/v4s
+	fdiv v1.2d, v18.2d, v31.2d // fdiv/v2d
+	fcmeq v1.2s, v18.2s, v31.2s // fcmeq/v2s
+	fcmeq v1.4s, v18.4s, v31.4s // fcmeq/v4s
+	fcmeq v1.2d, v18.2d, v31.2d // fcmeq/v2d
+	fcmge v1.2s, v18.2s, v31.2s // fcmge/v2s
+	fcmge v1.4s, v18.4s, v31.4s // fcmge/v4s
+	fcmge v1.2d, v18.2d, v31.2d // fcmge/v2d
+	fcmgt v1.2s, v18.2s, v31.2s // fcmgt/v2s
+	fcmgt v1.4s, v18.4s, v31.4s // fcmgt/v4s
+	fcmgt v1.2d, v18.2d, v31.2d // fcmgt/v2d
+	fmla v1.2s, v18.2s, v31.2s // fmla/v2s
+	fmla v1.4s, v18.4s, v31.4s // fmla/v4s
+	fmla v1.2d, v18.2d, v31.2d // fmla/v2d
+	fmls v1.2s, v18.2s, v31.2s // fmls/v2s
+	fmls v1.4s, v18.4s, v31.4s // fmls/v4s
+	fmls v1.2d, v18.2d, v31.2d // fmls/v2d
+	fmaxnm v1.2s, v18.2s, v31.2s // fmaxnm/v2s
+	fmaxnm v1.4s, v18.4s, v31.4s // fmaxnm/v4s
+	fmaxnm v1.2d, v18.2d, v31.2d // fmaxnm/v2d
+	fminnm v1.2s, v18.2s, v31.2s // fminnm/v2s
+	fminnm v1.4s, v18.4s, v31.4s // fminnm/v4s
+	fminnm v1.2d, v18.2d, v31.2d // fminnm/v2d
+	faddp v1.2s, v18.2s, v31.2s // faddp/v2s
+	faddp v1.4s, v18.4s, v31.4s // faddp/v4s
+	faddp v1.2d, v18.2d, v31.2d // faddp/v2d
+	neg v1.8b, v18.8b // neg/v8b
+	neg v1.16b, v18.16b // neg/v16b
+	neg v1.4h, v18.4h // neg/v4h
+	neg v1.8h, v18.8h // neg/v8h
+	neg v1.2s, v18.2s // neg/v2s
+	neg v1.4s, v18.4s // neg/v4s
+	neg v1.2d, v18.2d // neg/v2d
+	abs v1.8b, v18.8b // abs/v8b
+	abs v1.16b, v18.16b // abs/v16b
+	abs v1.4h, v18.4h // abs/v4h
+	abs v1.8h, v18.8h // abs/v8h
+	abs v1.2s, v18.2s // abs/v2s
+	abs v1.4s, v18.4s // abs/v4s
+	abs v1.2d, v18.2d // abs/v2d
+	cmgt v1.8b, v18.8b, #0 // cmgt/v8b-zero
+	cmgt v1.16b, v18.16b, #0 // cmgt/v16b-zero
+	cmgt v1.4h, v18.4h, #0 // cmgt/v4h-zero
+	cmgt v1.8h, v18.8h, #0 // cmgt/v8h-zero
+	cmgt v1.2s, v18.2s, #0 // cmgt/v2s-zero
+	cmgt v1.4s, v18.4s, #0 // cmgt/v4s-zero
+	cmgt v1.2d, v18.2d, #0 // cmgt/v2d-zero
+	cmeq v1.8b, v18.8b, #0 // cmeq/v8b-zero
+	cmeq v1.16b, v18.16b, #0 // cmeq/v16b-zero
+	cmeq v1.4h, v18.4h, #0 // cmeq/v4h-zero
+	cmeq v1.8h, v18.8h, #0 // cmeq/v8h-zero
+	cmeq v1.2s, v18.2s, #0 // cmeq/v2s-zero
+	cmeq v1.4s, v18.4s, #0 // cmeq/v4s-zero
+	cmeq v1.2d, v18.2d, #0 // cmeq/v2d-zero
+	cmlt v1.8b, v18.8b, #0 // cmlt/v8b-zero
+	cmlt v1.16b, v18.16b, #0 // cmlt/v16b-zero
+	cmlt v1.4h, v18.4h, #0 // cmlt/v4h-zero
+	cmlt v1.8h, v18.8h, #0 // cmlt/v8h-zero
+	cmlt v1.2s, v18.2s, #0 // cmlt/v2s-zero
+	cmlt v1.4s, v18.4s, #0 // cmlt/v4s-zero
+	cmlt v1.2d, v18.2d, #0 // cmlt/v2d-zero
+	cmge v1.8b, v18.8b, #0 // cmge/v8b-zero
+	cmge v1.16b, v18.16b, #0 // cmge/v16b-zero
+	cmge v1.4h, v18.4h, #0 // cmge/v4h-zero
+	cmge v1.8h, v18.8h, #0 // cmge/v8h-zero
+	cmge v1.2s, v18.2s, #0 // cmge/v2s-zero
+	cmge v1.4s, v18.4s, #0 // cmge/v4s-zero
+	cmge v1.2d, v18.2d, #0 // cmge/v2d-zero
+	cmle v1.8b, v18.8b, #0 // cmle/v8b-zero
+	cmle v1.16b, v18.16b, #0 // cmle/v16b-zero
+	cmle v1.4h, v18.4h, #0 // cmle/v4h-zero
+	cmle v1.8h, v18.8h, #0 // cmle/v8h-zero
+	cmle v1.2s, v18.2s, #0 // cmle/v2s-zero
+	cmle v1.4s, v18.4s, #0 // cmle/v4s-zero
+	cmle v1.2d, v18.2d, #0 // cmle/v2d-zero
+	not v1.8b, v18.8b // not/v8b
+	not v1.16b, v18.16b // not/v16b
+	fneg v1.2s, v18.2s // fneg/v2s
+	fneg v1.4s, v18.4s // fneg/v4s
+	fneg v1.2d, v18.2d // fneg/v2d
+	fabs v1.2s, v18.2s // fabs/v2s
+	fabs v1.4s, v18.4s // fabs/v4s
+	fabs v1.2d, v18.2d // fabs/v2d
+	fsqrt v1.2s, v18.2s // fsqrt/v2s
+	fsqrt v1.4s, v18.4s // fsqrt/v4s
+	fsqrt v1.2d, v18.2d // fsqrt/v2d
+	scvtf v1.2s, v18.2s // scvtf/v2s
+	scvtf v1.4s, v18.4s // scvtf/v4s
+	scvtf v1.2d, v18.2d // scvtf/v2d
+	ucvtf v1.2s, v18.2s // ucvtf/v2s
+	ucvtf v1.4s, v18.4s // ucvtf/v4s
+	ucvtf v1.2d, v18.2d // ucvtf/v2d
+	fcvtzs v1.2s, v18.2s // fcvtzs/v2s
+	fcvtzs v1.4s, v18.4s // fcvtzs/v4s
+	fcvtzs v1.2d, v18.2d // fcvtzs/v2d
+	fcvtzu v1.2s, v18.2s // fcvtzu/v2s
+	fcvtzu v1.4s, v18.4s // fcvtzu/v4s
+	fcvtzu v1.2d, v18.2d // fcvtzu/v2d
+	fcmeq v1.2s, v18.2s, #0.0 // fcmeq/v2s-zero
+	fcmeq v1.4s, v18.4s, #0.0 // fcmeq/v4s-zero
+	fcmeq v1.2d, v18.2d, #0.0 // fcmeq/v2d-zero
+	fcmgt v1.2s, v18.2s, #0.0 // fcmgt/v2s-zero
+	fcmgt v1.4s, v18.4s, #0.0 // fcmgt/v4s-zero
+	fcmgt v1.2d, v18.2d, #0.0 // fcmgt/v2d-zero
+	fcmge v1.2s, v18.2s, #0.0 // fcmge/v2s-zero
+	fcmge v1.4s, v18.4s, #0.0 // fcmge/v4s-zero
+	fcmge v1.2d, v18.2d, #0.0 // fcmge/v2d-zero
+	fcmle v1.2s, v18.2s, #0.0 // fcmle/v2s-zero
+	fcmle v1.4s, v18.4s, #0.0 // fcmle/v4s-zero
+	fcmle v1.2d, v18.2d, #0.0 // fcmle/v2d-zero
+	fcmlt v1.2s, v18.2s, #0.0 // fcmlt/v2s-zero
+	fcmlt v1.4s, v18.4s, #0.0 // fcmlt/v4s-zero
+	fcmlt v1.2d, v18.2d, #0.0 // fcmlt/v2d-zero
+	fcvtl v1.2d, v18.2s // fcvtl/v2d-v2s
+	fcvtl2 v1.2d, v18.4s // fcvtl2/v2d-v4s
+	fcvtn v1.2s, v18.2d // fcvtn/v2s-v2d
+	fcvtn2 v1.4s, v18.2d // fcvtn2/v4s-v2d
+	xtn v1.8b, v18.8h // xtn/v8b-v8h
+	xtn v1.4h, v18.4s // xtn/v4h-v4s
+	xtn v1.2s, v18.2d // xtn/v2s-v2d
+	xtn2 v1.16b, v18.8h // xtn2/v16b-v8h
+	xtn2 v1.8h, v18.4s // xtn2/v8h-v4s
+	xtn2 v1.4s, v18.2d // xtn2/v4s-v2d
+	uxtl v1.8h, v18.8b // uxtl/v8h-v8b
+	uxtl v1.4s, v18.4h // uxtl/v4s-v4h
+	uxtl v1.2d, v18.2s // uxtl/v2d-v2s
+	uxtl2 v1.8h, v18.16b // uxtl2/v8h-v16b
+	uxtl2 v1.4s, v18.8h // uxtl2/v4s-v8h
+	uxtl2 v1.2d, v18.4s // uxtl2/v2d-v4s
+	sxtl v1.8h, v18.8b // sxtl/v8h-v8b
+	sxtl v1.4s, v18.4h // sxtl/v4s-v4h
+	sxtl v1.2d, v18.2s // sxtl/v2d-v2s
+	sxtl2 v1.8h, v18.16b // sxtl2/v8h-v16b
+	sxtl2 v1.4s, v18.8h // sxtl2/v4s-v8h
+	sxtl2 v1.2d, v18.4s // sxtl2/v2d-v4s
+	shl v1.8b, v18.8b, #5 // shl/v8b
+	shl v1.16b, v18.16b, #5 // shl/v16b
+	shl v1.4h, v18.4h, #13 // shl/v4h
+	shl v1.8h, v18.8h, #13 // shl/v8h
+	shl v1.2s, v18.2s, #29 // shl/v2s
+	shl v1.4s, v18.4s, #29 // shl/v4s
+	shl v1.2d, v18.2d, #61 // shl/v2d
+	sshr v1.8b, v18.8b, #6 // sshr/v8b
+	sshr v1.16b, v18.16b, #6 // sshr/v16b
+	sshr v1.4h, v18.4h, #14 // sshr/v4h
+	sshr v1.8h, v18.8h, #14 // sshr/v8h
+	sshr v1.2s, v18.2s, #30 // sshr/v2s
+	sshr v1.4s, v18.4s, #30 // sshr/v4s
+	sshr v1.2d, v18.2d, #62 // sshr/v2d
+	ushr v1.8b, v18.8b, #6 // ushr/v8b
+	ushr v1.16b, v18.16b, #6 // ushr/v16b
+	ushr v1.4h, v18.4h, #14 // ushr/v4h
+	ushr v1.8h, v18.8h, #14 // ushr/v8h
+	ushr v1.2s, v18.2s, #30 // ushr/v2s
+	ushr v1.4s, v18.4s, #30 // ushr/v4s
+	ushr v1.2d, v18.2d, #62 // ushr/v2d
+	dup v1.8b, v18.b[15] // dup/v8b-element
+	dup v1.8b, w18 // dup/v8b-general
+	dup v1.16b, v18.b[15] // dup/v16b-element
+	dup v1.16b, w18 // dup/v16b-general
+	dup v1.4h, v18.h[7] // dup/v4h-element
+	dup v1.4h, w18 // dup/v4h-general
+	dup v1.8h, v18.h[7] // dup/v8h-element
+	dup v1.8h, w18 // dup/v8h-general
+	dup v1.2s, v18.s[3] // dup/v2s-element
+	dup v1.2s, w18 // dup/v2s-general
+	dup v1.4s, v18.s[3] // dup/v4s-element
+	dup v1.4s, w18 // dup/v4s-general
+	dup v1.2d, v18.d[1] // dup/v2d-element
+	dup v1.2d, x18 // dup/v2d-general
+	dup b1, v18.b[15] // dup/b-element
+	ins v1.b[15], w18 // ins/b-general
+	ins v1.b[15], v18.b[14] // ins/b-element
+	umov w1, v18.b[15] // umov/w-b
+	dup h1, v18.h[7] // dup/h-element
+	ins v1.h[7], w18 // ins/h-general
+	ins v1.h[7], v18.h[6] // ins/h-element
+	umov w1, v18.h[7] // umov/w-h
+	dup s1, v18.s[3] // dup/s-element
+	ins v1.s[3], w18 // ins/s-general
+	ins v1.s[3], v18.s[2] // ins/s-element
+	umov w1, v18.s[3] // umov/w-s
+	dup d1, v18.d[1] // dup/d-element
+	ins v1.d[1], x18 // ins/d-general
+	ins v1.d[1], v18.d[0] // ins/d-element
+	umov x1, v18.d[1] // umov/x-d
+	addv b1, v18.8b // addv/b-v8b
+	addv b1, v18.16b // addv/b-v16b
+	addv h1, v18.4h // addv/h-v4h
+	addv h1, v18.8h // addv/h-v8h
+	addv s1, v18.4s // addv/s-v4s
+	addp d1, v18.2d // addp/d-v2d
+	faddp s1, v18.2s // faddp/s-v2s
+	faddp d1, v18.2d // faddp/d-v2d
+	movi v1.8b, #0xa5 // movi/v8b
+	movi v1.16b, #0xa5 // movi/v16b
+	movi v1.4h, #0xa5 // movi/v4h
+	movi v1.8h, #0xa5 // movi/v8h
+	movi v1.2s, #0xa5 // movi/v2s
+	movi v1.4s, #0xa5 // movi/v4s
+	fmov v1.2s, #-1.5 // fmov/v2s-immediate
+	fmov v1.4s, #-1.5 // fmov/v4s-immediate
+	fmov v1.2d, #-1.5 // fmov/v2d-immediate
+	ld1 {v1.8b}, [x18] // ld1/v8b
+	st1 {v1.8b}, [x18] // st1/v8b
+	ld1 {v1.16b}, [x18] // ld1/v16b
+	st1 {v1.16b}, [x18] // st1/v16b
+	ld1 {v1.4h}, [x18] // ld1/v4h
+	st1 {v1.4h}, [x18] // st1/v4h
+	ld1 {v1.8h}, [x18] // ld1/v8h
+	st1 {v1.8h}, [x18] // st1/v8h
+	ld1 {v1.2s}, [x18] // ld1/v2s
+	st1 {v1.2s}, [x18] // st1/v2s
+	ld1 {v1.4s}, [x18] // ld1/v4s
+	st1 {v1.4s}, [x18] // st1/v4s
+	ld1 {v1.1d}, [x18] // ld1/v1d
+	st1 {v1.1d}, [x18] // st1/v1d
+	ld1 {v1.2d}, [x18] // ld1/v2d
+	st1 {v1.2d}, [x18] // st1/v2d

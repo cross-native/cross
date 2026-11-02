@@ -1507,6 +1507,9 @@ with or without `#`. The operand types:
 | `x`, `w` | A general register: `x0` to `x30` or `xzr`, and `w0` to `w30` or `wzr`; `fp` and `lr` name `x29` and `x30`. | Its number, 31 for the zero register. | A general register of 64 or 32 bits. |
 | `xsp`, `wsp` | `x0` to `x30` or `sp`, and `w0` to `w30` or `wsp`. | Its number, 31 for `sp`. | None. |
 | `b`, `h`, `s`, `d`, `q` | A view of a SIMD and floating-point register, such as `d0` to `d31`. | Its number. | A floating register of 8, 16, 32, 64, or 128 bits; needs `fp`. |
+| `v8b`, `v16b`, `v4h`, `v8h`, `v2s`, `v4s`, `v1d`, `v2d` | A vector register with that arrangement, such as `v0.4s` for `v4s`. | Its number. | None. |
+| `lane_b`, `lane_h`, `lane_s`, `lane_d` | A lane of a vector register, such as `v0.s[1]`, of an index below 16, 8, 4, or 2. | The index times 32 plus the register's number, whose slices place the register (`rn[4:0]`) and the index (`rn[6:5]` for `lane_s`). | None. |
+| `list_v8b` to `list_v2d` | A list of one vector register with that arrangement, such as `{v0.4s}` for `list_v4s`. | Its number. | None. |
 | `uimmN`, `simmN`, `LOW..HIGH` | An integer, as for MIPS. | The value. | A constant. |
 | `bitmask32`, `bitmask64` | An integer that `bitmask` encodes for 32 or 64 bits; a 32-bit one may be written signed or unsigned. | `bitmask`, without N for 32 bits: 12 and 13 bits. | None. |
 | `fp8` | A floating constant or an integer, such as `#-1.5`. | `fp8`. | None. |
