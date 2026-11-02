@@ -21872,6 +21872,43 @@ private:
         return target;
     }
 
+    // Whether a block emits no code and only falls into its layout
+    // successor, so that control reaching its label reaches the successor.
+    std::optional<machine::BlockId> falls_into_successor(
+        const machine::Function& function, machine::BlockId id) const {
+        const auto* block = find_block(function, id);
+        const auto next = block ? branch_after(function, *block, 0)
+                                : std::nullopt;
+        if (!next || layout_successor(function, id) != *next ||
+            elided_returns_.contains(id.value) ||
+            forwarded_blocks_.contains(id.value) ||
+            elided_returns_.contains(next->value) ||
+            forwarded_blocks_.contains(next->value) ||
+            cross_block_delays_.contains(id.value) ||
+            fallthrough_delays_.contains(id.value) ||
+            inlined_return(function, id, *next, false)) {
+            return std::nullopt;
+        }
+        return next;
+    }
+
+    // Whether control that leaves `block` at its end reaches `target`
+    // without code between them: the blocks laid out between only fall
+    // into the next.
+    bool falls_through_to(const machine::Function& function,
+                          machine::BlockId block,
+                          machine::BlockId target) const {
+        auto next = layout_successor(function, block);
+        for (std::size_t step = 0; next && *next != target &&
+                                   step < function.blocks.size();
+             ++step) {
+            next = falls_into_successor(function, *next);
+        }
+        return next && *next == target &&
+            !elided_returns_.contains(target.value) &&
+            !forwarded_blocks_.contains(target.value);
+    }
+
     // A block whose code is one operation that a jump's delay slot can run
     // before the jump continues to the block's successor.
     struct ForwardedOperation {
@@ -24851,6 +24888,23 @@ void AssemblyEmitter::emit_terminator(
         const bool no_copies = edge_has_phi_copies(
             function, predecessor, no);
         const auto next = layout_successor(function, predecessor);
+        // An edge's copy stub that empty blocks lead into its target
+        // falls through instead of jumping over them.
+        const auto stub_jump = [&](machine::BlockId target) {
+            return falls_through_to(function, predecessor, target)
+                ? std::string{} : block_label(function, target);
+        };
+        // A branch to an empty block that falls into its successor names
+        // the block where code resumes.
+        const auto branch_label = [&](machine::BlockId target) {
+            for (std::size_t step = 0; step < function.blocks.size();
+                 ++step) {
+                const auto next = falls_into_successor(function, target);
+                if (!next) break;
+                target = *next;
+            }
+            return block_label(function, target);
+        };
         const SuccessorDelayEntry* taken_delay{};
         const machine::Instruction* taken_candidate{};
         // The edge the branch instruction takes: the one not laid out next,
@@ -24894,7 +24948,7 @@ void AssemblyEmitter::emit_terminator(
                                                    {},
                                                bool use_taken_delay = false) {
                 const auto destination = target_label.empty()
-                    ? block_label(function, target)
+                    ? branch_label(target)
                     : std::string{target_label};
                 const auto selected_delay = [&] {
                     if (copy) {
@@ -25118,7 +25172,7 @@ void AssemblyEmitter::emit_terminator(
                     return;
                 }
                 emit_phi_edge_copies(function, predecessor, no,
-                                     block_label(function, no));
+                                     stub_jump(no));
                 return;
             }
             if (!no_copies) {
@@ -25130,7 +25184,7 @@ void AssemblyEmitter::emit_terminator(
                     return;
                 }
                 emit_phi_edge_copies(function, predecessor, yes,
-                                     block_label(function, yes));
+                                     stub_jump(yes));
                 return;
             }
             const auto yes_edge = local_label(function);
@@ -25141,10 +25195,10 @@ void AssemblyEmitter::emit_terminator(
                 return;
             }
             emit_phi_edge_copies(function, predecessor, no,
-                                 block_label(function, no));
+                                 branch_label(no));
             output_ << yes_edge << ":\n";
             emit_phi_edge_copies(function, predecessor, yes,
-                                 block_label(function, yes));
+                                 stub_jump(yes));
             return;
         }
         if (!yes_copies && !no_copies && taken_delay &&
@@ -25166,21 +25220,21 @@ void AssemblyEmitter::emit_terminator(
             if (next == yes) {
                 instruction("beq", reg_name(input_gpr(
                     function, condition, "t0", value.location)) +
-                    ",$zero," + block_label(function, no));
+                    ",$zero," + branch_label(no));
                 emit_delay();
                 return;
             }
             if (next == no) {
                 instruction("bne", reg_name(input_gpr(
                     function, condition, "t0", value.location)) +
-                    ",$zero," + block_label(function, yes));
+                    ",$zero," + branch_label(yes));
                 emit_delay();
                 return;
             }
             const auto condition_gpr = input_gpr(
                 function, condition, "t0", value.location);
             instruction("bne", reg_name(condition_gpr) + ",$zero," +
-                                   block_label(function, yes));
+                                   branch_label(yes));
             emit_delay();
             emit_successor_delay_branch(function, predecessor, no);
             return;
@@ -25199,7 +25253,7 @@ void AssemblyEmitter::emit_terminator(
                 if (const auto copy = single_assigned_gpr_phi_copy(
                         function, predecessor, no)) {
                     instruction("beqzl", reg_name(condition_gpr) + "," +
-                                             block_label(function, no));
+                                             branch_label(no));
                     instruction("move", reg_name(copy->target) + "," +
                                             reg_name(copy->source));
                     return;
@@ -25208,7 +25262,7 @@ void AssemblyEmitter::emit_terminator(
                 if (const auto copy = single_assigned_gpr_phi_copy(
                         function, predecessor, yes)) {
                     instruction("bnezl", reg_name(condition_gpr) + "," +
-                                             block_label(function, yes));
+                                             branch_label(yes));
                     instruction("move", reg_name(copy->target) + "," +
                                             reg_name(copy->source));
                     return;
@@ -25229,7 +25283,7 @@ void AssemblyEmitter::emit_terminator(
                 emit_target(function, *taken_candidate);
             } else {
                 instruction("bne", reg_name(condition_gpr) + ",$zero," +
-                                       block_label(function, yes));
+                                       branch_label(yes));
                 emit_delay();
             }
             emit_phi_edge_copies(function, predecessor, no);
@@ -25244,7 +25298,7 @@ void AssemblyEmitter::emit_terminator(
                 emit_target(function, *taken_candidate);
             } else {
                 instruction("beq", reg_name(condition_gpr) + ",$zero," +
-                                       block_label(function, no));
+                                       branch_label(no));
                 emit_delay();
             }
             emit_phi_edge_copies(function, predecessor, yes);
@@ -25259,11 +25313,11 @@ void AssemblyEmitter::emit_terminator(
                 emit_target(function, *taken_candidate);
             } else {
                 instruction("bne", reg_name(condition_gpr) + ",$zero," +
-                                       block_label(function, yes));
+                                       branch_label(yes));
                 emit_delay();
             }
             emit_phi_edge_copies(function, predecessor, no,
-                                 block_label(function, no));
+                                 stub_jump(no));
             return;
         }
         if (!no_copies) {
@@ -25275,11 +25329,11 @@ void AssemblyEmitter::emit_terminator(
                 emit_target(function, *taken_candidate);
             } else {
                 instruction("beq", reg_name(condition_gpr) + ",$zero," +
-                                      block_label(function, no));
+                                      branch_label(no));
                 emit_delay();
             }
             emit_phi_edge_copies(function, predecessor, yes,
-                                 block_label(function, yes));
+                                 stub_jump(yes));
             return;
         }
         const auto yes_edge = local_label(function);
@@ -25288,10 +25342,9 @@ void AssemblyEmitter::emit_terminator(
         instruction("bne", reg_name(condition_gpr) + ",$zero," + yes_edge);
         instruction("nop");
         emit_phi_edge_copies(function, predecessor, no,
-                             block_label(function, no));
+                             branch_label(no));
         output_ << yes_edge << ":\n";
-        emit_phi_edge_copies(function, predecessor, yes,
-                             block_label(function, yes));
+        emit_phi_edge_copies(function, predecessor, yes, stub_jump(yes));
         return;
     }
     if (value.kind == machine::InstructionKind::IndirectBranch) {

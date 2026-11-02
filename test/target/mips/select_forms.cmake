@@ -4,7 +4,8 @@
 # The forms of selects by the costs: without a conditional move, arithmetic
 # where it costs no more than the branch, delay slot, and moves of the
 # select otherwise, and the branches that cost less; Release 6 absolute
-# values; and unchanged conditional moves.
+# values; unchanged conditional moves; and the moves of an edge that falls
+# through empty blocks into its target instead of jumping over them.
 
 foreach(required CC SOURCE MODEL OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
@@ -85,6 +86,9 @@ foreach(cpu r3000 vr4300)
 endforeach()
 expect(vr4300_forced abs64 "\tdsra32\t[^\n]*,31\n")
 reject(vr4300_forced abs64 "${branch}")
+# The walk's minimum branches to its join, whose empty arm block the moves
+# of the other edge fall through.
+reject(r3000_default walk "\tb\t")
 
 # Costlier branches make if-conversion form these selects in the first
 # place.
