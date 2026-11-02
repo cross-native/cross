@@ -456,3 +456,5 @@ X(Tbz, "tbz",
 X(Tbnz, "tbnz",
   "rt:w, bit:0..31, target:branch14 | reads=rt control=branch",
   "rt:x, bit:0..63, target:branch14 | reads=rt control=branch")
+X(Smulh, "smulh", "rd:x, rn:x, rm:x | reads=rn,rm writes=rd")
+X(Umulh, "umulh", "rd:x, rn:x, rm:x | reads=rn,rm writes=rd")

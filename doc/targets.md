@@ -891,7 +891,7 @@ and `cc -c` assembles it with `as`. Code generation covers:
   ([Bit intrinsics](#bit-intrinsics)); a 128-bit integer is a pair of
   general registers, and its operations are sequences on the halves.
   Variable 128-bit division uses normalized digit estimates with 64-bit
-  `udiv`; size presets use a smaller restoring loop;
+  `udiv` and `umulh`; size presets use a smaller restoring loop;
 - `f32` and `f64` (and `fptr`, which is `f64`) in the `s` and `d` views of
   the SIMD and floating-point registers: `fadd`, `fsub`, `fmul`, `fdiv`,
   `fneg`, the floating intrinsics, comparisons as values (`cset`), selects

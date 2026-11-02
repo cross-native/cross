@@ -3074,6 +3074,12 @@ if(BUILD_TESTING)
             -P "${CMAKE_SOURCE_DIR}/test/middle/wide_division_policy.cmake")
     set_tests_properties(cross_wide_division_policy PROPERTIES
         LABELS "check.compile;arch.mips;backend.native;feature.division;feature.model;isa.r3000")
+    add_test(NAME cross_aarch64_wide_division_policy
+        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-wide-division-policy
+            -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/wide_division_policy.cmake")
+    set_tests_properties(cross_aarch64_wide_division_policy PROPERTIES
+        LABELS "check.compile;arch.aarch64;backend.native;feature.division;feature.model")
     foreach(division_level O0 O2 Os Oz)
         foreach(division_cpu r3000 mips32r2)
             foreach(division_endian b l)

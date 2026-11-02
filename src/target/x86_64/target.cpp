@@ -114,6 +114,7 @@ std::vector<InstructionCostId> integer_operation_instructions(
     const Subtarget&, CostedIntegerOperation operation,
     const IntegerOperationCostQuery& query) {
     using x86_64::Instruction;
+    if (query.native_only && query.bits > 64) return {};
     const bool wide = query.bits == 64;
     switch (operation) {
     case CostedIntegerOperation::Add:

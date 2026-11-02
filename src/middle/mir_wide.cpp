@@ -513,13 +513,14 @@ private:
     // The high half of the product of two halves, from the target's
     // multiply-high where it has one, else from the four products of their
     // quarters.
-    ValueId multiply_high(ValueId x, ValueId y) {
+    ValueId multiply_high(ValueId x, ValueId y, bool native_only = false) {
         const auto l = constant_of(x);
         const auto r = constant_of(y);
         if (l && r) return constant(half_, shift_right(multiply(*l, *r), half_bits_));
         if ((l && *l == UInt128{}) || (r && *r == UInt128{})) return zero();
-        if (subtarget_.integer_operation_cost(CostedIntegerOperation::MultiplyHigh,
-                                              {half_bits_, false})) {
+        IntegerOperationCostQuery query{half_bits_, false};
+        query.native_only = native_only;
+        if (subtarget_.integer_operation_cost(CostedIntegerOperation::MultiplyHigh, query)) {
             ManagedValue value;
             value.kind = ValueKind::Binary;
             value.binary = BinaryOperation::UnsignedMultiplyHigh;
@@ -787,8 +788,12 @@ private:
             if (!remainder) return quotient;
             return difference(a, shift_constant(BinaryOperation::ShiftLeft, quotient, *bit));
         }
-        // Two values whose high halves are zero divide as halves.
-        if (!is_signed && is_constant(a.high, UInt128{}) && is_constant(b.high, UInt128{})) {
+        // A narrower division must be native or split by a later round.
+        IntegerOperationCostQuery half_divide{half_bits_, false};
+        half_divide.native_only = true;
+        if (!is_signed && is_constant(a.high, UInt128{}) && is_constant(b.high, UInt128{}) &&
+            (half_bits_ > subtarget_.selected_integer_bits() ||
+             subtarget_.integer_operation_cost(CostedIntegerOperation::Divide, half_divide))) {
             return {binary(value.binary, half_, a.low, b.low), zero()};
         }
         const bool variable_divisor = !constant_of(b.low) || !constant_of(b.high);
@@ -826,7 +831,8 @@ private:
         if (options_.optimize_for == OptimizationGoal::Size ||
             options_.optimize_for == OptimizationGoal::MinimumSize)
             return false;
-        const IntegerOperationCostQuery query{half_bits_, false};
+        IntegerOperationCostQuery query{half_bits_, false};
+        query.native_only = true;
         const auto div = subtarget_.integer_operation_cost(
             CostedIntegerOperation::Divide, query);
         const auto mul = subtarget_.integer_operation_cost(
@@ -1027,7 +1033,7 @@ private:
         const auto trial = divide_normalized(numerator, d);
         const Pair tail{binary(BinaryOperation::ShiftLeft, half_, a.low, count), trial.high};
         const Pair product{binary(BinaryOperation::Multiply, half_, trial.low, d_low),
-                           multiply_high(trial.low, d_low)};
+                           multiply_high(trial.low, d_low, true)};
         const auto correction = compared(BinaryOperation::UnsignedGreater, product, tail);
         const auto quotient = binary(BinaryOperation::Subtract, half_, trial.low, flag(correction));
         const auto rest = sum(difference(tail, product),

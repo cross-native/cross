@@ -269,6 +269,7 @@ std::vector<InstructionCostId> integer_operation_instructions(
     // Before MIPS III a 64-bit multiply-high combines the four products of
     // the words; the other doubleword operations are software loops.
     if (wide && !subtarget.has_feature(mips::Feature::Mips3)) {
+        if (query.native_only) return {};
         if (operation != CostedIntegerOperation::MultiplyHigh) return {};
         if (r6) {
             return {Instruction::Muhu, Instruction::Mulu, Instruction::Muhu,

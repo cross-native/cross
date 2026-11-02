@@ -214,6 +214,7 @@ TargetInfo make_target() {
     result.registers = target_registers();
     result.options = target_options();
     result.subtargets = &subtargets;
+    result.cost_model.integer_operation = &aarch64::integer_operation_instructions;
     result.cost_model.bit_operation = &aarch64::bit_operation_instructions;
     result.cost_model.integer_register_bits = &aarch64::integer_register_bits;
     result.cost_model.select = &aarch64::select_instructions;

@@ -9,6 +9,28 @@
 
 namespace cross::aarch64 {
 
+// Native forms for legalization; scalar optimization costs remain undescribed.
+inline std::vector<InstructionCostId> integer_operation_instructions(
+    const Subtarget&, CostedIntegerOperation operation,
+    const IntegerOperationCostQuery& query) {
+    if (!query.native_only || (query.bits != 32 && query.bits != 64)) return {};
+    using I = Instruction;
+    switch (operation) {
+    case CostedIntegerOperation::Add: return {I::Add};
+    case CostedIntegerOperation::Subtract: return {I::Sub};
+    case CostedIntegerOperation::Negate: return {I::Neg};
+    case CostedIntegerOperation::ShiftLeft:
+        return {query.immediate ? I::Lsl : I::Lslv};
+    case CostedIntegerOperation::Multiply: return {I::Mul};
+    case CostedIntegerOperation::MultiplyHigh:
+        if (query.bits == 64) return {query.is_signed ? I::Smulh : I::Umulh};
+        return {};
+    case CostedIntegerOperation::Divide:
+        return {query.is_signed ? I::Sdiv : I::Udiv};
+    }
+    return {};
+}
+
 // The instructions AArch64 computes a bit operation with: clz, rbit and
 // clz, rev, rev16 for 16 bits, and rorv, after a neg of the count for a
 // left rotation; none for a population count, which base A64 has no

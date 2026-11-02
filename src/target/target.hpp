@@ -723,6 +723,9 @@ struct IntegerOperationCostQuery {
     bool is_signed{};
     // An immediate selected by the target, when that form is enabled.
     std::optional<std::uint64_t> immediate{};
+    // Require a native form, excluding decompositions into smaller products.
+    // Targets may describe these forms before their scalar optimization costs.
+    bool native_only{};
 };
 
 // Bit operations on an unsigned operand, which MIR lowers to the target's
@@ -808,7 +811,7 @@ struct TargetCostModel {
     using IntegerConstantMaterializationCost =
         unsigned (*)(const Subtarget&, const IntegerConstantCostQuery&);
     // The instructions on the operation's result path, or none when the
-    // instruction set has no instruction for it at that width. A
+    // form is undescribed or unavailable at that width. A
     // multiply-high with instructions is also legal in MIR at that width.
     using IntegerOperationInstructions = std::vector<InstructionCostId> (*)(
         const Subtarget&, CostedIntegerOperation,

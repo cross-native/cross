@@ -2646,6 +2646,16 @@ private:
             }
             define(Opcode::Mul, to, {reg(left), reg(right)});
             return;
+        case BinaryOperation::SignedMultiplyHigh:
+        case BinaryOperation::UnsignedMultiplyHigh:
+            if (bits != 64) {
+                unsupported(item.location, "a multiply-high at this width");
+                return;
+            }
+            define(item.binary == BinaryOperation::SignedMultiplyHigh ? Opcode::Smulh
+                                                                      : Opcode::Umulh,
+                   to, {reg(left), reg(right)});
+            return;
         case BinaryOperation::SignedDivide:
         case BinaryOperation::UnsignedDivide:
         case BinaryOperation::SignedRemainder:

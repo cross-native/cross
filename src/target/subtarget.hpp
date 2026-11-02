@@ -101,7 +101,7 @@ public:
     [[nodiscard]] unsigned integer_constant_materialization_cost(
         const IntegerConstantCostQuery& query) const;
     // The sum of the -mtune latencies of the operation's instructions, or
-    // no value when the instruction set or the -march CPU has none.
+    // no value when undescribed or unavailable on the -march CPU.
     [[nodiscard]] std::optional<unsigned> integer_operation_cost(
         CostedIntegerOperation operation,
         const IntegerOperationCostQuery& query) const;

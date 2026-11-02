@@ -399,6 +399,8 @@ private:
         case Opcode::Add: three("add"); return;
         case Opcode::Sub: three("sub"); return;
         case Opcode::Mul: three("mul"); return;
+        case Opcode::Smulh: three("smulh"); return;
+        case Opcode::Umulh: three("umulh"); return;
         case Opcode::Sdiv: three("sdiv"); return;
         case Opcode::Udiv: three("udiv"); return;
         case Opcode::And: three("and"); return;
