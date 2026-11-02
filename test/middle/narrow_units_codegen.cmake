@@ -50,6 +50,9 @@ foreach(cpu r3000 mips32r2 vr4300 mips64)
                 body(bits${bits} bitcopy)
                 body(volatile${bits} vol)
                 body(mutate${bits} mutate)
+                body(padded_fill${bits} padded_fill)
+                body(padded_from${bits} padded_from)
+                body(padded_to${bits} padded_to)
                 if(mode STREQUAL O2 OR mode STREQUAL O3)
                     if(NOT fill MATCHES "\n\t${store}[ \t]" OR
                        NOT copy MATCHES "\n\t${store}[ \t]" OR NOT copy MATCHES "\n\t${load}[ \t]" OR
@@ -61,7 +64,10 @@ foreach(cpu r3000 mips32r2 vr4300 mips64)
                     message(FATAL_ERROR "${cpu}/${endian}/${mode}: disabled packed loop\n${fill}\n${copy}")
                 endif()
                 if(vol MATCHES "\n\t${store}[ \t][^\n]*,[ \t]*0\\(" OR
-                   mutate MATCHES "\n\t${store}[ \t][^\n]*,[ \t]*0\\(")
+                   mutate MATCHES "\n\t${store}[ \t][^\n]*,[ \t]*0\\(" OR
+                   padded_fill MATCHES "\n\t${store}[ \t][^\n]*,[ \t]*0\\(" OR
+                   padded_from MATCHES "\n\t${load}[ \t][^\n]*,[ \t]*0\\(" OR
+                   padded_to MATCHES "\n\t${store}[ \t][^\n]*,[ \t]*0\\(")
                     message(FATAL_ERROR "${cpu}/${endian}/${mode}: packed volatile/mutated source")
                 endif()
             endforeach()

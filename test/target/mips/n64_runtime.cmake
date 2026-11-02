@@ -6,6 +6,9 @@ foreach(required CC SOURCE STARTUP LINKER OUTPUT)
         message(FATAL_ERROR "${required} must name a path")
     endif()
 endforeach()
+if(NOT DEFINED RUNTIME_TIMEOUT)
+    set(RUNTIME_TIMEOUT 30)
+endif()
 
 find_program(LLVM_MC NAMES llvm-mc)
 include("${CMAKE_CURRENT_LIST_DIR}/../../support/mips_linker.cmake")
@@ -132,7 +135,7 @@ execute_process(
     RESULT_VARIABLE qemu_status
     OUTPUT_VARIABLE qemu_stdout
     ERROR_VARIABLE qemu_stderr
-    TIMEOUT 30)
+    TIMEOUT ${RUNTIME_TIMEOUT})
 if(NOT qemu_status EQUAL 0 OR NOT qemu_stdout MATCHES "(^|[\r\n])P[\r\n]")
     message(FATAL_ERROR
         "${N64_QEMU_CPU} n64 execution did not report success (status ${qemu_status})\n${qemu_stdout}\n${qemu_stderr}")

@@ -168,7 +168,78 @@
     return 0u32;
 }
 
+// Raised alignment pads the element's stride; its values are not contiguous.
+typedef u8 padded8 [[aligned(4)]];
+static padded8 padded_dest8[80];
+static padded8 padded_source8[80];
+[[noinline]] global void padded_fill8(in padded8 *d, in u8 v, in u32 n) {
+    for (u32 i = 0u32; i < n; ++i) d[i] = v;
+}
+[[noinline]] global void padded_to8(in padded8 *d, in const u8 *s, in u32 n) {
+    for (u32 i = 0u32; i < n; ++i) d[i] = s[i];
+}
+[[noinline]] global void padded_from8(in u8 *d, in const padded8 *s, in u32 n) {
+    for (u32 i = 0u32; i < n; ++i) d[i] = s[i];
+}
+[[noinline]] static u32 check_padded8() {
+    for (u32 n = 0u32; n <= 70u32; ++n) {
+        for (u32 k = 0u32; k < 80u32; ++k) {
+            padded_dest8[k] = (u8)0;
+            padded_source8[k] = (u8)(k * 173u32 + 0xa53cu32);
+            actual8[k] = (u8)(k * 173u32 + 0xa53cu32);
+        }
+        padded_fill8(padded_dest8, (u8)0xa53c, n);
+        for (u32 k = 0u32; k < 80u32; ++k)
+            if (padded_dest8[k] != (k < n ? (u8)0xa53c : (u8)0)) return 1u32;
+        padded_to8(padded_dest8, actual8, n);
+        for (u32 k = 0u32; k < 80u32; ++k)
+            if (padded_dest8[k] != (k < n ? actual8[k] : (u8)0)) return 2u32;
+        for (u32 k = 0u32; k < 80u32; ++k) actual8[k] = (u8)0;
+        padded_from8(actual8, padded_source8, n);
+        for (u32 k = 0u32; k < 80u32; ++k)
+            if (actual8[k] != (k < n ? (u8)(k * 173u32 + 0xa53cu32) : (u8)0)) return 3u32;
+    }
+    return 0u32;
+}
+
+// Raised alignment pads the element's stride; its values are not contiguous.
+typedef u16 padded16 [[aligned(8)]];
+static padded16 padded_dest16[80];
+static padded16 padded_source16[80];
+[[noinline]] global void padded_fill16(in padded16 *d, in u16 v, in u32 n) {
+    for (u32 i = 0u32; i < n; ++i) d[i] = v;
+}
+[[noinline]] global void padded_to16(in padded16 *d, in const u16 *s, in u32 n) {
+    for (u32 i = 0u32; i < n; ++i) d[i] = s[i];
+}
+[[noinline]] global void padded_from16(in u16 *d, in const padded16 *s, in u32 n) {
+    for (u32 i = 0u32; i < n; ++i) d[i] = s[i];
+}
+[[noinline]] static u32 check_padded16() {
+    for (u32 n = 0u32; n <= 70u32; ++n) {
+        for (u32 k = 0u32; k < 80u32; ++k) {
+            padded_dest16[k] = (u16)0;
+            padded_source16[k] = (u16)(k * 173u32 + 0xa53cu32);
+            actual16[k] = (u16)(k * 173u32 + 0xa53cu32);
+        }
+        padded_fill16(padded_dest16, (u16)0xa53c, n);
+        for (u32 k = 0u32; k < 80u32; ++k)
+            if (padded_dest16[k] != (k < n ? (u16)0xa53c : (u16)0)) return 1u32;
+        padded_to16(padded_dest16, actual16, n);
+        for (u32 k = 0u32; k < 80u32; ++k)
+            if (padded_dest16[k] != (k < n ? actual16[k] : (u16)0)) return 2u32;
+        for (u32 k = 0u32; k < 80u32; ++k) actual16[k] = (u16)0;
+        padded_from16(actual16, padded_source16, n);
+        for (u32 k = 0u32; k < 80u32; ++k)
+            if (actual16[k] != (k < n ? (u16)(k * 173u32 + 0xa53cu32) : (u16)0)) return 3u32;
+    }
+    return 0u32;
+}
+
+
 global u32 test_entry() {
+    if (check_padded8() != 0u32) return 32u32;
+    if (check_padded16() != 0u32) return 33u32;
     u32 a = check8();
     if (a != 0u32) return a;
     u32 b = check16();

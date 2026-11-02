@@ -4,6 +4,7 @@
 #include "middle/mir_transform.hpp"
 #include "target/subtarget.hpp"
 
+#include <algorithm>
 #include <bit>
 #include <functional>
 #include <unordered_map>
@@ -50,12 +51,14 @@ struct MemoryLoop {
     std::unordered_set<std::uint32_t> values;
     std::unordered_set<std::uint32_t> expression;
     std::vector<ValueId> sources;
+    unsigned alignment{1};
 };
 
 // A top-tested unit induction, one store stream, and loads/bitwise expressions
 // whose lanes do not communicate. Other effects and carried state stay scalar.
 std::optional<MemoryLoop> memory_loop(const ManagedFunction& function,
                                       const hir::Module& module,
+                                      const TargetInfo& target,
                                       const CanonicalLoop& loop) {
     if (loop.blocks.size() < 2 || loop.blocks.size() > 3) return std::nullopt;
     for (const auto& label : function.labels)
@@ -158,13 +161,15 @@ std::optional<MemoryLoop> memory_loop(const ManagedFunction& function,
     const auto& store = function.values[store_id->value];
     result.element_bits = integer_bits(module, function.values[store.operands[1].value].type);
     if (result.element_bits != 8 && result.element_bits != 16) return std::nullopt;
+    result.alignment = store.memory_alignment ? store.memory_alignment : result.element_bits / 8;
     const auto address_base = [&](ValueId id) -> std::optional<ValueId> {
         const auto& address = function.values[id.value];
         if (address.kind != ValueKind::IndexedAddress || address.operands.size() != 2 ||
             !invariant(address.operands[0])) return std::nullopt;
         const auto& pointer = module.type(function.values[address.operands[0].value].type);
         if (pointer.kind != hir::Type::Kind::Pointer || pointer.address_space != 0 ||
-            !pointer.pointee || integer_bits(module, *pointer.pointee) != result.element_bits)
+            !pointer.pointee || integer_bits(module, *pointer.pointee) != result.element_bits ||
+            hir::layout_size(module, *pointer.pointee, target).value_or(0) != result.element_bits / 8)
             return std::nullopt;
         auto subscript = address.operands[1];
         const auto& extension = function.values[subscript.value];
@@ -186,6 +191,8 @@ std::optional<MemoryLoop> memory_loop(const ManagedFunction& function,
             !value.is_volatile_access && !value.bit_field_region) {
             const auto base = address_base(value.operands[0]);
             if (!base) return false;
+            result.alignment = std::min(result.alignment,
+                value.memory_alignment ? value.memory_alignment : result.element_bits / 8);
             result.sources.push_back(*base);
             return true;
         }
@@ -199,9 +206,12 @@ std::optional<MemoryLoop> memory_loop(const ManagedFunction& function,
                  extension.cast == CastOperation::SignExtend)) subscript = extension.operands[0];
             if (subscript != index || !invariant(value.operands[0]) ||
                 pointer.kind != hir::Type::Kind::Pointer || pointer.address_space != 0 ||
-                !pointer.pointee || integer_bits(module, *pointer.pointee) != result.element_bits)
+                !pointer.pointee || integer_bits(module, *pointer.pointee) != result.element_bits ||
+                hir::layout_size(module, *pointer.pointee, target).value_or(0) != result.element_bits / 8)
                 return false;
             result.sources.push_back(value.operands[0]);
+            result.alignment = std::min(result.alignment,
+                value.memory_alignment ? value.memory_alignment : result.element_bits / 8);
             return true;
         }
         if (value.kind == ValueKind::Binary && bitwise(value.binary))
@@ -258,7 +268,7 @@ public:
     SourceLocation location;
     ValueId append(BlockId block, ManagedValue value) {
         value.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
-        value.location = location;
+        if (!value.location.valid()) value.location = location;
         function.values.push_back(std::move(value));
         const auto id = function.values.back().id;
         function.blocks[block.value].values.push_back(id);
@@ -503,7 +513,7 @@ void widen_memory_loop(ManagedFunction& function, hir::Module& module,
             value.kind = ValueKind::PointerLoad;
             value.type = unit_type;
             value.operands = {address(base)};
-            value.memory_alignment = peel ? bytes : pattern.element_bits / 8;
+            value.memory_alignment = peel ? bytes : pattern.alignment;
             value.effect_input.reset();
             value.effect_output.reset();
             result = b.operation(unit_body, std::move(value), unit_effect);
@@ -520,7 +530,7 @@ void widen_memory_loop(ManagedFunction& function, hir::Module& module,
     const auto stored = widen(function.values[pattern.store.value].operands[1]);
     auto store = function.values[pattern.store.value];
     store.operands = {address(pattern.destination), stored};
-    store.memory_alignment = peel ? bytes : pattern.element_bits / 8;
+    store.memory_alignment = peel ? bytes : pattern.alignment;
     store.effect_input.reset();
     store.effect_output.reset();
     b.operation(unit_body, std::move(store), unit_effect);
@@ -567,7 +577,7 @@ bool vectorize_memory_loops(ManagedFunction& function, hir::Module& module,
     }
     bool changed = false;
     for (const auto& loop : loops) {
-        const auto pattern = memory_loop(function, module, loop);
+        const auto pattern = memory_loop(function, module, subtarget.target(), loop);
         if (!pattern) continue;
         const auto element_bytes = pattern->element_bits / 8;
         const auto lanes = bytes / element_bytes;
@@ -578,10 +588,10 @@ bool vectorize_memory_loops(ManagedFunction& function, hir::Module& module,
         const auto scalar_load = subtarget.memory_access_instructions({element_bytes, element_bytes, false, false});
         const auto unit_load = subtarget.memory_access_instructions({bytes, bytes, false, false});
         const auto loads = static_cast<unsigned>(pattern->sources.size());
-        if (unit_load == 0 || scalar_store == 0 || (loads && scalar_load == 0) ||
+        if (scalar_store == 0 || (loads && (unit_load == 0 || scalar_load == 0)) ||
             unit_cost + loads * unit_load >= lanes * (scalar_store + loads * scalar_load)) continue;
-        const auto unaligned_store = subtarget.memory_access_instructions({bytes, element_bytes, true, false});
-        const auto unaligned_load = subtarget.memory_access_instructions({bytes, element_bytes, false, false});
+        const auto unaligned_store = subtarget.memory_access_instructions({bytes, pattern->alignment, true, false});
+        const auto unaligned_load = subtarget.memory_access_instructions({bytes, pattern->alignment, false, false});
         const bool peel = unaligned_store == 0 || unaligned_store > unit_cost ||
             (loads && (unaligned_load == 0 || unaligned_load > unit_load));
         widen_memory_loop(function, module, subtarget, *pattern, bytes, peel);

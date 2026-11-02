@@ -9,6 +9,9 @@ endforeach()
 if(NOT DEFINED EXPECTED)
     set(EXPECTED "111")
 endif()
+if(NOT DEFINED RUNTIME_TIMEOUT)
+    set(RUNTIME_TIMEOUT 15)
+endif()
 find_program(LLVM_MC NAMES llvm-mc)
 find_program(LLVM_OBJCOPY NAMES llvm-objcopy)
 include("${CMAKE_CURRENT_LIST_DIR}/../../support/mips_linker.cmake")
@@ -204,7 +207,7 @@ foreach(endian IN LISTS MIPS_ENDIANS)
         execute_process(COMMAND "${qemu}" -M malta -cpu ${QEMU_CPU} -m 64M -bios none
             -kernel "${out}.elf64" -display none -serial none -serial none -serial stdio
             -monitor none -no-reboot -semihosting RESULT_VARIABLE s OUTPUT_VARIABLE o
-            ERROR_VARIABLE e TIMEOUT 15)
+            ERROR_VARIABLE e TIMEOUT ${RUNTIME_TIMEOUT})
         string(STRIP "${o}" o)
         if(NOT s EQUAL 0 OR NOT o STREQUAL "${EXPECTED}")
             message(FATAL_ERROR "MIPS result was not ${EXPECTED}\n${o}\n${e}")
