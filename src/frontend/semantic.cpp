@@ -144,6 +144,10 @@ bool evaluate_enumerations(Program& program, Diagnostics& diagnostics, std::size
 void materialize_enumerators(Program& program, Diagnostics& diagnostics);
 bool evaluation_only(const FunctionDecl& function);
 std::optional<std::uint32_t> fixed_array_bound_value(Expr::IntegerConstant value, unsigned address_bits);
+const Expr* first_unrepresentable_literal(const Expr& root, unsigned address_bits);
+
+constexpr const char* unrepresentable_integer_literal =
+    "integer literal is not representable in its type";
 
 bool same_function_entity(const FunctionDecl& left, const FunctionDecl& right) {
     return left.name == right.name && left.fresh == right.fresh &&
@@ -1926,8 +1930,11 @@ bool deduce_generic_arguments(const FunctionDecl& generic,
             argument, caller, program, state,
             parameter.mode == ParameterMode::In);
         if (!actual) {
-            diagnostics.error(argument.location,
-                              "cannot determine generic call argument type");
+            if (const auto* literal = first_unrepresentable_literal(argument, program.address_bits))
+                diagnostics.error(literal->location, unrepresentable_integer_literal);
+            else
+                diagnostics.error(argument.location,
+                                  "cannot determine generic call argument type");
             return false;
         }
         if (has_pending_type_bound(actual)) {
@@ -4698,7 +4705,12 @@ std::optional<EvalValue> parse_floating_value(const Expr& expression,
                  : std::nullopt;
 }
 
-std::optional<EvalValue> parse_integer_value(const Expr& expression) {
+IntegerType evaluation_integer_type(const TypePtr& type, unsigned address_bits);
+
+// The value of an integer literal, or none when its type cannot represent
+// it: a suffix names the type, and an unsuffixed literal takes the first
+// type of its list that represents it.
+std::optional<EvalValue> parse_integer_value(const Expr& expression, unsigned address_bits) {
     if (expression.evaluated_integer)
         return EvalValue{expression.evaluated_integer->value,
                          expression.type
@@ -4743,7 +4755,11 @@ std::optional<EvalValue> parse_integer_value(const Expr& expression) {
     }
     const auto parsed = parse_uint128(digits, base);
     if (!parsed) return std::nullopt;
-    if (!explicit_type) {
+    if (explicit_type) {
+        const auto integer = evaluation_integer_type(builtin_type(type), address_bits);
+        if (integer.is_signed ? !fits_signed_positive(*parsed, integer.bits)
+                              : !fits_unsigned(*parsed, integer.bits)) return std::nullopt;
+    } else {
         if (fits_signed_positive(*parsed, 32)) type = BuiltinType::I32;
         else if (!decimal && fits_unsigned(*parsed, 32)) type = BuiltinType::U32;
         else if (fits_signed_positive(*parsed, 64)) type = BuiltinType::I64;
@@ -4753,6 +4769,13 @@ std::optional<EvalValue> parse_integer_value(const Expr& expression) {
         else return std::nullopt;
     }
     return EvalValue{*parsed, builtin_type(type)};
+}
+
+// Every context that reads a literal, evaluated or not, rejects one that
+// names no value.
+const char* source_integer_literal_error(const Expr& node, unsigned address_bits) {
+    return node.kind == Expr::Kind::Integer && !parse_integer_value(node, address_bits)
+        ? unrepresentable_integer_literal : nullptr;
 }
 
 TypePtr source_string_type(const Expr& expression, bool decay) {
@@ -4912,7 +4935,7 @@ TypePtr infer_generic_actual_step(const Expr& expression,
     switch (expression.kind) {
     case Expr::Kind::VoidValue: return builtin_type(BuiltinType::Void);
     case Expr::Kind::Integer: {
-        const auto value = parse_integer_value(expression);
+        const auto value = parse_integer_value(expression, program.address_bits);
         return value ? value->type : TypePtr{};
     }
     case Expr::Kind::Floating:
@@ -7298,6 +7321,10 @@ private:
                 error(node.location, *reason);
                 co_return;
             }
+        }
+        if (const auto* reason = source_integer_literal_error(node, program_.address_bits)) {
+            error(node.location, reason);
+            co_return;
         }
         // A label type remains usable in an unevaluated layout query, but a
         // value cannot name code that will disappear before runtime lowering.
@@ -9935,13 +9962,8 @@ public:
             fail(expression.location, "materialized bytes are not an expression");
             co_return std::nullopt;
         case Expr::Kind::Integer: {
-            auto value = parse_integer_value(expression);
-            if (value && !expression.evaluated_integer) {
-                const auto type = integer_type(value->type);
-                if (type.is_signed ? !fits_signed_positive(value->integer, type.bits)
-                                   : !fits_unsigned(value->integer, type.bits)) value.reset();
-            }
-            if (!value) fail(expression.location, "integer literal is not representable in its type");
+            auto value = parse_integer_value(expression, program_.address_bits);
+            if (!value) fail(expression.location, unrepresentable_integer_literal);
             co_return value;
         }
         case Expr::Kind::Floating: {
@@ -10931,6 +10953,10 @@ private:
                                                                bool direct_callee = false,
                                                                SourceExpressionUse use = SourceExpressionUse::Value) {
         if (use == SourceExpressionUse::Discard) co_return true;
+        if (const auto* reason = source_integer_literal_error(node, program_.address_bits)) {
+            fail(node.location, reason);
+            co_return false;
+        }
         if (const auto issue = source_patch_intrinsic_error(node, program_, current_function_,
                 [&](const Expr& operand, bool decay) { return expression_type(operand, decay); })) {
             fail(issue->location, issue->message);
@@ -11067,6 +11093,10 @@ private:
     EvaluationTask<bool> validate_required_tree_async(const Expr& node, bool direct_callee = false,
                                                      SourceExpressionUse use = SourceExpressionUse::Value) {
         if (use == SourceExpressionUse::Discard) co_return true;
+        if (const auto* reason = source_integer_literal_error(node, program_.address_bits)) {
+            fail(node.location, reason);
+            co_return false;
+        }
         if (const auto issue = source_patch_intrinsic_error(node, program_, current_function_,
                 [&](const Expr& operand, bool decay) { return expression_type(operand, decay); })) {
             fail(issue->location, issue->message);
@@ -11812,7 +11842,7 @@ private:
         case Expr::Kind::VoidValue: return builtin_type(BuiltinType::Void);
         case Expr::Kind::Quote: return tokens_type();
         case Expr::Kind::Integer: {
-            const auto value = parse_integer_value(expression);
+            const auto value = parse_integer_value(expression, program_.address_bits);
             return value ? value->type : nullptr;
         }
         case Expr::Kind::Character: return builtin_type(BuiltinType::U32);
@@ -19090,6 +19120,14 @@ void visit_source_expressions(const Expr* root, Visitor&& visitor) {
     }
 }
 
+const Expr* first_unrepresentable_literal(const Expr& root, unsigned address_bits) {
+    const Expr* found = nullptr;
+    visit_source_expressions(&root, [&](const Expr& node) {
+        if (!found && source_integer_literal_error(node, address_bits)) found = &node;
+    });
+    return found;
+}
+
 bool has_attribute(const std::vector<Attribute>& attributes, std::string_view name) {
     return std::any_of(attributes.begin(), attributes.end(),
         [&](const Attribute& attribute) { return attribute.name == name; });
@@ -19107,12 +19145,12 @@ bool role_function(const FunctionDecl& function) {
 }
 
 // A written literal that is not zero, such as the condition of `while (1)`.
-bool nonzero_literal(const Expr& expression) {
+bool nonzero_literal(const Expr& expression, unsigned address_bits) {
     const auto* node = &expression;
     while (node->kind == Expr::Kind::Parenthesized && node->left) node = node->left.get();
     if (node->kind == Expr::Kind::Character) return decode_character_literal(node->text).value_or(0) != 0;
     if (node->kind != Expr::Kind::Integer) return false;
-    const auto value = parse_integer_value(*node);
+    const auto value = parse_integer_value(*node, address_bits);
     return value && value->integer != UInt128{};
 }
 
@@ -19242,12 +19280,12 @@ private:
                         ? Exit::Intentional : Exit::Jumps, &statement};
         }
         case Statement::Kind::While: case Statement::Kind::DoWhile:
-            if (statement.condition && nonzero_literal(*statement.condition) &&
+            if (statement.condition && nonzero_literal(*statement.condition, program_.address_bits) &&
                 !(statement.first && breaks(*statement.first)))
                 return {Exit::Jumps, &statement};
             return {Exit::Falls, &statement};
         case Statement::Kind::For:
-            if ((!statement.condition || nonzero_literal(*statement.condition)) &&
+            if ((!statement.condition || nonzero_literal(*statement.condition, program_.address_bits)) &&
                 !(statement.second && breaks(*statement.second)))
                 return {Exit::Jumps, &statement};
             return {Exit::Falls, &statement};

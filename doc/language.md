@@ -42,7 +42,9 @@ which discards an `out` argument. `int`, `char`, `long`, `float`, `double`,
 | `'a'` | `u32`. |
 | `"text"` | `const u8[N]`, UTF-8 with a terminating zero. |
 
-Wide or prefixed strings and C's `u`, `l`, `ul` suffixes do not exist.
+Wide or prefixed strings and C's `u`, `l`, `ul` suffixes do not exist. A
+minus sign is an operator, so `-128i8` negates `128i8`, which does not fit;
+write `(i8)-128` or `-127i8 - 1i8`.
 
 ## Types
 

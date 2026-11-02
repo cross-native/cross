@@ -275,3 +275,59 @@ check(index_survival "${index_element}"
     "${capture} $::static_assert(keep(sizeof(&incomplete[0uptr])) > 0uptr, \"surviving incomplete stride\");")
 check(incomplete_value_survival "value access requires a complete object type"
     "${capture} global u32 entry() { keep((struct Incomplete)*incomplete); return 1u32; }")
+
+# A suffixed literal names its type, which must represent its value, and an
+# unsuffixed one takes the first literal type that does: every context
+# reports the literal itself.
+set(literal_error "integer literal is not representable in its type")
+function(reject_literal name literal source)
+    string(FIND "${source}" "${literal}" offset)
+    string(SUBSTRING "${source}" 0 ${offset} before)
+    string(FIND "${before}" "\n" line_start REVERSE)
+    math(EXPR column "${offset} - ${line_start}")
+    check(literal_${name} "literal_${name}[.]x:[0-9]+:${column}: error: ${literal_error}" "${source}")
+endfunction()
+reject_literal(return 128i8 "global i8 entry() { return 128i8; }")
+reject_literal(negated 128i8 "global i8 entry() { return -128i8; }")
+reject_literal(short 32768i16 "global i16 entry() { return -32768i16; }")
+reject_literal(word 2147483648i32 "global i32 entry() { return -2147483648i32; }")
+reject_literal(double_word 9223372036854775808i64
+    "global i64 entry() { return -9223372036854775808i64; }")
+reject_literal(unsigned 256u8 "global u8 entry() { u8 value = 256u8; return value; }")
+reject_literal(hexadecimal 0x80i8 "global i8 entry() { return 0x80i8; }")
+reject_literal(unsuffixed 1999999999999999999999999999999999999999
+    "global i32 entry() { return (i32)1999999999999999999999999999999999999999; }")
+reject_literal(unselected 128i8 "global i8 entry() { if (0u32) return 128i8; return 1i8; }")
+reject_literal(layout 128i8 "global uptr entry() { return sizeof(128i8); }")
+reject_literal(constant 128i8 "const i8 value = 128i8;")
+reject_literal(static_assert 128i8 "$::static_assert(sizeof(128i8) == 1uptr, \"literal\");")
+reject_literal(helper 128i8 "static $::meta::tokens helper(in $::meta::tokens input) {
+    if (0u32) { 128i8; }
+    return input;
+}
+global u32 entry() { return 1u32; }")
+reject_literal(macro 128i8 "[[macro]] static $::meta::tokens apply(in $::meta::tokens input) {
+    if (0u32) { 128i8; }
+    return input;
+}
+global u32 entry() { return apply!(1u32); }")
+reject_literal(generic_body 300u8 "static T add<T>(in T value) { return value + 300u8; }
+global u8 entry() { return add<u8>(1u8); }")
+reject_literal(generic_argument 300u8 "static T same<T>(in T value) { return value; }
+global u8 entry() { return same(300u8); }")
+set(pointer_width "global uptr entry() { return 0x100000000uptr; }")
+if(MODE STREQUAL mips OR MODE STREQUAL mipsel)
+    reject_literal(pointer_width 0x100000000uptr "${pointer_width}")
+else()
+    check(literal_pointer_width pass "${pointer_width}")
+endif()
+check(literal_bounds pass [=[
+global i8 low() { return -127i8 - 1i8; }
+global i8 high() { return 127i8; }
+global u8 top() { return 0xffu8; }
+global i16 short_high() { return 32767i16; }
+global i32 word_high() { return 0x7fffffffi32; }
+global i128 widest() { return 170141183460469231731687303715884105727i128; }
+global u128 widest_unsigned() { return 0xffffffffffffffffffffffffffffffffu128; }
+global iptr pointer_high() { return 0x7fffffffiptr; }
+]=])
