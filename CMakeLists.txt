@@ -220,6 +220,7 @@ add_library(cross_middle
     src/middle/mir_assignment.cpp
     src/middle/mir_bits.cpp
     src/middle/mir_memory.cpp
+    src/middle/mir_memory_vectorize.cpp
     src/middle/mir_pass.cpp
     src/middle/mir_ranges.cpp
     src/middle/mir_transform.cpp
@@ -11799,6 +11800,8 @@ if(BUILD_TESTING)
         -P "${CMAKE_SOURCE_DIR}/test/middle/required_constants_errors.cmake")
     set_tests_properties(cross_required_constants_errors PROPERTIES
         LABELS "check.compile;diagnostics;arch.x86_64;arch.mips;middle;feature.evaluation")
+    include(test/middle/narrow_units_tests.cmake)
+
     # Local record addresses exposed by inlining, and conservative exclusions.
     foreach(mode O0 O2 Os no-sra no-inline independent)
         set(sra_flags -${mode} -fno-eval-calls)

@@ -24552,6 +24552,13 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
     }
     if (options.tree_loop_vectorize) {
         pipeline.add(
+            PassId::MemoryVectorization,
+            [&](ManagedFunction& function, FunctionAnalysisManager& analyses) {
+                return vectorize_memory_loops(function, hir_module, subtarget,
+                                               options, analyses.loops().canonical_loops())
+                    ? PassResult::changed_cfg() : PassResult::unchanged();
+            });
+        pipeline.add(
             PassId::ReductionVectorization,
             [&](ManagedFunction& function,
                 FunctionAnalysisManager& analyses) {

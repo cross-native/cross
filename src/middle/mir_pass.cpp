@@ -38,6 +38,7 @@ std::string_view pass_name(PassId pass) {
     case PassId::AddressInductionStrengthReduction:
         return "address-induction-strength-reduction";
     case PassId::LoopInvariantMotion: return "loop-invariant-motion";
+    case PassId::MemoryVectorization: return "memory-vectorization";
     case PassId::ReductionVectorization: return "reduction-vectorization";
     case PassId::EarlyExitVectorization:
         return "early-exit-vectorization";

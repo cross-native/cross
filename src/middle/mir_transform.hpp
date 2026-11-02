@@ -100,6 +100,12 @@ bool expand_wide_integers(ManagedFunction& function, hir::Module& hir_module,
                                              const CompilerOptions& options,
                                              bool floating, unsigned element_bits);
 
+// Pack contiguous narrow fill/copy and bitwise store streams into general
+// registers, with alignment peeling, overlap guards, and scalar cleanup.
+[[nodiscard]] bool vectorize_memory_loops(
+    ManagedFunction& function, hir::Module& module, const Subtarget& subtarget,
+    const CompilerOptions& options, std::span<const CanonicalLoop> loops);
+
 // A part of an aggregate that one register-wide access moves: an unsigned
 // integer, or a vector of u64 lanes.
 struct MemoryUnit {
