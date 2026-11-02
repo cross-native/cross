@@ -60,6 +60,17 @@ COUNTER(i16, i16)
 COUNTER(i32, i32)
 COUNTER(i64, i64)
 
+#define BOUND_DOWN(T, NAME) \
+[[noinline]] global u32 bound_down_##NAME(in const u32 *a, in T k, in T n) { \
+    u32 c = 0u32; \
+    for (T j = n; j > k; --j) c += a[j - (T)1]; \
+    return c; \
+}
+BOUND_DOWN(i8, i8)
+BOUND_DOWN(i16, i16)
+BOUND_DOWN(i32, i32)
+BOUND_DOWN(i64, i64)
+
 [[noinline]] global u32 mixed(in u32 *d, in const struct r12 *s, in u32 k, in u32 n) {
     u32 c = 0u32;
     for (u32 i = k; i < n; ++i) {
@@ -216,6 +227,15 @@ global u32 test_entry() {
         bodies[i].y = (i32)(5u32 * i + 2u32);
         bodies[i].radius = (i32)(7u32 * i + 3u32);
     }
+#define CHECK_BOUND(T, NAME) \
+    if (bound_down_##NAME(scalars + 128u32, (T)(0 - (i32)opaque(128u32)), (T)(0 - (i32)opaque(1u32))) != sum(0u32, 127u32)) return 17u32; \
+    if (bound_down_##NAME(scalars + 128u32, (T)(0 - (i32)opaque(128u32)), (T)(0 - (i32)opaque(127u32))) != 1u32) return 18u32; \
+    if (bound_down_##NAME(scalars + 128u32, (T)(0 - (i32)opaque(128u32)), (T)(0 - (i32)opaque(128u32))) != 0u32) return 19u32; \
+    if (bound_down_##NAME(scalars + 128u32, (T)(0 - (i32)opaque(1u32)), (T)(0 - (i32)opaque(128u32))) != 0u32) return 20u32;
+    CHECK_BOUND(i8, i8)
+    CHECK_BOUND(i16, i16)
+    CHECK_BOUND(i32, i32)
+    CHECK_BOUND(i64, i64)
     if (static_stride() != 1096u32) return 16u32;
     CHECK(u8, u8, 254u32)
     CHECK(u16, u16, 254u32)

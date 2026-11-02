@@ -17231,6 +17231,9 @@ bool reduce_affine_address_inductions(
                         return static_cast<std::uint64_t>(std::abs(access.element_offset - group.anchor)) >
                                32767U / group.element_size;
                     })) return true;
+                // A unit step ends at its last access (descending), or
+                // one past it (ascending), even with an interior base.
+                if (delta == -1 || delta == 1) return false;
                 const auto nonnegative = [&](std::int64_t index) {
                     const auto magnitude = index < 0
                         ? std::uint64_t{0} - static_cast<std::uint64_t>(index)
@@ -17249,7 +17252,6 @@ bool reduce_affine_address_inductions(
                     return !unsigned_integer_type(hir_module, index_type) ||
                            group.scale < 0 || group.anchor < 0;
                 }
-                if (delta == 1) return false;
                 // The initial biased pointer lies between the base and the
                 // first access. Its final value is one past the last access.
                 if (const auto start = integer_constant(initial_id)) return !nonnegative(*start);
