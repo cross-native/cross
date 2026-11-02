@@ -17234,6 +17234,34 @@ bool reduce_affine_address_inductions(
                 // A unit step ends at its last access (descending), or
                 // one past it (ascending), even with an interior base.
                 if (delta == -1 || delta == 1) return false;
+                // A counter's no-wrap proof alone does not make a sparse
+                // pointer step safe across a signed address-index wrap.
+                const auto address_limit = hir_module.address_bits == 64
+                    ? static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())
+                    : (std::uint64_t{1} << (hir_module.address_bits - 1U)) - 1U;
+                const auto magnitude = [](std::int64_t value) {
+                    return value < 0
+                        ? std::uint64_t{0} - static_cast<std::uint64_t>(value)
+                        : static_cast<std::uint64_t>(value);
+                };
+                const auto scale = static_cast<std::uint64_t>(std::abs(group.scale));
+                const auto maximum_index = (address_limit - magnitude(group.anchor)) / scale;
+                const auto address_range_fits = [&](ValueId index) {
+                    if (const auto value = integer_constant(index)) {
+                        return magnitude(*value) <= maximum_index;
+                    }
+                    if (folded_integer_constant(function, hir_module, index)) return false;
+                    if (signed_type(hir_module, index_type) &&
+                        index_bits <= hir_module.address_bits &&
+                        group.scale == 1 && group.anchor == 0) return true;
+                    if (index_bits >= hir_module.address_bits) return false;
+                    const auto maximum = signed_type(hir_module, index_type)
+                        ? std::uint64_t{1} << (index_bits - 1U)
+                        : (std::uint64_t{1} << index_bits) - 1U;
+                    return maximum <= maximum_index;
+                };
+                if (!address_range_fits(initial_id) ||
+                    !address_range_fits(bounds->bound)) return true;
                 const auto nonnegative = [&](std::int64_t index) {
                     const auto magnitude = index < 0
                         ? std::uint64_t{0} - static_cast<std::uint64_t>(index)

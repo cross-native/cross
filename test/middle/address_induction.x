@@ -122,6 +122,15 @@ BOUND_DOWN(i64, i64)
     for (u32 i = k ^ 3u32; i < 32u32; ++i) c += s[i];
     return c;
 }
+// The counter does not wrap, but its high unsigned values become negative
+// address indices. A sparse pointer recurrence would end before the object.
+[[noinline]] global u32 sparse_high(in const u32 *a) {
+    u32 c = 0u32;
+    for (uptr j = 0uptr - 2uptr; j > 0uptr - 6uptr; j -= 2uptr)
+        c += a[j - 1uptr];
+    return c;
+}
+
 // Wraps in the access expression and in the counter must keep their
 // integer semantics. Neither loop meets the no-wrap proof.
 [[noinline]] global u32 wrapping(in const u32 *s, in u8 k) {
@@ -236,6 +245,7 @@ global u32 test_entry() {
     CHECK_BOUND(i16, i16)
     CHECK_BOUND(i32, i32)
     CHECK_BOUND(i64, i64)
+    if (sparse_high(scalars + 5u32) != 8u32) return 25u32;
     if (static_stride() != 1096u32) return 16u32;
     CHECK(u8, u8, 254u32)
     CHECK(u16, u16, 254u32)
