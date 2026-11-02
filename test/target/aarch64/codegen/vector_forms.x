@@ -4,7 +4,7 @@
 // The Advanced SIMD forms of vector_forms.cmake: vectorized reductions,
 // conditional counts, unsigned bounds, and searches; selects;
 // multiply-adds; straight-line floating expressions; and lanes, constants,
-// conversions, and accesses of source vectors.
+// conversions, and accesses of source vectors, which SCALAR_ONLY omits.
 
 typedef u32 u32x4 [[vector_size(16)]];
 typedef i32 i32x4 [[vector_size(16)]];
@@ -75,6 +75,7 @@ global void vf_slp(in const f32 *a, in f32 *r) {
     r[3] = ((x3 * 0.5f32 + 1.5f32) * x3 + 2.0f32) / x3;
 }
 
+#if !defined(SCALAR_ONLY)
 global f32x4 vf_fma(in f32x4 a, in f32x4 b, in f32x4 c) { return a * b + c; }
 
 global u32x4 vf_select(in u32x4 m, in u32x4 a, in u32x4 b) { return (a & m) | (b & ~m); }
@@ -130,3 +131,4 @@ global i32x4 vf_nonzero(in u32x4 a) { return a != 0u32; }
 global u32x4 vf_accumulate(in u32x4 a, in u32x4 b, in u32x4 c) { return a + b * c; }
 
 global u32x4 vf_deduct(in u32x4 a, in u32x4 b, in u32x4 c) { return a - b * c; }
+#endif

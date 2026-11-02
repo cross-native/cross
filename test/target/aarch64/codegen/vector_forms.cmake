@@ -7,7 +7,8 @@
 # sign bias that MIR applies, searches that test any lane (umaxp) in their
 # branch, selects (bsl, bit, bif), shifts by lanes, and straight-line
 # floating expressions; scalar loops under -fno-tree-loop-vectorize and
-# -fno-tree-slp-vectorize; fmla under -ffp-contract=fast; and the lanes,
+# -fno-tree-slp-vectorize, and without the simd extension; fmla under
+# -ffp-contract=fast; and the lanes,
 # constants, conversions, comparisons with zero, and underaligned accesses
 # (ld1 under -mstrict-align) of source vectors. Each output assembles to
 # identical objects with the Cross as and llvm-mc.
@@ -65,6 +66,7 @@ compile(noslp -O3 -fno-tree-slp-vectorize)
 compile(contract -O2 -ffp-contract=fast)
 compile(fast -O3 -ffast-math)
 compile(strict -O2 -mstrict-align)
+compile(nosimd -O3 -mno-simd -DSCALAR_ONLY)
 
 # Reductions: four interleaved 2d sums and addp; a sum of 4s lanes in addv.
 expect(O3 vf_sum64 "\tadd v${r}\\.2d, v${r}\\.2d, v${r}\\.2d\n")
@@ -72,6 +74,7 @@ expect(O3 vf_sum64 "\taddp d${r}, v${r}\\.2d\n\tumov x${r}, v${r}\\.d\\[0\\]\n")
 expect(O3 vf_sum32 "\taddv s${r}, v${r}\\.4s\n")
 expect(O2 vf_sum32 "\taddv s${r}, v${r}\\.4s\n")
 reject(scalar vf_sum32 "v${r}\\.4s")
+reject(nosimd vf_sum32 "v${r}\\.")
 # A count subtracts the all-ones lanes of its mask.
 expect(O3 vf_count "\tcmeq v${r}\\.4s, v${r}\\.4s, v${r}\\.4s\n\tsub v${r}\\.4s, v${r}\\.4s, v${r}\\.4s\n")
 # Unsigned bounds: cmhi, without the exclusive or of the sign bias.
@@ -82,6 +85,7 @@ reject(O3 vf_clamp "\teor v")
 expect(O3 vf_find "\tcmeq v${r}\\.4s, v${r}\\.4s, v${r}\\.4s\n")
 expect(O3 vf_find "\tumaxp v${r}\\.4s, v${r}\\.4s, v${r}\\.4s\n\tfmov x${r}, d${r}\n\tcbn?z x${r}, ")
 reject(scalar vf_find "umaxp")
+reject(nosimd vf_find "v${r}\\.")
 # A shift right by lanes shifts left by their negation.
 expect(O3 vf_shift "\tneg v${r}\\.4s, v${r}\\.4s\n\tushl v${r}\\.4s, v${r}\\.4s, v${r}\\.4s\n")
 # Reassociated floating sums end in faddp.
@@ -91,6 +95,7 @@ reject(O3 vf_dot "faddp")
 expect(O3 vf_slp "\tfmul v${r}\\.4s, v${r}\\.4s, v${r}\\.4s\n")
 expect(O3 vf_slp "\tfdiv v${r}\\.4s, v${r}\\.4s, v${r}\\.4s\n")
 reject(noslp vf_slp "v${r}\\.4s")
+reject(nosimd vf_slp "v${r}\\.")
 # Contraction.
 expect(contract vf_fma "\tfmla v${r}\\.4s, v${r}\\.4s, v${r}\\.4s\n")
 expect(O2 vf_fma "\tfmul v${r}\\.4s, v0\\.4s, v1\\.4s\n\tfadd v0\\.4s, v${r}\\.4s, v2\\.4s\n")
@@ -126,7 +131,7 @@ expect(strict vf_loose "\tld1 {v0\\.16b}, \\[x0\\]\n")
 
 find_program(PYTHON NAMES python3 python)
 find_program(LLVM_MC NAMES llvm-mc)
-foreach(name O3 O2 O0 scalar noslp contract fast strict)
+foreach(name O3 O2 O0 scalar noslp contract fast strict nosimd)
     execute_process(COMMAND "${AS}" -target aarch64-none-elf "${OUTPUT}/${name}.s"
                             -o "${OUTPUT}/${name}.o"
                     RESULT_VARIABLE status ERROR_VARIABLE err)
