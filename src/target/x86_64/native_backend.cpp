@@ -4255,7 +4255,10 @@ private:
                 machine::Instruction reduction = target_instruction(
                     reduction_opcode, first_extract.location);
                 reduction.inline_site = first_extract.inline_site;
+                // A zero seed is the identity of ADD, XOR, and OR, which
+                // then drop it; it absorbs an AND.
                 const bool zero_initial =
+                    reduction_opcode != Opcode::VreduceAnd &&
                     initial.kind == machine::RegisterKind::Virtual &&
                     initial.id < constants.size() && constants[initial.id] &&
                     constants[initial.id]->value == 0 &&

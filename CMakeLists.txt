@@ -9295,7 +9295,8 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
     set_tests_properties(cross_runtime_native_vector_loop_sse PROPERTIES
         LABELS "check.runtime;arch.x86_64;backend.native;feature.vector;feature.optimization;isa.sse2;opt.O2")
-    foreach(variant IN ITEMS "default;-O3" "sse41;-O2;-march=x86-64-v2")
+    foreach(variant IN ITEMS "default;-O3" "sse41;-O2;-march=x86-64-v2"
+                             "O0;-O0" "O2;-O2" "Os;-Os" "avx2;-O3;-march=x86-64-v3")
         list(GET variant 0 variant_name)
         list(REMOVE_AT variant 0)
         add_test(NAME cross_runtime_native_vector_reduction_bounds_${variant_name}
@@ -9306,7 +9307,7 @@ if(BUILD_TESTING)
                     -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
                     -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/native-vector-reduction-bounds-${variant_name}
                     -DENTRY=vector_reduction_bounds_entry
-                    -DEXPECTED=6
+                    -DEXPECTED=8
                     "-DCC_FLAGS=${variant}"
                     -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
         set_tests_properties(cross_runtime_native_vector_reduction_bounds_${variant_name} PROPERTIES
