@@ -578,6 +578,10 @@ bool thread_jumps(machine::Function& function) {
         if (!removed[id.value]) layout.push_back(rename(id));
     }
     for (auto& label : function.labels) label.block = rename(label.block);
+    for (auto& table : function.jump_tables) {
+        for (auto& entry : table.entries) entry = rename(entry);
+        table.fallback = rename(table.fallback);
+    }
     function.entry = rename(function.entry);
     if (function.frame.prologue_block) function.frame.prologue_block = rename(*function.frame.prologue_block);
     function.blocks = std::move(blocks);
@@ -733,13 +737,13 @@ bool duplicate_tests(machine::Function& function) {
 
 using Stage = native::MachineStage;
 constexpr native::MachinePassInfo pass_infos[] = {
-    {Pass::FormJumpTables, Stage::ControlFlow, "form-jump-tables"},
     {Pass::PropagateCopies, Stage::Canonicalization, "propagate-copies"},
     {Pass::EliminateRedundantExtensions, Stage::InstructionCombining, "eliminate-redundant-extensions"},
     {Pass::EliminateRedundantExpressions, Stage::Canonicalization, "eliminate-redundant-expressions"},
     {Pass::EliminateRedundantLoads, Stage::Canonicalization, "eliminate-redundant-loads"},
     {Pass::ReuseComparisonFlags, Stage::InstructionCombining, "reuse-comparison-flags"},
     {Pass::EliminateDeadDefinitions, Stage::Canonicalization, "eliminate-dead-machine-values"},
+    {Pass::FormJumpTables, Stage::ControlFlow, "form-jump-tables"},
     {Pass::HoistLoopConstants, Stage::InstructionCombining, "hoist-loop-constants"},
     {Pass::CopyRotatingPhis, Stage::Scheduling, "copy-rotating-phis"},
 };
@@ -754,18 +758,15 @@ void optimize_selected(machine::Function& function, const hir::Module& module,
                        const native::MachinePassObserver& observer) {
     native::MachineFunctionPassManager passes;
     passes.add(pass_infos[0], [&](machine::Function& target) {
-        return form_jump_tables(target, module, subtarget, options);
-    });
-    passes.add(pass_infos[1], [&](machine::Function& target) {
         return options.cprop_registers && propagate_copies(target);
     });
-    passes.add(pass_infos[2], [&](machine::Function& target) {
+    passes.add(pass_infos[1], [&](machine::Function& target) {
         if (!options.machine_combine || !eliminate_redundant_extensions(target)) return false;
         // An extension that became a copy of its own width propagates.
         if (options.cprop_registers) (void)propagate_copies(target);
         return true;
     });
-    passes.add(pass_infos[3], [&](machine::Function& target) {
+    passes.add(pass_infos[2], [&](machine::Function& target) {
         if (!options.machine_cse) return false;
         // Merged operands make their users equal in turn.
         bool changed = false;
@@ -775,14 +776,18 @@ void optimize_selected(machine::Function& function, const hir::Module& module,
         }
         return changed;
     });
-    passes.add(pass_infos[4], [&](machine::Function& target) {
+    passes.add(pass_infos[3], [&](machine::Function& target) {
         return options.machine_load_cse && native::eliminate_redundant_loads(target, plain_load);
     });
-    passes.add(pass_infos[5], [&](machine::Function& target) {
+    passes.add(pass_infos[4], [&](machine::Function& target) {
         return options.machine_combine && reuse_comparison_flags(target);
     });
-    passes.add(pass_infos[6], [&](machine::Function& target) {
+    passes.add(pass_infos[5], [&](machine::Function& target) {
         return options.machine_dce && eliminate_dead_definitions(target);
+    });
+    // After dead values leave the ladder's blocks holding only their tests.
+    passes.add(pass_infos[6], [&](machine::Function& target) {
+        return form_jump_tables(target, module, subtarget, options);
     });
     passes.add(pass_infos[7], [&](machine::Function& target) {
         return options.move_loop_invariants && options.register_allocation &&

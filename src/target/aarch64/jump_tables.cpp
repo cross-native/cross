@@ -260,6 +260,25 @@ bool form_jump_tables(machine::Function& function, const hir::Module& module,
     policy.equality_branch = [&](const machine::Block& block)
         -> std::optional<native::EqualityBranch> {
         const auto& branch = block.instructions.back();
+        // cbz and cbnz test their register against zero by themselves.
+        if (branch.kind == machine::InstructionKind::ConditionalBranch &&
+            branch.condition_predicate == machine_opcode(Opcode::BranchZero) &&
+            branch.operands.size() == 4) {
+            const auto* tested = std::get_if<machine::RegisterOperand>(&branch.operands[0]);
+            const auto* nonzero = std::get_if<machine::ImmediateOperand>(&branch.operands[1]);
+            const auto* truth = std::get_if<machine::BlockOperand>(&branch.operands[2]);
+            const auto* falsity = std::get_if<machine::BlockOperand>(&branch.operands[3]);
+            if (!tested || !nonzero || !truth || !falsity ||
+                tested->value.kind != machine::RegisterKind::Virtual ||
+                (tested->value.mode.bits != 32 && tested->value.mode.bits != 64)) {
+                return std::nullopt;
+            }
+            native::EqualityBranch result;
+            result.selector = tested->value;
+            result.truth = nonzero->value != 0 ? falsity->target : truth->target;
+            result.falsity = nonzero->value != 0 ? truth->target : falsity->target;
+            return result;
+        }
         if (branch.kind != machine::InstructionKind::ConditionalBranch ||
             !branch.condition_predicate.empty() || branch.operands.size() != 3 ||
             block.instructions.size() < 2) {

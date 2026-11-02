@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # Jump tables on AArch64. A dense switch of SOURCE dispatches through a
-# table: cmp and b.hi check the range, adrp and add address the table, and
+# table: cmp and b.hi (or b.ls when the layout falls into the fallback)
+# check the range, adrp and add address the table, and
 # the entry that ldrsw loads, its block's offset from the table, gives the
 # address that br takes. -fno-jump-tables keeps the compare-and-branch
 # ladder, and under -fpic the table's data needs no absolute relocation.
@@ -43,7 +44,7 @@ foreach(case "o2|O2|state_step|8|" "o3|O3|opcode|15|" "os|Os|opcode|15|"
     string(SUBSTRING "${assembly}" ${start} -1 body)
     string(FIND "${body}" "\n.size ${function}," end)
     string(SUBSTRING "${body}" 0 ${end} body)
-    foreach(pattern "\tcmp w[0-9]+, #${last}\n\tb\\.hi "
+    foreach(pattern "\tcmp w[0-9]+, #${last}\n\tb\\.(hi|ls) "
                     "\tadrp (x[0-9]+), (\\.Lcross\\.a64\\.[0-9_]+\\.jump\\.table\\.0)\n"
                     "\tldrsw x[0-9]+, \\[x[0-9]+, x[0-9]+, lsl #2\\]\n"
                     "\tbr x[0-9]+\n")

@@ -17,9 +17,9 @@ namespace cross::aarch64 {
 // The passes that optimize_selected runs, for --print-machine-after.
 [[nodiscard]] std::span<const native::MachinePassInfo> selected_passes();
 
-// The Machine IR passes between selection and register allocation: jump
-// tables, copy propagation, redundant expressions and loads, dead
-// definitions, and loop constants, for which `colors` gives the allocatable
+// The Machine IR passes between selection and register allocation: copy
+// propagation, redundant expressions and loads, dead definitions, jump
+// tables, and loop constants, for which `colors` gives the allocatable
 // general and floating registers.
 void optimize_selected(machine::Function& function, const hir::Module& module,
                        const Subtarget& subtarget, const CompilerOptions& options,
