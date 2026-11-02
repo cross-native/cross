@@ -8,9 +8,8 @@
 // floating lanes, horizontal sums and any-lane tests, selects by a scalar
 // condition, vector globals, pointers, records, and arrays, vectors on the
 // stack and across calls, and multiply-adds. With STRICT (-mstrict-align),
-// vectors are also accessed below their alignment, which the virt machine
-// with its MMU off allows only for aligned elements. test_main returns 0,
-// or the number of the failed check.
+// vectors are also accessed below their alignment. test_main returns 0, or
+// the number of the failed check.
 
 typedef u8 u8x16 [[vector_size(16)]];
 typedef u8 u8x8 [[vector_size(8)]];

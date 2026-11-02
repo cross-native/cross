@@ -169,9 +169,9 @@ unsigned Subtarget::selected_integer_bits() const {
 }
 
 unsigned Subtarget::memory_access_instructions(
-    const MemoryAccessCostQuery& query) const {
+    const CompilerOptions& options, const MemoryAccessCostQuery& query) const {
     if (target_ && target_->cost_model.memory_access)
-        return target_->cost_model.memory_access(*this, query);
+        return target_->cost_model.memory_access(*this, options, query);
     return !query.vector && query.alignment >= query.bytes &&
                    query.bytes * 8U <= integer_register_bits()
                ? 1U : 0U;

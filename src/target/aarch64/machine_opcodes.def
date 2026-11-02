@@ -97,9 +97,11 @@ X(CcmpImmediate, "aarch64.ccmp.immediate")
 X(CcmnImmediate, "aarch64.ccmn.immediate")
 // Loads by access width and extension, and stores by width. Their address
 // is a frame slot, a base and an offset, a base and a shifted index, or a
-// base and the low 12 bits of a symbol. A base and an offset of zero may
-// add a third immediate, an amount that the access adds to the base after
-// it (post-indexed): the instruction then also defines the base's sum.
+// base and the low 12 bits of a symbol. A base and an offset may add a
+// third immediate, an amount that the access adds to the base: after it
+// where the offset is zero (post-indexed), before it where the offset
+// equals the amount (pre-indexed). The instruction then also defines the
+// base's sum. Volatile accesses have side effects.
 X(LoadU8, "aarch64.load.u8")
 X(LoadS8, "aarch64.load.s8")
 X(LoadU16, "aarch64.load.u16")
@@ -111,6 +113,17 @@ X(Store8, "aarch64.store.8")
 X(Store16, "aarch64.store.16")
 X(Store32, "aarch64.store.32")
 X(Store64, "aarch64.store.64")
+// Loads and stores of two registers of 32, 64, or 128 bits at adjacent
+// addresses (ldp, ldpsw, stp), addressed as a frame slot or a base and an
+// offset with the amount of the single forms: two definitions, or two data
+// registers before the address.
+X(LoadPair32, "aarch64.load.pair.32")
+X(LoadPairS32, "aarch64.load.pair.s32")
+X(LoadPair64, "aarch64.load.pair.64")
+X(LoadPair128, "aarch64.load.pair.128")
+X(StorePair32, "aarch64.store.pair.32")
+X(StorePair64, "aarch64.store.pair.64")
+X(StorePair128, "aarch64.store.pair.128")
 // Save a complete incoming SIMD argument register for model variadic state.
 X(VariadicSave128, "aarch64.variadic.save.128")
 // The RMW pseudo is split into register-only exclusive loops before allocation.

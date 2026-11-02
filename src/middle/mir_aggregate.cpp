@@ -53,9 +53,9 @@ std::vector<MemoryUnit> plan_memory_units(std::uint64_t size,
         for (const auto width : widths) {
             if (width.bytes > size - offset) continue;
             const auto stored = subtarget.memory_access_instructions(
-                {width.bytes, store, true, width.vector});
+                options, {width.bytes, store, true, width.vector});
             const auto loaded = load_alignment
-                ? subtarget.memory_access_instructions({width.bytes, load, false, width.vector})
+                ? subtarget.memory_access_instructions(options, {width.bytes, load, false, width.vector})
                 : 0U;
             if (stored == 0 || (load_alignment && loaded == 0)) continue;
             const auto cost = stored + loaded;
@@ -296,9 +296,9 @@ private:
                 if (whole && std::has_single_bit(bytes) &&
                     (!vector || (bytes >= 16 && bytes <= vector_bytes)) &&
                     subtarget_.memory_access_instructions(
-                        {static_cast<unsigned>(bytes), aligned_at(load_alignment, offset), false, vector}) &&
+                        options_, {static_cast<unsigned>(bytes), aligned_at(load_alignment, offset), false, vector}) &&
                     subtarget_.memory_access_instructions(
-                        {static_cast<unsigned>(bytes), aligned_at(store_alignment, offset), true, vector})) {
+                        options_, {static_cast<unsigned>(bytes), aligned_at(store_alignment, offset), true, vector})) {
                     units.push_back({offset, static_cast<unsigned>(bytes), vector});
                     offset += bytes;
                     continue;

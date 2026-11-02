@@ -834,9 +834,10 @@ struct TargetCostModel {
     using VectorOperationInstructions = std::vector<InstructionCostId> (*)(
         const Subtarget&, const VectorOperationCostQuery&);
     // The instructions of a memory access, or zero when the target has no
-    // sequence for it other than one access per byte.
+    // sequence for it other than one access per byte; target options may
+    // forbid some accesses.
     using MemoryAccessInstructions = unsigned (*)(
-        const Subtarget&, const MemoryAccessCostQuery&);
+        const Subtarget&, const CompilerOptions&, const MemoryAccessCostQuery&);
 
     IntegerConstantMaterializationCost integer_constant_materialization{};
     IntegerOperationInstructions integer_operation{};

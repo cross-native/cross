@@ -219,6 +219,7 @@ TargetInfo make_target() {
     result.cost_model.integer_register_bits = &aarch64::integer_register_bits;
     result.cost_model.select = &aarch64::select_instructions;
     result.cost_model.vector_operation = &aarch64::vector_operation_instructions;
+    result.cost_model.memory_access = &aarch64::memory_access_instructions;
     result.address_spaces = {{0, 0, 0, 0, true, true, true, true, false, true, true}};
     result.language_features = {{"integer128", {}}, {"variadics", {}}, {"atomics", {}},
                                 {"fixed_vectors", "m.simd"}};

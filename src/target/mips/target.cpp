@@ -329,7 +329,7 @@ unsigned integer_register_bits(const Subtarget& subtarget) {
 
 // An under-aligned word or doubleword is an LWL/LWR-style pair before
 // Release 6, and a halfword two byte accesses with a shift.
-unsigned memory_access_instructions(const Subtarget& subtarget,
+unsigned memory_access_instructions(const Subtarget& subtarget, const CompilerOptions&,
                                     const MemoryAccessCostQuery& query) {
     if (query.vector || query.bytes == 0 ||
         query.bytes * 8U > integer_register_bits(subtarget)) return 0;

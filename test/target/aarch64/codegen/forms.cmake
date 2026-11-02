@@ -107,7 +107,7 @@ reject(O2 call_x_eighteen "x29")
 # A record result in memory: the caller passes its address in x8, and the
 # callee takes it at entry; the argument travels by reference in x0.
 expect(O2 call_c_block "add x0, sp, #${r}\n\tadd x8, sp, #${r}\n\tbl c_block\n")
-expect(O2 c_block "str x${r}, \\[x8\\]")
+expect(O2 c_block "str [xq]${r}, \\[x8\\]")
 # Indirect targets have allocated registers; tail calls leave the frame first.
 expect(O2 call_pointer "blr x${r}\n")
 expect(record tail_pointer "ldp x29, x30, \\[sp\\], #16\n\tbr x${r}\n")

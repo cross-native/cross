@@ -227,9 +227,10 @@ private:
                 actual.insert(*unit);
             }
         } else if (mnemonic == "st1") {
-        } else if (std::find(std::begin(first_def), std::end(first_def), mnemonic) != std::end(first_def) || mnemonic == "ldp") {
+        } else if (std::find(std::begin(first_def), std::end(first_def), mnemonic) != std::end(first_def) ||
+                   mnemonic == "ldp" || mnemonic == "ldpsw") {
             if (auto unit = reg_at(end + 1)) actual.insert(*unit);
-            if (mnemonic == "ldp") if (auto unit = reg_at(text.find(',') + 1)) actual.insert(*unit);
+            if (mnemonic.starts_with("ldp")) if (auto unit = reg_at(text.find(',') + 1)) actual.insert(*unit);
         } else if (mnemonic == "cmp" || mnemonic == "cmn" || mnemonic == "tst" || mnemonic == "fcmp" ||
                    mnemonic == "fcmpe" || mnemonic == "fccmp" || mnemonic == "fccmpe" || mnemonic == "ccmp" ||
                    mnemonic == "ccmn") actual.insert(flags);
@@ -326,10 +327,10 @@ private:
         }
         const auto base = wide(register_at(instruction, first));
         const auto& second = instruction.operands[first + 1];
-        // A post-indexed access adds its amount to the base after it.
+        // A post-indexed access adds its amount to the base after it, a
+        // pre-indexed one before it.
         if (instruction.operands.size() > first + 2 && std::holds_alternative<machine::ImmediateOperand>(second)) {
-            print(scaled, "[" + base + "], #" +
-                              std::to_string(static_cast<std::int64_t>(immediate_at(instruction, first + 2))));
+            print(scaled, writeback(instruction, base, first));
             return;
         }
         if (const auto* offset = std::get_if<machine::ImmediateOperand>(&second)) {
@@ -357,6 +358,33 @@ private:
     }
 
     // --- Instructions ---
+    // The address of a writeback access whose base and immediates start at
+    // operand `first`: [base], #amount after it, [base, #amount]! before.
+    std::string writeback(const Instruction& instruction, const std::string& base, std::size_t first) {
+        const auto offset = static_cast<std::int64_t>(immediate_at(instruction, first + 1));
+        const auto amount = std::to_string(static_cast<std::int64_t>(immediate_at(instruction, first + 2)));
+        return offset == 0 ? "[" + base + "], #" + amount : "[" + base + ", #" + amount + "]!";
+    }
+
+    // Prints a pair of loads or stores of `data` whose address starts at
+    // operand `first`: a frame slot, or a base, an offset, and an amount.
+    void pair(const Instruction& instruction, std::string_view mnemonic, const std::string& data,
+              std::size_t first) {
+        const auto& address = instruction.operands[first];
+        std::string text;
+        if (const auto* stack = std::get_if<machine::StackSlotOperand>(&address)) {
+            const auto offset = frame_offset(*stack);
+            text = "[sp" + (offset != 0 ? ", #" + std::to_string(offset) : std::string{}) + "]";
+        } else if (instruction.operands.size() > first + 2) {
+            text = writeback(instruction, wide(register_at(instruction, first)), first);
+        } else {
+            const auto offset = static_cast<std::int64_t>(immediate_at(instruction, first + 1));
+            text = "[" + wide(register_at(instruction, first)) +
+                   (offset != 0 ? ", #" + std::to_string(offset) : "") + "]";
+        }
+        line(std::string(mnemonic) + ' ' + data + ", " + text);
+    }
+
 
     void emit_target(const Instruction& instruction) {
         const auto opcode = decode_opcode(instruction.opcode);
@@ -606,6 +634,22 @@ private:
         }
         case Opcode::StoreRelease:
         case Opcode::StoreExclusive: {
+        case Opcode::LoadPair32:
+        case Opcode::LoadPairS32:
+        case Opcode::LoadPair64:
+        case Opcode::LoadPair128: {
+            const auto bits = opcode == Opcode::LoadPair32 ? 32U : opcode == Opcode::LoadPair128 ? 128U : 64U;
+            pair(instruction, opcode == Opcode::LoadPairS32 ? "ldpsw" : "ldp",
+                 name(instruction.defs[0], bits) + ", " + name(instruction.defs[1], bits), 0);
+            return;
+        }
+        case Opcode::StorePair32:
+        case Opcode::StorePair64:
+        case Opcode::StorePair128: {
+            const auto bits = opcode == Opcode::StorePair32 ? 32U : opcode == Opcode::StorePair64 ? 64U : 128U;
+            pair(instruction, "stp", operand(0, bits) + ", " + operand(1, bits), 2);
+            return;
+        }
             const auto bits = immediate_at(instruction, 2);
             const bool exclusive = opcode == Opcode::StoreExclusive;
             const auto mnemonic = !exclusive ? "stlr" : immediate_at(instruction, 3) ? "stlxr" : "stxr";

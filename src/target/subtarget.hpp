@@ -126,7 +126,7 @@ public:
     // a target description, one for a naturally aligned integer that fits a
     // general register.
     [[nodiscard]] unsigned memory_access_instructions(
-        const MemoryAccessCostQuery& query) const;
+        const CompilerOptions& options, const MemoryAccessCostQuery& query) const;
     [[nodiscard]] floating::NanEncoding nan_encoding() const;
     [[nodiscard]] const std::vector<std::string>& enabled_features() const {
         return enabled_features_;

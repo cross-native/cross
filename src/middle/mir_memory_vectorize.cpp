@@ -594,10 +594,10 @@ bool vectorize_memory_loops(ManagedFunction& function, hir::Module& module,
     if (bytes != 4 && bytes != 8) return false;
     // Prefer a native vector when its memory throughput is at least as good.
     const auto vector_bytes = preferred_vector_bits(subtarget, options, false, 8) / 8;
-    const auto unit_cost = subtarget.memory_access_instructions({bytes, bytes, true, false});
+    const auto unit_cost = subtarget.memory_access_instructions(options, {bytes, bytes, true, false});
     if (unit_cost == 0) return false;
     if (vector_bytes > bytes) {
-        const auto cost = subtarget.memory_access_instructions({vector_bytes, vector_bytes, true, true});
+        const auto cost = subtarget.memory_access_instructions(options, {vector_bytes, vector_bytes, true, true});
         if (cost == 0 || cost * bytes <= unit_cost * vector_bytes) return false;
     }
     bool changed = false;
@@ -609,14 +609,14 @@ bool vectorize_memory_loops(ManagedFunction& function, hir::Module& module,
         const auto& bound = function.values[pattern->bound.value];
         if (bound.kind == ValueKind::ConstantInteger && bound.integer_high == 0 &&
             bound.integer < lanes * 2) continue;
-        const auto scalar_store = subtarget.memory_access_instructions({element_bytes, element_bytes, true, false});
-        const auto scalar_load = subtarget.memory_access_instructions({element_bytes, element_bytes, false, false});
-        const auto unit_load = subtarget.memory_access_instructions({bytes, bytes, false, false});
+        const auto scalar_store = subtarget.memory_access_instructions(options, {element_bytes, element_bytes, true, false});
+        const auto scalar_load = subtarget.memory_access_instructions(options, {element_bytes, element_bytes, false, false});
+        const auto unit_load = subtarget.memory_access_instructions(options, {bytes, bytes, false, false});
         const auto loads = static_cast<unsigned>(pattern->sources.size());
         if (scalar_store == 0 || (loads && (unit_load == 0 || scalar_load == 0)) ||
             unit_cost + loads * unit_load >= lanes * (scalar_store + loads * scalar_load)) continue;
-        const auto unaligned_store = subtarget.memory_access_instructions({bytes, pattern->alignment, true, false});
-        const auto unaligned_load = subtarget.memory_access_instructions({bytes, pattern->alignment, false, false});
+        const auto unaligned_store = subtarget.memory_access_instructions(options, {bytes, pattern->alignment, true, false});
+        const auto unaligned_load = subtarget.memory_access_instructions(options, {bytes, pattern->alignment, false, false});
         const bool peel = unaligned_store == 0 || unaligned_store > unit_cost ||
             (loads && (unaligned_load == 0 || unaligned_load > unit_load));
         widen_memory_loop(function, module, subtarget, *pattern, bytes, peel);

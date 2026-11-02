@@ -695,15 +695,16 @@ private:
         return address;
     }
 
-    // The largest access of at most 8 bytes that `alignment` allows.
-    static unsigned chunk_bytes(std::uint64_t remaining, unsigned alignment) {
-        unsigned bytes = 8;
+    // The largest access of at most `limit` bytes that `alignment` allows.
+    static unsigned chunk_bytes(std::uint64_t remaining, unsigned alignment, unsigned limit = 8) {
+        unsigned bytes = limit;
         while (bytes > 1 && (bytes > remaining || bytes > alignment)) bytes /= 2;
         return bytes;
     }
 
-    // Copies `size` bytes in accesses that both addresses' `alignment`
-    // allows.
+    // Copies `size` bytes in accesses of up to 16 bytes, a q register's,
+    // at any alignment, or under -mstrict-align at what both addresses'
+    // `alignment` allows.
     void copy_bytes(const Address& to, const Address& from, std::uint64_t size,
                     unsigned alignment) {
         auto destination = to;
@@ -716,8 +717,8 @@ private:
             source = advanced(source, 0, 8);
         }
         for (std::uint64_t offset = 0; offset < size;) {
-            const auto bytes = chunk_bytes(size - offset, alignment);
-            const auto data = new_register(bytes * 8U > 32 ? 64 : 32);
+            const auto bytes = chunk_bytes(size - offset, strict ? alignment : limit, limit);
+            const auto data = bytes == 16 ? new_floating(128) : new_register(bytes * 8U > 32 ? 64 : 32);
             load_bytes(data, advanced(source, static_cast<std::int64_t>(offset), bytes), bytes,
                        false, false);
             store(data, advanced(destination, static_cast<std::int64_t>(offset), bytes), bytes);
@@ -733,6 +734,8 @@ private:
         std::optional<Register> value;
         for (unsigned offset = 0; offset < total;) {
             const auto bytes = chunk_bytes(total - offset, alignment);
+        const bool strict = resolved_bool(options_, "m.strict-align");
+        const unsigned limit = subtarget_.has_feature("simd") ? 16U : 8U;
             auto part = new_register(64);
             load_bytes(part, advanced(address, offset, bytes), bytes, false, is_volatile);
             if (offset != 0) part = compute(Opcode::LslImmediate, 64, {part}, {offset * 8U});
@@ -744,13 +747,14 @@ private:
 
     // Stores the low `bits` of `data` at `address`, which is `alignment`
     // aligned.
-    void store_piece(Register data, const Address& address, unsigned bits, unsigned alignment) {
+    void store_piece(Register data, const Address& address, unsigned bits, unsigned alignment,
+                     bool is_volatile = false) {
         const auto total = (bits + 7U) / 8U;
         for (unsigned offset = 0; offset < total;) {
             const auto bytes = chunk_bytes(total - offset, alignment);
             const auto part =
                 offset == 0 ? data : compute(Opcode::LsrImmediate, 64, {data}, {offset * 8U});
-            store(part, advanced(address, offset, bytes), bytes);
+            store(part, advanced(address, offset, bytes), bytes, bytes, is_volatile);
             offset += bytes;
         }
     }
@@ -1117,7 +1121,6 @@ private:
                 instruction.operands = {register_operand(data), machine::StackSlotOperand{
                     *variadic_save_, static_cast<std::int32_t>(base + index * bytes), data.mode}};
                 instruction.may_store = true;
-                instruction.has_side_effects = true;
                 saves.push_back(std::move(instruction));
             }
         }
@@ -1959,7 +1962,7 @@ private:
         }
         if (item.atomic == AtomicOperation::Store) {
             if (order == MemoryOrder::Relaxed) {
-                store(reg(item.operands[1]), Address::at(address), bits / 8U);
+                store(reg(item.operands[1]), Address::at(address), bits / 8U, 16, true);
             } else {
                 auto instruction = target(Opcode::StoreRelease);
                 instruction.uses = {reg(item.operands[1]), address};
@@ -1976,6 +1979,7 @@ private:
         for (const auto operand : item.operands) instruction.uses.push_back(reg(operand));
         instruction.operands = {immediate_operand(static_cast<unsigned>(item.atomic)),
             immediate_operand(bits), immediate_operand(static_cast<unsigned>(order)),
+            // An atomic access keeps its place and width, as a volatile one.
             immediate_operand(static_cast<unsigned>(item.failure_order)),
             immediate_operand(static_cast<unsigned>(item.binary))};
         instruction.may_load = instruction.may_store = instruction.has_side_effects = true;
@@ -2602,10 +2606,10 @@ private:
     }
 
     void store_vector(Register data, const Address& address, const VectorShape& shape,
-                      unsigned alignment) {
+                      unsigned alignment, bool is_volatile) {
         const auto bytes = shape.bits / 8U;
         if (!resolved_bool(options_, "m.strict-align") || alignment >= bytes) {
-            store(data, address, bytes);
+            store(data, address, bytes, 16, is_volatile);
             return;
         }
         const auto base = address_register(address);
@@ -2613,7 +2617,7 @@ private:
         instruction.operands = {register_operand(data), register_operand(base), immediate_operand(shape.bytes())};
         instruction.uses = {data, base};
         instruction.may_store = true;
-        instruction.has_side_effects = true;
+        instruction.has_side_effects = is_volatile;
         emit(std::move(instruction));
     }
 
@@ -2621,10 +2625,11 @@ private:
     void store_value(const mir::ManagedValue& item, mir::ValueId data, const Address& address) {
         const auto bytes = (bits_of(data) + 7U) / 8U;
         if (const auto shape = shape_of(data)) {
-            store_vector(reg(data), address, *shape, vector_alignment(item));
+            store_vector(reg(data), address, *shape, vector_alignment(item), item.is_volatile_access);
             return;
         }
-        store(zero_or_register(data), address, bytes, access_alignment(item, value(data).type));
+        store(zero_or_register(data), address, bytes, access_alignment(item, value(data).type),
+              item.is_volatile_access);
     }
 
     void load(const mir::ManagedValue& item, Register to, const Address& address,
@@ -2678,7 +2683,9 @@ private:
         emit(std::move(instruction));
     }
 
-    void store(Register data, const Address& address, unsigned bytes, unsigned alignment = 16) {
+    // A store has side effects only where it is volatile.
+    void store(Register data, const Address& address, unsigned bytes, unsigned alignment = 16,
+               bool is_volatile = false) {
         if (resolved_bool(options_, "m.strict-align") && alignment < bytes) {
             if (is_zero_register(data)) data = constant(data.mode.bits, 0);
             if (floating_register(data)) {
@@ -2686,7 +2693,7 @@ private:
                 move(bits, data);
                 data = bits;
             }
-            store_piece(data, address, bytes * 8U, alignment);
+            store_piece(data, address, bytes * 8U, alignment, is_volatile);
             return;
         }
         const auto opcode = bytes == 1   ? Opcode::Store8
@@ -2699,7 +2706,7 @@ private:
         if (!is_zero_register(data)) instruction.uses.push_back(data);
         append_address(instruction, address);
         instruction.may_store = true;
-        instruction.has_side_effects = true;
+        instruction.has_side_effects = is_volatile;
         emit(std::move(instruction));
     }
 

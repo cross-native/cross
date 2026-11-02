@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "common/options.hpp"
 #include "target/aarch64/instructions.hpp"
 #include "target/subtarget.hpp"
 
+#include <bit>
 #include <vector>
 
 namespace cross::aarch64 {
@@ -75,6 +77,21 @@ inline std::vector<InstructionCostId> select_instructions(const Subtarget& subta
 }
 
 inline unsigned integer_register_bits(const Subtarget&) { return 64; }
+
+// One ldr or str moves a scalar of 1 to 8 bytes, or a vector of 8 or 16
+// bytes in a d or q register, at any alignment; under -mstrict-align a
+// scalar needs its natural alignment, and a vector below its own is one ld1
+// or st1 of its bytes from an address in a register.
+inline unsigned memory_access_instructions(const Subtarget& subtarget, const CompilerOptions& options,
+                                           const MemoryAccessCostQuery& query) {
+    const bool strict = resolved_bool(options, "m.strict-align");
+    if (query.vector) {
+        if ((query.bytes != 8 && query.bytes != 16) || !subtarget.has_feature("simd")) return 0;
+        return !strict || query.alignment >= query.bytes ? 1U : 2U;
+    }
+    if (query.bytes == 0 || query.bytes > 8 || !std::has_single_bit(query.bytes)) return 0;
+    return !strict || query.alignment >= query.bytes ? 1U : 0U;
+}
 
 // The Advanced SIMD instructions of a packed operation on 64- or 128-bit
 // vectors, or none where the lanes are computed one at a time: a

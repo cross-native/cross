@@ -44,7 +44,7 @@ if(DEFINED C_SOURCE AND NOT "${C_SOURCE}" STREQUAL "")
         message(STATUS "skipping: Clang is required")
         return()
     endif()
-    # The virt machine runs with the MMU off, where unaligned accesses fault.
+    # Clang keeps every access aligned, as code for the MMU off must.
     run_checked(clang "${CLANG}" -target aarch64-none-elf -ffreestanding -fno-builtin
                 -mno-unaligned-access -O2 -c "${C_SOURCE}" -o "${OUTPUT}/c.o")
     list(APPEND objects "${OUTPUT}/c.o")

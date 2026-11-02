@@ -960,13 +960,15 @@ and `cc -c` assembles it with `as`. Code generation covers:
 - loads and stores of every integer width, signed and unsigned, of `f32`
   and `f64`, and of vectors, in frame slots, global objects, and through
   pointers, with immediate offsets, scaled indexes, and the low 12 bits of a
-  symbol;
+  symbol, and pairs of them (`ldp`, `ldpsw`, `stp`) and their pre- and
+  post-indexed forms;
 - addresses of objects, functions, and labels in the small code model:
   `adrp` and `add`, and under `-fpic` a load from the GOT for a symbol that
   another module may preempt;
-- records and arrays as values: whole copies, and arguments and results
-  in general registers, on the stack, by reference, and to a result
-  address, as the ABI places them;
+- records and arrays as values: whole copies, 16 bytes at a time in a `q`
+  register and the rest in 8, 4, 2, and 1 bytes, at any alignment, and
+  arguments and results in general registers, on the stack, by reference,
+  and to a result address, as the ABI places them;
 - branches and loops, computed `goto`, and `global label`s; conditional
   branches beyond their instruction range use nearby trampolines and
   unconditional branches; a dense `switch` may dispatch through a jump
@@ -1043,6 +1045,18 @@ operators compile to `fcmpe`, which raises the invalid-operation exception
 for every NaN; `==`, `!=`, and the truth value of a floating operand use
 `fcmp`, which raises it only for a signaling NaN. An invalid operation
 produces the positive quiet NaN 0x7fc00000 for `f32` and
+After register allocation, `-fpeephole2` joins two loads or two stores of
+4, 8, or 16 bytes at adjacent addresses from one base into one `ldp`,
+`ldpsw`, or `stp`, of general or of SIMD and floating-point registers and
+of the frame homes of spilled values, where nothing between them is a call,
+writes the base or what they read or write, or is a store that may overlap
+them; a volatile or atomic access keeps its own instruction. An addition of
+an immediate to the base register of an access of its block becomes the
+access's writeback, `[x0], #16` after the access or `[x0, #16]!` before
+it, and a loop's pointer update first makes the accesses that follow it
+address the updated pointer. With `-fschedule-insns`, a load moves next to
+an earlier one, and a store next to a later one, that such a pair takes.
+
 0x7ff8000000000000 for `f64`. An operation or conversion with a NaN operand
 produces that NaN, quieted, with its sign and the leading bits of its
 payload; of two NaN operands, the first signaling one, otherwise the first
@@ -1077,9 +1091,10 @@ frame homes and short-lived register temporaries. An indirect call uses an
 allocated general register. A frame slot that a load or store cannot reach
 from `sp` is reached through `x16`; reserving `x16` diagnoses an access that
 needs it. `-mstrict-align` splits integer and floating accesses below their
-proven alignment into aligned byte, halfword, or word accesses, and loads
-and stores a vector below its alignment as bytes (`ld1` and `st1`); the
-vectors of a vectorized loop keep the alignment of their elements. This
+proven alignment into aligned byte, halfword, or word accesses, copies
+records in the units that their alignment allows, and loads and stores a
+vector below its alignment as bytes (`ld1` and `st1`); the vectors of a
+vectorized loop keep the alignment of their elements. This
 covers packed members and underaligned typedefs and permits bare-metal
 execution with the MMU off. With `-mno-strict-align` (the default), scalar
 and vector accesses may use unaligned loads and stores and require memory

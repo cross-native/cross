@@ -4815,6 +4815,40 @@ if(BUILD_TESTING)
     add_test(NAME cross_aarch64_codegen_selection_forms
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>
+    # Adjacent loads and stores as ldp, ldpsw, and stp, base updates as
+    # writeback (-fpeephole2), and record copies in units of up to 16 bytes:
+    # the forms, and the results at each level, under -mstrict-align, and
+    # without the passes.
+    add_test(NAME cross_aarch64_codegen_pair_forms
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DAS=$<TARGET_FILE:cross_as>
+                -DSOURCE=${aarch64_codegen}/pairs.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/pair-forms
+                -P "${aarch64_codegen}/pairs.cmake")
+    set_tests_properties(cross_aarch64_codegen_pair_forms PROPERTIES
+        LABELS "check.compile;arch.aarch64;backend.native;feature.codegen;feature.optimization;feature.memory;feature.records;feature.alignment;feature.assembler;opt.O2")
+    foreach(pair_variant O0 O2 O3 Os O2-strict-align O3-strict-align O2-no-pairs)
+        string(REGEX MATCH "^O[0-9gs]" pair_level "${pair_variant}")
+        set(pair_flags "-fcheck-machine-writes")
+        if(pair_variant MATCHES "strict-align")
+            string(APPEND pair_flags " -mstrict-align")
+        elseif(pair_variant STREQUAL "O2-no-pairs")
+            string(APPEND pair_flags " -fno-peephole2 -fno-schedule-insns")
+        endif()
+        add_test(NAME cross_aarch64_codegen_pairs_${pair_variant}
+            COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc>
+                    -DAS=$<TARGET_FILE:cross_as>
+                    -DLD=$<TARGET_FILE:cross_ld>
+                    -DSOURCE=${aarch64_codegen}/pairs.x
+                    -DOPT_LEVEL=-${pair_level}
+                    "-DFLAGS=${pair_flags}"
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/pairs-${pair_variant}
+                    -P "${aarch64_codegen}/runtime.cmake")
+        set_tests_properties(cross_aarch64_codegen_pairs_${pair_variant} PROPERTIES
+            LABELS "check.runtime;arch.aarch64;backend.native;feature.codegen;feature.optimization;feature.memory;feature.records;feature.alignment;endian.little;opt.${pair_level}")
+    endforeach()
                 -DAS=$<TARGET_FILE:cross_as>
                 -DSOURCE=${aarch64_codegen}/selection_forms.x
                 -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/selection-forms

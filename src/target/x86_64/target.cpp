@@ -154,7 +154,7 @@ std::vector<InstructionCostId> integer_operation_instructions(
 unsigned integer_register_bits(const Subtarget&) { return 64; }
 
 // Moves take any alignment; a vector needs the feature of its width.
-unsigned memory_access_instructions(const Subtarget& subtarget,
+unsigned memory_access_instructions(const Subtarget& subtarget, const CompilerOptions&,
                                     const MemoryAccessCostQuery& query) {
     if (!query.vector) return query.bytes != 0 && query.bytes <= 8 ? 1U : 0U;
     if (query.bytes == 16) return 1;

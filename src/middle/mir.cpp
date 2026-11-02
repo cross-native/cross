@@ -2992,8 +2992,8 @@ private:
         const auto unit = static_cast<unsigned>(std::min<std::uint64_t>(
             std::bit_floor(std::max<std::uint64_t>(size, 1)), subtarget_.integer_register_bits() / 8U));
         return unit > natural &&
-                       subtarget_.memory_access_instructions({unit, natural, true, false}) != 1 &&
-                       subtarget_.memory_access_instructions({unit, unit, true, false}) == 1
+                       subtarget_.memory_access_instructions(options_, {unit, natural, true, false}) != 1 &&
+                       subtarget_.memory_access_instructions(options_, {unit, unit, true, false}) == 1
                    ? unit : 1U;
     }
 

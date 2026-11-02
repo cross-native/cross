@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "target/aarch64/passes.hpp"
 
+#include "backend/native/machine_liveness.hpp"
 #include "backend/native/machine_pass.hpp"
 #include "backend/native/machine_transform.hpp"
 #include "common/options.hpp"
@@ -29,6 +30,8 @@ enum class Pass : std::uint16_t {
     EliminateDeadDefinitions,
     HoistLoopConstants,
     CopyRotatingPhis,
+    RebaseUpdates,
+    ClusterAccesses,
 };
 
 bool virtual_register(const Register& value) {
@@ -612,35 +615,485 @@ bool flag_comparison(const Instruction& instruction) {
     }
 }
 
-// A load or store at a register base without an offset, followed in its
-// block by an add of a 9-bit signed immediate to that base register that
-// nothing between reads or writes, adds it after the access instead
-// (post-indexed, -fpeephole2): the access then defines the sum as well.
-bool post_index(machine::Function& function) {
-    const auto color = [&](const Register& value) -> std::optional<std::uint32_t> {
+// --- Adjacent accesses and base updates ---
+
+// The register units that instructions name: after allocation, the
+// physical register of each value; before it, each virtual register is a
+// unit of its own, apart from the physical registers.
+class Units {
+public:
+    Units(const machine::Function& function, bool allocated) : function_(function), allocated_(allocated) {}
+
+    std::optional<std::uint32_t> operator()(const Register& value) const {
         if (value.kind == machine::RegisterKind::Physical) return value.id;
-        if (value.id >= function.virtual_register_assignments.size() ||
-            !function.virtual_register_assignments[value.id]) {
+        if (!allocated_) return first_virtual + value.id;
+        if (value.id >= function_.virtual_register_assignments.size() ||
+            !function_.virtual_register_assignments[value.id]) {
             return std::nullopt;
         }
-        return function.virtual_register_assignments[value.id]->value;
+        return function_.virtual_register_assignments[value.id]->value;
+    }
+
+    // Whether `value` is, or is allocated to, a SIMD and floating-point
+    // register.
+    bool floating(const Register& value) const {
+        if (value.kind == machine::RegisterKind::Physical) return vector_register(value.id);
+        return function_.virtual_register_classes[value.id] == machine::VirtualRegisterClass::Floating;
+    }
+
+    const machine::Function& function() const { return function_; }
+
+private:
+    static constexpr std::uint32_t first_virtual = 1U << 16;
+    const machine::Function& function_;
+    bool allocated_;
+};
+
+// How a load or store addresses memory: its first address operand and the
+// bytes it moves, for those whose address is a frame slot or a base and an
+// offset, possibly with writeback.
+struct AccessForm {
+    std::size_t first{};
+    unsigned bytes{};
+    // Each register of a pair moves half of the bytes.
+    bool pair{};
+};
+
+std::optional<AccessForm> access_form(Opcode opcode) {
+    switch (opcode) {
+    case Opcode::LoadU8:
+    case Opcode::LoadS8: return AccessForm{0, 1};
+    case Opcode::LoadU16:
+    case Opcode::LoadS16: return AccessForm{0, 2};
+    case Opcode::Load32:
+    case Opcode::LoadS32: return AccessForm{0, 4};
+    case Opcode::Load64: return AccessForm{0, 8};
+    case Opcode::Load128: return AccessForm{0, 16};
+    case Opcode::Store8: return AccessForm{1, 1};
+    case Opcode::Store16: return AccessForm{1, 2};
+    case Opcode::Store32: return AccessForm{1, 4};
+    case Opcode::Store64: return AccessForm{1, 8};
+    case Opcode::Store128:
+    case Opcode::VariadicSave128: return AccessForm{1, 16};
+    case Opcode::LoadPair32:
+    case Opcode::LoadPairS32: return AccessForm{0, 8, true};
+    case Opcode::LoadPair64: return AccessForm{0, 16, true};
+    case Opcode::LoadPair128: return AccessForm{0, 32, true};
+    case Opcode::StorePair32: return AccessForm{2, 8, true};
+    case Opcode::StorePair64: return AccessForm{2, 16, true};
+    case Opcode::StorePair128: return AccessForm{2, 32, true};
+    default: return std::nullopt;
+    }
+}
+
+// The bytes that an access touches at a constant offset: from a register
+// unit, from sp once the frame is laid out, or into a frame slot before.
+// A spill home or a callee save is a slot that no pointer reaches.
+struct Place {
+    enum class Space : std::uint8_t { Register, Frame, Slot };
+    Space space{Space::Register};
+    std::uint32_t base{};
+    std::int64_t offset{};
+    std::uint64_t bytes{};
+    bool private_slot{};
+};
+
+std::int64_t signed_immediate(const machine::Operand& operand) {
+    return static_cast<std::int64_t>(std::get<machine::ImmediateOperand>(operand).value);
+}
+
+Place slot_place(const machine::Function& function, const machine::StackSlotOperand& stack, std::uint64_t bytes) {
+    const auto& slot = function.stack_slots[stack.slot.value];
+    const bool laid_out = slot.frame_offset.has_value();
+    return Place{laid_out ? Place::Space::Frame : Place::Space::Slot, laid_out ? 0U : stack.slot.value,
+                 (laid_out ? *slot.frame_offset : 0) + stack.offset, bytes,
+                 slot.kind == machine::StackSlotKind::Spill || slot.kind == machine::StackSlotKind::CalleeSave};
+}
+
+// Where a load or store that a frame slot or a base and an offset address
+// touches memory; none for other addresses, and for a writeback form,
+// whose base changes.
+std::optional<Place> place_of(const Units& units, const Instruction& instruction) {
+    if (instruction.kind == machine::InstructionKind::Copy) {
+        if (!instruction.may_load && !instruction.may_store) return std::nullopt;
+        const auto bits = (instruction.may_load ? instruction.defs : instruction.uses).front().mode.bits;
+        return slot_place(units.function(), std::get<machine::StackSlotOperand>(instruction.operands.front()),
+                          bits <= 8 ? 1U : bits <= 16 ? 2U : bits <= 32 ? 4U : bits <= 64 ? 8U : 16U);
+    }
+    if (instruction.kind != machine::InstructionKind::Target) return std::nullopt;
+    const auto form = access_form(decode_opcode(instruction.opcode));
+    if (!form) return std::nullopt;
+    const auto& address = instruction.operands[form->first];
+    if (const auto* stack = std::get_if<machine::StackSlotOperand>(&address)) {
+        return slot_place(units.function(), *stack, form->bytes);
+    }
+    if (instruction.operands.size() != form->first + 2 ||
+        !std::holds_alternative<machine::ImmediateOperand>(instruction.operands[form->first + 1])) {
+        return std::nullopt;
+    }
+    const auto base = units(std::get<machine::RegisterOperand>(address).value);
+    if (!base) return std::nullopt;
+    return Place{Place::Space::Register, *base, signed_immediate(instruction.operands[form->first + 1]),
+                 form->bytes};
+}
+
+// Whether two accesses of one point of a block, at `left` and `right`,
+// touch no common byte: ranges from one base, distinct slots, a private
+// slot and a register, or what MIR's access analysis tells apart.
+bool disjoint(const Place& left, const Instruction& first, const std::optional<Place>& right,
+              const Instruction& second) {
+    if (first.memory && second.memory && !mir::may_alias(*first.memory, *second.memory)) return true;
+    if (!right) return left.space != Place::Space::Register && left.private_slot;
+    if (left.space == right->space && left.base == right->base) {
+        return left.offset + static_cast<std::int64_t>(left.bytes) <= right->offset ||
+               right->offset + static_cast<std::int64_t>(right->bytes) <= left.offset;
+    }
+    if (left.space == Place::Space::Slot && right->space == Place::Space::Slot) return true;
+    const auto outside = [](const Place& place) {
+        return place.space != Place::Space::Register && place.private_slot;
     };
-    const auto data_first = [](Opcode opcode) -> std::optional<std::size_t> {
-        switch (opcode) {
-        case Opcode::LoadU8:
-        case Opcode::LoadS8:
-        case Opcode::LoadU16:
-        case Opcode::LoadS16:
-        case Opcode::Load32:
-        case Opcode::LoadS32:
-        case Opcode::Load64: return 0;
-        case Opcode::Store8:
-        case Opcode::Store16:
-        case Opcode::Store32:
-        case Opcode::Store64: return 1;
-        default: return std::nullopt;
+    return outside(left) || outside(*right);
+}
+
+// Whether `instruction` reads, writes, or clobbers register `unit`, or
+// (with `reads` false) only writes or clobbers it.
+bool touches(const Units& units, const Instruction& instruction, std::uint32_t unit, bool reads = true) {
+    const auto same = [&](const Register& value) { return units(value) == unit; };
+    return std::any_of(instruction.defs.begin(), instruction.defs.end(), same) ||
+           std::any_of(instruction.clobbers.begin(), instruction.clobbers.end(), same) ||
+           (reads && std::any_of(instruction.uses.begin(), instruction.uses.end(), same));
+}
+
+// An instruction that no access moves across: a call or another control
+// transfer, and a volatile or atomic access or other instruction with
+// side effects. Spill stores keep only their place.
+bool barrier(const Instruction& instruction) {
+    if (instruction.kind == machine::InstructionKind::Copy) return false;
+    return instruction.kind != machine::InstructionKind::Target || instruction.has_side_effects ||
+           decode_opcode(instruction.opcode) == Opcode::Phi;
+}
+
+// Whether `moved`, a load or store at `place`, may move across `other`:
+// neither writes what the other reads or writes, and their memory does not
+// overlap where one of them stores.
+bool passes(const Units& units, const Instruction& moved, const Place& place, const Instruction& other) {
+    if (barrier(other)) return false;
+    for (const auto& def : moved.defs) {
+        if (const auto unit = units(def); !unit || touches(units, other, *unit)) return false;
+    }
+    for (const auto& use : moved.uses) {
+        if (const auto unit = units(use); !unit || touches(units, other, *unit, false)) return false;
+    }
+    if (!other.may_load && !other.may_store) return true;
+    if (!moved.may_store && !other.may_store) return true;
+    return disjoint(place, moved, place_of(units, other), other);
+}
+
+// A load or store of one register that a pair may take: an ordinary access
+// of 4, 8, or 16 bytes at a frame slot or a base and an offset, and its
+// data register (the zero register for a store of zero).
+struct PairCandidate {
+    bool load{};
+    bool sign{};
+    bool floating{};
+    unsigned bytes{};
+    Register data;
+    std::uint32_t unit{};
+    Place place;
+};
+
+std::optional<PairCandidate> pair_candidate(const Units& units, const Instruction& instruction) {
+    if (!instruction.clobbers.empty()) return std::nullopt;
+    PairCandidate result;
+    if (instruction.kind == machine::InstructionKind::Copy) {
+        if (!instruction.may_load && !instruction.may_store) return std::nullopt;
+        result.load = instruction.may_load;
+        result.data = result.load ? instruction.defs.front() : instruction.uses.front();
+    } else if (instruction.kind == machine::InstructionKind::Target && !instruction.has_side_effects) {
+        const auto opcode = decode_opcode(instruction.opcode);
+        const auto form = access_form(opcode);
+        if (!form || form->pair || form->bytes < 4) return std::nullopt;
+        result.load = form->first == 0;
+        result.sign = opcode == Opcode::LoadS32;
+        if (result.load && instruction.defs.size() != 1) return std::nullopt;
+        result.data = result.load ? instruction.defs.front()
+                                  : std::get<machine::RegisterOperand>(instruction.operands.front()).value;
+    } else {
+        return std::nullopt;
+    }
+    const auto place = place_of(units, instruction);
+    const auto unit = units(result.data);
+    if (!place || !unit || place->bytes < 4) return std::nullopt;
+    result.floating = units.floating(result.data);
+    result.bytes = static_cast<unsigned>(place->bytes);
+    result.unit = *unit;
+    result.place = *place;
+    return result;
+}
+
+// Whether `first` and `second` may form one pair: both loads or both
+// stores of one width and register class at adjacent addresses from one
+// base, the lower one a multiple of the width that a pair reaches where it
+// is known, and two loads into distinct registers.
+bool pairable(const PairCandidate& first, const PairCandidate& second) {
+    if (second.load != first.load || second.sign != first.sign || second.bytes != first.bytes ||
+        second.floating != first.floating || second.place.space != first.place.space ||
+        second.place.base != first.place.base || (first.load && second.unit == first.unit)) {
+        return false;
+    }
+    const auto bytes = static_cast<std::int64_t>(first.bytes);
+    if (second.place.offset != first.place.offset + bytes && first.place.offset != second.place.offset + bytes) {
+        return false;
+    }
+    const auto low = std::min(first.place.offset, second.place.offset);
+    return low % bytes == 0 && (first.place.space == Place::Space::Slot || (low / bytes >= -64 && low / bytes <= 63));
+}
+
+// The address operands of a single access, as a pair takes them.
+std::vector<machine::Operand> address_operands(const Instruction& instruction) {
+    if (instruction.kind == machine::InstructionKind::Copy) return instruction.operands;
+    const auto first = access_form(decode_opcode(instruction.opcode))->first;
+    return {instruction.operands.begin() + static_cast<std::ptrdiff_t>(first), instruction.operands.end()};
+}
+
+// One ldp, ldpsw, or stp of two candidates at adjacent addresses, the
+// lower one `low` of instruction `addressed`, at the place of `located`.
+Instruction paired(const PairCandidate& low, const PairCandidate& high, const Instruction& addressed,
+                   const Instruction& located) {
+    Instruction result;
+    result.kind = machine::InstructionKind::Target;
+    result.location = located.location;
+    result.inline_site = located.inline_site;
+    if (low.load) {
+        result.opcode = machine_opcode(low.bytes == 4   ? (low.sign ? Opcode::LoadPairS32 : Opcode::LoadPair32)
+                                       : low.bytes == 8 ? Opcode::LoadPair64
+                                                        : Opcode::LoadPair128);
+        result.defs = {low.data, high.data};
+        result.may_load = true;
+    } else {
+        result.opcode = machine_opcode(low.bytes == 4   ? Opcode::StorePair32
+                                       : low.bytes == 8 ? Opcode::StorePair64
+                                                        : Opcode::StorePair128);
+        result.operands = {machine::RegisterOperand{low.data}, machine::RegisterOperand{high.data}};
+        for (const auto& data : {low.data, high.data}) {
+            if (!(data.kind == machine::RegisterKind::Physical && data.id == zero_register)) {
+                result.uses.push_back(data);
+            }
         }
+        result.may_store = true;
+    }
+    const auto address = address_operands(addressed);
+    result.operands.insert(result.operands.end(), address.begin(), address.end());
+    if (const auto* base = std::get_if<machine::RegisterOperand>(&address.front())) {
+        result.uses.push_back(base->value);
+    }
+    return result;
+}
+
+// For each candidate access of a block, the first later one within
+// `window` instructions that may join it in a pair, where no barrier or
+// write of the base intervenes: `act` takes the block's instructions, the
+// two indices, and the candidates, and says whether it changed them; it
+// may step `index` back to revisit an instruction that moved into it.
+template <typename Act>
+bool for_each_partner(machine::Function& function, const Units& units, std::size_t window, Act act) {
+    bool changed = false;
+    for (auto& block : function.blocks) {
+        auto& code = block.instructions;
+        for (std::size_t index = 0; index < code.size(); ++index) {
+            const auto first = pair_candidate(units, code[index]);
+            if (!first) continue;
+            // A load that writes its base leaves later accesses another one.
+            if (first->load && first->place.space == Place::Space::Register && first->place.base == first->unit) {
+                continue;
+            }
+            for (auto at = index + 1; at < code.size() && at <= index + window; ++at) {
+                if (const auto second = pair_candidate(units, code[at]); second && pairable(*first, *second)) {
+                    if (act(code, index, at, *first, *second)) changed = true;
+                    break;
+                }
+                if (barrier(code[at])) break;
+                if (first->place.space == Place::Space::Register &&
+                    touches(units, code[at], first->place.base, false)) {
+                    break;
+                }
+            }
+        }
+    }
+    return changed;
+}
+
+// Whether the access of `at` may move to `to` across the instructions
+// between.
+bool movable(const Units& units, const std::vector<Instruction>& code, std::size_t at, const Place& place,
+             std::size_t from, std::size_t to) {
+    for (auto middle = from; middle < to; ++middle) {
+        if (!passes(units, code[at], place, code[middle])) return false;
+    }
+    return true;
+}
+
+// Before allocation, a load moves up next to an earlier load, or a store
+// down next to a later store, that pair_accesses may join it with
+// (-fschedule-insns), so that allocation gives two loads distinct
+// registers instead of reusing one between them.
+bool cluster_accesses(machine::Function& function) {
+    const Units units(function, false);
+    return for_each_partner(function, units, 12,
+                            [&](std::vector<Instruction>& code, std::size_t& index, std::size_t at,
+                                const PairCandidate& first, const PairCandidate& second) {
+        if (at == index + 1) return false;
+        const bool up = movable(units, code, at, second.place, index + 1, at);
+        const bool down = movable(units, code, index, first.place, index + 1, at);
+        if (up && (first.load || !down)) {
+            std::rotate(code.begin() + static_cast<std::ptrdiff_t>(index + 1),
+                        code.begin() + static_cast<std::ptrdiff_t>(at),
+                        code.begin() + static_cast<std::ptrdiff_t>(at + 1));
+            return true;
+        }
+        if (down) {
+            std::rotate(code.begin() + static_cast<std::ptrdiff_t>(index),
+                        code.begin() + static_cast<std::ptrdiff_t>(index + 1),
+                        code.begin() + static_cast<std::ptrdiff_t>(at));
+            --index;
+            return true;
+        }
+        return false;
+    });
+}
+
+// Whether an access of `bytes` reaches `offset` from its base: scaled and
+// unsigned, or unscaled from -256 to 255.
+bool reaches(std::int64_t offset, unsigned bytes) {
+    return (offset >= -256 && offset <= 255) ||
+           (offset >= 0 && offset % bytes == 0 && offset / static_cast<std::int64_t>(bytes) <= 4095);
+}
+
+// Before allocation, a loop's pointer update, an add of an immediate to a
+// base that a PHI defines and takes the sum from, where the block leaves
+// the base dead and every reader after the add is a load or store that
+// addresses memory from the base, makes those accesses address it from the
+// sum instead (-fpeephole2), when one of them then reads the sum at an
+// offset of zero or of minus the amount: the base then dies at the add,
+// allocation gives the PHI, the base, and the sum one register, and
+// index_updates make the add that access's writeback, as GCC's
+// auto-inc-dec does.
+bool rebase_updates(machine::Function& function) {
+    const auto live = native::virtual_liveness(
+        function, [](const Instruction& instruction) { return instruction.opcode == Opcode::Phi; });
+    std::unordered_set<std::uint64_t> updates;
+    const auto update = [](const Register& phi, const Register& incoming) {
+        return (std::uint64_t{phi.id} << 32U) | incoming.id;
     };
+    for (const auto& block : function.blocks) {
+        for (const auto& instruction : block.instructions) {
+            if (instruction.opcode != Opcode::Phi || !virtual_register(instruction.defs.front())) continue;
+            for (const auto& incoming : instruction.uses) {
+                if (virtual_register(incoming)) updates.insert(update(instruction.defs.front(), incoming));
+            }
+        }
+    }
+    bool changed = false;
+    for (auto& block : function.blocks) {
+        const auto& out = live.blocks[live.index(block.id)].out;
+        auto& code = block.instructions;
+        for (std::size_t index = 0; index < code.size(); ++index) {
+            const auto& add = code[index];
+            const auto opcode = decode_opcode(add.opcode);
+            if (add.kind != machine::InstructionKind::Target ||
+                (opcode != Opcode::AddImmediate && opcode != Opcode::SubImmediate) || add.defs.size() != 1 ||
+                add.uses.size() != 1 || add.defs.front().mode.bits != 64 || !virtual_register(add.defs.front()) ||
+                !virtual_register(add.uses.front()) || out.contains(add.uses.front().id) ||
+                !updates.contains(update(add.uses.front(), add.defs.front()))) {
+                continue;
+            }
+            const auto base = add.uses.front();
+            const auto sum = add.defs.front();
+            const auto magnitude = static_cast<std::int64_t>(std::get<machine::ImmediateOperand>(add.operands[1]).value);
+            const auto amount = opcode == Opcode::AddImmediate ? magnitude : -magnitude;
+            // The accesses after the add and their offsets from the sum.
+            std::vector<std::pair<std::size_t, std::int64_t>> rebased;
+            bool valid = true;
+            bool indexes = false;
+            for (auto at = index + 1; valid && at < code.size(); ++at) {
+                const auto& instruction = code[at];
+                if (std::none_of(instruction.uses.begin(), instruction.uses.end(),
+                                 [&](const Register& use) { return use == base; }) &&
+                    std::none_of(instruction.live_across_call.begin(), instruction.live_across_call.end(),
+                                 [&](const Register& use) { return use == base; })) {
+                    continue;
+                }
+                const auto form = instruction.kind == machine::InstructionKind::Target
+                                      ? access_form(decode_opcode(instruction.opcode))
+                                      : std::nullopt;
+                const auto* address = form && instruction.operands.size() == form->first + 2
+                                          ? std::get_if<machine::RegisterOperand>(&instruction.operands[form->first])
+                                          : nullptr;
+                const auto data_is_base = form && form->first == 1 &&
+                                          std::get<machine::RegisterOperand>(instruction.operands[0]).value == base;
+                if (!address || address->value != base || data_is_base || form->pair ||
+                    !std::holds_alternative<machine::ImmediateOperand>(instruction.operands[form->first + 1])) {
+                    valid = false;
+                    break;
+                }
+                const auto offset = signed_immediate(instruction.operands[form->first + 1]) - amount;
+                valid = reaches(offset, form->bytes);
+                indexes = indexes || offset == 0 || offset == -amount;
+                rebased.emplace_back(at, offset);
+            }
+            if (!valid || !indexes) continue;
+            for (const auto& [at, offset] : rebased) {
+                auto& access = code[at];
+                const auto first = access_form(decode_opcode(access.opcode))->first;
+                access.operands[first] = machine::RegisterOperand{sum};
+                access.operands[first + 1] =
+                    machine::ImmediateOperand{static_cast<std::uint64_t>(offset), 0, machine::i64, true};
+                std::replace(access.uses.begin(), access.uses.end(), base, sum);
+            }
+            changed = true;
+        }
+    }
+    return changed;
+}
+
+// After allocation, two loads or two stores that may form a pair
+// (pairable) become one ldp, ldpsw, or stp (-fpeephole2): the later access
+// moves up to the earlier one, or the earlier one down to the later, where
+// it passes every instruction between; a load first moves up, a store
+// down. Frame slots have their offsets from sp by now.
+bool pair_accesses(machine::Function& function) {
+    const Units units(function, true);
+    return for_each_partner(function, units, 16,
+                            [&](std::vector<Instruction>& code, std::size_t& index, std::size_t at,
+                                const PairCandidate& first, const PairCandidate& second) {
+        const auto low = std::min(first.place.offset, second.place.offset);
+        const auto scaled = low / static_cast<std::int64_t>(first.bytes);
+        if (scaled < -64 || scaled > 63) return false;
+        const bool up = movable(units, code, at, second.place, index + 1, at);
+        const bool down = movable(units, code, index, first.place, index + 1, at);
+        if (!up && !down) return false;
+        const bool ascending = second.place.offset > first.place.offset;
+        auto merged = ascending ? paired(first, second, code[index], code[index])
+                                : paired(second, first, code[at], code[index]);
+        const bool hoist = up && (first.load || !down);
+        code[hoist ? index : at] = std::move(merged);
+        code.erase(code.begin() + static_cast<std::ptrdiff_t>(hoist ? at : index));
+        if (!hoist) --index;
+        return true;
+    });
+}
+
+// An add or subtract of an immediate to a base register that an access of
+// the same block uses with an offset, where nothing between touches the
+// base, merges into the access as writeback (-fpeephole2). An add after
+// the access adds after it when its offset is zero (post-indexed) and
+// before it when the offset equals the amount (pre-indexed); an add before
+// the access, when the access then reads the sum at an offset of zero or of
+// minus the amount. Single accesses take amounts of 9 signed bits; pairs, a
+// multiple of a register's width in 7 signed bits. Volatile accesses keep
+// their form, and no data register may be the base.
+bool index_updates(machine::Function& function) {
+    const Units units(function, true);
     bool changed = false;
     for (auto& block : function.blocks) {
         auto& code = block.instructions;
@@ -655,44 +1108,67 @@ bool post_index(machine::Function& function) {
             const auto magnitude = std::get<machine::ImmediateOperand>(add.operands[1]).value;
             const auto amount = opcode == Opcode::AddImmediate ? static_cast<std::int64_t>(magnitude)
                                                                : -static_cast<std::int64_t>(magnitude);
-            const auto base = color(add.uses.front());
-            if (amount < -256 || amount > 255 || !base || color(add.defs.front()) != base) continue;
-            const auto touches = [&](const Instruction& instruction) {
-                for (const auto* registers : {&instruction.defs, &instruction.uses, &instruction.clobbers}) {
-                    for (const auto& value : *registers) {
-                        if (color(value) == base) return true;
-                    }
-                }
-                return false;
-            };
-            for (auto at = index; at-- > 0;) {
+            const auto base = units(add.uses.front());
+            if (!base || units(add.defs.front()) != base) continue;
+            // The access of `at` with the offset it then has from the
+            // base before the add; whether it takes the amount.
+            const auto merge = [&](std::size_t at, bool after) {
                 auto& access = code[at];
-                if (access.kind == machine::InstructionKind::Call) break;
-                if (!touches(access)) continue;
-                const auto first = access.kind == machine::InstructionKind::Target
-                                       ? data_first(decode_opcode(access.opcode))
-                                       : std::nullopt;
-                // A volatile load keeps its own form.
-                if (!first || access.operands.size() != *first + 2 || (access.may_load && access.has_side_effects) ||
+                if (access.kind != machine::InstructionKind::Target || access.has_side_effects ||
                     !access.clobbers.empty()) {
-                    break;
+                    return false;
                 }
-                const auto* address = std::get_if<machine::RegisterOperand>(&access.operands[*first]);
-                const auto* offset = std::get_if<machine::ImmediateOperand>(&access.operands[*first + 1]);
-                const auto data = *first == 1 ? std::get<machine::RegisterOperand>(access.operands[0]).value
-                                              : access.defs.front();
-                if (!address || !offset || offset->value != 0 || color(address->value) != base ||
-                    color(data) == base) {
-                    break;
+                const auto form = access_form(decode_opcode(access.opcode));
+                if (!form || access.operands.size() != form->first + 2) return false;
+                const auto* address = std::get_if<machine::RegisterOperand>(&access.operands[form->first]);
+                if (!address || !std::holds_alternative<machine::ImmediateOperand>(access.operands[form->first + 1]) ||
+                    units(address->value) != base) {
+                    return false;
                 }
+                const auto read = address->value;
+                // Every data register differs from the base.
+                const auto loads = form->first == 0;
+                for (std::size_t item = 0; item < (form->pair ? 2U : 1U); ++item) {
+                    const auto& data = loads ? access.defs[item]
+                                             : std::get<machine::RegisterOperand>(access.operands[item]).value;
+                    if (units(data) == base) return false;
+                }
+                const auto bytes = form->pair ? form->bytes / 2U : form->bytes;
+                const bool fits = form->pair ? amount % bytes == 0 && amount / static_cast<std::int64_t>(bytes) >= -64 &&
+                                                   amount / static_cast<std::int64_t>(bytes) <= 63
+                                             : amount >= -256 && amount <= 255;
+                // The offset from the base as it is where the access runs.
+                const auto offset = signed_immediate(access.operands[form->first + 1]) + (after ? 0 : amount);
+                if (!fits || (offset != 0 && offset != amount)) return false;
+                access.operands[form->first + 1] =
+                    machine::ImmediateOperand{static_cast<std::uint64_t>(offset), 0, machine::i64, true};
                 access.operands.push_back(
                     machine::ImmediateOperand{static_cast<std::uint64_t>(amount), 0, machine::i64, true});
+                if (!after) {
+                    // It reads the base before the add.
+                    std::get<machine::RegisterOperand>(access.operands[form->first]).value = add.uses.front();
+                    std::replace(access.uses.begin(), access.uses.end(), read, add.uses.front());
+                }
                 access.defs.push_back(add.defs.front());
-                code.erase(code.begin() + static_cast<std::ptrdiff_t>(index));
-                --index;
-                changed = true;
+                return true;
+            };
+            std::optional<std::size_t> found;
+            for (auto at = index; at-- > 0;) {
+                if (code[at].kind == machine::InstructionKind::Call) break;
+                if (!touches(units, code[at], *base)) continue;
+                if (merge(at, true)) found = at;
                 break;
             }
+            for (auto at = index + 1; !found && at < code.size(); ++at) {
+                if (code[at].kind == machine::InstructionKind::Call) break;
+                if (!touches(units, code[at], *base)) continue;
+                if (merge(at, false)) found = at;
+                break;
+            }
+            if (!found) continue;
+            code.erase(code.begin() + static_cast<std::ptrdiff_t>(index));
+            --index;
+            changed = true;
         }
     }
     return changed;
@@ -748,6 +1224,8 @@ constexpr native::MachinePassInfo pass_infos[] = {
     {Pass::FormJumpTables, Stage::ControlFlow, "form-jump-tables"},
     {Pass::HoistLoopConstants, Stage::InstructionCombining, "hoist-loop-constants"},
     {Pass::CopyRotatingPhis, Stage::Scheduling, "copy-rotating-phis"},
+    {Pass::RebaseUpdates, Stage::InstructionCombining, "rebase-updates"},
+    {Pass::ClusterAccesses, Stage::Scheduling, "cluster-accesses"},
 };
 
 } // namespace
@@ -808,11 +1286,21 @@ void optimize_selected(machine::Function& function, const hir::Module& module,
                 return Register::virtual_register(id, like.mode);
             });
     });
+    passes.add(pass_infos[9], [&](machine::Function& target) {
+        return options.peephole2 && options.register_allocation && rebase_updates(target);
+    });
+    passes.add(pass_infos[10], [&](machine::Function& target) {
+        return options.schedule_insns && options.peephole2 && options.register_allocation &&
+               cluster_accesses(target);
+    });
     (void)passes.run(function, observer);
 }
 
 void optimize_allocated(machine::Function& function, const CompilerOptions& options) {
-    if (options.peephole2 && options.register_allocation) (void)post_index(function);
+    if (options.peephole2 && options.register_allocation) {
+        (void)pair_accesses(function);
+        (void)index_updates(function);
+    }
     if (!options.reorder_blocks || !options.register_allocation) return;
     (void)thread_jumps(function);
     (void)native::schedule_block_layout(function, [&](machine::BlockId block) {
