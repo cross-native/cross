@@ -5693,7 +5693,8 @@ if(BUILD_TESTING)
             LABELS "check.codegen;arch.${recurrence_arch};backend.native;middle;feature.optimization;feature.model")
     endforeach()
     # Floating constant folding, constant-object reads, memory value
-    # forwarding, conditional replacement, and shared store addresses.
+    # forwarding, conditional replacement, shared store addresses, and one
+    # qualified bool condition that selects and branches share.
     add_test(NAME cross_mir_folding_codegen
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>
@@ -5704,8 +5705,9 @@ if(BUILD_TESTING)
     set_tests_properties(cross_mir_folding_codegen PROPERTIES
         LABELS "check.compile;arch.x86_64;arch.mips;middle;backend.native;feature.optimization;feature.floating;feature.model;isa.vr4300;opt.O2")
     foreach(folding_test floating_folding floating_folding_wide memory_forwarding
-                         conditional_replacement)
+                         conditional_replacement shared_conditions)
         string(REPLACE "_" "-" folding_name "${folding_test}")
+        set(folding_aarch64_modes "")
         if(folding_test STREQUAL "floating_folding_wide")
             # f80 and f128 arithmetic exist only on x86-64.
             set(folding_modes O0 O2 O2-no-tree-ccp)
@@ -5722,6 +5724,12 @@ if(BUILD_TESTING)
             set(folding_mips_modes O2 O2-no-tree-fre O2-no-ivopts)
             set(folding_cpus vr4300 r3000)
             set(folding_labels "feature.pointer;feature.object")
+        elseif(folding_test STREQUAL "shared_conditions")
+            set(folding_modes O0 O1 O2 Os)
+            set(folding_mips_modes O0 O1 O2 Os)
+            set(folding_aarch64_modes O0 O1 O2 Os)
+            set(folding_cpus vr4300 r3000)
+            set(folding_labels "feature.control")
         else()
             set(folding_modes O0 O2 O2-no-tree-ccp)
             set(folding_mips_modes O2 O2-no-tree-ccp)
@@ -5775,6 +5783,24 @@ if(BUILD_TESTING)
             set_tests_properties(cross_runtime_${folding_test}_mips_${folding_mode} PROPERTIES
                 LABELS "check.runtime;arch.mips;backend.native;middle;feature.optimization;${folding_labels}${folding_isa_labels};endian.big;endian.little;opt.${folding_level}"
                 SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        endforeach()
+        foreach(folding_mode IN LISTS folding_aarch64_modes)
+            string(REGEX MATCH "^O[0-9s]" folding_level "${folding_mode}")
+            set(folding_flags -fno-eval-calls)
+            if(folding_mode MATCHES "^O[0-9s]-no-(.*)$")
+                string(APPEND folding_flags " -fno-${CMAKE_MATCH_1}")
+            endif()
+            add_test(NAME cross_runtime_${folding_test}_aarch64_${folding_mode}
+                COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc>
+                    -DAS=$<TARGET_FILE:cross_as>
+                    -DLD=$<TARGET_FILE:cross_ld>
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/${folding_test}.x
+                    -DOPT_LEVEL=-${folding_level} "-DFLAGS=${folding_flags}"
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-${folding_name}-aarch64-${folding_mode}
+                    -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+            set_tests_properties(cross_runtime_${folding_test}_aarch64_${folding_mode} PROPERTIES
+                LABELS "check.runtime;arch.aarch64;backend.native;middle;feature.optimization;${folding_labels};endian.little;opt.${folding_level}")
         endforeach()
     endforeach()
     # Volatile parameter cells, and deduction from volatile lvalues.

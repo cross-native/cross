@@ -11572,6 +11572,26 @@ void simplify_integer_operations(ManagedFunction& function,
                                  const hir::Module& hir_module) {
     std::unordered_set<std::uint32_t> removed;
     ValueReplacements replacements;
+    // A replacement keeps the replaced value's type, which branches, phis,
+    // and returns read exactly: the value of TYPE that ID reinterprets
+    // through casts that change only top-level qualifiers, such as the
+    // `const bool` of a local that a bool test reads.
+    const auto of_type = [&](ValueId id,
+                             hir::TypeId type) -> std::optional<ValueId> {
+        while (function.values[id.value].type != type) {
+            const auto& cast = function.values[id.value];
+            if (cast.kind != ValueKind::Cast ||
+                cast.cast != CastOperation::Reinterpret ||
+                cast.operands.size() != 1 ||
+                !unqualified_representation_compatible(
+                    hir_module, function.values[cast.operands[0].value].type,
+                    cast.type)) {
+                return std::nullopt;
+            }
+            id = cast.operands[0];
+        }
+        return id;
+    };
     for (auto& value : function.values) {
         replacements.rewrite(value);
         if (value.kind != ValueKind::Binary || value.operands.size() != 2) {
@@ -11660,6 +11680,7 @@ void simplify_integer_operations(ManagedFunction& function,
             break;
         default: break;
         }
+        if (replacement) replacement = of_type(*replacement, value.type);
         if (!replacement || *replacement == value.id) continue;
         replacements.add(value.id, *replacement);
         removed.insert(value.id.value);
