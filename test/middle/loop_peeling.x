@@ -5,13 +5,16 @@
 // they are completely peeled: top-, middle-, and bottom-tested loops,
 // wrapping and descending counters, recurrences other than counters, values
 // read after the loop, branches, calls, and volatile accesses in the body,
-// nested and triangular loops, and loops left in place because they have a
-// second exit or too many iterations. Searches whose exit test reads memory
-// are peeled to the extent of the array they index, with each pass keeping
-// its test, and keep their results when the inputs stop them at any pass,
-// the last one included. test_entry returns zero when every result matches;
-// its reference loops run to bounds that are not constant. It runs with
-// -fno-eval-calls, so that the calls run.
+// nested and triangular loops, loops over constant tables, whose entries
+// fold in each copy, next to writable ones, whose loads stay, floating
+// bodies, and loops left in place because they have a second exit or too
+// many iterations, or because their copies would keep too many operations.
+// Searches whose exit test reads memory are peeled to the extent of the
+// array they index, with each pass keeping its test, and keep their results
+// when the inputs stop them at any pass, the last one included. test_entry
+// returns zero when every result matches; its reference loops run to bounds
+// that are not constant, and AArch64 calls it through test_main. It runs
+// with -fno-eval-calls, so that the calls run.
 
 global u32 table[8];
 global f32 matrix[16];
@@ -191,6 +194,92 @@ static u32 bits_of(in f32 value) {
     return sum;
 }
 
+static const u16 primes[8] = {2u16, 3u16, 5u16, 7u16, 11u16, 13u16, 17u16, 19u16};
+
+// A loop over a constant table: in each copy the index and the entry are
+// constants.
+[[noinline]] global u32 prime_weights(in u32 base) {
+    u32 total = base;
+    for (u32 i = 0u32; i < 8u32; ++i) {
+        total = total * 3u32 + (u32)primes[i] * (i + 1u32);
+    }
+    return total;
+}
+
+// Each copy keeps its load from the writable table and folds the constant
+// one.
+[[noinline]] global u32 scaled(in u32 base) {
+    u32 total = base;
+    for (u32 i = 0u32; i < 8u32; ++i) total = total + table[i] * (u32)primes[7u32 - i];
+    return total;
+}
+
+// A recurrence that the exit test does not read, with a constant start, is
+// constant in each copy too.
+[[noinline]] global u32 hopping(in u32 base) {
+    u32 total = base;
+    u32 j = 3u32;
+    for (u32 i = 0u32; i < 6u32; ++i) {
+        total = total * 5u32 + table[j];
+        j = (j + 3u32) & 7u32;
+    }
+    return total + j * 100u32;
+}
+
+// Its copies would keep a load, an exclusive or, a multiplication, and an
+// addition for each of 64 passes, more than the presets allow.
+[[noinline]] global u32 mixing(in u32 factor) {
+    u32 total = 1u32;
+    for (u32 i = 0u32; i < 64u32; ++i) total = (total ^ table[i & 7u32]) * factor + i;
+    return total;
+}
+
+// The corners of a square from a constant table through a 3x4 matrix: the
+// table entries fold in each copy, the floating operations stay.
+static const f32 square[4][3] = {
+    {-8.0f32, -8.0f32, 0.0f32},
+    {8.0f32, -8.0f32, 0.0f32},
+    {8.0f32, 8.0f32, 0.0f32},
+    {-8.0f32, 8.0f32, 0.0f32},
+};
+global f32 projection[8];
+global f32 screen[8];
+
+[[noinline]] global u32 corners(in const f32 *m, in f32 *points) {
+    u32 visible = 0u32;
+    for (u32 v = 0u32; v < 4u32; ++v) {
+        const f32 x = square[v][0];
+        const f32 y = square[v][1];
+        const f32 z = square[v][2];
+        const f32 cx = m[0] * x + m[1] * y + m[2] * z + m[3];
+        const f32 cy = m[4] * x + m[5] * y + m[6] * z + m[7];
+        points[2u32 * v] = cx;
+        points[2u32 * v + 1u32] = cy;
+        if (cx >= 0.0f32 && cx < 320.0f32) visible = visible + 1u32;
+    }
+    return visible;
+}
+
+// Projects with the matrix `m`; zero when the visible count and the screen
+// coordinates are the expected ones, which exact arithmetic gives.
+static u32 projects(in f32 m0, in f32 m1, in f32 m2, in f32 m3, in f32 m4,
+                     in f32 m5, in f32 m6, in f32 m7, in u32 visible,
+                     in const f32 *expected) {
+    projection[0] = m0;
+    projection[1] = m1;
+    projection[2] = m2;
+    projection[3] = m3;
+    projection[4] = m4;
+    projection[5] = m5;
+    projection[6] = m6;
+    projection[7] = m7;
+    if ($::runtime(corners(&projection[0], &screen[0])) != visible) return 1u32;
+    for (u32 k = 0u32; k < opaque(8u32); ++k) {
+        if (screen[k] != expected[k]) return 1u32;
+    }
+    return 0u32;
+}
+
 global u32 slots[8];
 global u16 halves[5];
 global i32 odd[8];
@@ -352,5 +441,50 @@ global u32 test_entry() {
         $::runtime(odd_match(50)) != 5) {
         return 20u32;
     }
+    for (u32 i = 0u32; i < opaque(8u32); ++i) table[i] = i * i + 1u32;
+    expected = 7u32;
+    for (u32 i = 0u32; i < opaque(8u32); ++i) {
+        expected = expected * 3u32 + (u32)primes[i] * (i + 1u32);
+    }
+    if ($::runtime(prime_weights(7u32)) != expected) return 21u32;
+    expected = 5u32;
+    for (u32 i = 0u32; i < opaque(8u32); ++i) {
+        expected = expected + table[i] * (u32)primes[7u32 - i];
+    }
+    if ($::runtime(scaled(5u32)) != expected) return 22u32;
+    // j = 3, 6, 1, 4, 7, 2, then 5.
+    expected = 2u32;
+    u32 hop = 3u32;
+    for (u32 i = 0u32; i < opaque(6u32); ++i) {
+        expected = expected * 5u32 + table[hop];
+        hop = (hop + 3u32) & 7u32;
+    }
+    if (hop != 5u32 || $::runtime(hopping(2u32)) != expected + 500u32) return 23u32;
+    expected = 1u32;
+    for (u32 i = 0u32; i < opaque(64u32); ++i) expected = (expected ^ table[i & 7u32]) * 3u32 + i;
+    if ($::runtime(mixing(3u32)) != expected) return 24u32;
+    // (2x + y / 2 + 3z + 4, -3x / 2 + y + z / 4 + 60) at x, y = -8 and 8.
+    const f32 near[8] = {-16.0f32, 64.0f32, 16.0f32, 40.0f32,
+                         24.0f32, 56.0f32, -8.0f32, 80.0f32};
+    if (projects(2.0f32, 0.5f32, 3.0f32, 4.0f32, -1.5f32, 1.0f32, 0.25f32, 60.0f32, 2u32,
+                 &near[0]) != 0u32) {
+        return 25u32;
+    }
+    // 460 is past the right edge.
+    const f32 wide[8] = {140.0f32, 7.0f32, 300.0f32, 7.0f32,
+                         460.0f32, 7.0f32, 300.0f32, 7.0f32};
+    if (projects(10.0f32, 10.0f32, 0.0f32, 300.0f32, 0.0f32, 0.0f32, 1.0f32, 7.0f32, 3u32,
+                 &wide[0]) != 0u32) {
+        return 26u32;
+    }
+    // 319 is the last visible column, 320 the first hidden one.
+    const f32 edge[8] = {319.0f32, 31.0f32, 320.0f32, -1.0f32,
+                         320.0f32, -33.0f32, 319.0f32, -1.0f32};
+    if (projects(0.0625f32, 0.0f32, 0.0f32, 319.5f32, -2.0f32, -2.0f32, 0.0f32, -1.0f32,
+                 2u32, &edge[0]) != 0u32) {
+        return 27u32;
+    }
     return 0u32;
 }
+
+global u32 test_main() { return test_entry(); }

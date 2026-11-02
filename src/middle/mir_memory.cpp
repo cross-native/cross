@@ -911,6 +911,26 @@ std::optional<UInt128> ConstantObjects::read(hir::ObjectId object,
     return result;
 }
 
+std::optional<UInt128> ConstantObjects::read_scalar(
+    const hir::Module& hir_module, hir::TypeId type_id, hir::ObjectId object,
+    std::int64_t offset, std::uint64_t size) const {
+    const auto& type = hir_module.type(type_id);
+    const bool builtin = type.kind == hir::Type::Kind::Builtin;
+    if (type.kind != hir::Type::Kind::Pointer &&
+        (!builtin || type.builtin == BuiltinType::Void ||
+         type.builtin == BuiltinType::Label)) {
+        return std::nullopt;
+    }
+    auto bits = read(object, offset,
+                     builtin && type.builtin == BuiltinType::F80
+                         ? 10U
+                         : static_cast<unsigned>(size));
+    if (bits && builtin && type.builtin == BuiltinType::Bool && bits->low > 1) {
+        bits.reset();
+    }
+    return bits;
+}
+
 bool fold_constant_object_reads(ManagedFunction& function,
                                 const hir::Module& hir_module,
                                 const ConstantObjects& objects,
@@ -929,24 +949,13 @@ bool fold_constant_object_reads(ManagedFunction& function,
             const bool floating = type.kind == hir::Type::Kind::Builtin &&
                                   type.builtin >= BuiltinType::F32 &&
                                   type.builtin <= BuiltinType::Fptr;
-            const bool scalar =
-                type.kind == hir::Type::Kind::Pointer ||
-                (type.kind == hir::Type::Kind::Builtin &&
-                 type.builtin != BuiltinType::Void &&
-                 type.builtin != BuiltinType::Label);
             std::optional<UInt128> bits;
-            if (access && scalar && !access->address.index &&
+            if (access && !access->address.index &&
                 access->address.base == Address::Base::Object) {
-                const auto bytes = type.kind == hir::Type::Kind::Builtin &&
-                                           type.builtin == BuiltinType::F80
-                                       ? 10U
-                                       : static_cast<unsigned>(access->size);
-                bits = objects.read(hir::ObjectId{access->address.id},
-                                    access->address.offset, bytes);
-                if (bits && type.kind == hir::Type::Kind::Builtin &&
-                    type.builtin == BuiltinType::Bool && bits->low > 1) {
-                    bits.reset();
-                }
+                bits = objects.read_scalar(hir_module, load.type,
+                                           hir::ObjectId{access->address.id},
+                                           access->address.offset,
+                                           access->size);
             }
             if (bits) {
                 ManagedValue constant;

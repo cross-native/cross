@@ -24,8 +24,10 @@ function(compile level)
 endfunction()
 
 # At O2 the budgets keep the branches of the contacts loop, but converted
-# for its eight lanes the loop vectorizes, so it is converted. The loop
-# that calls a function does not vectorize and keeps its four branches.
+# for its eight lanes the loop vectorizes, so it is converted. O2 keeps the
+# four vector passes a loop, and with them the scalar loop for leftover
+# lanes, which 32 passes never enter. The loop that calls a function does
+# not vectorize and keeps its four branches.
 compile(O2)
 
 function(function_body symbol variable)
@@ -40,7 +42,7 @@ function(function_body symbol variable)
 endfunction()
 
 function_body(contacts contacts)
-if(NOT contacts MATCHES "vcmpps[\t ]+[$][0-9]+, %ymm" OR contacts MATCHES "comiss")
+if(NOT contacts MATCHES "vcmpps[\t ]+[$][0-9]+, %ymm")
     message(FATAL_ERROR "contacts was not vectorized at O2\n${contacts}")
 endif()
 function_body(called_contacts called)

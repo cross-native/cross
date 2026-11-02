@@ -6071,7 +6071,7 @@ if(BUILD_TESTING)
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endforeach()
     # Complete peeling of loops with a constant trip count, or bounded by
-    # the extent of an array they search.
+    # the extent of an array they search, on x86-64, MIPS, and AArch64.
     foreach(peel_mode O0 O1-peel-loops O2 O3 Os O2-no-peel-loops O2-peel-limit
                       O2-no-loop-bounds)
         string(REGEX MATCH "^O[0-9s]" peel_level "${peel_mode}")
@@ -6118,6 +6118,19 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.mips;backend.native;middle;feature.optimization;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${peel_level}"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endforeach()
+    foreach(peel_level O2 O3)
+        add_test(NAME cross_runtime_loop_peeling_aarch64_${peel_level}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DAS=$<TARGET_FILE:cross_as>
+                -DLD=$<TARGET_FILE:cross_ld>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/loop_peeling.x
+                -DOPT_LEVEL=-${peel_level} -DFLAGS=-fno-eval-calls
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-loop-peeling-aarch64-${peel_level}
+                -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+        set_tests_properties(cross_runtime_loop_peeling_aarch64_${peel_level} PROPERTIES
+            LABELS "check.runtime;arch.aarch64;backend.native;middle;feature.optimization;endian.little;opt.${peel_level}")
+    endforeach()
     add_test(NAME cross_loop_peeling_codegen
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>
@@ -6125,7 +6138,7 @@ if(BUILD_TESTING)
                 -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/loop-peeling-codegen
                 -P "${CMAKE_SOURCE_DIR}/test/middle/loop_peeling_codegen.cmake")
     set_tests_properties(cross_loop_peeling_codegen PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;middle;backend.native;feature.optimization;isa.vr4300;opt.O1;opt.O2;opt.O3;opt.Os")
+        LABELS "check.compile;arch.x86_64;arch.mips;arch.aarch64;middle;backend.native;feature.optimization;isa.vr4300;opt.O1;opt.O2;opt.O3;opt.Os")
     # Branches that value bounds decide on every path to them, or on the
     # path from one edge, folded and threaded.
     foreach(thread_mode O0 O2 O3 Os Oz O2-no-thread-jumps O3-thread-jumps-limit)

@@ -1774,12 +1774,14 @@ if(NOT record_members MATCHES "[\t ]lwc1[\t ][^\n]*,24\\(" OR
         "O2:\n${record_members}\nno address combining:\n"
         "${record_members_uncombined}")
 endif()
-# The loop stores into the result memory, without a frame copy of the
-# record and its sixteen word loads at the return.
+# The loop, or its peeled copies, store into the result memory, without a
+# frame copy of the record and its sixteen word loads at the return: only
+# the result address passes through the frame.
 function_body("${OUTPUT}.record.s" mips_record_reversed record_result)
-string(REGEX MATCHALL "\t(lw|sw)\t" record_result_accesses "${record_result}")
+string(REGEX MATCHALL "\t(lw|sw)\t[^\n]*[(][$]sp[)]" record_result_accesses
+       "${record_result}")
 list(LENGTH record_result_accesses record_result_count)
-if(record_result_count GREATER 6)
+if(record_result_count GREATER 3)
     message(FATAL_ERROR
         "a MIPS record result filled by a loop was copied at the return\n"
         "${record_result}")

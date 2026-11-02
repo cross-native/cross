@@ -558,7 +558,8 @@ std::span<const OptionDefinition> common_option_definitions() {
         {"f.peel-limit", {}, OptionValueKind::Unsigned,
          std::uint64_t{0}, {}, 0, 4096, OptionCategory::Optimization, true,
          OptionImplementation::Implemented,
-         "maximum MIR operations of a completely peeled loop"},
+         "maximum repetitions of a completely peeled loop and MIR "
+         "operations its copies keep"},
         {"f.size-loop-growth", {}, OptionValueKind::Unsigned,
          std::uint64_t{0}, {}, 0, 64, OptionCategory::Optimization, true,
          OptionImplementation::Implemented,

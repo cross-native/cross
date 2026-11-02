@@ -25,3 +25,41 @@ global u32 searched(in u32 full) {
     while (table[i] == full) ++i;
     return i;
 }
+
+static const f32 square[4][3] = {
+    {-8.0f32, -8.0f32, 0.0f32},
+    {8.0f32, -8.0f32, 0.0f32},
+    {8.0f32, 8.0f32, 0.0f32},
+    {-8.0f32, 8.0f32, 0.0f32},
+};
+
+// Four corners from a constant table through a 3x4 matrix. The table
+// entries fold in each copy, which keeps the matrix loads, six
+// multiplications, six additions, the conversions and stores, and the
+// visibility test: four copies keep about 140 operations, which -O3 allows
+// and -O2 does not.
+global u32 corners(in const f32 *m, in i16 *points) {
+    u32 visible = 0u32;
+    for (u32 v = 0u32; v < 4u32; ++v) {
+        const f32 x = square[v][0];
+        const f32 y = square[v][1];
+        const f32 z = square[v][2];
+        const f32 cx = m[0] * x + m[1] * y + m[2] * z + m[3];
+        const f32 cy = m[4] * x + m[5] * y + m[6] * z + m[7];
+        const i16 px = (i16)(i32)cx;
+        const i16 py = (i16)(i32)cy;
+        points[2u32 * v] = px;
+        points[2u32 * v + 1u32] = py;
+        if (px >= 0 && px < 320) visible = visible + 1u32;
+    }
+    return visible;
+}
+
+// Each copy keeps a load, an exclusive or, a multiplication, and an
+// addition, while the index and the address fold: 64 copies keep 256
+// operations.
+global u32 mixed(in u32 factor) {
+    u32 total = 1u32;
+    for (u32 i = 0u32; i < 64u32; ++i) total = (total ^ table[i & 7u32]) * factor + i;
+    return total;
+}

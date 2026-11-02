@@ -212,6 +212,11 @@ public:
     [[nodiscard]] std::optional<UInt128> read(hir::ObjectId object,
                                               std::int64_t offset,
                                               unsigned bytes) const;
+    // What a scalar load of `type` and `size` bytes at `offset` reads, as
+    // its constant's bits; nothing for a bool whose byte is not 0 or 1.
+    [[nodiscard]] std::optional<UInt128> read_scalar(
+        const hir::Module& hir_module, hir::TypeId type, hir::ObjectId object,
+        std::int64_t offset, std::uint64_t size) const;
 
 private:
     struct Image {

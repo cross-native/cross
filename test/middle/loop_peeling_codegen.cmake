@@ -5,7 +5,8 @@
 # within -fpeel-limit, and its reads of values stored before it become those
 # values, on x86-64 and MIPS. A search bounded by the extent of the array it
 # reads is peeled too under -floop-bounds-from-extents, and stays a loop
-# without it.
+# without it. The limit counts the operations that the copies keep, without
+# the ones that fold in them, on x86-64, MIPS, and AArch64.
 
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
@@ -104,4 +105,34 @@ foreach(target x86 mips)
     compile(${target}-search-no-bound -O2 -fno-loop-bounds-from-extents
             ${${target}})
     expect_count(${target}-search-no-bound "${${target}_read}" 1)
+endforeach()
+
+# The corners of a constant square become four copies of the projection at
+# -O3 on the VR4300 and AArch64, and stay one loop at -O2 and without
+# -fpeel-loops.
+set(function corners)
+set(aarch64 -target aarch64-none-elf)
+set(mips_float_multiply "\tmul[.]s\t")
+set(aarch64_float_multiply "\tfmul ")
+foreach(target mips aarch64)
+    compile(${target}-corners-O3 -O3 ${${target}})
+    expect_count(${target}-corners-O3 "${${target}_float_multiply}" 24)
+    foreach(mode "O3;-fno-peel-loops" "O2")
+        string(REPLACE ";" "" label "${target}-corners-${mode}")
+        compile(${label} -${mode} ${${target}})
+        expect_count(${label} "${${target}_float_multiply}" 6)
+    endforeach()
+endforeach()
+
+# The 64 copies of `mixed` keep 256 operations: -fpeel-limit=256 makes them,
+# and 255 leaves one loop with one multiplication.
+set(function mixed)
+set(x86_multiply "\timull\t")
+set(mips_multiply "\tmultu?\t")
+set(aarch64_multiply "\t(mul|madd) ")
+foreach(target x86 mips aarch64)
+    compile(${target}-mixed-256 -O3 -fno-unroll-loops -fpeel-limit=256 ${${target}})
+    expect_count(${target}-mixed-256 "${${target}_multiply}" 64)
+    compile(${target}-mixed-255 -O3 -fno-unroll-loops -fpeel-limit=255 ${${target}})
+    expect_count(${target}-mixed-255 "${${target}_multiply}" 1)
 endforeach()
