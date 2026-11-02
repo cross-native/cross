@@ -16304,6 +16304,14 @@ std::optional<std::uint64_t> affine_phi_offset(
     const ManagedFunction& function, ValueId value_id, ValueId phi,
     std::uint64_t maximum_offset);
 
+// Whether the values live in `blocks` and `extra_integer` more fit the
+// target's registers in each bank, by its register pressure model.
+bool loop_pressure_fits(const ManagedFunction& function,
+                        const hir::Module& module, const Subtarget& subtarget,
+                        const CompilerOptions& options,
+                        std::span<const BlockId> blocks,
+                        unsigned extra_integer);
+
 bool reduce_affine_address_inductions(
     ManagedFunction& function, const hir::Module& hir_module,
     const Subtarget& subtarget, const CompilerOptions& options,
@@ -16379,6 +16387,50 @@ bool reduce_affine_address_inductions(
         return false;
     };
 
+    // Whether `address` is a constant offset into a record that a return
+    // reads from its slot. The caller's result memory holds that record
+    // only while slot addresses alone address it, so a pointer recurrence
+    // over it would keep the record in the frame and copy it at the return.
+    std::unordered_set<std::uint32_t> returned_slots;
+    for (const auto& block : function.blocks) {
+        if (block.terminator.kind != TerminatorKind::Return ||
+            !block.terminator.value) {
+            continue;
+        }
+        auto returned = *block.terminator.value;
+        while (function.values[returned.value].kind == ValueKind::Cast &&
+               function.values[returned.value].cast ==
+                   CastOperation::Reinterpret &&
+               function.values[returned.value].operands.size() == 1) {
+            returned = function.values[returned.value].operands[0];
+        }
+        const auto& value = function.values[returned.value];
+        if ((value.kind == ValueKind::SlotAddress ||
+             value.kind == ValueKind::Load) &&
+            value.slot) {
+            returned_slots.insert(value.slot->value);
+        }
+    }
+    const auto addresses_result_slot = [&](ValueId address) {
+        while (true) {
+            const auto& value = function.values[address.value];
+            if (value.kind == ValueKind::SlotAddress) {
+                return value.slot &&
+                       (returned_slots.contains(value.slot->value) ||
+                        (value.slot->value < function.slots.size() &&
+                         function.slots[value.slot->value].result));
+            }
+            const bool view = value.kind == ValueKind::Cast &&
+                              value.cast == CastOperation::Reinterpret &&
+                              value.operands.size() == 1;
+            const bool offset = value.kind == ValueKind::IndexedAddress &&
+                                value.operands.size() == 2 &&
+                                folded_integer_constant(function, hir_module,
+                                                        value.operands[1]);
+            if (!view && !offset) return false;
+            address = value.operands[0];
+        }
+    };
     // Whether a zero-based unsigned index stays below its bound in every
     // pass, so that it never wraps: the header leaves the loop unless
     // `index < bound` or `index != bound` holds for a bound defined before
@@ -16456,6 +16508,101 @@ bool reduce_affine_address_inductions(
                    {hir_module.address_bits, bytes, 0, false});
     };
 
+    // The bound an index tests when the chosen groups' recurrences leave it
+    // counting passes only: the header tests it for equality with an
+    // invariant bound, a chosen unit-scale group accesses in every pass,
+    // the loop has no other exit, and everything else that reads the index
+    // is an address of a chosen group.
+    const auto counting_bound =
+        [&](ValueId index_phi_id, ValueId update_id, const CanonicalLoop& loop,
+            BlockId latch, const std::vector<Group>& groups,
+            const std::vector<bool>& selected) -> std::optional<ValueId> {
+        bool every_pass_unit = false;
+        std::unordered_set<std::uint32_t> bases;
+        for (std::size_t index = 0; index < groups.size(); ++index) {
+            if (!selected[index]) continue;
+            bases.insert(groups[index].base.value);
+            for (const auto& access : groups[index].accesses) {
+                every_pass_unit = every_pass_unit ||
+                    (groups[index].scale == 1 &&
+                     dominators.dominates(access.block, latch));
+            }
+        }
+        const auto& header = function.blocks[loop.header.value];
+        if (!every_pass_unit || !header.terminator.value) return std::nullopt;
+        const auto& condition =
+            function.values[header.terminator.value->value];
+        if (condition.kind != ValueKind::Binary ||
+            (condition.binary != BinaryOperation::NotEqual &&
+             condition.binary != BinaryOperation::Equal) ||
+            condition.operands.size() != 2 ||
+            (condition.operands[0] != index_phi_id &&
+             condition.operands[1] != index_phi_id)) {
+            return std::nullopt;
+        }
+        const auto bound = condition.operands[0] == index_phi_id
+                               ? condition.operands[1]
+                               : condition.operands[0];
+        if (bound.value >= definition_blocks.size()) return std::nullopt;
+        const auto definition = definition_blocks[bound.value];
+        if (function.values[bound.value].kind != ValueKind::ConstantInteger &&
+            (!definition || loop.blocks.contains(definition->value))) {
+            return std::nullopt;
+        }
+        const bool single_exit = std::all_of(
+            loop.blocks.begin(), loop.blocks.end(), [&](std::uint32_t id) {
+                const auto& successors =
+                    function.blocks[id].terminator.successors;
+                return id == loop.header.value ||
+                       std::all_of(successors.begin(), successors.end(),
+                                   [&](BlockId successor) {
+                                       return loop.blocks.contains(
+                                           successor.value);
+                                   });
+            });
+        if (!single_exit) return std::nullopt;
+        const UseLists uses(function);
+        std::vector<ValueId> pending{index_phi_id};
+        std::unordered_set<std::uint32_t> seen{index_phi_id.value};
+        while (!pending.empty()) {
+            const auto current = pending.back();
+            pending.pop_back();
+            for (const auto& use : uses.uses(current)) {
+                if (!use.user) {
+                    if (use.kind != UseKind::Terminator ||
+                        current != index_phi_id || use.block != loop.header) {
+                        return std::nullopt;
+                    }
+                    continue;
+                }
+                const auto user_id = *use.user;
+                const auto& user = function.values[user_id.value];
+                bool counts = true;
+                if (user_id == update_id) {
+                    counts = uses.uses(update_id).size() == 1;
+                } else if (user_id == *header.terminator.value &&
+                           current == index_phi_id) {
+                    counts = uses.uses(user_id).size() == 1;
+                } else if (user.kind == ValueKind::IndexedAddress ||
+                           user.kind == ValueKind::IndexedLoad) {
+                    counts = user.operands.size() == 2 &&
+                             user.operands[1] == current &&
+                             bases.contains(user.operands[0].value);
+                } else if (user.kind == ValueKind::Phi ||
+                           is_effectful_value(user) ||
+                           !definition_blocks[user_id.value] ||
+                           !loop.blocks.contains(
+                               definition_blocks[user_id.value]->value)) {
+                    counts = false;
+                } else if (seen.insert(user_id.value).second) {
+                    pending.push_back(user_id);
+                }
+                if (!counts) return std::nullopt;
+            }
+        }
+        return bound;
+    };
+
     // Under a size goal an index's groups take pointer recurrences when that
     // costs no more instructions than their address arithmetic: one shift
     // per scale and an add per group (one per offset where constant offsets
@@ -16477,8 +16624,6 @@ bool reduce_affine_address_inductions(
             std::size_t chosen = 0;
             std::size_t adds = 0;
             std::size_t lows = 0;
-            bool every_pass_unit = false;
-            std::unordered_set<std::uint32_t> bases;
             for (std::size_t index = 0; index < groups.size(); ++index) {
                 if (!selected[index]) continue;
                 const auto& group = groups[index];
@@ -16490,9 +16635,6 @@ bool reduce_affine_address_inductions(
                 std::unordered_set<std::uint64_t> offsets;
                 for (const auto& access : group.accesses) {
                     offsets.insert(access.element_offset);
-                    every_pass_unit = every_pass_unit ||
-                        (group.scale == 1 &&
-                         dominators.dominates(access.block, latch));
                 }
                 adds += shared ? 1U : offsets.size();
                 auto base = group.base;
@@ -16502,7 +16644,6 @@ bool reduce_affine_address_inductions(
                        function.values[base.value].operands.size() == 1) {
                     base = function.values[base.value].operands[0];
                 }
-                bases.insert(group.base.value);
                 if (function.values[base.value].kind ==
                     ValueKind::GlobalAddress) {
                     ++lows;
@@ -16517,86 +16658,9 @@ bool reduce_affine_address_inductions(
                                  groups[index].scale);
                 }
             }
-            // Whether the index then only counts passes: the header tests it
-            // for equality with an invariant bound, the loop has no other
-            // exit, and everything else that reads it is an address of a
-            // chosen group.
-            const auto& header = function.blocks[loop.header.value];
-            std::optional<ValueId> bound;
-            if (every_pass_unit && header.terminator.value) {
-                const auto& condition =
-                    function.values[header.terminator.value->value];
-                if (condition.kind == ValueKind::Binary &&
-                    (condition.binary == BinaryOperation::NotEqual ||
-                     condition.binary == BinaryOperation::Equal) &&
-                    condition.operands.size() == 2 &&
-                    (condition.operands[0] == index_phi_id ||
-                     condition.operands[1] == index_phi_id)) {
-                    bound = condition.operands[0] == index_phi_id
-                                ? condition.operands[1]
-                                : condition.operands[0];
-                    const auto definition = definition_blocks[bound->value];
-                    if (function.values[bound->value].kind !=
-                            ValueKind::ConstantInteger &&
-                        (!definition ||
-                         loop.blocks.contains(definition->value))) {
-                        bound.reset();
-                    }
-                }
-            }
-            const bool single_exit = std::all_of(
-                loop.blocks.begin(), loop.blocks.end(), [&](std::uint32_t id) {
-                    const auto& successors =
-                        function.blocks[id].terminator.successors;
-                    return id == loop.header.value ||
-                           std::all_of(successors.begin(), successors.end(),
-                                       [&](BlockId successor) {
-                                           return loop.blocks.contains(
-                                               successor.value);
-                                       });
-                });
-            bool counts = bound.has_value() && single_exit;
-            if (counts) {
-                const UseLists uses(function);
-                std::vector<ValueId> pending{index_phi_id};
-                std::unordered_set<std::uint32_t> seen{index_phi_id.value};
-                while (counts && !pending.empty()) {
-                    const auto current = pending.back();
-                    pending.pop_back();
-                    for (const auto& use : uses.uses(current)) {
-                        if (!use.user) {
-                            counts = use.kind == UseKind::Terminator &&
-                                     current == index_phi_id &&
-                                     use.block == loop.header;
-                            if (!counts) break;
-                            continue;
-                        }
-                        const auto user_id = *use.user;
-                        const auto& user = function.values[user_id.value];
-                        if (user_id == update_id) {
-                            counts = uses.uses(update_id).size() == 1;
-                        } else if (user_id == *header.terminator.value &&
-                                   current == index_phi_id) {
-                            counts = uses.uses(user_id).size() == 1;
-                        } else if (user.kind == ValueKind::IndexedAddress ||
-                                   user.kind == ValueKind::IndexedLoad) {
-                            counts = user.operands.size() == 2 &&
-                                     user.operands[1] == current &&
-                                     bases.contains(user.operands[0].value);
-                        } else if (user.kind == ValueKind::Phi ||
-                                   is_effectful_value(user) ||
-                                   !definition_blocks[user_id.value] ||
-                                   !loop.blocks.contains(
-                                       definition_blocks[user_id.value]
-                                           ->value)) {
-                            counts = false;
-                        } else if (seen.insert(user_id.value).second) {
-                            pending.push_back(user_id);
-                        }
-                        if (!counts) break;
-                    }
-                }
-            }
+            const auto bound = counting_bound(index_phi_id, update_id, loop,
+                                              latch, groups, selected);
+            const bool counts = bound.has_value();
             std::size_t scaling = 0;
             for (const auto& [bytes, multiply] : scales) {
                 scaling += multiply ? multiply_instructions(bytes) : 1U;
@@ -16897,6 +16961,7 @@ bool reduce_affine_address_inductions(
                             definition_blocks[base->value]->value)) {
                         continue;
                     }
+                    if (addresses_result_slot(*base)) continue;
                     const auto& base_value = function.values[base->value];
                     const auto& pointer = hir_module.type(base_value.type);
                     if (pointer.kind != hir::Type::Kind::Pointer ||
@@ -16986,6 +17051,36 @@ bool reduce_affine_address_inductions(
                         selected[index] = index_recurrences_fit_size(
                             index_phi_id, update_id, loop, latch, groups,
                             alone);
+                    }
+                }
+            }
+
+            // A recurrence that does not take the index's place holds one
+            // more register across the loop. Where the loop's values would
+            // then outgrow the target's registers, a group whose address
+            // arithmetic is a shift and an add, about what reloading a
+            // spilled value costs, keeps its indexed addresses; a multiply
+            // by the element size still pays for the register.
+            const auto chosen = static_cast<unsigned>(
+                std::count(selected.begin(), selected.end(), true));
+            if (chosen != 0) {
+                const auto added =
+                    chosen - (counting_bound(index_phi_id, update_id, loop,
+                                             latch, groups, selected)
+                                  ? 1U
+                                  : 0U);
+                std::vector<BlockId> loop_blocks;
+                for (const auto block : loop.blocks) {
+                    loop_blocks.push_back(BlockId{block});
+                }
+                if (added != 0 &&
+                    !loop_pressure_fits(function, hir_module, subtarget,
+                                        options, loop_blocks, added)) {
+                    for (std::size_t index = 0; index < groups.size();
+                         ++index) {
+                        if (std::has_single_bit(groups[index].element_size)) {
+                            selected[index] = false;
+                        }
                     }
                 }
             }
@@ -18074,7 +18169,7 @@ bool unroll_loop(ManagedFunction& function,
     return true;
 }
 
-RegisterPressureQuery unroll_register_query(
+RegisterPressureQuery loop_register_query(
     const ManagedFunction& function, const hir::Module& module,
     const Subtarget& subtarget, const CompilerOptions& options) {
     RegisterPressureQuery query;
@@ -18111,14 +18206,14 @@ RegisterPressureQuery unroll_register_query(
     return query;
 }
 
-bool unroll_pressure_fits(const ManagedFunction& function,
-                          const hir::Module& module,
-                          const Subtarget& subtarget,
-                          const CompilerOptions& options,
-                          BlockId header_id, BlockId body_id) {
+bool loop_pressure_fits(const ManagedFunction& function,
+                        const hir::Module& module, const Subtarget& subtarget,
+                        const CompilerOptions& options,
+                        std::span<const BlockId> blocks,
+                        unsigned extra_integer) {
     const auto describe = subtarget.target().cost_model.register_pressure;
     if (!describe) return true;
-    const auto query = unroll_register_query(function, module, subtarget, options);
+    const auto query = loop_register_query(function, module, subtarget, options);
     const auto model = describe(subtarget, options, query);
     const std::array banks{model.integer, model.floating};
     std::array<unsigned, 2> capacity{};
@@ -18218,7 +18313,7 @@ bool unroll_pressure_fits(const ManagedFunction& function,
         }
     } while (changed);
     const auto fits = [&](const LiveSet& live) {
-        std::array<unsigned, 2> pressure{};
+        std::array<unsigned, 2> pressure{extra_integer, 0U};
         for (const auto id : live) {
             const auto units = weight(ValueId{id});
             for (unsigned bank = 0; bank < banks.size(); ++bank) {
@@ -18227,7 +18322,7 @@ bool unroll_pressure_fits(const ManagedFunction& function,
         }
         return pressure[0] <= capacity[0] && pressure[1] <= capacity[1];
     };
-    for (const auto block_id : {header_id, body_id}) {
+    for (const auto block_id : blocks) {
         const auto& block = function.blocks[block_id.value];
         auto live = live_out[block_id.value];
         if (block.terminator.value) live.insert(block.terminator.value->value);
@@ -18318,8 +18413,9 @@ void unroll_loops(ManagedFunction& function,
             const BlockId body{header.value + 1U};
             if (!unroll_loop(candidate, *pattern, hir_module, factor,
                              options.ivopts)) break;
-            if (unroll_pressure_fits(candidate, hir_module, subtarget,
-                                     options, header, body)) {
+            const std::array blocks{header, body};
+            if (loop_pressure_fits(candidate, hir_module, subtarget, options,
+                                   blocks, 0)) {
                 function = std::move(candidate);
                 break;
             }

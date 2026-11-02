@@ -5832,6 +5832,12 @@ private:
 
         std::vector<const machine::Instruction*> definitions(
             function.virtual_registers.size());
+        // The instructions that read each register, and the loop depth of
+        // the block that defines it.
+        std::vector<unsigned> readers(function.virtual_registers.size());
+        std::vector<unsigned> definition_depths(
+            function.virtual_registers.size());
+        const auto depths = native::loop_depths(function);
         for (const auto& block : function.blocks) {
             for (const auto& instruction : block.instructions) {
                 for (const auto definition : instruction.defs) {
@@ -5839,6 +5845,22 @@ private:
                             machine::RegisterKind::Virtual &&
                         definition.id < definitions.size()) {
                         definitions[definition.id] = &instruction;
+                        definition_depths[definition.id] =
+                            block.id.value < depths.size()
+                                ? depths[block.id.value] : 0U;
+                    }
+                }
+                for (std::size_t index = 0; index < instruction.uses.size();
+                     ++index) {
+                    const auto use = instruction.uses[index];
+                    if (use.kind == machine::RegisterKind::Virtual &&
+                        use.id < readers.size() &&
+                        std::find(instruction.uses.begin(),
+                                  instruction.uses.begin() +
+                                      static_cast<std::ptrdiff_t>(index),
+                                  use) == instruction.uses.begin() +
+                                              static_cast<std::ptrdiff_t>(index)) {
+                        ++readers[use.id];
                     }
                 }
             }
@@ -5886,11 +5908,15 @@ private:
                 auto displacement = *offset;
                 // The offset of a member of a member adds while the sum,
                 // up to the last byte of a pair or unaligned access, stays
-                // a displacement.
+                // a displacement. An offset that other instructions read too
+                // stays outside a loop, where its addition runs once and its
+                // base would instead have to stay available for every access.
                 while (base.kind == machine::RegisterKind::Virtual &&
                        base.id < definitions.size() && definitions[base.id] &&
                        definitions[base.id]->opcode == Opcode::PointerOffset &&
-                       definitions[base.id]->uses.size() == 1) {
+                       definitions[base.id]->uses.size() == 1 &&
+                       (readers[base.id] <= 1 ||
+                        definition_depths[base.id] != 0)) {
                     const auto* inner = std::get_if<machine::ImmediateOperand>(
                         &definitions[base.id]->operands.back());
                     if (!inner) break;

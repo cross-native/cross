@@ -1479,3 +1479,14 @@ global void mips_record_members(in struct mips_actor *actors, in u32 count) {
         a->position[1] = a->position[1] + a->velocity[1];
     }
 }
+
+// A loop that fills the record a function returns writes the caller's
+// result memory, so nothing copies the record at the return.
+struct mips_record_result { u32 v[16]; };
+
+[[abi("o32"), noinline]]
+global struct mips_record_result mips_record_reversed(in const u32 *source) {
+    struct mips_record_result r;
+    for (u32 i = 0u32; i < 16u32; ++i) r.v[i] = source[15u32 - i] + 1u32;
+    return r;
+}
