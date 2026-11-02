@@ -3147,6 +3147,27 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.mips;backend.native;feature.register_allocation;feature.calls;${call_labels};profile.o32;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${call_level}"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endforeach()
+    # x64 with 32-bit addresses preserves the whole of s0-s7 and fp, also
+    # where fp is the frame pointer, as at -O0.
+    foreach(call_variant "x64_O0|-O0" "x64_O2|-O2" "x64_frame_pointer|-O2;-fno-omit-frame-pointer")
+        string(REPLACE "|" ";" call_fields "${call_variant}")
+        list(GET call_fields 0 call_name)
+        list(REMOVE_AT call_fields 0)
+        list(GET call_fields 0 call_level)
+        string(SUBSTRING "${call_level}" 1 -1 call_level)
+        add_test(NAME cross_mips_call_pressure_${call_name}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/call_pressure.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/target/mips/call_pressure_x64_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-call-pressure-${call_name}
+                -DEXPECTED=P "-DCC_FLAGS=${call_fields};-mabi=x64;-fno-eval-calls"
+                -DMIPS_CPUS=vr4300
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_mips_call_pressure_${call_name} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.register_allocation;feature.calls;feature.frame;profile.x64;isa.vr4300;endian.big;endian.little;opt.${call_level}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
     add_test(NAME cross_mips_call_pressure_codegen
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>

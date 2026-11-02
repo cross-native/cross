@@ -10,7 +10,7 @@
 #   it, and -g describes the save;
 # - fp stays the frame pointer, which only the frame code writes, under
 #   -fno-omit-frame-pointer and in frames that allocate on the stack or
-#   realign.
+#   realign, and its home keeps all the bits that the ABI preserves.
 
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
@@ -142,4 +142,16 @@ endif()
 compile(frame_pointer -O3 -mprofile=vr4300-o32 -fno-omit-frame-pointer)
 foreach(symbol pressure crowded dynamic realigned)
     check_fp_frame(frame_pointer ${symbol})
+endforeach()
+
+# Under x64 with 32-bit addresses, a frame pointer's home keeps the whole
+# doubleword of the caller's fp.
+compile(x64_frame_pointer -O2 -mprofile=vr4300-x64 -fno-omit-frame-pointer)
+foreach(symbol pressure dynamic)
+    check_fp_frame(x64_frame_pointer ${symbol})
+    function_body(x64_frame_pointer ${symbol} body)
+    if(NOT body MATCHES "\n\tsd\t\\$fp,[0-9]+\\(\\$sp\\)" OR
+       NOT body MATCHES "\n\tld\t\\$fp,[0-9]+\\(\\$sp\\)")
+        message(FATAL_ERROR "x64 ${symbol} saves less than the whole fp\n${body}")
+    endif()
 endforeach()

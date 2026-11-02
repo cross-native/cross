@@ -5844,6 +5844,7 @@ private:
         const auto count = function.virtual_registers.size();
         std::vector<std::uint64_t> stores(count);
         for (const auto& block : function.blocks) {
+            if (block.id.value >= weights.size()) continue;
             std::unordered_set<std::uint32_t> stored;
             for (const auto& instruction : block.instructions) {
                 for (const auto value : instruction.live_across_call) {
@@ -5861,6 +5862,7 @@ private:
         }
         bool changed = false;
         for (auto& block : function.blocks) {
+            if (block.id.value >= weights.size()) continue;
             std::vector<machine::Instruction> code, pending;
             for (auto& instruction : block.instructions) {
                 const auto opcode = decode_opcode(instruction.opcode);
@@ -16743,7 +16745,9 @@ private:
             slot.name = std::move(name);
             function.stack_slots.push_back(std::move(slot));
         };
-        if (saves_fp_) add_slot(fp, saved_fp_offset_, "$frame.fp");
+        const auto saved_fp = Register::physical_register(
+            {30}, {static_cast<std::uint16_t>(saved_fp_bytes_ * 8U)});
+        if (saves_fp_) add_slot(saved_fp, saved_fp_offset_, "$frame.fp");
         if (saves_ra_) add_slot(ra, saved_ra_offset_, "$frame.ra");
         const auto adjustment = [&](std::int32_t delta) {
             FrameEffect effect;
@@ -16777,7 +16781,7 @@ private:
             program.prologue.push_back(adjustment(-static_cast<std::int32_t>(frame_size_)));
         }
         if (saves_ra_) program.prologue.push_back(transfer(ra, sp, false));
-        if (saves_fp_) program.prologue.push_back(transfer(fp, sp, false));
+        if (saves_fp_) program.prologue.push_back(transfer(saved_fp, sp, false));
         if (function.frame.has_frame_pointer) program.prologue.push_back(copy(fp, sp));
         const auto base = function.frame.has_frame_pointer ? fp : sp;
         for (const auto reg : function.callee_saved_registers) {
@@ -16807,7 +16811,7 @@ private:
             }
             if (function.frame.has_frame_pointer) program.epilogue.push_back(copy(sp, fp));
             if (saves_ra_ && !early_ra) program.epilogue.push_back(transfer(ra, sp, true));
-            if (saves_fp_) program.epilogue.push_back(transfer(fp, sp, true));
+            if (saves_fp_) program.epilogue.push_back(transfer(saved_fp, sp, true));
             if (frame_size_ != 0) {
                 program.epilogue.push_back(adjustment(static_cast<std::int32_t>(frame_size_)));
             }
@@ -16893,7 +16897,8 @@ private:
             if (saves_ra_) restore_ra();
         }
         if (saves_fp_) {
-            instruction(address_load(), "$fp," + memory(saved_fp_offset_, "sp"));
+            instruction(saved_fp_bytes_ > 4 ? "ld" : "lw",
+                        "$fp," + memory(saved_fp_offset_, "sp"));
             if (cfi_) output_ << ".cfi_restore 30\n";
         }
         if (!anchor_.empty()) {
@@ -18073,14 +18078,20 @@ private:
             realignment_ || !options_.omit_frame_pointer;
         // $fp and $ra carry addresses, so their homes are as wide as the
         // ABI's address model: one word under o32/EABI, a doubleword under
-        // n64.
+        // n64. The home of $fp also keeps all the bits that the ABI
+        // preserves of the caller's $fp, which may hold a value: a
+        // doubleword under x64 with 32-bit addresses.
         const auto pointer_bytes = address_bytes();
+        saved_fp_bytes_ = std::max(pointer_bytes,
+            preserved_integer_bits(*abi_model(function.abi),
+                                   subtarget_.integer_register_bits()) / 8U);
         offset = align_up(offset, pointer_bytes);
         saves_fp_ = function.frame.has_frame_pointer &&
                     !function.frame.elide_incoming_saves;
         if (saves_fp_) {
+            offset = align_up(offset, saved_fp_bytes_);
             saved_fp_offset_ = offset;
-            offset += pointer_bytes;
+            offset += saved_fp_bytes_;
         } else {
             saved_fp_offset_ = 0;
         }
@@ -22593,6 +22604,7 @@ private:
     // Interfaces already diagnosed as unplaceable, by source position.
     std::set<std::pair<const SourceFile*, std::size_t>> unplaceable_;
     std::uint32_t saved_fp_offset_{};
+    std::uint32_t saved_fp_bytes_{};
     std::uint32_t saved_ra_offset_{};
     // Blocks of the active function that run with its frame, and whether the
     // code being emitted does.
@@ -25845,7 +25857,7 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
                         "$ra," + memory(saved_ra_offset_, "sp"));
         }
         if (saves_fp_) {
-            instruction(address_store(),
+            instruction(saved_fp_bytes_ > 4 ? "sd" : "sw",
                         "$fp," + memory(saved_fp_offset_, "sp"));
         }
         if (cfi) {

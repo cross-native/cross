@@ -359,15 +359,15 @@ result of up to 256 bits returns in registers, a larger one through a hidden
 pointer. The Cross ABIs are not compatible with the C ABIs. Across calls,
 `x32` and `x64` preserve `s0`–`s7`, `sp`, and `fp`. Under `x32`, `o32`, and
 `eabi32`, whose integer registers have 32 bits, a call preserves only the low
-32 bits of `s0`–`s7`, also on a CPU with 64-bit registers; under `x64` and
-`n64` it preserves all 64 bits. A function whose ABI preserves more bits than
-a callee's saves the difference itself, so an `x64` function that calls `o32`
-code saves the upper halves of `s0`–`s7`. Under `-fomit-frame-pointer`
-(the default from `-O1`), a function whose frame neither allocates on the
-stack nor realigns for an over-aligned local keeps values in `fp` as in
-`s0`–`s7`, saving it where it writes it; otherwise `fp` is its frame
-pointer. No ABI preserves `k0` and `k1`,
-which exception handlers may change at any time. Select `o32`, `n64`, or `eabi32` at C
+32 bits of `s0`–`s7` and `fp`, also on a CPU with 64-bit registers; under
+`x64` and `n64` it preserves all 64 bits. A function whose ABI preserves more
+bits than a callee's saves the difference itself, so an `x64` function that
+calls `o32` code saves the upper halves of `s0`–`s7` and `fp`. Under
+`-fomit-frame-pointer` (the default from `-O1`), a function whose frame
+neither allocates on the stack nor realigns for an over-aligned local may
+keep values in `fp` as in `s0`–`s7`, saving it where it writes it; otherwise
+`fp` is its frame pointer. No ABI preserves `k0` and `k1`, which exception
+handlers may change at any time. Select `o32`, `n64`, or `eabi32` at C
 boundaries, per declaration with `[[abi("n64")]]` or for the whole
 compilation with `-mabi=n64`.
 
