@@ -2776,7 +2776,8 @@ private:
             const bool fits = factor->is_signed ? sign_extended(*known, 32) == *known
                                                 : *known <= 0xffffffffU;
             if (!fits) continue;
-            return LongFactors{reg(factor->source), constant(32, *known), factor->is_signed};
+            // The constant's own register holds the word in its w view.
+            return LongFactors{reg(factor->source), reg(other), factor->is_signed};
         }
         return std::nullopt;
     }
