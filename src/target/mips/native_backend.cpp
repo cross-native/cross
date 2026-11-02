@@ -85,6 +85,7 @@ enum class LoweringPass : std::uint16_t {
     PropagateCopies,
     FoldBoundaryProjections,
     SelectIntegerImmediates,
+    ExpandSelects,
     SplitBoundaryPieces,
     NarrowBitRanges,
     FoldBooleanExtensions,
@@ -11613,7 +11614,7 @@ private:
                 const auto bits = selection.defs.front().mode.bits;
                 if (condition.kind != machine::RegisterKind::Virtual ||
                     condition.id >= uses.size() || uses[condition.id] != 1 ||
-                    select_instructions(subtarget_, {bits, true, true})
+                    conditional_select_instructions(subtarget_, {bits, true, true})
                         .empty()) {
                     continue;
                 }
@@ -11753,6 +11754,409 @@ private:
                 }
                 changed = true;
             }
+        }
+        return changed;
+    }
+
+    // Without a conditional move the emitter branches around a select.
+    // Arithmetic replaces the select where it costs no more than that
+    // branch, its delay slot, and the moves on its edges, by the -mtune
+    // latencies or, at size goals, by instruction counts: an absolute value
+    // is SRA, XOR, and SUBU, which also replaces a conditional select that
+    // costs more with the negation and comparison it frees; a select
+    // against zero ANDs with the negated condition or the condition minus
+    // one; any other is f ^ ((t ^ f) & -c). Selects of one condition in a
+    // block share -c, as they share a branch.
+    bool expand_selects(machine::Function& function) {
+        if (!options_.machine_combine || !options_.register_allocation ||
+            naked_) {
+            return false;
+        }
+        using I = Instruction;
+        const auto count = function.virtual_registers.size();
+        std::vector<const machine::Instruction*> definitions(count);
+        std::vector<unsigned> uses(count);
+        for (const auto& block : function.blocks) {
+            for (const auto& instruction : block.instructions) {
+                for (const auto definition : instruction.defs) {
+                    if (definition.kind == machine::RegisterKind::Virtual &&
+                        definition.id < count) {
+                        definitions[definition.id] = &instruction;
+                    }
+                }
+                for (const auto use : instruction.uses) {
+                    if (use.kind == machine::RegisterKind::Virtual &&
+                        use.id < count) {
+                        ++uses[use.id];
+                    }
+                }
+                for (const auto& operand : instruction.operands) {
+                    const auto* reg =
+                        std::get_if<machine::RegisterOperand>(&operand);
+                    if (reg && phi_instruction(instruction) &&
+                        reg->value.kind == machine::RegisterKind::Virtual &&
+                        reg->value.id < count) {
+                        ++uses[reg->value.id];
+                    }
+                }
+            }
+        }
+        const auto defined_by = [&](machine::Register value)
+            -> const machine::Instruction* {
+            if (value.kind != machine::RegisterKind::Virtual ||
+                value.id >= count || !definitions[value.id] ||
+                definitions[value.id]->kind !=
+                    machine::InstructionKind::Target ||
+                definitions[value.id]->patch) {
+                return nullptr;
+            }
+            return definitions[value.id];
+        };
+        const auto zero = [&](machine::Register value) {
+            const auto* definition = defined_by(value);
+            const auto* immediate = definition &&
+                    decode_opcode(definition->opcode) == Opcode::Constant &&
+                    !definition->operands.empty()
+                ? std::get_if<machine::ImmediateOperand>(
+                      &definition->operands.front())
+                : nullptr;
+            return immediate && immediate->value == 0 && immediate->high == 0;
+        };
+        // The value whose absolute value a select chooses: c ? -x : x where
+        // c is x < 0 or x <= 0, or c ? x : -x where c is x > 0 or x >= 0.
+        const auto absolute_source = [&](const machine::Instruction& select)
+            -> std::optional<machine::Register> {
+            const auto bits = select.defs.front().mode.bits;
+            const auto* test = defined_by(select.uses[0]);
+            if ((bits != 32 && bits != 64) || !test ||
+                test->defs.size() != 1) {
+                return std::nullopt;
+            }
+            auto opcode = decode_opcode(test->opcode);
+            std::optional<machine::Register> subject;
+            if (test->uses.size() == 1 && test->operands.size() == 2) {
+                const auto* immediate =
+                    std::get_if<machine::ImmediateOperand>(&test->operands[1]);
+                if (immediate && immediate->value == 0 &&
+                    immediate->high == 0) {
+                    subject = test->uses[0];
+                }
+            } else if (test->uses.size() == 2 && zero(test->uses[1])) {
+                subject = test->uses[0];
+            } else if (test->uses.size() == 2 && zero(test->uses[0])) {
+                subject = test->uses[1];
+                opcode = decode_opcode(swapped_comparison(opcode));
+            }
+            if (!subject || opcode < Opcode::CmpSlt ||
+                opcode > Opcode::CmpSge || subject->mode.bits != bits) {
+                return std::nullopt;
+            }
+            const bool negated_on_truth =
+                opcode == Opcode::CmpSlt || opcode == Opcode::CmpSle;
+            const auto* negation =
+                defined_by(select.uses[negated_on_truth ? 1 : 2]);
+            if (select.uses[negated_on_truth ? 2 : 1] != *subject ||
+                !negation || decode_opcode(negation->opcode) != Opcode::Neg ||
+                negation->uses.size() != 1 ||
+                negation->uses.front() != *subject) {
+                return std::nullopt;
+            }
+            return subject;
+        };
+        const auto boolean = [&](machine::Register value) {
+            const auto* definition = defined_by(value);
+            if (!definition) return false;
+            const auto opcode = decode_opcode(definition->opcode);
+            return opcode == Opcode::Iszero || opcode == Opcode::Fiszero ||
+                (opcode >= Opcode::CmpEq && opcode <= Opcode::CmpUge) ||
+                (opcode >= Opcode::FcmpEq && opcode <= Opcode::FcmpGe);
+        };
+        // Whether a condition compares an integer with zero.
+        const auto zero_test = [&](machine::Register value) {
+            const auto* test = defined_by(value);
+            if (!test || test->defs.size() != 1) return false;
+            const auto opcode = decode_opcode(test->opcode);
+            if (opcode == Opcode::Iszero) return test->uses.size() == 1;
+            if (opcode != Opcode::CmpEq && opcode != Opcode::CmpNe &&
+                opcode != Opcode::CmpUgt && opcode != Opcode::CmpUle) {
+                return false;
+            }
+            const auto* immediate = test->operands.size() == 2
+                ? std::get_if<machine::ImmediateOperand>(&test->operands[1])
+                : nullptr;
+            return test->uses.size() == 1 && immediate &&
+                immediate->value == 0 && immediate->high == 0;
+        };
+        const bool speed = options_.optimize_for == OptimizationGoal::Speed;
+        const auto cost = [&](I instruction) {
+            return speed ? subtarget_.latency(instruction) : 1U;
+        };
+        // Whether the replaced selects are all that read a value, which
+        // then goes away.
+        const auto freed_by = [&](machine::Register value, unsigned readers) {
+            return value.kind == machine::RegisterKind::Virtual &&
+                value.id < count && uses[value.id] == readers;
+        };
+        const auto freed = [&](machine::Register value) {
+            return freed_by(value, 1);
+        };
+        const auto absolute_cost = [&](unsigned bits) {
+            return bits > 32
+                ? cost(I::Dsra32) + cost(I::Xor) + cost(I::Dsubu)
+                : cost(I::Sra) + cost(I::Xor) + cost(I::Subu);
+        };
+        const auto absolute_credit = [&](const machine::Instruction& select,
+                                         machine::Register subject) {
+            const auto negated = select.uses[1] == subject ? select.uses[2]
+                                                           : select.uses[1];
+            return (freed(negated) ? cost(subject.mode.bits > 32 ? I::Dsubu
+                                                                 : I::Subu)
+                                   : 0U) +
+                (freed(select.uses[0]) ? cost(I::Slt) : 0U);
+        };
+
+        enum class Form : std::uint8_t { Absolute, Masked, KeepTruth, KeepFalsity };
+        struct Candidate {
+            std::size_t index{};
+            Form form{};
+            std::optional<machine::Register> subject;
+        };
+        // Every block is decided before any is rewritten, which moves the
+        // instructions that `definitions` points to.
+        std::vector<std::vector<Candidate>> decided(function.blocks.size());
+        for (std::size_t number = 0; number < function.blocks.size();
+             ++number) {
+            const auto& block = function.blocks[number];
+            // The selects of each condition that the emitter would branch
+            // around, and the absolute values a conditional select costs
+            // more than.
+            std::vector<std::pair<machine::Register, std::vector<Candidate>>>
+                groups;
+            std::vector<Candidate> expanded;
+            for (std::size_t index = 0; index < block.instructions.size();
+                 ++index) {
+                const auto& select = block.instructions[index];
+                if (select.kind != machine::InstructionKind::Target ||
+                    decode_opcode(select.opcode) != Opcode::Select ||
+                    !select.condition_predicate.empty() ||
+                    select.uses.size() != 3 || select.defs.size() != 1 ||
+                    select.operands.size() != 3 ||
+                    select.defs.front().kind !=
+                        machine::RegisterKind::Virtual ||
+                    function.virtual_register_classes[
+                        select.defs.front().id] !=
+                        machine::VirtualRegisterClass::Integer) {
+                    continue;
+                }
+                const auto bits = select.defs.front().mode.bits;
+                const auto subject = absolute_source(select);
+                if (mips::selects_integer_without_branch(subtarget_, bits)) {
+                    unsigned selected{};
+                    for (const auto instruction :
+                         conditional_select_instructions(
+                             subtarget_, {bits, false, false})) {
+                        selected += speed ? subtarget_.latency(instruction)
+                                          : 1U;
+                    }
+                    if (subject && absolute_cost(bits) <
+                                       selected +
+                                           absolute_credit(select, *subject)) {
+                        expanded.push_back({index, Form::Absolute, subject});
+                    }
+                    continue;
+                }
+                if (bits > (subtarget_.has_feature(Feature::Mips3) ? 64U
+                                                                   : 32U) ||
+                    select.uses[0].mode.bits > 8) {
+                    continue;
+                }
+                Candidate candidate{index, Form::Masked, subject};
+                if (subject) candidate.form = Form::Absolute;
+                else if (zero(select.uses[2])) candidate.form = Form::KeepTruth;
+                else if (zero(select.uses[1])) candidate.form = Form::KeepFalsity;
+                const auto group = std::find_if(
+                    groups.begin(), groups.end(), [&](const auto& entry) {
+                        return entry.first == select.uses[0];
+                    });
+                if (group == groups.end()) {
+                    groups.push_back({select.uses[0], {candidate}});
+                } else {
+                    group->second.push_back(candidate);
+                }
+            }
+            for (const auto& [condition, members] : groups) {
+                // Twice each cost: at speed, a path runs its edge's moves
+                // and half the paths the jump over the other edge; at size,
+                // both edges' moves and the jump count.
+                const auto moves = static_cast<unsigned>(members.size());
+                unsigned branch = speed
+                    ? 2 * (cost(I::Beq) + cost(I::Nop) +
+                           moves * cost(I::Move)) +
+                          cost(I::B) + cost(I::Nop)
+                    : 2 * (4 + 2 * moves);
+                unsigned arithmetic = 0;
+                bool negated = false;
+                bool decremented = false;
+                for (const auto& member : members) {
+                    const auto& select = block.instructions[member.index];
+                    switch (member.form) {
+                    case Form::Absolute:
+                        arithmetic += 2 * absolute_cost(
+                            select.defs.front().mode.bits);
+                        branch += 2 * absolute_credit(select, *member.subject);
+                        break;
+                    case Form::Masked:
+                        arithmetic += 2 * (2 * cost(I::Xor) + cost(I::And));
+                        negated = true;
+                        break;
+                    case Form::KeepTruth:
+                        arithmetic += 2 * cost(I::And);
+                        negated = true;
+                        break;
+                    case Form::KeepFalsity:
+                        arithmetic += 2 * cost(I::And);
+                        decremented = true;
+                        break;
+                    }
+                }
+                if (negated || decremented) {
+                    // A comparison read only here gives its 0 or 1 as a
+                    // word; anything else is masked to it. The branch tests
+                    // an integer that the condition only compares with zero
+                    // itself (fold_select_zero_tests).
+                    if (!boolean(condition) || !freed_by(condition, moves)) {
+                        arithmetic += 2 * cost(I::Andi);
+                    } else if (zero_test(condition)) {
+                        arithmetic += 2 * cost(I::Sltu);
+                    }
+                    if (negated) arithmetic += 2 * cost(I::Subu);
+                    if (decremented) arithmetic += 2 * cost(I::Addiu);
+                }
+                if (arithmetic <= branch) {
+                    expanded.insert(expanded.end(), members.begin(),
+                                    members.end());
+                }
+            }
+            std::sort(expanded.begin(), expanded.end(),
+                      [](const Candidate& left, const Candidate& right) {
+                          return left.index < right.index;
+                      });
+            decided[number] = std::move(expanded);
+        }
+        bool changed = false;
+        for (std::size_t number = 0; number < function.blocks.size();
+             ++number) {
+            auto& block = function.blocks[number];
+            const auto& expanded = decided[number];
+            if (expanded.empty()) continue;
+            // The condition as a word, -c, and c - 1 of each condition and
+            // width, made before the first select that needs them; the
+            // widening of a comparison's 0 or 1 folds away later.
+            struct Masks {
+                machine::Register condition;
+                machine::IntegerMode mode;
+                std::optional<machine::Register> word;
+                std::optional<machine::Register> negated;
+                std::optional<machine::Register> decremented;
+            };
+            std::vector<Masks> masks;
+            std::vector<machine::Instruction> rewritten;
+            rewritten.reserve(block.instructions.size() + 4 * expanded.size());
+            auto next = expanded.begin();
+            for (std::size_t index = 0; index < block.instructions.size();
+                 ++index) {
+                if (next == expanded.end() || next->index != index) {
+                    rewritten.push_back(std::move(block.instructions[index]));
+                    continue;
+                }
+                const auto& select = block.instructions[index];
+                const auto form = next->form;
+                const auto subject = next->subject;
+                ++next;
+                const auto location = select.location;
+                const auto result = select.defs.front();
+                const auto mode = result.mode;
+                const auto emit = [&](machine::Instruction instruction) {
+                    instruction.inline_site = select.inline_site;
+                    rewritten.push_back(std::move(instruction));
+                };
+                const auto temporary = [&](machine::IntegerMode width) {
+                    return create_integer_temporary(function, width, location,
+                                                    "select");
+                };
+                if (form == Form::Absolute) {
+                    // s = x >> (bits - 1); |x| = (x ^ s) - s.
+                    const auto sign = temporary(mode);
+                    const auto flipped = temporary(mode);
+                    emit(shift_instruction(Opcode::ShrS, sign, *subject,
+                                           mode.bits - 1U, location));
+                    emit(register_instruction(Opcode::Xor, flipped,
+                                              {*subject, sign}, location));
+                    emit(register_instruction(Opcode::Sub, result,
+                                              {flipped, sign}, location));
+                    changed = true;
+                    continue;
+                }
+                const auto condition = select.uses[0];
+                auto found = std::find_if(
+                    masks.begin(), masks.end(), [&](const Masks& entry) {
+                        return entry.condition == condition &&
+                            entry.mode == mode;
+                    });
+                if (found == masks.end()) {
+                    masks.push_back({condition, mode, {}, {}, {}});
+                    found = masks.end() - 1;
+                }
+                if (!found->word) {
+                    found->word = temporary(machine::i32);
+                    emit(register_instruction(Opcode::Zext, *found->word,
+                                              {condition}, location));
+                }
+                const auto truth = select.uses[1];
+                const auto falsity = select.uses[2];
+                if (form == Form::KeepFalsity) {
+                    if (!found->decremented) {
+                        found->decremented = temporary(mode);
+                        auto decrement =
+                            target_instruction(Opcode::Add, location);
+                        decrement.operands = {
+                            register_operand(*found->word),
+                            immediate_operand(~std::uint64_t{0}, 0,
+                                              machine::i32, true)};
+                        decrement.uses = {*found->word};
+                        decrement.defs = {*found->decremented};
+                        emit(std::move(decrement));
+                    }
+                    emit(register_instruction(Opcode::And, result,
+                                              {falsity, *found->decremented},
+                                              location));
+                    changed = true;
+                    continue;
+                }
+                if (!found->negated) {
+                    found->negated = temporary(mode);
+                    emit(register_instruction(Opcode::Neg, *found->negated,
+                                              {*found->word}, location));
+                }
+                if (form == Form::KeepTruth) {
+                    emit(register_instruction(Opcode::And, result,
+                                              {truth, *found->negated},
+                                              location));
+                    changed = true;
+                    continue;
+                }
+                const auto difference = temporary(mode);
+                const auto chosen = temporary(mode);
+                emit(register_instruction(Opcode::Xor, difference,
+                                          {truth, falsity}, location));
+                emit(register_instruction(Opcode::And, chosen,
+                                          {difference, *found->negated},
+                                          location));
+                emit(register_instruction(Opcode::Xor, result,
+                                          {falsity, chosen}, location));
+                changed = true;
+            }
+            block.instructions = std::move(rewritten);
         }
         return changed;
     }
@@ -12287,6 +12691,12 @@ private:
              Stage::InstructionCombining, "select-integer-immediates"},
             [this](machine::Function& function) {
                 return select_integer_immediates(function);
+            });
+        passes.add(
+            {{LoweringPass::ExpandSelects}, Stage::InstructionCombining,
+             "expand-selects"},
+            [this](machine::Function& function) {
+                return expand_selects(function);
             });
         passes.add(
             {{LoweringPass::SplitBoundaryPieces}, Stage::Legalization,
@@ -14657,12 +15067,8 @@ private:
                subtarget_.has_instruction(Instruction::Movn);
     }
 
-    // Whether an integer select of `bits` needs no branch: MOVN or MOVZ,
-    // or on Release 6 SELEQZ and SELNEZ.
     bool selects_integer_without_branch(unsigned bits) const {
-        return (bits <= 32 && selects_cond_move()) ||
-               (release6(subtarget_) &&
-                !select_instructions(subtarget_, {bits, false, false}).empty());
+        return mips::selects_integer_without_branch(subtarget_, bits);
     }
 
     bool selects_rotate() const {
@@ -16535,7 +16941,7 @@ private:
                         reg_name(gpr) + "," + reg_name(gpr) + ",1");
             return;
         }
-        if (!select_instructions(subtarget_, {32, true, true}).empty()) {
+        if (!conditional_select_instructions(subtarget_, {32, true, true}).empty()) {
             instruction("li", reg_name(gpr) + ",1");
             instruction(true_on_condition ? "movf" : "movt",
                         reg_name(gpr) + ",$zero,$fcc0");
@@ -23993,7 +24399,7 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
     if (opcode == Opcode::Select) {
         if (value.uses.size() < 3 || value.defs.empty()) return;
         if (release6(subtarget_) &&
-            !select_instructions(subtarget_,
+            !conditional_select_instructions(subtarget_,
                                  {value.defs.front().mode.bits, false, false})
                  .empty()) {
             // SELEQZ keeps the false value where the condition is zero and
@@ -24078,17 +24484,7 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
             commit_gpr(function, target, result, value.location);
             return;
         }
-        const auto otherwise = local_label(function);
-        const auto done = local_label(function);
-        load_vreg(function, value.uses[0], "t0", value.location);
-        instruction("beq", "$t0,$zero," + otherwise);
-        instruction("nop");
-        copy_vreg(function, value.defs.front(), value.uses[1], value.location);
-        instruction("b", done);
-        instruction("nop");
-        output_ << otherwise << ":\n";
-        copy_vreg(function, value.defs.front(), value.uses[2], value.location);
-        output_ << done << ":\n";
+        emit_select_group(function, {&value, 1});
         return;
     }
     if (opcode == Opcode::Fselect) {
@@ -24143,11 +24539,11 @@ void AssemblyEmitter::emit_float_select(const machine::Function& function,
     const auto bits = target.mode.bits;
     const std::string suffix = bits == 32 ? ".s" : ".d";
     if (release6(subtarget_) &&
-        !select_instructions(subtarget_, {bits, true, fused}).empty()) {
+        !conditional_select_instructions(subtarget_, {bits, true, fused}).empty()) {
         emit_release6_float_select(function, value);
         return;
     }
-    if (select_instructions(subtarget_, {bits, true, fused}).empty()) {
+    if (conditional_select_instructions(subtarget_, {bits, true, fused}).empty()) {
         const auto otherwise = local_label(function);
         const auto done = local_label(function);
         const auto condition = input_gpr(function, value.uses.front(), "t0",
@@ -24269,25 +24665,31 @@ void AssemblyEmitter::emit_release6_float_select(
 void AssemblyEmitter::emit_select_group(
     const machine::Function& function,
     std::span<const machine::Instruction> values) {
-    if (values.size() < 2 || values.front().uses.size() < 3) return;
+    if (values.empty() || values.front().uses.size() < 3) return;
     const auto otherwise = local_label(function);
     const auto done = local_label(function);
     const auto condition = input_gpr(
         function, values.front().uses.front(), "t0",
         values.front().location);
+    // An arm moves straight into an assigned result, and not at all into
+    // the register that already holds it.
+    const auto move = [&](const machine::Instruction& value,
+                          machine::Register source) {
+        const auto target = value.defs.front();
+        if (same_physical_assignment(function, target, source)) return;
+        if (const auto assigned = assigned_gpr(function, target)) {
+            load_vreg(function, source, *assigned, value.location);
+        } else {
+            copy_vreg(function, target, source, value.location);
+        }
+    };
     instruction("beq", reg_name(condition) + ",$zero," + otherwise);
     instruction("nop");
-    for (const auto& value : values) {
-        copy_vreg(function, value.defs.front(), value.uses[1],
-                  value.location);
-    }
+    for (const auto& value : values) move(value, value.uses[1]);
     instruction("b", done);
     instruction("nop");
     output_ << otherwise << ":\n";
-    for (const auto& value : values) {
-        copy_vreg(function, value.defs.front(), value.uses[2],
-                  value.location);
-    }
+    for (const auto& value : values) move(value, value.uses[2]);
     output_ << done << ":\n";
 }
 

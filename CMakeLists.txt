@@ -1964,6 +1964,84 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/target/mips/optimization/codegen.cmake")
     set_tests_properties(cross_mips_optimization_codegen PROPERTIES
         LABELS "check.compile;arch.mips;backend.native;feature.optimization")
+    # Selects by their costs: arithmetic without a conditional move where it
+    # costs no more than a branch, the branches that cost less, Release 6
+    # absolute values, unchanged conditional moves, a CPU model whose
+    # branches cost more, and edge moves that fall through empty blocks.
+    add_test(NAME cross_mips_select_forms
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/select_forms.x
+                -DMODEL=${CMAKE_SOURCE_DIR}/test/target/mips/select_forms.xm
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-select-forms
+                -P "${CMAKE_SOURCE_DIR}/test/target/mips/select_forms.cmake")
+    set_tests_properties(cross_mips_select_forms PROPERTIES
+        LABELS "check.compile;arch.mips;backend.native;feature.codegen;feature.optimization;feature.model;profile.custom;isa.r3000;isa.vr4300;isa.mips32r2;isa.mips32r6;isa.allegrex;endian.big;endian.little;opt.O2;opt.O3;opt.Os")
+    # Their results under QEMU: R3000 and VR4300 in both byte orders, also
+    # with a budget that asks if-conversion for the selects, MIPS32 Release 2
+    # and Release 6, and n64 in both byte orders.
+    foreach(select_level O0 O2 O3 Os Oz)
+        foreach(select_name plain forced)
+            set(select_flags "")
+            if(select_name STREQUAL "forced")
+                if(select_level STREQUAL "O0")
+                    continue()
+                endif()
+                set(select_flags ";-fif-conversion;-fif-conversion-limit=12")
+            endif()
+            set(name cross_mips_select_forms_${select_name}_${select_level})
+            add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/select_forms.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-select-forms-${select_name}-${select_level}
+                -DEXPECTED=P "-DCC_FLAGS=-${select_level};-fno-eval-calls${select_flags}"
+                "-DMIPS_CPUS=vr4300;r3000"
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+            set_tests_properties(${name} PROPERTIES
+                LABELS "check.runtime;arch.mips;backend.native;feature.codegen;feature.optimization;profile.o32;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${select_level}"
+                SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        endforeach()
+        set(name cross_mips_select_forms_mips32r2_${select_level})
+        add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/select_forms.x
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-select-forms-mips32r2-${select_level}
+            -DEXPECTED=P "-DCC_FLAGS=-${select_level};-fno-eval-calls;-mfp32"
+            -DMIPS_CPUS=mips32r2 -DQEMU_CPU=MIPS64R2-generic
+            -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(${name} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.codegen;feature.optimization;profile.o32;isa.mips32r2;endian.big;endian.little;opt.${select_level}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        set(name cross_mips_select_forms_mips32r6_${select_level})
+        add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/select_forms.x
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-select-forms-mips32r6-${select_level}
+            -DEXPECTED=P "-DCC_FLAGS=-${select_level};-fno-eval-calls"
+            -DMIPS_CPUS=mips32r6 -DQEMU_CPU=mips32r6-generic -DMIPS_RELEASE6=ON
+            -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(${name} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.codegen;feature.optimization;profile.o32;isa.mips32r6;endian.big;endian.little;opt.${select_level}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        foreach(select_endian big little)
+            set(name cross_mips_select_forms_n64_${select_endian}_${select_level})
+            add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/select_forms.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_n64_entry_start.s
+                -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld
+                -DN64_ENDIAN=${select_endian}
+                "-DEXTRA_FLAGS=-${select_level} -fno-eval-calls -fif-conversion -fif-conversion-limit=12"
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-select-forms-n64-${select_endian}-${select_level}
+                -P "${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake")
+            set_tests_properties(${name} PROPERTIES
+                LABELS "check.runtime;arch.mips;backend.native;feature.codegen;feature.optimization;profile.n64;isa.mips64;endian.${select_endian};opt.${select_level}"
+                SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        endforeach()
+    endforeach()
     # GNU as accepts the assembly of every MIPS profile and encodes it as
     # cc -c does.
     add_test(NAME cross_mips_gnu_as

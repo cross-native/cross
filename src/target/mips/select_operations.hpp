@@ -18,7 +18,7 @@ namespace cross::mips {
 // as wide as its registers with SELEQZ, SELNEZ, and OR, and a floating
 // value with SEL.fmt on a comparison's result or, after MTC1, a boolean,
 // and MOV.fmt. None where it branches.
-inline std::vector<InstructionCostId> select_instructions(
+inline std::vector<InstructionCostId> conditional_select_instructions(
     const Subtarget& subtarget, const SelectCostQuery& query) {
     using I = Instruction;
     if (release6(subtarget)) {
@@ -53,6 +53,41 @@ inline std::vector<InstructionCostId> select_instructions(
     }
     if (query.floating_comparison) return {single ? I::MovtS : I::MovtD};
     return {single ? I::MovnS : I::MovnD};
+}
+
+// Whether the backend selects an integer of `bits` without a branch: MOVN
+// or MOVZ, or on Release 6 SELEQZ and SELNEZ.
+inline bool selects_integer_without_branch(const Subtarget& subtarget,
+                                           unsigned bits) {
+    return (bits <= 32 && subtarget.has_feature(Feature::CondMove) &&
+            subtarget.has_instruction(Instruction::Movn)) ||
+           (release6(subtarget) &&
+            !conditional_select_instructions(subtarget, {bits, false, false})
+                 .empty());
+}
+
+// The instructions a select adds without a branch: a conditional select,
+// or, for an integer no wider than a register where the CPU has none,
+// f ^ ((t ^ f) & -c), whose t ^ f folds for encodable constants, where
+// that costs less by the -mtune latencies than the branch and delay slot
+// that the select otherwise needs. None where it branches.
+inline std::vector<InstructionCostId> select_instructions(
+    const Subtarget& subtarget, const SelectCostQuery& query) {
+    using I = Instruction;
+    auto selected = conditional_select_instructions(subtarget, query);
+    const auto bits = subtarget.has_feature(Feature::Mips3) ? 64U : 32U;
+    if (!selected.empty() || query.floating || query.bits == 0 ||
+        query.bits > bits) {
+        return selected;
+    }
+    std::vector<InstructionCostId> masked{I::Subu, I::Xor, I::And, I::Xor};
+    if (query.constant_operands) masked = {I::Subu, I::And, I::Xor};
+    unsigned latency{};
+    for (const auto instruction : masked) latency += subtarget.latency(instruction);
+    if (latency < subtarget.latency(I::Beq) + subtarget.latency(I::Nop)) {
+        return masked;
+    }
+    return {};
 }
 
 } // namespace cross::mips
