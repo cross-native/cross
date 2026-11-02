@@ -3072,6 +3072,89 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/target/mips/pressure_spills.cmake")
     set_tests_properties(cross_mips_pressure_spills_codegen PROPERTIES
         LABELS "check.compile;arch.mips;backend.native;feature.register_allocation;isa.vr4300;endian.big;opt.O2;opt.Oz")
+    # Loops that keep more values across calls than s0-s7 and fp hold: their
+    # results against an independent C reference and canaries in s1-s7 and
+    # fp at each level on R3000 and VR4300 o32 in both byte orders, MIPS32r2,
+    # and n64; the frame pointer variants; a GCC caller that keeps a value in
+    # fp across its calls; and which values keep preserved registers.
+    foreach(call_level O0 O2 O3 Os Oz)
+        add_test(NAME cross_mips_call_pressure_o32_${call_level}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/call_pressure.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/target/mips/call_pressure_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-call-pressure-o32-${call_level}
+                -DEXPECTED=P "-DCC_FLAGS=-${call_level};-fno-eval-calls"
+                "-DMIPS_CPUS=vr4300;r3000"
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_mips_call_pressure_o32_${call_level} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.register_allocation;feature.calls;profile.o32;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${call_level}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        add_test(NAME cross_mips_call_pressure_mips32r2_${call_level}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/call_pressure.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/target/mips/call_pressure_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-call-pressure-mips32r2-${call_level}
+                -DEXPECTED=P "-DCC_FLAGS=-${call_level};-fno-eval-calls;-mfp32"
+                -DMIPS_CPUS=mips32r2 -DQEMU_CPU=MIPS64R2-generic
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_mips_call_pressure_mips32r2_${call_level} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.register_allocation;feature.calls;profile.o32;isa.mips32r2;endian.big;endian.little;opt.${call_level}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        foreach(call_endian big little)
+            add_test(NAME cross_mips_call_pressure_n64_${call_endian}_${call_level}
+                COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc>
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/call_pressure.x
+                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/target/mips/call_pressure_n64_start.s
+                    -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld
+                    -DN64_ENDIAN=${call_endian}
+                    "-DEXTRA_FLAGS=-${call_level} -fno-eval-calls"
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-call-pressure-n64-${call_endian}-${call_level}
+                    -P "${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake")
+            set_tests_properties(cross_mips_call_pressure_n64_${call_endian}_${call_level} PROPERTIES
+                LABELS "check.runtime;arch.mips;backend.native;feature.register_allocation;feature.calls;profile.n64;isa.mips64;endian.${call_endian};opt.${call_level}"
+                SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        endforeach()
+    endforeach()
+    foreach(call_variant "frame_pointer|-O2;-fno-omit-frame-pointer" "debug|-O2;-g"
+                         "gcc|-O2;-DGCC_CALLER" "gcc_O3|-O3;-DGCC_CALLER" "gcc_Oz|-Oz;-DGCC_CALLER")
+        string(REPLACE "|" ";" call_fields "${call_variant}")
+        list(GET call_fields 0 call_name)
+        list(REMOVE_AT call_fields 0)
+        list(GET call_fields 0 call_level)
+        string(SUBSTRING "${call_level}" 1 -1 call_level)
+        set(call_gcc "")
+        set(call_labels "feature.frame")
+        if(call_name MATCHES "^gcc")
+            set(call_gcc -DGCC_SOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/call_pressure.c
+                "-DGCC_FLAGS=-G0;-fomit-frame-pointer")
+            set(call_labels "feature.interop")
+        elseif(call_name STREQUAL "debug")
+            set(call_labels "feature.debug")
+        endif()
+        add_test(NAME cross_mips_call_pressure_${call_name}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/call_pressure.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/target/mips/call_pressure_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-call-pressure-${call_name}
+                -DEXPECTED=P "-DCC_FLAGS=${call_fields};-fno-eval-calls" ${call_gcc}
+                "-DMIPS_CPUS=vr4300;r3000"
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_mips_call_pressure_${call_name} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.register_allocation;feature.calls;${call_labels};profile.o32;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${call_level}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
+    add_test(NAME cross_mips_call_pressure_codegen
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/call_pressure.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-call-pressure
+                -P "${CMAKE_SOURCE_DIR}/test/target/mips/call_pressure.cmake")
+    set_tests_properties(cross_mips_call_pressure_codegen PROPERTIES
+        LABELS "check.compile;arch.mips;backend.native;feature.register_allocation;feature.calls;feature.frame;feature.debug;profile.o32;profile.n64;profile.x32;profile.x64;profile.eabi32;isa.vr4300;isa.r3000;isa.mips32r2;isa.mips64;isa.allegrex;endian.big;endian.little;opt.O2;opt.O3;opt.Oz")
     # Floating values in FPRs on every hard-float CPU, and floating
     # comparisons that branch into phis.
     add_test(NAME cross_mips_fpr_allocation

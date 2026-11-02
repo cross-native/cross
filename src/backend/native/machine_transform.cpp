@@ -1008,6 +1008,65 @@ bool copy_rotating_phis(machine::Function& function,
     return changed;
 }
 
+bool sink_past_calls(machine::Function& function,
+                     const CallSinkingPolicy& policy) {
+    const auto live = virtual_liveness(function, policy.is_phi);
+    const auto virtual_id = [](machine::Register reg) -> std::optional<std::size_t> {
+        if (reg.kind != machine::RegisterKind::Virtual) return std::nullopt;
+        return reg.id;
+    };
+    bool changed = false;
+    for (std::size_t b = 0; b < function.blocks.size(); ++b) {
+        auto& block = function.blocks[b];
+        auto& code = block.instructions;
+        for (std::size_t call = 0; call < code.size(); ++call) {
+            if (code[call].kind != machine::InstructionKind::Call) continue;
+            LiveSet after;
+            walk_liveness(block, live.blocks[b], virtual_id, policy.is_phi,
+                [&](std::size_t index, const LiveSet&, const LiveSet& out) {
+                    if (index == call) after = out;
+                });
+            // What the instructions that stay before the call read, the
+            // call included.
+            LiveSet read;
+            const auto note = [&](const machine::Instruction& instruction) {
+                for (const auto use : instruction.uses) {
+                    if (const auto id = virtual_id(use)) read.insert(*id);
+                }
+            };
+            note(code[call]);
+            std::vector<std::size_t> moved;
+            for (std::size_t index = call; index-- > 0;) {
+                const auto& instruction = code[index];
+                if (policy.is_phi(instruction)) break;
+                const auto definition = instruction.defs.size() == 1
+                    ? virtual_id(instruction.defs.front()) : std::nullopt;
+                const bool movable = definition && policy.is_movable(instruction) &&
+                    !read.contains(*definition) && after.contains(*definition) &&
+                    std::all_of(instruction.uses.begin(), instruction.uses.end(),
+                        [&](machine::Register use) {
+                            const auto id = virtual_id(use);
+                            return id && after.contains(*id);
+                        });
+                if (movable) moved.push_back(index);
+                else note(instruction);
+            }
+            if (moved.empty()) continue;
+            std::vector<machine::Instruction> sunk;
+            for (auto index = moved.rbegin(); index != moved.rend(); ++index) {
+                sunk.push_back(std::move(code[*index]));
+            }
+            for (const auto index : moved) code.erase(code.begin() + static_cast<std::ptrdiff_t>(index));
+            call -= moved.size();
+            code.insert(code.begin() + static_cast<std::ptrdiff_t>(call + 1),
+                        std::make_move_iterator(sunk.begin()),
+                        std::make_move_iterator(sunk.end()));
+            changed = true;
+        }
+    }
+    return changed;
+}
+
 bool carry_loop_operations(machine::Function& function,
                            const CarriedOperationPolicy& policy) {
     const auto count = function.blocks.size();

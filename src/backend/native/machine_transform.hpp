@@ -165,6 +165,22 @@ struct CarriedOperationPolicy {
 [[nodiscard]] bool carry_loop_operations(
     machine::Function& function, const CarriedOperationPolicy& policy);
 
+// What a target tells call sinking: which instructions are PHIs and which
+// operations may run later in their block (pure, no memory access, no trap,
+// virtual operands only).
+struct CallSinkingPolicy {
+    MachineInstructionPredicate is_phi;
+    MachineInstructionPredicate is_movable;
+};
+
+// An operation before a call whose result nothing reads before the call ends,
+// and whose operands live after the call anyway, moves to just after the call
+// (past each later call of its block that it may also pass). Its result then
+// no longer lives across the call, where it would take a call-preserved
+// register or a store and a reload, and no other value lives longer.
+[[nodiscard]] bool sink_past_calls(machine::Function& function,
+                                   const CallSinkingPolicy& policy);
+
 // What a target tells PHI constant rematerialization: which instructions
 // materialize a constant and which are PHIs, and how to make a virtual
 // register like a given one, with its fallback home.

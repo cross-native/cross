@@ -116,6 +116,7 @@ enum class LoweringPass : std::uint16_t {
     EliminateIdentityCopies,
     FoldExtendedShifts,
     FormJumpTables,
+    SinkPastCalls,
 };
 
 // Physical GPR identities use the architectural register numbers.  Machine
@@ -3890,6 +3891,15 @@ private:
         }
     }
 
+    // Whether $fp is free to hold values like s0-s7 because `function`
+    // needs no frame pointer: none is asked for (-fomit-frame-pointer), the
+    // stack never grows dynamically, no slot needs a realigned frame, and
+    // the function is not naked, whose temporaries use only its clobbers.
+    bool frame_pointer_free(const machine::Function& function) const {
+        return !naked_ && options_.omit_frame_pointer &&
+               !has_dynamic_stack(function) && frame_realignment(function) == 0;
+    }
+
     // The GPR colors of `function`'s values, preferred first.
     std::vector<machine::PhysicalRegisterId> allocatable_gprs(
         const machine::Function& function) const {
@@ -3942,6 +3952,7 @@ private:
             }
             integer_colors.push_back({id});
         }
+        if (frame_pointer_free(function)) integer_colors.push_back({30});
         std::erase_if(integer_colors, [&](machine::PhysicalRegisterId color) {
             return register_reserved(subtarget_.target(), options_, *abi_model(function.abi),
                                      gpr_name(color));
@@ -3987,6 +3998,8 @@ private:
         file.classes.resize(3);
         for (const auto color : allocatable_gprs(function)) {
             file.classes[0].order.push_back({static_cast<std::uint16_t>(color.value)});
+            // A free $fp is an ordinary preserved color.
+            file.reserved.erase(color.value);
         }
         for (const auto color : allocatable_fprs()) {
             const auto first = static_cast<std::uint16_t>(color.value);
@@ -5220,8 +5233,10 @@ private:
         const auto file = register_file(function);
         auto own = native::call_preservation(file, subtarget_.target(),
             *abi_model(function.abi), pic_ != PicModel::None, physical_register_id);
-        // The frame lowering preserves the stack and frame pointers.
-        own.preserved_bits[29] = own.preserved_bits[30] = 0;
+        // The frame lowering preserves the stack pointer, and the frame
+        // pointer unless $fp is free to hold values.
+        own.preserved_bits[29] = 0;
+        if (!frame_pointer_free(function)) own.preserved_bits[30] = 0;
         for (const auto& name : hir_.function(function.source).clobbers) {
             if (auto id = physical_register_id(name)) own.preserved_bits[id->value] = 0;
         }
@@ -12975,6 +12990,21 @@ private:
                 return hoist_constants(function);
             });
         passes.add(
+            {{LoweringPass::SinkPastCalls}, Stage::Scheduling,
+             "sink-past-calls"},
+            [this](machine::Function& function) {
+                if (!options_.schedule_insns || !options_.register_allocation ||
+                    naked_) {
+                    return false;
+                }
+                native::CallSinkingPolicy policy;
+                policy.is_phi = phi_instruction;
+                policy.is_movable = [&](const machine::Instruction& value) {
+                    return carried_operation(function, value);
+                };
+                return native::sink_past_calls(function, policy);
+            });
+        passes.add(
             {{LoweringPass::CopyRotatingPhis}, Stage::Scheduling,
              "copy-rotating-phis"},
             [this](machine::Function& function) {
@@ -13349,7 +13379,8 @@ private:
             }
         }
         auto own = native::call_preservation(file, subtarget_.target(), *abi_model(function.abi), pic_ != PicModel::None, physical_register_id);
-        own.preserved_bits[29] = own.preserved_bits[30] = 0;
+        own.preserved_bits[29] = 0;
+        if (!frame_pointer_free(function)) own.preserved_bits[30] = 0;
         for (const auto& name : entity.clobbers) if (auto id = physical_register_id(name)) own.preserved_bits[id->value] = 0;
         if (naked_) std::fill(own.preserved_bits.begin(), own.preserved_bits.end(), 0);
         native::AllocationVerification verification;
