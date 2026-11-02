@@ -5,8 +5,9 @@
 # the latch joins the body (-fmachine-combine), SUB reads its subtrahend and
 # XOR its gathered operand from memory (-ffold-memory-operands), dwords widen
 # as they load, BMI2 rotates into another register, a running sum stays in
-# its register, a u32 counter indexes memory through its own register, and a
-# select's constant leaves the loop (-fmove-loop-invariants).
+# its register, a u32 counter indexes memory through its own register, a
+# select's constant leaves the loop (-fmove-loop-invariants), and scheduling
+# for two-address forms adds no spills to an unrolled select loop.
 
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
@@ -92,6 +93,9 @@ compile(unfolded -O2 -fno-unroll-loops -fno-fold-memory-operands
         -march=x86-64-v3)
 expect(unfolded generate "\tsubl\t[(]" FALSE)
 expect(unfolded gather_pairs "\txorq\t[(]" FALSE)
+
+compile(win64 -O3 -mabi=ms_abi)
+expect(win64 select_sum "[(]%rsp[)]" FALSE)
 
 foreach(variant "baseline;-O2" "nobmi2;-O2;-march=x86-64-v3;-mno-bmi2")
     list(GET variant 0 label)

@@ -197,6 +197,35 @@ static i32 reference_ring[55];
     return word;
 }
 
+// Selects of two arms of one loaded value, unrolled: each arm's operation
+// stays next to the select that reads it, so the loop needs no spills even
+// with the few volatile registers of Win64.
+[[noinline]] global u64 select_sum(in const u64 *data, in uptr count,
+                                   in u64 offset) {
+    u64 result = 0u64;
+    for (uptr index = 0; index < count; ++index) {
+        u64 value = data[index] + offset;
+        if (value < 9223372036854775808u64) {
+            result = result + value * 5u64;
+        } else {
+            result = result + (value ^ 11400714819323198485u64);
+        }
+    }
+    return result;
+}
+
+[[noinline]] global u64 select_sum_reference(in const u64 *data, in uptr count,
+                                             in u64 offset) {
+    u64 result = 0u64;
+    for (uptr index = 0; index < count; ++index) {
+        u64 value = plus(data[index], offset);
+        result = plus(result, value < 9223372036854775808u64
+                                  ? plus(plus(value, value), plus(plus(value, value), value))
+                                  : value ^ 11400714819323198485u64);
+    }
+    return result;
+}
+
 // A u32 counter that indexes memory and is read as a value.
 [[noinline]] global void offset_copy(in const u32 *source, in u32 *destination,
                                      in u32 count) {
@@ -248,6 +277,10 @@ global u32 test_entry() {
         if (widen(dwords, unsigned_dwords, count) !=
             widen_reference(dwords, unsigned_dwords, count)) {
             return 8u32;
+        }
+        if (select_sum(values, count, values[count]) !=
+            select_sum_reference(values, count, values[count])) {
+            return 15u32;
         }
         offset_copy(unsigned_dwords, copied, (u32)count);
         for (uptr k = 0; k < count; ++k) {

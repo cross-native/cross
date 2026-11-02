@@ -7450,6 +7450,26 @@ private:
         std::vector<bool> emitted(count);
         std::vector<std::size_t> order;
         order.reserve(count);
+        // Whether instruction LATER depends on EARLIER, through the
+        // dependency edges, with EARLIER's dependents found once.
+        std::vector<std::vector<bool>> dependents(count);
+        const auto depends_on = [&](std::size_t later, std::size_t earlier) {
+            auto& reached = dependents[earlier];
+            if (reached.empty()) {
+                reached.assign(count, false);
+                std::vector<std::size_t> pending(successors[earlier].begin(),
+                                                 successors[earlier].end());
+                while (!pending.empty()) {
+                    const auto next = pending.back();
+                    pending.pop_back();
+                    if (reached[next]) continue;
+                    reached[next] = true;
+                    pending.insert(pending.end(), successors[next].begin(),
+                                   successors[next].end());
+                }
+            }
+            return static_cast<bool>(reached[later]);
+        };
         const bool compact_schedule =
             options_.optimize_for == OptimizationGoal::Size ||
             options_.optimize_for == OptimizationGoal::MinimumSize;
@@ -7510,16 +7530,25 @@ private:
                 if (!compact_schedule) {
                     // Overwriting a source that later operations of the
                     // region still read costs a copy, which running them
-                    // first avoids.
+                    // first avoids unless one of them needs this result.
                     bool reusable_now = false;
                     bool reusable_later = false;
                     for (const auto& source : overwritten_sources(candidate)) {
                         if (!dies_in_region(source)) continue;
                         if (remaining_uses[source.id] <= 1) {
                             reusable_now = true;
-                        } else {
-                            reusable_later = true;
+                            continue;
                         }
+                        bool independent = true;
+                        for (std::size_t other = 0; other < count && independent;
+                             ++other) {
+                            const auto& reader = instructions[begin + other];
+                            independent = other == index || emitted[other] ||
+                                std::find(reader.uses.begin(), reader.uses.end(),
+                                          source) == reader.uses.end() ||
+                                !depends_on(other, index);
+                        }
+                        reusable_later = reusable_later || independent;
                     }
                     if (reusable_later && !reusable_now) score -= 32;
                 }
