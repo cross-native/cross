@@ -9436,6 +9436,39 @@ if(BUILD_TESTING)
         set_tests_properties(cross_runtime_native_memory_operands_${variant_name} PROPERTIES
             LABELS "check.runtime;arch.x86_64;backend.native;feature.optimization")
     endforeach()
+    # Loop flags, memory operands, widening loads, RORX, and index registers.
+    add_test(NAME cross_x86_64_loop_operands
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/loop_operands.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/x86-64-loop-operands
+                -P "${CMAKE_SOURCE_DIR}/test/backend/native/loop_operands.cmake")
+    set_tests_properties(cross_x86_64_loop_operands PROPERTIES
+        LABELS "check.codegen;arch.x86_64;backend.native;feature.optimization;feature.register_allocation;opt.O2")
+    foreach(variant IN ITEMS "O0;-O0" "O2;-O2" "O3;-O3" "Os;-Os"
+                             "v3;-O3;-march=x86-64-v3"
+                             "nobmi2;-O2;-march=x86-64-v3;-mno-bmi2"
+                             "uncombined;-O2;-fno-machine-combine"
+                             "unfolded;-O2;-fno-fold-memory-operands"
+                             "unscheduled;-O3;-fno-schedule-insns"
+                             "invariant;-O2;-fno-move-loop-invariants")
+        list(GET variant 0 variant_name)
+        list(REMOVE_AT variant 0)
+        add_test(NAME cross_runtime_x86_64_loop_operands_${variant_name}
+            COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc>
+                    -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/loop_operands.x
+                    -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-x86-64-loop-operands-${variant_name}
+                    -DENTRY=test_entry -DEXPECTED=0
+                    "-DCC_FLAGS=${variant};-fno-eval-calls"
+                    -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+        list(GET variant 0 loop_level)
+        string(SUBSTRING "${loop_level}" 1 -1 loop_level)
+        set_tests_properties(cross_runtime_x86_64_loop_operands_${variant_name} PROPERTIES
+            LABELS "check.runtime;arch.x86_64;backend.native;feature.optimization;opt.${loop_level}")
+    endforeach()
     # The host cannot run AVX-512; its 512-bit sign selects must still compile.
     add_test(NAME cross_x86_64_vector_select_avx512
         COMMAND $<TARGET_FILE:cross_cc> -S -O2 -target x86_64-unknown-linux-gnu

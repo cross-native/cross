@@ -134,6 +134,7 @@ enum class LoweringPass : std::uint16_t {
     FoldPromotedExtensions,
     EliminateDeadValues,
     MergeLinearBlocks,
+    HoistLoopConstants,
     ScheduleBlockLayout,
     ScheduleAcrossBlocks,
     ScheduleBlocks,
@@ -6836,8 +6837,11 @@ private:
                     extension.uses.size() != 1 || extension.defs.size() != 1 ||
                     extension.patch || extension.defs[0].mode.bits > 64) continue;
                 const auto source = extension.uses[0];
+                // MOVSLQ and MOVL extend a dword to a qword.
+                const bool dword = source.mode.bits == 32 &&
+                    extension.defs[0].mode.bits == 64;
                 if (source.kind != machine::RegisterKind::Virtual || uses[source.id] != 1 ||
-                    (source.mode.bits != 8 && source.mode.bits != 16)) continue;
+                    (source.mode.bits != 8 && source.mode.bits != 16 && !dword)) continue;
                 const auto found = definitions.find(source.id);
                 if (found == definitions.end()) continue;
                 auto& load = *found->second;
@@ -6916,14 +6920,16 @@ private:
                     base == Opcode::Add || base == Opcode::Mul ||
                     base == Opcode::And || base == Opcode::Or ||
                     base == Opcode::Xor;
-                if ((!commutative && !compare) || selected != base ||
+                // SUB reads memory only as its subtrahend.
+                const bool subtract = base == Opcode::Sub && !branch;
+                if ((!commutative && !compare && !subtract) || selected != base ||
                     consumer.defs.size() != (branch ? 0U : 1U) ||
                     consumer.uses.size() != 2 ||
                     consumer.operands.size() != (branch ? 4U : 2U) ||
                     consumer.uses.front().mode.bits > 64) {
                     continue;
                 }
-                for (std::size_t memory_index = 0;
+                for (std::size_t memory_index = subtract ? 1 : 0;
                      memory_index < 2; ++memory_index) {
 
                     const auto loaded = consumer.uses[memory_index];
@@ -7295,6 +7301,20 @@ private:
              backedge_phi_sources) {
             const auto update = definition.find(update_value);
             if (update == definition.end()) continue;
+            // A zero-extended dword may share the PHI's register.
+            std::unordered_set<std::uint32_t> current{phi_value};
+            for (std::size_t index = 0; index < count; ++index) {
+                const auto& value = instructions[begin + index];
+                if (value.opcode == Opcode::Zext && value.defs.size() == 1 &&
+                    value.uses.size() == 1 &&
+                    value.uses.front().kind == machine::RegisterKind::Virtual &&
+                    value.uses.front().id == phi_value &&
+                    value.uses.front().mode.bits == 32 &&
+                    value.defs.front().mode.bits == 64 &&
+                    value.defs.front().kind == machine::RegisterKind::Virtual) {
+                    current.insert(value.defs.front().id);
+                }
+            }
             for (std::size_t index = 0; index < count; ++index) {
                 if (index >= update->second ||
                     std::none_of(
@@ -7303,7 +7323,7 @@ private:
                         [&](machine::Register use) {
                             return use.kind ==
                                        machine::RegisterKind::Virtual &&
-                                   use.id == phi_value;
+                                   current.contains(use.id);
                         }) ||
                     std::find(successors[index].begin(),
                               successors[index].end(), update->second) !=
@@ -7430,6 +7450,16 @@ private:
         const bool compact_schedule =
             options_.optimize_for == OptimizationGoal::Size ||
             options_.optimize_for == OptimizationGoal::MinimumSize;
+        // Whether every read of a register still to come lies in this
+        // region: none in other blocks, PHIs included, or after the region.
+        const auto dies_in_region = [&](machine::Register reg) {
+            if (reg.kind != machine::RegisterKind::Virtual) return false;
+            const auto found = block_reads_.find(reg.id);
+            return found != block_reads_.end() &&
+                   reg.id < function_uses_.size() &&
+                   function_uses_[reg.id] == found->second.count &&
+                   found->second.last < end;
+        };
         while (order.size() != count) {
             std::optional<std::size_t> best;
             int best_score = std::numeric_limits<int>::min();
@@ -7473,6 +7503,22 @@ private:
                         // an extra move in a two-address instruction set.
                         score -= 32;
                     }
+                }
+                if (!compact_schedule) {
+                    // Overwriting a source that later operations of the
+                    // region still read costs a copy, which running them
+                    // first avoids.
+                    bool reusable_now = false;
+                    bool reusable_later = false;
+                    for (const auto& source : overwritten_sources(candidate)) {
+                        if (!dies_in_region(source)) continue;
+                        if (remaining_uses[source.id] <= 1) {
+                            reusable_now = true;
+                        } else {
+                            reusable_later = true;
+                        }
+                    }
+                    if (reusable_later && !reusable_now) score -= 32;
                 }
                 if (prefer_early[index]) score += 64;
                 for (const auto& use : candidate.uses) {
@@ -7523,9 +7569,92 @@ private:
                   instructions.begin() + static_cast<std::ptrdiff_t>(begin));
     }
 
+    // The register inputs that the emitted form of a scalar integer
+    // operation may overwrite with its result: the register input of a
+    // memory form, the left operand of SUB, an immediate logical operation,
+    // a shift, a rotate, NEG, or NOT, and either operand of a commutative
+    // register operation. LEA, IMUL's immediate form, RORX, and the BMI2
+    // shifts write another register instead.
+    std::vector<machine::Register> overwritten_sources(
+        const machine::Instruction& value) const {
+        if (value.kind != machine::InstructionKind::Target ||
+            value.defs.size() != 1 || value.uses.empty() ||
+            value.defs.front().mode.bits > 64 ||
+            has_property(value.opcode, OpcodeProperty::Floating) ||
+            has_property(value.opcode, OpcodeProperty::Vector)) {
+            return {};
+        }
+        const auto opcode = value.opcode;
+        const auto bits = value.defs.front().mode.bits;
+        if (has_property(opcode, OpcodeProperty::Comparison) ||
+            has_property(opcode, OpcodeProperty::Test)) {
+            return {};
+        }
+        if (has_property(opcode, OpcodeProperty::Memory)) {
+            return {value.uses.front()};
+        }
+        if (opcode == Opcode::Neg || opcode == Opcode::Not ||
+            opcode == Opcode::Sub || opcode == Opcode::AndImm ||
+            opcode == Opcode::OrImm || opcode == Opcode::XorImm ||
+            opcode == Opcode::ShlImm || opcode == Opcode::ShrUImm ||
+            opcode == Opcode::ShrSImm ||
+            ((opcode == Opcode::AddImm || opcode == Opcode::SubImm) &&
+             bits < 32)) {
+            return {value.uses.front()};
+        }
+        if (opcode == Opcode::RotlImm || opcode == Opcode::RotrImm) {
+            const bool rorx = options_.peephole2 && (bits == 32 || bits == 64) &&
+                subtarget_.has_feature(Feature::Bmi2) &&
+                subtarget_.has_instruction(bits == 64 ? Instruction::Rorxq
+                                                      : Instruction::Rorxl);
+            if (rorx) return {};
+            return {value.uses.front()};
+        }
+        if (opcode == Opcode::Rotl || opcode == Opcode::Rotr ||
+            ((opcode == Opcode::Shl || opcode == Opcode::ShrU ||
+              opcode == Opcode::ShrS) &&
+             (bits < 32 || !selects_bmi2_shifts(subtarget_)))) {
+            return {value.uses.front()};
+        }
+        if ((opcode == Opcode::And || opcode == Opcode::Or ||
+             opcode == Opcode::Xor || opcode == Opcode::Mul ||
+             (opcode == Opcode::Add && bits < 32)) &&
+            value.uses.size() == 2) {
+            return {value.uses[0], value.uses[1]};
+        }
+        return {};
+    }
+
     void schedule_blocks() {
         if (!options_.schedule_insns) return;
+        function_uses_.assign(current_.virtual_registers.size(), 0);
+        for (const auto& block : current_.blocks) {
+            for (const auto& instruction : block.instructions) {
+                for (const auto& reg : instruction.uses) {
+                    if (reg.kind == machine::RegisterKind::Virtual &&
+                        reg.id < function_uses_.size()) {
+                        ++function_uses_[reg.id];
+                    }
+                }
+            }
+        }
         for (auto& block : current_.blocks) {
+            block_reads_.clear();
+            for (std::size_t index = 0; index < block.instructions.size();
+                 ++index) {
+                // A PHI reads its inputs on the edges into the block.
+                const auto opcode = block.instructions[index].opcode;
+                if (opcode == Opcode::Phi || opcode == Opcode::Fphi ||
+                    opcode == Opcode::Vphi) {
+                    continue;
+                }
+                for (const auto& reg : block.instructions[index].uses) {
+                    if (reg.kind != machine::RegisterKind::Virtual) continue;
+                    auto& reads = block_reads_[reg.id];
+                    ++reads.count;
+                    reads.last = index;
+                }
+            }
             std::size_t begin = 0;
             while (begin < block.instructions.size()) {
                 if (scheduling_barrier(block.instructions[begin])) {
@@ -7638,6 +7767,63 @@ private:
                         return label.block == block;
                     });
             });
+    }
+
+    // An integer constant that a loop materializes on every pass moves to
+    // the loop's preheader while the loop's values leave it a register,
+    // unless every read overwrites it, which keeps a copy in the loop.
+    void hoist_loop_constants() {
+        if (!options_.move_loop_invariants || !allocates_registers()) return;
+        const auto phi = [](const machine::Instruction& value) {
+            return value.opcode == Opcode::Phi || value.opcode == Opcode::Fphi ||
+                   value.opcode == Opcode::Vphi;
+        };
+        std::vector<bool> kept_read(current_.virtual_registers.size());
+        for (const auto& block : current_.blocks) {
+            for (const auto& value : block.instructions) {
+                if (phi(value)) continue;
+                const auto overwritten = overwritten_sources(value);
+                for (const auto& use : value.uses) {
+                    if (use.kind != machine::RegisterKind::Virtual ||
+                        use.id >= kept_read.size()) {
+                        continue;
+                    }
+                    if (overwritten.size() != 1 || overwritten.front() != use) {
+                        kept_read[use.id] = true;
+                    }
+                }
+            }
+        }
+        native::LoopConstantPolicy policy;
+        policy.is_constant = [&](const machine::Instruction& value) {
+            return value.opcode == Opcode::Constant && value.defs.size() == 1 &&
+                   value.defs.front().mode.bits <= 64 && value.clobbers.empty() &&
+                   value.defs.front().kind == machine::RegisterKind::Virtual &&
+                   value.defs.front().id < kept_read.size() &&
+                   kept_read[value.defs.front().id];
+        };
+        policy.is_phi = phi;
+        policy.bank = [&](const machine::Register& value) -> std::optional<unsigned> {
+            if (value.kind != machine::RegisterKind::Virtual ||
+                value.id >= current_.virtual_register_classes.size()) {
+                return std::nullopt;
+            }
+            switch (current_.virtual_register_classes[value.id]) {
+            case machine::VirtualRegisterClass::Integer:
+                if (value.mode.bits <= 64) return 0U;
+                return std::nullopt;
+            case machine::VirtualRegisterClass::Floating:
+            case machine::VirtualRegisterClass::Vector:
+                return 1U;
+            default:
+                return std::nullopt;
+            }
+        };
+        // Twelve general and thirteen SSE colors, with headroom for the
+        // registers that expansions stage through.
+        policy.capacity = {9U, 11U};
+        policy.colors = {12U, 13U};
+        (void)native::hoist_loop_constants(current_, policy);
     }
 
     void schedule_block_layout() {
@@ -8812,6 +8998,31 @@ private:
             [&](std::uint32_t block) -> const std::vector<machine::BlockId>& {
                 return current_.blocks[block].predecessors;
             });
+        // A zero-extended dword is its source's register with the upper
+        // half cleared, which the source's readers ignore, so the two may
+        // share a register.
+        std::vector<std::optional<std::uint32_t>> dword_source(count);
+        for (const auto& block : current_.blocks) {
+            for (const auto& instruction : block.instructions) {
+                if (instruction.opcode != Opcode::Zext ||
+                    instruction.defs.size() != 1 ||
+                    instruction.uses.size() != 1) {
+                    continue;
+                }
+                const auto target = instruction.defs.front();
+                const auto source = instruction.uses.front();
+                if (target.kind == machine::RegisterKind::Virtual &&
+                    source.kind == machine::RegisterKind::Virtual &&
+                    target.id < count && source.id < count &&
+                    source.mode.bits == 32 && target.mode.bits == 64 &&
+                    current_.virtual_register_classes[target.id] ==
+                        machine::VirtualRegisterClass::Integer &&
+                    current_.virtual_register_classes[source.id] ==
+                        machine::VirtualRegisterClass::Integer) {
+                    dword_source[target.id] = source.id;
+                }
+            }
+        }
         for (const auto& block : current_.blocks) {
             for (const auto& instruction : block.instructions) {
                 if (!is_phi(instruction)) {
@@ -8837,7 +9048,9 @@ private:
                                     machine::RegisterKind::Virtual ||
                                 rhs.id >= count || lhs.id == rhs.id ||
                                 current_.virtual_register_classes[lhs.id] !=
-                                    current_.virtual_register_classes[rhs.id]) {
+                                    current_.virtual_register_classes[rhs.id] ||
+                                dword_source[lhs.id] == rhs.id ||
+                                dword_source[rhs.id] == lhs.id) {
                                 continue;
                             }
                             interference[lhs.id].insert(rhs.id);
@@ -8850,20 +9063,13 @@ private:
                     instruction.defs.size() == 1 &&
                     instruction.uses.size() >= 2) {
                     const auto target = instruction.defs.front();
-                    const auto base =
-                        binary_base_opcode(instruction.opcode);
-                    const bool load_first_capable =
-                        base == Opcode::Add || base == Opcode::Mul ||
-                        base == Opcode::And || base == Opcode::Or ||
-                        base == Opcode::Xor;
                     // Scalar folded-memory arithmetic is emitted by first
-                    // placing uses[0] in the two-address destination, unless
-                    // allocation coalesces the result with an address input.
-                    // Every folded operation here is commutative, so that
-                    // case loads memory into the result first and consumes
-                    // uses[0] second; x86 evaluates the address before
-                    // overwriting the selected base/index register.
-                    if (load_first_capable) continue;
+                    // placing uses[0] in the two-address destination. A
+                    // commutative operation whose result shares an address
+                    // input's register loads memory into it first and
+                    // consumes uses[0] second, an extra instruction where
+                    // uses[0] dies, so the result keeps out of the address
+                    // registers.
                     for (std::size_t index = 1;
                          index < instruction.uses.size(); ++index) {
                         const auto address = instruction.uses[index];
@@ -9005,6 +9211,13 @@ private:
                     }
                 }
                 const auto base = binary_base_opcode(instruction.opcode);
+                // At speed a rotate by a constant that RORX can write to
+                // another register leaves its register to other links.
+                const bool rotate_anywhere =
+                    (instruction.opcode == Opcode::RotlImm ||
+                     instruction.opcode == Opcode::RotrImm) &&
+                    options_.optimize_for == OptimizationGoal::Speed &&
+                    overwritten_sources(instruction).empty();
                 const bool destructive_candidate =
                     instruction.opcode == Opcode::Neg ||
                     instruction.opcode == Opcode::Not ||
@@ -9016,8 +9229,9 @@ private:
                     base == Opcode::Mul || base == Opcode::And ||
                     base == Opcode::Or || base == Opcode::Xor ||
                     base == Opcode::Shl || base == Opcode::ShrS ||
-                    base == Opcode::ShrU || base == Opcode::Rotl ||
-                    base == Opcode::Rotr ||
+                    base == Opcode::ShrU ||
+                    ((base == Opcode::Rotl || base == Opcode::Rotr) &&
+                     !rotate_anywhere) ||
                     instruction.opcode == Opcode::Fneg ||
                     instruction.opcode == Opcode::Fadd ||
                     instruction.opcode == Opcode::Fsub ||
@@ -9304,7 +9518,8 @@ private:
             for (auto item = block.instructions.rbegin();
                  item != block.instructions.rend(); ++item) {
                 const bool phi = is_phi(*item);
-                std::optional<std::uint32_t> splat_source;
+                // A source whose register the result may share.
+                std::optional<std::uint32_t> shared_source;
                 if (item->opcode == Opcode::Vsplat &&
                     item->defs.size() == 1 && item->uses.size() == 1) {
                     const auto target = item->defs.front();
@@ -9316,8 +9531,14 @@ private:
                             machine::VirtualRegisterClass::Vector &&
                         current_.virtual_register_classes[source.id] ==
                             machine::VirtualRegisterClass::Floating) {
-                        splat_source = source.id;
+                        shared_source = source.id;
                     }
+                }
+                if (item->defs.size() == 1 &&
+                    item->defs.front().kind == machine::RegisterKind::Virtual &&
+                    item->defs.front().id < count &&
+                    dword_source[item->defs.front().id]) {
+                    shared_source = dword_source[item->defs.front().id];
                 }
                 for (const auto& definition : item->defs) {
                     if (definition.kind != machine::RegisterKind::Virtual) {
@@ -9335,7 +9556,7 @@ private:
                                                     physical_live.end());
                     for (const auto other : live) {
                         if (other == definition.id ||
-                            (splat_source && other == *splat_source)) {
+                            (shared_source && other == *shared_source)) {
                             continue;
                         }
                         interference[definition.id].insert(other);
@@ -11912,6 +12133,8 @@ private:
             &MachineLowerer::eliminate_dead_machine_values);
         add(LoweringPass::MergeLinearBlocks, Stage::ControlFlow,
             "merge-linear-blocks", &MachineLowerer::merge_linear_blocks);
+        add(LoweringPass::HoistLoopConstants, Stage::Scheduling,
+            "hoist-loop-constants", &MachineLowerer::hoist_loop_constants);
         add(LoweringPass::ScheduleBlockLayout, Stage::Scheduling,
             "schedule-block-layout", &MachineLowerer::schedule_block_layout);
         add(LoweringPass::ScheduleAcrossBlocks, Stage::Scheduling,
@@ -11973,6 +12196,14 @@ private:
         AbiExtensionKind promotion{};
     };
     std::unordered_map<std::uint32_t, PromotedValue> promoted_;
+    // Reads of each virtual register in the function and, in the block
+    // being scheduled, their number and the index of the last one.
+    std::vector<unsigned> function_uses_;
+    struct BlockReads {
+        unsigned count{};
+        std::size_t last{};
+    };
+    std::unordered_map<std::uint32_t, BlockReads> block_reads_;
 };
 
 bool safe_assembly_text(std::string_view text) {
@@ -12971,13 +13202,45 @@ public:
                     // narrower source proves a 32-bit write.
                     const bool widening = (op == Opcode::Zext || op == Opcode::Sext) &&
                         !value.uses.empty() && value.uses.front().mode.bits < 32;
+                    // A shift or rotate by zero may leave its register as it
+                    // was, so only nonzero constant counts count.
+                    const auto* count = value.operands.size() >= 2
+                        ? std::get_if<machine::ImmediateOperand>(&value.operands[1])
+                        : nullptr;
+                    const bool shifted = (op == Opcode::ShlImm || op == Opcode::ShrUImm ||
+                                          op == Opcode::ShrSImm || op == Opcode::RotlImm ||
+                                          op == Opcode::RotrImm) &&
+                        count && count->value % 32U != 0;
                     if (base == Opcode::Add || base == Opcode::Sub ||
                         base == Opcode::And || base == Opcode::Or ||
-                        base == Opcode::Xor || op == Opcode::Mul ||
+                        base == Opcode::Xor || op == Opcode::Mul || shifted ||
+                        op == Opcode::Neg || op == Opcode::Not ||
+                        op == Opcode::Select || op == Opcode::Constant ||
                         op == Opcode::PointerLoad ||
                         op == Opcode::IndexedLoad || op == Opcode::Load ||
                         op == Opcode::ZextLoad || op == Opcode::SextLoad || widening) {
                         zero_extended_dwords_.insert(value.defs.front().id);
+                    }
+                }
+            }
+            // A PHI of such dwords is one too: its copies move 32 bits.
+            for (bool changed = inspect_dwords; changed;) {
+                changed = false;
+                for (const auto& block : function.blocks) {
+                    for (const auto& value : block.instructions) {
+                        if (value.opcode != Opcode::Phi || value.defs.size() != 1 ||
+                            value.defs.front().mode.bits != 32 ||
+                            zero_extended_dwords_.contains(value.defs.front().id) ||
+                            !std::all_of(value.uses.begin(), value.uses.end(),
+                                         [&](const machine::Register& reg) {
+                                             return reg.kind == machine::RegisterKind::Virtual &&
+                                                    (reg.id == value.defs.front().id ||
+                                                     zero_extended_dwords_.contains(reg.id));
+                                         })) {
+                            continue;
+                        }
+                        zero_extended_dwords_.insert(value.defs.front().id);
+                        changed = true;
                     }
                 }
             }
@@ -22694,6 +22957,28 @@ private:
                 return;
             }
         }
+        // RORX rotates into another register, so the source needs no copy.
+        if (options_.peephole2 && (base == Opcode::Rotl || base == Opcode::Rotr) &&
+            (bits == 32 || bits == 64) && !defines_arithmetic_flags(value) &&
+            subtarget_.has_feature(Feature::Bmi2) &&
+            subtarget_.has_instruction(bits == 64 ? Instruction::Rorxq
+                                                  : Instruction::Rorxl)) {
+            const auto* assigned_source =
+                assigned_integer_register(function, source);
+            if (assigned_source &&
+                assigned_source->storage_name != destination) {
+                const auto amount = immediate.value % bits;
+                const auto right = base == Opcode::Rotr
+                    ? amount : (bits - amount) % bits;
+                instruction(bits == 64 ? "rorxq" : "rorxl",
+                            "$" + std::to_string(right) + ", " +
+                                register_name(assigned_source->storage_name,
+                                              bits) +
+                                ", " + register_name(destination, bits));
+                store(function, target, destination);
+                return;
+            }
+        }
         load(function, source, destination);
         std::string opcode;
         if (base == Opcode::Add) opcode = "add";
@@ -23323,7 +23608,9 @@ private:
             }
             const auto bits = lhs.mode.bits;
             const auto base = x86_64::base_opcode(value.opcode);
+            const bool subtract = base == Opcode::Sub;
             const auto opcode = base == Opcode::Add ? "add" :
+                                subtract ? "sub" :
                                 base == Opcode::Mul ? "imul" :
                                 base == Opcode::And ? "and" :
                                 base == Opcode::Or ? "or" : "xor";
@@ -23343,7 +23630,7 @@ private:
                 destination == base_register ||
                 destination == index_register;
             if (!destination_holds_lhs &&
-                ((assigned_target && assigned_lhs) ||
+                ((assigned_target && assigned_lhs && !subtract) ||
                  destination_is_address)) {
                 // When the accumulator already has a distinct color, load the
                 // memory value into it and consume the invariant/register input.
@@ -23362,7 +23649,12 @@ private:
                     : destination == "rax" ? std::string("rcx")
                                              : std::string("rax");
                 if (!assigned_lhs) load(function, lhs, lhs_register);
-                instruction(std::string(opcode) +
+                // lhs - memory is lhs + -memory.
+                if (subtract) {
+                    instruction("neg" + std::string(1, suffix(bits)),
+                                register_name(destination, bits));
+                }
+                instruction((subtract ? std::string("add") : std::string(opcode)) +
                                 std::string(1, suffix(bits)),
                             register_name(lhs_register, bits) +
                                 ", " + register_name(destination, bits));
@@ -23732,8 +24024,10 @@ private:
             ? std::string(assigned->storage_name) : std::string("rax");
         const bool sign = value.opcode == Opcode::SextLoad;
         const auto result_bits = sign && target.mode.bits == 64 ? 64U : 32U;
-        instruction(std::string(sign ? "movs" : "movz") + (bits == 8 ? "b" : "w") +
-                        (result_bits == 64 ? "q" : "l"),
+        instruction(bits == 32 ? std::string(sign ? "movslq" : "movl")
+                               : std::string(sign ? "movs" : "movz") +
+                                     (bits == 8 ? "b" : "w") +
+                                     (result_bits == 64 ? "q" : "l"),
                     address + ", " + register_name(destination, result_bits));
         store(function, target, destination);
     }
