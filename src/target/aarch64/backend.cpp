@@ -340,7 +340,11 @@ public:
                        instruction.opcode == Opcode::AdrpGot || instruction.opcode == Opcode::Adr ||
                        instruction.opcode == Opcode::FmovImmediate;
             };
-            policy.call_split = [](std::size_t uses, std::size_t calls) { return uses + 1 >= 2 * calls; };
+            // A save and a restore at each call against a reload at each
+            // use, which a tie favors, by frequency.
+            policy.call_split = [](std::uint64_t uses, std::uint64_t hottest, std::uint64_t calls) {
+                return uses + hottest >= 2 * calls;
+            };
             // A lane insertion and a multiply-add copy their vector into
             // the result before they read the other operands, which must
             // therefore live elsewhere.

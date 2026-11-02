@@ -29,7 +29,10 @@ struct AllocationPolicy {
     // as an operation that copies one of them into its result first.
     std::function<std::vector<std::size_t>(const machine::Instruction&)> preferred_uses;
     std::function<unsigned(const DenseSet&, std::uint16_t)> save_cost;
-    std::function<bool(std::size_t, std::size_t)> call_split;
+    // Whether a value may cross its calls in a register they clobber, from
+    // the block frequencies of its uses, of its hottest use, and of the
+    // calls it crosses (Weight priority).
+    std::function<bool(std::uint64_t, std::uint64_t, std::uint64_t)> call_split;
 };
 struct AllocationValue {
     std::vector<RegisterCandidate> candidates;
@@ -37,7 +40,11 @@ struct AllocationValue {
     std::vector<std::uint16_t> endpoints;
     std::vector<std::size_t> calls;
     DenseSet forbidden;
-    std::uint64_t weight{};
+    // With Weight priority, `weight` sums the block frequencies of the
+    // value's definitions and uses, `use_weight` of its uses, and
+    // `call_weight` of the calls it crosses; `hottest_use` is the highest
+    // frequency of a use.
+    std::uint64_t weight{}, use_weight{}, call_weight{}, hottest_use{};
     // What splitting the value around the calls it crosses costs, in the
     // target's weighted frame accesses; zero when the target does not say.
     std::uint64_t split_weight{};

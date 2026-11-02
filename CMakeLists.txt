@@ -4849,6 +4849,31 @@ if(BUILD_TESTING)
         set_tests_properties(cross_aarch64_codegen_pairs_${pair_variant} PROPERTIES
             LABELS "check.runtime;arch.aarch64;backend.native;feature.codegen;feature.optimization;feature.memory;feature.records;feature.alignment;endian.little;opt.${pair_level}")
     endforeach()
+    # A value that a loop's calls would clobber, which the frequencies of
+    # its uses keep in its frame home there: the form, and the results.
+    add_test(NAME cross_aarch64_codegen_call_split_forms
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DAS=$<TARGET_FILE:cross_as>
+                -DSOURCE=${aarch64_codegen}/call_split.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/call-split-forms
+                -P "${aarch64_codegen}/call_split.cmake")
+    set_tests_properties(cross_aarch64_codegen_call_split_forms PROPERTIES
+        LABELS "check.compile;arch.aarch64;backend.native;feature.register-allocation;feature.calls;feature.assembler;opt.O2;opt.O3")
+    foreach(split_level O0 O2 O3 Os)
+        add_test(NAME cross_aarch64_codegen_call_split_${split_level}
+            COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc>
+                    -DAS=$<TARGET_FILE:cross_as>
+                    -DLD=$<TARGET_FILE:cross_ld>
+                    -DSOURCE=${aarch64_codegen}/call_split.x
+                    -DOPT_LEVEL=-${split_level}
+                    -DFLAGS=-fcheck-machine-writes
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/call-split-${split_level}
+                    -P "${aarch64_codegen}/runtime.cmake")
+        set_tests_properties(cross_aarch64_codegen_call_split_${split_level} PROPERTIES
+            LABELS "check.runtime;arch.aarch64;backend.native;feature.register-allocation;feature.calls;endian.little;opt.${split_level}")
+    endforeach()
     # Long products, extended indices, the zero register, and loads that
     # keep their extension (-fmachine-combine), and neg: the forms, and the
     # results with the option and without it.

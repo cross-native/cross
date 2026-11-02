@@ -148,7 +148,13 @@ AllocationProblem build_allocation_problem(const machine::Function& function,
                         auto& value = result.values[reg.id];
                         value.active = true;
                         if (weighted) value.weight += loop.weights[b];
-                        if (operands == &instruction.uses) ++value.uses;
+                        if (operands == &instruction.uses) {
+                            ++value.uses;
+                            if (weighted) {
+                                value.use_weight += loop.weights[b];
+                                value.hottest_use = std::max(value.hottest_use, loop.weights[b]);
+                            }
+                        }
                     }
                 }
                 if (weighted) before.each([&](std::size_t id) { ++result.values[id].length; });
@@ -178,6 +184,7 @@ AllocationProblem build_allocation_problem(const machine::Function& function,
                     result.calls.push_back({b, index, instruction_preservation(file, instruction)});
                     across.each([&](std::size_t id) {
                         result.values[id].calls.push_back(call);
+                        if (weighted) result.values[id].call_weight += loop.weights[b];
                         if (track_physical) result.values[id].forbidden.unite(physical_after[index]);
                     });
                 } else {
@@ -465,7 +472,9 @@ std::size_t color_registers(machine::Function& function, const RegisterFile& fil
         const auto rank = [&](RegisterCandidate color) {
             const bool split = problem.needs_call_split(id, color, function.virtual_registers[id].bits);
             std::uint64_t affinity_cost = 1, backedge_cost = 0, partner_splits = 0;
-            const bool allowed = !split || !policy.call_split || policy.call_split(value.uses, value.calls.size()) || value.unspillable;
+            const bool allowed = !split || !policy.call_split ||
+                                 policy.call_split(value.use_weight, value.hottest_use, value.call_weight) ||
+                                 value.unspillable;
             if (std::find(value.endpoints.begin(), value.endpoints.end(), color.first) != value.endpoints.end()) affinity_cost = 0;
             for (auto partner : value.affinities) if (assigned[partner] == color) affinity_cost = 0;
             for (auto partner : value.backedges) {

@@ -218,7 +218,7 @@ bool allocation_test() {
     native::CallPreservation own{{0, 0, 64}};
     native::AllocationPolicy policy;
     policy.is_phi = is_phi;
-    policy.call_split = [](std::size_t, std::size_t) { return true; };
+    policy.call_split = [](std::uint64_t, std::uint64_t, std::uint64_t) { return true; };
     std::ostringstream errors;
     Diagnostics diagnostics(errors);
     auto f = pressure_function(8, true);
