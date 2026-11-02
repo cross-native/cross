@@ -30,6 +30,7 @@ optimization "O0" {
     f.tree-reassoc = false;
     f.tree-slsr = false;
     f.div-by-constant = false;
+    f.wide-digit-division = false;
     f.tree-loop-rotate = false;
     f.tree-loop-vectorize = false;
     f.tree-early-exit-vectorize = false;
@@ -139,6 +140,7 @@ optimization "O2" {
     f.reorder-blocks = true;
     f.register-allocation = true;
     f.rematerialize = true;
+    f.wide-digit-division = true;
 }
 
 optimization "O3" {

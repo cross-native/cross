@@ -659,6 +659,10 @@ std::span<const OptionDefinition> common_option_definitions() {
         {"f.if-conversion", {}, OptionValueKind::Boolean, false, {}, 0, 0,
          OptionCategory::Optimization, true, OptionImplementation::Partial,
          "replace profitable control diamonds with data selection"},
+        {"f.wide-digit-division", {}, OptionValueKind::Boolean, false, {}, 0,
+         0, OptionCategory::Optimization, true,
+         OptionImplementation::Implemented,
+         "divide integers wider than registers by digits with hardware division"},
         {"f.expensive-optimizations", {}, OptionValueKind::Boolean, false,
          {}, 0, 0, OptionCategory::Optimization, true,
          OptionImplementation::Implemented,
@@ -1159,6 +1163,7 @@ bool resolve_registered_options(
     options.tree_reassoc = resolved_bool(options, "f.tree-reassoc");
     options.tree_slsr = resolved_bool(options, "f.tree-slsr");
     options.div_by_constant = resolved_bool(options, "f.div-by-constant");
+    options.wide_digit_division = resolved_bool(options, "f.wide-digit-division");
     options.tree_loop_rotate =
         resolved_bool(options, "f.tree-loop-rotate");
     options.tree_loop_vectorize =

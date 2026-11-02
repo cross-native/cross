@@ -828,7 +828,8 @@ private:
     }
 
     bool digit_division_profitable() const {
-        if (options_.optimize_for == OptimizationGoal::Size ||
+        if (!options_.wide_digit_division ||
+            options_.optimize_for == OptimizationGoal::Size ||
             options_.optimize_for == OptimizationGoal::MinimumSize)
             return false;
         IntegerOperationCostQuery query{half_bits_, false};

@@ -394,8 +394,8 @@ Its operations are inline sequences on native register-sized parts: 32 bits
 on MIPS I, MIPS II, MIPS32, and Allegrex, and 64 bits on MIPS III and
 later 64-bit ISAs. Division and remainder by variable divisors use inline
 normalized digit division when the selected half-width hardware divider's
-cost favors it. Size presets and widths without a suitable divider use a
-restoring loop. Leading-zero counts use CLZ or DCLZ where available and
+cost favors it (`-fwide-digit-division`, from `-O2`). Size presets, `-O0`
+to `-O1`, and widths without a suitable divider use a restoring loop. Leading-zero counts use CLZ or DCLZ where available and
 inline bit operations elsewhere. A conversion from `f32` or `f64` uses only
 integer instructions, so it works on MIPS I too.
 
@@ -891,7 +891,8 @@ and `cc -c` assembles it with `as`. Code generation covers:
   ([Bit intrinsics](#bit-intrinsics)); a 128-bit integer is a pair of
   general registers, and its operations are sequences on the halves.
   Variable 128-bit division uses normalized digit estimates with 64-bit
-  `udiv` and `umulh`; size presets use a smaller restoring loop;
+  `udiv` and `umulh` from `-O2`; size presets and lower levels use a
+  smaller restoring loop;
 - `f32` and `f64` (and `fptr`, which is `f64`) in the `s` and `d` views of
   the SIMD and floating-point registers: `fadd`, `fsub`, `fmul`, `fdiv`,
   `fneg`, the floating intrinsics, comparisons as values (`cset`), selects
