@@ -133,6 +133,7 @@ enum class LoweringPass : std::uint16_t {
     FoldVectorLaneMemory,
     FoldPromotedExtensions,
     EliminateDeadValues,
+    MergeLinearBlocks,
     ScheduleBlockLayout,
     ScheduleAcrossBlocks,
     ScheduleBlocks,
@@ -7620,6 +7621,25 @@ private:
         }
     }
 
+    // A block entered only from a branch at its predecessor's end joins that
+    // predecessor, so scheduling and flag reuse see both as one block.
+    void merge_linear_blocks() {
+        if (!options_.machine_combine) return;
+        (void)native::merge_linear_blocks(
+            current_,
+            [](const machine::Instruction& value) {
+                return value.opcode == Opcode::Phi || value.opcode == Opcode::Fphi ||
+                       value.opcode == Opcode::Vphi;
+            },
+            [&](machine::BlockId block) {
+                return std::any_of(
+                    current_.labels.begin(), current_.labels.end(),
+                    [&](const machine::Function::LocalLabel& label) {
+                        return label.block == block;
+                    });
+            });
+    }
+
     void schedule_block_layout() {
         if (!options_.reorder_blocks) return;
         (void)native::schedule_block_layout(
@@ -7946,7 +7966,27 @@ private:
                             consumer = p + 1;
                         } else if (!std::all_of(at(p + 1),
                                                at(c), preserves)) {
-                            continue;
+                            // Sink the producer to the branch when nothing
+                            // between them reads its result, its flags, or
+                            // memory it could miss.
+                            const auto result = arithmetic.defs.front();
+                            const auto reads = [](const machine::Instruction& value,
+                                                  machine::Register reg) {
+                                return std::find(value.uses.begin(), value.uses.end(),
+                                                 reg) != value.uses.end();
+                            };
+                            if (arithmetic.may_load ||
+                                std::find(arithmetic.clobbers.begin(),
+                                          arithmetic.clobbers.end(),
+                                          flag) != arithmetic.clobbers.end() ||
+                                std::any_of(at(p + 1), at(c), [&](const auto& value) {
+                                    return value.kind != machine::InstructionKind::Target ||
+                                        value.patch || value.has_side_effects ||
+                                        value.may_store || reads(value, result) ||
+                                        reads(value, flag);
+                                })) continue;
+                            std::rotate(at(p), at(p + 1), at(c));
+                            producer = c - 1;
                         }
                         auto& use = code[consumer];
                         if (fused) use.condition_predicate = selected;
@@ -11870,6 +11910,8 @@ private:
         add(LoweringPass::EliminateDeadValues, Stage::Canonicalization,
             "eliminate-dead-machine-values",
             &MachineLowerer::eliminate_dead_machine_values);
+        add(LoweringPass::MergeLinearBlocks, Stage::ControlFlow,
+            "merge-linear-blocks", &MachineLowerer::merge_linear_blocks);
         add(LoweringPass::ScheduleBlockLayout, Stage::Scheduling,
             "schedule-block-layout", &MachineLowerer::schedule_block_layout);
         add(LoweringPass::ScheduleAcrossBlocks, Stage::Scheduling,

@@ -440,6 +440,58 @@ std::vector<unsigned> loop_depths(const machine::Function& function) {
     return depths;
 }
 
+bool merge_linear_blocks(machine::Function& function,
+                         const MachineInstructionPredicate& is_phi,
+                         const MachineBlockPredicate& is_addressable) {
+    bool changed = false;
+    for (auto& head : function.blocks) {
+        while (!head.instructions.empty() &&
+               head.instructions.back().kind == machine::InstructionKind::Branch &&
+               head.successors.size() == 1) {
+            const auto next_id = head.successors.front();
+            if (next_id == head.id || next_id == function.entry ||
+                next_id.value >= function.blocks.size()) {
+                break;
+            }
+            auto& next = function.blocks[next_id.value];
+            if (next.predecessors != std::vector{head.id} ||
+                next.instructions.empty() ||
+                (is_addressable && is_addressable(next_id)) ||
+                std::any_of(next.instructions.begin(), next.instructions.end(), is_phi)) {
+                break;
+            }
+            head.instructions.pop_back();
+            head.instructions.insert(head.instructions.end(),
+                                     std::make_move_iterator(next.instructions.begin()),
+                                     std::make_move_iterator(next.instructions.end()));
+            head.successors = std::move(next.successors);
+            for (const auto successor : head.successors) {
+                auto& block = function.blocks[successor.value];
+                std::replace(block.predecessors.begin(), block.predecessors.end(),
+                             next_id, head.id);
+                for (auto& instruction : block.instructions) {
+                    if (!is_phi(instruction)) continue;
+                    for (auto& operand : instruction.operands) {
+                        auto* edge = std::get_if<machine::BlockOperand>(&operand);
+                        if (edge && edge->target == next_id) edge->target = head.id;
+                    }
+                }
+            }
+            machine::Instruction unreachable;
+            unreachable.kind = machine::InstructionKind::Unreachable;
+            unreachable.location = next.location;
+            next.instructions = {std::move(unreachable)};
+            next.predecessors.clear();
+            next.successors.clear();
+            next.reachable = false;
+            std::erase(function.layout, next_id);
+            function.layout.push_back(next_id);
+            changed = true;
+        }
+    }
+    return changed;
+}
+
 namespace {
 
 // The live virtual registers of each bank at every point of a function,

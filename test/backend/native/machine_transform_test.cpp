@@ -335,6 +335,95 @@ bool call_sinking_test() {
     return ok;
 }
 
+// entry 0 -> header 1 -> latch 2, which branches back to 1 or exits to 3.
+// The latch joins the header, whose PHI then names the header itself.
+bool linear_merge_test() {
+    const auto make = [] {
+        auto function = function_with_registers(3);
+        function.blocks.resize(4);
+        for (std::uint32_t index = 1; index < 4; ++index) {
+            function.blocks[index].id = {index};
+            function.blocks[index].reachable = true;
+            function.layout.push_back({index});
+        }
+        const auto branch = [](std::initializer_list<std::uint32_t> targets,
+                               std::initializer_list<machine::Register> uses) {
+            machine::Instruction instruction;
+            instruction.kind = targets.size() == 1
+                ? machine::InstructionKind::Branch
+                : machine::InstructionKind::ConditionalBranch;
+            instruction.uses = uses;
+            for (const auto use : uses) {
+                instruction.operands.push_back(machine::RegisterOperand{use});
+            }
+            for (const auto block : targets) {
+                instruction.operands.push_back(machine::BlockOperand{{block}});
+            }
+            return instruction;
+        };
+        auto phi = target(2, {reg(1)}, {});
+        phi.uses = {reg(0), reg(2)};
+        phi.operands = {machine::BlockOperand{{0}}, machine::RegisterOperand{reg(0)},
+                        machine::BlockOperand{{2}}, machine::RegisterOperand{reg(2)}};
+        machine::Instruction exit;
+        exit.kind = machine::InstructionKind::Return;
+        function.blocks[0].instructions = {target(10, {reg(0)}, {}), branch({1}, {})};
+        function.blocks[1].instructions = {phi, branch({2}, {})};
+        function.blocks[2].instructions = {target(11, {reg(2)}, {reg(1)}),
+                                           branch({1, 3}, {reg(2)})};
+        function.blocks[3].instructions = {exit};
+        const auto edge = [&](std::uint32_t from, std::uint32_t to) {
+            function.blocks[from].successors.push_back({to});
+            function.blocks[to].predecessors.push_back({from});
+        };
+        edge(0, 1);
+        edge(1, 2);
+        edge(2, 1);
+        edge(2, 3);
+        return function;
+    };
+    const auto is_phi = [](const machine::Instruction& instruction) {
+        return instruction.opcode == machine::TargetOpcodeId{2};
+    };
+    bool ok = true;
+    auto function = make();
+    ok &= expect(native::merge_linear_blocks(function, is_phi),
+                 "a latch entered only from its header should merge");
+    const auto& header = function.blocks[1];
+    ok &= expect(header.instructions.size() == 3 &&
+                     header.instructions.back().kind ==
+                         machine::InstructionKind::ConditionalBranch,
+                 "the header should end with the latch's branch");
+    ok &= expect(header.successors ==
+                         std::vector<machine::BlockId>{{1}, {3}} &&
+                     header.predecessors ==
+                         std::vector<machine::BlockId>{{0}, {1}},
+                 "the header should loop to itself");
+    ok &= expect(std::get<machine::BlockOperand>(
+                     header.instructions.front().operands[2]).target ==
+                     machine::BlockId{1},
+                 "the PHI should name the header as its back edge");
+    ok &= expect(function.blocks[3].predecessors ==
+                     std::vector<machine::BlockId>{{1}},
+                 "the exit should come from the header");
+    ok &= expect(function.blocks[2].predecessors.empty() &&
+                     function.blocks[2].instructions.size() == 1 &&
+                     function.blocks[2].instructions.front().kind ==
+                         machine::InstructionKind::Unreachable,
+                 "the latch should become a placeholder");
+    ok &= expect(function.layout ==
+                     std::vector<machine::BlockId>{{0}, {1}, {3}, {2}},
+                 "the placeholder should move to the end of the layout");
+
+    auto labeled = make();
+    ok &= expect(!native::merge_linear_blocks(labeled, is_phi,
+                                              [](machine::BlockId block) {
+                                                  return block == machine::BlockId{2};
+                                              }),
+                 "an addressable latch must stay");
+    return ok;
+}
+
 } // namespace
 
 int main() {
@@ -348,5 +437,6 @@ int main() {
     ok &= block_layout_test();
     ok &= loop_depth_test();
     ok &= call_sinking_test();
+    ok &= linear_merge_test();
     return ok ? 0 : 1;
 }

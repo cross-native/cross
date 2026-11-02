@@ -60,6 +60,16 @@ struct BranchDuplicationPolicy {
 [[nodiscard]] std::vector<unsigned>
 loop_depths(const machine::Function& function);
 
+// Merges a block into its only predecessor when that predecessor ends with
+// an unconditional branch to it: the block's instructions replace the
+// branch, and its successors, whose PHIs then name the predecessor, become
+// the predecessor's. The merged block keeps only an `unreachable`
+// placeholder at the end of the layout. The entry, blocks that hold a PHI,
+// and blocks `is_addressable` accepts stay.
+[[nodiscard]] bool merge_linear_blocks(
+    machine::Function& function, const MachineInstructionPredicate& is_phi,
+    const MachineBlockPredicate& is_addressable = {});
+
 [[nodiscard]] bool
 propagate_virtual_register_copies(machine::Function& function,
                                   const MachineInstructionPredicate& is_copy);
