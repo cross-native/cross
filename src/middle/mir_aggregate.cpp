@@ -1488,13 +1488,21 @@ bool scalarize_local_records(ManagedFunction& function, hir::Module& module,
         if (!eligible[index]) continue;
         const auto source = function.slots[index];
         const auto size = module.record(*module.type(source.type).record).size;
+        std::vector<std::pair<std::uint64_t, unsigned>> extents(
+            widths[index].begin(), widths[index].end());
+        std::sort(extents.begin(), extents.end());
+        std::size_t next_extent = 0;
+        std::uint64_t covered = 0;
         for (std::uint64_t offset = 0; offset < size;) {
             // Keep the units the accesses already move. Combining narrower
             // units would add packing and unpacking around every copy.
-            const auto found = widths[index].find(offset);
-            const auto width = found == widths[index].end() ? 1U : found->second;
+            while (next_extent < extents.size() && extents[next_extent].first <= offset) {
+                const auto [start, bytes] = extents[next_extent++];
+                covered = std::max(covered, start + bytes);
+            }
+            const auto width = covered > offset ? covered - offset : 1U;
             const auto bytes = static_cast<unsigned>(std::bit_floor(std::min<std::uint64_t>(
-                size - offset, std::min(width, subtarget.integer_register_bits() / 8U))));
+                size - offset, std::min<std::uint64_t>(width, subtarget.integer_register_bits() / 8U))));
             ManagedSlot cell;
             cell.id = SlotId{static_cast<std::uint32_t>(function.slots.size())};
             cell.location = source.location;

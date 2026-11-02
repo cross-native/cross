@@ -7,6 +7,13 @@ struct packed [[packed]] { u8 tag; u32 word; u16 tail; };
 struct nested { struct draw d; u16 values[3]; u8 tag; };
 struct mixed { f32 value; u32 tag; u32 *pointer; };
 struct copy_record { u32 fields[8]; };
+union wide_view { f64 floating; u64 integer; };
+
+[[noinline]] global u64 wide_bits(in f64 value) {
+    union wide_view view;
+    view.floating = value;
+    return view.integer;
+}
 
 static u32 key(in const struct draw *d) {
     return ((u32)d->layer << 16) | d->depth;
@@ -115,6 +122,8 @@ static bool same(in const struct draw *a, in const struct draw *b) { return a ==
 }
 
 global i32 test_entry() {
+    if (wide_bits(3.25f64) != 0x400a000000000000u64) return 15;
+    if (wide_bits(-0.0f64) != 0x8000000000000000u64) return 16;
     struct draw rows[17];
     for (u32 trial = 0u32; trial < 12u32; ++trial) {
         for (u32 i = 0u32; i < 17u32; ++i) {
