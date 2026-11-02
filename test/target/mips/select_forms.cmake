@@ -5,7 +5,8 @@
 # where it costs no more than the branch, delay slot, and moves of the
 # select otherwise, and the branches that cost less; Release 6 absolute
 # values; unchanged conditional moves; and the moves of an edge that falls
-# through empty blocks into its target instead of jumping over them.
+# through empty blocks into its target or fills an empty delay slot instead
+# of following a jump.
 
 foreach(required CC SOURCE MODEL OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
@@ -89,6 +90,14 @@ reject(vr4300_forced abs64 "${branch}")
 # The walk's minimum branches to its join, whose empty arm block the moves
 # of the other edge fall through.
 reject(r3000_default walk "\tb\t")
+# Without branch-likely forms, the one move of the taken edge runs in the
+# branch's slot where the fallthrough edge does not read its register,
+# instead of after a jump.
+compile(r3000_O2 -O2 -mprofile=r3000-o32)
+foreach(symbol abs32 min32)
+    expect(r3000_O2 ${symbol} "${branch}[^\n]*\n\tmove\t")
+    reject(r3000_O2 ${symbol} "\tb\t")
+endforeach()
 
 # Costlier branches make if-conversion form these selects in the first
 # place.

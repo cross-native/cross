@@ -24894,6 +24894,27 @@ void AssemblyEmitter::emit_terminator(
             return falls_through_to(function, predecessor, target)
                 ? std::string{} : block_label(function, target);
         };
+        // Without branch-likely forms, the one move of the taken edge runs
+        // in an otherwise empty ordinary slot where the fallthrough edge
+        // does not read its register.
+        const auto spare_copy = [&](machine::BlockId taken,
+                                    machine::BlockId fallthrough)
+            -> std::optional<AssignedPhiCopy> {
+            if (!options_.schedule_insns2 || delay ||
+                selects_branch_likely() ||
+                unfilled_slots_.contains(predecessor.value)) {
+                return std::nullopt;
+            }
+            const auto copy =
+                single_assigned_gpr_phi_copy(function, predecessor, taken);
+            const auto target = copy ? gpr_id(copy->target) : std::nullopt;
+            if (!target ||
+                live_on_edge(function, predecessor, fallthrough)
+                    .test(target->value)) {
+                return std::nullopt;
+            }
+            return copy;
+        };
         // A branch to an empty block that falls into its successor names
         // the block where code resumes.
         const auto branch_label = [&](machine::BlockId target) {
@@ -24946,7 +24967,8 @@ void AssemblyEmitter::emit_terminator(
                                                    nullptr,
                                                std::string_view target_label =
                                                    {},
-                                               bool use_taken_delay = false) {
+                                               bool use_taken_delay = false,
+                                               bool annul_copy = true) {
                 const auto destination = target_label.empty()
                     ? branch_label(target)
                     : std::string{target_label};
@@ -24983,7 +25005,8 @@ void AssemblyEmitter::emit_terminator(
                             predicate != Opcode::CmpNe;
                         auto branch = branch_on_truth == truth_on_equal
                             ? std::string{"beq"} : std::string{"bne"};
-                        if (copy || (use_taken_delay && likely_slot)) {
+                        if ((copy && annul_copy) ||
+                            (use_taken_delay && likely_slot)) {
                             branch += 'l';
                         }
                         instruction(branch,
@@ -24997,7 +25020,8 @@ void AssemblyEmitter::emit_terminator(
                             function, value.uses[0], "t0", value.location);
                         auto branch = std::string{
                             branch_on_truth ? zero->first : zero->second};
-                        if (copy || (use_taken_delay && likely_slot)) {
+                        if ((copy && annul_copy) ||
+                            (use_taken_delay && likely_slot)) {
                             branch += 'l';
                         }
                         instruction(branch,
@@ -25013,7 +25037,8 @@ void AssemblyEmitter::emit_terminator(
                     }
                     auto branch = branch_on_truth == *truth_on_nonzero
                         ? std::string{"bne"} : std::string{"beq"};
-                    if (copy || (use_taken_delay && likely_slot)) {
+                    if ((copy && annul_copy) ||
+                        (use_taken_delay && likely_slot)) {
                         branch += 'l';
                     }
                     instruction(branch,
@@ -25077,7 +25102,8 @@ void AssemblyEmitter::emit_terminator(
                     floating_compare(comparison, suffix,
                                      reg_name(left) + "," + reg_name(right));
                     floating_branch(branch_on_truth == truth_on_condition, destination,
-                                    copy || (use_taken_delay && likely_slot));
+                                    (copy && annul_copy) ||
+                                        (use_taken_delay && likely_slot));
                     selected_delay();
                     return true;
                 }
@@ -25132,6 +25158,19 @@ void AssemblyEmitter::emit_terminator(
                     if (const auto copy = single_assigned_gpr_phi_copy(
                             function, predecessor, yes)) {
                         if (emit_fused_branch(yes, true, &*copy)) return;
+                    }
+                }
+            }
+            if (next == yes && !yes_copies) {
+                if (const auto copy = spare_copy(no, yes)) {
+                    if (emit_fused_branch(no, false, &*copy, {}, false, false)) {
+                        return;
+                    }
+                }
+            } else if (next == no && !no_copies) {
+                if (const auto copy = spare_copy(yes, no)) {
+                    if (emit_fused_branch(yes, true, &*copy, {}, false, false)) {
+                        return;
                     }
                 }
             }
@@ -25267,6 +25306,19 @@ void AssemblyEmitter::emit_terminator(
                                             reg_name(copy->source));
                     return;
                 }
+            }
+        }
+        if ((next == yes && !yes_copies) || (next == no && !no_copies)) {
+            const bool truth = next == no;
+            if (const auto copy = spare_copy(truth ? yes : no,
+                                             truth ? no : yes)) {
+                instruction(truth ? "bne" : "beq",
+                            reg_name(input_gpr(function, condition, "t0",
+                                               value.location)) +
+                                ",$zero," + branch_label(truth ? yes : no));
+                instruction("move", reg_name(copy->target) + "," +
+                                        reg_name(copy->source));
+                return;
             }
         }
         // When the laid-out edge owns the PHI copies and the taken edge does
