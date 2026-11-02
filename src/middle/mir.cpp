@@ -16305,12 +16305,16 @@ std::optional<std::uint64_t> affine_phi_offset(
     std::uint64_t maximum_offset);
 
 // Whether the values live in `blocks` and `extra_integer` more fit the
-// target's registers in each bank, by its register pressure model.
+// target's registers in each bank, by its register pressure model; with
+// `entries_only`, the values live into each block and its phis' results,
+// which in a loop's header are the values that stay live across the loop,
+// counting those that one register holds: a wider value is a pair that its
+// operations load and store, and holds no register across the loop.
 bool loop_pressure_fits(const ManagedFunction& function,
                         const hir::Module& module, const Subtarget& subtarget,
                         const CompilerOptions& options,
                         std::span<const BlockId> blocks,
-                        unsigned extra_integer);
+                        unsigned extra_integer, bool entries_only);
 
 bool reduce_affine_address_inductions(
     ManagedFunction& function, const hir::Module& hir_module,
@@ -17056,11 +17060,11 @@ bool reduce_affine_address_inductions(
             }
 
             // A recurrence that does not take the index's place holds one
-            // more register across the loop. Where the loop's values would
-            // then outgrow the target's registers, a group whose address
-            // arithmetic is a shift and an add, about what reloading a
-            // spilled value costs, keeps its indexed addresses; a multiply
-            // by the element size still pays for the register.
+            // more register across the loop. Where the values live across
+            // the loop would then outgrow the target's registers, a group
+            // whose address arithmetic is a shift and an add, about what
+            // reloading a spilled value costs, keeps its indexed addresses;
+            // a multiply by the element size still pays for the register.
             const auto chosen = static_cast<unsigned>(
                 std::count(selected.begin(), selected.end(), true));
             if (chosen != 0) {
@@ -17069,13 +17073,10 @@ bool reduce_affine_address_inductions(
                                              latch, groups, selected)
                                   ? 1U
                                   : 0U);
-                std::vector<BlockId> loop_blocks;
-                for (const auto block : loop.blocks) {
-                    loop_blocks.push_back(BlockId{block});
-                }
+                const std::array header{loop.header};
                 if (added != 0 &&
                     !loop_pressure_fits(function, hir_module, subtarget,
-                                        options, loop_blocks, added)) {
+                                        options, header, added, true)) {
                     for (std::size_t index = 0; index < groups.size();
                          ++index) {
                         if (std::has_single_bit(groups[index].element_size)) {
@@ -18210,7 +18211,7 @@ bool loop_pressure_fits(const ManagedFunction& function,
                         const hir::Module& module, const Subtarget& subtarget,
                         const CompilerOptions& options,
                         std::span<const BlockId> blocks,
-                        unsigned extra_integer) {
+                        unsigned extra_integer, bool entries_only) {
     const auto describe = subtarget.target().cost_model.register_pressure;
     if (!describe) return true;
     const auto query = loop_register_query(function, module, subtarget, options);
@@ -18317,13 +18318,25 @@ bool loop_pressure_fits(const ManagedFunction& function,
         for (const auto id : live) {
             const auto units = weight(ValueId{id});
             for (unsigned bank = 0; bank < banks.size(); ++bank) {
-                pressure[bank] += units[bank];
+                if (!entries_only || units[bank] == 1) {
+                    pressure[bank] += units[bank];
+                }
             }
         }
         return pressure[0] <= capacity[0] && pressure[1] <= capacity[1];
     };
     for (const auto block_id : blocks) {
         const auto& block = function.blocks[block_id.value];
+        if (entries_only) {
+            auto live = live_in[block_id.value];
+            for (const auto id : block.values) {
+                if (function.values[id.value].kind == ValueKind::Phi) {
+                    live.insert(id.value);
+                }
+            }
+            if (!fits(live)) return false;
+            continue;
+        }
         auto live = live_out[block_id.value];
         if (block.terminator.value) live.insert(block.terminator.value->value);
         if (!fits(live)) return false;
@@ -18415,7 +18428,7 @@ void unroll_loops(ManagedFunction& function,
                              options.ivopts)) break;
             const std::array blocks{header, body};
             if (loop_pressure_fits(candidate, hir_module, subtarget, options,
-                                   blocks, 0)) {
+                                   blocks, 0, false)) {
                 function = std::move(candidate);
                 break;
             }
