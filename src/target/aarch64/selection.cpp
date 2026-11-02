@@ -3361,7 +3361,6 @@ private:
         case ValueKind::Binary: lower_vector_binary(item); return;
         case ValueKind::Cast: lower_vector_cast(item); return;
         case ValueKind::Select: lower_vector_select(item); return;
-        case ValueKind::Intrinsic: lower_vector_intrinsic(item); return;
         default: unsupported(item.location, "this vector operation"); return;
         }
     }
@@ -3871,31 +3870,6 @@ private:
         }
         define(Opcode::VectorSelect, reg(item.id), {mask, reg(item.operands[1]), reg(item.operands[2])},
                {shape.bytes()});
-    }
-
-    void lower_vector_intrinsic(const mir::ManagedValue& item) {
-        using mir::IntrinsicOperation;
-        const auto shape = shape_of(item.id);
-        switch (item.intrinsic) {
-        case IntrinsicOperation::Expect: copy(reg(item.id), reg(item.operands.front())); return;
-        case IntrinsicOperation::Sqrt:
-        case IntrinsicOperation::Fabs:
-            if (!shape || !shape->floating) break;
-            define(item.intrinsic == IntrinsicOperation::Sqrt ? Opcode::VectorFsqrt : Opcode::VectorFabs,
-                   reg(item.id), {reg(item.operands.front())}, {shape->arrangement()});
-            return;
-        case IntrinsicOperation::Copysign: {
-            if (!shape || !shape->floating) break;
-            // x's lanes with the sign bits of y's.
-            const auto signs = new_vector(*shape);
-            vector_constant(signs, *shape, std::uint64_t{1} << (shape->element_bits - 1U));
-            define(Opcode::VectorSelect, reg(item.id), {signs, reg(item.operands[1]), reg(item.operands[0])},
-                   {shape->bytes()});
-            return;
-        }
-        default: break;
-        }
-        unsupported(item.location, "this intrinsic on vectors");
     }
 
     // --- Horizontal reductions ---

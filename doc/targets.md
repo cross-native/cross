@@ -914,15 +914,15 @@ and `cc -c` assembles it with `as`. Code generation covers:
   `orn` for a complement), shifts by constants and by lanes (`ushl` and
   `sshl`, by negated lanes for right shifts), comparisons into masks
   (`cmeq`, `cmgt`, `cmge`, `cmhi`, `cmhs`, `fcmeq`, `fcmgt`, `fcmge`, and
-  their forms with zero), selects (`bsl`, `bit`, `bif`), splats (`dup`,
-  `movi`, `fmov`), extracts and inserts of lanes (`umov`, `dup`, `ins`; a
-  lane that a variable selects through the frame), conversions (`uxtl`,
-  `sxtl`, `xtn`, `fcvtl`, `fcvtn`, `scvtf`, `ucvtf`, `fcvtzs`, `fcvtzu`),
-  `fsqrt` and `fabs`, and a lane at a time the integer divisions and
-  remainders and the multiplication of 64-bit lanes; as arguments and
-  results in SIMD and floating-point registers, as members of homogeneous
-  short-vector aggregates, on the stack, and in general registers where an
-  ABI model of your own places them;
+  their forms with zero; `cmtst` for lanes other than zero), selects
+  (`bsl`, `bit`, `bif`), splats (`dup`, `movi`, `fmov`), extracts and
+  inserts of lanes (`umov`, `dup`, `ins`; a lane that a variable selects
+  through the frame), conversions (`uxtl`, `sxtl`, `xtn`, `fcvtl`, `fcvtn`,
+  `scvtf`, `ucvtf`, `fcvtzs`, `fcvtzu`), and a lane at a time the integer
+  divisions and remainders and the multiplication of 64-bit lanes; as
+  arguments and results in SIMD and floating-point registers, as members of
+  homogeneous short-vector aggregates, on the stack, and in general
+  registers where an ABI model of your own places them;
 - loads and stores of every integer width, signed and unsigned, of `f32`
   and `f64`, and of vectors, in frame slots, global objects, and through
   pointers, with immediate offsets, scaled indexes, and the low 12 bits of a
@@ -969,12 +969,14 @@ index that extends a 32-bit value in the access (`[x0, w1, uxtw #2]`); the
 zero register as stored data and as a `csel` source; a narrow load whose
 only use extends it as one extending load; and no extension or low mask of
 a value whose register already holds the result. For vectors, it selects
-unsigned comparisons (`cmhi`, `cmhs`) where both operands flip their sign
-bits, as vectorized unsigned orderings do; the sum of every lane of a
-vector, which a chain of lane extracts and additions spells, as `addv` or
-`addp`, and with floating reassociation `faddp`; and a test whether any
-lane is nonzero, an or of every lane that a test for zero reads, as `umaxp`
-and a test of its bits, or `cbz` in a branch. Under
+products that are added or subtracted (`mla`, `mls`); `cmtst` of an `and`'s
+operands for its lanes other than zero; unsigned comparisons (`cmhi`,
+`cmhs`) where both operands flip their sign bits, as vectorized unsigned
+orderings do; the sum of every lane of a vector, which a chain of lane
+extracts and additions spells, as `addv` or `addp`, and with floating
+reassociation `faddp`; and a test whether any lane is nonzero, an or of
+every lane that a test for zero reads, as `umaxp` and a test of its bits,
+or `cbz` in a branch. Under
 `-ffp-contract=fast`, which `-ffast-math` implies, a floating multiplication
 added or subtracted rounds once with its user (`fmadd`, `fmsub`, `fnmsub`,
 and for vectors `fmla` and `fmls`).

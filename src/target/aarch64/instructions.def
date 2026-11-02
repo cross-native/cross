@@ -711,14 +711,6 @@ X(VectorFneg, "fneg",
   "rd:v2s, rn:v2s | reads=rn,fpcr writes=rd,fpsr",
   "rd:v4s, rn:v4s | reads=rn,fpcr writes=rd,fpsr",
   "rd:v2d, rn:v2d | reads=rn,fpcr writes=rd,fpsr")
-X(VectorFabs, "fabs",
-  "rd:v2s, rn:v2s | reads=rn,fpcr writes=rd,fpsr",
-  "rd:v4s, rn:v4s | reads=rn,fpcr writes=rd,fpsr",
-  "rd:v2d, rn:v2d | reads=rn,fpcr writes=rd,fpsr")
-X(VectorFsqrt, "fsqrt",
-  "rd:v2s, rn:v2s | reads=rn,fpcr writes=rd,fpsr",
-  "rd:v4s, rn:v4s | reads=rn,fpcr writes=rd,fpsr",
-  "rd:v2d, rn:v2d | reads=rn,fpcr writes=rd,fpsr")
 X(VectorFaddp, "faddp",
   "rd:v2s, rn:v2s, rm:v2s | reads=rn,rm,fpcr writes=rd,fpsr",
   "rd:v4s, rn:v4s, rm:v4s | reads=rn,rm,fpcr writes=rd,fpsr",

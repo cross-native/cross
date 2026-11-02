@@ -754,8 +754,6 @@ private:
         case Opcode::VectorNeg: lanes("neg", 1); return;
         case Opcode::VectorNot: lanes("not", 1); return;
         case Opcode::VectorFneg: lanes("fneg", 1); return;
-        case Opcode::VectorFabs: lanes("fabs", 1); return;
-        case Opcode::VectorFsqrt: lanes("fsqrt", 1); return;
         case Opcode::VectorCmeqZero: lanes("cmeq", 1, ", #0"); return;
         case Opcode::VectorCmgtZero: lanes("cmgt", 1, ", #0"); return;
         case Opcode::VectorCmgeZero: lanes("cmge", 1, ", #0"); return;
