@@ -45,6 +45,15 @@ run_checked("${LD}" -m elf32ltsmip -T "${OUTPUT}/link.ld" "${OUTPUT}/start.o"
 execute_process(COMMAND "${PPSSPP}" --graphics=software --timeout=10 -i -l
                         --root "${OUTPUT}" "${OUTPUT}/program.elf"
                 TIMEOUT 60 RESULT_VARIABLE status OUTPUT_VARIABLE out ERROR_VARIABLE err)
-if(NOT status EQUAL 0 OR NOT "${out}${err}" MATCHES "sceKernelExitGame")
-    message(FATAL_ERROR "Allegrex division failed (${status})\n${out}${err}")
+set(log "${out}\n${err}")
+file(WRITE "${OUTPUT}/ppsspp.log" "${log}")
+if(NOT status EQUAL 0)
+    message(FATAL_ERROR "Allegrex division failed (${status})\n${log}")
 endif()
+foreach(expect "Loadable Segment Copied to 08804000"
+               "Importing Module LoadExecForUser"
+               "sceKernel\\]?: ([^ \n]+ )?sceKernelExitGame")
+    if(NOT log MATCHES "${expect}")
+        message(FATAL_ERROR "Allegrex division did not report '${expect}'\n${log}")
+    endif()
+endforeach()

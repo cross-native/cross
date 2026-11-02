@@ -62,6 +62,8 @@ static u32 run64() {
         if (!check64(~0u64 - 0x1234567u64, d) ||
             !check64(0xfedcba9876543210u64, d)) return 65u32;
     }
+    // Both digit corrections are needed for this numerator/divisor.
+    if (!check64(0x60938398de56d400u64, 0x90e8ea7au64)) return 67u32;
     i64 minimum = (i64)(1u64 << 63u32);
     if (signed_quotient64(minimum, 1i64) != minimum ||
         signed_remainder64(minimum, 1i64) != 0i64 ||
@@ -127,6 +129,8 @@ static u32 run128() {
         if (!check128(~0u128 - 0x1234567u128, d) ||
             !check128(0xfedcba9876543210fedcba9876543210u128, d)) return 129u32;
     }
+    // Both digit corrections are needed for this numerator/divisor.
+    if (!check128(0x7669db14fe4b81401dcd231df2521488u128, 0x8cce5f98db639951u128)) return 131u32;
     i128 minimum = (i128)(1u128 << 127u32);
     if (signed_quotient128(minimum, 1i128) != minimum ||
         signed_remainder128(minimum, 1i128) != 0i128 ||
