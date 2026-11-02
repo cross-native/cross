@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // One condition of a qualified bool type that several selects and branches
-// read, in both arm orders, and that is returned, combined, and tested in a
-// loop. test_entry returns zero when every result matches its expected
+// read, in both arm orders, and that is returned, combined, tested in a
+// loop, and read from a volatile object straight into an argument. test_entry returns zero when every result matches its expected
 // value, and test_main is the same entry for the AArch64 startup. It runs
 // with -fno-eval-calls, so that the calls run.
 
@@ -69,6 +69,8 @@
     const bool big = a > 7i32;
     return (b > 0i32 || big) ? 5i32 : 9i32;
 }
+volatile bool truth = (bool)1u8;
+
 [[noinline]] global i32 parameter(in const bool big, in i32 x, in i32 y) {
     const i32 k = big ? x : -y;
     if (big) return k + 1i32;
@@ -115,6 +117,7 @@ global u32 test_entry() {
         return 13u32;
     if (loop_condition(5i32, 1i32) != 10i32 || loop_condition(5i32, -1i32) != -11i32)
         return 14u32;
+    if (parameter(truth, 5i32, 3i32) != 6i32) return 15u32;
     return 0u32;
 }
 
