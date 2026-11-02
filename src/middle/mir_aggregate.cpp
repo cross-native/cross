@@ -1553,10 +1553,9 @@ bool scalarize_local_records(ManagedFunction& function, hir::Module& module,
             ManagedValue anchor;
             anchor.location = block.location;
             // Parameters must remain the leading operations of the entry.
-            for (const auto id : block.values) {
-                if (function.values[id.value].kind != ValueKind::Parameter) break;
-                values.push_back(id);
-            }
+            for (const auto id : block.values)
+                if (function.values[id.value].kind == ValueKind::Parameter)
+                    values.push_back(id);
             for (std::size_t slot = 0; slot < original_slots; ++slot)
                 if (eligible[slot]) initialize(values, anchor, slot);
         }

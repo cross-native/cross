@@ -24046,7 +24046,9 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
     // pass forwards a record, which the order of their units relies on.
     if (options.tree_sra) {
         for (auto& function : module.functions) {
-            (void)copy_records_by_units(function, hir_module, subtarget, options);
+            const bool copies = copy_records_by_units(function, hir_module, subtarget, options);
+            if (copies && options.tree_fre)
+                (void)forward_memory_values(function, hir_module, subtarget.target());
             if (scalarize_local_records(function, hir_module, subtarget))
                 promote_scalar_slots(function, hir_module);
         }

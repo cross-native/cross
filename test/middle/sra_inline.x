@@ -6,6 +6,7 @@ struct padded { u8 tag; u32 word; u16 tail; };
 struct packed [[packed]] { u8 tag; u32 word; u16 tail; };
 struct nested { struct draw d; u16 values[3]; u8 tag; };
 struct mixed { f32 value; u32 tag; u32 *pointer; };
+struct copy_record { u32 fields[8]; };
 
 static u32 key(in const struct draw *d) {
     return ((u32)d->layer << 16) | d->depth;
@@ -22,6 +23,15 @@ static u32 key(in const struct draw *d) {
         }
         draws[j] = item;
     }
+}
+
+[[noinline]] global void copy_back(in struct copy_record *p, in u32 n) {
+    *p = (struct copy_record){ *p, .fields[4] = n };
+}
+
+[[noinline]] global u32 record_parameter(in struct nested value, in u32 n) {
+    struct draw local = value.d;
+    return key(&local) + n;
 }
 
 static void update_padded(in struct padded *p, in u32 n) {
@@ -66,6 +76,7 @@ static void update_mixed(in struct mixed *p) {
         q.tail != (u16)(0xffe0u32 + n * 3u32)) return 2u32;
     struct nested nest = {{70u16, 2u8, 9u8, 77u16, -123i16}, {5u16, 6u16, 7u16}, 0u8};
     struct nested other = nest;
+    if (record_parameter(nest, n) != ((2u32 << 16) | 70u32) + n) return 13u32;
     update_nested(&other, n);
     nest.d = other.d;
     nest.values[1] = other.values[1];
@@ -77,6 +88,10 @@ static void update_mixed(in struct mixed *p) {
     update_mixed(&m);
     struct mixed copy = m;
     if (copy.value != 3.0f32 || copy.pointer != &pointee || pointee != n + 9u32) return 4u32;
+    struct copy_record c = {{1u32, 2u32, 3u32, 4u32, 5u32, 6u32, 7u32, 8u32}};
+    copy_back(&c, n);
+    for (u32 i = 0u32; i < 8u32; ++i)
+        if (c.fields[i] != (i == 4u32 ? n : i + 1u32)) return 14u32;
     return 0u32;
 }
 
