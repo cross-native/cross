@@ -292,6 +292,49 @@ bool loop_depth_test() {
                   "nested loop depths should count enclosing natural loops");
 }
 
+// An operation whose result nothing reads before a call ends, and whose
+// operands live after the call anyway, moves past that call and past the
+// block's later calls it may also pass; the others stay.
+bool call_sinking_test() {
+    auto function = function_with_registers(7);
+    auto first = target(10, {reg(0)}, {});
+    first.has_side_effects = true;
+    auto second = target(10, {reg(1)}, {});
+    second.has_side_effects = true;
+    auto later = target(2, {reg(2)}, {reg(0)});
+    auto dying = target(2, {reg(3)}, {reg(1)});
+    auto argument = target(2, {reg(4)}, {reg(0)});
+    machine::Instruction call;
+    call.kind = machine::InstructionKind::Call;
+    call.uses = {reg(4)};
+    call.operands = {machine::RegisterOperand{reg(4)}};
+    call.has_side_effects = true;
+    auto between = target(2, {reg(5)}, {reg(0)});
+    machine::Instruction other_call;
+    other_call.kind = machine::InstructionKind::Call;
+    other_call.has_side_effects = true;
+    auto consumer = target(11, {reg(6)}, {reg(2), reg(0), reg(3), reg(5)});
+    consumer.has_side_effects = true;
+    function.blocks[0].instructions = {first, second, later, dying, argument, call,
+                                       between, other_call, consumer};
+    native::CallSinkingPolicy policy;
+    policy.is_phi = [](const machine::Instruction&) { return false; };
+    policy.is_movable = [](const machine::Instruction& instruction) {
+        return instruction.opcode == machine::TargetOpcodeId{2};
+    };
+    bool ok = expect(native::sink_past_calls(function, policy),
+                     "operations should sink past calls");
+    std::vector<machine::Register> order;
+    for (const auto& instruction : function.blocks[0].instructions) {
+        order.push_back(instruction.defs.empty() ? machine::Register{} : instruction.defs.front());
+    }
+    ok &= expect(order == std::vector{reg(0), reg(1), reg(3), reg(4), machine::Register{},
+                                      machine::Register{}, reg(2), reg(5), reg(6)},
+                 "only the operations whose operands outlive the calls sink, in order");
+    ok &= expect(!native::sink_past_calls(function, policy), "sinking reaches a fixed point");
+    return ok;
+}
+
 } // namespace
 
 int main() {
@@ -304,5 +347,6 @@ int main() {
     ok &= entry_capture_test();
     ok &= block_layout_test();
     ok &= loop_depth_test();
+    ok &= call_sinking_test();
     return ok ? 0 : 1;
 }

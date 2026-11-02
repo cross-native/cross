@@ -361,6 +361,32 @@ std::size_t color_degree(machine::Function& function, const RegisterFile& file,
                 }
             }
         }
+        // A value that its color would split takes a color that crosses its
+        // calls from neighbors that also cross calls and whose splits weigh
+        // less in total; they take other colors.
+        if (selected != preferred.end() && policy.evict_splits && value.split_weight &&
+            split(id, *selected) && evictions < 4 * count + 64) {
+            auto lightest = value.split_weight;
+            auto taken = preferred.end();
+            for (auto at = preferred.begin(); at != preferred.end(); ++at) {
+                if (split(id, *at) || hard(id, *at)) continue;
+                std::uint64_t weight = 0;
+                bool movable = true;
+                for (auto other : value.neighbors) if (held(other, *at)) {
+                    const auto& holder = problem.values[other];
+                    if (holder.unspillable || !holder.split_weight) { movable = false; break; }
+                    weight += holder.split_weight;
+                }
+                if (movable && weight < lightest) { lightest = weight; taken = at; }
+            }
+            if (taken != preferred.end()) {
+                ++evictions;
+                for (auto other : value.neighbors) if (held(other, *taken)) {
+                    assignments[other].reset(); evicted.push_back(other);
+                }
+                selected = taken;
+            }
+        }
         if (selected == preferred.end()) return;
         assignments[id] = machine::PhysicalRegisterId{selected->first};
         for (auto other : value.backedges) {
@@ -368,6 +394,19 @@ std::size_t color_degree(machine::Function& function, const RegisterFile& file,
                 std::find(problem.values[other].candidates.begin(), problem.values[other].candidates.end(), *selected) == problem.values[other].candidates.end() ||
                 (split(other, *selected) && !split(id, *selected)) ||
                 std::find(value.neighbors.begin(), value.neighbors.end(), other) != value.neighbors.end() || conflict(other, *selected)) continue;
+            assignments[other] = machine::PhysicalRegisterId{selected->first};
+        }
+        // With such evictions, a loop partner colored earlier joins the color
+        // where it can, so that their back edge needs no copy.
+        if (policy.evict_splits) for (auto other : value.backedges) {
+            if (!assignments[other] || assignments[other]->value == selected->first) continue;
+            const auto current = candidate(other, assignments[other]->value);
+            const auto& colors_of = problem.values[other].candidates;
+            if (hard(other, *selected) ||
+                std::find(colors_of.begin(), colors_of.end(), *selected) == colors_of.end() ||
+                (split(other, *selected) && !split(other, current)) ||
+                std::find(value.neighbors.begin(), value.neighbors.end(), other) != value.neighbors.end() ||
+                conflict(other, *selected)) continue;
             assignments[other] = machine::PhysicalRegisterId{selected->first};
         }
     };

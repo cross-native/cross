@@ -607,6 +607,28 @@ bool parallel_verifier_test() {
     return ok;
 }
 
+// Values crossing a call that clobbers colors 0 and 1 compete for color 2:
+// with split eviction the one whose split costs most keeps it, wherever the
+// degree order puts it.
+bool split_eviction_test() {
+    const auto file = tiny_file(3);
+    bool ok = true;
+    for (unsigned heaviest = 0; heaviest < 3; ++heaviest) {
+        auto f = pressure_function(3, true);
+        native::AllocationPolicy policy; policy.is_phi = is_phi;
+        policy.priority = native::AllocationPriority::Degree; policy.evict_splits = true;
+        auto problem = native::build_allocation_problem(f, file, policy);
+        for (unsigned id = 0; id < 3; ++id) problem.values[id].split_weight = id == heaviest ? 9 : 2 + id;
+        (void)native::color_registers(f, file, {{0, 0, 0}}, policy, problem);
+        ok &= expect(f.virtual_register_assignments[heaviest] == machine::PhysicalRegisterId{2},
+                     "the costliest split keeps the color its calls preserve");
+        for (unsigned id = 0; id < 3; ++id) {
+            ok &= expect(f.virtual_register_assignments[id].has_value(), "evicted values take other colors");
+        }
+    }
+    return ok;
+}
+
 // Home colors: a home whose value dies before another is defined may share
 // storage, but never the home of an operand the defining instruction reads.
 bool home_color_test() {
@@ -644,4 +666,4 @@ bool preservation_test() {
                   p.preserves({1}, 32) && !p.preserves({2}, 64), "preserved view widths");
 }
 }
-int main() { return liveness_test() && preservation_test() && register_file_test() && pair_candidate_test() && verifier_test() && allocation_test() && constraint_test() && degree_eviction_test() && phi_cycle_test(false) && phi_cycle_test(true) && mixed_phi_cycle_test(false) && mixed_phi_cycle_test(true) && unswappable_phi_cycle_test() && parallel_verifier_test() && home_verifier_test() && implicit_home_verifier_test() && home_color_test() ? 0 : 1; }
+int main() { return liveness_test() && preservation_test() && register_file_test() && pair_candidate_test() && verifier_test() && allocation_test() && constraint_test() && degree_eviction_test() && split_eviction_test() && phi_cycle_test(false) && phi_cycle_test(true) && mixed_phi_cycle_test(false) && mixed_phi_cycle_test(true) && unswappable_phi_cycle_test() && parallel_verifier_test() && home_verifier_test() && implicit_home_verifier_test() && home_color_test() ? 0 : 1; }

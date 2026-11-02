@@ -2,9 +2,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 # The registers of call_pressure.x's loops across calls:
-# - at -O3 on the VR4300, pressure's loop keeps all but one of its
-#   accumulators, counter, pointer, and bound in s0-s7 and fp, and splits
-#   that one around its calls with one store and one reload;
+# - at -O3 on the VR4300, pressure's loop keeps its accumulators, counter,
+#   and pointer in s0-s7 and fp without copies on its back edge, stores
+#   nothing, and reloads only the bound, whose store follows its definition
+#   outside the loop;
 # - every MIPS ABI with preserved registers saves fp and keeps a value in
 #   it, and -g describes the save;
 # - fp stays the frame pointer, which only the frame code writes, under
@@ -99,10 +100,18 @@ loop_around_call("${body}" loop)
 count("\tjal\t" "${loop}" calls)
 count("\n\t(lw|sw|ld|sd)\t[^\n]*\\(\\$sp\\)" "${loop}" accesses)
 count("\n\t(sw|sd)\t[^\n]*\\(\\$sp\\)" "${loop}" stores)
-if(NOT calls EQUAL 2 OR accesses GREATER 2 OR stores GREATER 1 OR NOT loop MATCHES "\\$fp")
+if(NOT calls EQUAL 2 OR accesses GREATER 1 OR stores GREATER 0 OR NOT loop MATCHES "\\$fp")
     message(FATAL_ERROR
         "pressure's loop makes ${accesses} frame accesses, ${stores} of them stores, around ${calls} calls\n${loop}")
 endif()
+# Its only moves take a call's result or place an argument: the counter and
+# its next value share a register, as each accumulator does with its update.
+string(REGEX MATCHALL "\n\tmove\t[^\n]*" moves "${loop}")
+foreach(move IN LISTS moves)
+    if(NOT move MATCHES "^\n\tmove\t(\\$[a-z0-9]+,\\$v0|\\$a[0-3],\\$[a-z0-9]+)$")
+        message(FATAL_ERROR "pressure's loop copies a loop value:${move}\n${loop}")
+    endif()
+endforeach()
 check_fp_value(vr4300 pressure)
 
 foreach(config

@@ -13,6 +13,10 @@ enum class AllocationPriority { Weight, Degree };
 struct AllocationPolicy {
     AllocationPriority priority{AllocationPriority::Weight};
     bool evict{};
+    // With degree priority, a value that its color would split around its
+    // calls takes a color that crosses them intact from neighbors whose
+    // splits cost less (AllocationValue::split_weight).
+    bool evict_splits{};
     bool implicit_spills{}; // The target emits accesses to uncolored values' homes.
     // With implicit spills, still keep values out of physical registers that
     // explicit operands hold live.
@@ -34,6 +38,9 @@ struct AllocationValue {
     std::vector<std::size_t> calls;
     DenseSet forbidden;
     std::uint64_t weight{};
+    // What splitting the value around the calls it crosses costs, in the
+    // target's weighted frame accesses; zero when the target does not say.
+    std::uint64_t split_weight{};
     std::size_t length{}, uses{};
     bool active{}, unspillable{};
 };

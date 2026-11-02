@@ -1110,6 +1110,35 @@ std::unordered_set<std::uint32_t> kept_in_home(
     return kept;
 }
 
+// The value that `instruction` stores to the value's own home, which its
+// definition does for a value that calls split (store_split_definitions).
+std::optional<std::uint32_t> home_store_value(
+    const machine::Function& function, const machine::Instruction& instruction) {
+    const auto opcode = decode_opcode(instruction.opcode);
+    if ((opcode != Opcode::Store && opcode != Opcode::Fstore) ||
+        instruction.uses.size() != 1 || instruction.operands.empty() ||
+        instruction.uses.front().kind != machine::RegisterKind::Virtual) {
+        return std::nullopt;
+    }
+    const auto* slot = std::get_if<machine::StackSlotOperand>(&instruction.operands.front());
+    const auto value = instruction.uses.front().id;
+    if (!slot || function.stack_slots[slot->slot.value].spill_for !=
+                     machine::VirtualRegisterId{value}) {
+        return std::nullopt;
+    }
+    return value;
+}
+
+// The values whose homes their definitions store, so that the calls that
+// split them only reload them.
+std::unordered_set<std::uint32_t> stored_homes(const machine::Function& function) {
+    std::unordered_set<std::uint32_t> result;
+    machine::for_each_instruction(function, [&](const machine::Instruction& instruction) {
+        if (const auto value = home_store_value(function, instruction)) result.insert(*value);
+    });
+    return result;
+}
+
 // An ordered comparison of a register with a constant right operand as
 // SLTI/SLTIU: `x OP c` is `x < field`, or its complement. Registers hold
 // `bits`-wide values sign-extended to the register, which keeps the unsigned
@@ -5336,6 +5365,21 @@ private:
             }
             return true;
         };
+        // Whether some value's color splits it around a call.
+        const auto splits_values = [&] {
+            for (std::uint32_t id = 0; id < count; ++id) {
+                const auto color = function.virtual_register_assignments[id];
+                if (!problem.values[id].active || !color || problem.values[id].calls.empty()) continue;
+                const auto& candidates = problem.values[id].candidates;
+                const auto candidate = std::find_if(candidates.begin(), candidates.end(),
+                    [&](auto entry) { return entry.first == color->value; });
+                if (candidate != candidates.end() &&
+                    problem.needs_call_split(id, *candidate, function.virtual_registers[id].bits)) {
+                    return true;
+                }
+            }
+            return false;
+        };
         const auto initial_assignments = function.virtual_register_assignments;
         color_values(false);
         // The order colors long ranges first, so the values it leaves
@@ -5348,14 +5392,24 @@ private:
         // weigh by their accesses and long ones by their density. That
         // coloring stays when its frame accesses, moves, and preserved
         // registers cost less.
-        if (!naked_ && !fully_colored()) {
+        //
+        // The order also decides which values that cross calls take the
+        // preserved colors, and a value left in a volatile color is split
+        // around each call. So coloring also runs again where a value that a
+        // split would cost more takes its preserved color from neighbors
+        // whose splits together cost less, weighing the frame accesses by how
+        // often their blocks run, and that coloring too stays when it costs
+        // less.
+        if (!naked_ && (!fully_colored() || splits_values())) {
             const auto weights = allocation_weights(function);
             // `splits` counts what splitting a value around the calls it
-            // crosses costs, as the emitter splits: one store in each block,
-            // and a load after each call unless the block's next call splits
-            // it again before anything reads it.
+            // crosses costs, as the emitter splits: a load after each call
+            // unless the block's next call splits it again before anything
+            // reads it, and one store in each block, or one where the value
+            // is defined when that runs less often (store_split_definitions).
             std::vector<std::uint64_t> accesses(count), splits(count),
-                length(count);
+                length(count), stores(count),
+                defined(count, std::numeric_limits<std::uint64_t>::max());
             // When an argument arrives in t0 or t1, which captures use as
             // scratches, one parameter capture without a color sends every
             // incoming register through its home: a store and a load each.
@@ -5400,6 +5454,11 @@ private:
                         });
                         read.clear();
                         later_call = true;
+                    }
+                    if (item->opcode != Opcode::Phi) {
+                        for (const auto& definition : item->defs) {
+                            if (const auto id = virtual_id(definition)) defined[*id] = weight;
+                        }
                     }
                     if (item->opcode == Opcode::Phi) {
                         // The result is stored and an incoming value loaded
@@ -5455,7 +5514,12 @@ private:
                         }
                     }
                 }
-                for (const auto id : crossed) splits[id] += weight;
+                for (const auto id : crossed) stores[id] += weight;
+            }
+            for (std::uint32_t id = 0; id < count; ++id) {
+                splits[id] += std::min(stores[id], defined[id]);
+                problem.values[id].split_weight =
+                    problem.values[id].calls.empty() ? 0U : splits[id];
             }
             spill_weight.resize(count);
             for (std::uint32_t id = 0; id < count; ++id) {
@@ -5502,14 +5566,29 @@ private:
                        weighted_moves(function, weights) +
                        preserved_register_cycles * saved.size();
             };
-            const auto first = function.virtual_register_assignments;
-            const auto first_cost = coloring_cost();
-            function.virtual_register_assignments = initial_assignments;
-            color_values(true);
-            // A trial of the scratch colors survives only a full coloring.
-            if (!(scratch_colors_ && fully_colored()) &&
-                coloring_cost() >= first_cost) {
-                function.virtual_register_assignments = first;
+            auto best = function.virtual_register_assignments;
+            auto best_cost = coloring_cost();
+            if (!fully_colored()) {
+                function.virtual_register_assignments = initial_assignments;
+                color_values(true);
+                // A trial of the scratch colors survives only a full coloring.
+                if (!(scratch_colors_ && fully_colored()) &&
+                    coloring_cost() >= best_cost) {
+                    function.virtual_register_assignments = best;
+                } else {
+                    best = function.virtual_register_assignments;
+                    best_cost = coloring_cost();
+                }
+            }
+            if (splits_values()) {
+                const bool full = fully_colored();
+                function.virtual_register_assignments = initial_assignments;
+                policy.evict_splits = true;
+                color_values(false);
+                policy.evict_splits = false;
+                if ((full && !fully_colored()) || coloring_cost() >= best_cost) {
+                    function.virtual_register_assignments = best;
+                }
             }
         }
 
@@ -5749,6 +5828,80 @@ private:
         }
         if (writes_release6_condition(subtarget_, function)) {
             preserve_storage(release6_condition_register(subtarget_));
+        }
+        if (!naked_) changed |= store_split_definitions(function);
+        return changed;
+    }
+
+    // A value that calls split is stored to its home once, after its
+    // definition, instead of before the first such call in each block, when
+    // the definition runs less often than those blocks together
+    // (allocation_weights); the calls then only reload it. A PHI's result
+    // keeps the stores at its calls, and an entry parameter is stored after
+    // the last capture, so that the captures stay together.
+    bool store_split_definitions(machine::Function& function) const {
+        const auto weights = allocation_weights(function);
+        const auto count = function.virtual_registers.size();
+        std::vector<std::uint64_t> stores(count);
+        for (const auto& block : function.blocks) {
+            std::unordered_set<std::uint32_t> stored;
+            for (const auto& instruction : block.instructions) {
+                for (const auto value : instruction.live_across_call) {
+                    if (value.id < count && stored.insert(value.id).second) {
+                        stores[value.id] += weights[block.id.value];
+                    }
+                }
+            }
+        }
+        std::vector<std::optional<machine::StackSlotId>> homes(count);
+        for (const auto& slot : function.stack_slots) {
+            if (!slot.elided && slot.spill_for && slot.spill_for->value < count) {
+                homes[slot.spill_for->value] = slot.id;
+            }
+        }
+        bool changed = false;
+        for (auto& block : function.blocks) {
+            std::vector<machine::Instruction> code, pending;
+            for (auto& instruction : block.instructions) {
+                const auto opcode = decode_opcode(instruction.opcode);
+                const bool capture = opcode == Opcode::Parameter || opcode == Opcode::Fparameter;
+                if (!capture) {
+                    code.insert(code.end(), std::make_move_iterator(pending.begin()),
+                                std::make_move_iterator(pending.end()));
+                    pending.clear();
+                }
+                const auto definitions = instruction.defs;
+                const auto location = instruction.location;
+                const auto site = instruction.inline_site;
+                code.push_back(std::move(instruction));
+                if (opcode == Opcode::Phi) continue;
+                for (const auto definition : definitions) {
+                    if (definition.kind != machine::RegisterKind::Virtual ||
+                        definition.id >= count || !homes[definition.id] ||
+                        weights[block.id.value] >= stores[definition.id]) {
+                        continue;
+                    }
+                    const bool floating = function.virtual_register_classes[definition.id] ==
+                        machine::VirtualRegisterClass::Floating;
+                    auto store = target_instruction(floating ? Opcode::Fstore : Opcode::Store,
+                                                    location);
+                    store.inline_site = site;
+                    // An integer fills the word or doubleword that the
+                    // reloads read.
+                    const machine::IntegerMode mode{static_cast<std::uint16_t>(
+                        floating ? definition.mode.bits : definition.mode.bits > 32 ? 64U : 32U)};
+                    store.operands.push_back(stack_operand(*homes[definition.id], mode));
+                    store.operands.push_back(machine::RegisterOperand{definition});
+                    store.uses.push_back(definition);
+                    store.may_store = true;
+                    store.has_side_effects = true;
+                    (capture ? pending : code).push_back(std::move(store));
+                    changed = true;
+                }
+            }
+            code.insert(code.end(), std::make_move_iterator(pending.begin()),
+                        std::make_move_iterator(pending.end()));
+            block.instructions = std::move(code);
         }
         return changed;
     }
@@ -11329,13 +11482,17 @@ private:
                 !function.virtual_register_assignments[value.id];
         };
         std::uint64_t accesses{};
+        const auto stored = stored_homes(function);
         for (const auto& block : function.blocks) {
             if (block.id.value >= weights.size()) continue;
             const auto weight = weights[block.id.value];
-            std::unordered_set<std::uint32_t> split;
+            // A home that the value's definition stores needs no store at
+            // a call.
+            auto split = stored;
             for (std::size_t index = 0; index < block.instructions.size();
                  ++index) {
                 const auto& instruction = block.instructions[index];
+                if (home_store_value(function, instruction)) accesses += weight;
                 if (decode_opcode(instruction.opcode) != Opcode::Phi) {
                     for (const auto* list :
                          {&instruction.defs, &instruction.uses}) {
@@ -22452,8 +22609,10 @@ private:
     // The register a load or transfer writes after a one-instruction delay
     // on CPUs without its interlock.
     std::optional<std::string> delayed_register_;
-    // The values whose homes a call split in the current block has written.
+    // The values whose homes a call split in the current block has written,
+    // and those whose definitions write their homes.
     std::unordered_set<std::uint32_t> call_saved_homes_;
+    std::unordered_set<std::uint32_t> stored_homes_;
     // The layout of the call whose delay slot candidates are scanned.
     const SignatureLayout* call_slot_layout_ = nullptr;
     bool fcsr_transfer_pending_{};
@@ -24098,9 +24257,9 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
             const auto source = value.uses.front();
             const auto source_gpr = input_gpr(
                 function, source, "t0", value.location);
-            store_integer_memory(source_gpr, memory(offset),
-                                 source.mode.bits);
-
+            // A home store writes the whole word or doubleword that the
+            // reloads after calls read.
+            store_integer_memory(source_gpr, memory(offset), slot.mode.bits);
         }
         return;
     }
@@ -25551,6 +25710,7 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
         }
     }
     framed_ = machine::framed_blocks(function);
+    stored_homes_ = stored_homes(function);
     stack_usage_ = {frame_size_, has_dynamic_stack(function)};
     function_location_ = function.location;
     const bool shared_epilogue =
@@ -25790,7 +25950,7 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
         hilo_state_.fill(found->id == function.entry && found->predecessors.empty()
                              ? HiloState::Entry
                              : HiloState::Changed);
-        call_saved_homes_.clear();
+        call_saved_homes_ = stored_homes_;
         for (const auto& label : function.labels) {
             if (label.block == found->id) {
                 const auto& label_entity =
