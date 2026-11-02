@@ -912,7 +912,10 @@ and `cc -c` assembles it with `as`. Code generation covers:
   address, as the ABI places them;
 - branches and loops, computed `goto`, and `global label`s; conditional
   branches beyond their instruction range use nearby trampolines and
-  unconditional branches;
+  unconditional branches; a dense `switch` may dispatch through a jump
+  table whose entries are their blocks' offsets from the table, so its data
+  needs no absolute relocation (`cmp` and `b.hi`, `adrp` and `add`,
+  `ldrsw`, `add`, and `br`);
 - direct and indirect calls, `[[musttail]]` calls, and functions that never
   return, under `x`, `aapcs64`, and ABI models of your own: arguments,
   results, and `out` and `inout` parameters of the types above, in general

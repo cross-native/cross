@@ -7,6 +7,7 @@
 #include "backend/native/frame_cfi.hpp"
 #include "target/aarch64/frame.hpp"
 #include "target/aarch64/abi.hpp"
+#include "target/aarch64/jump_tables.hpp"
 #include "target/aarch64/machine.hpp"
 #include "target/assembly_format.hpp"
 
@@ -881,7 +882,33 @@ private:
             out_ << debug_->end_function(function.source, symbol_name, cfi_) << ":\n";
         }
         out_ << ".size " << symbol_name << ", .-" << symbol_name << '\n';
+        emit_jump_tables(function);
         return diagnostics_.errors() == 0;
+    }
+
+    // The function's jump tables follow it in its read-only section. An
+    // entry is its block's offset from the table, which needs no absolute
+    // relocation.
+    void emit_jump_tables(const machine::Function& function) {
+        if (function.jump_tables.empty()) return;
+        const auto& entity = hir_.function(function.source);
+        std::string error;
+        const auto directive = function_data_section_directive(
+            format_, function.symbol, !entity.section && own_section(entity),
+            entity.mergeable ? assembly_symbol(format_, function.symbol) : std::string{}, error,
+            options_.group_sections.get());
+        if (!directive) {
+            diagnostics_.error(function.location, error);
+            return;
+        }
+        out_ << *directive << '\n';
+        for (std::size_t index = 0; index < function.jump_tables.size(); ++index) {
+            const auto label = jump_table_label(hir_, function, index);
+            out_ << ".p2align 2\n" << label << ":\n";
+            for (const auto entry : function.jump_tables[index].entries) {
+                out_ << "\t.word " << block_label(entry) << '-' << label << '\n';
+            }
+        }
     }
 
     // Frame slots that hold source objects for all of the body.

@@ -7,6 +7,7 @@
 #include "target/aarch64/abi.hpp"
 #include "target/aarch64/emission.hpp"
 #include "target/aarch64/frame.hpp"
+#include "target/aarch64/jump_tables.hpp"
 #include "target/aarch64/machine.hpp"
 #include "target/aarch64/passes.hpp"
 #include "target/aarch64/selection.hpp"
@@ -116,7 +117,8 @@ public:
                     file.classes[index].order.begin(), file.classes[index].order.end(),
                     [&](const auto& candidate) { return !file.reserved.contains(candidate.first); }));
             };
-            optimize_selected(function.function, options, {colors(0), colors(1)}, printer);
+            optimize_selected(function.function, hir_module, subtarget, options,
+                              {colors(0), colors(1)}, printer);
             native::AllocationPolicy policy;
             policy.enabled = options.register_allocation;
             policy.is_phi = [](const machine::Instruction& instruction) { return instruction.opcode == Opcode::Phi; };

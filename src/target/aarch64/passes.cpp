@@ -5,6 +5,7 @@
 #include "backend/native/machine_pass.hpp"
 #include "backend/native/machine_transform.hpp"
 #include "common/options.hpp"
+#include "target/aarch64/jump_tables.hpp"
 #include "target/aarch64/machine.hpp"
 
 #include <algorithm>
@@ -19,6 +20,7 @@ using machine::Instruction;
 using machine::Register;
 
 enum class Pass : std::uint16_t {
+    FormJumpTables,
     PropagateCopies,
     EliminateRedundantExtensions,
     EliminateRedundantExpressions,
@@ -731,6 +733,7 @@ bool duplicate_tests(machine::Function& function) {
 
 using Stage = native::MachineStage;
 constexpr native::MachinePassInfo pass_infos[] = {
+    {Pass::FormJumpTables, Stage::ControlFlow, "form-jump-tables"},
     {Pass::PropagateCopies, Stage::Canonicalization, "propagate-copies"},
     {Pass::EliminateRedundantExtensions, Stage::InstructionCombining, "eliminate-redundant-extensions"},
     {Pass::EliminateRedundantExpressions, Stage::Canonicalization, "eliminate-redundant-expressions"},
@@ -745,20 +748,24 @@ constexpr native::MachinePassInfo pass_infos[] = {
 
 std::span<const native::MachinePassInfo> selected_passes() { return pass_infos; }
 
-void optimize_selected(machine::Function& function, const CompilerOptions& options,
+void optimize_selected(machine::Function& function, const hir::Module& module,
+                       const Subtarget& subtarget, const CompilerOptions& options,
                        std::pair<unsigned, unsigned> colors,
                        const native::MachinePassObserver& observer) {
     native::MachineFunctionPassManager passes;
     passes.add(pass_infos[0], [&](machine::Function& target) {
-        return options.cprop_registers && propagate_copies(target);
+        return form_jump_tables(target, module, subtarget, options);
     });
     passes.add(pass_infos[1], [&](machine::Function& target) {
+        return options.cprop_registers && propagate_copies(target);
+    });
+    passes.add(pass_infos[2], [&](machine::Function& target) {
         if (!options.machine_combine || !eliminate_redundant_extensions(target)) return false;
         // An extension that became a copy of its own width propagates.
         if (options.cprop_registers) (void)propagate_copies(target);
         return true;
     });
-    passes.add(pass_infos[2], [&](machine::Function& target) {
+    passes.add(pass_infos[3], [&](machine::Function& target) {
         if (!options.machine_cse) return false;
         // Merged operands make their users equal in turn.
         bool changed = false;
@@ -768,20 +775,20 @@ void optimize_selected(machine::Function& function, const CompilerOptions& optio
         }
         return changed;
     });
-    passes.add(pass_infos[3], [&](machine::Function& target) {
+    passes.add(pass_infos[4], [&](machine::Function& target) {
         return options.machine_load_cse && native::eliminate_redundant_loads(target, plain_load);
     });
-    passes.add(pass_infos[4], [&](machine::Function& target) {
+    passes.add(pass_infos[5], [&](machine::Function& target) {
         return options.machine_combine && reuse_comparison_flags(target);
     });
-    passes.add(pass_infos[5], [&](machine::Function& target) {
+    passes.add(pass_infos[6], [&](machine::Function& target) {
         return options.machine_dce && eliminate_dead_definitions(target);
     });
-    passes.add(pass_infos[6], [&](machine::Function& target) {
+    passes.add(pass_infos[7], [&](machine::Function& target) {
         return options.move_loop_invariants && options.register_allocation &&
                hoist_constants(target, colors);
     });
-    passes.add(pass_infos[7], [&](machine::Function& target) {
+    passes.add(pass_infos[8], [&](machine::Function& target) {
         if (!options.schedule_insns || !options.register_allocation) return false;
         return native::copy_rotating_phis(
             target, [](const Instruction& instruction) { return instruction.opcode == Opcode::Phi; },

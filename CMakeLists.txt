@@ -261,6 +261,7 @@ add_library(cross_native_backend
     src/target/aarch64/backend.cpp
     src/target/aarch64/emission.cpp
     src/target/aarch64/frame.cpp
+    src/target/aarch64/jump_tables.cpp
     src/target/aarch64/machine.cpp
     src/target/aarch64/passes.cpp
     src/target/aarch64/relaxation.cpp
@@ -1685,7 +1686,7 @@ if(BUILD_TESTING)
         SKIP_REGULAR_EXPRESSION "skipping MIPS")
     add_test(NAME cross_mips_jump_tables_codegen COMMAND "${CMAKE_COMMAND}"
         -DCC=$<TARGET_FILE:cross_cc>
-        -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/jump_tables.x
+        -DSOURCE=${CMAKE_SOURCE_DIR}/test/language/switch/dispatch.x
         -DMODEL=${CMAKE_SOURCE_DIR}/test/target/mips/jump_tables.xm
         -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-jump-tables-codegen
         -P "${CMAKE_SOURCE_DIR}/test/target/mips/jump_tables.cmake")
@@ -3967,6 +3968,48 @@ if(BUILD_TESTING)
         set_tests_properties(cross_aarch64_codegen_bit_intrinsics_${runtime_level} PROPERTIES
             LABELS "check.runtime;arch.aarch64;backend.native;feature.codegen;feature.intrinsics;feature.evaluation;endian.little;opt.${runtime_level}")
     endforeach()
+    # Dense switches through jump tables: at each level, without register
+    # allocation, in position-independent code, and for the Linux triple;
+    # and the table forms and relocations.
+    foreach(tables_case "O0|-O0|" "O2|-O2|" "Os|-Os|" "O0_forced|-O0|-fjump-tables"
+                        "pic|-O2|-fpic")
+        string(REPLACE "|" ";" tables_fields "${tables_case}")
+        list(GET tables_fields 0 tables_name)
+        list(GET tables_fields 1 tables_level)
+        list(GET tables_fields 2 tables_flags)
+        add_test(NAME cross_aarch64_jump_tables_${tables_name}
+            COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc>
+                    -DAS=$<TARGET_FILE:cross_as>
+                    -DLD=$<TARGET_FILE:cross_ld>
+                    "-DSOURCE=${CMAKE_SOURCE_DIR}/test/language/switch/tables.x;${aarch64_codegen}/entry.x"
+                    -DOPT_LEVEL=${tables_level} "-DFLAGS=${tables_flags}"
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/jump-tables-${tables_name}
+                    -P "${aarch64_codegen}/runtime.cmake")
+        string(REPLACE "-" "" tables_opt "${tables_level}")
+        set_tests_properties(cross_aarch64_jump_tables_${tables_name} PROPERTIES
+            LABELS "check.runtime;arch.aarch64;backend.native;feature.control;endian.little;opt.${tables_opt}")
+    endforeach()
+    set_property(TEST cross_aarch64_jump_tables_pic APPEND PROPERTY LABELS "feature.pic")
+    add_test(NAME cross_aarch64_jump_tables_linux
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DAS=$<TARGET_FILE:cross_as>
+                -DLD=$<TARGET_FILE:cross_ld>
+                "-DSOURCE=${CMAKE_SOURCE_DIR}/test/language/switch/tables.x;${aarch64_codegen}/entry.x"
+                -DTARGET=aarch64-unknown-linux-gnu
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/jump-tables-linux
+                -P "${aarch64_codegen}/runtime.cmake")
+    set_tests_properties(cross_aarch64_jump_tables_linux PROPERTIES
+        LABELS "check.runtime;arch.aarch64;backend.native;feature.control;feature.abi;endian.little;opt.O2")
+    add_test(NAME cross_aarch64_jump_tables_codegen
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/language/switch/dispatch.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/jump-tables-codegen
+                -P "${aarch64_codegen}/jump_tables.cmake")
+    set_tests_properties(cross_aarch64_jump_tables_codegen PROPERTIES
+        LABELS "check.compile;arch.aarch64;backend.native;feature.control;feature.pic;endian.little;opt.O2;opt.O3;opt.Os;opt.Oz")
     # Calls to and from Clang-compiled C under aapcs64.
     find_program(CROSS_TEST_CLANG NAMES clang)
     add_executable(cross_aarch64_relaxation_test
