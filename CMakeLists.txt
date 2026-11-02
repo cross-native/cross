@@ -1568,7 +1568,7 @@ if(BUILD_TESTING)
     endforeach()
     # Dense switches that targets dispatch through jump tables: on x86-64,
     # and under QEMU on the o32 VR4300 and R3000 in both byte orders, MIPS32
-    # Release 2 and 6, n64 and Release 6 n64 in both byte orders, PIC o32
+    # Release 2 and 6, n64, Release 6 n64, and x64 in both byte orders, PIC o32
     # and n64 code, -mno-shared code, and an image the Cross ld links; and
     # the MIPS table forms and relocations under each configuration.
     set(tables_source ${CMAKE_SOURCE_DIR}/test/language/switch/tables.x)
@@ -1612,10 +1612,12 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.mips;backend.native;feature.control;isa.${tables_cpu};endian.big;endian.little;opt.O2"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endforeach()
-    foreach(tables_case "n64_big|big|-O2 -march=mips64r2|MIPS64R2-generic|OFF|mips64r2"
-                        "n64_little_os|little|-Os -march=mips64r2|MIPS64R2-generic|OFF|mips64r2"
-                        "n64_large|big|-O2 -march=mips64r2 -mcmodel=large|MIPS64R2-generic|OFF|mips64r2"
-                        "n64_r6|little|-O2 -march=mips64r6|I6400|ON|mips64r6")
+    foreach(tables_case "n64_big|big|-O2 -march=mips64r2|MIPS64R2-generic|OFF|mips64r2|n64"
+                        "n64_little_os|little|-Os -march=mips64r2|MIPS64R2-generic|OFF|mips64r2|n64"
+                        "n64_large|big|-O2 -march=mips64r2 -mcmodel=large|MIPS64R2-generic|OFF|mips64r2|n64"
+                        "n64_r6|little|-O2 -march=mips64r6|I6400|ON|mips64r6|n64"
+                        "x64_big|big|-O2 -march=mips64r2|MIPS64R2-generic|OFF|mips64r2|x64"
+                        "x64_little|little|-O2 -march=mips64r2|MIPS64R2-generic|OFF|mips64r2|x64")
         string(REPLACE "|" ";" tables_fields "${tables_case}")
         list(GET tables_fields 0 tables_name)
         list(GET tables_fields 1 tables_endian)
@@ -1623,12 +1625,14 @@ if(BUILD_TESTING)
         list(GET tables_fields 3 tables_qemu)
         list(GET tables_fields 4 tables_release6)
         list(GET tables_fields 5 tables_isa)
+        list(GET tables_fields 6 tables_abi)
         add_test(NAME cross_mips_jump_tables_${tables_name} COMMAND "${CMAKE_COMMAND}"
             -DCC=$<TARGET_FILE:cross_cc>
             -DSOURCE=${tables_source}
             -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_n64_entry_start.s
             -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld
             -DN64_ENDIAN=${tables_endian} "-DEXTRA_FLAGS=${tables_flags}"
+            -DMIPS64_ABI=${tables_abi}
             -DN64_QEMU_CPU=${tables_qemu} -DMIPS_RELEASE6=${tables_release6}
             -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-jump-tables-${tables_name}
             -P "${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake")
