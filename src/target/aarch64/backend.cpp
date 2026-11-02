@@ -128,6 +128,33 @@ public:
                        instruction.opcode == Opcode::FmovImmediate;
             };
             policy.call_split = [](std::size_t uses, std::size_t calls) { return uses + 1 >= 2 * calls; };
+            // A lane insertion and a multiply-add copy their vector into
+            // the result before they read the other operands, which must
+            // therefore live elsewhere.
+            policy.constraints = [](const machine::Instruction& instruction) {
+                native::InstructionConstraints result;
+                const auto opcode = decode_opcode(instruction.opcode);
+                if (opcode == Opcode::VectorInsertLane) {
+                    result.distinct.emplace_back(instruction.defs.front(), instruction.uses[1]);
+                } else if (opcode == Opcode::VectorFmla || opcode == Opcode::VectorFmls ||
+                           opcode == Opcode::VectorMla || opcode == Opcode::VectorMls) {
+                    result.distinct.emplace_back(instruction.defs.front(), instruction.uses[1]);
+                    result.distinct.emplace_back(instruction.defs.front(), instruction.uses[2]);
+                }
+                return result;
+            };
+            policy.preferred_uses = [](const machine::Instruction& instruction) -> std::vector<std::size_t> {
+                switch (decode_opcode(instruction.opcode)) {
+                case Opcode::VectorInsert:
+                case Opcode::VectorInsertLane:
+                case Opcode::VectorFmla:
+                case Opcode::VectorFmls:
+                case Opcode::VectorMla:
+                case Opcode::VectorMls: return {0};
+                case Opcode::VectorSelect: return {0, 1, 2};
+                default: return {};
+                }
+            };
             policy.save_cost = [](const native::DenseSet& saved, std::uint16_t unit) {
                 return (unit > 0 && saved.contains(unit - 1U)) || saved.contains(unit + 1U) ? 0U : 1U;
             };

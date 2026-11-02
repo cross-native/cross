@@ -216,6 +216,8 @@ KnownBits known_result(const Instruction& instruction, const std::vector<KnownBi
     case Opcode::Cset: return unsigned_value(1);
     case Opcode::Clz: return unsigned_value(7);
     case Opcode::Ubfx: return unsigned_value(static_cast<unsigned>(immediate(2)));
+    // umov zero-extends its lane.
+    case Opcode::VectorExtract: return unsigned_value(static_cast<unsigned>(immediate(2)));
     case Opcode::LoadS8:
     case Opcode::Sxtb: return word ? KnownBits{32, 8} : KnownBits{};
     case Opcode::LoadS16:

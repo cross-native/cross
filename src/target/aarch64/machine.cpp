@@ -36,14 +36,14 @@ native::RegisterFile allocation_register_file(const Subtarget& subtarget,
     }
     file.classes.push_back(std::move(gprs));
     file.class_rules.push_back({machine::VirtualRegisterClass::Integer, 1, 64, 0});
-    // Scalar floating values: v16-v31, then v0-v7, which carry arguments
-    // and results under both ABIs, then v8-v15, whose low halves calls
-    // preserve.
+    // Floating values and vectors: v16-v31, then v0-v7, which carry
+    // arguments and results under both ABIs, then v8-v15, whose low halves
+    // calls preserve.
     native::RegisterClass fprs;
     for (unsigned number = 16; number < 32; ++number) fprs.order.push_back({static_cast<std::uint16_t>(first_vector + number)});
     for (unsigned number = 0; number < 16; ++number) fprs.order.push_back({static_cast<std::uint16_t>(first_vector + number)});
     file.classes.push_back(std::move(fprs));
-    file.class_rules.push_back({machine::VirtualRegisterClass::Floating, 1, 64, 1});
+    file.class_rules.push_back({machine::VirtualRegisterClass::Floating, 1, 128, 1});
     const auto own = preservation(file, subtarget, options, abi);
     native::DenseSet tail_targets(file.units.size());
     for (unsigned unit = 0; unit < frame_pointer; ++unit) {

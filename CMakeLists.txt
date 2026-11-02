@@ -4324,6 +4324,78 @@ if(BUILD_TESTING)
                 -P "${aarch64_codegen}/floating_forms.cmake")
     set_tests_properties(cross_aarch64_codegen_floating_forms PROPERTIES
         LABELS "check.compile;arch.aarch64;backend.native;feature.codegen;feature.floating;feature.optimization;feature.model;feature.assembler;feature.debug;opt.O0;opt.O2")
+    # Advanced SIMD: operations of source vectors, and their lanes,
+    # constants, conversions, reductions, memory, and calls, at each preset,
+    # under -mstrict-align, and with contraction; loops that the MIR
+    # vectorizers transform, with and without the vectorizers, under
+    # -mstrict-align, reassociated, and with four allocatable SIMD and
+    # floating-point registers; vectors under ABI models of the test's own;
+    # calls to and from Clang-compiled C under aapcs64; and the forms in the
+    # assembly. vectors.x checks each lane against values computed outside
+    # Cross.
+    foreach(vector_case
+            "vectors|O0|O0|" "vectors|O2|O2|" "vectors|O3|O3|" "vectors|strict|O2|-mstrict-align"
+            "vector_lanes|O0|O0|" "vector_lanes|O2|O2|" "vector_lanes|O3|O3|"
+            "vector_lanes|strict|O2|-mstrict-align -DSTRICT"
+            "vector_lanes|contract|O2|-ffp-contract=fast"
+            "vector_lanes|few|O2|--model=${aarch64_codegen}/vector_abi.xm -mprofile=vector-few -fcheck-machine-writes"
+            "vector_loops|O0|O0|" "vector_loops|O2|O2|" "vector_loops|O3|O3|"
+            "vector_loops|strict|O3|-mstrict-align"
+            "vector_loops|no-loop-vectorize|O3|-fno-tree-loop-vectorize"
+            "vector_loops|no-slp-vectorize|O3|-fno-tree-slp-vectorize"
+            "vector_loops|fast|O3|-ffast-math -DREASSOCIATE"
+            "vector_loops|few|O3|--model=${aarch64_codegen}/vector_abi.xm -mprofile=vector-few -fcheck-machine-writes"
+            "vector_abi|O0|O0|--model=${aarch64_codegen}/vector_abi.xm"
+            "vector_abi|O2|O2|--model=${aarch64_codegen}/vector_abi.xm")
+        string(REPLACE "|" ";" vector_fields "${vector_case}")
+        list(GET vector_fields 0 vector_source)
+        list(GET vector_fields 1 vector_variant)
+        list(GET vector_fields 2 vector_level)
+        list(GET vector_fields 3 vector_flags)
+        add_test(NAME cross_aarch64_codegen_${vector_source}_${vector_variant}
+            COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc>
+                    -DAS=$<TARGET_FILE:cross_as>
+                    -DLD=$<TARGET_FILE:cross_ld>
+                    -DSOURCE=${aarch64_codegen}/${vector_source}.x
+                    -DOPT_LEVEL=-${vector_level}
+                    "-DFLAGS=${vector_flags}"
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/${vector_source}-${vector_variant}
+                    -P "${aarch64_codegen}/runtime.cmake")
+        set_tests_properties(cross_aarch64_codegen_${vector_source}_${vector_variant} PROPERTIES
+            LABELS "check.runtime;arch.aarch64;backend.native;feature.codegen;feature.vector;endian.little;opt.${vector_level}")
+    endforeach()
+    set_property(TEST cross_aarch64_codegen_vector_loops_O2 cross_aarch64_codegen_vector_loops_O3
+                 cross_aarch64_codegen_vector_loops_strict cross_aarch64_codegen_vector_loops_no-loop-vectorize
+                 cross_aarch64_codegen_vector_loops_no-slp-vectorize cross_aarch64_codegen_vector_loops_fast
+                 cross_aarch64_codegen_vector_loops_few
+                 APPEND PROPERTY LABELS "feature.optimization")
+    set_property(TEST cross_aarch64_codegen_vector_abi_O0 cross_aarch64_codegen_vector_abi_O2
+                 APPEND PROPERTY LABELS "feature.abi;feature.model")
+    foreach(runtime_level O0 O2)
+        add_test(NAME cross_aarch64_codegen_vector_interop_${runtime_level}
+            COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc>
+                    -DAS=$<TARGET_FILE:cross_as>
+                    -DLD=$<TARGET_FILE:cross_ld>
+                    -DSOURCE=${aarch64_codegen}/vector_interop.x
+                    -DC_SOURCE=${aarch64_codegen}/vector_interop.c
+                    -DCLANG=${CROSS_TEST_CLANG}
+                    -DOPT_LEVEL=-${runtime_level}
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/vector-interop-${runtime_level}
+                    -P "${aarch64_codegen}/runtime.cmake")
+        set_tests_properties(cross_aarch64_codegen_vector_interop_${runtime_level} PROPERTIES
+            LABELS "check.runtime;arch.aarch64;backend.native;feature.codegen;feature.vector;feature.abi;feature.interop;feature.records;endian.little;opt.${runtime_level}")
+    endforeach()
+    add_test(NAME cross_aarch64_codegen_vector_forms
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DAS=$<TARGET_FILE:cross_as>
+                -DSOURCE=${aarch64_codegen}/vector_forms.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/vector-forms
+                -P "${aarch64_codegen}/vector_forms.cmake")
+    set_tests_properties(cross_aarch64_codegen_vector_forms PROPERTIES
+        LABELS "check.compile;arch.aarch64;backend.native;feature.codegen;feature.vector;feature.optimization;feature.assembler;opt.O0;opt.O2;opt.O3")
     foreach(ra_variant O0 O2 few)
         set(ra_flags "")
         set(ra_level -${ra_variant})

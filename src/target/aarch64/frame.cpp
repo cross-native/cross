@@ -44,7 +44,9 @@ unsigned access_bytes(Opcode opcode) {
     case Opcode::Store32: return 4;
     case Opcode::Load64:
     case Opcode::Store64: return 8;
-    case Opcode::VariadicSave128: return 16;
+    case Opcode::VariadicSave128:
+    case Opcode::Load128:
+    case Opcode::Store128: return 16;
     default: return 0;
     }
 }
@@ -383,7 +385,11 @@ bool mark_frame_accesses(machine::Function& function, const AbiEntry& abi,
         auto bytes = access_bytes(decode_opcode(instruction.opcode));
         if (instruction.kind == machine::InstructionKind::Copy && (instruction.may_load || instruction.may_store)) {
             const auto reg = instruction.defs.empty() ? instruction.uses.front() : instruction.defs.front();
-            bytes = reg.mode.bits <= 8 ? 1U : reg.mode.bits <= 16 ? 2U : reg.mode.bits <= 32 ? 4U : 8U;
+            bytes = reg.mode.bits <= 8    ? 1U
+                    : reg.mode.bits <= 16 ? 2U
+                    : reg.mode.bits <= 32 ? 4U
+                    : reg.mode.bits <= 64 ? 8U
+                                          : 16U;
         }
         if (bytes) for (const auto& operand : instruction.operands) {
             if (const auto* stack = std::get_if<machine::StackSlotOperand>(&operand)) check(*stack, bytes);

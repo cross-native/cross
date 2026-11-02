@@ -831,3 +831,25 @@ X(VectorStr, "str",
   "rt:q, address:mem128_reg | reads=rt,memory writes=memory")
 X(VectorStur, "stur",
   "rt:q, address:mem_simm9 | reads=rt,memory writes=memory")
+X(VectorCmtst, "cmtst",
+  "rd:v8b, rn:v8b, rm:v8b | reads=rn,rm writes=rd",
+  "rd:v16b, rn:v16b, rm:v16b | reads=rn,rm writes=rd",
+  "rd:v4h, rn:v4h, rm:v4h | reads=rn,rm writes=rd",
+  "rd:v8h, rn:v8h, rm:v8h | reads=rn,rm writes=rd",
+  "rd:v2s, rn:v2s, rm:v2s | reads=rn,rm writes=rd",
+  "rd:v4s, rn:v4s, rm:v4s | reads=rn,rm writes=rd",
+  "rd:v2d, rn:v2d, rm:v2d | reads=rn,rm writes=rd")
+X(VectorMla, "mla",
+  "rd:v8b, rn:v8b, rm:v8b | reads=rd,rn,rm writes=rd",
+  "rd:v16b, rn:v16b, rm:v16b | reads=rd,rn,rm writes=rd",
+  "rd:v4h, rn:v4h, rm:v4h | reads=rd,rn,rm writes=rd",
+  "rd:v8h, rn:v8h, rm:v8h | reads=rd,rn,rm writes=rd",
+  "rd:v2s, rn:v2s, rm:v2s | reads=rd,rn,rm writes=rd",
+  "rd:v4s, rn:v4s, rm:v4s | reads=rd,rn,rm writes=rd")
+X(VectorMls, "mls",
+  "rd:v8b, rn:v8b, rm:v8b | reads=rd,rn,rm writes=rd",
+  "rd:v16b, rn:v16b, rm:v16b | reads=rd,rn,rm writes=rd",
+  "rd:v4h, rn:v4h, rm:v4h | reads=rd,rn,rm writes=rd",
+  "rd:v8h, rn:v8h, rm:v8h | reads=rd,rn,rm writes=rd",
+  "rd:v2s, rn:v2s, rm:v2s | reads=rd,rn,rm writes=rd",
+  "rd:v4s, rn:v4s, rm:v4s | reads=rd,rn,rm writes=rd")

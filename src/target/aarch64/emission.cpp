@@ -7,6 +7,7 @@
 #include "backend/native/frame_cfi.hpp"
 #include "target/aarch64/frame.hpp"
 #include "target/aarch64/abi.hpp"
+#include "target/aarch64/instructions.hpp"
 #include "target/aarch64/jump_tables.hpp"
 #include "target/aarch64/machine.hpp"
 #include "target/assembly_format.hpp"
@@ -145,6 +146,24 @@ private:
     std::string name(const Register& value, unsigned bits) {
         return register_name(physical(value), bits);
     }
+
+    // A SIMD and floating-point register by arrangement, as v0.4s; and a
+    // lane of `bits` of it, as v0.s[1].
+    std::string vector(const Register& value, std::uint64_t arrangement) {
+        return "v" + std::to_string(physical(value) - first_vector) + "." +
+               std::string(vector_arrangements[arrangement]);
+    }
+    std::string lane(const Register& value, std::uint64_t bits, std::uint64_t index) {
+        return "v" + std::to_string(physical(value) - first_vector) + "." + element_letter(bits) + "[" +
+               std::to_string(index) + "]";
+    }
+    static char element_letter(std::uint64_t bits) {
+        return bits == 8 ? 'b' : bits == 16 ? 'h' : bits == 32 ? 's' : 'd';
+    }
+    // The element bits of an arrangement.
+    static unsigned element_bits(std::uint64_t arrangement) { return 8U << (arrangement / 2U); }
+    // The bytes of the register a vector of `bits` occupies: 16b or 8b.
+    static std::uint64_t byte_arrangement(unsigned bits) { return bits > 64 ? 1U : 0U; }
     std::string name(const Register& value) { return name(value, value.mode.bits); }
     std::string wide(const Register& value) { return name(value, 64); }
     std::string narrow(const Register& value) { return name(value, 32); }
@@ -184,7 +203,7 @@ private:
         native::DenseSet actual(zero_register + 1U);
         const auto reg_at = [&](std::size_t at) {
             while (at < text.size() && text[at] == ' ') ++at;
-            const auto stop = text.find_first_of(", ]", at);
+            const auto stop = text.find_first_of(", ].", at);
             return physical_register(text.substr(at, stop == std::string_view::npos ? stop : stop - at));
         };
         constexpr std::string_view first_def[] = {
@@ -197,7 +216,18 @@ private:
             "ldursw", "ldar", "ldarb", "ldarh", "ldxr", "ldxrb", "ldxrh", "ldaxr", "ldaxrb", "ldaxrh",
             "stxr", "stxrb", "stxrh", "stlxr", "stlxrb", "stlxrh"};
         constexpr std::string_view no_def[] = {"str", "strb", "strh", "stur", "sturb", "sturh", "stp", "ret", "b", "br", "brk", "nop", "stlr", "stlrb", "stlrh", "clrex", "dmb", "cbz", "cbnz", "tbz", "tbnz"};
-        if (std::find(std::begin(first_def), std::end(first_def), mnemonic) != std::end(first_def) || mnemonic == "ldp") {
+        constexpr std::string_view vector_first_def[] = {
+            "dup", "movi", "ins", "umov", "not", "cmeq", "cmgt", "cmge", "cmhi", "cmhs", "cmle", "cmlt",
+            "sshl", "ushl", "shl", "sshr", "ushr", "addp", "umaxp", "addv", "faddp", "fcmeq", "fcmgt",
+            "fcmge", "fcmle", "fcmlt", "uxtl", "sxtl", "xtn", "fcvtl", "fcvtn", "bsl", "bit", "bif",
+            "fmla", "fmls", "ld1", "cmtst", "mla", "mls"};
+        if (std::find(std::begin(vector_first_def), std::end(vector_first_def), mnemonic) !=
+            std::end(vector_first_def)) {
+            if (auto unit = reg_at(end + 1 + (text.substr(end + 1).starts_with('{') ? 1U : 0U))) {
+                actual.insert(*unit);
+            }
+        } else if (mnemonic == "st1") {
+        } else if (std::find(std::begin(first_def), std::end(first_def), mnemonic) != std::end(first_def) || mnemonic == "ldp") {
             if (auto unit = reg_at(end + 1)) actual.insert(*unit);
             if (mnemonic == "ldp") if (auto unit = reg_at(text.find(',') + 1)) actual.insert(*unit);
         } else if (mnemonic == "cmp" || mnemonic == "cmn" || mnemonic == "tst" || mnemonic == "fcmp" ||
@@ -364,6 +394,33 @@ private:
             auto text = std::string(mnemonic) + ' ' + def(width);
             for (std::size_t index = 0; index < sources; ++index) text += ", " + operand(index, width);
             line(text);
+        };
+        // A vector operation of `sources` registers, all by the arrangement
+        // that its last immediate gives, and an operand text after them.
+        const auto lanes = [&](std::string_view mnemonic, std::size_t sources, std::string_view rest = {}) {
+            const auto arrangement = immediate_at(instruction, instruction.operands.size() - 1);
+            auto text = std::string(mnemonic) + ' ' + vector(instruction.defs.front(), arrangement);
+            for (std::size_t index = 0; index < sources; ++index) {
+                text += ", " + vector(register_at(instruction, index), arrangement);
+            }
+            line(text + std::string(rest));
+        };
+        // The copy of a vector into the result that an operation which
+        // keeps the rest of its result needs where they differ.
+        const auto copy_into_result = [&](std::size_t source) {
+            const auto& from = register_at(instruction, source);
+            const auto& to = instruction.defs.front();
+            if (physical(from) == physical(to)) return;
+            const auto bytes = byte_arrangement(to.mode.bits);
+            line("mov " + vector(to, bytes) + ", " + vector(from, bytes));
+        };
+        // Widening and narrowing by the result's arrangement: the source has
+        // the same lanes of half or twice the bits.
+        const auto resize = [&](std::string_view mnemonic, int source_offset) {
+            const auto arrangement = immediate_at(instruction, 1);
+            line(std::string(mnemonic) + ' ' + vector(instruction.defs.front(), arrangement) + ", " +
+                 vector(register_at(instruction, 0),
+                        static_cast<std::uint64_t>(static_cast<int>(arrangement) + source_offset)));
         };
         switch (opcode) {
         case Opcode::MovImmediate:
@@ -621,6 +678,167 @@ private:
             line(mnemonic + def(width) + ", " + operand(0, from));
             return;
         }
+        case Opcode::VectorDup: {
+            const auto arrangement = immediate_at(instruction, 1);
+            line("dup " + vector(instruction.defs.front(), arrangement) + ", " +
+                 operand(0, element_bits(arrangement) > 32 ? 64 : 32));
+            return;
+        }
+        case Opcode::VectorDupLane: {
+            const auto arrangement = immediate_at(instruction, 2);
+            line("dup " + vector(instruction.defs.front(), arrangement) + ", " +
+                 lane(register_at(instruction, 0), element_bits(arrangement), immediate_at(instruction, 1)));
+            return;
+        }
+        case Opcode::VectorMovi:
+            line("movi " + vector(instruction.defs.front(), immediate_at(instruction, 1)) + ", #" +
+                 hex(immediate_at(instruction, 0)));
+            return;
+        case Opcode::VectorFmov: {
+            const auto arrangement = immediate_at(instruction, 1);
+            line("fmov " + vector(instruction.defs.front(), arrangement) + ", #" +
+                 floating_text(immediate_at(instruction, 0), element_bits(arrangement)));
+            return;
+        }
+        case Opcode::VectorInsert: {
+            const auto bits = immediate_at(instruction, 3);
+            copy_into_result(0);
+            line("ins " + lane(instruction.defs.front(), bits, immediate_at(instruction, 2)) + ", " +
+                 operand(1, bits > 32 ? 64 : 32));
+            return;
+        }
+        case Opcode::VectorInsertLane: {
+            const auto bits = immediate_at(instruction, 4);
+            copy_into_result(0);
+            line("ins " + lane(instruction.defs.front(), bits, immediate_at(instruction, 2)) + ", " +
+                 lane(register_at(instruction, 1), bits, immediate_at(instruction, 3)));
+            return;
+        }
+        case Opcode::VectorExtract: {
+            const auto bits = immediate_at(instruction, 2);
+            line("umov " + def(bits > 32 ? 64 : 32) + ", " +
+                 lane(register_at(instruction, 0), bits, immediate_at(instruction, 1)));
+            return;
+        }
+        case Opcode::VectorExtractLane: {
+            const auto bits = immediate_at(instruction, 2);
+            line("dup " + def(static_cast<unsigned>(bits)) + ", " +
+                 lane(register_at(instruction, 0), bits, immediate_at(instruction, 1)));
+            return;
+        }
+        case Opcode::VectorAdd: lanes("add", 2); return;
+        case Opcode::VectorSub: lanes("sub", 2); return;
+        case Opcode::VectorMul: lanes("mul", 2); return;
+        case Opcode::VectorAnd: lanes("and", 2); return;
+        case Opcode::VectorBic: lanes("bic", 2); return;
+        case Opcode::VectorOrr: lanes("orr", 2); return;
+        case Opcode::VectorOrn: lanes("orn", 2); return;
+        case Opcode::VectorEor: lanes("eor", 2); return;
+        case Opcode::VectorCmeq: lanes("cmeq", 2); return;
+        case Opcode::VectorCmgt: lanes("cmgt", 2); return;
+        case Opcode::VectorCmge: lanes("cmge", 2); return;
+        case Opcode::VectorCmhi: lanes("cmhi", 2); return;
+        case Opcode::VectorCmhs: lanes("cmhs", 2); return;
+        case Opcode::VectorSshl: lanes("sshl", 2); return;
+        case Opcode::VectorUshl: lanes("ushl", 2); return;
+        case Opcode::VectorAddp: lanes("addp", 2); return;
+        case Opcode::VectorUmaxp: lanes("umaxp", 2); return;
+        case Opcode::VectorFadd: lanes("fadd", 2); return;
+        case Opcode::VectorFsub: lanes("fsub", 2); return;
+        case Opcode::VectorFmul: lanes("fmul", 2); return;
+        case Opcode::VectorFdiv: lanes("fdiv", 2); return;
+        case Opcode::VectorFcmeq: lanes("fcmeq", 2); return;
+        case Opcode::VectorFcmge: lanes("fcmge", 2); return;
+        case Opcode::VectorFcmgt: lanes("fcmgt", 2); return;
+        case Opcode::VectorFaddp: lanes("faddp", 2); return;
+        case Opcode::VectorNeg: lanes("neg", 1); return;
+        case Opcode::VectorNot: lanes("not", 1); return;
+        case Opcode::VectorFneg: lanes("fneg", 1); return;
+        case Opcode::VectorFabs: lanes("fabs", 1); return;
+        case Opcode::VectorFsqrt: lanes("fsqrt", 1); return;
+        case Opcode::VectorCmeqZero: lanes("cmeq", 1, ", #0"); return;
+        case Opcode::VectorCmgtZero: lanes("cmgt", 1, ", #0"); return;
+        case Opcode::VectorCmgeZero: lanes("cmge", 1, ", #0"); return;
+        case Opcode::VectorCmleZero: lanes("cmle", 1, ", #0"); return;
+        case Opcode::VectorCmltZero: lanes("cmlt", 1, ", #0"); return;
+        case Opcode::VectorFcmeqZero: lanes("fcmeq", 1, ", #0.0"); return;
+        case Opcode::VectorFcmgtZero: lanes("fcmgt", 1, ", #0.0"); return;
+        case Opcode::VectorFcmgeZero: lanes("fcmge", 1, ", #0.0"); return;
+        case Opcode::VectorFcmleZero: lanes("fcmle", 1, ", #0.0"); return;
+        case Opcode::VectorFcmltZero: lanes("fcmlt", 1, ", #0.0"); return;
+        case Opcode::VectorScvtf: lanes("scvtf", 1); return;
+        case Opcode::VectorUcvtf: lanes("ucvtf", 1); return;
+        case Opcode::VectorFcvtzs: lanes("fcvtzs", 1); return;
+        case Opcode::VectorFcvtzu: lanes("fcvtzu", 1); return;
+        case Opcode::VectorShl:
+        case Opcode::VectorSshr:
+        case Opcode::VectorUshr:
+            lanes(opcode == Opcode::VectorShl ? "shl" : opcode == Opcode::VectorSshr ? "sshr" : "ushr", 1,
+                  ", #" + std::to_string(immediate_at(instruction, 1)));
+            return;
+        case Opcode::VectorUxtl: resize("uxtl", -3); return;
+        case Opcode::VectorSxtl: resize("sxtl", -3); return;
+        case Opcode::VectorXtn: resize("xtn", 3); return;
+        case Opcode::VectorFcvtl: resize("fcvtl", -3); return;
+        case Opcode::VectorFcvtn: resize("fcvtn", 3); return;
+        case Opcode::VectorSelect: {
+            const auto bytes = immediate_at(instruction, 3);
+            const auto& to = instruction.defs.front();
+            const auto& mask = register_at(instruction, 0);
+            const auto& truth = register_at(instruction, 1);
+            const auto& falsity = register_at(instruction, 2);
+            const auto text = [&](const Register& value) { return vector(value, bytes); };
+            if (physical(to) == physical(mask)) {
+                line("bsl " + text(to) + ", " + text(truth) + ", " + text(falsity));
+            } else if (physical(to) == physical(falsity)) {
+                line("bit " + text(to) + ", " + text(truth) + ", " + text(mask));
+            } else if (physical(to) == physical(truth)) {
+                line("bif " + text(to) + ", " + text(falsity) + ", " + text(mask));
+            } else {
+                line("mov " + text(to) + ", " + text(mask));
+                line("bsl " + text(to) + ", " + text(truth) + ", " + text(falsity));
+            }
+            return;
+        }
+        case Opcode::VectorCmtst: lanes("cmtst", 2); return;
+        case Opcode::VectorFmla:
+        case Opcode::VectorFmls:
+        case Opcode::VectorMla:
+        case Opcode::VectorMls: {
+            const auto arrangement = immediate_at(instruction, 3);
+            copy_into_result(0);
+            line(std::string(opcode == Opcode::VectorFmla   ? "fmla "
+                             : opcode == Opcode::VectorFmls ? "fmls "
+                             : opcode == Opcode::VectorMla  ? "mla "
+                                                            : "mls ") +
+                 vector(instruction.defs.front(), arrangement) + ", " +
+                 vector(register_at(instruction, 1), arrangement) + ", " +
+                 vector(register_at(instruction, 2), arrangement));
+            return;
+        }
+        case Opcode::VectorAddv: {
+            const auto arrangement = immediate_at(instruction, 1);
+            line("addv " + def(element_bits(arrangement)) + ", " + vector(register_at(instruction, 0), arrangement));
+            return;
+        }
+        case Opcode::VectorAddpScalar:
+            line("addp " + def(64) + ", " + vector(register_at(instruction, 0), 7));
+            return;
+        case Opcode::VectorFaddpScalar: {
+            const auto arrangement = immediate_at(instruction, 1);
+            line("faddp " + def(element_bits(arrangement)) + ", " + vector(register_at(instruction, 0), arrangement));
+            return;
+        }
+        case Opcode::Load128: memory(instruction, "ldr", "ldur", def(128), 0, 16); return;
+        case Opcode::Store128: memory(instruction, "str", "stur", operand(0, 128), 1, 16); return;
+        case Opcode::VectorLd1:
+            line("ld1 {" + vector(instruction.defs.front(), immediate_at(instruction, 1)) + "}, [" +
+                 operand(0, 64) + "]");
+            return;
+        case Opcode::VectorSt1:
+            line("st1 {" + vector(register_at(instruction, 0), immediate_at(instruction, 2)) + "}, [" +
+                 operand(1, 64) + "]");
+            return;
         default:
             diagnostics_.error(instruction.location,
                                "internal error: AArch64 emission met opcode '" +
@@ -688,7 +906,11 @@ private:
             if (instruction.defs.empty() || instruction.uses.empty()) {
                 const bool load = !instruction.defs.empty();
                 const auto value = load ? instruction.defs.front() : instruction.uses.front();
-                const auto bytes = value.mode.bits <= 8 ? 1U : value.mode.bits <= 16 ? 2U : value.mode.bits <= 32 ? 4U : 8U;
+                const auto bytes = value.mode.bits <= 8    ? 1U
+                                   : value.mode.bits <= 16 ? 2U
+                                   : value.mode.bits <= 32 ? 4U
+                                   : value.mode.bits <= 64 ? 8U
+                                                           : 16U;
                 // A SIMD and floating-point register moves the view of the
                 // access's width.
                 if (vector_register(physical(value))) {
@@ -705,7 +927,10 @@ private:
             }
             const auto to = physical(instruction.defs.front());
             const auto from = physical(instruction.uses.front());
-            if (to != from) {
+            if (to != from && instruction.defs.front().mode.bits > 64) {
+                // A whole vector register.
+                line("mov " + vector(instruction.defs.front(), 1) + ", " + vector(instruction.uses.front(), 1));
+            } else if (to != from) {
                 const auto bits = instruction.defs.front().mode.bits > 32 ? 64U : 32U;
                 line((vector_register(to) || vector_register(from) ? "fmov " : "mov ") +
                      register_name(to, bits) + ", " + register_name(from, bits));

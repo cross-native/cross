@@ -76,4 +76,57 @@ inline std::vector<InstructionCostId> select_instructions(const Subtarget& subta
 
 inline unsigned integer_register_bits(const Subtarget&) { return 64; }
 
+// The Advanced SIMD instructions of a packed operation on 64- or 128-bit
+// vectors, or none where the lanes are computed one at a time: a
+// multiplication of 64-bit lanes and every integer division. A shift right
+// by the lanes of a register negates them for ushl or sshl; a select is one
+// of bsl, bit, and bif.
+inline std::vector<InstructionCostId> vector_operation_instructions(
+    const Subtarget& subtarget, const VectorOperationCostQuery& query) {
+    using I = Instruction;
+    using O = CostedVectorOperation;
+    const bool lanes = query.element_bits == 8 || query.element_bits == 16 ||
+                       query.element_bits == 32 || query.element_bits == 64;
+    if (!subtarget.has_feature("simd") || (query.vector_bits != 64 && query.vector_bits != 128) ||
+        !lanes || (query.floating && query.element_bits < 32)) {
+        return {};
+    }
+    if (query.operation == O::Select) return {I::VectorBsl};
+    if (query.floating) {
+        switch (query.operation) {
+        case O::Add:
+        case O::Subtract: return {I::VectorFadd};
+        case O::Multiply: return {I::VectorFmul};
+        case O::Divide: return {I::VectorFdiv};
+        case O::Compare: return {I::VectorFcmgt};
+        case O::BitAnd:
+        case O::BitOr:
+        case O::BitXor: return {I::VectorAnd};
+        default: return {};
+        }
+    }
+    switch (query.operation) {
+    case O::Add:
+    case O::Subtract: return {I::VectorAdd};
+    case O::Multiply:
+        if (query.element_bits <= 32) return {I::VectorMul};
+        return {};
+    case O::Divide: return {};
+    case O::BitAnd:
+    case O::BitOr:
+    case O::BitXor: return {I::VectorAnd};
+    case O::ShiftLeft:
+        if (query.uniform_shift) return {I::VectorShl};
+        return {I::VectorUshl};
+    case O::ShiftRightArithmetic:
+        if (query.uniform_shift) return {I::VectorSshr};
+        return {I::VectorNeg, I::VectorSshl};
+    case O::ShiftRightLogical:
+        if (query.uniform_shift) return {I::VectorUshr};
+        return {I::VectorNeg, I::VectorUshl};
+    case O::Compare: return {I::VectorCmgt};
+    default: return {};
+    }
+}
+
 } // namespace cross::aarch64

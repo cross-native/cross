@@ -192,6 +192,11 @@ AllocationProblem build_allocation_problem(const machine::Function& function,
                     }
                 }
                 if (!policy.implicit_spills && source && instruction.defs.size() == 1) affinity(instruction.defs.front(), *source, false);
+                if (!policy.implicit_spills && policy.preferred_uses && instruction.defs.size() == 1) {
+                    for (const auto use : policy.preferred_uses(instruction)) {
+                        affinity(instruction.defs.front(), instruction.uses[use], false);
+                    }
+                }
                 if (!policy.implicit_spills && phi && !instruction.defs.empty()) {
                     for (std::size_t i = 0; i + 1 < instruction.operands.size(); i += 2) {
                         const auto predecessor = std::get<machine::BlockOperand>(instruction.operands[i]).target;

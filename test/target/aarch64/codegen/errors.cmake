@@ -44,9 +44,16 @@ unsupported(f80 2 16 "${prefix} f80 values" "global f64 round(in f64 x) {
     return wide;
 }
 ")
-unsupported(vector 3 15 "${prefix} vector values" "typedef u32 u32x4 [[vector_size(16)]];
+set(vector_shapes "${prefix} vector values other than 64- and 128-bit vectors of two or more integer, f32, or f64 lanes")
+unsupported(wide_vector 3 15 "${vector_shapes}" "typedef u32 u32x8 [[vector_size(32)]];
 global u32 lane(in u32 a) {
-    u32x4 v = (u32x4)a;
+    u32x8 v = (u32x8)a;
+    return v[1];
+}
+")
+unsupported(short_vector 3 14 "${vector_shapes}" "typedef u8 u8x4 [[vector_size(4)]];
+global u8 lane(in u8 a) {
+    u8x4 v = (u8x4)a;
     return v[1];
 }
 ")
@@ -58,13 +65,15 @@ unsupported(manual 1 8 "${prefix} manual register endpoints; use a registered AB
     return a;
 }
 ")
-unsupported(floating_vector 3 15 "${prefix} vector values" "typedef f32 f32x4 [[vector_size(16)]];
+# Vectors need the SIMD and floating-point registers, and Cross calls no
+# software floating-point routines.
+set(FLAGS -mno-simd)
+unsupported(nosimd 3 15 "${prefix} vector values without the simd extension" "typedef f32 f32x4 [[vector_size(16)]];
 global f32 lane(in f32 a) {
     f32x4 v = (f32x4)a;
     return v[1];
 }
 ")
-# Cross calls no software floating-point routines.
 set(FLAGS -mno-fp)
 unsupported(nofp 1 25 "${prefix} floating-point values without the fp extension"
 "global f64 scale(in f64 x) {

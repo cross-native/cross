@@ -908,9 +908,25 @@ and `cc -c` assembles it with `as`. Code generation covers:
 - constants, with `movz`, `movn`, `movk`, or one `orr` of a logical
   immediate; floating constants with `fmov` of an 8-bit immediate, of the
   zero register for +0.0, or of their bits from a general register;
-- loads and stores of every integer width, signed and unsigned, and of
-  `f32` and `f64`, in frame slots, global objects, and through pointers,
-  with immediate offsets, scaled indexes, and the low 12 bits of a symbol;
+- with the `simd` extension, 64- and 128-bit vectors of two or more
+  integer, `f32`, or `f64` lanes in the `d` and `q` views of the SIMD and
+  floating-point registers: lane-wise arithmetic, logic (with `bic` and
+  `orn` for a complement), shifts by constants and by lanes (`ushl` and
+  `sshl`, by negated lanes for right shifts), comparisons into masks
+  (`cmeq`, `cmgt`, `cmge`, `cmhi`, `cmhs`, `fcmeq`, `fcmgt`, `fcmge`, and
+  their forms with zero), selects (`bsl`, `bit`, `bif`), splats (`dup`,
+  `movi`, `fmov`), extracts and inserts of lanes (`umov`, `dup`, `ins`; a
+  lane that a variable selects through the frame), conversions (`uxtl`,
+  `sxtl`, `xtn`, `fcvtl`, `fcvtn`, `scvtf`, `ucvtf`, `fcvtzs`, `fcvtzu`),
+  `fsqrt` and `fabs`, and a lane at a time the integer divisions and
+  remainders and the multiplication of 64-bit lanes; as arguments and
+  results in SIMD and floating-point registers, as members of homogeneous
+  short-vector aggregates, on the stack, and in general registers where an
+  ABI model of your own places them;
+- loads and stores of every integer width, signed and unsigned, of `f32`
+  and `f64`, and of vectors, in frame slots, global objects, and through
+  pointers, with immediate offsets, scaled indexes, and the low 12 bits of a
+  symbol;
 - addresses of objects, functions, and labels in the small code model:
   `adrp` and `add`, and under `-fpic` a load from the GOT for a symbol that
   another module may preempt;
@@ -952,9 +968,16 @@ subtracted (`smull`, `umull`, `smaddl`, `umaddl`, `smsubl`, `umsubl`); an
 index that extends a 32-bit value in the access (`[x0, w1, uxtw #2]`); the
 zero register as stored data and as a `csel` source; a narrow load whose
 only use extends it as one extending load; and no extension or low mask of
-a value whose register already holds the result. Under
+a value whose register already holds the result. For vectors, it selects
+unsigned comparisons (`cmhi`, `cmhs`) where both operands flip their sign
+bits, as vectorized unsigned orderings do; the sum of every lane of a
+vector, which a chain of lane extracts and additions spells, as `addv` or
+`addp`, and with floating reassociation `faddp`; and a test whether any
+lane is nonzero, an or of every lane that a test for zero reads, as `umaxp`
+and a test of its bits, or `cbz` in a branch. Under
 `-ffp-contract=fast`, which `-ffast-math` implies, a floating multiplication
-added or subtracted rounds once with its user (`fmadd`, `fmsub`, `fnmsub`).
+added or subtracted rounds once with its user (`fmadd`, `fmsub`, `fnmsub`,
+and for vectors `fmla` and `fmls`).
 
 With `-fcompare-branch-fusion`, a branch on a 32- or 64-bit value's equality
 with zero, on a sign, on one bit that an `and` keeps, or on a `bool` tests
@@ -966,7 +989,11 @@ allocation, `-fcprop-registers` propagates copies, `-fmachine-cse` and
 `-fmachine-load-cse` merge equal operations and loads of a block, such as
 the division of a quotient and its remainder, `-fmachine-dce` removes values
 that nothing reads, and `-fmove-loop-invariants` moves constants out of
-loops while registers remain. With `-freorder-blocks`, blocks that only jump
+loops while registers remain. The vectorizers (`-ftree-loop-vectorize`,
+`-ftree-slp-vectorize`, `-ftree-early-exit-vectorize`) form 128-bit vectors
+where the packed operations cost less than the scalar ones, but not where
+A64 computes them a lane at a time, as a multiplication of 64-bit lanes or
+an integer division. With `-freorder-blocks`, blocks that only jump
 are bypassed, blocks are laid out by static branch frequencies so that a
 loop tests at its bottom, and when optimizing for speed a jump to a block
 that only compares and branches takes a copy of that test.
@@ -995,7 +1022,9 @@ exception, two `fcmp` and two `fcsel`; with `-ffinite-math-only` and
 A function keeps a 16-byte aligned stack and saves the registers that its
 ABI preserves and its code changes, such as `x19` and `x20` when it passes a
 seventeenth and eighteenth argument under `x`, and `d8`–`d15` when floating
-values live across calls in them. With `-fno-omit-frame-pointer` (`-O0` and
+values live across calls in them. Calls keep only those low halves, so a
+128-bit vector that lives across a call is in another register or in its
+frame home there. With `-fno-omit-frame-pointer` (`-O0` and
 `-Og`), a function with frame storage or calls also keeps a frame record
 (`stp x29, x30` and `mov x29, sp`); with `-fomit-frame-pointer`, it keeps
 none and saves `x30` with the other registers where it makes a call other
@@ -1012,14 +1041,19 @@ frame homes and short-lived register temporaries. An indirect call uses an
 allocated general register. A frame slot that a load or store cannot reach
 from `sp` is reached through `x16`; reserving `x16` diagnoses an access that
 needs it. `-mstrict-align` splits integer and floating accesses below their
-proven alignment into aligned byte, halfword, or word accesses. This covers packed
-members and underaligned typedefs and permits bare-metal execution with the
-MMU off. With `-mno-strict-align` (the default), scalar accesses may use
-unaligned loads and stores and require memory that permits them.
+proven alignment into aligned byte, halfword, or word accesses, and loads
+and stores a vector below its alignment as bytes (`ld1` and `st1`); the
+vectors of a vectorized loop keep the alignment of their elements. This
+covers packed members and underaligned typedefs and permits bare-metal
+execution with the MMU off. With `-mno-strict-align` (the default), scalar
+and vector accesses may use unaligned loads and stores and require memory
+that permits them.
 
 `cc` reports the following with an error at their source location instead:
 `f80` and `f128` values, floating-point values without the `fp` extension
-(`-mno-fp`), vectors,
+(`-mno-fp`), vectors without the `simd` extension and vectors other than
+64- and 128-bit ones of two or more integer, `f32`, or `f64` lanes (binary
+operators promote more than four 8- or 16-bit lanes to such vectors),
 `[[naked]]` functions, manual register locations of parameters and results,
 variable-length arrays, atomics wider than 64 bits, thread-local objects, `$::patch`
 values, machine instruction built-ins (`$::_name`), and a `[[musttail]]` call
@@ -1035,7 +1069,7 @@ Target options:
 | --- | --- |
 | `-march=`, `-mtune=` | A `cpu` model entry ([models.md](models.md#cpu-entries)), listed by `cc --print-cpus`; `-march` also takes `+FEATURE` and `+noFEATURE` modifiers, as in `-march=armv8-a+crc+crypto`. |
 | `-mFEATURE`, `-mno-FEATURE` | The extensions of GCC's AArch64 feature modifiers, such as `fp`, `simd`, `crc`, `crypto`, `aes`, `sha2`, `lse`, `fp16`, `dotprod`, `sve2`, and `sme2`, and the architecture levels `armv8-a` to `armv9.8-a` (see `--print-options=target`) |
-| `-mstrict-align`, `-mno-strict-align` | Split underaligned integer accesses; disabled by default. |
+| `-mstrict-align`, `-mno-strict-align` | Split underaligned integer, floating, and vector accesses; disabled by default. |
 | `-mrisc-cisc-balance=` | `0` to `100`; the AArch64 profiles set `0`. |
 
 Each architecture level is a feature that requires the level before it and

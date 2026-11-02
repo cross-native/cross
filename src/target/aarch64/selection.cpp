@@ -250,6 +250,7 @@ public:
         find_fused_comparisons();
         find_folds();
         find_compare_chains();
+        find_vector_reductions();
         for (const auto& block : source.blocks) lower_block(block);
         for (const auto& label : source.labels) {
             function.labels.push_back({label.label, {label.block.value}});
@@ -490,6 +491,60 @@ private:
         return bits == 32 || bits == 64;
     }
 
+    // A vector that the backend holds in a q or d view: 64 or 128 bits of two
+    // or more lanes of 8- to 64-bit integers, f32, or f64.
+    struct VectorShape {
+        unsigned bits{};
+        unsigned element_bits{};
+        unsigned lanes{};
+        bool floating{};
+        // Its index in vector_arrangements, and that of the bytes of its
+        // width, which bitwise operations name.
+        [[nodiscard]] unsigned arrangement() const {
+            return 2U * static_cast<unsigned>(std::countr_zero(element_bits / 8U)) +
+                   (bits == 128 ? 1U : 0U);
+        }
+        [[nodiscard]] unsigned bytes() const { return bits == 128 ? 1U : 0U; }
+    };
+
+    std::optional<VectorShape> vector_shape(hir::TypeId type) const {
+        if (!is_vector(hir_, type)) return std::nullopt;
+        const auto& entry = hir_.type(type);
+        if (!entry.element || entry.scalable || entry.lanes < 2) return std::nullopt;
+        const auto& element = hir_.type(*entry.element);
+        const auto element_bits = type_bits(hir_, *entry.element);
+        const bool floating = floating_scalar(*entry.element);
+        const bool integer = element.kind == hir::Type::Kind::Builtin && !floating &&
+                             element.builtin != BuiltinType::Bool &&
+                             element.builtin != BuiltinType::Label &&
+                             is_general_scalar(hir_, *entry.element);
+        const auto bits = element_bits * entry.lanes;
+        if ((!floating && !integer) || (bits != 64 && bits != 128)) return std::nullopt;
+        return VectorShape{bits, element_bits, static_cast<unsigned>(entry.lanes), floating};
+    }
+
+    std::optional<VectorShape> shape_of(mir::ValueId id) const { return vector_shape(value(id).type); }
+
+    // Whether `item` computes or reads a vector, other than through the
+    // memory, call, and PHI paths that every value takes.
+    bool vector_operation(const mir::ManagedValue& item) const {
+        using mir::ValueKind;
+        switch (item.kind) {
+        case ValueKind::Unary:
+        case ValueKind::Binary:
+        case ValueKind::Cast:
+        case ValueKind::Select:
+        case ValueKind::Splat:
+        case ValueKind::ExtractElement:
+        case ValueKind::InsertElement:
+        case ValueKind::Intrinsic:
+            return is_vector(hir_, item.type) ||
+                   std::any_of(item.operands.begin(), item.operands.end(),
+                               [&](mir::ValueId operand) { return is_vector(hir_, value(operand).type); });
+        default: return false;
+        }
+    }
+
     // Why the backend cannot hold a value of `type`, or empty.
     std::string_view unsupported_type(hir::TypeId type) const {
         if (is_void(hir_, type) || is_general_scalar(hir_, type) || wide_integer(type)) return {};
@@ -500,7 +555,14 @@ private:
             }
             return {};
         }
-        if (is_vector(hir_, type)) return "vector values";
+        if (is_vector(hir_, type)) {
+            if (!vector_shape(type)) {
+                return "vector values other than 64- and 128-bit vectors of two or more integer, "
+                       "f32, or f64 lanes";
+            }
+            if (!subtarget_.has_feature("simd")) return "vector values without the simd extension";
+            return {};
+        }
         if (is_aggregate(hir_, type)) {
             return hir::natural_size(hir_, type, target_) ? std::string_view{}
                                                           : "record and array values without a size";
@@ -557,7 +619,7 @@ private:
                                                    item.location));
                 continue;
             }
-            registers_[item.id.value] = is_floating(hir_, item.type)
+            registers_[item.id.value] = is_floating(hir_, item.type) || is_vector(hir_, item.type)
                                             ? new_floating(type_bits(hir_, item.type))
                                             : new_register(type_bits(hir_, item.type));
         }
@@ -827,6 +889,16 @@ private:
     // The register that holds ABI piece `piece` of a value with `parts`:
     // its bits shifted down to bit 0; the bits above them are unspecified.
     std::optional<Register> piece_of(const std::vector<Register>& parts, const ValuePiece& piece) {
+        // A vector travels whole, or as lanes of its pieces' width.
+        if (parts.size() == 1 && floating_register(parts.front()) && parts.front().mode.bits == 128) {
+            if (piece.value_bit_offset == 0 && piece.value_bits == 128) return parts.front();
+            const std::uint64_t bits = piece.value_bits;
+            if ((bits != 8 && bits != 16 && bits != 32 && bits != 64) || piece.value_bit_offset % bits != 0) {
+                return std::nullopt;
+            }
+            return compute(Opcode::VectorExtract, operation_bits(static_cast<unsigned>(bits)), {parts.front()},
+                           {piece.value_bit_offset / bits, bits});
+        }
         const auto chunk = piece.value_bit_offset / 64U;
         const auto inner = piece.value_bit_offset % 64U;
         if (chunk >= parts.size() || inner + piece.value_bits > 64U) return std::nullopt;
@@ -840,6 +912,28 @@ private:
     // its ABI pieces.
     void compose(const std::vector<Register>& targets,
                  const std::vector<std::pair<Register, const ValuePiece*>>& parts) {
+        // A vector from pieces: each the lane of its width at its offset.
+        if (targets.size() == 1 && floating_register(targets.front()) && targets.front().mode.bits == 128) {
+            auto current = new_floating(128);
+            define(Opcode::VectorMovi, current, {}, {0, 1});
+            for (std::size_t index = 0; index < parts.size(); ++index) {
+                const auto& [source, piece] = parts[index];
+                const std::uint64_t bits = piece->value_bits;
+                if ((bits != 8 && bits != 16 && bits != 32 && bits != 64) || piece->value_bit_offset % bits != 0) {
+                    unsupported(location_, "vectors in ABI pieces that are not lanes");
+                    return;
+                }
+                const auto next = index + 1 == parts.size() ? targets.front() : new_floating(128);
+                if (floating_register(source)) {
+                    define(Opcode::VectorInsertLane, next, {current, source},
+                           {piece->value_bit_offset / bits, 0, bits});
+                } else {
+                    define(Opcode::VectorInsert, next, {current, source}, {piece->value_bit_offset / bits, bits});
+                }
+                current = next;
+            }
+            return;
+        }
         for (std::size_t chunk = 0; chunk < targets.size(); ++chunk) {
             const auto to = targets[chunk];
             const auto width = operation_bits(to.mode.bits);
@@ -1408,6 +1502,22 @@ private:
     std::optional<mir::ValueId> folded_operand(const mir::ManagedValue& item) {
         using mir::BinaryOperation;
         if (!registers_[item.id.value]) return std::nullopt;
+        if (vector_operation(item)) {
+            // A product that mla or fmla adds, or mls or fmls subtracts: of
+            // integer lanes up to 32 bits, or of floating lanes where
+            // contraction is permitted.
+            const auto shape = vector_shape(item.type);
+            if (!shape || item.kind != mir::ValueKind::Binary ||
+                (shape->floating ? !floating_contraction(options_) : shape->element_bits > 32) ||
+                (item.binary != BinaryOperation::Add && item.binary != BinaryOperation::Subtract)) {
+                return std::nullopt;
+            }
+            for (const auto side : {item.operands[1], item.operands[0]}) {
+                if (side == item.operands[0] && item.binary == BinaryOperation::Subtract) break;
+                if (binary_is(side, BinaryOperation::Multiply) && foldable(side, item)) return side;
+            }
+            return std::nullopt;
+        }
         if (floating_operands(item)) {
             // A product that a fused multiply-add adds or subtracts, where
             // contraction is permitted.
@@ -1502,7 +1612,8 @@ private:
                 if (item.kind == mir::ValueKind::LifetimeEnd) continue;
             }
             if (fused_.contains(id.value) || folded_.contains(id.value) ||
-                load_extensions_.contains(id.value) || chained_.contains(id.value)) {
+                load_extensions_.contains(id.value) || chained_.contains(id.value) ||
+                reduced_.contains(id.value)) {
                 continue;
             }
             if (item.kind != mir::ValueKind::Phi && !pending_phi_copies_.empty()) {
@@ -1560,6 +1671,20 @@ private:
             lower_wide(item);
             return;
         }
+        if (const auto found = reductions_.find(item.id.value); found != reductions_.end()) {
+            lower_reduction(item, found->second);
+            return;
+        }
+        if (const auto found = any_lanes_.find(item.id.value); found != any_lanes_.end()) {
+            compare_zero(any_lane(found->second), 64);
+            define(Opcode::Cset, reg(item.id), {}, {static_cast<std::uint64_t>(Condition::Eq)})
+                .uses.push_back(flags_register());
+            return;
+        }
+        if (vector_operation(item)) {
+            lower_vector(item);
+            return;
+        }
         switch (item.kind) {
         case ValueKind::Parameter: lower_parameter(item); return;
         case ValueKind::ConstantInteger: constant(reg(item.id), item.integer); return;
@@ -1614,12 +1739,9 @@ private:
             load(item, reg(item.id), Address::in_slot({item.slot->value}), bytes);
             return;
         }
-        case ValueKind::Store: {
-            const auto data = item.operands.front();
-            store(zero_or_register(data), Address::in_slot({item.slot->value}),
-                  (bits_of(data) + 7U) / 8U, access_alignment(item, value(data).type));
+        case ValueKind::Store:
+            store_value(item, item.operands.front(), Address::in_slot({item.slot->value}));
             return;
-        }
         case ValueKind::PointerLoad: {
             const auto bytes = (bits_of(item.id) + 7U) / 8U;
             load(item, reg(item.id), address_of(item.operands.front(), bytes), bytes);
@@ -1627,16 +1749,15 @@ private:
         }
         case ValueKind::PointerStore: {
             const auto data = item.operands[1];
-            const auto bytes = (bits_of(data) + 7U) / 8U;
-            store(zero_or_register(data), address_of(item.operands[0], bytes), bytes,
-                  access_alignment(item, value(data).type));
+            store_value(item, data, address_of(item.operands[0], (bits_of(data) + 7U) / 8U));
             return;
         }
         case ValueKind::IndexedLoad: {
             const auto bytes = (bits_of(item.id) + 7U) / 8U;
-            load(item, reg(item.id),
-                 indexed_address(item.operands[0], item.operands[1],
-                                 storage_size(hir_, item.type, target_), bytes),
+            // A vector's lanes start at an element of the pointer.
+            const auto scale = is_vector(hir_, item.type) ? element_size(value(item.operands[0]))
+                                                           : storage_size(hir_, item.type, target_);
+            load(item, reg(item.id), indexed_address(item.operands[0], item.operands[1], scale, bytes),
                  bytes);
             return;
         }
@@ -1654,7 +1775,7 @@ private:
             if (loads) {
                 load(item, reg(item.id), address, bytes);
             } else {
-                store(zero_or_register(data), address, bytes, access_alignment(item, value(data).type));
+                store_value(item, data, address);
             }
             return;
         }
@@ -1663,7 +1784,7 @@ private:
         case ValueKind::VariadicState: lower_variadic_state(item); return;
         case ValueKind::Splat:
         case ValueKind::ExtractElement:
-        case ValueKind::InsertElement: unsupported(item.location, "vector values"); return;
+        case ValueKind::InsertElement: lower_vector(item); return;
         case ValueKind::DynamicStackSave:
         case ValueKind::DynamicAlloca:
         case ValueKind::DynamicStackRestore:
@@ -2017,9 +2138,13 @@ private:
                                      offset_alignment(offset), offset_alignment(stack_offset)}));
                 continue;
             }
-            const auto bits = piece.value_bits > 32 ? 64U : 32U;
+            const auto bits = piece.value_bits > 64 ? 128U : piece.value_bits > 32 ? 64U : 32U;
             const auto aligned =
                 std::min(result_.function.stack_slots[slot.value].alignment, offset_alignment(offset));
+            if (bits == 128 && !floating_piece(piece, aligned)) {
+                unsupported(item.location, "record pieces wider than 64 bits below their alignment");
+                return;
+            }
             // A whole s or d view is stored from its register.
             if (floating_piece(piece, aligned)) {
                 const auto part = new_floating(bits);
@@ -2040,7 +2165,7 @@ private:
         if (piece.location.kind != LocationKind::Register) return false;
         const auto physical = physical_register(piece.location.reg);
         return physical && vector_register(*physical) &&
-               (piece.value_bits == 32 || piece.value_bits == 64) &&
+               (piece.value_bits == 32 || piece.value_bits == 64 || piece.value_bits == 128) &&
                alignment >= piece.value_bits / 8U;
     }
 
@@ -2049,6 +2174,10 @@ private:
     // general register.
     Register load_transported(const Address& address, const ValuePiece& piece,
                               unsigned alignment) {
+        if (piece.value_bits > 64 && !floating_piece(piece, alignment)) {
+            unsupported(location_, "record pieces wider than 64 bits below their alignment");
+            return new_register(64);
+        }
         if (!floating_piece(piece, alignment)) return load_piece(address, piece.value_bits, alignment);
         const auto to = new_floating(piece.value_bits);
         load_bytes(to, address, piece.value_bits / 8U, false, false);
@@ -2281,8 +2410,87 @@ private:
         return item.memory_alignment != 0 ? item.memory_alignment : alignment;
     }
 
+    // The proven alignment of a vector access: its slot's or object's, or
+    // through a pointer that of the pointer's element type, as the lanes of
+    // a vectorized loop keep their elements' alignment.
+    unsigned vector_alignment(const mir::ManagedValue& item) const {
+        if (item.slot || item.object) {
+            return access_alignment(item, item.kind == mir::ValueKind::Store ||
+                                                  item.kind == mir::ValueKind::GlobalStore
+                                              ? value(item.operands.front()).type
+                                              : item.type);
+        }
+        if (item.memory_alignment != 0) return item.memory_alignment;
+        const auto& pointer = hir_.type(value(item.operands.front()).type);
+        return pointer.pointee ? static_cast<unsigned>(
+                                     hir::natural_alignment(hir_, *pointer.pointee, target_).value_or(1))
+                               : 1U;
+    }
+
+    // An address in one register.
+    Register address_register(const Address& address) {
+        if (address.kind == Address::Kind::Slot) {
+            return slot_address(address.slot, static_cast<std::int32_t>(address.offset));
+        }
+        if (address.kind == Address::Kind::Base && address.offset != 0) {
+            const auto sum = new_register(64);
+            add_offset(sum, address.base, address.offset);
+            return sum;
+        }
+        return advanced(address, 0, 16).base;
+    }
+
+    // A vector access below its natural alignment (-mstrict-align): ld1 or
+    // st1 of its bytes, which need no alignment and leave the lanes in
+    // little-endian order.
+    void load_vector_split(Register to, const Address& address, const VectorShape& shape,
+                           bool is_volatile) {
+        const auto base = address_register(address);
+        auto instruction = target(Opcode::VectorLd1);
+        instruction.operands = {register_operand(base), immediate_operand(shape.bytes())};
+        instruction.uses = {base};
+        instruction.defs = {to};
+        instruction.may_load = true;
+        instruction.has_side_effects = is_volatile;
+        emit(std::move(instruction));
+    }
+
+    void store_vector(Register data, const Address& address, const VectorShape& shape,
+                      unsigned alignment) {
+        const auto bytes = shape.bits / 8U;
+        if (!resolved_bool(options_, "m.strict-align") || alignment >= bytes) {
+            store(data, address, bytes);
+            return;
+        }
+        const auto base = address_register(address);
+        auto instruction = target(Opcode::VectorSt1);
+        instruction.operands = {register_operand(data), register_operand(base), immediate_operand(shape.bytes())};
+        instruction.uses = {data, base};
+        instruction.may_store = true;
+        instruction.has_side_effects = true;
+        emit(std::move(instruction));
+    }
+
+    // Stores the value `data` of `item`, a store, at `address`.
+    void store_value(const mir::ManagedValue& item, mir::ValueId data, const Address& address) {
+        const auto bytes = (bits_of(data) + 7U) / 8U;
+        if (const auto shape = shape_of(data)) {
+            store_vector(reg(data), address, *shape, vector_alignment(item));
+            return;
+        }
+        store(zero_or_register(data), address, bytes, access_alignment(item, value(data).type));
+    }
+
     void load(const mir::ManagedValue& item, Register to, const Address& address,
               unsigned bytes) {
+        if (const auto shape = vector_shape(item.type)) {
+            if (resolved_bool(options_, "m.strict-align") && vector_alignment(item) < bytes) {
+                load_vector_split(to, address, *shape, item.is_volatile_access);
+                return;
+            }
+            load_bytes(to, address, bytes, false, item.is_volatile_access);
+            return;
+        }
         auto is_signed = is_signed_integer(hir_, item.type);
         // A load that its only use extends defines the extension.
         if (const auto found = extended_loads_.find(item.id.value); found != extended_loads_.end()) {
@@ -2314,7 +2522,8 @@ private:
         const auto opcode = bytes == 1   ? (is_signed ? Opcode::LoadS8 : Opcode::LoadU8)
                             : bytes == 2 ? (is_signed ? Opcode::LoadS16 : Opcode::LoadU16)
                             : bytes == 4 ? (is_signed && to.mode.bits > 32 ? Opcode::LoadS32 : Opcode::Load32)
-                                         : Opcode::Load64;
+                            : bytes == 16 ? Opcode::Load128
+                                          : Opcode::Load64;
         auto instruction = target(opcode);
         append_address(instruction, address);
         instruction.defs.push_back(to);
@@ -2337,7 +2546,8 @@ private:
         const auto opcode = bytes == 1   ? Opcode::Store8
                             : bytes == 2 ? Opcode::Store16
                             : bytes == 4 ? Opcode::Store32
-                                         : Opcode::Store64;
+                            : bytes == 16 ? Opcode::Store128
+                                          : Opcode::Store64;
         auto instruction = target(opcode);
         instruction.operands.push_back(register_operand(data));
         if (!is_zero_register(data)) instruction.uses.push_back(data);
@@ -3090,6 +3300,782 @@ private:
         define(opcode, to, {reg(left), reg(right)});
     }
 
+    // --- Vectors ---
+
+    Register new_vector(const VectorShape& shape) { return new_floating(shape.bits); }
+
+    // The scalar constant that splat `id` repeats in every lane, if any.
+    std::optional<std::uint64_t> splat_constant(mir::ValueId id) const {
+        const auto& source = value(id);
+        if (source.kind != mir::ValueKind::Splat) return std::nullopt;
+        const auto& scalar = value(source.operands.front());
+        if (scalar.kind != mir::ValueKind::ConstantInteger &&
+            scalar.kind != mir::ValueKind::ConstantFloating) {
+            return std::nullopt;
+        }
+        return scalar.integer;
+    }
+
+    // Whether `id` repeats +0.0 or -0.0 in every lane of `shape`.
+    bool floating_zero_splat(mir::ValueId id, const VectorShape& shape) const {
+        const auto known = splat_constant(id);
+        return known && (*known & low_mask(shape.element_bits - 1U)) == 0;
+    }
+
+    // A vector of `shape` whose every lane holds the low element bits of
+    // `bits_value`: movi of 0, all ones, or a byte, halfword, or word of up
+    // to 8 bits; fmov of an 8-bit floating immediate; otherwise dup of a
+    // general register.
+    void vector_constant(Register to, const VectorShape& shape, std::uint64_t bits_value) {
+        const auto all = low_mask(shape.element_bits);
+        bits_value &= all;
+        if (bits_value == 0 || bits_value == all) {
+            define(Opcode::VectorMovi, to, {}, {bits_value == 0 ? 0U : 0xffU, shape.bytes()});
+            return;
+        }
+        if (shape.element_bits <= 32 && bits_value <= 0xffU) {
+            define(Opcode::VectorMovi, to, {}, {bits_value, shape.arrangement()});
+            return;
+        }
+        if (shape.floating) {
+            const double number =
+                shape.element_bits == 32
+                    ? static_cast<double>(std::bit_cast<float>(static_cast<std::uint32_t>(bits_value)))
+                    : std::bit_cast<double>(bits_value);
+            if (encoders::fp8(number)) {
+                define(Opcode::VectorFmov, to, {}, {bits_value, shape.arrangement()});
+                return;
+            }
+        }
+        define(Opcode::VectorDup, to, {constant(shape.element_bits > 32 ? 64 : 32, bits_value)},
+               {shape.arrangement()});
+    }
+
+    void lower_vector(const mir::ManagedValue& item) {
+        using mir::ValueKind;
+        switch (item.kind) {
+        case ValueKind::Splat: lower_splat(item); return;
+        case ValueKind::ExtractElement: lower_extract(item); return;
+        case ValueKind::InsertElement: lower_insert(item); return;
+        case ValueKind::Unary: lower_vector_unary(item); return;
+        case ValueKind::Binary: lower_vector_binary(item); return;
+        case ValueKind::Cast: lower_vector_cast(item); return;
+        case ValueKind::Select: lower_vector_select(item); return;
+        case ValueKind::Intrinsic: lower_vector_intrinsic(item); return;
+        default: unsupported(item.location, "this vector operation"); return;
+        }
+    }
+
+    void lower_splat(const mir::ManagedValue& item) {
+        const auto shape = *shape_of(item.id);
+        const auto to = reg(item.id);
+        const auto scalar = item.operands.front();
+        const auto& source = value(scalar);
+        if (source.kind == mir::ValueKind::ConstantInteger ||
+            source.kind == mir::ValueKind::ConstantFloating) {
+            vector_constant(to, shape, source.integer);
+            return;
+        }
+        if (shape.floating) {
+            define(Opcode::VectorDupLane, to, {reg(scalar)}, {0, shape.arrangement()});
+            return;
+        }
+        define(Opcode::VectorDup, to, {general(reg(scalar))}, {shape.arrangement()});
+    }
+
+    // The 64-bit index of a lane that a variable selects.
+    Register lane_index(mir::ValueId id) { return extend(reg(id), bits_of(id), false, 64); }
+
+    // A frame slot that holds the bytes of `vector`, of `shape`, for an access
+    // of a lane that a variable selects, and the slot's address.
+    std::pair<machine::StackSlotId, Register> spilled_vector(Register vector, const VectorShape& shape,
+                                                             SourceLocation location) {
+        const auto slot = temporary_slot(shape.bits / 8U, 16, "$vector.lanes", location);
+        store(vector, Address::in_slot(slot), shape.bits / 8U);
+        return {slot, slot_address(slot, 0)};
+    }
+
+    void lower_extract(const mir::ManagedValue& item) {
+        const auto shape = *shape_of(item.operands[0]);
+        const auto to = reg(item.id);
+        const auto vector = reg(item.operands[0]);
+        if (const auto lane = constant_of(item.operands[1]); lane && *lane < shape.lanes) {
+            // Lane 0 of a floating vector is its s or d view.
+            if (shape.floating && *lane == 0) {
+                copy(to, vector);
+            } else {
+                define(shape.floating ? Opcode::VectorExtractLane : Opcode::VectorExtract, to, {vector},
+                       {*lane, shape.element_bits});
+            }
+            return;
+        }
+        const auto bytes = shape.element_bits / 8U;
+        const auto [slot, base] = spilled_vector(vector, shape, item.location);
+        load_bytes(to, Address::indexed(base, lane_index(item.operands[1]),
+                                        static_cast<unsigned>(std::countr_zero(bytes))),
+                   bytes, false, false);
+    }
+
+    void lower_insert(const mir::ManagedValue& item) {
+        const auto shape = *shape_of(item.id);
+        const auto to = reg(item.id);
+        const auto vector = reg(item.operands[0]);
+        const auto scalar = item.operands[2];
+        if (const auto lane = constant_of(item.operands[1]); lane && *lane < shape.lanes) {
+            if (shape.floating) {
+                define(Opcode::VectorInsertLane, to, {vector, reg(scalar)}, {*lane, 0, shape.element_bits});
+            } else {
+                define(Opcode::VectorInsert, to, {vector, zero_or_register(scalar)},
+                       {*lane, shape.element_bits});
+            }
+            return;
+        }
+        const auto bytes = shape.element_bits / 8U;
+        const auto [slot, base] = spilled_vector(vector, shape, item.location);
+        store(shape.floating ? reg(scalar) : zero_or_register(scalar),
+              Address::indexed(base, lane_index(item.operands[1]),
+                               static_cast<unsigned>(std::countr_zero(bytes))),
+              bytes);
+        load_bytes(to, Address::in_slot(slot), shape.bits / 8U, false, false);
+    }
+
+    void lower_vector_unary(const mir::ManagedValue& item) {
+        const auto shape = *shape_of(item.operands[0]);
+        const auto from = reg(item.operands[0]);
+        const auto to = reg(item.id);
+        switch (item.unary) {
+        case mir::UnaryOperation::Negate:
+            define(shape.floating ? Opcode::VectorFneg : Opcode::VectorNeg, to, {from}, {shape.arrangement()});
+            return;
+        case mir::UnaryOperation::BitNot: define(Opcode::VectorNot, to, {from}, {shape.bytes()}); return;
+        case mir::UnaryOperation::IsZero:
+            // A lane's truth is its comparison with zero, a mask of the
+            // operand's width.
+            if (!shape_of(item.id) || shape_of(item.id)->bits != shape.bits) {
+                unsupported(item.location, "vector truth values of another width than their operand");
+                return;
+            }
+            define(shape.floating ? Opcode::VectorFcmeqZero : Opcode::VectorCmeqZero, to, {from},
+                   {shape.arrangement()});
+            return;
+        }
+    }
+
+    // The value that `id`, an exclusive or with the sign bit of every lane,
+    // flips: MIR orders unsigned lanes as signed ones that way.
+    std::optional<mir::ValueId> unbiased(mir::ValueId id, unsigned element_bits) const {
+        const auto& item = value(id);
+        if (item.kind != mir::ValueKind::Binary || item.binary != mir::BinaryOperation::BitXor) {
+            return std::nullopt;
+        }
+        const auto sign = std::uint64_t{1} << (element_bits - 1U);
+        for (const auto& [bias, other] : {std::pair{item.operands[1], item.operands[0]},
+                                          std::pair{item.operands[0], item.operands[1]}}) {
+            const auto known = splat_constant(bias);
+            if (known && (*known & low_mask(element_bits)) == sign && held(other)) return other;
+        }
+        return std::nullopt;
+    }
+
+    // A comparison into a mask: lanes of all ones where it holds.
+    void lower_vector_comparison(const mir::ManagedValue& item, const VectorShape& shape) {
+        using mir::BinaryOperation;
+        auto left = item.operands[0];
+        auto right = item.operands[1];
+        auto operation = item.binary;
+        const auto to = reg(item.id);
+        const auto arrangement = shape.arrangement();
+        // Signed orders of operands that both flip their sign bits are
+        // unsigned orders of what they flip (-fmachine-combine).
+        if (!shape.floating && options_.machine_combine) {
+            const auto a = unbiased(left, shape.element_bits);
+            const auto b = unbiased(right, shape.element_bits);
+            if (a && b) {
+                switch (operation) {
+                case BinaryOperation::SignedLess: operation = BinaryOperation::UnsignedLess; break;
+                case BinaryOperation::SignedLessEqual: operation = BinaryOperation::UnsignedLessEqual; break;
+                case BinaryOperation::SignedGreater: operation = BinaryOperation::UnsignedGreater; break;
+                case BinaryOperation::SignedGreaterEqual:
+                    operation = BinaryOperation::UnsignedGreaterEqual;
+                    break;
+                default: break;
+                }
+                if (operation != item.binary) {
+                    left = *a;
+                    right = *b;
+                }
+            }
+        }
+        const auto zero = [&](mir::ValueId id) {
+            if (shape.floating) return floating_zero_splat(id, shape);
+            const auto known = splat_constant(id);
+            return known && (*known & low_mask(shape.element_bits)) == 0;
+        };
+        // A comparison with zero on the left holds as the swapped one.
+        if (zero(left) && !zero(right)) {
+            std::swap(left, right);
+            switch (operation) {
+            case BinaryOperation::SignedLess: operation = BinaryOperation::SignedGreater; break;
+            case BinaryOperation::SignedLessEqual: operation = BinaryOperation::SignedGreaterEqual; break;
+            case BinaryOperation::SignedGreater: operation = BinaryOperation::SignedLess; break;
+            case BinaryOperation::SignedGreaterEqual: operation = BinaryOperation::SignedLessEqual; break;
+            case BinaryOperation::UnsignedLess: operation = BinaryOperation::UnsignedGreater; break;
+            case BinaryOperation::UnsignedLessEqual: operation = BinaryOperation::UnsignedGreaterEqual; break;
+            case BinaryOperation::UnsignedGreater: operation = BinaryOperation::UnsignedLess; break;
+            case BinaryOperation::UnsignedGreaterEqual: operation = BinaryOperation::UnsignedLessEqual; break;
+            default: break;
+            }
+        }
+        const bool against_zero = zero(right);
+        const auto emit_into = [&](Register target, Opcode with_zero, Opcode registers, mir::ValueId a,
+                                   mir::ValueId b) {
+            if (against_zero && a == left) {
+                define(with_zero, target, {reg(a)}, {arrangement});
+            } else {
+                define(registers, target, {reg(a), reg(b)}, {arrangement});
+            }
+        };
+        const bool floating = shape.floating;
+        switch (operation) {
+        case BinaryOperation::Equal:
+        case BinaryOperation::NotEqual: {
+            // Integer lanes that differ from zero are those cmtst finds bits
+            // in, of an and's operands (-fmachine-combine) or of the lane.
+            if (operation == BinaryOperation::NotEqual && against_zero && !floating) {
+                auto tested = std::pair{left, left};
+                if (options_.machine_combine && binary_is(left, BinaryOperation::BitAnd) &&
+                    held(value(left).operands[0]) && held(value(left).operands[1])) {
+                    tested = {value(left).operands[0], value(left).operands[1]};
+                }
+                define(Opcode::VectorCmtst, to, {reg(tested.first), reg(tested.second)}, {arrangement});
+                return;
+            }
+            const auto equal = operation == BinaryOperation::Equal ? to : new_vector(shape);
+            emit_into(equal, floating ? Opcode::VectorFcmeqZero : Opcode::VectorCmeqZero,
+                      floating ? Opcode::VectorFcmeq : Opcode::VectorCmeq, left, right);
+            if (operation == BinaryOperation::NotEqual) define(Opcode::VectorNot, to, {equal}, {shape.bytes()});
+            return;
+        }
+        // a < b is b > a, a <= b is b >= a; with zero, the zero forms.
+        case BinaryOperation::SignedLess:
+            if (against_zero) {
+                define(floating ? Opcode::VectorFcmltZero : Opcode::VectorCmltZero, to, {reg(left)},
+                       {arrangement});
+            } else {
+                define(floating ? Opcode::VectorFcmgt : Opcode::VectorCmgt, to, {reg(right), reg(left)},
+                       {arrangement});
+            }
+            return;
+        case BinaryOperation::SignedLessEqual:
+            if (against_zero) {
+                define(floating ? Opcode::VectorFcmleZero : Opcode::VectorCmleZero, to, {reg(left)},
+                       {arrangement});
+            } else {
+                define(floating ? Opcode::VectorFcmge : Opcode::VectorCmge, to, {reg(right), reg(left)},
+                       {arrangement});
+            }
+            return;
+        case BinaryOperation::SignedGreater:
+            emit_into(to, floating ? Opcode::VectorFcmgtZero : Opcode::VectorCmgtZero,
+                      floating ? Opcode::VectorFcmgt : Opcode::VectorCmgt, left, right);
+            return;
+        case BinaryOperation::SignedGreaterEqual:
+            emit_into(to, floating ? Opcode::VectorFcmgeZero : Opcode::VectorCmgeZero,
+                      floating ? Opcode::VectorFcmge : Opcode::VectorCmge, left, right);
+            return;
+        default: break;
+        }
+        if (floating) {
+            unsupported(item.location, "this floating vector comparison");
+            return;
+        }
+        switch (operation) {
+        case BinaryOperation::UnsignedLess:
+            define(Opcode::VectorCmhi, to, {reg(right), reg(left)}, {arrangement});
+            return;
+        case BinaryOperation::UnsignedLessEqual:
+            define(Opcode::VectorCmhs, to, {reg(right), reg(left)}, {arrangement});
+            return;
+        case BinaryOperation::UnsignedGreater:
+            define(Opcode::VectorCmhi, to, {reg(left), reg(right)}, {arrangement});
+            return;
+        case BinaryOperation::UnsignedGreaterEqual:
+            define(Opcode::VectorCmhs, to, {reg(left), reg(right)}, {arrangement});
+            return;
+        default: unsupported(item.location, "this vector comparison"); return;
+        }
+    }
+
+    // An integer operation that A64 has no lane-wise instruction for, a
+    // lane at a time in general registers: umov, the scalar operation, ins.
+    void lanewise(const mir::ManagedValue& item, const VectorShape& shape) {
+        using mir::BinaryOperation;
+        const auto bits = shape.element_bits;
+        const auto width = operation_bits(bits);
+        const bool is_signed = item.binary == BinaryOperation::SignedDivide ||
+                               item.binary == BinaryOperation::SignedRemainder;
+        auto current = reg(item.operands[0]);
+        for (unsigned lane = 0; lane < shape.lanes; ++lane) {
+            const auto a = compute(Opcode::VectorExtract, width, {reg(item.operands[0])}, {lane, bits});
+            const auto b = compute(Opcode::VectorExtract, width, {reg(item.operands[1])}, {lane, bits});
+            Register result;
+            switch (item.binary) {
+            case BinaryOperation::Multiply: result = compute(Opcode::Mul, width, {a, b}); break;
+            case BinaryOperation::SignedDivide:
+            case BinaryOperation::UnsignedDivide:
+            case BinaryOperation::SignedRemainder:
+            case BinaryOperation::UnsignedRemainder: {
+                const auto dividend = extend(a, bits, is_signed);
+                const auto divisor = extend(b, bits, is_signed);
+                const auto quotient = compute(is_signed ? Opcode::Sdiv : Opcode::Udiv, width, {dividend, divisor});
+                result = item.binary == BinaryOperation::SignedDivide ||
+                                 item.binary == BinaryOperation::UnsignedDivide
+                             ? quotient
+                             : compute(Opcode::Msub, width, {quotient, divisor, dividend});
+                break;
+            }
+            default: unsupported(item.location, "this vector operation"); return;
+            }
+            const auto next = lane + 1 == shape.lanes ? reg(item.id) : new_vector(shape);
+            define(Opcode::VectorInsert, next, {current, result}, {lane, bits});
+            current = next;
+        }
+    }
+
+    void lower_vector_binary(const mir::ManagedValue& item) {
+        using mir::BinaryOperation;
+        const auto shape = *shape_of(item.operands[0]);
+        if (comparison_condition(item.binary)) {
+            if (!shape_of(item.id) || shape_of(item.id)->bits != shape.bits) {
+                unsupported(item.location, "vector comparisons into masks of another width");
+                return;
+            }
+            lower_vector_comparison(item, shape);
+            return;
+        }
+        const auto to = reg(item.id);
+        const auto left = item.operands[0];
+        const auto right = item.operands[1];
+        const auto arrangement = shape.arrangement();
+        const auto two = [&](Opcode opcode) { define(opcode, to, {reg(left), reg(right)}, {arrangement}); };
+        // Integer lanes that add, or, or exclusive-or zero, or subtract it,
+        // keep their value (-fmachine-combine), as a peeled reduction's
+        // first step does.
+        if (!shape.floating && options_.machine_combine) {
+            const auto zero = [&](mir::ValueId id) {
+                const auto known = splat_constant(id);
+                return known && (*known & low_mask(shape.element_bits)) == 0;
+            };
+            const bool keeps = item.binary == BinaryOperation::Add || item.binary == BinaryOperation::BitOr ||
+                               item.binary == BinaryOperation::BitXor;
+            if ((keeps || item.binary == BinaryOperation::Subtract) && zero(right)) {
+                copy(to, reg(left));
+                return;
+            }
+            if (keeps && zero(left)) {
+                copy(to, reg(right));
+                return;
+            }
+        }
+        if (item.binary == BinaryOperation::BitAnd || item.binary == BinaryOperation::BitOr ||
+            item.binary == BinaryOperation::BitXor) {
+            // A complement that bic or orn applies (-fmachine-combine).
+            if (options_.machine_combine && item.binary != BinaryOperation::BitXor) {
+                for (const auto& [inverted, other] : {std::pair{right, left}, std::pair{left, right}}) {
+                    if (!unary_is(inverted, mir::UnaryOperation::BitNot) ||
+                        !held(value(inverted).operands[0])) {
+                        continue;
+                    }
+                    define(item.binary == BinaryOperation::BitAnd ? Opcode::VectorBic : Opcode::VectorOrn, to,
+                           {reg(other), reg(value(inverted).operands[0])}, {shape.bytes()});
+                    return;
+                }
+            }
+            define(item.binary == BinaryOperation::BitAnd  ? Opcode::VectorAnd
+                   : item.binary == BinaryOperation::BitOr ? Opcode::VectorOrr
+                                                           : Opcode::VectorEor,
+                   to, {reg(left), reg(right)}, {shape.bytes()});
+            return;
+        }
+        if (shape.floating) {
+            // A product that fmla adds or fmls subtracts, rounding once.
+            for (const auto side : {right, left}) {
+                if (!folded_.contains(side.value)) continue;
+                const auto& product = value(side);
+                const auto other = side == right ? left : right;
+                define(item.binary == BinaryOperation::Add ? Opcode::VectorFmla : Opcode::VectorFmls, to,
+                       {reg(other), reg(product.operands[0]), reg(product.operands[1])}, {arrangement});
+                return;
+            }
+            switch (item.binary) {
+            case BinaryOperation::Add: two(Opcode::VectorFadd); return;
+            case BinaryOperation::Subtract: two(Opcode::VectorFsub); return;
+            case BinaryOperation::Multiply: two(Opcode::VectorFmul); return;
+            case BinaryOperation::SignedDivide: two(Opcode::VectorFdiv); return;
+            default: unsupported(item.location, "this floating vector operation"); return;
+            }
+        }
+        for (const auto side : {right, left}) {
+            if (!folded_.contains(side.value)) continue;
+            const auto& product = value(side);
+            const auto other = side == right ? left : right;
+            define(item.binary == BinaryOperation::Add ? Opcode::VectorMla : Opcode::VectorMls, to,
+                   {reg(other), reg(product.operands[0]), reg(product.operands[1])}, {arrangement});
+            return;
+        }
+        switch (item.binary) {
+        case BinaryOperation::Add: two(Opcode::VectorAdd); return;
+        case BinaryOperation::Subtract: two(Opcode::VectorSub); return;
+        case BinaryOperation::Multiply:
+            if (shape.element_bits <= 32) {
+                two(Opcode::VectorMul);
+            } else {
+                lanewise(item, shape);
+            }
+            return;
+        case BinaryOperation::SignedDivide:
+        case BinaryOperation::UnsignedDivide:
+        case BinaryOperation::SignedRemainder:
+        case BinaryOperation::UnsignedRemainder: lanewise(item, shape); return;
+        case BinaryOperation::ShiftLeft:
+        case BinaryOperation::ShiftRightLogical:
+        case BinaryOperation::ShiftRightArithmetic: {
+            const bool left_shift = item.binary == BinaryOperation::ShiftLeft;
+            const bool arithmetic = item.binary == BinaryOperation::ShiftRightArithmetic;
+            const auto bits = shape.element_bits;
+            // A shift of every lane by one constant in range takes it as an
+            // immediate; another amount shifts by the lanes of a register,
+            // ushl and sshl shifting right by negative ones.
+            if (const auto known = splat_constant(right)) {
+                const auto amount = *known & low_mask(bits);
+                if (amount == 0) {
+                    copy(to, reg(left));
+                    return;
+                }
+                if (amount < bits || (!left_shift && amount == bits)) {
+                    define(left_shift ? Opcode::VectorShl : arithmetic ? Opcode::VectorSshr : Opcode::VectorUshr,
+                           to, {reg(left)}, {amount, arrangement});
+                    return;
+                }
+            }
+            auto amounts = reg(right);
+            if (!left_shift) amounts = compute_floating(Opcode::VectorNeg, shape.bits, {amounts}, {arrangement});
+            define(arithmetic ? Opcode::VectorSshl : Opcode::VectorUshl, to, {reg(left), amounts}, {arrangement});
+            return;
+        }
+        default: unsupported(item.location, "this integer vector operation"); return;
+        }
+    }
+
+    void lower_vector_cast(const mir::ManagedValue& item) {
+        using mir::CastOperation;
+        const auto operand = item.operands.front();
+        const auto from = reg(operand);
+        const auto to = reg(item.id);
+        // The bits of a vector of the same width, or of a 64-bit scalar.
+        if (item.cast == CastOperation::Reinterpret && bits_of(operand) == bits_of(item.id)) {
+            move(to, from);
+            return;
+        }
+        const auto source = shape_of(operand);
+        const auto target = shape_of(item.id);
+        if (!source || !target || source->lanes != target->lanes) {
+            unsupported(item.location, "conversions between vectors and other types");
+            return;
+        }
+        // A conversion between lanes of one width; an integer lane that
+        // conversion to a wider float extends first; a wider float than the
+        // integer it converts to, narrowed after.
+        const auto same = [&](Opcode opcode) { define(opcode, to, {from}, {target->arrangement()}); };
+        const bool widens = source->bits == 64 && target->bits == 128 &&
+                            target->element_bits == 2 * source->element_bits;
+        const bool narrows = source->bits == 128 && target->bits == 64 &&
+                             source->element_bits == 2 * target->element_bits;
+        switch (item.cast) {
+        case CastOperation::ZeroExtend:
+        case CastOperation::SignExtend:
+            if (!widens) break;
+            same(item.cast == CastOperation::ZeroExtend ? Opcode::VectorUxtl : Opcode::VectorSxtl);
+            return;
+        case CastOperation::Truncate:
+            if (!narrows) break;
+            same(Opcode::VectorXtn);
+            return;
+        case CastOperation::FloatExtend:
+            if (!widens) break;
+            same(Opcode::VectorFcvtl);
+            return;
+        case CastOperation::FloatTruncate:
+            if (!narrows) break;
+            same(Opcode::VectorFcvtn);
+            return;
+        case CastOperation::SignedIntegerToFloat:
+        case CastOperation::UnsignedIntegerToFloat: {
+            const bool is_signed = item.cast == CastOperation::SignedIntegerToFloat;
+            const auto convert = is_signed ? Opcode::VectorScvtf : Opcode::VectorUcvtf;
+            if (source->element_bits == target->element_bits) {
+                same(convert);
+                return;
+            }
+            // Extended first, each lane converts exactly from the wider
+            // integer.
+            if (!widens) break;
+            const auto extended = compute_floating(is_signed ? Opcode::VectorSxtl : Opcode::VectorUxtl, 128,
+                                                   {from}, {target->arrangement()});
+            define(convert, to, {extended}, {target->arrangement()});
+            return;
+        }
+        case CastOperation::FloatToSignedInteger:
+        case CastOperation::FloatToUnsignedInteger: {
+            const auto convert = item.cast == CastOperation::FloatToSignedInteger ? Opcode::VectorFcvtzs
+                                                                                  : Opcode::VectorFcvtzu;
+            if (source->element_bits == target->element_bits) {
+                same(convert);
+                return;
+            }
+            // Out of range the result is undefined, so a narrower integer
+            // is the truncation of the wider conversion; a wider one
+            // converts the exactly widened float.
+            if (narrows) {
+                const auto wide = compute_floating(convert, 128, {from}, {source->arrangement()});
+                define(Opcode::VectorXtn, to, {wide}, {target->arrangement()});
+                return;
+            }
+            if (!widens) break;
+            const auto wide = compute_floating(Opcode::VectorFcvtl, 128, {from}, {target->arrangement()});
+            define(convert, to, {wide}, {target->arrangement()});
+            return;
+        }
+        default: break;
+        }
+        unsupported(item.location, "this vector conversion");
+    }
+
+    void lower_vector_select(const mir::ManagedValue& item) {
+        const auto shape = *shape_of(item.id);
+        const auto condition = item.operands[0];
+        Register mask;
+        if (const auto lanes = shape_of(condition)) {
+            if (lanes->bits != shape.bits) {
+                unsupported(item.location, "vector selects by masks of another width");
+                return;
+            }
+            mask = reg(condition);
+        } else {
+            // A scalar condition chooses whole vectors: its csetm in every
+            // lane.
+            const auto holds = set_flags(condition);
+            const auto all = new_register(64);
+            define(Opcode::Csetm, all, {}, {static_cast<std::uint64_t>(holds)}).uses.push_back(flags_register());
+            mask = compute_floating(Opcode::VectorDup, 128, {all}, {7});
+        }
+        define(Opcode::VectorSelect, reg(item.id), {mask, reg(item.operands[1]), reg(item.operands[2])},
+               {shape.bytes()});
+    }
+
+    void lower_vector_intrinsic(const mir::ManagedValue& item) {
+        using mir::IntrinsicOperation;
+        const auto shape = shape_of(item.id);
+        switch (item.intrinsic) {
+        case IntrinsicOperation::Expect: copy(reg(item.id), reg(item.operands.front())); return;
+        case IntrinsicOperation::Sqrt:
+        case IntrinsicOperation::Fabs:
+            if (!shape || !shape->floating) break;
+            define(item.intrinsic == IntrinsicOperation::Sqrt ? Opcode::VectorFsqrt : Opcode::VectorFabs,
+                   reg(item.id), {reg(item.operands.front())}, {shape->arrangement()});
+            return;
+        case IntrinsicOperation::Copysign: {
+            if (!shape || !shape->floating) break;
+            // x's lanes with the sign bits of y's.
+            const auto signs = new_vector(*shape);
+            vector_constant(signs, *shape, std::uint64_t{1} << (shape->element_bits - 1U));
+            define(Opcode::VectorSelect, reg(item.id), {signs, reg(item.operands[1]), reg(item.operands[0])},
+                   {shape->bytes()});
+            return;
+        }
+        default: break;
+        }
+        unsupported(item.location, "this intrinsic on vectors");
+    }
+
+    // --- Horizontal reductions ---
+
+    // A sum of every lane of a vector, plus `initial` where the chain has
+    // one, which its last addition computes.
+    struct Reduction {
+        mir::ValueId vector;
+        std::optional<mir::ValueId> initial;
+    };
+
+    // The extract of a lane of `vector` (or of any vector, when unset) that
+    // only `block` reads once, and its lane.
+    std::optional<std::pair<mir::ValueId, unsigned>> lane_extract(mir::ValueId id, std::uint32_t block,
+                                                                 std::optional<mir::ValueId> vector) {
+        const auto& item = value(id);
+        if (item.kind != mir::ValueKind::ExtractElement || uses_[id.value] != 1 || block_of(id) != block ||
+            (vector && item.operands[0] != *vector) || !shape_of(item.operands[0])) {
+            return std::nullopt;
+        }
+        const auto lane = constant_of(item.operands[1]);
+        if (!lane || *lane >= shape_of(item.operands[0])->lanes) return std::nullopt;
+        return std::pair{item.operands[0], static_cast<unsigned>(*lane)};
+    }
+
+    // The chain of `operation` that ends at `root` and combines one extract
+    // of every lane of one vector, and what else it combines; the chain's
+    // operations other than the root and its extracts are `members`.
+    std::optional<Reduction> lane_chain(mir::ValueId root, mir::BinaryOperation operation,
+                                        std::vector<mir::ValueId>& members) {
+        const auto block = block_of(root);
+        if (!block) return std::nullopt;
+        std::optional<mir::ValueId> vector;
+        std::vector<bool> seen;
+        unsigned count = 0;
+        const auto take = [&](mir::ValueId id) {
+            const auto extract = lane_extract(id, *block, vector);
+            if (!extract) return false;
+            if (!vector) {
+                vector = extract->first;
+                seen.assign(shape_of(*vector)->lanes, false);
+            }
+            if (seen[extract->second]) return false;
+            seen[extract->second] = true;
+            ++count;
+            members.push_back(id);
+            return true;
+        };
+        auto node = root;
+        std::optional<mir::ValueId> initial;
+        for (;;) {
+            const auto& item = value(node);
+            if (item.kind != mir::ValueKind::Binary || item.binary != operation || item.operands.size() != 2 ||
+                block_of(node) != block || (node != root && uses_[node.value] != 1)) {
+                return std::nullopt;
+            }
+            if (node != root) members.push_back(node);
+            mir::ValueId rest;
+            if (take(item.operands[1])) {
+                rest = item.operands[0];
+            } else if (take(item.operands[0])) {
+                rest = item.operands[1];
+            } else {
+                return std::nullopt;
+            }
+            const auto& next = value(rest);
+            if (next.kind == mir::ValueKind::Binary && next.binary == operation && uses_[rest.value] == 1 &&
+                block_of(rest) == block) {
+                node = rest;
+                continue;
+            }
+            if (!take(rest)) initial = rest;
+            break;
+        }
+        if (!vector || count != seen.size()) return std::nullopt;
+        if (initial && (!held(*initial) || claimed(*initial))) return std::nullopt;
+        if (std::any_of(members.begin(), members.end(), [&](mir::ValueId id) { return claimed(id); })) {
+            return std::nullopt;
+        }
+        return Reduction{*vector, initial};
+    }
+
+    // Whether another combination emits `id` with its user, so that it has
+    // no register of its own.
+    bool claimed(mir::ValueId id) const {
+        return fused_.contains(id.value) || folded_.contains(id.value) || chained_.contains(id.value);
+    }
+
+    // Horizontal reductions that MIR spells as an extract of every lane and
+    // a chain of scalar operations (-fmachine-combine): a sum of integer
+    // lanes, or of floating ones where reassociation is permitted, computed
+    // in the chain's last addition (addv, addp, faddp); and whether any lane
+    // is nonzero, an or of every lane that only a test for zero reads,
+    // computed there (umaxp), or by its block's branch.
+    void find_vector_reductions() {
+        reductions_.clear();
+        any_lanes_.clear();
+        reduced_.clear();
+        if (!options_.machine_combine) return;
+        for (const auto& block : source_->blocks) {
+            for (auto at = block.values.rbegin(); at != block.values.rend(); ++at) {
+                const auto id = *at;
+                if (reduced_.contains(id.value) || claimed(id)) continue;
+                const auto& item = value(id);
+                std::vector<mir::ValueId> members;
+                if (item.kind == mir::ValueKind::Binary && item.binary == mir::BinaryOperation::Add &&
+                    registers_[id.value]) {
+                    const auto chain = lane_chain(id, mir::BinaryOperation::Add, members);
+                    if (!chain) continue;
+                    const auto shape = *shape_of(chain->vector);
+                    if (shape.floating && !floating_reassociation(options_)) continue;
+                    reductions_.emplace(id.value, *chain);
+                    for (const auto member : members) reduced_.insert(member.value);
+                    continue;
+                }
+                if (!unary_is(id, mir::UnaryOperation::IsZero)) continue;
+                const auto operand = item.operands[0];
+                if (uses_[operand.value] != 1 || block_of(operand) != block.id.value) continue;
+                const auto chain = lane_chain(operand, mir::BinaryOperation::BitOr, members);
+                if (!chain || chain->initial || shape_of(chain->vector)->floating) continue;
+                any_lanes_.emplace(id.value, chain->vector);
+                reduced_.insert(operand.value);
+                for (const auto member : members) reduced_.insert(member.value);
+                // The test of the block's branch.
+                if (options_.compare_branch_fusion && uses_[id.value] == 1 &&
+                    block.terminator.kind == mir::TerminatorKind::ConditionalBranch &&
+                    block.terminator.value == id) {
+                    reduced_.insert(id.value);
+                }
+            }
+        }
+    }
+
+    // A general register that is nonzero exactly where a lane of `vector`
+    // is: its bits, the 64-bit maxima of its words for a q view.
+    Register any_lane(mir::ValueId vector) {
+        const auto shape = *shape_of(vector);
+        auto source = reg(vector);
+        if (shape.bits == 128) source = compute_floating(Opcode::VectorUmaxp, 128, {source, source}, {5});
+        const auto bits = new_register(64);
+        define(Opcode::FmovToGeneral, bits, {source});
+        return bits;
+    }
+
+    void lower_reduction(const mir::ManagedValue& root, const Reduction& reduction) {
+        const auto shape = *shape_of(reduction.vector);
+        const auto vector = reg(reduction.vector);
+        const auto to = reg(root.id);
+        const auto bits = shape.element_bits;
+        if (shape.floating) {
+            auto pair = vector;
+            auto arrangement = shape.arrangement();
+            // Four f32 lanes add in pairs into two first.
+            if (shape.lanes == 4) {
+                pair = compute_floating(Opcode::VectorFaddp, 128, {vector, vector}, {arrangement});
+                arrangement = 4;
+            }
+            const auto sum = reduction.initial ? new_floating(bits) : to;
+            define(Opcode::VectorFaddpScalar, sum, {pair}, {arrangement});
+            if (reduction.initial) define(Opcode::Fadd, to, {reg(*reduction.initial), sum});
+            return;
+        }
+        // The sum in the lowest lane of a SIMD register: addp of two 64-bit
+        // lanes, addp of a pair of 32-bit ones, addv of more.
+        Register lowest;
+        if (bits == 64) {
+            lowest = new_floating(64);
+            define(Opcode::VectorAddpScalar, lowest, {vector}, {7});
+        } else if (shape.lanes == 2) {
+            lowest = compute_floating(Opcode::VectorAddp, 64, {vector, vector}, {4});
+        } else {
+            lowest = new_floating(bits);
+            define(Opcode::VectorAddv, lowest, {vector}, {shape.arrangement()});
+        }
+        const auto width = operation_bits(bits);
+        const auto sum = reduction.initial ? new_register(width) : to;
+        define(Opcode::VectorExtract, sum, {lowest}, {0, bits});
+        if (reduction.initial) define(Opcode::Add, to, {reg(*reduction.initial), sum});
+    }
+
     // --- Calls ---
 
     // An argument piece and the register that holds it.
@@ -3250,7 +4236,9 @@ private:
             if (argument.value) {
                 parts = chunks(*argument.value);
                 // A floating value that the ABI splits travels as its bits.
-                if (assignment.pieces.size() != 1) parts.front() = general(parts.front());
+                if (assignment.pieces.size() != 1 && !is_vector(hir_, argument.type)) {
+                    parts.front() = general(parts.front());
+                }
             } else if (argument.cell) {
                 const auto address = new_register(64);
                 auto instruction = target(Opcode::StackAddress);
@@ -3319,10 +4307,11 @@ private:
             const auto address = Address::in_slot(
                 *result_.outgoing_arguments,
                 static_cast<std::int64_t>(placement.piece->location.stack_offset));
-            auto instruction = target(bytes == 1   ? Opcode::Store8
-                                      : bytes == 2 ? Opcode::Store16
-                                      : bytes == 4 ? Opcode::Store32
-                                                   : Opcode::Store64);
+            auto instruction = target(bytes == 1    ? Opcode::Store8
+                                      : bytes == 2  ? Opcode::Store16
+                                      : bytes == 4  ? Opcode::Store32
+                                      : bytes == 16 ? Opcode::Store128
+                                                    : Opcode::Store64);
             instruction.operands.push_back(register_operand(placement.source));
             instruction.uses.push_back(placement.source);
             append_address(instruction, address);
@@ -3398,7 +4387,11 @@ private:
                 }
                 const auto physical = transport_register(piece.location.reg, item.location);
                 if (!physical) return;
-                const auto view = gpr(*physical, std::min<unsigned>(bits, 64));
+                // A q view keeps a whole vector or a record's vector member.
+                const bool quad = vector_register(*physical) &&
+                                  ((!aggregate_result && bits == 128 && piece.value_bits == 128) ||
+                                   (aggregate_result && piece.value_bits == 128));
+                const auto view = gpr(*physical, quad ? 128U : std::min<unsigned>(bits, 64));
                 call.defs.push_back(view);
                 results.emplace_back(view, &piece);
             }
@@ -3540,6 +4533,11 @@ private:
             return true;
         };
         if (chains_.contains(condition.value)) return false;
+        // Whether no lane of a vector is nonzero, tested in its bits.
+        if (const auto found = any_lanes_.find(condition.value);
+            found != any_lanes_.end() && reduced_.contains(condition.value)) {
+            return on_zero(any_lane(found->second), false);
+        }
         if (!fused_.contains(condition.value)) return on_bit(condition, 0, true);
         const auto& compare = value(condition);
         if (floating_operands(compare)) return false;
@@ -3600,7 +4598,8 @@ private:
                 }
                 auto parts = chunks(*terminator.value);
                 // A floating value that the ABI splits travels as its bits.
-                if (layout_->results.front().pieces.size() != 1) {
+                if (layout_->results.front().pieces.size() != 1 &&
+                    !is_vector(hir_, value(*terminator.value).type)) {
                     parts.front() = general(parts.front());
                 }
                 std::vector<std::pair<Register, std::uint32_t>> placed;
@@ -3699,6 +4698,11 @@ private:
     // those extensions.
     std::unordered_map<std::uint32_t, mir::ValueId> extended_loads_;
     std::unordered_set<std::uint32_t> load_extensions_;
+    // Horizontal reductions by their last operation, tests whether any lane
+    // of a vector is nonzero by their test, and the values that those emit.
+    std::unordered_map<std::uint32_t, Reduction> reductions_;
+    std::unordered_map<std::uint32_t, mir::ValueId> any_lanes_;
+    std::unordered_set<std::uint32_t> reduced_;
     // The low and high halves of each 128-bit integer.
     std::unordered_map<std::uint32_t, std::pair<Register, Register>> wide_;
     // General registers that hold the bits of a floating register, by id.

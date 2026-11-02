@@ -14,8 +14,10 @@ foreach(required CC AS SOURCE OUTPUT)
 endforeach()
 file(MAKE_DIRECTORY "${OUTPUT}")
 
+# The loops stay scalar: their forms are under test, not their vectors.
 function(compile name)
-    execute_process(COMMAND "${CC}" -target aarch64-none-elf -O2 ${ARGN} -S "${SOURCE}"
+    execute_process(COMMAND "${CC}" -target aarch64-none-elf -O2 -fno-tree-loop-vectorize ${ARGN}
+                            -S "${SOURCE}"
                             -o "${OUTPUT}/${name}.s"
                     RESULT_VARIABLE status OUTPUT_VARIABLE out ERROR_VARIABLE err)
     if(NOT status EQUAL 0)

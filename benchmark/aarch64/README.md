@@ -33,7 +33,8 @@ floating-point code of every kernel for AArch64
 GCC and Clang compile with `-mcpu=cortex-a57 -ffreestanding -fno-builtin
 -ffp-contract=off -fomit-frame-pointer`, and Cross with
 `-mprofile=aarch64-elf -march=cortex-a57 -ffp-contract=off`. GCC and Clang may
-vectorize with Advanced SIMD; native Cross uses scalar instructions only. Every
+vectorize with Advanced SIMD, and so does native Cross where its MIR
+vectorizers form vectors. Every
 generated native Cross object must have no undefined symbols. GCC and LLVM
 competitors may use compiler-runtime helpers from the selected `libgcc`; the
 driver validates and names every reference, links only the required archive

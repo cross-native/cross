@@ -44,7 +44,7 @@ instruction "page" {
 }
 
 # lsl by an immediate as ubfm: immr holds the negated amount.
-instruction "shl" {
+instruction "lshift" {
     architecture = "aarch64";
     operands = ["rd:x", "rn:x", "amount:0..63"];
     encoding = "1 10 100110 1 -amount:6 63-amount:6 rn:5 rd:5";
@@ -67,7 +67,7 @@ file(WRITE "${source}" [=[
 	cfinv
 	setmask sp, #0xff00ff00ff00ff00
 	page x3, symbol
-	shl x4, x5, #3
+	lshift x4, x5, #3
 	fcmpzero d6, #0.0
 ]=])
 execute_process(COMMAND "${AS}" -target aarch64-none-elf "--model=${model}" "${source}"

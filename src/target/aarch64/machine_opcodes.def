@@ -165,3 +165,106 @@ X(Fcvtzs, "aarch64.fcvtzs")
 X(Fcvtzu, "aarch64.fcvtzu")
 X(Smulh, "aarch64.smulh")
 X(Umulh, "aarch64.umulh")
+// Advanced SIMD on vector values in the q (128-bit) and d (64-bit) views. A
+// vector operation's last immediate is its arrangement, an index of
+// vector_arrangements (8b, 16b, 4h, 8h, 2s, 4s, 1d, 2d).
+// Lanes from registers: dup of a general register or of a lane, and
+// constants: movi of an unsigned 8-bit value, fmov of an 8-bit floating
+// immediate.
+X(VectorDup, "aarch64.vector.dup")
+X(VectorDupLane, "aarch64.vector.dup.lane")
+X(VectorMovi, "aarch64.vector.movi")
+X(VectorFmov, "aarch64.vector.fmov")
+// Lane copies: a vector with lane L set from a general register (ins) or
+// from lane L2 of a SIMD register (ins), whose immediates follow the
+// registers with the lane's bits; a lane into a general register (umov) or
+// into a SIMD scalar (dup). The insertions copy the vector into their result
+// first where the allocation differs.
+X(VectorInsert, "aarch64.vector.insert")
+X(VectorInsertLane, "aarch64.vector.insert.lane")
+X(VectorExtract, "aarch64.vector.extract")
+X(VectorExtractLane, "aarch64.vector.extract.lane")
+// Lane-wise operations of two registers.
+X(VectorAdd, "aarch64.vector.add")
+X(VectorSub, "aarch64.vector.sub")
+X(VectorMul, "aarch64.vector.mul")
+X(VectorAnd, "aarch64.vector.and")
+X(VectorBic, "aarch64.vector.bic")
+X(VectorOrr, "aarch64.vector.orr")
+X(VectorOrn, "aarch64.vector.orn")
+X(VectorEor, "aarch64.vector.eor")
+X(VectorCmeq, "aarch64.vector.cmeq")
+X(VectorCmgt, "aarch64.vector.cmgt")
+X(VectorCmge, "aarch64.vector.cmge")
+X(VectorCmhi, "aarch64.vector.cmhi")
+X(VectorCmhs, "aarch64.vector.cmhs")
+X(VectorSshl, "aarch64.vector.sshl")
+X(VectorUshl, "aarch64.vector.ushl")
+X(VectorAddp, "aarch64.vector.addp")
+X(VectorUmaxp, "aarch64.vector.umaxp")
+X(VectorFadd, "aarch64.vector.fadd")
+X(VectorFsub, "aarch64.vector.fsub")
+X(VectorFmul, "aarch64.vector.fmul")
+X(VectorFdiv, "aarch64.vector.fdiv")
+X(VectorFcmeq, "aarch64.vector.fcmeq")
+X(VectorFcmge, "aarch64.vector.fcmge")
+X(VectorFcmgt, "aarch64.vector.fcmgt")
+X(VectorFaddp, "aarch64.vector.faddp")
+// Lane-wise operations of one register; the comparisons with zero.
+X(VectorNeg, "aarch64.vector.neg")
+X(VectorNot, "aarch64.vector.not")
+X(VectorFneg, "aarch64.vector.fneg")
+X(VectorFabs, "aarch64.vector.fabs")
+X(VectorFsqrt, "aarch64.vector.fsqrt")
+X(VectorCmeqZero, "aarch64.vector.cmeq.zero")
+X(VectorCmgtZero, "aarch64.vector.cmgt.zero")
+X(VectorCmgeZero, "aarch64.vector.cmge.zero")
+X(VectorCmleZero, "aarch64.vector.cmle.zero")
+X(VectorCmltZero, "aarch64.vector.cmlt.zero")
+X(VectorFcmeqZero, "aarch64.vector.fcmeq.zero")
+X(VectorFcmgtZero, "aarch64.vector.fcmgt.zero")
+X(VectorFcmgeZero, "aarch64.vector.fcmge.zero")
+X(VectorFcmleZero, "aarch64.vector.fcmle.zero")
+X(VectorFcmltZero, "aarch64.vector.fcmlt.zero")
+X(VectorScvtf, "aarch64.vector.scvtf")
+X(VectorUcvtf, "aarch64.vector.ucvtf")
+X(VectorFcvtzs, "aarch64.vector.fcvtzs")
+X(VectorFcvtzu, "aarch64.vector.fcvtzu")
+// Shifts by an immediate amount, before the arrangement.
+X(VectorShl, "aarch64.vector.shl")
+X(VectorSshr, "aarch64.vector.sshr")
+X(VectorUshr, "aarch64.vector.ushr")
+// Widening (uxtl, sxtl, fcvtl) and narrowing (xtn, fcvtn) by the
+// arrangement of the result.
+X(VectorUxtl, "aarch64.vector.uxtl")
+X(VectorSxtl, "aarch64.vector.sxtl")
+X(VectorXtn, "aarch64.vector.xtn")
+X(VectorFcvtl, "aarch64.vector.fcvtl")
+X(VectorFcvtn, "aarch64.vector.fcvtn")
+// Bitwise select of the mask's lanes from the second register and of the
+// rest from the third: bsl, bit, or bif by which register the result
+// shares, else a copy of the mask and bsl.
+X(VectorSelect, "aarch64.vector.select")
+// The accumulator plus or minus a product, rounded once (fmla, fmls); the
+// result shares no register with the factors and copies the accumulator
+// where it differs.
+X(VectorFmla, "aarch64.vector.fmla")
+X(VectorFmls, "aarch64.vector.fmls")
+// Reductions into the lowest lane of a SIMD scalar: addv, addp of 2d,
+// faddp of 2s and 2d.
+X(VectorAddv, "aarch64.vector.addv")
+X(VectorAddpScalar, "aarch64.vector.addp.scalar")
+X(VectorFaddpScalar, "aarch64.vector.faddp.scalar")
+// 128-bit loads and stores of a q view, addressed as the scalar ones; and
+// ld1 and st1 of one register at an element's alignment from a base
+// register.
+X(Load128, "aarch64.load.128")
+X(Store128, "aarch64.store.128")
+X(VectorLd1, "aarch64.vector.ld1")
+X(VectorSt1, "aarch64.vector.st1")
+// Lanes of all ones where the and of two vectors is nonzero; the
+// accumulator plus or minus the product of integer lanes (mla, mls), which
+// copy the accumulator as fmla does.
+X(VectorCmtst, "aarch64.vector.cmtst")
+X(VectorMla, "aarch64.vector.mla")
+X(VectorMls, "aarch64.vector.mls")

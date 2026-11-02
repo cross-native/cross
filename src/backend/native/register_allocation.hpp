@@ -21,6 +21,9 @@ struct AllocationPolicy {
     bool enabled{true};
     InstructionPredicate is_phi;
     InstructionPredicate is_rematerializable;
+    // The uses whose register an instruction's result preferably shares,
+    // as an operation that copies one of them into its result first.
+    std::function<std::vector<std::size_t>(const machine::Instruction&)> preferred_uses;
     std::function<unsigned(const DenseSet&, std::uint16_t)> save_cost;
     std::function<bool(std::size_t, std::size_t)> call_split;
 };
