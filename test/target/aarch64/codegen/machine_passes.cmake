@@ -5,7 +5,7 @@
 # remainder and one address for a record's fields (-fmachine-cse), constants
 # out of their loop (-fmove-loop-invariants), no dead values
 # (-fmachine-dce), no copies between virtual registers (-fcprop-registers),
-# post-indexed accesses (-fpeephole2), and no exchange of rotating loop
+# post-indexed accesses (-fpeephole2), and fewer copies of rotating loop
 # values (-fschedule-insns); and each without its option. Cross as and llvm-mc
 # encode the results alike.
 
@@ -63,6 +63,19 @@ function(count name function pattern expected)
     endif()
 endfunction()
 
+# Fewer matches of `pattern` in `function` of `name` than of `other`.
+function(fewer name other function pattern)
+    body("${${name}}" ${function} text)
+    string(REGEX MATCHALL "\t${pattern}" found "${text}")
+    list(LENGTH found mine)
+    body("${${other}}" ${function} text)
+    string(REGEX MATCHALL "\t${pattern}" found "${text}")
+    list(LENGTH found theirs)
+    if(NOT mine LESS theirs)
+        message(FATAL_ERROR "${name}: ${function} has ${mine} of /${pattern}/, ${other} ${theirs}")
+    endif()
+endfunction()
+
 compile(passes)
 compile(nocse -fno-machine-cse)
 compile(nohoist -fno-move-loop-invariants)
@@ -76,15 +89,16 @@ count(passes divide_signed "sdiv " 1)
 count(passes touch "add x[0-9]+, x[0-9]+, [wx][0-9]+, (lsl|uxtw) #3\n" 1)
 count(nocse divide_both "udiv " 2)
 count(nocse divide_signed "sdiv " 2)
-count(nocse touch "add x[0-9]+, x[0-9]+, [wx][0-9]+, (lsl|uxtw) #3\n" 3)
+# Selection already shares a record element's address among its accesses.
+count(nocse touch "add x[0-9]+, x[0-9]+, [wx][0-9]+, (lsl|uxtw) #3\n" 1)
 # The loop's constants are materialized before its first block.
 expect(passes fill "movk [^\n]+\n(\t[^\n]+\n)*\\.L[^\n]+:\n\tmadd ")
 reject(passes fill "movk [^\n]+\n\tmadd ")
 expect(nohoist fill "movk [^\n]+\n\tmadd ")
 reject(passes divide_both "movz ")
 expect(nodce divide_both "movz ")
-reject(passes fill "mov x[0-9]+, x[0-9]+\n")
-expect(nocprop fill "mov x[0-9]+, x[0-9]+\n")
+reject(passes touch "mov [wx][0-9]+, [wx][0-9]+\n")
+expect(nocprop touch "mov [wx][0-9]+, [wx][0-9]+\n")
 expect(passes copy_words "ldr (w[0-9]+), \\[x[0-9]+\\], #4\n\tstr w[0-9]+, \\[x[0-9]+\\], #4\n")
 expect(passes sum_bytes "ldrb w[0-9]+, \\[x[0-9]+\\], #1\n")
 foreach(function copy_words sum_bytes)
@@ -92,7 +106,7 @@ foreach(function copy_words sum_bytes)
     reject(nopeephole ${function} "\\], #")
 endforeach()
 reject(passes rotate_hash "eor x")
-expect(noschedule rotate_hash "eor x")
+fewer(passes noschedule rotate_hash "mov w[0-9]+, w[0-9]+\n")
 
 find_program(PYTHON NAMES python3 python)
 find_program(LLVM_MC NAMES llvm-mc)

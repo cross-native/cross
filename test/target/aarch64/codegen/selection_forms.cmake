@@ -78,8 +78,10 @@ expect(combined select_zero "csel w0, w0, wzr, lo\n")
 expect(combined index_sum "ldr x[0-9]+, \\[x0, w[0-9]+, uxtw #3\\]\n")
 foreach(function widened_load index_sum)
     reject(combined ${function} "(uxt|sxt)[bhw] ")
-    reject(combined ${function} "mov w[0-9]+, w[0-9]+\n")
 endforeach()
+# index_sum's remainder loop may copy the unrolled loop's index (a PHI copy,
+# not an extension) since its main loop steps a pointer.
+reject(combined widened_load "mov w[0-9]+, w[0-9]+\n")
 foreach(function product_unsigned product_signed product_added product_subtracted product_constant)
     reject(plain ${function} "(s|u)(mull|maddl|msubl) ")
 endforeach()
