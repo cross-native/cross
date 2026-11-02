@@ -6670,6 +6670,51 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/middle/record_loops_codegen.cmake")
     set_tests_properties(cross_record_loops_codegen PROPERTIES
         LABELS "check.compile;arch.x86_64;arch.aarch64;backend.native;middle;feature.optimization;feature.records;opt.O2")
+    # Addresses at constant offsets from one base compare equal by their
+    # offsets: x86-64, AArch64, and MIPS o32 on the VR4300.
+    foreach(level O0 O2 Os)
+        add_test(NAME cross_runtime_address_offsets_${level}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/address_offsets.x
+                -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-address-offsets-${level}
+                -DENTRY=test_entry -DEXPECTED=0 "-DCC_FLAGS=-${level};-fno-eval-calls"
+                -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+        set_tests_properties(cross_runtime_address_offsets_${level} PROPERTIES
+            LABELS "check.runtime;arch.x86_64;backend.native;middle;feature.optimization;feature.pointer;opt.${level}")
+    endforeach()
+    add_test(NAME cross_runtime_address_offsets_aarch64_O2
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DAS=$<TARGET_FILE:cross_as>
+            -DLD=$<TARGET_FILE:cross_ld>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/address_offsets.x
+            -DOPT_LEVEL=-O2 "-DFLAGS=-fno-eval-calls"
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-address-offsets-aarch64-O2
+            -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+    set_tests_properties(cross_runtime_address_offsets_aarch64_O2 PROPERTIES
+        LABELS "check.runtime;arch.aarch64;backend.native;middle;feature.optimization;feature.pointer;endian.little;opt.O2")
+    add_test(NAME cross_runtime_address_offsets_mips_O2
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/address_offsets.x
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-address-offsets-mips-O2
+            -DEXPECTED=P "-DCC_FLAGS=-O2;-fno-eval-calls"
+            -DMIPS_CPUS=vr4300 -DQEMU_CPU=R4000 "-DMIPS_ENDIANS=b;l"
+            -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+    set_tests_properties(cross_runtime_address_offsets_mips_O2 PROPERTIES
+        LABELS "check.runtime;arch.mips;backend.native;middle;feature.optimization;feature.pointer;isa.vr4300;endian.big;endian.little;opt.O2"
+        SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    add_test(NAME cross_address_offsets_codegen
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/address_offsets.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/address-offsets-codegen
+                -P "${CMAKE_SOURCE_DIR}/test/middle/address_offsets_codegen.cmake")
+    set_tests_properties(cross_address_offsets_codegen PROPERTIES
+        LABELS "check.compile;arch.aarch64;arch.mips;backend.native;middle;feature.optimization;feature.pointer;opt.O2")
     # Size presets derive a scaled induction from the unit counter.
     foreach(level Os Oz O2)
         add_test(NAME cross_runtime_scaled_induction_${level}

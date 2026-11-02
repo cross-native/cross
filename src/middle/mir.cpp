@@ -11567,9 +11567,13 @@ void fold_range_tests(ManagedFunction& function,
                       const hir::Module& hir_module);
 void simplify_demanded_bits(ManagedFunction& function,
                             const hir::Module& hir_module);
+std::optional<UInt128> folded_integer_constant(
+    const ManagedFunction& function, const hir::Module& hir_module,
+    ValueId id);
 
 void simplify_integer_operations(ManagedFunction& function,
-                                 const hir::Module& hir_module) {
+                                 const hir::Module& hir_module,
+                                 const TargetInfo& target) {
     std::unordered_set<std::uint32_t> removed;
     ValueReplacements replacements;
     // A replacement keeps the replaced value's type, which branches, phis,
@@ -11592,6 +11596,35 @@ void simplify_integer_operations(ManagedFunction& function,
         }
         return id;
     };
+    // The base and byte offset of an address that adds constant indices to
+    // a base through pointer reinterpretations.
+    const auto address_offset = [&](ValueId id)
+        -> std::optional<std::pair<ValueId, UInt128>> {
+        UInt128 offset;
+        for (;;) {
+            const auto& address = function.values[id.value];
+            if (address.kind == ValueKind::Cast &&
+                address.cast == CastOperation::Reinterpret &&
+                address.operands.size() == 1 &&
+                hir_module.type(function.values[address.operands[0].value].type)
+                        .kind == hir::Type::Kind::Pointer) {
+                id = address.operands[0];
+                continue;
+            }
+            if (address.kind != ValueKind::IndexedAddress ||
+                address.operands.size() != 2) {
+                return std::pair{id, offset};
+            }
+            const auto index =
+                folded_integer_constant(function, hir_module, address.operands[1]);
+            const auto& pointer = hir_module.type(address.type);
+            if (!index || !pointer.pointee) return std::nullopt;
+            offset = add(offset, multiply(*index, UInt128{storage_size(
+                                                      hir_module, *pointer.pointee,
+                                                      target)}));
+            id = address.operands[0];
+        }
+    };
     for (auto& value : function.values) {
         replacements.rewrite(value);
         if (value.kind != ValueKind::Binary || value.operands.size() != 2) {
@@ -11604,6 +11637,24 @@ void simplify_integer_operations(ManagedFunction& function,
         if (floating_type(hir_module, left.type) ||
             floating_type(hir_module, right.type)) {
             continue;
+        }
+        // Addresses at constant offsets from one base are equal when their
+        // offsets agree modulo the address width.
+        if ((value.binary == BinaryOperation::Equal ||
+             value.binary == BinaryOperation::NotEqual) &&
+            hir_module.type(left.type).kind == hir::Type::Kind::Pointer) {
+            const auto first = address_offset(left_id);
+            const auto second = address_offset(right_id);
+            if (first && second && first->first == second->first) {
+                const auto bits = type_bits(hir_module, left.type);
+                const bool equal = mask_to(first->second, bits) ==
+                                   mask_to(second->second, bits);
+                make_integer_constant(
+                    value, equal == (value.binary == BinaryOperation::Equal)
+                               ? UInt128{1}
+                               : UInt128{});
+                continue;
+            }
         }
         if (left_id == right_id) {
             std::optional<bool> folded;
@@ -24020,7 +24071,7 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
             (void)fold_constants(function, hir_module,
                                  options.floating_environment,
                                  subtarget.nan_encoding());
-            simplify_integer_operations(function, hir_module);
+            simplify_integer_operations(function, hir_module, subtarget.target());
         }
         if (!options.tree_dce) {
             eliminate_dead_values(function, hir_module,
@@ -24089,7 +24140,7 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
         pipeline.add(
             PassId::IntegerSimplification,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
-                simplify_integer_operations(function, hir_module);
+                simplify_integer_operations(function, hir_module, subtarget.target());
                 return PassResult::changed_values();
             });
         pipeline.add(
@@ -24329,7 +24380,7 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
                         }
                         if (!folded) break;
                     }
-                    simplify_integer_operations(function, hir_module);
+                    simplify_integer_operations(function, hir_module, subtarget.target());
                     (void)fold_constant_branches(function);
                 }
                 if (options.tree_copy_prop) propagate_trivial_copies(function);
@@ -24458,7 +24509,7 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
         pipeline.add(
             PassId::IntegerSimplification,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
-                simplify_integer_operations(function, hir_module);
+                simplify_integer_operations(function, hir_module, subtarget.target());
                 if (widen_bounded_index_additions(function, hir_module) &&
                     options.tree_fre) {
                     // The widened operand is often extended already.
@@ -24646,7 +24697,7 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
                         (void)fold_constants(function, hir_module,
                                              options.floating_environment,
                                              subtarget.nan_encoding());
-                        simplify_integer_operations(function, hir_module);
+                        simplify_integer_operations(function, hir_module, subtarget.target());
                         (void)fold_constant_branches(function);
                         if (options.tree_copy_prop) {
                             propagate_trivial_copies(function);
