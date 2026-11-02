@@ -4,13 +4,18 @@
 // Advanced SIMD forms of single lanes and constants, with runtime inputs:
 // floating products by a splat or a lane (by element), also added and
 // subtracted, stores of each lane of each element width, loads of one
-// element into every lane, and, or, and exclusive or of every lane, and
-// constant vectors of different lanes. Each expected value was computed
+// element into every lane, and, or, exclusive or, minimum, and maximum of
+// every lane, and constant vectors of different lanes. Each expected value was computed
 // independently of Cross. test_main returns 0, or the number of the failed
 // check.
 
 typedef u8 u8x16 [[vector_size(16)]];
+typedef i8 i8x16 [[vector_size(16)]];
 typedef u16 u16x8 [[vector_size(16)]];
+typedef i16 i16x8 [[vector_size(16)]];
+typedef i16 i16x4 [[vector_size(8)]];
+typedef i32 i32x4 [[vector_size(16)]];
+typedef i32 i32x2 [[vector_size(8)]];
 typedef u32 u32x4 [[vector_size(16)]];
 typedef u32 u32x2 [[vector_size(8)]];
 typedef u64 u64x2 [[vector_size(16)]];
@@ -116,6 +121,47 @@ volatile u16 v_u16[8] = {0x0101u16, 0x0202u16, 0x0404u16, 0x0808u16, 0x1010u16, 
            v[14] | v[15];
 }
 [[noinline]] static u16 xor_u16(in u16x8 v) { return v[0] ^ v[1] ^ v[2] ^ v[3] ^ v[4] ^ v[5] ^ v[6] ^ v[7]; }
+
+// Minima and maxima of every lane: running choices and trees of them.
+[[noinline]] static u32 min_u32(in u32x4 v) {
+    const u32 a = v[0] < v[1] ? v[0] : v[1];
+    const u32 b = v[2] < v[3] ? v[2] : v[3];
+    return a < b ? a : b;
+}
+[[noinline]] static i32 max_i32(in i32x4 v) {
+    i32 m = v[0];
+    m = v[1] > m ? v[1] : m;
+    m = v[2] > m ? v[2] : m;
+    m = v[3] > m ? v[3] : m;
+    return m;
+}
+[[noinline]] static i32 min_i32x2(in i32x2 v) { return v[0] <= v[1] ? v[0] : v[1]; }
+[[noinline]] static u32 max_u32x2(in u32x2 v) { return v[1] >= v[0] ? v[1] : v[0]; }
+[[noinline]] static i16 max_i16(in i16x8 v) {
+    i16 m = v[0];
+    for (u32 k = 1u32; k < 8u32; ++k) m = v[k] > m ? v[k] : m;
+    return m;
+}
+[[noinline]] static i32 min_i16x4(in i16x4 v) {
+    const i16 a = v[0] < v[1] ? v[0] : v[1];
+    const i16 b = v[2] < v[3] ? v[2] : v[3];
+    return (i32)(a < b ? a : b);
+}
+[[noinline]] static u16 min_u16(in u16x8 v) {
+    u16 m = v[0];
+    for (u32 k = 1u32; k < 8u32; ++k) m = v[k] < m ? v[k] : m;
+    return m;
+}
+[[noinline]] static i8 min_i8(in i8x16 v) {
+    i8 m = v[0];
+    for (u32 k = 1u32; k < 16u32; ++k) m = v[k] < m ? v[k] : m;
+    return m;
+}
+[[noinline]] static u8 max_u8(in u8x16 v) {
+    u8 m = v[0];
+    for (u32 k = 1u32; k < 16u32; ++k) m = v[k] > m ? v[k] : m;
+    return m;
+}
 
 // Vectors of constant lanes.
 [[noinline]] static u32x4 ramp() {
@@ -224,5 +270,26 @@ global i32 test_main() {
         f32_bits(coefficients[2]) != 0u32 || f32_bits(coefficients[3]) != f32_bits(0.9950042f32))
         return 27;
     if (wide_constant()[1] != 0x0123456789abcdefu64) return 28;
+
+    if (min_u32(w) != 0x0f0f1234u32) return 29;
+    i32x4 signs = (i32x4)0i32;
+    for (u32 k = 0u32; k < 4u32; ++k) signs[k] = (i32)v_u32[k];
+    if (max_i32(signs) != 0x12345678i32) return 30;
+    i32x2 two = (i32x2)0i32;
+    two[0] = (i32)v_u32[1];
+    two[1] = (i32)v_u32[3];
+    if (min_i32x2(two) != (i32)0x80000001u32) return 31;
+    if (max_u32x2(pair) != 0x12345678u32) return 32;
+    i16x8 halves = (i16x8)0i16;
+    for (u32 k = 0u32; k < 8u32; ++k) halves[k] = (i16)v_u16[k];
+    if (max_i16(halves) != 0x4040i16) return 33;
+    i16x4 quarter = (i16x4)0i16;
+    for (u32 k = 0u32; k < 4u32; ++k) quarter[k] = (i16)v_u16[k + 4u32];
+    if (min_i16x4(quarter) != (i32)(i16)0x8080u16) return 34;
+    if (min_u16(u16x8_of()) != 0x0101u16) return 35;
+    i8x16 signed_bytes = (i8x16)0i8;
+    for (u32 k = 0u32; k < 16u32; ++k) signed_bytes[k] = (i8)v_u8[k];
+    if (min_i8(signed_bytes) != (i8)0x80u8) return 36;
+    if (max_u8(u8x16_of()) != 0xffu8) return 37;
     return 0;
 }

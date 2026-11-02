@@ -10,6 +10,7 @@
 #include "target/operand_encoders.hpp"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <limits>
 #include <map>
@@ -4118,14 +4119,144 @@ private:
 
     // --- Horizontal reductions ---
 
+    // The minimum or maximum that a select chooses between the two
+    // operands of a comparison of integers: whether the lesser, whether by
+    // a signed order, and the operands.
+    struct Choice {
+        bool minimum{};
+        bool is_signed{};
+        mir::ValueId first;
+        mir::ValueId second;
+        // How a tree of choices extends narrow lanes to compare them.
+        std::optional<mir::CastOperation> extension;
+    };
+
     // A sum, or an and, or, or exclusive or, of every lane of a vector,
     // with `initial` where the chain has one, which its last operation
-    // computes.
+    // computes; or the minimum or maximum of every lane.
     struct Reduction {
         mir::ValueId vector;
         std::optional<mir::ValueId> initial;
         mir::BinaryOperation operation{mir::BinaryOperation::Add};
+        std::optional<Choice> extreme;
     };
+
+    // The choice of `id`, a select of one operand of a comparison of
+    // integers that only it reads where the comparison holds and of the
+    // other one elsewhere.
+    std::optional<Choice> choice_of(mir::ValueId id) const {
+        using mir::BinaryOperation;
+        const auto& item = value(id);
+        if (item.kind != mir::ValueKind::Select || item.operands.size() != 3) return std::nullopt;
+        const auto& compare = value(item.operands[0]);
+        if (compare.kind != mir::ValueKind::Binary || compare.operands.size() != 2 ||
+            uses_[item.operands[0].value] != 1) {
+            return std::nullopt;
+        }
+        bool less = false;
+        bool is_signed = false;
+        switch (compare.binary) {
+        case BinaryOperation::SignedLess:
+        case BinaryOperation::SignedLessEqual: less = is_signed = true; break;
+        case BinaryOperation::SignedGreater:
+        case BinaryOperation::SignedGreaterEqual: is_signed = true; break;
+        case BinaryOperation::UnsignedLess:
+        case BinaryOperation::UnsignedLessEqual: less = true; break;
+        case BinaryOperation::UnsignedGreater:
+        case BinaryOperation::UnsignedGreaterEqual: break;
+        default: return std::nullopt;
+        }
+        const auto x = compare.operands[0];
+        const auto y = compare.operands[1];
+        if (item.operands[1] == x && item.operands[2] == y) return Choice{less, is_signed, x, y, std::nullopt};
+        if (item.operands[1] == y && item.operands[2] == x) return Choice{!less, is_signed, x, y, std::nullopt};
+        return std::nullopt;
+    }
+
+    // The vector whose every lane a tree of choices of the root's kind
+    // combines once, where each node and lane is of the root's block and
+    // only its parent's comparison and select read it, and the order of
+    // the choices: narrow lanes compare as their extensions, in the order
+    // of the comparison for sign extensions (which keep both orders) and
+    // unsigned for zero extensions; a node of a narrowed choice compares
+    // as the extension of its truncation, which is the node itself. The
+    // tree's other nodes, comparisons, conversions, and lane extracts are
+    // `members`.
+    std::optional<std::pair<mir::ValueId, Choice>> choice_tree(mir::ValueId root, std::vector<mir::ValueId>& members) {
+        auto kind = choice_of(root);
+        if (!kind) return std::nullopt;
+        const auto block = block_of(root);
+        std::optional<mir::ValueId> vector;
+        std::vector<bool> seen;
+        unsigned count = 0;
+        std::vector<mir::ValueId> pending{root};
+        while (!pending.empty()) {
+            const auto node = pending.back();
+            pending.pop_back();
+            const auto choice = choice_of(node);
+            if (!choice || choice->minimum != kind->minimum || choice->is_signed != kind->is_signed ||
+                block_of(node) != block || (node != root && claimed(node))) {
+                return std::nullopt;
+            }
+            members.push_back(value(node).operands[0]);
+            if (node != root) members.push_back(node);
+            for (auto child : {choice->first, choice->second}) {
+                if (uses_[child.value] != 2 || block_of(child) != block) return std::nullopt;
+                // Steps to the operand of a conversion that only `child` reads.
+                const auto through = [&](mir::CastOperation operation) {
+                    const auto& cast = value(child);
+                    if (cast.kind != mir::ValueKind::Cast || cast.cast != operation ||
+                        uses_[cast.operands.front().value] != 1 ||
+                        (operation == mir::CastOperation::Reinterpret &&
+                         bits_of(cast.operands.front()) != bits_of(child))) {
+                        return false;
+                    }
+                    members.push_back(child);
+                    child = cast.operands.front();
+                    return true;
+                };
+                // A reinterpretation of one width names a value.
+                while (through(mir::CastOperation::Reinterpret)) {
+                }
+                const auto& cast = value(child);
+                if (cast.kind == mir::ValueKind::Cast &&
+                    (cast.cast == mir::CastOperation::SignExtend || cast.cast == mir::CastOperation::ZeroExtend)) {
+                    if (kind->extension && *kind->extension != cast.cast) return std::nullopt;
+                    kind->extension = cast.cast;
+                    const auto wide = bits_of(child);
+                    (void)through(cast.cast);
+                    const auto& narrowed = value(child);
+                    if (narrowed.kind == mir::ValueKind::Cast && narrowed.cast == mir::CastOperation::Truncate &&
+                        bits_of(narrowed.operands.front()) == wide && through(mir::CastOperation::Truncate)) {
+                        pending.push_back(child);
+                        continue;
+                    }
+                }
+                const auto& item = value(child);
+                if (item.kind != mir::ValueKind::ExtractElement) {
+                    pending.push_back(child);
+                    continue;
+                }
+                const auto shape = shape_of(item.operands[0]);
+                const auto lane = constant_of(item.operands[1]);
+                if (!shape || !lane || *lane >= shape->lanes || claimed(child) ||
+                    (vector && item.operands[0] != *vector)) {
+                    return std::nullopt;
+                }
+                if (!vector) {
+                    vector = item.operands[0];
+                    seen.assign(shape->lanes, false);
+                }
+                if (seen[*lane]) return std::nullopt;
+                seen[*lane] = true;
+                ++count;
+                members.push_back(child);
+            }
+        }
+        if (!vector || count != seen.size()) return std::nullopt;
+        if (kind->extension == mir::CastOperation::ZeroExtend) kind->is_signed = false;
+        return std::pair{*vector, *kind};
+    }
 
     // The extract of a lane of `vector` (or of any vector, when unset) that
     // only `block` reads once, and its lane.
@@ -4195,7 +4326,7 @@ private:
         if (std::any_of(members.begin(), members.end(), [&](mir::ValueId id) { return claimed(id); })) {
             return std::nullopt;
         }
-        return Reduction{*vector, initial, operation};
+        return Reduction{*vector, initial, operation, std::nullopt};
     }
 
     // Whether another combination emits `id` with its user, so that it has
@@ -4210,9 +4341,11 @@ private:
     // lanes, or of floating ones where reassociation is permitted, computed
     // in the chain's last addition (addv, addp, faddp); an and, or, or
     // exclusive or of integer lanes, by halves of the vector and then of a
-    // general register; and whether any lane is nonzero, an or of every lane
-    // that only a test for zero reads, computed there (umaxp), or by its
-    // block's branch.
+    // general register; the minimum or maximum of integer lanes of up to 32
+    // bits, which a tree of selects spells, in its root (uminv, umaxv,
+    // sminv, smaxv, or the pairwise forms for two lanes); and whether any
+    // lane is nonzero, an or of every lane that only a test for zero reads,
+    // computed there (umaxp), or by its block's branch.
     void find_vector_reductions() {
         reductions_.clear();
         any_lanes_.clear();
@@ -4235,6 +4368,18 @@ private:
                         continue;
                     }
                     reductions_.emplace(id.value, *chain);
+                    for (const auto member : members) reduced_.insert(member.value);
+                    continue;
+                }
+                if (item.kind == mir::ValueKind::Select && registers_[id.value]) {
+                    const auto tree = choice_tree(id, members);
+                    const auto shape = tree ? shape_of(tree->first) : std::nullopt;
+                    if (!shape || shape->floating || shape->element_bits > 32 ||
+                        (shape->lanes == 2 && shape->element_bits != 32) ||
+                        (shape->element_bits < bits_of(id) && !tree->second.extension)) {
+                        continue;
+                    }
+                    reductions_.emplace(id.value, Reduction{tree->first, std::nullopt, {}, tree->second});
                     for (const auto member : members) reduced_.insert(member.value);
                     continue;
                 }
@@ -4458,6 +4603,25 @@ private:
         const auto vector = reg(reduction.vector);
         const auto to = reg(root.id);
         const auto bits = shape.element_bits;
+        if (reduction.extreme) {
+            const auto kind = (reduction.extreme->minimum ? 0U : 1U) + (reduction.extreme->is_signed ? 2U : 0U);
+            Register lowest;
+            if (shape.lanes == 2) {
+                lowest = compute_floating(Opcode::VectorMinMaxPair, 64, {vector, vector}, {kind, 4});
+            } else {
+                lowest = new_floating(bits);
+                define(Opcode::VectorMinMax, lowest, {vector}, {kind, shape.arrangement()});
+            }
+            // umov zero-extends the lane; a choice of sign-extended lanes is
+            // their sign extension.
+            if (reduction.extreme->extension == mir::CastOperation::SignExtend && bits < to.mode.bits) {
+                define(bits == 8 ? Opcode::Sxtb : bits == 16 ? Opcode::Sxth : Opcode::Sxtw, to,
+                       {compute(Opcode::VectorExtract, 32, {lowest}, {0, bits})});
+            } else {
+                define(Opcode::VectorExtract, to, {lowest}, {0, bits});
+            }
+            return;
+        }
         if (reduction.operation != mir::BinaryOperation::Add) {
             // The halves of a q view combine into a d view, which a general
             // register then folds in halves down to one lane.

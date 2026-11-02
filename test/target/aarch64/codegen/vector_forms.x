@@ -14,6 +14,8 @@ typedef f32 f32x4 [[vector_size(16)]];
 typedef f32 f32x2 [[vector_size(8)]];
 typedef f64 f64x2 [[vector_size(16)]];
 typedef u32 loose_u32x4 [[vector_size(16), aligned(4)]];
+typedef i16 i16x8 [[vector_size(16)]];
+typedef i32 i32x2 [[vector_size(8)]];
 
 global u64 vf_sum64(in const u64 *p, in uptr n) {
     u64 s = 0u64;
@@ -149,6 +151,26 @@ global void vf_store_lanes(in f32 *p, in f32x4 v) {
 global u32x4 vf_replicate(in const u32 *p) { return (u32x4)*p; }
 
 global u32 vf_xor_lanes(in u32x4 v) { return v[0] ^ v[1] ^ v[2] ^ v[3]; }
+
+global u32 vf_min_lanes(in u32x4 v) {
+    const u32 a = v[0] < v[1] ? v[0] : v[1];
+    const u32 b = v[2] < v[3] ? v[2] : v[3];
+    return a < b ? a : b;
+}
+
+global i32 vf_max_halves(in i16x8 v) {
+    i16 m = v[0];
+    m = v[1] > m ? v[1] : m;
+    m = v[2] > m ? v[2] : m;
+    m = v[3] > m ? v[3] : m;
+    m = v[4] > m ? v[4] : m;
+    m = v[5] > m ? v[5] : m;
+    m = v[6] > m ? v[6] : m;
+    m = v[7] > m ? v[7] : m;
+    return (i32)m;
+}
+
+global i32 vf_min_pair(in i32x2 v) { return v[0] < v[1] ? v[0] : v[1]; }
 
 global u32x4 vf_constants() {
     u32x4 v = (u32x4)0u32;

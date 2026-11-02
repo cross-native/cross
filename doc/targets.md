@@ -1014,7 +1014,10 @@ extracts and additions spells, as `addv` or `addp`, and with floating
 reassociation `faddp`; the and, or, or exclusive or of every lane, by halves
 of the vector (`dup` of the high half and the operation on the `d` view)
 and then of a general register (`fmov` and the operation with a shifted
-operand); a test whether any lane is nonzero, an or of every lane that a
+operand); the minimum or maximum of every integer lane of up to 32 bits,
+which a tree of selects of comparisons spells (`uminv`, `umaxv`, `sminv`,
+`smaxv`, and for two lanes `uminp`, `umaxp`, `sminp`, `smaxp`); a test
+whether any lane is nonzero, an or of every lane that a
 test for zero reads, as `umaxp` and a test of its bits, or `cbz` in a
 branch; a product of floating lanes by a splat of a scalar or of another
 vector's lane as a product by that element (`fmul v0.4s, v1.4s, v2.s[1]`,

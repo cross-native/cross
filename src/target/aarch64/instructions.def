@@ -700,7 +700,35 @@ X(VectorAddp, "addp",
   "rd:v2d, rn:v2d, rm:v2d | reads=rn,rm writes=rd",
   "rd:d, rn:v2d | reads=rn writes=rd")
 X(VectorUmaxp, "umaxp",
-  "rd:v4s, rn:v4s, rm:v4s | reads=rn,rm writes=rd")
+  "rd:v4s, rn:v4s, rm:v4s | reads=rn,rm writes=rd",
+  "rd:v2s, rn:v2s, rm:v2s | reads=rn,rm writes=rd")
+X(VectorUminp, "uminp", "rd:v2s, rn:v2s, rm:v2s | reads=rn,rm writes=rd")
+X(VectorSminp, "sminp", "rd:v2s, rn:v2s, rm:v2s | reads=rn,rm writes=rd")
+X(VectorSmaxp, "smaxp", "rd:v2s, rn:v2s, rm:v2s | reads=rn,rm writes=rd")
+X(VectorUminv, "uminv",
+  "rd:b, rn:v8b | reads=rn writes=rd",
+  "rd:b, rn:v16b | reads=rn writes=rd",
+  "rd:h, rn:v4h | reads=rn writes=rd",
+  "rd:h, rn:v8h | reads=rn writes=rd",
+  "rd:s, rn:v4s | reads=rn writes=rd")
+X(VectorUmaxv, "umaxv",
+  "rd:b, rn:v8b | reads=rn writes=rd",
+  "rd:b, rn:v16b | reads=rn writes=rd",
+  "rd:h, rn:v4h | reads=rn writes=rd",
+  "rd:h, rn:v8h | reads=rn writes=rd",
+  "rd:s, rn:v4s | reads=rn writes=rd")
+X(VectorSminv, "sminv",
+  "rd:b, rn:v8b | reads=rn writes=rd",
+  "rd:b, rn:v16b | reads=rn writes=rd",
+  "rd:h, rn:v4h | reads=rn writes=rd",
+  "rd:h, rn:v8h | reads=rn writes=rd",
+  "rd:s, rn:v4s | reads=rn writes=rd")
+X(VectorSmaxv, "smaxv",
+  "rd:b, rn:v8b | reads=rn writes=rd",
+  "rd:b, rn:v16b | reads=rn writes=rd",
+  "rd:h, rn:v4h | reads=rn writes=rd",
+  "rd:h, rn:v8h | reads=rn writes=rd",
+  "rd:s, rn:v4s | reads=rn writes=rd")
 X(VectorAddv, "addv",
   "rd:b, rn:v8b | reads=rn writes=rd",
   "rd:b, rn:v16b | reads=rn writes=rd",

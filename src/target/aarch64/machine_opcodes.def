@@ -290,6 +290,12 @@ X(VectorFmlsElement, "aarch64.vector.fmls.element")
 // register (ld1r), with the arrangement.
 X(VectorSt1Lane, "aarch64.vector.st1.lane")
 X(VectorLd1r, "aarch64.vector.ld1r")
+// The minimum or maximum of every lane into the lowest lane of a SIMD
+// scalar (uminv, umaxv, sminv, smaxv by the first immediate, then the
+// arrangement), and of the pairs of two registers' lanes (uminp, umaxp,
+// sminp, smaxp).
+X(VectorMinMax, "aarch64.vector.min.max")
+X(VectorMinMaxPair, "aarch64.vector.min.max.pair")
 // A vector constant from the function's literal pool: its low and high 64
 // bits and its bytes' arrangement (8b or 16b), and a general register for
 // the pool's page (adrp and ldr).

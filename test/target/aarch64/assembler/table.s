@@ -1363,3 +1363,26 @@
 	st1 {v1.h}[7], [x18] // st1/lane_h
 	st1 {v1.s}[3], [x18] // st1/lane_s
 	st1 {v1.d}[1], [x18] // st1/lane_d
+	uminv b1, v18.8b // uminv/b-v8b
+	uminv b1, v18.16b // uminv/b-v16b
+	uminv h1, v18.4h // uminv/h-v4h
+	uminv h1, v18.8h // uminv/h-v8h
+	uminv s1, v18.4s // uminv/s-v4s
+	umaxv b1, v18.8b // umaxv/b-v8b
+	umaxv b1, v18.16b // umaxv/b-v16b
+	umaxv h1, v18.4h // umaxv/h-v4h
+	umaxv h1, v18.8h // umaxv/h-v8h
+	umaxv s1, v18.4s // umaxv/s-v4s
+	sminv b1, v18.8b // sminv/b-v8b
+	sminv b1, v18.16b // sminv/b-v16b
+	sminv h1, v18.4h // sminv/h-v4h
+	sminv h1, v18.8h // sminv/h-v8h
+	sminv s1, v18.4s // sminv/s-v4s
+	smaxv b1, v18.8b // smaxv/b-v8b
+	smaxv b1, v18.16b // smaxv/b-v16b
+	smaxv h1, v18.4h // smaxv/h-v4h
+	smaxv h1, v18.8h // smaxv/h-v8h
+	smaxv s1, v18.4s // smaxv/s-v4s
+	uminp v1.2s, v18.2s, v31.2s // uminp/v2s
+	sminp v1.2s, v18.2s, v31.2s // sminp/v2s
+	smaxp v1.2s, v18.2s, v31.2s // smaxp/v2s

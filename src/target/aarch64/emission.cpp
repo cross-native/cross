@@ -221,7 +221,8 @@ private:
             "dup", "movi", "ins", "umov", "not", "cmeq", "cmgt", "cmge", "cmhi", "cmhs", "cmle", "cmlt",
             "sshl", "ushl", "shl", "sshr", "ushr", "addp", "umaxp", "addv", "faddp", "fcmeq", "fcmgt",
             "fcmge", "fcmle", "fcmlt", "uxtl", "sxtl", "xtn", "fcvtl", "fcvtn", "bsl", "bit", "bif",
-            "fmla", "fmls", "ld1", "ld1r", "cmtst", "mla", "mls"};
+            "fmla", "fmls", "ld1", "ld1r", "cmtst", "mla", "mls", "uminv", "umaxv", "sminv", "smaxv",
+            "uminp", "sminp", "smaxp"};
         if (std::find(std::begin(vector_first_def), std::end(vector_first_def), mnemonic) !=
             std::end(vector_first_def)) {
             if (auto unit = reg_at(end + 1 + (text.substr(end + 1).starts_with('{') ? 1U : 0U))) {
@@ -894,6 +895,21 @@ private:
             line("ld1r {" + vector(instruction.defs.front(), immediate_at(instruction, 1)) + "}, [" +
                  operand(0, 64) + "]");
             return;
+        case Opcode::VectorMinMax:
+        case Opcode::VectorMinMaxPair: {
+            static constexpr std::string_view across[] = {"uminv", "umaxv", "sminv", "smaxv"};
+            static constexpr std::string_view pairs[] = {"uminp", "umaxp", "sminp", "smaxp"};
+            const bool pairwise = opcode == Opcode::VectorMinMaxPair;
+            const auto kind = immediate_at(instruction, pairwise ? 2 : 1);
+            const auto arrangement = immediate_at(instruction, pairwise ? 3 : 2);
+            if (pairwise) {
+                lanes(pairs[kind], 2);
+            } else {
+                line(std::string(across[kind]) + ' ' + def(element_bits(arrangement)) + ", " +
+                     vector(register_at(instruction, 0), arrangement));
+            }
+            return;
+        }
         case Opcode::VectorConstant: {
             const auto bytes = immediate_at(instruction, 2) != 0 ? 16U : 8U;
             const auto label = literal({immediate_at(instruction, 0), immediate_at(instruction, 1)}, bytes);
