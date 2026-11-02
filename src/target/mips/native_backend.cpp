@@ -19492,7 +19492,7 @@ private:
     // the call's argument placement: the placement neither reads nor
     // overwrites the registers it writes, except a value it defines in the
     // register its argument travels in, writes no register it reads, and the
-    // call splits none of its results.
+    // call splits no value held in a register it writes.
     bool fills_call_slot(const machine::Function& function,
                          const machine::Instruction& candidate,
                          const machine::Instruction& call,
@@ -19513,6 +19513,13 @@ private:
             }
             return std::nullopt;
         };
+        // The placement stores each value the call splits from its register.
+        // A no-op reinterpret that the candidate passes leaves its result in
+        // such a value under another name, so registers are compared.
+        const auto split = [&](std::uint32_t storage) {
+            return std::any_of(call.live_across_call.begin(), call.live_across_call.end(),
+                               [&](machine::Register live) { return color(live) == storage; });
+        };
         // An instruction that leaves an argument in the register a copy
         // placed it in may wait in the slot, before the callee runs, when
         // the emitter places nothing after it.
@@ -19524,8 +19531,7 @@ private:
             return call_register_moves(function, call, layout).empty() &&
                 layout.call.implicit_register_values.empty() &&
                 call.call_memory_alignments.empty() && !call.result_slot &&
-                std::find(call.live_across_call.begin(), call.live_across_call.end(),
-                          candidate.defs.front()) == call.live_across_call.end();
+                !split(*color(candidate.defs.front()));
         }
         const auto physical = [](const ValuePiece& piece)
             -> std::optional<std::uint32_t> {
@@ -19588,12 +19594,7 @@ private:
         }
         for (const auto definition : candidate.defs) {
             const auto storage = color(definition);
-            if (!storage ||
-                std::find(call.live_across_call.begin(),
-                          call.live_across_call.end(),
-                          definition) != call.live_across_call.end()) {
-                return false;
-            }
+            if (!storage || split(*storage)) return false;
             const bool argument_in_place =
                 definition.kind == machine::RegisterKind::Virtual &&
                 in_place.contains(definition.id);

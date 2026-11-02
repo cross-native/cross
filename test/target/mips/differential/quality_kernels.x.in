@@ -1375,3 +1375,49 @@ global u32 k_q_narrow_sign_copies(in u32 a, in u32 b, in u32 c) {
     const i16 half = (i16)((u32)(((i32)((i16)(a ^ b))) >> 20));
     return (u32)byte ^ ((u32)half << 8);
 }
+
+[[abi("@ABI@"), noinline]]
+static void q_note(in u32 x) {
+    q_counter = q_counter ^ x;
+}
+
+[[abi("@ABI@"), noinline]]
+static void q_tick() {
+    q_counter = q_counter + 1u32;
+}
+
+[[abi("@ABI@"), noinline]]
+static u64 q_mix(in u64 x, in u32 y) {
+    return (x ^ (u64)y) * 0x9e3779b97f4a7c15u64;
+}
+
+// A mask that the shift before it makes redundant leaves the shift's result
+// in its register under another name. A call that splits the masked value
+// stores that register first, so the shift may not wait in the call's delay
+// slot.
+[[abi("@ABI@"), noinline]]
+global u32 k_q_call_slot_alias(in u32 a, in u32 b, in u32 c) {
+    const u64 wide = ((u64)c << 32) | (u64)b;
+    const u64 mixed = q_mix(wide, a);
+    const u64 top = (wide >> 57) & 0x7fu64;
+    q_note((u32)wide ^ c);
+    return (u32)top ^ (u32)mixed;
+}
+
+// The same for 32-bit values, which a call splits when more of them live
+// across it than preserved registers hold.
+[[abi("@ABI@"), noinline]]
+global u32 k_q_call_slot_alias_pressure(in u32 a, in u32 b, in u32 c) {
+    const u32 v0 = q_helper(a, 1u32);
+    const u32 v1 = q_helper(b, 2u32);
+    const u32 v2 = q_helper(c, 3u32);
+    const u32 v3 = q_helper(a ^ b, 4u32);
+    const u32 v4 = q_helper(b ^ c, 5u32);
+    const u32 v5 = q_helper(a ^ c, 6u32);
+    const u32 v6 = q_helper(a + b, 7u32);
+    const u32 v7 = q_helper(b + c, 8u32);
+    const u32 v8 = q_helper(a + c, 9u32);
+    const u32 top = ((v8 ^ v7) >> 28) & 0xfu32;
+    q_tick();
+    return v0 ^ v1 ^ v2 ^ v3 ^ v4 ^ v5 ^ v6 ^ v7 ^ v8 ^ top;
+}

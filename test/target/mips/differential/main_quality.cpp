@@ -65,6 +65,8 @@ unsigned k_q_slot_cycle(unsigned, unsigned, unsigned);
 unsigned k_q_low_scratches(unsigned, unsigned, unsigned);
 unsigned k_q_insert_pressure(unsigned, unsigned, unsigned);
 unsigned k_q_narrow_sign_copies(unsigned, unsigned, unsigned);
+unsigned k_q_call_slot_alias(unsigned, unsigned, unsigned);
+unsigned k_q_call_slot_alias_pressure(unsigned, unsigned, unsigned);
 }
 
 int main() {
@@ -410,5 +412,17 @@ int main() {
     std::printf("%08x\n", k_q_narrow_sign_copies(0x12345678u, 0x9abcdef0u, 0x2bu)); std::fflush(stdout);
     std::printf("%08x\n", k_q_narrow_sign_copies(0x80000000u, 0xffffffffu, 0x10u)); std::fflush(stdout);
     std::printf("%08x\n", k_q_narrow_sign_copies(0xfu, 0x10u, 0x21u)); std::fflush(stdout);
+    std::printf("%08x\n", k_q_call_slot_alias(0x1u, 0x3u, 0x5u)); std::fflush(stdout);
+    std::printf("%08x\n", k_q_call_slot_alias(0x7u, 0x2u, 0x0u)); std::fflush(stdout);
+    std::printf("%08x\n", k_q_call_slot_alias(0xffffffffu, 0x80000000u, 0x7fffffffu)); std::fflush(stdout);
+    std::printf("%08x\n", k_q_call_slot_alias(0x12345678u, 0x9abcdef0u, 0x2bu)); std::fflush(stdout);
+    std::printf("%08x\n", k_q_call_slot_alias(0x80000000u, 0xffffffffu, 0x10u)); std::fflush(stdout);
+    std::printf("%08x\n", k_q_call_slot_alias(0xfu, 0x10u, 0x21u)); std::fflush(stdout);
+    std::printf("%08x\n", k_q_call_slot_alias_pressure(0x1u, 0x3u, 0x5u)); std::fflush(stdout);
+    std::printf("%08x\n", k_q_call_slot_alias_pressure(0x7u, 0x2u, 0x0u)); std::fflush(stdout);
+    std::printf("%08x\n", k_q_call_slot_alias_pressure(0xffffffffu, 0x80000000u, 0x7fffffffu)); std::fflush(stdout);
+    std::printf("%08x\n", k_q_call_slot_alias_pressure(0x12345678u, 0x9abcdef0u, 0x2bu)); std::fflush(stdout);
+    std::printf("%08x\n", k_q_call_slot_alias_pressure(0x80000000u, 0xffffffffu, 0x10u)); std::fflush(stdout);
+    std::printf("%08x\n", k_q_call_slot_alias_pressure(0xfu, 0x10u, 0x21u)); std::fflush(stdout);
     return 0;
 }
