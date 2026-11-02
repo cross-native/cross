@@ -460,6 +460,20 @@ and Allegrex code uses its `seb`, `seh`, `ext`, and `ins` words. Each
 replaces the sequence it shortens only where the `-mtune` latencies are no
 higher.
 
+CPUs with conditional moves select integers of up to 32 bits with `movn` or
+`movz`, and Release 6 CPUs select with `seleqz`, `selnez`, and `or`, but
+compute an absolute value with `sra`, `xor`, and `subu`. Other integer
+selects are computed without a branch where the `-mtune` latencies, or the
+instruction counts at size goals, are no higher than those of the branch,
+delay slot, and moves they would otherwise take: an absolute value with
+`sra`, `xor`, and `subu`, a choice against zero with `and` and the negated
+condition or the condition minus one, and any other choice as
+`f ^ ((t ^ f) & -c)`. If-conversion forms such a select only where the
+sequence costs less than a branch and its delay slot. With the shipped
+costs it does not, so conditional assignments keep their branches unless
+`-fif-conversion-limit` asks for selects or a CPU model's branches cost
+more.
+
 Release 6 CPUs (`mips32r6`, `mips64r6`, `i6400`, `i6500`, and `p6600`) have
 the Release 2 instructions but no branch-likely, conditional-move, HI/LO,
 `c.cond.fmt`, or unaligned word instructions. They multiply and divide with
