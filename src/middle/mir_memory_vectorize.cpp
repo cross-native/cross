@@ -380,7 +380,7 @@ void widen_memory_loop(ManagedFunction& function, hir::Module& module,
     auto bound = invariant(pattern.bound);
     const auto zero = b.constant(pre, index_type, 0);
     const auto one = b.constant(pre, index_type, 1);
-    const auto step = b.constant(pre, index_type, lanes);
+    const auto lane_shift = b.constant(pre, index_type, static_cast<unsigned>(std::countr_zero(lanes)));
     const auto lane_mask = b.constant(pre, index_type, lanes - 1);
     const auto byte_mask = b.constant(pre, address_type, bytes - 1);
     const auto address_zero = b.constant(pre, address_type, 0);
@@ -427,14 +427,20 @@ void widen_memory_loop(ManagedFunction& function, hir::Module& module,
             peel_count = b.binary(pre, address_type, BinaryOperation::ShiftRightLogical, peel_count,
                                  b.constant(pre, address_type,
                                             static_cast<unsigned>(std::countr_zero(pattern.element_bits / 8))));
-        if (integer_bits(module, index_type) < module.address_bits)
-            peel_count = b.cast(pre, index_type, CastOperation::Truncate, peel_count);
+        peel_count = b.cast(pre, index_type,
+            integer_bits(module, index_type) < module.address_bits
+                ? CastOperation::Truncate : CastOperation::Reinterpret, peel_count);
     }
 
-    const auto peeled_index = b.phi(peel_header, index_type, {{guard, zero}, {peel_body, {}}});
-    const auto in_bound = b.binary(peel_header, bool_type, BinaryOperation::UnsignedLess, peeled_index, bound);
-    const auto unaligned = b.binary(peel_header, bool_type, BinaryOperation::UnsignedLess, peeled_index, peel_count);
-    const auto peeling = b.binary(peel_header, bool_type, BinaryOperation::BitAnd, in_bound, unaligned);
+    const auto short_prefix = b.binary(pre, bool_type, BinaryOperation::UnsignedLess, bound, peel_count);
+    ManagedValue prefix_limit;
+    prefix_limit.kind = ValueKind::Select;
+    prefix_limit.type = index_type;
+    prefix_limit.operands = {short_prefix, bound, peel_count};
+    const auto peel_limit = b.append(pre, std::move(prefix_limit));
+    const auto peel_entry = b.block();
+    const auto peeled_index = b.phi(peel_header, index_type, {{peel_entry, zero}, {peel_body, {}}});
+    const auto peeling = b.binary(peel_header, bool_type, BinaryOperation::UnsignedLess, peeled_index, peel_limit);
     std::unordered_map<std::uint32_t, ValueId> copies{{pattern.index.value, peeled_index}};
     auto peel_effect = function.blocks[peel_body.value].effect;
     for (const auto original : {pattern.body, pattern.latch}) {
@@ -460,18 +466,36 @@ void widen_memory_loop(ManagedFunction& function, hir::Module& module,
     const auto remaining = b.binary(setup, index_type, BinaryOperation::Subtract, bound, peeled_index);
     const auto remainder = b.binary(setup, index_type, BinaryOperation::BitAnd, remaining, lane_mask);
     const auto limit = b.binary(setup, index_type, BinaryOperation::Subtract, bound, remainder);
-    const auto unit_index = b.phi(unit_header, index_type, {{setup, peeled_index}, {unit_body, {}}});
-    const auto continuing = b.binary(unit_header, bool_type, BinaryOperation::UnsignedLess, unit_index, limit);
+    // Unit indices start at zero and advance by one, like source loops.
+    // Keep the peeled offset in the bases so ordinary unrolling and address
+    // induction can share their loop overhead and form pointer recurrences.
+    const auto units = b.binary(setup, index_type, BinaryOperation::ShiftRightLogical, remaining, lane_shift);
+    const auto unit_index = b.phi(unit_header, index_type, {{setup, zero}, {unit_body, {}}});
+    const auto continuing = b.binary(unit_header, bool_type, BinaryOperation::UnsignedLess, unit_index, units);
     auto wide_index = unit_index;
     if (integer_bits(module, index_type) < module.address_bits)
         wide_index = b.cast(unit_body, address_type, CastOperation::ZeroExtend, unit_index);
+    std::unordered_map<std::uint32_t, ValueId> unit_bases;
     const auto address = [&](ValueId base) {
+        auto found = unit_bases.find(base.value);
+        if (found == unit_bases.end()) {
+            auto offset = peeled_index;
+            if (integer_bits(module, index_type) < module.address_bits)
+                offset = b.cast(setup, address_type, CastOperation::ZeroExtend, offset);
+            ManagedValue start;
+            start.kind = ValueKind::IndexedAddress;
+            start.type = function.values[base.value].type;
+            start.operands = {invariant(base), offset};
+            const auto pointer = b.append(setup, std::move(start));
+            const auto unit_base = b.cast(setup, module.pointer_to(unit_type),
+                                          CastOperation::Reinterpret, pointer);
+            found = unit_bases.emplace(base.value, unit_base).first;
+        }
         ManagedValue value;
         value.kind = ValueKind::IndexedAddress;
-        value.type = function.values[base.value].type;
-        value.operands = {invariant(base), wide_index};
-        const auto pointer = b.append(unit_body, std::move(value));
-        return b.cast(unit_body, module.pointer_to(unit_type), CastOperation::Reinterpret, pointer);
+        value.type = module.pointer_to(unit_type);
+        value.operands = {found->second, wide_index};
+        return b.append(unit_body, std::move(value));
     };
     std::unordered_map<std::uint32_t, ValueId> packed;
     auto unit_effect = function.blocks[unit_body.value].effect;
@@ -534,7 +558,7 @@ void widen_memory_loop(ManagedFunction& function, hir::Module& module,
     store.effect_input.reset();
     store.effect_output.reset();
     b.operation(unit_body, std::move(store), unit_effect);
-    const auto next = b.binary(unit_body, index_type, BinaryOperation::Add, unit_index, step);
+    const auto next = b.binary(unit_body, index_type, BinaryOperation::Add, unit_index, one);
     function.values[unit_index.value].incoming[1].value = next;
 
     // Remove the old outside edge before adding the guarded scalar fallback
@@ -546,12 +570,13 @@ void widen_memory_loop(ManagedFunction& function, hir::Module& module,
     auto& incoming = function.values[pattern.index.value].incoming;
     std::erase_if(incoming, [&](const PhiIncoming& edge) { return edge.predecessor == pre; });
     if (safe) incoming.push_back({guard, pattern.initial});
-    incoming.push_back({unit_header, unit_index});
+    incoming.push_back({unit_header, limit});
     auto& pre_term = function.blocks[pre.value].terminator;
     pre_term.successors = {guard};
     b.branch(pre, {guard}, pre_term.effect);
-    b.branch(guard, safe ? std::vector{peel_header, header} : std::vector{peel_header},
+    b.branch(guard, safe ? std::vector{peel_entry, header} : std::vector{peel_entry},
              function.blocks[guard.value].effect, safe);
+    b.branch(peel_entry, {peel_header}, function.blocks[peel_entry.value].effect);
     b.branch(peel_header, {peel_body, setup}, function.blocks[peel_header.value].effect, peeling);
     b.branch(peel_body, {peel_header}, peel_effect);
     b.branch(setup, {unit_header}, function.blocks[setup.value].effect);
