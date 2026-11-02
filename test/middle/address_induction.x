@@ -1,0 +1,203 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+struct body { i32 x; i32 y; i32 z; i32 radius; i32 pad[6]; };
+struct r12 { u32 x; u32 y; u32 z; };
+struct r16 { u32 x; u32 y; u32 z; u32 w; };
+struct r36 { u32 x; u32 pad[8]; };
+
+[[noinline]] global u32 opaque(in u32 x) { return x; }
+
+global u32 down(in const struct body *b, in u32 n) {
+    u32 c = 0u32;
+    for (u32 j = n; j > 0u32; --j) c += (u32)b[j - 1u32].x;
+    return c;
+}
+global u32 from(in const struct body *b, in u32 k, in u32 n) {
+    u32 c = 0u32;
+    for (u32 j = k; j < n; ++j) c += (u32)b[j].y + (u32)b[j].radius;
+    return c;
+}
+global void reverse_copy(in u32 *d, in const u32 *s) {
+    for (u32 i = 0u32; i < 16u32; ++i) d[i] = s[15u32 - i];
+}
+
+// Narrow unsigned cases cross the sign bit. The references use closed-form
+// sums, independently of the transformed loops.
+#define COUNTER(T, NAME) \
+[[noinline]] global u32 down_##NAME(in const u32 *a, in T n) { \
+    u32 c = 0u32; \
+    for (T j = n; j > (T)0; --j) c += a[j - (T)1]; \
+    return c; \
+} \
+[[noinline]] global u32 from_##NAME(in const u32 *a, in T k, in T n) { \
+    u32 c = 0u32; \
+    for (T j = k; j < n; ++j) c += a[j]; \
+    return c; \
+} \
+[[noinline]] global u32 records_##NAME(in struct r12 *a, in const struct r16 *b, in T k, in T n) { \
+    u32 c = 0u32; \
+    for (T j = k; j < n; ++j) { \
+        a[j].y = b[j].x + b[j].w; \
+        c += a[j].x + a[j].y + a[j].z; \
+    } \
+    return c; \
+} \
+[[noinline]] global u32 reverse_##NAME(in struct r36 *a, in const struct r12 *b, in T n) { \
+    u32 c = 0u32; \
+    for (T j = n; j > (T)0; --j) { \
+        a[j - (T)1].x = b[j - (T)1].x + b[j - (T)1].z; \
+        c += a[j - (T)1].x; \
+    } \
+    return c; \
+}
+COUNTER(u8, u8)
+COUNTER(u16, u16)
+COUNTER(u32, u32)
+COUNTER(u64, u64)
+COUNTER(i8, i8)
+COUNTER(i16, i16)
+COUNTER(i32, i32)
+COUNTER(i64, i64)
+
+[[noinline]] global u32 mixed(in u32 *d, in const struct r12 *s, in u32 k, in u32 n) {
+    u32 c = 0u32;
+    for (u32 i = k; i < n; ++i) {
+        d[i] = s[31u32 - i].x;
+        c += d[i];
+    }
+    return c;
+}
+[[noinline]] global u32 mixed_fixed(in u32 *d, in const struct r12 *s, in u32 k) {
+    u32 c = 0u32;
+    for (u32 i = k; i < 32u32; ++i) {
+        d[i] = s[31u32 - i].x;
+        c += d[i];
+    }
+    return c;
+}
+[[noinline]] global u32 constant_u8(in const struct r12 *s) {
+    u32 c = 0u32;
+    for (u8 i = (u8)254; i > (u8)0; --i) c += s[i - (u8)1].x;
+    return c;
+}
+[[noinline]] global u32 negative_scale(in const struct r12 *s) {
+    u32 c = 0u32;
+    for (u32 i = 0u32; i < 16u32; ++i) c += s[31u32 - i * 2u32].x;
+    return c;
+}
+[[noinline]] global u32 down_two(in const struct r12 *s) {
+    u32 c = 0u32;
+    for (u32 i = 32u32; i > 0u32; i -= 2u32) c += s[i - 1u32].x + s[i - 2u32].z;
+    return c;
+}
+[[noinline]] global u32 up_two(in const struct r12 *s) {
+    u32 c = 0u32;
+    for (u32 i = 2u32; i < 32u32; i += 2u32) c += s[i].x;
+    return c;
+}
+[[noinline]] global u32 down_three(in const struct r12 *s) {
+    u32 c = 0u32;
+    for (u32 i = 30u32; i > 0u32; i -= 3u32) c += s[i - 1u32].x;
+    return c;
+}
+[[noinline]] global u32 up_three(in const struct r12 *s) {
+    u32 c = 0u32;
+    for (u32 i = 3u32; i < 30u32; i += 3u32) c += s[i].x;
+    return c;
+}
+[[noinline]] global u32 computed_start(in const u32 *s, in u32 k) {
+    u32 c = 0u32;
+    for (u32 i = k ^ 3u32; i < 32u32; ++i) c += s[i];
+    return c;
+}
+// Wraps in the access expression and in the counter must keep their
+// integer semantics. Neither loop meets the no-wrap proof.
+[[noinline]] global u32 wrapping(in const u32 *s, in u8 k) {
+    u32 c = 0u32;
+    for (u8 i = k; i != (u8)2; ++i) c += s[(u8)(i + (u8)1)];
+    return c;
+}
+[[noinline]] global u32 signed_from(in const u32 *s, in i32 k, in i32 n) {
+    u32 c = 0u32;
+    for (i32 i = k; i < n; ++i) c += s[i];
+    return c;
+}
+
+static u32 scalars[256];
+static u32 output[256];
+static struct body bodies[40];
+static struct r12 a12[256];
+static struct r16 a16[256];
+static struct r36 a36[256];
+
+u32 sum(in u32 k, in u32 n) {
+    if (k >= n) return 0u32;
+    return (n - k) * (3u32 * (k + n - 1u32) + 2u32) / 2u32;
+}
+
+#define CHECK(T, NAME, TOP) \
+    for (u32 t = 0u32; t < 7u32; ++t) { \
+        u32 n = opaque(t == 0u32 ? 0u32 : t == 1u32 ? 1u32 : t == 2u32 ? 32u32 : TOP); \
+        u32 k = opaque(t == 3u32 ? n : t == 4u32 ? n + 1u32 : t == 5u32 ? n - 1u32 : 0u32); \
+        if (down_##NAME(scalars, (T)n) != sum(0u32, n)) return 21u32; \
+        if (from_##NAME(scalars, (T)k, (T)n) != sum(k, n)) return 22u32; \
+        u32 expected = k < n ? (n - k) * (16u32 * (k + n - 1u32) + 20u32) / 2u32 : 0u32; \
+        if (records_##NAME(a12, a16, (T)k, (T)n) != expected) return 23u32; \
+        if (reverse_##NAME(a36, a12, (T)n) != n * (8u32 * (n - 1u32) + 8u32) / 2u32) return 24u32; \
+    }
+
+global u32 test_entry() {
+    for (u32 i = 0u32; i < 256u32; ++i) {
+        scalars[i] = 3u32 * i + 1u32;
+        output[i] = 0u32;
+        a12[i].x = 3u32 * i + 1u32;
+        a12[i].y = 0u32;
+        a12[i].z = 5u32 * i + 3u32;
+        a16[i].x = 2u32 * i + 2u32;
+        a16[i].w = 6u32 * i + 4u32;
+        a36[i].x = 0u32;
+    }
+    for (u32 i = 0u32; i < 40u32; ++i) {
+        bodies[i].x = (i32)(3u32 * i + 1u32);
+        bodies[i].y = (i32)(5u32 * i + 2u32);
+        bodies[i].radius = (i32)(7u32 * i + 3u32);
+    }
+    CHECK(u8, u8, 254u32)
+    CHECK(u16, u16, 254u32)
+    CHECK(u32, u32, 254u32)
+    CHECK(u64, u64, 254u32)
+    CHECK(i8, i8, 126u32)
+    CHECK(i16, i16, 254u32)
+    CHECK(i32, i32, 254u32)
+    CHECK(i64, i64, 254u32)
+    for (u32 n = 0u32; n <= 40u32; ++n) {
+        if (down(bodies, opaque(n)) != sum(0u32, n)) return 1u32;
+        for (u32 k = 0u32; k <= 40u32; ++k) {
+            u32 expected = k < n ? (n - k) * (6u32 * (k + n - 1u32) + 5u32) : 0u32;
+            if (from(bodies, opaque(k), opaque(n)) != expected) return 2u32;
+        }
+    }
+    reverse_copy(output, scalars);
+    for (u32 i = 0u32; i < 16u32; ++i) if (output[i] != scalars[15u32 - i]) return 3u32;
+    for (u32 n = 0u32; n <= 32u32; ++n) {
+        for (u32 k = 0u32; k <= 32u32; ++k) {
+            u32 expected = k < n ? (n - k) * (188u32 - 3u32 * (k + n - 1u32)) / 2u32 : 0u32;
+            if (mixed(output, a12, opaque(k), opaque(n)) != expected) return 4u32;
+            for (u32 i = k; i < n; ++i) if (output[i] != a12[31u32 - i].x) return 5u32;
+        }
+    }
+    for (u32 k = 0u32; k <= 32u32; ++k) {
+        if (mixed_fixed(output, a12, opaque(k)) != (32u32 - k) * (95u32 - 3u32 * k) / 2u32) return 9u32;
+    }
+    if (down_three(a12) != 475u32 || up_three(a12) != 414u32) return 11u32;
+    for (u32 k = 0u32; k <= 32u32; ++k) {
+        if (computed_start(scalars, opaque(k)) != sum(k ^ 3u32, 32u32)) return 12u32;
+    }
+    if (constant_u8(a12) != sum(0u32, 254u32)) return 10u32;
+    if (negative_scale(a12) != 784u32 || down_two(a12) != 2032u32 || up_two(a12) != 735u32) return 6u32;
+    if (wrapping(scalars, (u8)opaque(254u32)) != 778u32) return 7u32;
+    if (signed_from(scalars + 128u32, -(i32)opaque(128u32), -(i32)opaque(1u32)) != sum(0u32, 127u32)) return 8u32;
+    return 0u32;
+}
+global u32 test_main() { return test_entry(); }

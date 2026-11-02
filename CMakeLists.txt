@@ -7078,6 +7078,96 @@ if(BUILD_TESTING)
         set_tests_properties(cross_runtime_record_loops_aarch64_${record_level} PROPERTIES
             LABELS "check.runtime;arch.aarch64;backend.native;middle;feature.optimization;feature.records;feature.pointer;endian.little;opt.${record_level}")
     endforeach()
+    foreach(record_level O0 O2 Os)
+        add_test(NAME cross_runtime_address_induction_${record_level}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/address_induction.x
+                -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-address-induction-${record_level}
+                -DENTRY=test_entry -DEXPECTED=0
+                "-DCC_FLAGS=-${record_level};-fno-eval-calls"
+                -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+        set_tests_properties(cross_runtime_address_induction_${record_level} PROPERTIES
+            LABELS "check.runtime;arch.x86_64;backend.native;middle;feature.optimization;feature.records;feature.pointer;opt.${record_level}")
+        foreach(record_case "o32|vr4300,r3000|R4000|b,l||"
+                            "mips32r2|mips32r2|MIPS64R2-generic|b,l|-mfp32|")
+            string(REPLACE "|" ";" record_fields "${record_case}")
+            list(GET record_fields 0 record_name)
+            list(GET record_fields 1 record_cpus)
+            list(GET record_fields 2 record_qemu)
+            list(GET record_fields 3 record_endians)
+            list(GET record_fields 4 record_options)
+            list(GET record_fields 5 record_as_flags)
+            string(REPLACE "," ";" record_cpus "${record_cpus}")
+            string(REPLACE "," ";" record_endians "${record_endians}")
+            set(record_startup "")
+            if(NOT record_as_flags STREQUAL "")
+                set(record_startup -DSTARTUP_AS=$<TARGET_FILE:cross_as>
+                    "-DSTARTUP_AS_FLAGS=${record_as_flags}")
+            endif()
+            set(name cross_runtime_address_induction_mips_${record_name}_${record_level})
+            add_test(NAME ${name}
+                COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc>
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/address_induction.x
+                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-address-induction-mips-${record_name}-${record_level}
+                    -DEXPECTED=P
+                    "-DCC_FLAGS=-${record_level};-fno-eval-calls;${record_options}"
+                    "-DMIPS_CPUS=${record_cpus}" -DQEMU_CPU=${record_qemu}
+                    "-DMIPS_ENDIANS=${record_endians}" ${record_startup}
+                    -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+            set(record_labels "check.runtime;arch.mips;backend.native;middle;feature.optimization;feature.records;feature.pointer;opt.${record_level}")
+            foreach(record_cpu IN LISTS record_cpus)
+                list(APPEND record_labels "isa.${record_cpu}")
+            endforeach()
+            foreach(record_endian IN LISTS record_endians)
+                if(record_endian STREQUAL "b")
+                    list(APPEND record_labels "endian.big")
+                else()
+                    list(APPEND record_labels "endian.little")
+                endif()
+            endforeach()
+            set_tests_properties(${name} PROPERTIES LABELS "${record_labels}"
+                SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        endforeach()
+        foreach(record_endian big little)
+            set(name cross_runtime_address_induction_mips_n64_${record_endian}_${record_level})
+            add_test(NAME ${name}
+                COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc>
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/address_induction.x
+                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_n64_entry_start.s
+                    -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-address-induction-mips-n64-${record_endian}-${record_level}
+                    -DN64_ENDIAN=${record_endian}
+                    "-DEXTRA_FLAGS=-${record_level} -fno-eval-calls"
+                    -P "${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake")
+            set_tests_properties(${name} PROPERTIES
+                LABELS "check.runtime;arch.mips;backend.native;middle;feature.optimization;feature.records;feature.pointer;isa.mips64;profile.n64;endian.${record_endian};opt.${record_level}"
+                SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        endforeach()
+        add_test(NAME cross_runtime_address_induction_aarch64_${record_level}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DAS=$<TARGET_FILE:cross_as>
+                -DLD=$<TARGET_FILE:cross_ld>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/address_induction.x
+                -DOPT_LEVEL=-${record_level} "-DFLAGS=-fno-eval-calls -mstrict-align"
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-address-induction-aarch64-${record_level}
+                -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+        set_tests_properties(cross_runtime_address_induction_aarch64_${record_level} PROPERTIES
+            LABELS "check.runtime;arch.aarch64;backend.native;middle;feature.optimization;feature.records;feature.pointer;endian.little;opt.${record_level}")
+    endforeach()
+    add_test(NAME cross_address_induction_codegen
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/address_induction.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/address-induction-codegen
+                -P "${CMAKE_SOURCE_DIR}/test/middle/address_induction_codegen.cmake")
+    set_tests_properties(cross_address_induction_codegen PROPERTIES
+        LABELS "check.compile;arch.mips;isa.vr4300;arch.aarch64;backend.native;middle;feature.optimization;feature.records;feature.pointer;opt.O2")
     add_test(NAME cross_record_loops_codegen
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>

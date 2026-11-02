@@ -16384,7 +16384,7 @@ bool reduce_affine_address_inductions(
     struct Access {
         ValueId load;
         BlockId block;
-        std::uint64_t element_offset{};
+        std::int64_t element_offset{};
         // The address the access computes: its indexed address, or for a
         // member of a record element, the element's address.
         ValueId address;
@@ -16396,13 +16396,14 @@ bool reduce_affine_address_inductions(
         hir::TypeId index_type;
         std::uint64_t element_size{};
         // Elements per unit of the index.
-        std::uint64_t scale{};
+        std::int64_t scale{};
         std::vector<Access> accesses;
+        std::int64_t anchor{};
     };
     // An index `phi * scale + offset`.
     struct Affine {
-        std::uint64_t scale{};
-        std::uint64_t offset{};
+        std::int64_t scale{};
+        std::int64_t offset{};
     };
 
     bool changed = false;
@@ -16434,8 +16435,7 @@ bool reduce_affine_address_inductions(
             pending.pop_back();
             for (const auto& use : uses.uses(current)) {
                 if (!use.user) return true;
-                if (current == id &&
-                    std::find(ignored.begin(), ignored.end(), *use.user) !=
+                if (std::find(ignored.begin(), ignored.end(), *use.user) !=
                         ignored.end()) {
                     continue;
                 }
@@ -16495,59 +16495,165 @@ bool reduce_affine_address_inductions(
             address = value.operands[0];
         }
     };
-    // Whether a zero-based unsigned index stays below its bound in every
-    // pass, so that it never wraps: the header leaves the loop unless
-    // `index < bound` or `index != bound` holds for a bound defined before
-    // the loop, and a step above one is a power of two of which the bound
-    // is a constant multiple or clears the low bits (an unrolled loop's).
+    const auto invariant = [&](const CanonicalLoop& loop, ValueId id) {
+        return id.value < definition_blocks.size() &&
+               (function.values[id.value].kind == ValueKind::ConstantInteger ||
+                (definition_blocks[id.value] &&
+                 !loop.blocks.contains(definition_blocks[id.value]->value)));
+    };
+    const auto signed_constant = [&](ValueId id) -> std::optional<std::int64_t> {
+        const auto constant = folded_integer_constant(function, hir_module, id);
+        const auto bits = type_bits(hir_module, function.values[id.value].type);
+        if (!constant || bits == 0 || bits > 64) return std::nullopt;
+        const auto shift = 64U - bits;
+        return static_cast<std::int64_t>(constant->low << shift) >> shift;
+    };
+    const auto integer_constant = [&](ValueId id) -> std::optional<std::int64_t> {
+        if (signed_type(hir_module, function.values[id.value].type)) return signed_constant(id);
+        const auto constant = folded_integer_constant(function, hir_module, id);
+        if (!constant || constant->high != 0 ||
+            constant->low > static_cast<std::uint64_t>(
+                std::numeric_limits<std::int64_t>::max())) return std::nullopt;
+        return static_cast<std::int64_t>(constant->low);
+    };
+    // Integer promotions do not change a narrow counter's recurrence.
+    const auto index_source = [&](ValueId id, hir::TypeId type) {
+        const auto bits = type_bits(hir_module, type);
+        const bool is_signed = signed_type(hir_module, type);
+        while (true) {
+            const auto& value = function.values[id.value];
+            if (value.kind != ValueKind::Cast || value.operands.size() != 1) break;
+            const auto from = type_bits(
+                hir_module, function.values[value.operands[0].value].type);
+            const auto to = type_bits(hir_module, value.type);
+            if (to == bits && value.cast == CastOperation::Truncate) break;
+            if (from < bits || to < bits ||
+                !((value.cast == CastOperation::Reinterpret && from == to) ||
+                  (value.cast == CastOperation::SignExtend && is_signed) ||
+                  (value.cast == CastOperation::ZeroExtend && !is_signed) ||
+                  value.cast == CastOperation::Truncate)) break;
+            id = value.operands[0];
+        }
+        return id;
+    };
+    struct Bounds {
+        ValueId bound;
+        BinaryOperation comparison;
+        std::int64_t minimum;
+        std::int64_t maximum;
+    };
+    // A strict header test bounds the next update as well as every access.
+    // Wider steps must reach the bound exactly, by constant distance or
+    // matching power-of-two alignment. Equality alone needs an ordered start (zero is an endpoint).
     const auto bounded_index = [&](const CanonicalLoop& loop, ValueId index,
-                                   std::uint64_t step) {
-        const auto& terminator =
-            function.blocks[loop.header.value].terminator;
+                                   ValueId initial, std::int64_t step)
+        -> std::optional<Bounds> {
+        const auto& terminator = function.blocks[loop.header.value].terminator;
         if (terminator.kind != TerminatorKind::ConditionalBranch ||
             !terminator.value || terminator.successors.size() != 2 ||
             !loop.blocks.contains(terminator.successors[0].value) ||
             loop.blocks.contains(terminator.successors[1].value)) {
-            return false;
+            return std::nullopt;
         }
         const auto& condition = function.values[terminator.value->value];
         if (condition.kind != ValueKind::Binary ||
-            condition.operands.size() != 2) {
-            return false;
-        }
-        std::optional<ValueId> bound;
-        if (condition.operands[0] == index &&
-            (condition.binary == BinaryOperation::UnsignedLess ||
-             condition.binary == BinaryOperation::NotEqual)) {
-            bound = condition.operands[1];
-        } else if (condition.operands[1] == index &&
-                   condition.binary == BinaryOperation::NotEqual) {
+            condition.operands.size() != 2) return std::nullopt;
+        auto comparison = condition.binary;
+        auto bound = condition.operands[1];
+        const auto type = function.values[index.value].type;
+        if (index_source(condition.operands[0], type) != index) {
+            if (index_source(condition.operands[1], type) != index) return std::nullopt;
             bound = condition.operands[0];
+            switch (comparison) {
+            case BinaryOperation::UnsignedLess:
+                comparison = BinaryOperation::UnsignedGreater;
+                break;
+            case BinaryOperation::UnsignedGreater:
+                comparison = BinaryOperation::UnsignedLess;
+                break;
+            case BinaryOperation::SignedLess:
+                comparison = BinaryOperation::SignedGreater;
+                break;
+            case BinaryOperation::SignedGreater:
+                comparison = BinaryOperation::SignedLess;
+                break;
+            default: break;
+            }
         }
-        if (!bound || bound->value >= definition_blocks.size()) return false;
-        const auto constant =
-            folded_integer_constant(function, hir_module, *bound);
-        const auto definition = definition_blocks[bound->value];
-        if (!constant &&
-            (!definition || loop.blocks.contains(definition->value))) {
-            return false;
+        bound = index_source(bound, type);
+        if (!invariant(loop, bound) ||
+            (type_bits(hir_module, function.values[bound.value].type) != type_bits(hir_module, type) &&
+             !folded_integer_constant(function, hir_module, bound))) return std::nullopt;
+        const bool is_signed = signed_type(hir_module, function.values[index.value].type);
+        const auto bits = type_bits(hir_module, function.values[index.value].type);
+        if (bits == 0 || bits > 64) return std::nullopt;
+        const auto start_constant = integer_constant(initial);
+        const auto end_constant = integer_constant(bound);
+        if (!is_signed && bits < 32) {
+            if (comparison == BinaryOperation::SignedLess) {
+                comparison = BinaryOperation::UnsignedLess;
+            } else if (comparison == BinaryOperation::SignedGreater) {
+                comparison = BinaryOperation::UnsignedGreater;
+            }
         }
-        if (step == 1) return true;
-        if (!std::has_single_bit(step)) return false;
-        if (constant) return constant->high == 0 && constant->low % step == 0;
-        const auto& masked = function.values[bound->value];
-        if (masked.kind != ValueKind::Binary ||
-            masked.binary != BinaryOperation::BitAnd ||
-            masked.operands.size() != 2) {
-            return false;
+        if (type_bits(hir_module, function.values[bound.value].type) != bits &&
+            (!end_constant || bits >= 64 ||
+             *end_constant < (is_signed ? -(std::int64_t{1} << (bits - 1U)) : 0) ||
+             *end_constant > (std::int64_t{1} << (bits - (is_signed ? 1U : 0U))) - 1)) return std::nullopt;
+        if (comparison == BinaryOperation::NotEqual) {
+            const bool ordered = step > 0
+                ? ((!is_signed && start_constant == 0) ||
+                   (start_constant && end_constant && *start_constant <= *end_constant &&
+                    (is_signed || *start_constant >= 0)))
+                : ((!is_signed && end_constant == 0) ||
+                   (start_constant && end_constant && *start_constant >= *end_constant &&
+                    (is_signed || *end_constant >= 0)));
+            if (!ordered) return std::nullopt;
+        } else if (comparison != (step > 0
+                       ? (is_signed ? BinaryOperation::SignedLess : BinaryOperation::UnsignedLess)
+                       : (is_signed ? BinaryOperation::SignedGreater : BinaryOperation::UnsignedGreater))) {
+            return std::nullopt;
         }
-        return std::any_of(
-            masked.operands.begin(), masked.operands.end(),
-            [&](ValueId operand) {
-                const auto mask =
-                    folded_integer_constant(function, hir_module, operand);
-                return mask && (mask->low & (step - 1U)) == 0;
-            });
+        const auto magnitude = static_cast<std::uint64_t>(step > 0 ? step : -step);
+        const auto aligned = [&](ValueId id) {
+            if (const auto value = folded_integer_constant(function, hir_module, id)) {
+                return (value->low & (magnitude - 1U)) == 0;
+            }
+            const auto& masked = function.values[id.value];
+            return masked.kind == ValueKind::Binary &&
+                   masked.binary == BinaryOperation::BitAnd &&
+                   std::any_of(masked.operands.begin(), masked.operands.end(), [&](ValueId operand) {
+                       const auto mask = folded_integer_constant(function, hir_module, operand);
+                       return mask && (mask->low & (magnitude - 1U)) == 0;
+                   });
+        };
+        if (magnitude != 1) {
+            const bool constants = start_constant && end_constant &&
+                (step > 0 ? *start_constant <= *end_constant : *start_constant >= *end_constant) &&
+                (static_cast<std::uint64_t>(step > 0 ? *end_constant : *start_constant) -
+                 static_cast<std::uint64_t>(step > 0 ? *start_constant : *end_constant)) % magnitude == 0;
+            if (!constants && (!std::has_single_bit(magnitude) || !aligned(initial) || !aligned(bound))) {
+                return std::nullopt;
+            }
+        }
+        if (bits == 64) return Bounds{bound, comparison, 0, 0};
+        // Only narrower arithmetic needs these numerical ranges; 64-bit
+        // address arithmetic already has the recurrence's modular width.
+        auto minimum = is_signed ? -(std::int64_t{1} << (bits - 1U)) : 0;
+        auto maximum = (std::int64_t{1} << (bits - (is_signed ? 1U : 0U))) - 1;
+        if (step > 0) {
+            maximum -= static_cast<std::int64_t>(magnitude - 1U);
+            if (start_constant && (is_signed || *start_constant >= 0)) minimum = *start_constant;
+            if (end_constant && (is_signed || *end_constant > 0)) {
+                maximum = *end_constant - static_cast<std::int64_t>(magnitude);
+            }
+        } else {
+            if (end_constant && (is_signed || *end_constant >= 0)) {
+                minimum = *end_constant + static_cast<std::int64_t>(magnitude);
+            }
+            if (start_constant && (is_signed || *start_constant >= 0)) maximum = *start_constant;
+        }
+        return Bounds{bound, comparison, minimum, maximum};
     };
     // A multiply by an element size that is no power of two is part of the
     // address arithmetic: no addressing absorbs it. Its latency prices it
@@ -16573,8 +16679,7 @@ bool reduce_affine_address_inductions(
     };
 
     // The bound an index tests when the chosen groups' recurrences leave it
-    // counting passes only: the header tests it for equality with an
-    // invariant bound, a chosen unit-scale group accesses in every pass,
+    // counting passes only: the header tests it against an invariant bound, a chosen unit-scale group accesses in every pass,
     // the loop has no other exit, and everything else that reads the index
     // is an address of a chosen group.
     const auto counting_bound =
@@ -16588,25 +16693,30 @@ bool reduce_affine_address_inductions(
             bases.insert(groups[index].base.value);
             for (const auto& access : groups[index].accesses) {
                 every_pass_unit = every_pass_unit ||
-                    (groups[index].scale == 1 &&
+                    (std::abs(groups[index].scale) == 1 &&
                      dominators.dominates(access.block, latch));
             }
         }
         const auto& header = function.blocks[loop.header.value];
+        const auto type = function.values[index_phi_id.value].type;
         if (!every_pass_unit || !header.terminator.value) return std::nullopt;
         const auto& condition =
             function.values[header.terminator.value->value];
         if (condition.kind != ValueKind::Binary ||
             (condition.binary != BinaryOperation::NotEqual &&
-             condition.binary != BinaryOperation::Equal) ||
+             condition.binary != BinaryOperation::Equal &&
+             condition.binary != BinaryOperation::UnsignedLess &&
+             condition.binary != BinaryOperation::UnsignedGreater &&
+             condition.binary != BinaryOperation::SignedLess &&
+             condition.binary != BinaryOperation::SignedGreater) ||
             condition.operands.size() != 2 ||
-            (condition.operands[0] != index_phi_id &&
-             condition.operands[1] != index_phi_id)) {
+            (index_source(condition.operands[0], type) != index_phi_id &&
+             index_source(condition.operands[1], type) != index_phi_id)) {
             return std::nullopt;
         }
-        const auto bound = condition.operands[0] == index_phi_id
-                               ? condition.operands[1]
-                               : condition.operands[0];
+        const auto bound = index_source(
+            index_source(condition.operands[0], type) == index_phi_id
+                ? condition.operands[1] : condition.operands[0], type);
         if (bound.value >= definition_blocks.size()) return std::nullopt;
         const auto definition = definition_blocks[bound.value];
         if (function.values[bound.value].kind != ValueKind::ConstantInteger &&
@@ -16643,9 +16753,11 @@ bool reduce_affine_address_inductions(
                 const auto& user = function.values[user_id.value];
                 bool counts = true;
                 if (user_id == update_id) {
-                    counts = uses.uses(update_id).size() == 1;
+                    if (seen.insert(user_id.value).second) pending.push_back(user_id);
+                } else if (current == update_id && user_id == index_phi_id) {
+                    counts = true;
                 } else if (user_id == *header.terminator.value &&
-                           current == index_phi_id) {
+                           index_source(current, type) == index_phi_id) {
                     counts = uses.uses(user_id).size() == 1;
                 } else if (user.kind == ValueKind::IndexedAddress ||
                            user.kind == ValueKind::IndexedLoad) {
@@ -16692,11 +16804,11 @@ bool reduce_affine_address_inductions(
                 if (!selected[index]) continue;
                 const auto& group = groups[index];
                 ++chosen;
-                if (group.element_size * group.scale > 1U) {
-                    scales[group.element_size * group.scale] |=
+                if (group.element_size * static_cast<std::uint64_t>(std::abs(group.scale)) > 1U) {
+                    scales[group.element_size * static_cast<std::uint64_t>(std::abs(group.scale))] |=
                         !std::has_single_bit(group.element_size);
                 }
-                std::unordered_set<std::uint64_t> offsets;
+                std::unordered_set<std::int64_t> offsets;
                 for (const auto& access : group.accesses) {
                     offsets.insert(access.element_offset);
                 }
@@ -16719,7 +16831,7 @@ bool reduce_affine_address_inductions(
             for (std::size_t index = 0; index < groups.size(); ++index) {
                 if (!selected[index]) {
                     scales.erase(groups[index].element_size *
-                                 groups[index].scale);
+                                 static_cast<std::uint64_t>(std::abs(groups[index].scale)));
                 }
             }
             const auto bound = counting_bound(index_phi_id, update_id, loop,
@@ -16731,6 +16843,18 @@ bool reduce_affine_address_inductions(
             }
             std::size_t before = scaling + adds;
             std::size_t after = 2U * chosen + lows;
+            const auto start = phi_value_from(function.values[index_phi_id.value], loop.preheader);
+            const bool nonzero = !start || integer_constant(*start) != 0;
+            bool guarded = nonzero;
+            for (std::size_t index = 0; index < groups.size(); ++index) {
+                if (!selected[index]) continue;
+                const auto& group = groups[index];
+                if (nonzero) after += 1U + (group.element_size > 1 ? 1U : 0U);
+                if (group.anchor != 0) ++after;
+                guarded = guarded || group.scale < 0 || group.anchor != 0;
+            }
+            if (guarded) after += chosen + 1U;
+
             std::size_t before_pass = scaling + adds;
             if (counts) {
                 before += 2U;
@@ -16764,6 +16888,14 @@ bool reduce_affine_address_inductions(
             loop.preheader.value >= function.blocks.size()) {
             continue;
         }
+        const bool single_exit = std::all_of(
+            loop.blocks.begin(), loop.blocks.end(), [&](std::uint32_t id) {
+                const auto& successors = function.blocks[id].terminator.successors;
+                return id == loop.header.value ||
+                    std::all_of(successors.begin(), successors.end(), [&](BlockId next) {
+                        return loop.blocks.contains(next.value);
+                    });
+            });
         const auto header_values =
             function.blocks[loop.header.value].values;
         for (const auto index_phi_id : header_values) {
@@ -16791,64 +16923,65 @@ bool reduce_affine_address_inductions(
                 carried->value.value >= function.values.size()) {
                 continue;
             }
-            const auto& initial_value =
-                function.values[initial->value.value];
-            const auto& update = function.values[carried->value.value];
-            if (initial_value.kind != ValueKind::ConstantInteger ||
-                initial_value.integer != 0 ||
-                initial_value.integer_high != 0 ||
+            const auto initial_id = initial->value;
+            const auto update_id = carried->value;
+            const auto latch = carried->predecessor;
+            auto update = function.values[update_id.value];
+            if (update.kind == ValueKind::Cast && update.cast == CastOperation::Truncate &&
+                update.operands.size() == 1) update = function.values[update.operands[0].value];
+            if (!invariant(loop, initial_id) ||
                 update.kind != ValueKind::Binary ||
-                update.binary != BinaryOperation::Add ||
-                update.operands.size() != 2) {
-                continue;
-            }
+                (update.binary != BinaryOperation::Add &&
+                 update.binary != BinaryOperation::Subtract) ||
+                update.operands.size() != 2) continue;
             std::optional<ValueId> step_id;
-            if (update.operands[0] == index_phi_id) {
+            if (index_source(update.operands[0], index_phi.type) == index_phi_id) {
                 step_id = update.operands[1];
-            } else if (update.operands[1] == index_phi_id) {
+            } else if (update.binary == BinaryOperation::Add &&
+                       index_source(update.operands[1], index_phi.type) == index_phi_id) {
                 step_id = update.operands[0];
             }
-            if (!step_id || step_id->value >= function.values.size()) {
-                continue;
-            }
-            const auto& step = function.values[step_id->value];
-            if (step.kind != ValueKind::ConstantInteger ||
-                step.integer == 0 || step.integer_high != 0) {
-                continue;
-            }
-            // The pointer recurrence equals the indexed addresses only while
-            // the index does not wrap: an index as wide as an address wraps
-            // with it, signed overflow is undefined without -fwrapv, and the
-            // header's test can bound an unsigned index, whose zero
-            // extensions then view it exactly.
-            const bool narrow =
-                type_bits(hir_module, index_phi.type) < hir_module.address_bits &&
-                (options.wrapv || !signed_type(hir_module, index_phi.type));
-            const bool bounded =
-                narrow && unsigned_integer_type(hir_module, index_phi.type) &&
-                bounded_index(loop, index_phi_id, step.integer);
-            if (narrow && !bounded) continue;
-            const auto latch = carried->predecessor;
-            const auto update_id = carried->value;
+            if (!step_id) continue;
+            const auto constant_step = signed_constant(*step_id);
+            if (!constant_step || *constant_step == 0 ||
+                *constant_step <= -32768 || *constant_step >= 32768) continue;
+            const auto step_elements = update.binary == BinaryOperation::Subtract
+                ? -*constant_step : *constant_step;
             const auto index_type = index_phi.type;
             const auto index_bits = type_bits(hir_module, index_type);
-            // New offsets are address indices.
-            const auto address_index_type =
-                index_bits == hir_module.address_bits
-                    ? index_type : *hir_module.builtin(BuiltinType::Iptr);
+            const auto bounds = bounded_index(loop, index_phi_id, initial_id,
+                                               step_elements);
+            const bool narrow = index_bits < hir_module.address_bits &&
+                (options.wrapv || !signed_type(hir_module, index_type));
+            if (narrow && !bounds) continue;
+            const bool original = integer_constant(initial_id) == 0 && step_elements > 0;
+            // New starts and directions need a fixed header bound, and an
+            // access on every pass, including every path leaving the loop.
+            if (!original && (!bounds || !single_exit)) continue;
+            const auto address_index_type = index_bits == hir_module.address_bits
+                ? index_type : *hir_module.builtin(BuiltinType::Iptr);
             const auto index_location = index_phi.location;
             const auto update_location = update.location;
-            const auto step_elements = step.integer;
+            const auto exact_affine = [&](const Affine& affine, hir::TypeId type) {
+                const auto bits = type_bits(hir_module, type);
+                if (!bounds || bits == 0 || bits >= 64 || index_bits >= 64) return false;
+                const auto left = bounds->minimum * affine.scale + affine.offset;
+                const auto right = bounds->maximum * affine.scale + affine.offset;
+                const auto minimum = signed_type(hir_module, type)
+                    ? -(std::int64_t{1} << (bits - 1U)) : 0;
+                const auto maximum = (std::int64_t{1} << (bits -
+                    (signed_type(hir_module, type) ? 1U : 0U))) - 1;
+                return std::min(left, right) >= minimum && std::max(left, right) <= maximum;
+            };
 
             // The index's affine form, through same-width views, its own
             // conversion to an address index, sums, differences, and
             // products and shifts by constants, each of which wraps like an
             // address or, signed without -fwrapv, does not overflow; for a
-            // bounded index, through the zero extension of it or of its sum
-            // with a lane up to the step: the index stays a step below the
-            // bound in every pass, so the sum reaches at most the bound.
+            // bounded index, narrower arithmetic and extensions must preserve
+            // the affine expression over its proven range.
             const auto affine_offset = [&](ValueId candidate) {
-                constexpr std::uint64_t limit = 1U << 15;
+                constexpr std::int64_t limit = 1U << 15;
                 std::unordered_map<std::uint32_t, std::optional<Affine>> known;
                 std::function<std::optional<Affine>(ValueId)> derive =
                     [&](ValueId id) -> std::optional<Affine> {
@@ -16862,45 +16995,35 @@ bool reduce_affine_address_inductions(
                     const auto& value = function.values[id.value];
                     std::optional<Affine> result;
                     if (value.kind == ValueKind::ConstantInteger) {
-                        if (value.integer_high == 0 && value.integer < limit) {
-                            result = Affine{0, value.integer};
+                        if (const auto constant = signed_constant(id);
+                            constant && *constant > -limit && *constant < limit) {
+                            result = Affine{0, *constant};
                         }
                     } else if (value.kind == ValueKind::Cast &&
                                value.operands.size() == 1) {
-                        const auto from = type_bits(
-                            hir_module,
-                            function.values[value.operands.front().value].type);
+                        const auto source = value.operands[0];
+                        const auto from_type = function.values[source.value].type;
+                        const auto from = type_bits(hir_module, from_type);
                         const auto to = type_bits(hir_module, value.type);
-                        // A bounded index is unsigned: a sign extension of
-                        // a view of it is not the index once its top bit
-                        // is set.
-                        if ((value.cast == CastOperation::Reinterpret &&
-                             to == index_bits) ||
-                            (((value.cast == CastOperation::SignExtend &&
-                               !bounded) ||
-                              value.cast == CastOperation::Truncate) &&
-                             from == index_bits &&
-                             to == hir_module.address_bits)) {
-                            result = derive(value.operands.front());
-                        } else if (bounded &&
-                                   value.cast == CastOperation::ZeroExtend &&
-                                   from == index_bits &&
-                                   to == hir_module.address_bits) {
-                            if (const auto lane = affine_phi_offset(
-                                    function, value.operands.front(),
-                                    index_phi_id, step_elements)) {
-                                result = Affine{1, *lane};
-                            }
-                        }
+                        const auto term = derive(source);
+                        const bool same_width = value.cast == CastOperation::Reinterpret && from == to;
+                        const bool address_truncation = value.cast == CastOperation::Truncate &&
+                                                        to == hir_module.address_bits;
+                        const bool extension = value.cast == CastOperation::SignExtend ||
+                                               value.cast == CastOperation::ZeroExtend;
+                        const bool signed_extension = value.cast == CastOperation::SignExtend;
+                        const bool extends_index = source == index_phi_id && from == index_bits &&
+                            signed_extension == signed_type(hir_module, index_type);
+                        // A view with a different sign cannot change the
+                        // meaning of the subsequent widening.
+                        const bool preserves_sign = signed_extension == signed_type(hir_module, from_type);
+                        if (term && (same_width || address_truncation ||
+                            (extension && preserves_sign &&
+                             (extends_index || exact_affine(*term, from_type))))) result = term;
                     } else if (value.kind == ValueKind::Binary &&
-                               value.operands.size() == 2 &&
-                               (type_bits(hir_module, value.type) ==
-                                    hir_module.address_bits ||
-                                (!options.wrapv &&
-                                 signed_type(hir_module, value.type)))) {
+                               value.operands.size() == 2) {
                         const auto left = derive(value.operands[0]);
-                        const auto right =
-                            left ? derive(value.operands[1]) : std::nullopt;
+                        const auto right = left ? derive(value.operands[1]) : std::nullopt;
                         if (left && right) {
                             switch (value.binary) {
                             case BinaryOperation::Add:
@@ -16908,43 +17031,33 @@ bool reduce_affine_address_inductions(
                                                 left->offset + right->offset};
                                 break;
                             case BinaryOperation::Subtract:
-                                if (left->scale >= right->scale &&
-                                    left->offset >= right->offset) {
-                                    result = Affine{left->scale - right->scale,
-                                                    left->offset - right->offset};
-                                }
+                                result = Affine{left->scale - right->scale,
+                                                left->offset - right->offset};
                                 break;
                             case BinaryOperation::Multiply:
                                 if (left->scale == 0 || right->scale == 0) {
-                                    const auto& term =
-                                        left->scale == 0 ? *right : *left;
+                                    const auto& term = left->scale == 0 ? *right : *left;
                                     const auto factor = left->scale == 0
                                         ? left->offset : right->offset;
-                                    if (factor != 0 &&
-                                        term.scale < limit / factor &&
-                                        term.offset < limit / factor) {
-                                        result = Affine{term.scale * factor,
-                                                        term.offset * factor};
-                                    }
+                                    result = Affine{term.scale * factor, term.offset * factor};
                                 }
                                 break;
                             case BinaryOperation::ShiftLeft:
-                                if (right->scale == 0 && right->offset < 15U) {
-                                    const auto factor = std::uint64_t{1}
-                                                        << right->offset;
-                                    if (left->scale < limit / factor &&
-                                        left->offset < limit / factor) {
-                                        result = Affine{left->scale * factor,
-                                                        left->offset * factor};
-                                    }
+                                if (right->scale == 0 && right->offset >= 0 && right->offset < 15) {
+                                    const auto factor = std::int64_t{1} << right->offset;
+                                    result = Affine{left->scale * factor, left->offset * factor};
                                 }
                                 break;
                             default: break;
                             }
                         }
+                        if (result && type_bits(hir_module, value.type) <
+                                          hir_module.address_bits &&
+                            (options.wrapv || !signed_type(hir_module, value.type)) &&
+                            !exact_affine(*result, value.type)) result.reset();
                     }
-                    if (result &&
-                        (result->scale >= limit || result->offset >= limit)) {
+                    if (result && (result->scale <= -limit || result->scale >= limit ||
+                                   result->offset <= -limit || result->offset >= limit)) {
                         result.reset();
                     }
                     known[id.value] = result;
@@ -17049,9 +17162,10 @@ bool reduce_affine_address_inductions(
                     if ((member && function.values[address_id.value].type !=
                                        base_value.type) ||
                         element_size == 0 || element_size != pointee_size ||
-                        *offset > displacement_limit / element_size ||
-                        step_elements > displacement_limit / element_size /
-                                            affine->scale) {
+                        static_cast<std::uint64_t>(std::abs(*offset)) >
+                            displacement_limit / element_size ||
+                        static_cast<std::uint64_t>(std::abs(step_elements * affine->scale)) >
+                            displacement_limit / element_size) {
                         continue;
                     }
                     auto group = std::find_if(
@@ -17071,6 +17185,55 @@ bool reduce_affine_address_inductions(
                         {id, block_id, *offset, address_id, member});
                 }
             }
+
+            std::erase_if(groups, [&](Group& group) {
+                const auto delta = step_elements * group.scale;
+                if (original && group.scale > 0 &&
+                    std::all_of(group.accesses.begin(), group.accesses.end(),
+                                [](const Access& access) { return access.element_offset >= 0; }) &&
+                    std::any_of(group.accesses.begin(), group.accesses.end(), [&](const Access& access) {
+                        return access.element_offset >= delta - 1 &&
+                               dominators.dominates(access.block, latch);
+                    })) return false;
+                if (!bounds || !single_exit) return true;
+                std::optional<std::int64_t> low;
+                std::optional<std::int64_t> high;
+                for (const auto& access : group.accesses) {
+                    if (!dominators.dominates(access.block, latch)) continue;
+                    low = low ? std::min(*low, access.element_offset) : access.element_offset;
+                    high = high ? std::max(*high, access.element_offset) : access.element_offset;
+                }
+                if (!low) return true;
+                group.anchor = delta < 0 ? *high + 1 : *low - (delta - 1);
+                if (std::any_of(group.accesses.begin(), group.accesses.end(), [&](const Access& access) {
+                        return static_cast<std::uint64_t>(std::abs(access.element_offset - group.anchor)) >
+                               32767U / group.element_size;
+                    })) return true;
+                const auto nonnegative = [&](std::int64_t index) {
+                    const auto magnitude = index < 0
+                        ? std::uint64_t{0} - static_cast<std::uint64_t>(index)
+                        : static_cast<std::uint64_t>(index);
+                    const auto scale = static_cast<std::uint64_t>(std::abs(group.scale));
+                    if ((index < 0) != (group.scale < 0)) {
+                        return group.anchor >= 0 &&
+                               magnitude <= static_cast<std::uint64_t>(group.anchor) / scale;
+                    }
+                    return group.anchor >= 0 ||
+                           magnitude >= (static_cast<std::uint64_t>(-group.anchor) + scale - 1U) / scale;
+                };
+                if (delta < 0) {
+                    // The last step may reach the base, never precede it.
+                    if (const auto end = integer_constant(bounds->bound)) return !nonnegative(*end);
+                    return !unsigned_integer_type(hir_module, index_type) ||
+                           group.scale < 0 || group.anchor < 0;
+                }
+                if (delta == 1) return false;
+                // The initial biased pointer lies between the base and the
+                // first access. Its final value is one past the last access.
+                if (const auto start = integer_constant(initial_id)) return !nonnegative(*start);
+                return !unsigned_integer_type(hir_module, index_type) ||
+                       group.scale < 0 || group.anchor < 0;
+            });
 
             // A scaled index costs a shift and an add per access, a byte
             // index an add, unless the target's addressing absorbs them; an
@@ -17147,6 +17310,98 @@ bool reduce_affine_address_inductions(
                 }
             }
 
+            auto& preheader = function.blocks[loop.preheader.value].values;
+            const auto preappend = [&](ManagedValue value) {
+                const auto id = append(std::move(value));
+                preheader.push_back(id);
+                return id;
+            };
+            const auto preconstant = [&](std::int64_t integer) {
+                ManagedValue value;
+                value.location = index_location;
+                value.type = address_index_type;
+                value.kind = ValueKind::ConstantInteger;
+                value.integer = static_cast<std::uint64_t>(integer);
+                return preappend(std::move(value));
+            };
+            const auto view = [&](ValueId source) {
+                if (function.values[source.value].kind == ValueKind::ConstantInteger) {
+                    source = preappend(function.values[source.value]);
+                }
+                if (function.values[source.value].type == address_index_type) return source;
+                ManagedValue value;
+                value.location = index_location;
+                value.type = address_index_type;
+                value.kind = ValueKind::Cast;
+                const auto from = type_bits(hir_module, function.values[source.value].type);
+                value.cast = from > hir_module.address_bits ? CastOperation::Truncate
+                    : from == hir_module.address_bits ? CastOperation::Reinterpret
+                    : signed_type(hir_module, index_type)
+                        ? CastOperation::SignExtend : CastOperation::ZeroExtend;
+                value.operands = {source};
+                return preappend(std::move(value));
+            };
+            std::optional<ValueId> entry_test;
+            const auto endpoint = [&](const Group& group, ValueId index, bool guard) {
+                const auto start = integer_constant(initial_id);
+                const auto end = bounds ? integer_constant(bounds->bound) : std::nullopt;
+                if ((start && end && (step_elements > 0 ? *start < *end : *start > *end)) ||
+                    (step_elements < 0 && end == 0 && group.anchor == 0 && group.scale > 0 &&
+                     unsigned_integer_type(hir_module, index_type))) guard = false;
+                ValueId offset;
+                if (const auto source = folded_integer_constant(function, hir_module, index)) {
+                    auto bits = source->low;
+                    if (signed_type(hir_module, function.values[index.value].type)) {
+                        bits = static_cast<std::uint64_t>(*signed_constant(index));
+                    }
+                    bits = bits * static_cast<std::uint64_t>(group.scale) +
+                           static_cast<std::uint64_t>(group.anchor);
+                    offset = preconstant(static_cast<std::int64_t>(bits));
+                } else {
+                    offset = view(index);
+                    for (const auto operation : {BinaryOperation::Multiply, BinaryOperation::Add}) {
+                        const auto amount = operation == BinaryOperation::Multiply
+                            ? group.scale : group.anchor;
+                        if (amount == (operation == BinaryOperation::Multiply ? 1 : 0)) continue;
+                        const auto operand = preconstant(amount);
+                        ManagedValue value;
+                        value.location = index_location;
+                        value.type = address_index_type;
+                        value.kind = ValueKind::Binary;
+                        value.binary = operation;
+                        value.operands = {offset, operand};
+                        offset = preappend(std::move(value));
+                    }
+                }
+                if (guard && start && end) offset = preconstant(0);
+                else if (guard) {
+                    if (!entry_test) {
+                        auto test = function.values[function.blocks[loop.header.value]
+                                                        .terminator.value->value];
+                        test.binary = bounds->comparison;
+                        test.operands = {initial_id, bounds->bound};
+                        for (auto& operand : test.operands) {
+                            if (function.values[operand.value].kind == ValueKind::ConstantInteger) {
+                                operand = preappend(function.values[operand.value]);
+                            }
+                        }
+                        entry_test = preappend(std::move(test));
+                    }
+                    const auto zero = preconstant(0);
+                    ManagedValue select;
+                    select.location = index_location;
+                    select.type = address_index_type;
+                    select.kind = ValueKind::Select;
+                    select.operands = {*entry_test, offset, zero};
+                    offset = preappend(std::move(select));
+                }
+                ManagedValue address;
+                address.location = index_location;
+                address.type = group.pointer_type;
+                address.kind = ValueKind::IndexedAddress;
+                address.operands = {group.base, offset};
+                return preappend(std::move(address));
+            };
             // Pointer recurrences with an access in every pass.
             std::vector<std::pair<ValueId, const Group*>> every_pass;
             for (std::size_t group_index = 0; group_index < groups.size();
@@ -17160,17 +17415,10 @@ bool reduce_affine_address_inductions(
                 pointer_phi.kind = ValueKind::Phi;
                 const auto pointer_phi_id = append(std::move(pointer_phi));
 
-                auto step_index = *step_id;
-                if (address_index_type != index_type || group.scale != 1) {
-                    ManagedValue constant;
-                    constant.location = update_location;
-                    constant.type = address_index_type;
-                    constant.kind = ValueKind::ConstantInteger;
-                    constant.integer = step_elements * group.scale;
-                    step_index = append(std::move(constant));
-                    function.blocks[loop.preheader.value].values.push_back(
-                        step_index);
-                }
+                const bool extended = !original || group.scale < 0 || group.anchor != 0;
+                const auto start_pointer = extended
+                    ? endpoint(group, initial_id, true) : group.base;
+                const auto step_index = preconstant(step_elements * group.scale);
                 ManagedValue pointer_next;
                 pointer_next.location = update_location;
                 pointer_next.type = group.pointer_type;
@@ -17182,7 +17430,7 @@ bool reduce_affine_address_inductions(
 
                 auto& completed_phi = function.values[pointer_phi_id.value];
                 completed_phi.incoming = {
-                    {loop.preheader, group.base},
+                    {loop.preheader, start_pointer},
                     {latch, pointer_next_id}};
                 auto& header = function.blocks[loop.header.value].values;
                 const auto first_non_phi = std::find_if(
@@ -17191,7 +17439,7 @@ bool reduce_affine_address_inductions(
                     });
                 header.insert(first_non_phi, pointer_phi_id);
 
-                std::unordered_map<std::uint64_t, ValueId> offsets;
+                std::unordered_map<std::int64_t, ValueId> offsets;
                 for (const auto& access : group.accesses) {
                     // The element's address moves below.
                     if (access.member) continue;
@@ -17200,18 +17448,19 @@ bool reduce_affine_address_inductions(
                         block.values.begin(), block.values.end(), access.load);
                     if (load_position == block.values.end()) continue;
                     ValueId address = pointer_phi_id;
-                    if (access.element_offset != 0) {
-                        auto offset = offsets.find(access.element_offset);
+                    if (access.element_offset != group.anchor) {
+                        auto offset = offsets.find(access.element_offset - group.anchor);
                         if (offset == offsets.end()) {
                             ManagedValue constant;
                             constant.location = index_location;
                             constant.type = group.index_type;
                             constant.kind = ValueKind::ConstantInteger;
-                            constant.integer = access.element_offset;
+                            constant.integer = static_cast<std::uint64_t>(
+                                access.element_offset - group.anchor);
                             const auto constant_id = append(std::move(constant));
                             function.blocks[loop.preheader.value].values.push_back(
                                 constant_id);
-                            offset = offsets.emplace(access.element_offset,
+                            offset = offsets.emplace(access.element_offset - group.anchor,
                                                      constant_id).first;
                         }
                         ManagedValue lane_address;
@@ -17248,30 +17497,30 @@ bool reduce_affine_address_inductions(
                         }
                         const auto affine = affine_offset(address.operands[1]);
                         if (!affine || affine->scale != group.scale) continue;
-                        const auto* offset = &affine->offset;
-                        if (*offset == 0) {
+                        const auto offset = affine->offset - group.anchor;
+                        if (offset == 0) {
                             address.kind = ValueKind::Cast;
                             address.cast = CastOperation::Reinterpret;
                             address.operands = {pointer_phi_id};
                             continue;
                         }
-                        auto constant = offsets.find(*offset);
+                        auto constant = offsets.find(offset);
                         if (constant == offsets.end()) {
                             ManagedValue element;
                             element.location = index_location;
                             element.type = group.index_type;
                             element.kind = ValueKind::ConstantInteger;
-                            element.integer = *offset;
+                            element.integer = static_cast<std::uint64_t>(offset);
                             const auto element_id = append(std::move(element));
                             function.blocks[loop.preheader.value].values.push_back(
                                 element_id);
-                            constant = offsets.emplace(*offset, element_id).first;
+                            constant = offsets.emplace(offset, element_id).first;
                         }
                         function.values[id.value].operands = {pointer_phi_id,
                                                               constant->second};
                     }
                 }
-                if (group.scale == 1 &&
+                if (std::abs(group.scale) == 1 &&
                     std::any_of(group.accesses.begin(), group.accesses.end(),
                                 [&](const Access& access) {
                                     return dominators.dominates(access.block,
@@ -17290,66 +17539,23 @@ bool reduce_affine_address_inductions(
             auto& header = function.blocks[loop.header.value];
             if (every_pass.empty() || !header.terminator.value) continue;
             const auto condition_id = *header.terminator.value;
-            const auto& condition = function.values[condition_id.value];
-            if (condition.kind != ValueKind::Binary ||
-                (condition.binary != BinaryOperation::NotEqual &&
-                 condition.binary != BinaryOperation::Equal) ||
-                condition.operands.size() != 2 ||
-                (condition.operands[0] != index_phi_id &&
-                 condition.operands[1] != index_phi_id)) {
-                continue;
-            }
-            const auto bound = condition.operands[0] == index_phi_id
-                                   ? condition.operands[1]
-                                   : condition.operands[0];
-            const bool single_exit = std::all_of(
-                loop.blocks.begin(), loop.blocks.end(), [&](std::uint32_t id) {
-                    const auto& successors =
-                        function.blocks[id].terminator.successors;
-                    return id == loop.header.value ||
-                           std::all_of(successors.begin(), successors.end(),
-                                       [&](BlockId successor) {
-                                           return loop.blocks.contains(
-                                               successor.value);
-                                       });
-                });
-            const bool constant_bound =
-                function.values[bound.value].kind == ValueKind::ConstantInteger;
-            if (!single_exit || bound.value >= definition_blocks.size() ||
-                !definition_blocks[bound.value] ||
-                (!constant_bound &&
-                 loop.blocks.contains(definition_blocks[bound.value]->value)) ||
-                read_elsewhere(index_phi_id, {condition_id, update_id}) ||
-                read_elsewhere(update_id, {index_phi_id})) {
-                continue;
-            }
+            const auto bound = counting_bound(index_phi_id, update_id, loop,
+                                               latch, groups, selected);
+            if (!bound || read_elsewhere(index_phi_id, {condition_id, update_id}) ||
+                read_elsewhere(update_id, {index_phi_id})) continue;
             const auto [pointer_id, group] = every_pass.front();
-            auto& preheader = function.blocks[loop.preheader.value].values;
-            auto offset = bound;
-            if (constant_bound) {
-                offset = append(function.values[bound.value]);
-                preheader.push_back(offset);
-            }
-            if (address_index_type != index_type) {
-                ManagedValue widened;
-                widened.location = index_location;
-                widened.type = address_index_type;
-                widened.kind = ValueKind::Cast;
-                widened.cast = signed_type(hir_module, index_type)
-                                   ? CastOperation::SignExtend
-                                   : CastOperation::ZeroExtend;
-                widened.operands = {offset};
-                offset = append(std::move(widened));
-                preheader.push_back(offset);
-            }
-            ManagedValue end;
-            end.location = index_location;
-            end.type = group->pointer_type;
-            end.kind = ValueKind::IndexedAddress;
-            end.operands = {group->base, offset};
-            const auto end_id = append(std::move(end));
-            preheader.push_back(end_id);
-            function.values[condition_id.value].operands = {pointer_id, end_id};
+            const auto comparison = function.values[condition_id.value].binary;
+            const bool equality = comparison == BinaryOperation::Equal ||
+                                  comparison == BinaryOperation::NotEqual;
+            const bool extended = !original || group->scale < 0 ||
+                                  group->anchor != 0 || !equality;
+            // Relational tests reach this endpoint exactly after an entered
+            // loop; selecting zero for both endpoints preserves zero trips.
+            if (extended && !bounds) continue;
+            const auto end_id = endpoint(*group, *bound, extended);
+            auto& condition = function.values[condition_id.value];
+            if (extended) condition.binary = BinaryOperation::NotEqual;
+            condition.operands = {pointer_id, end_id};
         }
     }
     return changed;
