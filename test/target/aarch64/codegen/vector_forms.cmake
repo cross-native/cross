@@ -128,6 +128,23 @@ expect(O2 vf_double "\tfcvtl v0\\.2d, v0\\.2s\n")
 # -mstrict-align.
 expect(O2 vf_loose "\tldr q0, \\[x0\\]\n")
 expect(strict vf_loose "\tld1 {v0\\.16b}, \\[x0\\]\n")
+# Products by a splat or a lane, stores and loads of one lane, and of
+# every lane, and of a constant vector.
+expect(O2 vf_scale "\tfmul v0\\.4s, v0\\.4s, v1\\.s\\[0\\]\n")
+reject(O2 vf_scale "dup ")
+reject(O0 vf_scale "fmul v${r}\\.4s, v${r}\\.4s, v${r}\\.s\\[")
+expect(O2 vf_scale_lane "\tfmul v0\\.4s, v0\\.4s, v1\\.s\\[1\\]\n")
+expect(contract vf_scale_fma "\tfmla v0\\.2d, v1\\.2d, v2\\.d\\[0\\]\n")
+expect(O2 vf_store_lane "\tst1 {v0\\.s}\\[2\\], \\[x0\\]\n")
+reject(O2 vf_store_lane "dup |umov ")
+expect(O2 vf_store_lanes "\tstp s0, s${r}, \\[x0\\]\n")
+reject(O2 vf_store_lanes "fmov ")
+expect(strict vf_store_lanes "\tstp s0, s${r}, \\[x0\\]\n")
+expect(O2 vf_replicate "\tld1r {v0\\.4s}, \\[x0\\]\n")
+expect(O2 vf_xor_lanes "\tdup d${r}, v0\\.d\\[1\\]\n\teor v${r}\\.8b, v0\\.8b, v${r}\\.8b\n\tfmov x${r}, d${r}\n\teor x${r}, x${r}, x${r}, lsr #32\n")
+reject(O2 vf_xor_lanes "umov ")
+expect(O2 vf_constants "\tadrp x${r}, \\.Lcross\\.a64\\.[_a-z0-9.]+\\.literal\\.0\n\tldr q0, \\[x${r}, :lo12:")
+reject(O2 vf_constants "ins |dup ")
 
 find_program(PYTHON NAMES python3 python)
 find_program(LLVM_MC NAMES llvm-mc)

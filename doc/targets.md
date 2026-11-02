@@ -949,7 +949,8 @@ and `cc -c` assembles it with `as`. Code generation covers:
   `sshl`, by negated lanes for right shifts), comparisons into masks
   (`cmeq`, `cmgt`, `cmge`, `cmhi`, `cmhs`, `fcmeq`, `fcmgt`, `fcmge`, and
   their forms with zero; `cmtst` for lanes other than zero), selects
-  (`bsl`, `bit`, `bif`), splats (`dup`, `movi`, `fmov`), extracts and
+  (`bsl`, `bit`, `bif`), splats (`dup`, `movi`, `fmov`), other constants
+  from the function's literal pool (`adrp` and `ldr`), extracts and
   inserts of lanes (`umov`, `dup`, `ins`; a lane that a variable selects
   through the frame), conversions (`uxtl`, `sxtl`, `xtn`, `fcvtl`, `fcvtn`,
   `scvtf`, `ucvtf`, `fcvtzs`, `fcvtzu`), and a lane at a time the integer
@@ -1010,9 +1011,17 @@ operands for its lanes other than zero; unsigned comparisons (`cmhi`,
 `cmhs`) where both operands flip their sign bits, as vectorized unsigned
 orderings do; the sum of every lane of a vector, which a chain of lane
 extracts and additions spells, as `addv` or `addp`, and with floating
-reassociation `faddp`; and a test whether any lane is nonzero, an or of
-every lane that a test for zero reads, as `umaxp` and a test of its bits,
-or `cbz` in a branch. Under
+reassociation `faddp`; the and, or, or exclusive or of every lane, by halves
+of the vector (`dup` of the high half and the operation on the `d` view)
+and then of a general register (`fmov` and the operation with a shifted
+operand); a test whether any lane is nonzero, an or of every lane that a
+test for zero reads, as `umaxp` and a test of its bits, or `cbz` in a
+branch; a product of floating lanes by a splat of a scalar or of another
+vector's lane as a product by that element (`fmul v0.4s, v1.4s, v2.s[1]`,
+and `fmla` or `fmls` under contraction); a store of one lane as a store of
+the lane (`str` of the `b`, `h`, `s`, or `d` view for lane 0, `st1
+{v0.s}[1]` at a base register); and a splat of a load that only it reads as
+a load of every lane (`ld1r`). Under
 `-ffp-contract=fast`, which `-ffast-math` implies, a floating multiplication
 added or subtracted rounds once with its user (`fmadd`, `fmsub`, `fnmsub`,
 and for vectors `fmla` and `fmls`).
@@ -1036,15 +1045,6 @@ are bypassed, blocks are laid out by static branch frequencies so that a
 loop tests at its bottom, and when optimizing for speed a jump to a block
 that only compares and branches takes a copy of that test.
 
-The AArch64 profiles declare the IEEE default floating environment: FPCR
-masks every exception, keeps denormals, and does not substitute the default
-NaN (FPCR.DN clear). Code that runs with traps or flushing needs a profile
-that declares them ([models.md](models.md#profiles)); under one, an
-operation that may trap stays where the source executes it. The relational
-operators compile to `fcmpe`, which raises the invalid-operation exception
-for every NaN; `==`, `!=`, and the truth value of a floating operand use
-`fcmp`, which raises it only for a signaling NaN. An invalid operation
-produces the positive quiet NaN 0x7fc00000 for `f32` and
 After register allocation, `-fpeephole2` joins two loads or two stores of
 4, 8, or 16 bytes at adjacent addresses from one base into one `ldp`,
 `ldpsw`, or `stp`, of general or of SIMD and floating-point registers and
@@ -1057,6 +1057,15 @@ it, and a loop's pointer update first makes the accesses that follow it
 address the updated pointer. With `-fschedule-insns`, a load moves next to
 an earlier one, and a store next to a later one, that such a pair takes.
 
+The AArch64 profiles declare the IEEE default floating environment: FPCR
+masks every exception, keeps denormals, and does not substitute the default
+NaN (FPCR.DN clear). Code that runs with traps or flushing needs a profile
+that declares them ([models.md](models.md#profiles)); under one, an
+operation that may trap stays where the source executes it. The relational
+operators compile to `fcmpe`, which raises the invalid-operation exception
+for every NaN; `==`, `!=`, and the truth value of a floating operand use
+`fcmp`, which raises it only for a signaling NaN. An invalid operation
+produces the positive quiet NaN 0x7fc00000 for `f32` and
 0x7ff8000000000000 for `f64`. An operation or conversion with a NaN operand
 produces that NaN, quieted, with its sign and the leading bits of its
 payload; of two NaN operands, the first signaling one, otherwise the first

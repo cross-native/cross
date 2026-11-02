@@ -1342,3 +1342,24 @@
 	st1 {v1.1d}, [x18] // st1/v1d
 	ld1 {v1.2d}, [x18] // ld1/v2d
 	st1 {v1.2d}, [x18] // st1/v2d
+	fmul v1.2s, v18.2s, v31.s[1] // fmul/v2s-element
+	fmul v1.4s, v18.4s, v31.s[3] // fmul/v4s-element
+	fmul v1.2d, v18.2d, v31.d[1] // fmul/v2d-element
+	fmla v1.2s, v18.2s, v31.s[1] // fmla/v2s-element
+	fmla v1.4s, v18.4s, v31.s[3] // fmla/v4s-element
+	fmla v1.2d, v18.2d, v31.d[1] // fmla/v2d-element
+	fmls v1.2s, v18.2s, v31.s[1] // fmls/v2s-element
+	fmls v1.4s, v18.4s, v31.s[3] // fmls/v4s-element
+	fmls v1.2d, v18.2d, v31.d[1] // fmls/v2d-element
+	ld1r {v1.8b}, [x18] // ld1r/v8b
+	ld1r {v1.16b}, [x18] // ld1r/v16b
+	ld1r {v1.4h}, [x18] // ld1r/v4h
+	ld1r {v1.8h}, [x18] // ld1r/v8h
+	ld1r {v1.2s}, [x18] // ld1r/v2s
+	ld1r {v1.4s}, [x18] // ld1r/v4s
+	ld1r {v1.1d}, [x18] // ld1r/v1d
+	ld1r {v1.2d}, [x18] // ld1r/v2d
+	st1 {v1.b}[15], [x18] // st1/lane_b
+	st1 {v1.h}[7], [x18] // st1/lane_h
+	st1 {v1.s}[3], [x18] // st1/lane_s
+	st1 {v1.d}[1], [x18] // st1/lane_d

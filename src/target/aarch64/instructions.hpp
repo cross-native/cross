@@ -52,6 +52,11 @@ enum class OperandTypeId : std::uint16_t {
     LaneH,
     LaneS,
     LaneD,
+    // A list of one lane, such as {v0.s}[1], whose value is a lane's.
+    ListLaneB,
+    ListLaneH,
+    ListLaneS,
+    ListLaneD,
     // A list of one vector register, such as {v0.4s}.
     ListV8B,
     ListV16B,

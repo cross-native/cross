@@ -350,7 +350,8 @@ public:
                 if (opcode == Opcode::VectorInsertLane) {
                     result.distinct.emplace_back(instruction.defs.front(), instruction.uses[1]);
                 } else if (opcode == Opcode::VectorFmla || opcode == Opcode::VectorFmls ||
-                           opcode == Opcode::VectorMla || opcode == Opcode::VectorMls) {
+                           opcode == Opcode::VectorMla || opcode == Opcode::VectorMls ||
+                           opcode == Opcode::VectorFmlaElement || opcode == Opcode::VectorFmlsElement) {
                     result.distinct.emplace_back(instruction.defs.front(), instruction.uses[1]);
                     result.distinct.emplace_back(instruction.defs.front(), instruction.uses[2]);
                 }
@@ -363,7 +364,9 @@ public:
                 case Opcode::VectorFmla:
                 case Opcode::VectorFmls:
                 case Opcode::VectorMla:
-                case Opcode::VectorMls: return {0};
+                case Opcode::VectorMls:
+                case Opcode::VectorFmlaElement:
+                case Opcode::VectorFmlsElement: return {0};
                 case Opcode::VectorSelect: return {0, 1, 2};
                 default: return {};
                 }

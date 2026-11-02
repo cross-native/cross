@@ -13157,3 +13157,216 @@ instruction "st1/v2d" {
     reads = ["rt", "memory"];
     writes = ["memory"];
 }
+
+# Floating multiplies by an element, loads of one element into every lane,
+# and stores of one lane.
+
+instruction "fmul/v2s-element" {
+    architecture = "aarch64";
+    mnemonic = "fmul";
+    operands = ["rd:v2s", "rn:v2s", "rm:lane_s"];
+    encoding = "0 0 0 01111 1 0 rm[5] rm[4:0] 1001 rm[6] 0 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn", "rm", "fpcr"];
+    writes = ["rd", "fpsr"];
+}
+
+instruction "fmul/v4s-element" {
+    architecture = "aarch64";
+    mnemonic = "fmul";
+    operands = ["rd:v4s", "rn:v4s", "rm:lane_s"];
+    encoding = "0 1 0 01111 1 0 rm[5] rm[4:0] 1001 rm[6] 0 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn", "rm", "fpcr"];
+    writes = ["rd", "fpsr"];
+}
+
+instruction "fmul/v2d-element" {
+    architecture = "aarch64";
+    mnemonic = "fmul";
+    operands = ["rd:v2d", "rn:v2d", "rm:lane_d"];
+    encoding = "0 1 0 01111 1 1 0 rm[4:0] 1001 rm[5] 0 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn", "rm", "fpcr"];
+    writes = ["rd", "fpsr"];
+}
+
+instruction "fmla/v2s-element" {
+    architecture = "aarch64";
+    mnemonic = "fmla";
+    operands = ["rd:v2s", "rn:v2s", "rm:lane_s"];
+    encoding = "0 0 0 01111 1 0 rm[5] rm[4:0] 0001 rm[6] 0 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rd", "rn", "rm", "fpcr"];
+    writes = ["rd", "fpsr"];
+}
+
+instruction "fmla/v4s-element" {
+    architecture = "aarch64";
+    mnemonic = "fmla";
+    operands = ["rd:v4s", "rn:v4s", "rm:lane_s"];
+    encoding = "0 1 0 01111 1 0 rm[5] rm[4:0] 0001 rm[6] 0 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rd", "rn", "rm", "fpcr"];
+    writes = ["rd", "fpsr"];
+}
+
+instruction "fmla/v2d-element" {
+    architecture = "aarch64";
+    mnemonic = "fmla";
+    operands = ["rd:v2d", "rn:v2d", "rm:lane_d"];
+    encoding = "0 1 0 01111 1 1 0 rm[4:0] 0001 rm[5] 0 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rd", "rn", "rm", "fpcr"];
+    writes = ["rd", "fpsr"];
+}
+
+instruction "fmls/v2s-element" {
+    architecture = "aarch64";
+    mnemonic = "fmls";
+    operands = ["rd:v2s", "rn:v2s", "rm:lane_s"];
+    encoding = "0 0 0 01111 1 0 rm[5] rm[4:0] 0101 rm[6] 0 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rd", "rn", "rm", "fpcr"];
+    writes = ["rd", "fpsr"];
+}
+
+instruction "fmls/v4s-element" {
+    architecture = "aarch64";
+    mnemonic = "fmls";
+    operands = ["rd:v4s", "rn:v4s", "rm:lane_s"];
+    encoding = "0 1 0 01111 1 0 rm[5] rm[4:0] 0101 rm[6] 0 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rd", "rn", "rm", "fpcr"];
+    writes = ["rd", "fpsr"];
+}
+
+instruction "fmls/v2d-element" {
+    architecture = "aarch64";
+    mnemonic = "fmls";
+    operands = ["rd:v2d", "rn:v2d", "rm:lane_d"];
+    encoding = "0 1 0 01111 1 1 0 rm[4:0] 0101 rm[5] 0 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rd", "rn", "rm", "fpcr"];
+    writes = ["rd", "fpsr"];
+}
+
+instruction "ld1r/v8b" {
+    architecture = "aarch64";
+    mnemonic = "ld1r";
+    operands = ["rt:list_v8b", "address:mem"];
+    encoding = "0 0 0011010 1 0 00000 110 0 00 address.base:5 rt:5";
+    features = ["simd"];
+    reads = ["memory"];
+    writes = ["rt"];
+}
+
+instruction "ld1r/v16b" {
+    architecture = "aarch64";
+    mnemonic = "ld1r";
+    operands = ["rt:list_v16b", "address:mem"];
+    encoding = "0 1 0011010 1 0 00000 110 0 00 address.base:5 rt:5";
+    features = ["simd"];
+    reads = ["memory"];
+    writes = ["rt"];
+}
+
+instruction "ld1r/v4h" {
+    architecture = "aarch64";
+    mnemonic = "ld1r";
+    operands = ["rt:list_v4h", "address:mem"];
+    encoding = "0 0 0011010 1 0 00000 110 0 01 address.base:5 rt:5";
+    features = ["simd"];
+    reads = ["memory"];
+    writes = ["rt"];
+}
+
+instruction "ld1r/v8h" {
+    architecture = "aarch64";
+    mnemonic = "ld1r";
+    operands = ["rt:list_v8h", "address:mem"];
+    encoding = "0 1 0011010 1 0 00000 110 0 01 address.base:5 rt:5";
+    features = ["simd"];
+    reads = ["memory"];
+    writes = ["rt"];
+}
+
+instruction "ld1r/v2s" {
+    architecture = "aarch64";
+    mnemonic = "ld1r";
+    operands = ["rt:list_v2s", "address:mem"];
+    encoding = "0 0 0011010 1 0 00000 110 0 10 address.base:5 rt:5";
+    features = ["simd"];
+    reads = ["memory"];
+    writes = ["rt"];
+}
+
+instruction "ld1r/v4s" {
+    architecture = "aarch64";
+    mnemonic = "ld1r";
+    operands = ["rt:list_v4s", "address:mem"];
+    encoding = "0 1 0011010 1 0 00000 110 0 10 address.base:5 rt:5";
+    features = ["simd"];
+    reads = ["memory"];
+    writes = ["rt"];
+}
+
+instruction "ld1r/v1d" {
+    architecture = "aarch64";
+    mnemonic = "ld1r";
+    operands = ["rt:list_v1d", "address:mem"];
+    encoding = "0 0 0011010 1 0 00000 110 0 11 address.base:5 rt:5";
+    features = ["simd"];
+    reads = ["memory"];
+    writes = ["rt"];
+}
+
+instruction "ld1r/v2d" {
+    architecture = "aarch64";
+    mnemonic = "ld1r";
+    operands = ["rt:list_v2d", "address:mem"];
+    encoding = "0 1 0011010 1 0 00000 110 0 11 address.base:5 rt:5";
+    features = ["simd"];
+    reads = ["memory"];
+    writes = ["rt"];
+}
+
+instruction "st1/lane_b" {
+    architecture = "aarch64";
+    mnemonic = "st1";
+    operands = ["rt:list_lane_b", "address:mem"];
+    encoding = "0 rt[8] 0011010 0 0 00000 000 rt[7] rt[6:5] address.base:5 rt[4:0]";
+    features = ["simd"];
+    reads = ["rt", "memory"];
+    writes = ["memory"];
+}
+
+instruction "st1/lane_h" {
+    architecture = "aarch64";
+    mnemonic = "st1";
+    operands = ["rt:list_lane_h", "address:mem"];
+    encoding = "0 rt[7] 0011010 0 0 00000 010 rt[6] rt[5] 0 address.base:5 rt[4:0]";
+    features = ["simd"];
+    reads = ["rt", "memory"];
+    writes = ["memory"];
+}
+
+instruction "st1/lane_s" {
+    architecture = "aarch64";
+    mnemonic = "st1";
+    operands = ["rt:list_lane_s", "address:mem"];
+    encoding = "0 rt[6] 0011010 0 0 00000 100 rt[5] 00 address.base:5 rt[4:0]";
+    features = ["simd"];
+    reads = ["rt", "memory"];
+    writes = ["memory"];
+}
+
+instruction "st1/lane_d" {
+    architecture = "aarch64";
+    mnemonic = "st1";
+    operands = ["rt:list_lane_d", "address:mem"];
+    encoding = "0 rt[5] 0011010 0 0 00000 100 0 01 address.base:5 rt[4:0]";
+    features = ["simd"];
+    reads = ["rt", "memory"];
+    writes = ["memory"];
+}

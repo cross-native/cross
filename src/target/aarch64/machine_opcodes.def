@@ -279,3 +279,18 @@ X(VectorSt1, "aarch64.vector.st1")
 X(VectorCmtst, "aarch64.vector.cmtst")
 X(VectorMla, "aarch64.vector.mla")
 X(VectorMls, "aarch64.vector.mls")
+// Floating lanes multiplied by one lane of a register (by element): the
+// factors' registers, the accumulator's first for fmla and fmls, then the
+// lane and the arrangement.
+X(VectorFmulElement, "aarch64.vector.fmul.element")
+X(VectorFmlaElement, "aarch64.vector.fmla.element")
+X(VectorFmlsElement, "aarch64.vector.fmls.element")
+// A lane stored at a base register (st1): the vector, the base, the lane's
+// bits, and the lane; one element loaded into every lane from a base
+// register (ld1r), with the arrangement.
+X(VectorSt1Lane, "aarch64.vector.st1.lane")
+X(VectorLd1r, "aarch64.vector.ld1r")
+// A vector constant from the function's literal pool: its low and high 64
+// bits and its bytes' arrangement (8b or 16b), and a general register for
+// the pool's page (adrp and ldr).
+X(VectorConstant, "aarch64.vector.constant")

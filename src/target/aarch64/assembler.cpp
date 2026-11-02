@@ -203,6 +203,16 @@ std::optional<Lane> parse_lane(std::string_view text) {
     return Lane{name[dot + 1], *number, index};
 }
 
+// A list of one lane, `{vN.T}[INDEX]`.
+std::optional<Lane> parse_list_lane(std::string_view text) {
+    const auto close = text.find('}');
+    if (text.empty() || text.front() != '{' || close == std::string_view::npos) return std::nullopt;
+    auto inner = text.substr(1, close - 1);
+    while (!inner.empty() && (inner.front() == ' ' || inner.front() == '\t')) inner.remove_prefix(1);
+    while (!inner.empty() && (inner.back() == ' ' || inner.back() == '\t')) inner.remove_suffix(1);
+    return parse_lane(std::string(inner) + std::string(text.substr(close + 1)));
+}
+
 // The register of a list of one vector register, `{vN.T}`.
 std::optional<Register> parse_list(std::string_view text) {
     if (text.size() < 2 || text.front() != '{' || text.back() != '}') return std::nullopt;
@@ -1227,12 +1237,19 @@ Outcome Aarch64Target::parse_operand(Assembler& as, const Cursor& cursor,
     case Id::LaneB:
     case Id::LaneH:
     case Id::LaneS:
-    case Id::LaneD: {
-        const char element = "bhsd"[static_cast<unsigned>(id) - static_cast<unsigned>(Id::LaneB)];
-        const auto lane = parse_lane(text);
+    case Id::LaneD:
+    case Id::ListLaneB:
+    case Id::ListLaneH:
+    case Id::ListLaneS:
+    case Id::ListLaneD: {
+        const bool listed = static_cast<unsigned>(id) >= static_cast<unsigned>(Id::ListLaneB);
+        const char element =
+            "bhsd"[static_cast<unsigned>(id) - static_cast<unsigned>(listed ? Id::ListLaneB : Id::LaneB)];
+        const auto lane = listed ? parse_list_lane(text) : parse_lane(text);
         if (!lane || lane->element != element) {
-            return mismatch(std::string("expected a lane of a vector register such as v0.") + element +
-                            "[0]");
+            return mismatch(std::string(listed ? "expected a list of one lane such as {v0." :
+                                                 "expected a lane of a vector register such as v0.") +
+                            element + (listed ? "}[0]" : "[0]"));
         }
         const auto lanes = static_cast<unsigned>(operand.type.maximum + 1) / 32U;
         if (lane->index >= lanes) {

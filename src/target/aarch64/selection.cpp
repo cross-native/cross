@@ -39,6 +39,23 @@ constexpr std::uint64_t low_mask(unsigned bits) {
     return bits >= 64 ? ~std::uint64_t{0} : (std::uint64_t{1} << bits) - 1U;
 }
 
+// The instructions that materialize `value` of `bits` (32 or 64): one orr
+// of a logical immediate, or a movz or movn and a movk for each other
+// 16-bit piece that differs from its fill.
+unsigned constant_instructions(std::uint64_t value, unsigned bits) {
+    value &= low_mask(bits);
+    const unsigned pieces = bits / 16U;
+    unsigned zeros = 0;
+    unsigned ones = 0;
+    for (unsigned piece = 0; piece < pieces; ++piece) {
+        const auto chunk = (value >> (16U * piece)) & 0xffffU;
+        zeros += chunk == 0;
+        ones += chunk == 0xffffU;
+    }
+    if (zeros < pieces - 1U && ones < pieces - 1U && logical_immediate(value, bits)) return 1;
+    return std::max(1U, pieces - std::max(zeros, ones));
+}
+
 constexpr std::uint64_t sign_extended(std::uint64_t value, unsigned bits) {
     if (bits >= 64) return value;
     const auto sign = std::uint64_t{1} << (bits - 1);
@@ -211,6 +228,8 @@ public:
         entry_code_.clear();
         pending_phi_copies_.clear();
         variadic_save_.reset();
+        carried_.clear();
+        pooled_.clear();
         auto& function = result_.function;
         const auto& entity = hir_.function(source.source);
         function.source = source.source;
@@ -254,6 +273,7 @@ public:
         find_folds();
         find_compare_chains();
         find_vector_reductions();
+        find_lane_accesses();
         for (const auto& block : source.blocks) lower_block(block);
         for (const auto& label : source.labels) {
             function.labels.push_back({label.label, {label.block.value}});
@@ -716,6 +736,8 @@ private:
         if (source.kind == Address::Kind::Indexed || source.kind == Address::Kind::Symbol) {
             source = advanced(source, 0, 8);
         }
+        const bool strict = resolved_bool(options_, "m.strict-align");
+        const unsigned limit = subtarget_.has_feature("simd") ? 16U : 8U;
         for (std::uint64_t offset = 0; offset < size;) {
             const auto bytes = chunk_bytes(size - offset, strict ? alignment : limit, limit);
             const auto data = bytes == 16 ? new_floating(128) : new_register(bytes * 8U > 32 ? 64 : 32);
@@ -734,8 +756,6 @@ private:
         std::optional<Register> value;
         for (unsigned offset = 0; offset < total;) {
             const auto bytes = chunk_bytes(total - offset, alignment);
-        const bool strict = resolved_bool(options_, "m.strict-align");
-        const unsigned limit = subtarget_.has_feature("simd") ? 16U : 8U;
             auto part = new_register(64);
             load_bytes(part, advanced(address, offset, bytes), bytes, false, is_volatile);
             if (offset != 0) part = compute(Opcode::LslImmediate, 64, {part}, {offset * 8U});
@@ -1727,7 +1747,7 @@ private:
             }
             if (fused_.contains(id.value) || folded_.contains(id.value) ||
                 load_extensions_.contains(id.value) || chained_.contains(id.value) ||
-                reduced_.contains(id.value)) {
+                reduced_.contains(id.value) || carried_.contains(id.value)) {
                 continue;
             }
             if (item.kind != mir::ValueKind::Phi && !pending_phi_copies_.empty()) {
@@ -1961,6 +1981,7 @@ private:
             return;
         }
         if (item.atomic == AtomicOperation::Store) {
+            // An atomic access keeps its place and width, as a volatile one.
             if (order == MemoryOrder::Relaxed) {
                 store(reg(item.operands[1]), Address::at(address), bits / 8U, 16, true);
             } else {
@@ -1979,7 +2000,6 @@ private:
         for (const auto operand : item.operands) instruction.uses.push_back(reg(operand));
         instruction.operands = {immediate_operand(static_cast<unsigned>(item.atomic)),
             immediate_operand(bits), immediate_operand(static_cast<unsigned>(order)),
-            // An atomic access keeps its place and width, as a volatile one.
             immediate_operand(static_cast<unsigned>(item.failure_order)),
             immediate_operand(static_cast<unsigned>(item.binary))};
         instruction.may_load = instruction.may_store = instruction.has_side_effects = true;
@@ -2623,6 +2643,10 @@ private:
 
     // Stores the value `data` of `item`, a store, at `address`.
     void store_value(const mir::ManagedValue& item, mir::ValueId data, const Address& address) {
+        if (carried_.contains(data.value)) {
+            store_lane(item, value(through_copies(data)), address);
+            return;
+        }
         const auto bytes = (bits_of(data) + 7U) / 8U;
         if (const auto shape = shape_of(data)) {
             store_vector(reg(data), address, *shape, vector_alignment(item), item.is_volatile_access);
@@ -3500,8 +3524,14 @@ private:
                 return;
             }
         }
-        define(Opcode::VectorDup, to, {constant(shape.element_bits > 32 ? 64 : 32, bits_value)},
-               {shape.arrangement()});
+        // A constant of two or more instructions and its dup take more than
+        // the literal pool's adrp and load when optimizing for speed.
+        const auto bits = shape.element_bits > 32 ? 64U : 32U;
+        if (options_.optimize_for == OptimizationGoal::Speed && constant_instructions(bits_value, bits) >= 2) {
+            literal(to, shape, std::vector<std::uint64_t>(shape.lanes, bits_value));
+            return;
+        }
+        define(Opcode::VectorDup, to, {constant(bits, bits_value)}, {shape.arrangement()});
     }
 
     void lower_vector(const mir::ManagedValue& item) {
@@ -3523,6 +3553,16 @@ private:
         const auto to = reg(item.id);
         const auto scalar = item.operands.front();
         const auto& source = value(scalar);
+        if (carried_.contains(scalar.value)) {
+            const auto base = reg(through_casts(value(through_copies(scalar)).operands.front()));
+            auto instruction = target(Opcode::VectorLd1r);
+            instruction.operands = {register_operand(base), immediate_operand(shape.arrangement())};
+            instruction.uses = {base};
+            instruction.defs = {to};
+            instruction.may_load = true;
+            emit(std::move(instruction));
+            return;
+        }
         if (source.kind == mir::ValueKind::ConstantInteger ||
             source.kind == mir::ValueKind::ConstantFloating) {
             vector_constant(to, shape, source.integer);
@@ -3571,6 +3611,10 @@ private:
     void lower_insert(const mir::ManagedValue& item) {
         const auto shape = *shape_of(item.id);
         const auto to = reg(item.id);
+        if (pooled_.contains(item.id.value)) {
+            literal(to, shape, *constant_lanes(item.id));
+            return;
+        }
         const auto vector = reg(item.operands[0]);
         const auto scalar = item.operands[2];
         if (const auto lane = constant_of(item.operands[1]); lane && *lane < shape.lanes) {
@@ -3611,6 +3655,29 @@ private:
                    {shape.arrangement()});
             return;
         }
+    }
+
+    // The register and lane that a multiply by an element reads for `id`, a
+    // splat of a floating scalar (-fmachine-combine): the vector and lane
+    // that the scalar extracts, or the scalar's own register at lane 0.
+    std::optional<std::pair<Register, std::uint64_t>> element_of(mir::ValueId id, const VectorShape& shape) const {
+        const auto& splat = value(id);
+        if (!options_.machine_combine || splat.kind != mir::ValueKind::Splat) return std::nullopt;
+        const auto scalar = splat.operands.front();
+        if (!registers_[scalar.value] || bits_of(scalar) != shape.element_bits || carried_.contains(scalar.value) ||
+            !floating_scalar(value(scalar).type)) {
+            return std::nullopt;
+        }
+        const auto& extract = value(scalar);
+        if (extract.kind == mir::ValueKind::ExtractElement && registers_[extract.operands[0].value]) {
+            const auto source = shape_of(extract.operands[0]);
+            const auto lane = constant_of(extract.operands[1]);
+            if (source && source->floating && source->element_bits == shape.element_bits && lane &&
+                *lane < source->lanes) {
+                return std::pair{*registers_[extract.operands[0].value], *lane};
+            }
+        }
+        return std::pair{*registers_[scalar.value], std::uint64_t{0}};
     }
 
     // The value that `id`, an exclusive or with the sign bit of every lane,
@@ -3850,13 +3917,37 @@ private:
             return;
         }
         if (shape.floating) {
-            // A product that fmla adds or fmls subtracts, rounding once.
+            // A product that fmla adds or fmls subtracts, rounding once,
+            // and a product by a splat, of one lane (by element).
+            const auto by_element = [&](mir::ValueId first, mir::ValueId second, Opcode opcode,
+                                        std::optional<Register> accumulator) {
+                for (const auto& [factor, other] : {std::pair{second, first}, std::pair{first, second}}) {
+                    const auto element = element_of(factor, shape);
+                    if (!element) continue;
+                    if (accumulator) {
+                        define(opcode, to, {*accumulator, reg(other), element->first}, {element->second, arrangement});
+                    } else {
+                        define(opcode, to, {reg(other), element->first}, {element->second, arrangement});
+                    }
+                    return true;
+                }
+                return false;
+            };
             for (const auto side : {right, left}) {
                 if (!folded_.contains(side.value)) continue;
                 const auto& product = value(side);
                 const auto other = side == right ? left : right;
-                define(item.binary == BinaryOperation::Add ? Opcode::VectorFmla : Opcode::VectorFmls, to,
+                const bool adds = item.binary == BinaryOperation::Add;
+                if (by_element(product.operands[0], product.operands[1],
+                               adds ? Opcode::VectorFmlaElement : Opcode::VectorFmlsElement, reg(other))) {
+                    return;
+                }
+                define(adds ? Opcode::VectorFmla : Opcode::VectorFmls, to,
                        {reg(other), reg(product.operands[0]), reg(product.operands[1])}, {arrangement});
+                return;
+            }
+            if (item.binary == BinaryOperation::Multiply &&
+                by_element(left, right, Opcode::VectorFmulElement, std::nullopt)) {
                 return;
             }
             switch (item.binary) {
@@ -4027,11 +4118,13 @@ private:
 
     // --- Horizontal reductions ---
 
-    // A sum of every lane of a vector, plus `initial` where the chain has
-    // one, which its last addition computes.
+    // A sum, or an and, or, or exclusive or, of every lane of a vector,
+    // with `initial` where the chain has one, which its last operation
+    // computes.
     struct Reduction {
         mir::ValueId vector;
         std::optional<mir::ValueId> initial;
+        mir::BinaryOperation operation{mir::BinaryOperation::Add};
     };
 
     // The extract of a lane of `vector` (or of any vector, when unset) that
@@ -4102,21 +4195,24 @@ private:
         if (std::any_of(members.begin(), members.end(), [&](mir::ValueId id) { return claimed(id); })) {
             return std::nullopt;
         }
-        return Reduction{*vector, initial};
+        return Reduction{*vector, initial, operation};
     }
 
     // Whether another combination emits `id` with its user, so that it has
     // no register of its own.
     bool claimed(mir::ValueId id) const {
-        return fused_.contains(id.value) || folded_.contains(id.value) || chained_.contains(id.value);
+        return fused_.contains(id.value) || folded_.contains(id.value) || chained_.contains(id.value) ||
+               carried_.contains(id.value);
     }
 
     // Horizontal reductions that MIR spells as an extract of every lane and
     // a chain of scalar operations (-fmachine-combine): a sum of integer
     // lanes, or of floating ones where reassociation is permitted, computed
-    // in the chain's last addition (addv, addp, faddp); and whether any lane
-    // is nonzero, an or of every lane that only a test for zero reads,
-    // computed there (umaxp), or by its block's branch.
+    // in the chain's last addition (addv, addp, faddp); an and, or, or
+    // exclusive or of integer lanes, by halves of the vector and then of a
+    // general register; and whether any lane is nonzero, an or of every lane
+    // that only a test for zero reads, computed there (umaxp), or by its
+    // block's branch.
     void find_vector_reductions() {
         reductions_.clear();
         any_lanes_.clear();
@@ -4128,12 +4224,16 @@ private:
                 if (reduced_.contains(id.value) || claimed(id)) continue;
                 const auto& item = value(id);
                 std::vector<mir::ValueId> members;
-                if (item.kind == mir::ValueKind::Binary && item.binary == mir::BinaryOperation::Add &&
-                    registers_[id.value]) {
-                    const auto chain = lane_chain(id, mir::BinaryOperation::Add, members);
+                if (item.kind == mir::ValueKind::Binary && registers_[id.value] &&
+                    (item.binary == mir::BinaryOperation::Add || item.binary == mir::BinaryOperation::BitAnd ||
+                     item.binary == mir::BinaryOperation::BitOr || item.binary == mir::BinaryOperation::BitXor)) {
+                    const auto chain = lane_chain(id, item.binary, members);
                     if (!chain) continue;
                     const auto shape = *shape_of(chain->vector);
-                    if (shape.floating && !floating_reassociation(options_)) continue;
+                    if (shape.floating && (item.binary != mir::BinaryOperation::Add ||
+                                           !floating_reassociation(options_))) {
+                        continue;
+                    }
                     reductions_.emplace(id.value, *chain);
                     for (const auto member : members) reduced_.insert(member.value);
                     continue;
@@ -4156,6 +4256,192 @@ private:
         }
     }
 
+    // --- Lane accesses ---
+
+    // Whether `id` loads one scalar through a pointer in a register, which
+    // no volatile access, other use, or other block shares, at an alignment
+    // that its access keeps under -mstrict-align.
+    bool lone_load(mir::ValueId id, std::uint32_t block, unsigned bytes) {
+        const auto& item = value(id);
+        if (item.kind != mir::ValueKind::PointerLoad || item.is_volatile_access || uses_[id.value] != 1 ||
+            block_of(id) != block || !registers_[id.value] || claimed(id) || extended_loads_.contains(id.value)) {
+            return false;
+        }
+        const auto& pointer = value(through_casts(item.operands.front()));
+        return pointer.kind != mir::ValueKind::IndexedAddress && pointer.kind != mir::ValueKind::SlotAddress &&
+               (!resolved_bool(options_, "m.strict-align") || access_alignment(item, item.type) >= bytes);
+    }
+
+    // `id` through the reinterpretations of one width, such as qualifier
+    // conversions, that only their user reads.
+    mir::ValueId through_copies(mir::ValueId id) const {
+        while (value(id).kind == mir::ValueKind::Cast && value(id).cast == mir::CastOperation::Reinterpret &&
+               uses_[id.value] == 1 && bits_of(value(id).operands.front()) == bits_of(id) &&
+               registers_[value(id).operands.front().value]) {
+            id = value(id).operands.front();
+        }
+        return id;
+    }
+
+    // Claims `id` and the reinterpretations that through_copies passes on
+    // the way to it from `from`.
+    void carry(mir::ValueId from, mir::ValueId id) {
+        for (auto at = from; at != id; at = value(at).operands.front()) carried_.insert(at.value);
+        carried_.insert(id.value);
+    }
+
+    // Whether every use of `id`, a splat of a floating scalar, multiplies it
+    // by element (element_of).
+    bool multiplied_by_element(mir::ValueId id) const {
+        if (!shape_of(id) || !shape_of(id)->floating) return false;
+        for (const auto& item : source_->values) {
+            for (const auto operand : item.operands) {
+                if (operand != id) continue;
+                if (item.kind != mir::ValueKind::Binary || item.binary != mir::BinaryOperation::Multiply) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    // Lane accesses (-fmachine-combine): a store of a lane of a vector that
+    // only it reads stores the lane itself (str of the b, h, s, or d view
+    // for lane 0, st1 of the lane from a base register, or the lane's dup),
+    // and a splat of a load through a pointer in a register that only it
+    // reads loads every lane (ld1r), unless multiplies read the splat's
+    // lane directly.
+    void find_lane_accesses() {
+        find_constant_vectors();
+        if (!options_.machine_combine) return;
+        const bool strict = resolved_bool(options_, "m.strict-align");
+        for (const auto& block : source_->blocks) {
+            for (const auto id : block.values) {
+                const auto& item = value(id);
+                if (item.kind == mir::ValueKind::Splat && registers_[id.value]) {
+                    const auto shape = shape_of(id);
+                    const auto scalar = item.operands.front();
+                    const auto loaded = through_copies(scalar);
+                    if (shape && bits_of(scalar) == shape->element_bits &&
+                        lone_load(loaded, block.id.value, shape->element_bits / 8U) && !multiplied_by_element(id)) {
+                        carry(scalar, loaded);
+                    }
+                    continue;
+                }
+                if ((item.kind != mir::ValueKind::Store && item.kind != mir::ValueKind::PointerStore &&
+                     item.kind != mir::ValueKind::GlobalStore) ||
+                    item.is_volatile_access) {
+                    continue;
+                }
+                const auto stored = item.kind == mir::ValueKind::PointerStore ? item.operands[1] : item.operands[0];
+                const auto data = through_copies(stored);
+                const auto& extract = value(data);
+                if (extract.kind != mir::ValueKind::ExtractElement || uses_[data.value] != 1 ||
+                    block_of(data) != block.id.value || !registers_[data.value] || claimed(data) ||
+                    !held(extract.operands[0])) {
+                    continue;
+                }
+                const auto shape = shape_of(extract.operands[0]);
+                const auto lane = constant_of(extract.operands[1]);
+                if (!shape || !lane || *lane >= shape->lanes ||
+                    (strict && access_alignment(item, extract.type) < shape->element_bits / 8U)) {
+                    continue;
+                }
+                carry(stored, data);
+            }
+        }
+    }
+
+    // The lanes of `id`, a vector, where a chain of lane insertions into a
+    // splat sets each of them to a constant.
+    std::optional<std::vector<std::uint64_t>> constant_lanes(mir::ValueId id) const {
+        const auto shape = shape_of(id);
+        if (!shape) return std::nullopt;
+        const auto& item = value(id);
+        const auto mask = low_mask(shape->element_bits);
+        if (const auto known = splat_constant(id)) return std::vector<std::uint64_t>(shape->lanes, *known & mask);
+        if (item.kind != mir::ValueKind::InsertElement) return std::nullopt;
+        auto lanes = constant_lanes(item.operands[0]);
+        const auto lane = constant_of(item.operands[1]);
+        const auto& scalar = value(item.operands[2]);
+        if (!lanes || !lane || *lane >= shape->lanes ||
+            (scalar.kind != mir::ValueKind::ConstantInteger && scalar.kind != mir::ValueKind::ConstantFloating)) {
+            return std::nullopt;
+        }
+        (*lanes)[*lane] = scalar.integer & mask;
+        return lanes;
+    }
+
+    // Constant vectors that a chain of lane insertions builds, which load
+    // from the literal pool: when optimizing for speed, or for size when
+    // the chain takes more bytes than the load and the literal, at about
+    // two instructions an insertion. The chain's earlier values that only
+    // its next insertion reads are not emitted.
+    void find_constant_vectors() {
+        const bool size = options_.optimize_for == OptimizationGoal::Size ||
+                          options_.optimize_for == OptimizationGoal::MinimumSize;
+        for (const auto& block : source_->blocks) {
+            for (const auto id : block.values) {
+                const auto& item = value(id);
+                if (item.kind != mir::ValueKind::InsertElement || !registers_[id.value] || !constant_lanes(id)) {
+                    continue;
+                }
+                std::vector<mir::ValueId> chain;
+                auto previous = item.operands[0];
+                while (uses_[previous.value] == 1 && registers_[previous.value] && block_of(previous) == block.id.value &&
+                       (value(previous).kind == mir::ValueKind::InsertElement || splat_constant(previous))) {
+                    chain.push_back(previous);
+                    if (value(previous).kind != mir::ValueKind::InsertElement) break;
+                    previous = value(previous).operands[0];
+                }
+                const auto bytes = shape_of(id)->bits / 8U;
+                if (size && 4U * (2U * static_cast<unsigned>(chain.size()) + 2U) <= 8U + bytes) continue;
+                pooled_.insert(id.value);
+                for (const auto link : chain) carried_.insert(link.value);
+            }
+        }
+    }
+
+    // `to`, a vector of `shape` with `lanes`, from the literal pool.
+    void literal(Register to, const VectorShape& shape, const std::vector<std::uint64_t>& lanes) {
+        std::uint64_t words[2]{};
+        for (unsigned lane = 0; lane < shape.lanes; ++lane) {
+            const auto bit = lane * shape.element_bits;
+            words[bit / 64U] |= (lanes[lane] & low_mask(shape.element_bits)) << (bit % 64U);
+        }
+        auto instruction = target(Opcode::VectorConstant);
+        instruction.operands = {immediate_operand(words[0]), immediate_operand(words[1]),
+                                immediate_operand(shape.bytes())};
+        instruction.defs = {to, new_register(64)};
+        instruction.may_load = true;
+        emit(std::move(instruction));
+    }
+
+    // Stores `extract`, a lane that find_lane_accesses gave its store `item`,
+    // at `address`.
+    void store_lane(const mir::ManagedValue& item, const mir::ManagedValue& extract, const Address& address) {
+        const auto vector = reg(extract.operands[0]);
+        const auto shape = *shape_of(extract.operands[0]);
+        const auto lane = *constant_of(extract.operands[1]);
+        const auto bytes = shape.element_bits / 8U;
+        const auto alignment = access_alignment(item, extract.type);
+        if (lane == 0) {
+            store(vector, address, bytes, alignment);
+            return;
+        }
+        if (address.kind == Address::Kind::Base && address.offset == 0) {
+            auto instruction = target(Opcode::VectorSt1Lane);
+            instruction.operands = {register_operand(vector), register_operand(address.base),
+                                    immediate_operand(shape.element_bits), immediate_operand(lane)};
+            instruction.uses = {vector, address.base};
+            instruction.may_store = true;
+            emit(std::move(instruction));
+            return;
+        }
+        store(compute_floating(Opcode::VectorExtractLane, shape.element_bits, {vector}, {lane, shape.element_bits}),
+              address, bytes, alignment);
+    }
+
     // A general register that is nonzero exactly where a lane of `vector`
     // is: its bits, the 64-bit maxima of its words for a q view.
     Register any_lane(mir::ValueId vector) {
@@ -4172,6 +4458,37 @@ private:
         const auto vector = reg(reduction.vector);
         const auto to = reg(root.id);
         const auto bits = shape.element_bits;
+        if (reduction.operation != mir::BinaryOperation::Add) {
+            // The halves of a q view combine into a d view, which a general
+            // register then folds in halves down to one lane.
+            const auto opcode = reduction.operation == mir::BinaryOperation::BitAnd  ? Opcode::And
+                                : reduction.operation == mir::BinaryOperation::BitOr ? Opcode::Orr
+                                                                                     : Opcode::Eor;
+            auto half = vector;
+            if (shape.bits == 128) {
+                const auto high = compute_floating(Opcode::VectorExtractLane, 64, {vector}, {1, 64});
+                half = compute_floating(opcode == Opcode::And   ? Opcode::VectorAnd
+                                        : opcode == Opcode::Orr ? Opcode::VectorOrr
+                                                                : Opcode::VectorEor,
+                                        64, {vector, high}, {0});
+            }
+            auto folded = new_register(64);
+            define(Opcode::FmovToGeneral, folded, {half});
+            for (unsigned width = 64; width > bits; width /= 2) {
+                // A shift by 32 needs x registers.
+                const auto shift = width / 2;
+                const bool last = shift == bits && shift < 32 && !reduction.initial;
+                const auto next = last ? to : new_register(shift >= 32 ? 64 : 32);
+                define(opcode, next, {folded, folded}, {1, shift});
+                folded = next;
+            }
+            if (reduction.initial) {
+                define(opcode, to, {reg(*reduction.initial), folded});
+            } else if (folded != to) {
+                copy(to, folded);
+            }
+            return;
+        }
         if (shape.floating) {
             auto pair = vector;
             auto arrangement = shape.arrangement();
@@ -4916,6 +5233,12 @@ private:
     std::unordered_map<std::uint32_t, Reduction> reductions_;
     std::unordered_map<std::uint32_t, mir::ValueId> any_lanes_;
     std::unordered_set<std::uint32_t> reduced_;
+    // Lane extracts that their store stores as a lane, loads that their
+    // splat loads into every lane, and lane insertions of a constant vector
+    // that its last insertion loads from the literal pool; and those last
+    // insertions.
+    std::unordered_set<std::uint32_t> carried_;
+    std::unordered_set<std::uint32_t> pooled_;
     // The low and high halves of each 128-bit integer.
     std::unordered_map<std::uint32_t, std::pair<Register, Register>> wide_;
     // General registers that hold the bits of a floating register, by id.

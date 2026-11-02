@@ -4570,7 +4570,13 @@ if(BUILD_TESTING)
             "vector_loops|fast|O3|-ffast-math -DREASSOCIATE"
             "vector_loops|few|O3|--model=${aarch64_codegen}/vector_abi.xm -mprofile=vector-few -fcheck-machine-writes"
             "vector_abi|O0|O0|--model=${aarch64_codegen}/vector_abi.xm"
-            "vector_abi|O2|O2|--model=${aarch64_codegen}/vector_abi.xm")
+            "vector_abi|O2|O2|--model=${aarch64_codegen}/vector_abi.xm"
+            "vector_elements|O0|O0|-fcheck-machine-writes" "vector_elements|O2|O2|-fcheck-machine-writes"
+            "vector_elements|O3|O3|-fcheck-machine-writes"
+            "vector_elements|strict|O2|-mstrict-align -fcheck-machine-writes"
+            "vector_elements|strict-O3|O3|-mstrict-align -fcheck-machine-writes"
+            "vector_elements|contract|O2|-ffp-contract=fast -fcheck-machine-writes"
+            "vector_elements|no-machine-combine|O2|-fno-machine-combine -fcheck-machine-writes")
         string(REPLACE "|" ";" vector_fields "${vector_case}")
         list(GET vector_fields 0 vector_source)
         list(GET vector_fields 1 vector_variant)
@@ -4809,12 +4815,6 @@ if(BUILD_TESTING)
         set_tests_properties(cross_aarch64_codegen_machine_passes_${pass_variant} PROPERTIES
             LABELS "check.runtime;arch.aarch64;backend.native;feature.codegen;feature.optimization;endian.little;opt.${pass_level}")
     endforeach()
-    # Long products, extended indices, the zero register, and loads that
-    # keep their extension (-fmachine-combine), and neg: the forms, and the
-    # results with the option and without it.
-    add_test(NAME cross_aarch64_codegen_selection_forms
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
     # Adjacent loads and stores as ldp, ldpsw, and stp, base updates as
     # writeback (-fpeephole2), and record copies in units of up to 16 bytes:
     # the forms, and the results at each level, under -mstrict-align, and
@@ -4849,6 +4849,12 @@ if(BUILD_TESTING)
         set_tests_properties(cross_aarch64_codegen_pairs_${pair_variant} PROPERTIES
             LABELS "check.runtime;arch.aarch64;backend.native;feature.codegen;feature.optimization;feature.memory;feature.records;feature.alignment;endian.little;opt.${pair_level}")
     endforeach()
+    # Long products, extended indices, the zero register, and loads that
+    # keep their extension (-fmachine-combine), and neg: the forms, and the
+    # results with the option and without it.
+    add_test(NAME cross_aarch64_codegen_selection_forms
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
                 -DAS=$<TARGET_FILE:cross_as>
                 -DSOURCE=${aarch64_codegen}/selection_forms.x
                 -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/selection-forms

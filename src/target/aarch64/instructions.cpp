@@ -89,10 +89,15 @@ std::optional<OperandType> operand_type(std::string_view name) {
             return reg(static_cast<Id>(static_cast<unsigned>(Id::ListV8B) + index), "simd", 0, false);
         }
     }
-    // Lanes: the field value is the index times 32 plus the register.
+    // Lanes and lists of one lane: the field value is the index times 32
+    // plus the register.
     for (const auto& [spelling, type, lanes] :
          {std::tuple{std::string_view{"lane_b"}, Id::LaneB, 16}, std::tuple{std::string_view{"lane_h"}, Id::LaneH, 8},
-          std::tuple{std::string_view{"lane_s"}, Id::LaneS, 4}, std::tuple{std::string_view{"lane_d"}, Id::LaneD, 2}}) {
+          std::tuple{std::string_view{"lane_s"}, Id::LaneS, 4}, std::tuple{std::string_view{"lane_d"}, Id::LaneD, 2},
+          std::tuple{std::string_view{"list_lane_b"}, Id::ListLaneB, 16},
+          std::tuple{std::string_view{"list_lane_h"}, Id::ListLaneH, 8},
+          std::tuple{std::string_view{"list_lane_s"}, Id::ListLaneS, 4},
+          std::tuple{std::string_view{"list_lane_d"}, Id::ListLaneD, 2}}) {
         if (name != spelling) continue;
         auto result = reg(type, "simd", 0, false);
         result.maximum = lanes * 32 - 1;

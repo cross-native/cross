@@ -131,4 +131,29 @@ global i32x4 vf_nonzero(in u32x4 a) { return a != 0u32; }
 global u32x4 vf_accumulate(in u32x4 a, in u32x4 b, in u32x4 c) { return a + b * c; }
 
 global u32x4 vf_deduct(in u32x4 a, in u32x4 b, in u32x4 c) { return a - b * c; }
+
+global f32x4 vf_scale(in f32x4 v, in f32 x) { return v * (f32x4)x; }
+
+global f32x4 vf_scale_lane(in f32x4 v, in f32x4 w) { return v * (f32x4)w[1]; }
+
+global f64x2 vf_scale_fma(in f64x2 a, in f64x2 v, in f64 x) { return a + v * (f64x2)x; }
+
+global void vf_store_lane(in f32 *p, in f32x4 v) { *p = v[2]; }
+
+global void vf_store_lanes(in f32 *p, in f32x4 v) {
+    p[0] = v[0];
+    p[1] = v[1];
+    p[2] = v[2];
+}
+
+global u32x4 vf_replicate(in const u32 *p) { return (u32x4)*p; }
+
+global u32 vf_xor_lanes(in u32x4 v) { return v[0] ^ v[1] ^ v[2] ^ v[3]; }
+
+global u32x4 vf_constants() {
+    u32x4 v = (u32x4)0u32;
+    v[1] = 0x11111111u32;
+    v[3] = 0x33333333u32;
+    return v;
+}
 #endif

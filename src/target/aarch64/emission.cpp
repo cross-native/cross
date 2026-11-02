@@ -13,6 +13,7 @@
 #include "target/assembly_format.hpp"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <charconv>
 #include <sstream>
@@ -220,7 +221,7 @@ private:
             "dup", "movi", "ins", "umov", "not", "cmeq", "cmgt", "cmge", "cmhi", "cmhs", "cmle", "cmlt",
             "sshl", "ushl", "shl", "sshr", "ushr", "addp", "umaxp", "addv", "faddp", "fcmeq", "fcmgt",
             "fcmge", "fcmle", "fcmlt", "uxtl", "sxtl", "xtn", "fcvtl", "fcvtn", "bsl", "bit", "bif",
-            "fmla", "fmls", "ld1", "cmtst", "mla", "mls"};
+            "fmla", "fmls", "ld1", "ld1r", "cmtst", "mla", "mls"};
         if (std::find(std::begin(vector_first_def), std::end(vector_first_def), mnemonic) !=
             std::end(vector_first_def)) {
             if (auto unit = reg_at(end + 1 + (text.substr(end + 1).starts_with('{') ? 1U : 0U))) {
@@ -357,7 +358,6 @@ private:
         print(scaled, "[" + base + ", :lo12:" + symbol(target) + "]");
     }
 
-    // --- Instructions ---
     // The address of a writeback access whose base and immediates start at
     // operand `first`: [base], #amount after it, [base, #amount]! before.
     std::string writeback(const Instruction& instruction, const std::string& base, std::size_t first) {
@@ -385,6 +385,7 @@ private:
         line(std::string(mnemonic) + ' ' + data + ", " + text);
     }
 
+    // --- Instructions ---
 
     void emit_target(const Instruction& instruction) {
         const auto opcode = decode_opcode(instruction.opcode);
@@ -618,22 +619,21 @@ private:
         case Opcode::Load32: memory(instruction, "ldr", "ldur", def(32), 0, 4); return;
         case Opcode::LoadS32: memory(instruction, "ldrsw", "ldursw", def(64), 0, 4); return;
         case Opcode::Load64: memory(instruction, "ldr", "ldur", def(64), 0, 8); return;
-        case Opcode::Store8: memory(instruction, "strb", "sturb", operand(0, 32), 1, 1); return;
-        case Opcode::Store16: memory(instruction, "strh", "sturh", operand(0, 32), 1, 2); return;
+        // A SIMD and floating-point register stores its b or h view.
+        case Opcode::Store8:
+        case Opcode::Store16: {
+            const auto bytes = opcode == Opcode::Store8 ? 1U : 2U;
+            if (vector_register(physical(register_at(instruction, 0)))) {
+                memory(instruction, "str", "stur", operand(0, bytes * 8U), 1, bytes);
+            } else {
+                memory(instruction, bytes == 1 ? "strb" : "strh", bytes == 1 ? "sturb" : "sturh", operand(0, 32), 1,
+                       bytes);
+            }
+            return;
+        }
         case Opcode::Store32: memory(instruction, "str", "stur", operand(0, 32), 1, 4); return;
         case Opcode::Store64: memory(instruction, "str", "stur", operand(0, 64), 1, 8); return;
         case Opcode::VariadicSave128: memory(instruction, "str", "stur", operand(0, 128), 1, 16); return;
-        case Opcode::LoadAcquire:
-        case Opcode::LoadExclusive: {
-            const auto bits = instruction.defs.front().mode.bits;
-            const auto mnemonic = opcode == Opcode::LoadAcquire ? "ldar" :
-                immediate_at(instruction, 1) ? "ldaxr" : "ldxr";
-            line(std::string(mnemonic) + (bits <= 8 ? "b " : bits == 16 ? "h " : " ") +
-                 def(bits > 32 ? 64 : 32) + ", [" + operand(0, 64) + "]");
-            return;
-        }
-        case Opcode::StoreRelease:
-        case Opcode::StoreExclusive: {
         case Opcode::LoadPair32:
         case Opcode::LoadPairS32:
         case Opcode::LoadPair64:
@@ -650,6 +650,17 @@ private:
             pair(instruction, "stp", operand(0, bits) + ", " + operand(1, bits), 2);
             return;
         }
+        case Opcode::LoadAcquire:
+        case Opcode::LoadExclusive: {
+            const auto bits = instruction.defs.front().mode.bits;
+            const auto mnemonic = opcode == Opcode::LoadAcquire ? "ldar" :
+                immediate_at(instruction, 1) ? "ldaxr" : "ldxr";
+            line(std::string(mnemonic) + (bits <= 8 ? "b " : bits == 16 ? "h " : " ") +
+                 def(bits > 32 ? 64 : 32) + ", [" + operand(0, 64) + "]");
+            return;
+        }
+        case Opcode::StoreRelease:
+        case Opcode::StoreExclusive: {
             const auto bits = immediate_at(instruction, 2);
             const bool exclusive = opcode == Opcode::StoreExclusive;
             const auto mnemonic = !exclusive ? "stlr" : immediate_at(instruction, 3) ? "stlxr" : "stxr";
@@ -858,6 +869,39 @@ private:
                  vector(register_at(instruction, 2), arrangement));
             return;
         }
+        case Opcode::VectorFmulElement:
+        case Opcode::VectorFmlaElement:
+        case Opcode::VectorFmlsElement: {
+            const bool accumulates = opcode != Opcode::VectorFmulElement;
+            const auto first = accumulates ? 1U : 0U;
+            const auto arrangement = immediate_at(instruction, first + 3);
+            if (accumulates) copy_into_result(0);
+            line(std::string(opcode == Opcode::VectorFmulElement   ? "fmul "
+                             : opcode == Opcode::VectorFmlaElement ? "fmla "
+                                                                   : "fmls ") +
+                 vector(instruction.defs.front(), arrangement) + ", " +
+                 vector(register_at(instruction, first), arrangement) + ", " +
+                 lane(register_at(instruction, first + 1), element_bits(arrangement),
+                      immediate_at(instruction, first + 2)));
+            return;
+        }
+        case Opcode::VectorSt1Lane:
+            line("st1 {v" + std::to_string(physical(register_at(instruction, 0)) - first_vector) + "." +
+                 element_letter(immediate_at(instruction, 2)) + "}[" + std::to_string(immediate_at(instruction, 3)) +
+                 "], [" + operand(1, 64) + "]");
+            return;
+        case Opcode::VectorLd1r:
+            line("ld1r {" + vector(instruction.defs.front(), immediate_at(instruction, 1)) + "}, [" +
+                 operand(0, 64) + "]");
+            return;
+        case Opcode::VectorConstant: {
+            const auto bytes = immediate_at(instruction, 2) != 0 ? 16U : 8U;
+            const auto label = literal({immediate_at(instruction, 0), immediate_at(instruction, 1)}, bytes);
+            const auto page = name(instruction.defs[1], 64);
+            line("adrp " + page + ", " + label);
+            line("ldr " + name(instruction.defs[0], bytes * 8U) + ", [" + page + ", :lo12:" + label + "]");
+            return;
+        }
         case Opcode::VectorAddv: {
             const auto arrangement = immediate_at(instruction, 1);
             line("addv " + def(element_bits(arrangement)) + ", " + vector(register_at(instruction, 0), arrangement));
@@ -1050,6 +1094,7 @@ private:
     bool emit_function(const machine::Function& function) {
         emitted_instructions_ = 0;
         function_ = &function;
+        literals_.clear();
         const auto& entity = hir_.function(function.source);
         emitted_ = nullptr;
         if (audit_writes_) audit_reserved_ = allocation_register_file(subtarget_, options_, *abi_model(entity.abi)).reserved;
@@ -1155,11 +1200,24 @@ private:
         return diagnostics_.errors() == 0;
     }
 
-    // The function's jump tables follow it in its read-only section. An
-    // entry is its block's offset from the table, which needs no absolute
-    // relocation.
+    // The label of a vector literal of `bytes` (8 or 16) with `words`, the
+    // low and high 64 bits, in the function's literal pool.
+    std::string literal(std::array<std::uint64_t, 2> words, unsigned bytes) {
+        if (bytes == 8) words[1] = 0;
+        const auto found = std::find_if(literals_.begin(), literals_.end(), [&](const Literal& entry) {
+            return entry.words == words && entry.bytes == bytes;
+        });
+        const auto index = static_cast<std::size_t>(found - literals_.begin());
+        if (found == literals_.end()) literals_.push_back({words, bytes});
+        return ".Lcross.a64." + stem_ + ".literal." + std::to_string(index);
+    }
+
+    // The function's literal pool and jump tables follow it in its
+    // read-only section: the literals widest first, each aligned to its
+    // size. A jump table entry is its block's offset from the table, which
+    // needs no absolute relocation.
     void emit_jump_tables(const machine::Function& function) {
-        if (function.jump_tables.empty()) return;
+        if (function.jump_tables.empty() && literals_.empty()) return;
         const auto& entity = hir_.function(function.source);
         std::string error;
         const auto directive = function_data_section_directive(
@@ -1171,6 +1229,15 @@ private:
             return;
         }
         out_ << *directive << '\n';
+        for (const unsigned bytes : {16U, 8U}) {
+            for (std::size_t index = 0; index < literals_.size(); ++index) {
+                const auto& entry = literals_[index];
+                if (entry.bytes != bytes) continue;
+                out_ << ".p2align " << (bytes == 16 ? 4 : 3) << "\n.Lcross.a64." << stem_ << ".literal." << index
+                     << ":\n\t.xword " << hex(entry.words[0]) << '\n';
+                if (bytes == 16) out_ << "\t.xword " << hex(entry.words[1]) << '\n';
+            }
+        }
         for (std::size_t index = 0; index < function.jump_tables.size(); ++index) {
             const auto label = jump_table_label(hir_, function, index);
             out_ << ".p2align 2\n" << label << ":\n";
@@ -1213,6 +1280,12 @@ private:
     // A [[musttail]] transfer left the function; the return after it emits
     // nothing.
     bool tail_transfer_{};
+    // The function's vector literals, by their index in its pool.
+    struct Literal {
+        std::array<std::uint64_t, 2> words{};
+        unsigned bytes{};
+    };
+    std::vector<Literal> literals_;
 };
 
 } // namespace
