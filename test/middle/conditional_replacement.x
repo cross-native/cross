@@ -31,6 +31,12 @@
     else result = 0;
     return result + 1;
 }
+// Where a target branches to select, constants that differ by a power of
+// two, or by one downward, become the false one plus the scaled condition.
+[[noinline]] global i32 offset_sign(in u32 f) { return (f & 4u32) != 0u32 ? 1 : -1; }
+[[noinline]] global u32 offset_scaled(in u32 x) { return x > 7u32 ? 12u32 : 4u32; }
+[[noinline]] global i32 offset_down(in i32 x) { return x < 0 ? 5 : 6; }
+[[noinline]] global i64 offset_wide(in i64 x) { return x != 0i64 ? 0x100000004i64 : 4i64; }
 // Other constants keep their branch or select.
 [[noinline]] global i32 general(in i32 x) { return x < 10 ? 3 : 5; }
 
@@ -60,5 +66,9 @@ global u32 test_entry() {
         return 11u32;
     if (assigned(5) != 17 || assigned(0) != 1) return 12u32;
     if (general(9) != 3 || general(10) != 5) return 13u32;
+    if (offset_sign(4u32) != 1 || offset_sign(3u32) != -1 ||
+        offset_scaled(8u32) != 12u32 || offset_scaled(7u32) != 4u32 ||
+        offset_down(-1) != 5 || offset_down(0) != 6 ||
+        offset_wide(-3i64) != 0x100000004i64 || offset_wide(0i64) != 4i64) return 15u32;
     return 0u32;
 }

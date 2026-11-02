@@ -15112,9 +15112,9 @@ std::optional<BinaryOperation> negated_integer_comparison(
 // appended to the function and to `emitted`.
 std::optional<ValueId> conditional_constant(
     ManagedFunction& function, const hir::Module& hir_module,
-    std::vector<ValueId>& emitted, ValueId condition, hir::TypeId type,
-    const ManagedValue& when_true, const ManagedValue& when_false,
-    SourceLocation location) {
+    const Subtarget* offsets, std::vector<ValueId>& emitted,
+    ValueId condition, hir::TypeId type, const ManagedValue& when_true,
+    const ManagedValue& when_false, SourceLocation location) {
     const auto boolean = hir_module.builtin(BuiltinType::Bool);
     const auto bits = type_bits(hir_module, type);
     if (!boolean || function.values[condition.value].type != *boolean ||
@@ -15126,11 +15126,23 @@ std::optional<ValueId> conditional_constant(
     }
     const auto truth = mask_to(UInt128{when_true.integer, when_true.integer_high}, bits);
     const auto falsity = mask_to(UInt128{when_false.integer, when_false.integer_high}, bits);
-    const bool invert = truth == UInt128{};
-    const auto magnitude = invert ? falsity : truth;
     const auto all_ones = mask_to(bit_not(UInt128{}), bits);
-    if ((invert ? truth : falsity) != UInt128{} || magnitude == UInt128{} ||
-        (!power_of_two(magnitude) && magnitude != all_ones) ||
+    const auto shape = [&](UInt128 value) {
+        return value != UInt128{} && (power_of_two(value) || value == all_ones);
+    };
+    // Given `offsets`, the subtarget, where it branches to select, constants
+    // that differ by a power of two (or by one, downward) are the false one
+    // plus the scaled condition.
+    bool invert = truth == UInt128{};
+    auto magnitude = invert ? falsity : truth;
+    std::optional<UInt128> base;
+    if ((invert ? truth : falsity) != UInt128{} && type != *boolean && offsets &&
+        !offsets->select_cost({bits, false, false, true})) {
+        invert = false;
+        magnitude = mask_to(subtract(truth, falsity), bits);
+        base = falsity;
+    }
+    if ((!base && (invert ? truth : falsity) != UInt128{}) || !shape(magnitude) ||
         (type == *boolean && magnitude != UInt128{1})) {
         return std::nullopt;
     }
@@ -15173,27 +15185,39 @@ std::optional<ValueId> conditional_constant(
         extension.operands = {result};
         result = emit(std::move(extension));
     }
-    if (magnitude == UInt128{1}) return result;
     if (magnitude == all_ones) {
         ManagedValue negation;
         negation.type = type;
         negation.kind = ValueKind::Unary;
         negation.unary = UnaryOperation::Negate;
         negation.operands = {result};
-        return emit(std::move(negation));
+        result = emit(std::move(negation));
+    } else if (magnitude != UInt128{1}) {
+        ManagedValue amount;
+        amount.type = type;
+        amount.kind = ValueKind::ConstantInteger;
+        amount.integer = magnitude.high != 0
+            ? 64U + static_cast<unsigned>(std::countr_zero(magnitude.high))
+            : static_cast<unsigned>(std::countr_zero(magnitude.low));
+        ManagedValue shift;
+        shift.type = type;
+        shift.kind = ValueKind::Binary;
+        shift.binary = BinaryOperation::ShiftLeft;
+        shift.operands = {result, emit(std::move(amount))};
+        result = emit(std::move(shift));
     }
-    ManagedValue amount;
-    amount.type = type;
-    amount.kind = ValueKind::ConstantInteger;
-    amount.integer = magnitude.high != 0
-        ? 64U + static_cast<unsigned>(std::countr_zero(magnitude.high))
-        : static_cast<unsigned>(std::countr_zero(magnitude.low));
-    ManagedValue shift;
-    shift.type = type;
-    shift.kind = ValueKind::Binary;
-    shift.binary = BinaryOperation::ShiftLeft;
-    shift.operands = {result, emit(std::move(amount))};
-    return emit(std::move(shift));
+    if (!base) return result;
+    ManagedValue constant;
+    constant.type = type;
+    constant.kind = ValueKind::ConstantInteger;
+    constant.integer = base->low;
+    constant.integer_high = base->high;
+    ManagedValue sum;
+    sum.type = type;
+    sum.kind = ValueKind::Binary;
+    sum.binary = BinaryOperation::Add;
+    sum.operands = {result, emit(std::move(constant))};
+    return emit(std::move(sum));
 }
 
 // Replaces a select, or the phis of a branch whose arms hold only
@@ -15201,7 +15225,8 @@ std::optional<ValueId> conditional_constant(
 // condition with the extended condition. This removes the branch but
 // speculates nothing, so it is independent of if-conversion budgets.
 bool replace_conditional_constants(ManagedFunction& function,
-                                   const hir::Module& hir_module) {
+                                   const hir::Module& hir_module,
+                                   const Subtarget* offsets) {
     bool changed = false;
     ValueReplacements replacements;
     std::unordered_set<std::uint32_t> removed;
@@ -15212,7 +15237,7 @@ bool replace_conditional_constants(ManagedFunction& function,
             const auto select = function.values[id.value];
             if (select.kind == ValueKind::Select && select.operands.size() == 3) {
                 if (const auto result = conditional_constant(
-                        function, hir_module, rewritten, select.operands[0],
+                        function, hir_module, offsets, rewritten, select.operands[0],
                         select.type, function.values[select.operands[1].value],
                         function.values[select.operands[2].value],
                         select.location)) {
@@ -15291,7 +15316,7 @@ bool replace_conditional_constants(ManagedFunction& function,
                 const auto f = *falsity.terminator.value;
                 result = t == f ? std::optional<ValueId>(t)
                     : conditional_constant(
-                          function, hir_module, emitted, condition,
+                          function, hir_module, offsets, emitted, condition,
                           function.values[t.value].type, function.values[t.value],
                           function.values[f.value], owner.terminator.location);
                 if (!result) return false;
@@ -15346,7 +15371,7 @@ bool replace_conditional_constants(ManagedFunction& function,
             }
             const auto result = *incoming[0] == *incoming[1]
                 ? std::optional<ValueId>(*incoming[0])
-                : conditional_constant(function, hir_module, emitted, condition,
+                : conditional_constant(function, hir_module, offsets, emitted, condition,
                                        phi.type,
                                        function.values[incoming[0]->value],
                                        function.values[incoming[1]->value],
@@ -23688,7 +23713,7 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
         pipeline.add(
             PassId::ConditionalReplacement,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
-                return replace_conditional_constants(function, hir_module)
+                return replace_conditional_constants(function, hir_module, nullptr)
                     ? PassResult::changed_cfg()
                     : PassResult::unchanged();
             });
@@ -23735,6 +23760,18 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
                 (void)fold_constant_branches(function);
                 if (options.tree_copy_prop) propagate_trivial_copies(function);
                 return PassResult::changed_cfg();
+            });
+    }
+    // Once value bounds have decided the branches they can, two constants
+    // that a branch chooses and that differ by a power of two become
+    // arithmetic where the target branches to select, which LICM can hoist.
+    if (options.tree_ccp) {
+        pipeline.add(
+            PassId::ConditionalReplacement,
+            [&](ManagedFunction& function, FunctionAnalysisManager&) {
+                return replace_conditional_constants(function, hir_module, &subtarget)
+                    ? PassResult::changed_cfg()
+                    : PassResult::unchanged();
             });
     }
     // Preserve complete diamonds until if-conversion has had the opportunity
