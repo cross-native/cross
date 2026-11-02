@@ -1,8 +1,8 @@
 # Copyright (C) 2026 Cross contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# Under -ftree-dse, a store into a local union or record whose address is
-# taken disappears when forwarding has replaced every load of it and the
+# With SRA disabled, under -ftree-dse a store into a local union or record
+# whose address is taken disappears when forwarding has replaced every load and the
 # address does not escape; a call that receives the address keeps it.
 
 foreach(required CC SOURCE OUTPUT)
@@ -41,17 +41,17 @@ endfunction()
 
 set(x86 -target x86_64-unknown-linux-gnu -fno-eval-calls)
 set(x86_store "\tmov[a-z]*\t%[a-z0-9]+, -?[0-9]*[(]")
-compile(x86-O2 -O2 ${x86})
+compile(x86-O2 -O2 -fno-tree-sra ${x86})
 expect(x86-O2 float_bits "${x86_store}" FALSE)
 expect(x86-O2 pair_sum "${x86_store}" FALSE)
 expect(x86-O2 escaped "${x86_store}" TRUE)
-compile(x86-no-dse -O2 -fno-tree-dse ${x86})
+compile(x86-no-dse -O2 -fno-tree-dse -fno-tree-sra ${x86})
 expect(x86-no-dse float_bits "${x86_store}" TRUE)
 
 set(mips -target mips-unknown-elf -march=vr4300 -mabi=o32 -fno-eval-calls)
 set(mips_store "\ts[wdbh]c?1?\t[$][a-z0-9]+,-?[0-9]+[(][$][a-z0-9]+[)]")
-compile(mips-O2 -O2 ${mips})
+compile(mips-O2 -O2 -fno-tree-sra ${mips})
 expect(mips-O2 float_bits "${mips_store}" FALSE)
 expect(mips-O2 pair_sum "${mips_store}" FALSE)
-compile(mips-no-dse -O2 -fno-tree-dse ${mips})
+compile(mips-no-dse -O2 -fno-tree-dse -fno-tree-sra ${mips})
 expect(mips-no-dse float_bits "${mips_store}" TRUE)
