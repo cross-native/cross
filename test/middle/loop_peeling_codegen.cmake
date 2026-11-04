@@ -172,3 +172,21 @@ foreach(target x86 mips aarch64)
         expect_count(${label} "${${target}_divide}" 1)
     endforeach()
 endforeach()
+
+# Copies read what other copies stored. The copies of `forwarded_product`
+# multiply view entries by forwarded constants, and the equal products
+# merge: eight multiplications on x86-64, whose backend would keep sixteen.
+# With every loop of `forwarded_transform` peeled, the vertices' reads of the
+# product and the product's reads of the model forward on AArch64, leaving
+# at most the view rows that each pass reads.
+set(function forwarded_product)
+compile(x86-forwarded-O3 -O3 ${x86})
+expect_count(x86-forwarded-O3 "\tmulss\t" 8)
+set(function forwarded_transform)
+compile(aarch64-forwarded-peeled -O3 -fpeel-limit=4096 ${aarch64})
+string(REGEX MATCHALL "\tldr s[0-9]+, " loads "${text}")
+list(LENGTH loads count)
+if(count GREATER 16)
+    message(FATAL_ERROR
+        "aarch64-forwarded-peeled: forwarded_transform makes ${count} floating loads\n${text}")
+endif()

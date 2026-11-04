@@ -91,3 +91,91 @@ global u32 padded_digits(in u32 value, in u32 width) {
     for (u32 k = 0u32; k < count; ++k) hash = hash * 31u32 + (u32)digits[k];
     return hash;
 }
+
+// Copies of a peeled loop read what earlier copies or the code before the
+// loop stored. In `forwarded_product`, every copy multiplies a view entry by
+// the stored zeros and one of `forwarded_model`, and the equal products
+// merge. In `forwarded_transform`, a view stored before the loop, a model
+// that each pass places, and their product, which four vertices read,
+// forward from their stores in every pass.
+global f32 forwarded_view[4];
+global f32 forwarded_model[4];
+global f32 forwarded_products[16];
+
+[[noinline]] global void forwarded_product() {
+    forwarded_model[0] = 0.0f32;
+    forwarded_model[1] = 0.0f32;
+    forwarded_model[2] = 0.0f32;
+    forwarded_model[3] = 1.0f32;
+    for (u32 i = 0u32; i < 4u32; ++i) {
+        for (u32 j = 0u32; j < 4u32; ++j) {
+            forwarded_products[i * 4u32 + j] =
+                forwarded_view[i] * forwarded_model[j];
+        }
+    }
+}
+
+struct forwarded_matrix { f32 m[4][4]; };
+
+static struct forwarded_matrix view_matrix;
+static struct forwarded_matrix model_matrix;
+static struct forwarded_matrix world_matrix;
+static const f32 quad_corners[4][3] = {
+    {-8.0f32, -8.0f32, 0.0f32}, {8.0f32, -8.0f32, 0.0f32},
+    {8.0f32, 8.0f32, 0.0f32}, {-8.0f32, 8.0f32, 0.0f32},
+};
+
+static void forwarded_multiply(in struct forwarded_matrix *result,
+                               in const struct forwarded_matrix *a,
+                               in const struct forwarded_matrix *b,
+                               in u32 size) {
+    for (u32 i = 0u32; i < size; ++i) {
+        for (u32 j = 0u32; j < size; ++j) {
+            result->m[i][j] = a->m[i][0] * b->m[0][j] + a->m[i][1] * b->m[1][j] +
+                              a->m[i][2] * b->m[2][j] + a->m[i][3] * b->m[3][j];
+        }
+    }
+}
+
+static f32 forwarded_project(in f32 c, in f32 s, in f32 tx, in f32 ty,
+                             in u32 passes, in u32 size) {
+    for (u32 i = 0u32; i < size; ++i) {
+        for (u32 j = 0u32; j < size; ++j) {
+            view_matrix.m[i][j] = i == j ? 1.0f32 : 0.0f32;
+        }
+    }
+    view_matrix.m[0][0] = c;
+    view_matrix.m[0][2] = -s;
+    view_matrix.m[2][0] = s;
+    view_matrix.m[2][2] = c;
+    view_matrix.m[2][3] = 320.0f32;
+    f32 total = 0.0f32;
+    for (u32 n = 0u32; n < passes; ++n) {
+        for (u32 i = 0u32; i < size; ++i) {
+            for (u32 j = 0u32; j < size; ++j) {
+                model_matrix.m[i][j] = i == j ? c : 0.0f32;
+            }
+        }
+        model_matrix.m[0][3] = tx + (f32)n;
+        model_matrix.m[1][3] = ty;
+        forwarded_multiply(&world_matrix, &view_matrix, &model_matrix, size);
+        for (u32 v = 0u32; v < size; ++v) {
+            const f32 x = quad_corners[v][0];
+            const f32 y = quad_corners[v][1];
+            const f32 z = quad_corners[v][2];
+            const f32 cx = world_matrix.m[0][0] * x + world_matrix.m[0][1] * y +
+                           world_matrix.m[0][2] * z + world_matrix.m[0][3];
+            const f32 cy = world_matrix.m[1][0] * x + world_matrix.m[1][1] * y +
+                           world_matrix.m[1][2] * z + world_matrix.m[1][3];
+            const f32 cz = world_matrix.m[2][0] * x + world_matrix.m[2][1] * y +
+                           world_matrix.m[2][2] * z + world_matrix.m[2][3];
+            total = total + cx / cz + cy / cz;
+        }
+    }
+    return total;
+}
+
+[[noinline]] global f32 forwarded_transform(in f32 c, in f32 s, in f32 tx,
+                                            in f32 ty, in u32 passes) {
+    return forwarded_project(c, s, tx, ty, passes, 4u32);
+}

@@ -384,6 +384,102 @@ global i32 odd[8];
 
 global u8 reference_digits[10];
 
+// Copies of a peeled loop read what earlier copies or the code before the
+// loop stored. In `forwarded_product`, every copy multiplies a view entry by
+// the stored zeros and one of `forwarded_model`, and the equal products
+// merge. In `forwarded_transform`, a view stored before the loop, a model
+// that each pass places, and their product, which four vertices read,
+// forward from their stores in every pass. The references run their loops
+// to bounds that are not constant.
+global f32 forwarded_view[4];
+global f32 forwarded_model[4];
+global f32 forwarded_products[16];
+global f32 reference_products[16];
+
+[[noinline]] global void forwarded_product() {
+    forwarded_model[0] = 0.0f32;
+    forwarded_model[1] = 0.0f32;
+    forwarded_model[2] = 0.0f32;
+    forwarded_model[3] = 1.0f32;
+    for (u32 i = 0u32; i < 4u32; ++i) {
+        for (u32 j = 0u32; j < 4u32; ++j) {
+            forwarded_products[i * 4u32 + j] =
+                forwarded_view[i] * forwarded_model[j];
+        }
+    }
+}
+
+struct forwarded_matrix { f32 m[4][4]; };
+
+static struct forwarded_matrix view_matrix;
+static struct forwarded_matrix model_matrix;
+static struct forwarded_matrix world_matrix;
+static const f32 quad_corners[4][3] = {
+    {-8.0f32, -8.0f32, 0.0f32}, {8.0f32, -8.0f32, 0.0f32},
+    {8.0f32, 8.0f32, 0.0f32}, {-8.0f32, 8.0f32, 0.0f32},
+};
+
+static void forwarded_multiply(in struct forwarded_matrix *result,
+                               in const struct forwarded_matrix *a,
+                               in const struct forwarded_matrix *b,
+                               in u32 size) {
+    for (u32 i = 0u32; i < size; ++i) {
+        for (u32 j = 0u32; j < size; ++j) {
+            result->m[i][j] = a->m[i][0] * b->m[0][j] + a->m[i][1] * b->m[1][j] +
+                              a->m[i][2] * b->m[2][j] + a->m[i][3] * b->m[3][j];
+        }
+    }
+}
+
+static f32 forwarded_project(in f32 c, in f32 s, in f32 tx, in f32 ty,
+                             in u32 passes, in u32 size) {
+    for (u32 i = 0u32; i < size; ++i) {
+        for (u32 j = 0u32; j < size; ++j) {
+            view_matrix.m[i][j] = i == j ? 1.0f32 : 0.0f32;
+        }
+    }
+    view_matrix.m[0][0] = c;
+    view_matrix.m[0][2] = -s;
+    view_matrix.m[2][0] = s;
+    view_matrix.m[2][2] = c;
+    view_matrix.m[2][3] = 320.0f32;
+    f32 total = 0.0f32;
+    for (u32 n = 0u32; n < passes; ++n) {
+        for (u32 i = 0u32; i < size; ++i) {
+            for (u32 j = 0u32; j < size; ++j) {
+                model_matrix.m[i][j] = i == j ? c : 0.0f32;
+            }
+        }
+        model_matrix.m[0][3] = tx + (f32)n;
+        model_matrix.m[1][3] = ty;
+        forwarded_multiply(&world_matrix, &view_matrix, &model_matrix, size);
+        for (u32 v = 0u32; v < size; ++v) {
+            const f32 x = quad_corners[v][0];
+            const f32 y = quad_corners[v][1];
+            const f32 z = quad_corners[v][2];
+            const f32 cx = world_matrix.m[0][0] * x + world_matrix.m[0][1] * y +
+                           world_matrix.m[0][2] * z + world_matrix.m[0][3];
+            const f32 cy = world_matrix.m[1][0] * x + world_matrix.m[1][1] * y +
+                           world_matrix.m[1][2] * z + world_matrix.m[1][3];
+            const f32 cz = world_matrix.m[2][0] * x + world_matrix.m[2][1] * y +
+                           world_matrix.m[2][2] * z + world_matrix.m[2][3];
+            total = total + cx / cz + cy / cz;
+        }
+    }
+    return total;
+}
+
+[[noinline]] global f32 forwarded_transform(in f32 c, in f32 s, in f32 tx,
+                                            in f32 ty, in u32 passes) {
+    return forwarded_project(c, s, tx, ty, passes, 4u32);
+}
+
+[[noinline]] global f32 forwarded_transform_reference(in f32 c, in f32 s,
+                                                      in f32 tx, in f32 ty,
+                                                      in u32 passes) {
+    return forwarded_project(c, s, tx, ty, passes, opaque(4u32));
+}
+
 global u32 test_entry() {
     for (u32 i = 0u32; i < 8u32; ++i) table[i] = i * i + 1u32;
     u32 expected = 3u32;
@@ -535,6 +631,23 @@ global u32 test_entry() {
     if (projects(0.0625f32, 0.0f32, 0.0f32, 319.5f32, -2.0f32, -2.0f32, 0.0f32, -1.0f32,
                  2u32, &edge[0]) != 0u32) {
         return 27u32;
+    }
+    for (u32 i = 0u32; i < opaque(4u32); ++i) {
+        forwarded_view[i] = (f32)i * 1.5f32 - 2.0f32;
+    }
+    $::runtime(forwarded_product());
+    for (u32 i = 0u32; i < opaque(4u32); ++i) {
+        for (u32 j = 0u32; j < opaque(4u32); ++j) {
+            reference_products[i * 4u32 + j] =
+                forwarded_view[i] * (j == 3u32 ? 1.0f32 : 0.0f32);
+        }
+    }
+    for (u32 k = 0u32; k < opaque(16u32); ++k) {
+        if (forwarded_products[k] != reference_products[k]) return 30u32;
+    }
+    if ($::runtime(forwarded_transform(0.8f32, 0.6f32, 1.5f32, -2.0f32, 3u32)) !=
+        forwarded_transform_reference(0.8f32, 0.6f32, 1.5f32, -2.0f32, 3u32)) {
+        return 31u32;
     }
     // Every digit count, each width up to the extent, and the largest value.
     const u32 values[12] = {0u32, 7u32, 10u32, 99u32, 100u32, 12345u32,

@@ -24772,14 +24772,20 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
                     options.floating_environment);
                 return PassResult::changed_values();
             });
-        // Peeled and unrolled copies access memory at constant offsets.
+        // Peeled and unrolled copies access memory at constant offsets, and
+        // the values that forwarding gives their loads may make operations
+        // of different copies equal.
         pipeline.add(
             PassId::MemoryValueForwarding,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
-                return forward_memory_values(function, hir_module,
-                                             subtarget.target())
-                    ? PassResult::changed_values()
-                    : PassResult::unchanged();
+                if (!forward_memory_values(function, hir_module,
+                                           subtarget.target())) {
+                    return PassResult::unchanged();
+                }
+                eliminate_fully_redundant_expressions(
+                    function, hir_module, subtarget,
+                    options.floating_environment);
+                return PassResult::changed_values();
             });
     }
     // After forwarding has made peeled loads of stored constants constant

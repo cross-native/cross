@@ -566,7 +566,13 @@ bool forward_memory_values(ManagedFunction& function,
                     replacements.add(id, cast);
                     removed.insert(id.value);
                 }
-                state.push_back({*access, id});
+                // A location already held moves to the end, which the limit
+                // trims last, instead of taking a second entry.
+                if (found != state.end()) {
+                    std::rotate(found, found + 1, state.end());
+                } else {
+                    state.push_back({*access, id});
+                }
             } else if (store_kind(value.kind) && access) {
                 const auto stored = value.kind == ValueKind::PointerStore
                                         ? value.operands[1]
