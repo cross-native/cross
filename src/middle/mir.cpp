@@ -16836,7 +16836,8 @@ bool reduce_affine_address_inductions(
             // products and shifts by constants, each of which wraps like an
             // address or, signed without -fwrapv, does not overflow; for a
             // bounded index, through the zero extension of it or of its sum
-            // with a lane below the step, which stays below the bound.
+            // with a lane up to the step: the index stays a step below the
+            // bound in every pass, so the sum reaches at most the bound.
             const auto affine_offset = [&](ValueId candidate) {
                 constexpr std::uint64_t limit = 1U << 15;
                 std::unordered_map<std::uint32_t, std::optional<Affine>> known;
@@ -16878,7 +16879,7 @@ bool reduce_affine_address_inductions(
                                    to == hir_module.address_bits) {
                             if (const auto lane = affine_phi_offset(
                                     function, value.operands.front(),
-                                    index_phi_id, step_elements - 1U)) {
+                                    index_phi_id, step_elements)) {
                                 result = Affine{1, *lane};
                             }
                         }
@@ -24054,10 +24055,21 @@ bool promote_native_induction_views(
                 continue;
             }
 
-            // A unit recurrence guarded by phi < bound cannot wrap before
-            // its last useful view. For an unrolled power-of-two recurrence,
-            // require the loop limit to have the corresponding low bits
-            // cleared. This proves phi + [0, step) remains in source range.
+            // A unit recurrence guarded by phi < bound, or by phi != bound
+            // for a bound fixed before the loop, stays at least one step
+            // below the bound in every pass. For an unrolled power-of-two
+            // recurrence, require the loop limit to have the corresponding
+            // low bits cleared. This proves phi + [0, step] remains in
+            // source range.
+            if (condition.binary == BinaryOperation::NotEqual) {
+                const auto bound_id = condition.operands[1];
+                if (bound_id.value >= definitions.size()) continue;
+                const auto defined = definitions[bound_id.value];
+                if (!constant_u64(function, bound_id) &&
+                    (!defined || loop.blocks.contains(defined->value))) {
+                    continue;
+                }
+            }
             if (*step > 1) {
                 if (!std::has_single_bit(*step)) continue;
                 const auto bound_id = condition.operands[1];
@@ -24094,7 +24106,7 @@ bool promote_native_induction_views(
                     }
                     if (view_type && value.type != *view_type) continue;
                     const auto offset = affine_phi_offset(
-                        function, value.operands[0], phi_id, *step - 1U);
+                        function, value.operands[0], phi_id, *step);
                     if (!offset) continue;
                     if (!view_type) view_type = value.type;
                     views.push_back(

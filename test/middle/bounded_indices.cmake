@@ -2,7 +2,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 # A bounded index plus a constant reads the element at a displacement from
-# the extended index; one that may wrap computes the wrapped index.
+# the extended index; one that may wrap computes the wrapped index. In loops
+# under 64-bit addresses (n64 and AArch64), an index plus up to one step
+# reads at a displacement from the loop's pointer, and two steps past an
+# index that may reach 0xffffffff keep computing the index.
 
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
@@ -10,14 +13,18 @@ foreach(required CC SOURCE OUTPUT)
     endif()
 endforeach()
 
-execute_process(
-    COMMAND "${CC}" -S -O2 -fno-eval-calls -target x86_64-unknown-linux-gnu
-            "${SOURCE}" -o "${OUTPUT}.s"
-    RESULT_VARIABLE status OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr)
-if(NOT status EQUAL 0)
-    message(FATAL_ERROR "bounded-index compilation failed\n${stdout}\n${stderr}")
-endif()
-file(READ "${OUTPUT}.s" assembly)
+function(compile name)
+    execute_process(
+        COMMAND "${CC}" -S -O2 -fno-eval-calls ${ARGN} "${SOURCE}"
+                -o "${OUTPUT}.${name}.s"
+        RESULT_VARIABLE status OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr)
+    if(NOT status EQUAL 0)
+        message(FATAL_ERROR
+            "${name} bounded-index compilation failed\n${stdout}\n${stderr}")
+    endif()
+    file(READ "${OUTPUT}.${name}.s" text)
+    set(assembly "${text}" PARENT_SCOPE)
+endfunction()
 
 function(body function variable)
     string(FIND "${assembly}" "\n${function}:\n" start)
@@ -30,6 +37,7 @@ function(body function variable)
     set(${variable} "${text}" PARENT_SCOPE)
 endfunction()
 
+compile(x86_64 -target x86_64-unknown-linux-gnu)
 foreach(function next_after masked_next)
     body(${function} text)
     if(NOT text MATCHES "\t[0-9]+[(]%r[a-z0-9]+,%r[a-z0-9]+,4[)]")
@@ -40,3 +48,36 @@ body(byte_wrapping text)
 if(text MATCHES "\t[1-9][0-9]*[(]%r[a-z0-9]+,%r[a-z0-9]+,4[)]")
     message(FATAL_ERROR "byte_wrapping lost its wrap\n${text}")
 endif()
+
+# Without unrolling, each loop steps once per element, or twice in
+# stride_pairs.
+foreach(config "n64|-target;mips64-unknown-elf;-mabi=n64"
+               "aarch64|-target;aarch64-none-elf")
+    string(REPLACE "|" ";" fields "${config}")
+    list(GET fields 0 name)
+    list(REMOVE_AT fields 0)
+    compile(${name} -fno-unroll-loops ${fields})
+    if(name STREQUAL "n64")
+        set(next "\n\tlw\t\\$[0-9]+,4[(]\\$[0-9]+[)]")
+        set(skip "\n\tlw\t\\$[0-9]+,8[(]\\$[0-9]+[)]")
+    else()
+        set(next "\n\tldr w[0-9]+, \\[x[0-9]+, #4\\]")
+        set(skip "\n\tldr w[0-9]+, \\[x[0-9]+, #8\\]")
+    endif()
+    foreach(function pair_sum pair_differences)
+        body(${function} text)
+        if(NOT text MATCHES "${next}")
+            message(FATAL_ERROR
+                "${name} ${function} does not read the next element at a displacement\n${text}")
+        endif()
+    endforeach()
+    body(stride_pairs text)
+    if(NOT text MATCHES "${skip}")
+        message(FATAL_ERROR
+            "${name} stride_pairs does not read the next pass's element at a displacement\n${text}")
+    endif()
+    body(skip_pairs text)
+    if(text MATCHES "${skip}")
+        message(FATAL_ERROR "${name} skip_pairs lost its wrap\n${text}")
+    endif()
+endforeach()

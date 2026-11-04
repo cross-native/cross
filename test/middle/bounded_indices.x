@@ -2,12 +2,51 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // An index plus a constant, zero-extended to address width, adds the
-// constant after the extension where a mask or a dominating branch keeps
-// the narrow sum from wrapping; where it may wrap, the wrapped index stays.
-// test_entry returns zero when every element read matches; it runs with
+// constant after the extension where a mask, a dominating branch, or a
+// loop's header test keeps the narrow sum from wrapping; where it may wrap,
+// the wrapped index stays. test_entry returns zero when every element read
+// matches, and AArch64 calls it through test_main; it runs with
 // -fno-eval-calls, so that the calls run.
 
 static u32 table[300];
+
+// The expected values read through a volatile view, which no loop
+// transformation rewrites.
+static u32 element(in u32 k) {
+    return ((volatile u32 *)table)[k];
+}
+
+// A zero-based index that the header keeps below a bound fixed before the
+// loop stays a step below it in every pass, so the index plus up to one
+// step does not wrap either.
+[[noinline]] global u32 pair_sum(in const u32 *data, in u32 count) {
+    u32 sum = 0u32;
+    for (u32 k = 0u32; k < count; ++k) sum += data[k] ^ data[k + 1u32];
+    return sum;
+}
+
+[[noinline]] global u32 pair_differences(in const u32 *data, in u32 count) {
+    u32 sum = 0u32;
+    for (u32 k = 0u32; k != count; ++k) {
+        sum = sum * 3u32 + (data[k + 1u32] - data[k]);
+    }
+    return sum;
+}
+
+[[noinline]] global u32 stride_pairs(in const u32 *data, in u32 count) {
+    u32 sum = 0u32;
+    for (u32 k = 0u32; k < (count & ~1u32); k += 2u32) {
+        sum += data[k] * data[k + 2u32];
+    }
+    return sum;
+}
+
+// Two steps past an index below 0xffffffff wraps to zero or one.
+[[noinline]] global u32 skip_pairs(in const u32 *data, in u32 count) {
+    u32 sum = 0u32;
+    for (u32 k = 0u32; k < count; ++k) sum += data[k + 2u32];
+    return sum;
+}
 
 [[noinline]] global u32 next_after(in u32 i) {
     const u32 low = table[i];
@@ -53,5 +92,25 @@ global u32 test_entry() {
         const u32 expected = i <= 200u32 ? table[i + 99u32] : 0u32;
         if (short_next((u16)i) != expected) return 5u32;
     }
+    for (u32 count = 0u32; count < 70u32; ++count) {
+        u32 pairs = 0u32;
+        u32 differences = 0u32;
+        u32 strides = 0u32;
+        u32 skips = 0u32;
+        for (u32 k = 0u32; k < count; ++k) {
+            pairs += element(k) ^ element(k + 1u32);
+            differences = differences * 3u32 + (element(k + 1u32) - element(k));
+            skips += element(k + 2u32);
+            if ((k & 1u32) == 0u32 && k + 1u32 < count) {
+                strides += element(k) * element(k + 2u32);
+            }
+        }
+        if (pair_sum(table, count) != pairs) return 6u32;
+        if (pair_differences(table, count) != differences) return 7u32;
+        if (stride_pairs(table, count) != strides) return 8u32;
+        if (skip_pairs(table, count) != skips) return 9u32;
+    }
     return 0u32;
 }
+
+global u32 test_main() { return test_entry(); }

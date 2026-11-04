@@ -6629,6 +6629,37 @@ if(BUILD_TESTING)
     set_tests_properties(cross_runtime_bounded_indices_mips_O2 PROPERTIES
         LABELS "check.runtime;arch.mips;backend.native;middle;feature.optimization;isa.vr4300;isa.r3000;endian.big;endian.little;opt.O2"
         SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    # Under 64-bit addresses, loop indices plus up to one step read at
+    # displacements: n64 in both byte orders and AArch64, unrolled at O3.
+    foreach(bounded_level O2 O3)
+        foreach(bounded_endian big little)
+            set(name cross_runtime_bounded_indices_mips_n64_${bounded_endian}_${bounded_level})
+            add_test(NAME ${name}
+                COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc>
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/bounded_indices.x
+                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_n64_entry_start.s
+                    -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-bounded-indices-mips-n64-${bounded_endian}-${bounded_level}
+                    -DN64_ENDIAN=${bounded_endian}
+                    "-DEXTRA_FLAGS=-${bounded_level} -fno-eval-calls"
+                    -P "${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake")
+            set_tests_properties(${name} PROPERTIES
+                LABELS "check.runtime;arch.mips;backend.native;middle;feature.optimization;isa.mips64;profile.n64;endian.${bounded_endian};opt.${bounded_level}"
+                SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        endforeach()
+        add_test(NAME cross_runtime_bounded_indices_aarch64_${bounded_level}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DAS=$<TARGET_FILE:cross_as>
+                -DLD=$<TARGET_FILE:cross_ld>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/bounded_indices.x
+                -DOPT_LEVEL=-${bounded_level} -DFLAGS=-fno-eval-calls
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-bounded-indices-aarch64-${bounded_level}
+                -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+        set_tests_properties(cross_runtime_bounded_indices_aarch64_${bounded_level} PROPERTIES
+            LABELS "check.runtime;arch.aarch64;backend.native;middle;feature.optimization;endian.little;opt.${bounded_level}")
+    endforeach()
     add_test(NAME cross_bounded_indices_codegen
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>
@@ -6636,7 +6667,7 @@ if(BUILD_TESTING)
                 -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/bounded-indices-codegen
                 -P "${CMAKE_SOURCE_DIR}/test/middle/bounded_indices.cmake")
     set_tests_properties(cross_bounded_indices_codegen PROPERTIES
-        LABELS "check.compile;arch.x86_64;middle;backend.native;feature.optimization;opt.O2")
+        LABELS "check.compile;arch.x86_64;arch.mips;arch.aarch64;middle;backend.native;feature.optimization;isa.mips64;profile.n64;opt.O2")
     # Masks, sets, and offsets whose bits no user reads.
     foreach(demanded_level O0 O1 O2 O3 Os)
         add_test(NAME cross_runtime_demanded_bits_${demanded_level}
