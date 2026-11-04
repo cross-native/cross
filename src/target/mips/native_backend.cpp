@@ -4106,9 +4106,10 @@ private:
 
     // Whether the expansion of `value` may write t2 or t3 when every value
     // it reads or writes has a color: rotations without rotate
-    // instructions, INS whose target holds the field, atomics, dynamic
-    // stack operations, and, conservatively, aggregate and unaligned
-    // accesses and the entry and return boundaries.
+    // instructions, atomics, dynamic stack operations, and, conservatively,
+    // aggregate and unaligned accesses and the entry and return boundaries.
+    // An INS result never holds its field (allocation_constraints), so INS
+    // works in its result.
     static bool uses_scratch_colors(const machine::Instruction& value) {
         if (value.kind == machine::InstructionKind::Return) return true;
         if (value.kind != machine::InstructionKind::Target) return false;
@@ -4119,7 +4120,6 @@ private:
         case Opcode::UnalignedLoadSigned:
         case Opcode::UnalignedLoadUnsigned:
         case Opcode::UnalignedStore:
-        case Opcode::Insert:
         case Opcode::Rotl:
         case Opcode::Rotr:
         case Opcode::StackSave:
@@ -4325,6 +4325,11 @@ private:
             instruction.defs.front().mode.bits <= 32 && subtarget_.has_feature(Feature::CondMove) &&
             subtarget_.has_instruction(Instruction::Movn)) {
             result.distinct.emplace_back(instruction.defs.front(), instruction.uses.front());
+        }
+        // INS copies its base into its result before it reads the field.
+        if (instruction.opcode == Opcode::Insert && instruction.uses.size() == 2 &&
+            instruction.defs.size() == 1) {
+            result.distinct.emplace_back(instruction.defs.front(), instruction.uses.back());
         }
         return result;
     }
@@ -4932,6 +4937,24 @@ private:
                 }
                 affinity[*target].insert(*source);
                 affinity[*source].insert(*target);
+            }
+        }
+        // INS writes its result in place: its base costs a copy unless the
+        // two share a color.
+        for (const auto& block : function.blocks) {
+            for (const auto& instruction : block.instructions) {
+                if (decode_opcode(instruction.opcode) != Opcode::Insert ||
+                    instruction.defs.size() != 1 || instruction.uses.empty()) {
+                    continue;
+                }
+                const auto base = virtual_id(instruction.uses.front());
+                const auto target = virtual_id(instruction.defs.front());
+                if (!base || !target || *base == *target ||
+                    interference[*base].contains(*target)) {
+                    continue;
+                }
+                affinity[*target].insert(*base);
+                affinity[*base].insert(*target);
             }
         }
         for (const auto& block : function.blocks) {
@@ -11582,6 +11605,17 @@ private:
                                          instruction.defs.front()) &&
                            block.id.value < weights.size()) {
                     moves += weights[block.id.value];
+                } else if (decode_opcode(instruction.opcode) == Opcode::Insert &&
+                           instruction.defs.size() == 1 &&
+                           instruction.uses.size() == 2 &&
+                           block.id.value < weights.size() &&
+                           moves_between(instruction.uses.front(),
+                                         instruction.defs.front())) {
+                    // INS copies its base into the result first, and a result
+                    // in the field's register works in a scratch and moves.
+                    const auto result = color(instruction.defs.front());
+                    moves += weights[block.id.value] *
+                        (result && result == color(instruction.uses.back()) ? 2U : 1U);
                 }
             }
         }

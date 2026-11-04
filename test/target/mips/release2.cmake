@@ -5,8 +5,9 @@
 # select SEB, SEH, WSBH, EXT, INS, and ROTR, MIPS64 Release 2 CPUs also
 # DSBH, DSHD, DEXT, DINS, and their forms, and DROTR, DROTR32, and DROTRV,
 # MIPS32 and MIPS64 CPUs MUL, and Allegrex its SEB, SEH, EXT, and INS words;
-# earlier CPUs select none of them. GNU as, when installed, encodes the
-# MIPS64 Release 2 assembly as cc -c does.
+# earlier CPUs select none of them, and no insertion's result takes its
+# field's register. GNU as, when installed, encodes the MIPS64 Release 2
+# assembly as cc -c does.
 
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
@@ -73,6 +74,36 @@ expect(mips32 "${o32} -march=mips32 -O2" "mul" "seb;seh;wsbh;ext;ins;${doublewor
 expect(mips64 "${n64} -march=mips64 -O2" "mul" "seb;seh;wsbh;ext;ins;${doubleword_forms}")
 foreach(cpu r3000 mips2 vr4300 r4000 mips4 r10000 vr5400)
     expect(${cpu} "${o32} -march=${cpu} -O2" "" "${word_forms};${doubleword_forms}")
+endforeach()
+# INS and DINS write their result before they read the field, so no
+# allocation gives a result the field's register, also where the field
+# arrives in the register the result returns in.
+foreach(case "mips32r2|${o32} -march=mips32r2" "mips64r2|${n64} -march=mips64r2")
+    string(REPLACE "|" ";" fields "${case}")
+    list(GET fields 0 label)
+    list(GET fields 1 options)
+    separate_arguments(options UNIX_COMMAND "${options}")
+    execute_process(COMMAND "${CC}" ${options} -O2 -fno-eval-calls -S "${SOURCE}"
+                            -o "${OUTPUT}.${label}-allocation.s"
+                            --print-machine-after=allocation
+                    RESULT_VARIABLE status ERROR_VARIABLE machine)
+    if(NOT status EQUAL 0)
+        message(FATAL_ERROR "${label}: cc --print-machine-after=allocation failed\n${machine}")
+    endif()
+    set(operand "%[0-9]+:[a-z0-9]+[(]([$][a-z0-9]+)[)]")
+    string(REGEX MATCHALL "${operand} = mips[.]insert ${operand}, ${operand}"
+           inserts "${machine}")
+    # At least the six word insertions.
+    list(LENGTH inserts count)
+    if(count LESS 6)
+        message(FATAL_ERROR "${label}: ${count} allocated insertions\n${machine}")
+    endif()
+    foreach(insert IN LISTS inserts)
+        string(REGEX MATCH "^${operand} = mips[.]insert ${operand}, ${operand}" parts "${insert}")
+        if(CMAKE_MATCH_1 STREQUAL CMAKE_MATCH_3)
+            message(FATAL_ERROR "${label}: an insertion's result takes its field's register: ${insert}")
+        endif()
+    endforeach()
 endforeach()
 # The cost model decides: a CPU whose EXT and INS cost more than the shift
 # and mask they replace keeps those.

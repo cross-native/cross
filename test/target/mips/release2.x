@@ -84,6 +84,23 @@ struct fields {
     return (x & ~(0x3fffffffu64 << 33u32)) | ((y & 0x3fffffffu64) << 33u32);
 }
 
+[[noinline, runtime_only]] global u32 field_source(in u32 x) {
+    return x * 3u32 + 0x5au32;
+}
+[[noinline, runtime_only]] global u64 wide_source(in u64 x) {
+    return x * 3u64 + 0x5au64;
+}
+// The field arrives in v0, where the result returns, and INS writes its
+// result before it reads the field: the two take different registers.
+[[noinline, runtime_only]] global u32 ins_returned_field(in u32 x, in u32 y) {
+    const u32 field = field_source(y);
+    return (x & ~(0xffu32 << 8u32)) | ((field & 0xffu32) << 8u32);
+}
+[[noinline, runtime_only]] global u64 dins_returned_field(in u64 x, in u64 y) {
+    const u64 field = wide_source(y);
+    return (x & ~(0xffffu64 << 40u32)) | ((field & 0xffffu64) << 40u32);
+}
+
 [[noinline, runtime_only]] global u32 get_b(in struct fields* f) { return f->b; }
 [[noinline, runtime_only]] global void set_b(in struct fields* f, in u32 v) { f->b = v; }
 [[noinline, runtime_only]] global void set_a(in struct fields* f, in u32 v) { f->a = v; }
@@ -155,6 +172,13 @@ global u32 test_entry() {
     }
     if (dins_33_30(0x0123456789abcdefu64, 0xfedcba987654321du64) !=
         0x6ca8643b89abcdefu64) {
+        wrong = wrong + 1u32;
+    }
+    if (ins_returned_field(0x89abcdefu32, 0x12345678u32) != 0x89abc2efu32) {
+        wrong = wrong + 1u32;
+    }
+    if (dins_returned_field(0x0123456789abcdefu64, 0xfedcba987654321du64) !=
+        0x0196b16789abcdefu64) {
         wrong = wrong + 1u32;
     }
 

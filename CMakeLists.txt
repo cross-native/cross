@@ -3351,7 +3351,7 @@ if(BUILD_TESTING)
                 -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-release2/case
                 -P "${CMAKE_SOURCE_DIR}/test/target/mips/release2.cmake")
     set_tests_properties(cross_mips_release2 PROPERTIES
-        LABELS "check.compile;arch.mips;backend.native;feature.codegen;isa.mips32r2;isa.mips64r2;isa.allegrex;isa.vr4300;isa.mips4;isa.mips32;endian.big;endian.little;opt.O0;opt.O2")
+        LABELS "check.compile;arch.mips;backend.native;feature.codegen;feature.register_allocation;isa.mips32r2;isa.mips64r2;isa.allegrex;isa.vr4300;isa.mips4;isa.mips32;endian.big;endian.little;opt.O0;opt.O2")
     foreach(release2_level O0 O2)
         add_test(NAME cross_mips_release2_runtime_${release2_level}
             COMMAND "${CMAKE_COMMAND}"
