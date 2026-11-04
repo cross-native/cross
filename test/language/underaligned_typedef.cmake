@@ -3,7 +3,8 @@
 
 # A typedef that lowers alignment: accesses through it use the target's
 # unaligned-safe sequences, as packed members do, in both MIPS byte orders,
-# and the alignment-sensitive checks see the lowered alignment.
+# loading into their results directly, and the alignment-sensitive checks see
+# the lowered alignment.
 foreach(required CC OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a value")
@@ -30,6 +31,8 @@ global void put32(in u8 *p, in u32 v) { *(u32_any *)p = v; }
 global u32 get32(in const u8 *p) { return *(const u32_any *)p; }
 global void put64(in u8 *p, in u64 v) { *(u64_any *)p = v; }
 global u64 get64(in const u8 *p) { return *(const u64_any *)p; }
+global u32 next32(in const u8 *p, in u32 i) { return *(const u32_any *)(p + i) + 3u32; }
+global u64 next64(in const u8 *p, in u32 i) { return *(const u64_any *)(p + i) * 5u64; }
 global u32_any *member(in struct framed *f) { return &f->value; }
 global u8 lead;
 global u32_any word;
@@ -83,9 +86,18 @@ foreach(target mips-unknown-elf mipsel-unknown-elf "mips-unknown-elf -march=r300
         message(FATAL_ERROR "${target}: unexpected diagnostics\n${diagnostics}")
     endif()
     file(READ "${OUTPUT}/${name}.s" assembly)
-    foreach(function put32 get32 put64 get64 getglobal putglobal)
+    foreach(function put32 get32 put64 get64 next32 next64 getglobal putglobal)
         function_body("${assembly}" ${function} body)
         require_unaligned("${target} ${function}" "${body}")
+    endforeach()
+    # A left half writes the result before the right half reads the address
+    # again, so the result takes another register than the address and the
+    # pair loads into it directly, never through $at.
+    foreach(function get32 get64 next32 next64)
+        function_body("${assembly}" ${function} body)
+        if(body MATCHES "\t(lwl|ldl)\t[$](at|1),")
+            message(FATAL_ERROR "${target} ${function}: a left/right load stages through $at\n${body}")
+        endif()
     endforeach()
     function_body("${assembly}" get16 body)
     require_bytes("${target} get16" "${body}" "lbu")

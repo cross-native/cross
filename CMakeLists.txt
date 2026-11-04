@@ -8261,7 +8261,7 @@ if(BUILD_TESTING)
                 -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/underaligned-typedef-codegen
                 -P "${CMAKE_SOURCE_DIR}/test/language/underaligned_typedef.cmake")
     set_tests_properties(cross_underaligned_typedef_codegen PROPERTIES
-        LABELS "check.compile;diagnostics;arch.x86_64;arch.mips;backend.native;feature.layout;feature.pointer;endian.big;endian.little")
+        LABELS "check.compile;diagnostics;arch.x86_64;arch.mips;backend.native;feature.layout;feature.pointer;feature.register_allocation;endian.big;endian.little")
     add_test(NAME cross_x86_64_dynamic_call_alignment
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>

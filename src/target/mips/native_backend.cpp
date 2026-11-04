@@ -4331,6 +4331,14 @@ private:
             instruction.defs.size() == 1) {
             result.distinct.emplace_back(instruction.defs.front(), instruction.uses.back());
         }
+        // LWL and LDL write the result before LWR and LDR read the address
+        // again (emit_unaligned_integer).
+        if ((instruction.opcode == Opcode::UnalignedLoadSigned ||
+             instruction.opcode == Opcode::UnalignedLoadUnsigned) &&
+            !instruction.uses.empty() && instruction.defs.size() == 1 &&
+            instruction.defs.front().mode.bits > 16 && !release6(subtarget_)) {
+            result.distinct.emplace_back(instruction.defs.front(), instruction.uses.front());
+        }
         return result;
     }
 
@@ -17444,8 +17452,10 @@ private:
             }
             return;
         }
+        // The byte sequence writes its target last, so only a pair of
+        // halves needs a target other than the address.
         auto target = output_gpr(function, scalar, "t1");
-        if (target == address) target = scratch();
+        if (target == address && bits > 16) target = scratch();
         else taken.push_back(target);
         if (bits <= 16) {
             const auto first = scratch();
