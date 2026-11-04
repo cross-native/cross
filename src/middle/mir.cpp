@@ -22544,12 +22544,9 @@ SlpTree build_slp_tree(
             return equivalent_slp_leaf(
                 first, function.values[id.value]);
         });
-    const bool all_distinct = [&] {
-        std::unordered_set<std::uint32_t> unique;
-        for (const auto id : result.lanes) unique.insert(id.value);
-        return unique.size() == result.lanes.size();
-    }();
-    const bool operations = !all_equivalent && all_distinct &&
+    // Lanes may repeat an operation that value numbering shared between
+    // them; the packed operation computes it in each of those lanes.
+    const bool operations = !all_equivalent &&
         std::all_of(result.lanes.begin(), result.lanes.end(),
                     [&](ValueId id) {
                         return !claimed.contains(id.value) &&
@@ -22577,13 +22574,17 @@ SlpTree build_slp_tree(
     }
 
     result.operation = true;
+    // Each scalar operation is saved once, however many lanes compute it.
+    unsigned replaced{};
+    for (const auto id : result.lanes) {
+        if (operation_nodes.insert(id.value).second) ++replaced;
+    }
     if (cost.accounted_operations.insert(key).second) {
         const auto weight = slp_operation_cost(first);
-        cost.scalar += weight * static_cast<unsigned>(result.lanes.size());
+        cost.scalar += weight * replaced;
         cost.vector += weight;
         ++cost.operations;
     }
-    for (const auto id : result.lanes) operation_nodes.insert(id.value);
     for (std::size_t operand = 0; operand < first.operands.size(); ++operand) {
         std::vector<ValueId> child_lanes;
         child_lanes.reserve(result.lanes.size());

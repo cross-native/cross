@@ -45,3 +45,16 @@ if(NOT vector_divide_count LESS scalar_divide_count)
         "SLP did not reduce scalar divides "
         "(${vector_divide_count} versus ${scalar_divide_count})")
 endif()
+
+# Packs whose lanes repeat a shared product still pack: every product and
+# sum of slp_rows is packed.
+string(FIND "${vector_assembly}" "\nslp_rows:\n" rows_start)
+string(FIND "${vector_assembly}" "\n.size slp_rows," rows_end)
+if(rows_start EQUAL -1 OR rows_end EQUAL -1)
+    message(FATAL_ERROR "no slp_rows in\n${vector_assembly}")
+endif()
+math(EXPR rows_length "${rows_end} - ${rows_start}")
+string(SUBSTRING "${vector_assembly}" ${rows_start} ${rows_length} rows)
+if(rows MATCHES "[	 ](mul|add)ss[	 ]" OR NOT rows MATCHES "[	 ]mulps[	 ]")
+    message(FATAL_ERROR "slp_rows keeps scalar arithmetic\n${rows}")
+endif()
