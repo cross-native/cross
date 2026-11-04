@@ -71,3 +71,23 @@ global u32 seventeen(in u32 factor) {
     for (u32 i = 0u32; i < 17u32; ++i) total = (total ^ table[i & 7u32]) * factor + i;
     return total;
 }
+
+// Digits written until the quotient is zero, bounded by the extent of
+// `digits`, leave into the padding loop's header, which the digit loop does
+// not own.
+global u32 padded_digits(in u32 value, in u32 width) {
+    u8 digits[10];
+    u32 count = 0u32;
+    do {
+        digits[count] = (u8)(48u32 + value % 10u32);
+        value = value / 10u32;
+        ++count;
+    } while (value != 0u32);
+    while (count < width) {
+        digits[count] = 48u8;
+        ++count;
+    }
+    u32 hash = count;
+    for (u32 k = 0u32; k < count; ++k) hash = hash * 31u32 + (u32)digits[k];
+    return hash;
+}

@@ -11,8 +11,9 @@
 // more passes than -fpeel-times allows, or have copies that would keep too
 // many operations.
 // Searches whose exit test reads memory are peeled to the extent of the
-// array they index, with each pass keeping its test, and keep their results
-// when the inputs stop them at any pass, the last one included. test_entry
+// array they index, also where they leave into another loop, with each pass
+// keeping its test, and keep their results when the inputs stop them at any
+// pass, the last one included. test_entry
 // returns zero when every result matches; its reference loops run to bounds
 // that are not constant, and AArch64 calls it through test_main. It runs
 // with -fno-eval-calls, so that the calls run.
@@ -343,6 +344,46 @@ global i32 odd[8];
     return w;
 }
 
+// Digits written until the quotient is zero, bounded by the extent of
+// `digits`, whose loop leaves into the padding loop's header: that header is
+// no block of the digit loop alone, so the exit edge gets one of its own.
+// padded_reference writes through a pointer, whose extent bounds nothing.
+[[noinline]] global u32 padded_digits(in u32 value, in u32 width) {
+    u8 digits[10];
+    u32 count = 0u32;
+    do {
+        digits[count] = (u8)(48u32 + value % 10u32);
+        value = value / 10u32;
+        ++count;
+    } while (value != 0u32);
+    while (count < width) {
+        digits[count] = 48u8;
+        ++count;
+    }
+    u32 hash = count;
+    for (u32 k = 0u32; k < count; ++k) hash = hash * 31u32 + (u32)digits[k];
+    return hash;
+}
+
+[[noinline]] global u32 padded_reference(in u8 *digits, in u32 value,
+                                         in u32 width) {
+    u32 count = 0u32;
+    do {
+        digits[count] = (u8)(48u32 + value % 10u32);
+        value = value / 10u32;
+        ++count;
+    } while (value != 0u32);
+    while (count < width) {
+        digits[count] = 48u8;
+        ++count;
+    }
+    u32 hash = count;
+    for (u32 k = 0u32; k < count; ++k) hash = hash * 31u32 + (u32)digits[k];
+    return hash;
+}
+
+global u8 reference_digits[10];
+
 global u32 test_entry() {
     for (u32 i = 0u32; i < 8u32; ++i) table[i] = i * i + 1u32;
     u32 expected = 3u32;
@@ -494,6 +535,18 @@ global u32 test_entry() {
     if (projects(0.0625f32, 0.0f32, 0.0f32, 319.5f32, -2.0f32, -2.0f32, 0.0f32, -1.0f32,
                  2u32, &edge[0]) != 0u32) {
         return 27u32;
+    }
+    // Every digit count, each width up to the extent, and the largest value.
+    const u32 values[12] = {0u32, 7u32, 10u32, 99u32, 100u32, 12345u32,
+                            999999u32, 1000000u32, 99999999u32,
+                            999999999u32, 1000000000u32, 4294967295u32};
+    for (u32 i = 0u32; i < opaque(12u32); ++i) {
+        for (u32 width = 0u32; width <= opaque(10u32); ++width) {
+            if ($::runtime(padded_digits(values[i], width)) !=
+                padded_reference(reference_digits, values[i], width)) {
+                return 29u32;
+            }
+        }
     }
     return 0u32;
 }

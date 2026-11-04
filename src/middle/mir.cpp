@@ -18504,6 +18504,9 @@ struct CompletePeel {
     // The exit test reads what the recurrences do not decide: every pass
     // keeps it, and the last pass leaves.
     bool bounded{};
+    // A bounded loop's exit that other blocks also reach needs a block of
+    // its own on the exit edge before the loop is peeled.
+    bool dedicate_exit{};
 };
 
 bool iteration_integer(const hir::Module& hir_module, hir::TypeId type) {
@@ -19019,9 +19022,10 @@ std::optional<CompletePeel> plan_complete_peel(
     auto decided = iteration_state(function, hir_module, definitions, loop,
                                    latch, *terminator.value);
     if (!decided) {
-        // Every pass may leave, so the exit must belong to the loop alone.
+        // Every pass may leave, so the exit must belong to the loop alone;
+        // one that other blocks reach too gets a block of its own first.
         const auto& exit = function.blocks[peel.exit.value];
-        if (!extent_bounds || size == 0 || exit.predecessors.size() != 1 ||
+        if (!extent_bounds || size == 0 ||
             function.effects[exit.effect.value].kind != EffectKind::Phi) {
             return std::nullopt;
         }
@@ -19031,6 +19035,7 @@ std::optional<CompletePeel> plan_complete_peel(
         if (!passes) return std::nullopt;
         peel.backedges = *passes - 1U;
         peel.bounded = true;
+        peel.dedicate_exit = exit.predecessors.size() != 1;
         return peel;
     }
     auto& [phis, state] = *decided;
@@ -19504,6 +19509,51 @@ void peel_completely(ManagedFunction& function, const hir::Module& hir_module,
     eliminate_unreachable_blocks(function);
 }
 
+// Gives the edge from `from` to `to` a block of its own that branches to
+// `to`, whose phis and effect merge then read the new block where they read
+// `from`. The block follows `from` in function order.
+void split_edge(ManagedFunction& function, BlockId from, BlockId to) {
+    const BlockId id{static_cast<std::uint32_t>(function.blocks.size())};
+    const EffectId effect{static_cast<std::uint32_t>(function.effects.size())};
+    auto& source = function.blocks[from.value];
+    ManagedEffect merge;
+    merge.id = effect;
+    merge.location = source.terminator.location;
+    merge.kind = EffectKind::Phi;
+    merge.incoming = {{from, source.terminator.effect}};
+    ManagedBlock block;
+    block.id = id;
+    block.location = source.terminator.location;
+    block.predecessors = {from};
+    block.effect = effect;
+    block.terminator.kind = TerminatorKind::Branch;
+    block.terminator.location = source.terminator.location;
+    block.terminator.successors = {to};
+    block.terminator.effect = effect;
+    block.terminator.inline_site = source.terminator.inline_site;
+    std::replace(source.terminator.successors.begin(),
+                 source.terminator.successors.end(), to, id);
+    auto& target = function.blocks[to.value];
+    std::replace(target.predecessors.begin(), target.predecessors.end(), from, id);
+    for (auto& incoming : function.effects[target.effect.value].incoming) {
+        if (incoming.predecessor == from) incoming = {id, effect};
+    }
+    for (const auto value : target.values) {
+        for (auto& incoming : function.values[value.value].incoming) {
+            if (incoming.predecessor == from) incoming.predecessor = id;
+        }
+    }
+    function.effects.push_back(std::move(merge));
+    function.blocks.push_back(std::move(block));
+    std::vector<BlockId> order;
+    order.reserve(function.blocks.size());
+    for (std::uint32_t index = 0; index < id.value; ++index) {
+        order.push_back(BlockId{index});
+        if (BlockId{index} == from) order.push_back(id);
+    }
+    reorder_blocks(function, order);
+}
+
 // Completely peels loops, innermost first, while one qualifies. Peeling
 // replaces a loop's blocks, so every peel starts from a fresh loop forest.
 bool peel_loops_completely(ManagedFunction& function,
@@ -19526,8 +19576,12 @@ bool peel_loops_completely(ManagedFunction& function,
             if (peel) break;
         }
         if (!peel) return changed;
-        peel_completely(function, hir_module, *peel);
         changed = true;
+        if (peel->dedicate_exit) {
+            split_edge(function, peel->exiting, peel->exit);
+            continue;
+        }
+        peel_completely(function, hir_module, *peel);
     }
 }
 

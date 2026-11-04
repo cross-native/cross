@@ -4,8 +4,8 @@
 # A loop with a constant trip count is completely peeled under -fpeel-loops
 # within -fpeel-limit, and its reads of values stored before it become those
 # values, on x86-64 and MIPS. A search bounded by the extent of the array it
-# reads is peeled too under -floop-bounds-from-extents, and stays a loop
-# without it. The limit counts the operations that the copies keep, without
+# reads is peeled too under -floop-bounds-from-extents, also where it leaves
+# into another loop, and stays a loop without it. The limit counts the operations that the copies keep, without
 # the ones that fold in them, and -fpeel-times bounds the passes, on x86-64,
 # MIPS, and AArch64.
 
@@ -153,4 +153,22 @@ foreach(target x86 mips aarch64)
     compile(${target}-seventeen-limit -O2 -fno-unroll-loops -fpeel-times=17
             -fpeel-limit=67 ${${target}})
     expect_count(${target}-seventeen-limit "${${target}_multiply}" 1)
+endforeach()
+
+# `padded_digits` leaves its digit loop into another loop's header: the exit
+# edge gets a block of its own, and at -O3 the ten passes that digits[10]
+# allows become copies that each divide by ten, while -O2's limit and
+# -fno-peel-loops keep one loop.
+set(function padded_digits)
+set(x86_divide "\timull\t[$]10, ")
+set(mips_divide "\tmultu\t")
+set(aarch64_divide "\tudiv ")
+foreach(target x86 mips aarch64)
+    compile(${target}-padded-O3 -O3 ${${target}})
+    expect_count(${target}-padded-O3 "${${target}_divide}" 10)
+    foreach(mode "O3;-fno-peel-loops" "O2")
+        string(REPLACE ";" "" label "${target}-padded-${mode}")
+        compile(${label} -${mode} ${${target}})
+        expect_count(${label} "${${target}_divide}" 1)
+    endforeach()
 endforeach()
