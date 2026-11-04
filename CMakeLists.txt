@@ -348,6 +348,8 @@ cross_tool(cross_ld)
 
 include(CTest)
 if(BUILD_TESTING)
+    # Several test drivers and fixture generators are Python scripts.
+    find_package(Python3 3.11 COMPONENTS Interpreter QUIET)
     function(cross_syntax_test_labels name arch profile)
         set_property(TEST ${name} APPEND PROPERTY LABELS
             frontend feature.syntax arch.${arch} profile.${profile} ${ARGN})
@@ -7475,7 +7477,6 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/backend/machine/floating_reinterpret_allocation.cmake")
     set_tests_properties(cross_x86_64_floating_reinterpret_allocation PROPERTIES
         LABELS "check.compile;arch.x86_64;backend.native;feature.floating;feature.register_allocation")
-    find_package(Python3 3.11 COMPONENTS Interpreter QUIET)
     if(Python3_Interpreter_FOUND)
         add_test(NAME cross_x86_64_benchmark_driver
             COMMAND "${Python3_EXECUTABLE}" -m pytest -q -p no:cacheprovider
