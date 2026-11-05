@@ -15,8 +15,9 @@ global u32 inputs[8] = {
 };
 global u64 wide_input = 0xfedcba9876543210u64;
 
-// A registered callee: calls to it change every unpreserved register.
-[[noinline]] global u32 opaque(in u32 value) {
+// A registered callee that another definition may replace: calls to it
+// change every unpreserved register.
+[[noinline, weak]] global u32 opaque(in u32 value) {
     return (value ^ 0x5au32) * 3u32;
 }
 
@@ -154,6 +155,18 @@ global u64 wide_input = 0xfedcba9876543210u64;
 
 global u32 split_high = 0u32;
 global u32 split_lows[4] = {0u32, 0u32, 0u32, 0u32};
+
+// A registered callee that no other definition may replace: its callers
+// keep across a call to it what its body leaves alone, so around keeps
+// value in a register it never saves.
+[[noinline]] global u32 hashed(in u32 value) {
+    return value * 2654435761u32;
+}
+
+[[noinline]] static u32 around(in u32 value) {
+    u32 first = hashed(value);
+    return first ^ hashed(value + 1u32) ^ value;
+}
 
 // A registered callee keeps its channel, whose frame address doubled
 // computes in its argument register.
@@ -313,6 +326,9 @@ global i32 test_entry() {
     }
     if (capped_sum(c, d) != 7u32 + 9u32 * 3u32 || capped_sum(inputs[5], 9u32) != 3u32 + 27u32) {
         return 23;
+    }
+    if (around(b) != ((b * 2654435761u32) ^ ((b + 1u32) * 2654435761u32) ^ b)) {
+        return 24;
     }
     return 0;
 }

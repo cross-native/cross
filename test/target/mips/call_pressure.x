@@ -19,7 +19,9 @@ global i16 samples[66] = {
 
 global u32 clamp_calls = 0u32;
 
-[[noinline, runtime_only]]
+// Another definition may replace a weak one, so calls of clamp change every
+// register that the ABI does not preserve.
+[[noinline, runtime_only, weak]]
 global i16 clamp(in i32 value, in i16 low, in i16 high) {
     clamp_calls += 1u32;
     if (value < (i32)low) return low;

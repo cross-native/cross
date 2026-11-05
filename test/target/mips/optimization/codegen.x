@@ -23,7 +23,7 @@ global i32 mips_tail_wrapper(in i32 value) {
 }
 
 // The first call's arguments stay in their argument registers; the copies
-// that outlive the call go to preserved registers.
+// that outlive the call go to registers that it leaves alone.
 [[abi("o32"), noinline]]
 global u32 mips_passed_on_leaf(in u32 a, in u32 b) {
     return a * 3u32 + b;

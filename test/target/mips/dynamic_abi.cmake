@@ -13,7 +13,9 @@
 # callee in its argument register, and saves no `fp`, which it keeps, like
 # its kept s-registers, only as far as that o32 callee does; `capped`,
 # which every call passes 9, compares with it directly, and `capped_sum`
-# does not pass it. Without -fipa-ra both keep the Cross convention.
+# does not pass it; `around` keeps a value across calls of a registered
+# callee that no other definition may replace without an s-register. Without
+# -fipa-ra both keep the Cross convention.
 
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
@@ -69,6 +71,8 @@ foreach(level O2 O3)
     expect("${level} halves" "\t(addiu|lw)\t[$][atv][0-9],[$]?[0-9]*[(]?[$]sp" FALSE)
     body(split)
     expect("${level} split" "\t(sw|sll)\t" FALSE)
+    body(around)
+    expect("${level} around" "[$]s[0-7]" FALSE)
     body(capped)
     expect("${level} capped" "\tsltiu\t[$][a-z0-9]+,[$][a-z0-9]+,10\n" TRUE)
     body(capped_sum)

@@ -181,7 +181,7 @@ string(FIND "${passed_on}" "jal\tmips_passed_on_leaf" call_position)
 string(SUBSTRING "${passed_on}" 0 ${call_position} before_call)
 if(call_position EQUAL -1 OR
    before_call MATCHES "[	 ]move[	 ]+\\$a[01]," OR
-   NOT before_call MATCHES "[	 ]move[	 ]+\\$s[0-7],\\$a0")
+   NOT before_call MATCHES "[	 ]move[	 ]+\\$(s[0-7]|v[01]|t[0-9]),\\$a0")
     message(FATAL_ERROR
         "a passed-on parameter moved back into its argument register\n${passed_on}")
 endif()

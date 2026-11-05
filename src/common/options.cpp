@@ -756,7 +756,7 @@ std::span<const OptionDefinition> common_option_definitions() {
          "hot loop-header alignment in bytes; zero disables padding"},
         {"f.ipa-ra", {}, OptionValueKind::Boolean, false, {}, 0, 0,
          OptionCategory::Optimization, true, OptionImplementation::Implemented,
-         "private-call clobber narrowing"},
+         "direct-call clobber narrowing for bodies no other definition replaces"},
         {"f.ipa-pure-const", {}, OptionValueKind::Boolean, false, {}, 0, 0,
          OptionCategory::Optimization, true, OptionImplementation::Partial,
          "managed-function purity and removability inference"},

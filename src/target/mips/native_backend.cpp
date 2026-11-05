@@ -474,6 +474,17 @@ bool returns_twice_or_interrupt(const hir::Function& entity) {
                        special);
 }
 
+// Whether direct calls of a function defined here may keep what its
+// compiled body leaves unchanged: a dynamic one, and one with a registered
+// ABI that no other definition may replace, since the code is not
+// position-independent and the function is not weak or naked, and that
+// returns once.
+bool summarized(const hir::Function& entity, bool position_independent) {
+    return !returns_twice_or_interrupt(entity) &&
+           (entity.abi_contract == hir::AbiContract::Dynamic ||
+            (!position_independent && !entity.weak && !entity.naked));
+}
+
 // Every argument and result piece travels in a register, so the interface
 // uses no frame-relative incoming or result storage.
 bool register_interface(const SignatureLayout& layout) {
@@ -1423,6 +1434,10 @@ public:
     }
 
 private:
+    bool summarized(const hir::Function& entity) const {
+        return mips::summarized(entity, pic_ != PicModel::None);
+    }
+
     bool has_result(const mir::ManagedValue& value) const {
         if (is_void(hir_, value.type) || value.parameter_unused) return false;
         // A call that delivers its record into a slot has no value.
@@ -3372,8 +3387,7 @@ private:
                     entity ? managed_abi_model(hir_, *entity, subtarget_, options_)
                            : abi_model(callee.abi)) {
                 const auto exact =
-                    entity && options_.ipa_ra && options_.private_abi &&
-                            entity->abi_contract == hir::AbiContract::Dynamic
+                    entity && options_.ipa_ra && options_.private_abi && summarized(*entity)
                         ? private_clobbers_.find(entity->id.value)
                         : private_clobbers_.end();
                 if (exact != private_clobbers_.end()) {
@@ -13846,15 +13860,20 @@ private:
 
     void record_private_clobbers(const machine::Function& function) {
         const auto& entity = hir_.function(function.source);
-        if (!options_.ipa_ra || !options_.private_abi ||
-            entity.abi_contract != hir::AbiContract::Dynamic ||
+        if (!options_.ipa_ra || !options_.private_abi || !summarized(entity) ||
             !subtarget_.has_feature(Feature::Mips3)) {
             return;
         }
 
+        // With paired FPRs a frame saves an even FPR as a doubleword,
+        // which keeps its odd partner too.
         std::unordered_set<std::uint32_t> preserved;
         for (const auto physical : function.callee_saved_registers) {
             preserved.insert(physical.value);
+            if (paired_fprs(subtarget_) && physical.value >= fpr_physical_base &&
+                (physical.value - fpr_physical_base) % 2U == 0) {
+                preserved.insert(physical.value + 1U);
+            }
         }
         std::unordered_set<std::uint32_t> clobbered;
         const auto append = [&](machine::PhysicalRegisterId physical) {
@@ -27440,13 +27459,14 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
             block_index.emplace(function.blocks[block].id.value, block);
         }
         // A call changes only what its exact summary names when it reaches
-        // a dynamic or naked callee, which the lowering finishes first; other
-        // calls change every register their ABI does not preserve.
+        // a naked callee or one that the lowering summarizes, which it
+        // finishes first; other calls change every register their ABI does
+        // not preserve.
         const auto opaque_call = [&](const mir::ManagedValue& value) {
             if (value.kind != mir::ValueKind::Call) return false;
             if (!value.callee || !managed.owns(*value.callee)) return true;
             const auto& callee = module.function(*value.callee);
-            return callee.abi_contract != hir::AbiContract::Dynamic && !callee.naked;
+            return !summarized(callee, false) && !callee.naked;
         };
         std::vector<bool> calls(function.blocks.size());
         bool compare_exchange = false;
@@ -27602,7 +27622,7 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
             const auto found =
                 call.callee ? indices.find(call.callee->value) : indices.end();
             const bool wide = found == indices.end() ||
-                module.function(*call.callee).abi_contract != hir::AbiContract::Dynamic ||
+                !summarized(module.function(*call.callee), false) ||
                 !calls_of[found->second].empty();
             if (wide) own_need = std::max(own_need, call.live);
         }
