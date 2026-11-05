@@ -424,7 +424,9 @@ when direct calls alone reach the function and it is outside call cycles:
 the function receives each integer or pointer parameter that the entry
 passes in one GPR in a register chosen for its body (one of `s0`-`s7` when
 it reads the parameter after a call to a function with a registered ABI, the
-register a direct call or its result needs, or the first free one of
+register a direct call or its result needs, the register in which most of
+its callers' arguments arrive as results or returned cells of other calls
+when no other parameter's argument arrives there, or the first free one of
 `a0`-`a3`, `t4`-`t9`, `v0`, and `v1`), passes 32-bit integers and the
 addresses of `out` and `inout` channels sign-extended as `o32` does, returns
 the 32-bit cell of an `out` or `inout` parameter in a register rather than

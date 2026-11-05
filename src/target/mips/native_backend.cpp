@@ -27648,6 +27648,86 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
                 (void)claim(parameter, *result_register);
             }
         }
+        // A caller's argument that a call just before delivers, as its
+        // result or a returned cell, arrives in that callee's register; a
+        // parameter that the body leaves to allocation takes the register
+        // in which most of its callers' arguments arrive, unless another
+        // parameter's argument arrives there too, which would then move.
+        std::vector<std::map<std::string, unsigned>> arrivals(parameters);
+        for (const auto caller : callers[index]) {
+            const auto& calling = managed.functions[caller];
+            std::unordered_map<std::uint32_t, std::string> arrived;
+            for (const auto& block : calling.blocks) {
+                std::unordered_map<std::uint32_t, std::string> channels;
+                for (const auto id : block.values) {
+                    const auto& value = calling.values[id.value];
+                    if (value.kind == mir::ValueKind::Load && value.slot) {
+                        if (const auto found = channels.find(value.slot->value);
+                            found != channels.end()) {
+                            arrived[id.value] = found->second;
+                        }
+                        continue;
+                    }
+                    if (value.kind != mir::ValueKind::Call || !value.callee) continue;
+                    // A call of this function returns where its base layout
+                    // does.
+                    const auto& other = module.function(*value.callee);
+                    const auto* other_abi = *value.callee == function.source
+                        ? nullptr
+                        : managed_abi_model(module, other, subtarget, options);
+                    const auto other_layout = *value.callee == function.source ? layout
+                        : other_abi
+                        ? classify_managed_interface(module, other, subtarget, *other_abi)
+                        : std::optional<SignatureLayout>{};
+                    if (other_layout && other_layout->results.size() == 1 &&
+                        !other_layout->results.front().indirect &&
+                        other_layout->results.front().pieces.size() == 1 &&
+                        other_layout->results.front().pieces.front().location.kind ==
+                            LocationKind::Register) {
+                        arrived[id.value] = other_layout->results.front().pieces.front().location.reg;
+                    }
+                    for (std::size_t argument = 0; argument < value.call_arguments.size();
+                         ++argument) {
+                        const auto output = planned_output(other, argument);
+                        if (output && value.call_arguments[argument].cell) {
+                            channels[value.call_arguments[argument].cell->value] =
+                                std::string(*output);
+                        }
+                    }
+                }
+            }
+            for (const auto& block : calling.blocks) {
+                for (const auto id : block.values) {
+                    const auto& call = calling.values[id.value];
+                    if (call.kind != mir::ValueKind::Call || call.callee != function.source) {
+                        continue;
+                    }
+                    for (std::size_t argument = 0;
+                         argument < parameters && argument < call.call_arguments.size();
+                         ++argument) {
+                        const auto& passed = call.call_arguments[argument].value;
+                        if (!passed) continue;
+                        if (const auto found = arrived.find(passed->value); found != arrived.end()) {
+                            ++arrivals[argument][found->second];
+                        }
+                    }
+                }
+            }
+        }
+        for (std::size_t parameter = 0; parameter < parameters; ++parameter) {
+            if (!movable[parameter] || reads[parameter].after_call ||
+                arrivals[parameter].empty()) {
+                continue;
+            }
+            const auto most = std::max_element(
+                arrivals[parameter].begin(), arrivals[parameter].end(),
+                [](const auto& left, const auto& right) { return left.second < right.second; });
+            const bool shared = std::any_of(
+                arrivals.begin(), arrivals.end(), [&](const auto& other) {
+                    return &other != &arrivals[parameter] && other.contains(most->first);
+                });
+            if (!shared && volatile_register(most->first)) (void)claim(parameter, most->first);
+        }
         // Read parameters before unread ones, which still take a register
         // that their callers fill.
         for (const bool any : {true, false}) {

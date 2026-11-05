@@ -7,9 +7,11 @@
 # since its callers keep only what its summary leaves them; `forward`
 # receives what it passes to `leaf` where leaf reads it, with words that need
 # no extension; `split` returns the cells of its out parameters in
-# registers, which `halves` reads, so neither touches a channel, while
-# `doubled` computes the channel address it passes to a registered callee in
-# its argument register. Without -fipa-ra both keep the Cross convention.
+# registers, which `halves` reads, so neither touches a channel, and which
+# `order` takes as `sorted_halves` passes them, so nothing moves between the
+# calls; `doubled` computes the channel address it passes to a registered
+# callee in its argument register. Without -fipa-ra both keep the Cross
+# convention.
 
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
@@ -65,6 +67,8 @@ foreach(level O2 O3)
     expect("${level} halves" "\t(addiu|lw)\t[$][atv][0-9],[$]?[0-9]*[(]?[$]sp" FALSE)
     body(split)
     expect("${level} split" "\t(sw|sll)\t" FALSE)
+    body(sorted_halves)
+    expect("${level} sorted_halves" "\tmove\t" FALSE)
     body(doubled)
     expect("${level} doubled" "\tmove\t[$][a-z0-9]+,[$]at\n" FALSE)
     expect("${level} doubled" "\taddiu\t[$]a1,[$]sp,[0-9]+\n" TRUE)

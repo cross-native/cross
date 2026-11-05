@@ -117,6 +117,28 @@ global u64 wide_input = 0xfedcba9876543210u64;
     value = limit;
 }
 
+// order takes its parameters where split returns the cells that
+// sorted_halves passes it.
+[[noinline]] static void order(in u32 a, in u32 b, out u32 low, out u32 high) {
+    if (a < b) {
+        low = a;
+        high = b;
+    } else {
+        low = b;
+        high = a;
+    }
+}
+
+[[noinline]] static u32 sorted_halves(in u32 value) {
+    u32 high;
+    u32 low;
+    split(value, high, low);
+    u32 first;
+    u32 second;
+    order(high, low, first, second);
+    return first * 5u32 + second;
+}
+
 global u32 split_high = 0u32;
 global u32 split_lows[4] = {0u32, 0u32, 0u32, 0u32};
 
@@ -266,6 +288,15 @@ global i32 test_entry() {
     }
     if (doubled(b) != b * 2u32 + 1u32) {
         return 21;
+    }
+    {
+        u32 top = a >> 16;
+        u32 bottom = a & 0xffffu32;
+        u32 least = top < bottom ? top : bottom;
+        u32 most = top < bottom ? bottom : top;
+        if (sorted_halves(a) != least * 5u32 + most || sorted_halves(0x00030009u32) != 3u32 * 5u32 + 9u32) {
+            return 22;
+        }
     }
     return 0;
 }
