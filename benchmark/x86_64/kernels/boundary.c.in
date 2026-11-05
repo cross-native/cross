@@ -1,0 +1,106 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include <stddef.h>
+#include <stdint.h>
+
+#if defined(__GNUC__) || defined(__clang__)
+#define BENCH_NOINLINE __attribute__((noinline))
+#else
+#define BENCH_NOINLINE
+#endif
+
+static uint32_t boundary_seed;
+
+BENCH_NOINLINE uint32_t boundary_noise(uint32_t salt) {
+    boundary_seed = boundary_seed * UINT32_C(1103515245) + UINT32_C(12345) + salt;
+    return (boundary_seed >> 16) & UINT32_C(0x7fff);
+}
+
+static BENCH_NOINLINE uint32_t boundary_move(uint32_t position, uint32_t speed,
+                                             uint32_t bound) {
+    uint32_t next = position + speed + (boundary_noise(position) & 3u);
+    if (next >= bound)
+        next = next - bound + (boundary_noise(speed) & 1u);
+    return next ^ (position & speed);
+}
+
+static BENCH_NOINLINE uint32_t boundary_actor(uint32_t x, uint32_t y,
+                                              uint32_t speed, uint32_t bound) {
+    const uint32_t nx = boundary_move(x, speed, bound);
+    const uint32_t ny = boundary_move(y, speed + 1u, bound);
+    return ((nx & UINT32_C(0x3ff)) << 16) | ((ny ^ x ^ speed) & UINT32_C(0x3ff));
+}
+
+BENCH_NOINLINE uint64_t @PREFIX@boundary_actors(uint64_t state,
+                                                size_t iterations) {
+    boundary_seed = (uint32_t)state | 1u;
+    uint32_t packed = (uint32_t)(state >> 32);
+    uint32_t checksum = 0;
+    for (size_t n = 0; n < iterations; ++n) {
+        packed = boundary_actor((packed >> 16) & UINT32_C(0x3ff),
+                                packed & UINT32_C(0x3ff), (uint32_t)n & 7u,
+                                UINT32_C(1000));
+        checksum = checksum * UINT32_C(31) + packed;
+    }
+    return ((uint64_t)checksum << 32) | (uint64_t)boundary_seed;
+}
+
+static BENCH_NOINLINE uint32_t boundary_scale(uint32_t value, uint32_t factor) {
+    return value * factor + (value >> 3);
+}
+
+static BENCH_NOINLINE uint32_t boundary_mix(uint32_t a, uint32_t b,
+                                            uint32_t weight) {
+    return boundary_scale(a, weight) + boundary_scale(b, 16u - weight);
+}
+
+BENCH_NOINLINE uint64_t @PREFIX@boundary_blend(uint64_t state,
+                                               size_t iterations) {
+    uint32_t a = (uint32_t)state;
+    uint32_t b = (uint32_t)(state >> 32);
+    uint32_t checksum = 0;
+    for (size_t n = 0; n < iterations; ++n) {
+        const uint32_t mixed = boundary_mix(a, b, (uint32_t)n & 15u);
+        checksum = (checksum ^ mixed) * UINT32_C(16777619);
+        a = b;
+        b = mixed;
+    }
+    return ((uint64_t)checksum << 32) | (uint64_t)b;
+}
+
+static BENCH_NOINLINE void boundary_split(uint32_t value, uint32_t shift,
+                                          uint32_t *high, uint32_t *low) {
+    *high = value >> shift;
+    *low = value & ((UINT32_C(1) << shift) - 1u);
+}
+
+static BENCH_NOINLINE void boundary_order(uint32_t a, uint32_t b,
+                                          uint32_t *low, uint32_t *high) {
+    if (a < b) {
+        *low = a;
+        *high = b;
+    } else {
+        *low = b;
+        *high = a;
+    }
+}
+
+BENCH_NOINLINE uint64_t @PREFIX@boundary_results(uint64_t state,
+                                                 size_t iterations) {
+    uint32_t value = (uint32_t)state ^ UINT32_C(0x9e3779b9);
+    uint32_t sum = 0;
+    uint32_t spread = 0;
+    for (size_t n = 0; n < iterations; ++n) {
+        uint32_t high;
+        uint32_t low;
+        boundary_split(value, ((uint32_t)n & 7u) + 8u, &high, &low);
+        uint32_t first;
+        uint32_t second;
+        boundary_order(high, low, &first, &second);
+        sum = sum + first;
+        spread = spread ^ (second - first);
+        value = value * UINT32_C(1664525) + UINT32_C(1013904223);
+    }
+    return ((uint64_t)sum << 32) | (uint64_t)spread;
+}

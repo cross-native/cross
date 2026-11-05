@@ -1,0 +1,105 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// Call-boundary kernels: private helpers that are not inlined, as the larger
+// helpers of game code are not, keep their parameters across calls to a
+// platform routine, pass values on to each other, and return several results
+// through `out` parameters. 32-bit integer work.
+
+static u32 boundary_seed;
+
+// A routine of the platform interface: calls to it follow its ABI.
+[[abi("@ABI@"), link_name("boundary_noise"), noinline]]
+global u32 boundary_noise(in u32 salt) {
+    boundary_seed = boundary_seed * 1103515245u32 + 12345u32 + salt;
+    return (boundary_seed >> 16) & 0x7fffu32;
+}
+
+[[runtime_only, noinline]]
+static u32 boundary_move(in u32 position, in u32 speed, in u32 bound) {
+    u32 next = position + speed + (boundary_noise(position) & 3u32);
+    if (next >= bound) {
+        next = next - bound + (boundary_noise(speed) & 1u32);
+    }
+    return next ^ (position & speed);
+}
+
+[[runtime_only, noinline]]
+static u32 boundary_actor(in u32 x, in u32 y, in u32 speed, in u32 bound) {
+    u32 nx = boundary_move(x, speed, bound);
+    u32 ny = boundary_move(y, speed + 1u32, bound);
+    return ((nx & 0x3ffu32) << 16) | ((ny ^ x ^ speed) & 0x3ffu32);
+}
+
+[[abi("@ABI@"), link_name("@PREFIX@boundary_actors"), noinline]]
+global u64 benchmark_boundary_actors(in u64 state, in uptr iterations) {
+    boundary_seed = (u32)state | 1u32;
+    u32 packed = (u32)(state >> 32);
+    u32 checksum = 0u32;
+    for (uptr n = 0; n < iterations; ++n) {
+        packed = boundary_actor((packed >> 16) & 0x3ffu32, packed & 0x3ffu32,
+                                (u32)n & 7u32, 1000u32);
+        checksum = checksum * 31u32 + packed;
+    }
+    return ((u64)checksum << 32) | (u64)boundary_seed;
+}
+
+[[runtime_only, noinline]]
+static u32 boundary_scale(in u32 value, in u32 factor) {
+    return value * factor + (value >> 3);
+}
+
+[[runtime_only, noinline]]
+static u32 boundary_mix(in u32 a, in u32 b, in u32 weight) {
+    return boundary_scale(a, weight) + boundary_scale(b, 16u32 - weight);
+}
+
+[[abi("@ABI@"), link_name("@PREFIX@boundary_blend"), noinline]]
+global u64 benchmark_boundary_blend(in u64 state, in uptr iterations) {
+    u32 a = (u32)state;
+    u32 b = (u32)(state >> 32);
+    u32 checksum = 0u32;
+    for (uptr n = 0; n < iterations; ++n) {
+        u32 mixed = boundary_mix(a, b, (u32)n & 15u32);
+        checksum = (checksum ^ mixed) * 16777619u32;
+        a = b;
+        b = mixed;
+    }
+    return ((u64)checksum << 32) | (u64)b;
+}
+
+[[runtime_only, noinline]]
+static void boundary_split(in u32 value, in u32 shift, out u32 high, out u32 low) {
+    high = value >> shift;
+    low = value & ((1u32 << shift) - 1u32);
+}
+
+[[runtime_only, noinline]]
+static void boundary_order(in u32 a, in u32 b, out u32 low, out u32 high) {
+    if (a < b) {
+        low = a;
+        high = b;
+    } else {
+        low = b;
+        high = a;
+    }
+}
+
+[[abi("@ABI@"), link_name("@PREFIX@boundary_results"), noinline]]
+global u64 benchmark_boundary_results(in u64 state, in uptr iterations) {
+    u32 value = (u32)state ^ 0x9e3779b9u32;
+    u32 sum = 0u32;
+    u32 spread = 0u32;
+    for (uptr n = 0; n < iterations; ++n) {
+        u32 high;
+        u32 low;
+        boundary_split(value, ((u32)n & 7u32) + 8u32, high, low);
+        u32 first;
+        u32 second;
+        boundary_order(high, low, first, second);
+        sum = sum + first;
+        spread = spread ^ (second - first);
+        value = value * 1664525u32 + 1013904223u32;
+    }
+    return ((u64)sum << 32) | (u64)spread;
+}

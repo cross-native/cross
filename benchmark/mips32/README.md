@@ -17,7 +17,7 @@ Cross LLVM-IR-to-`llc` path. It adds their rows only when complete MIPS III/o32
 
 The Cross and C sources are the paired templates in
 `benchmark/x86_64/kernels`, one pair per source unit. Every kernel belongs to
-a category and every category to one of three groups, which the report scores
+a category and every category to one of four groups, which the report scores
 separately; no reported score mixes groups:
 
 | Group | Units | Work |
@@ -25,6 +25,7 @@ separately; no reported score mixes groups:
 | game-shaped | `game`, `scene`, `logic` | 8-, 16-, and 32-bit integer and `f32` work as console game code does it: matrix and vector transforms with square roots, binary-angle sine tables and an arctangent, fixed-point particles, sphere and box collision with early exits, updates of arrays of records with narrow fields and flags, a `switch` state machine, chains of small non-inlined accessors with narrow arguments, insertion sort of display records, copy and fill loops, linked lists, decimal formatting, and random draws |
 | 64-bit integer | `scalar`, `calls`, `memory`, `indirect`, `control` | `u64` arithmetic, reductions, streaming, gathers, branches, and searches |
 | f64 floating | `floating` | double-precision throughput and dependency chains |
+| private call boundaries | `boundary` | 32-bit helpers that are not inlined: parameters that live across calls to a platform routine, values passed from one helper to the next, and results returned through `out` parameters (pointers in the C twin) |
 
 The 64-bit integer group mostly measures one difference: native Cross keeps a
 `u64` in one 64-bit VR4300 register inside a function, while GCC under `-mgp32`

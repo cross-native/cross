@@ -245,7 +245,7 @@ def test_every_category_has_one_group_and_several_kernels() -> None:
     for category in categories:
         assert sum(value.category == category for value in driver.KERNELS) >= 2
     groups = driver.grouped_categories(driver.KERNELS)
-    assert list(groups) == ["game", "int64", "f64"]
+    assert list(groups) == ["game", "int64", "f64", "boundary"]
     listed = sorted(c for members in groups.values() for c in members)
     assert listed == sorted(categories)
 

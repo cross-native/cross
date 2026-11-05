@@ -393,6 +393,9 @@ KERNELS: tuple[Kernel, ...] = (
     kernel("game_copy", "game-data", "logic", "scalar", 128),
     kernel("game_list", "game-data", "logic", "scalar", 256),
     kernel("game_decimal", "game-data", "logic", "scalar", 256),
+    kernel("boundary_actors", "boundaries", "boundary", "scalar", 256),
+    kernel("boundary_blend", "boundaries", "boundary", "scalar", 512),
+    kernel("boundary_results", "boundaries", "boundary", "scalar", 512),
 )
 
 # Every category belongs to one group, and no reported score mixes groups:
@@ -402,6 +405,7 @@ GROUPS: Mapping[str, str] = {
     "game": "game-shaped (32-bit, narrow, f32)",
     "int64": "64-bit integer",
     "f64": "f64 floating",
+    "boundary": "private call boundaries (32-bit)",
 }
 CATEGORY_GROUPS: Mapping[str, str] = {
     "integer": "int64",
@@ -423,6 +427,7 @@ CATEGORY_GROUPS: Mapping[str, str] = {
     "game-objects": "game",
     "game-logic": "game",
     "game-data": "game",
+    "boundaries": "boundary",
 }
 
 
