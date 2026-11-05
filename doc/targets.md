@@ -873,6 +873,16 @@ floating-point register, and returns in registers up to 256 bits and
 otherwise through a hidden pointer in `x0`. Without floating-point
 registers (`-mno-fp`), `x` passes floating values in general registers.
 
+With `-fipa-ra`, a direct call of a function that the compilation defines
+and that no other definition may replace (one that is not `weak` or naked,
+returns once, and is `static` or in code that is not position-independent)
+keeps the registers that the function's compiled body leaves unchanged. With
+`-fprivate-abi` too, a function that only direct calls of the compilation
+group reach takes nothing for an `in` parameter that its body does not read,
+and reads, instead of a parameter, a small integer constant that every call
+passes it; its other parameters, its result, and its preserved registers
+follow its ABI.
+
 `aapcs64` passes arguments in `x0`–`x7` and `v0`–`v7`, unnamed ones as named
 ones, and returns results in the registers that the same value would take as
 the first argument. A homogeneous floating-point or short-vector aggregate
