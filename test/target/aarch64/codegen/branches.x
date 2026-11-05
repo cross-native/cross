@@ -203,8 +203,10 @@ global u32 test_main() {
         outside(1.5 + (f64)z, 1.0, 2.0) != 1.5 || outside(nan, 1.0, 2.0) == outside(nan, 1.0, 2.0)) {
         return 19u32;
     }
-    if (inside(5u32 + z32, 5u32, 9u32) != 5u32 || inside(9u32 + z32, 5u32, 9u32) != 9u32 ||
-        inside(10u32 + z32, 5u32, 9u32) != 0u32 || inside(4u32 + z32, 5u32, 9u32) != 0u32) {
+    if (inside(5u32 + z32, 5u32 + z32, 9u32 + z32) != 5u32 ||
+        inside(9u32 + z32, 5u32 + z32, 9u32 + z32) != 9u32 ||
+        inside(10u32 + z32, 5u32 + z32, 9u32 + z32) != 0u32 ||
+        inside(4u32 + z32, 5u32 + z32, 9u32 + z32) != 0u32) {
         return 20u32;
     }
     return 0u32;

@@ -35,7 +35,16 @@ namespace cross::aarch64 {
                                      const TargetInfo& target, const AbiEntry& abi,
                                      ValueTransport transport = ValueTransport::Direct);
 
-// The interface of a function definition under `abi`.
+// Whether a planned function does not read its parameter `index`, which
+// its callers then do not pass (plan_dynamic_interfaces).
+[[nodiscard]] bool planned_unread(const hir::Function& function, std::size_t index);
+
+// Overlays the plan of a dynamic function on a classification of its
+// interface: a parameter it does not read takes no piece. Its definition and
+// its direct calls apply the same plan.
+void apply_dynamic_plan(const hir::Function& function, SignatureLayout& layout);
+
+// The interface of a function definition under `abi`, with its plan.
 [[nodiscard]] std::optional<SignatureLayout> classify_function(
     const hir::Module& module, const hir::Function& function, const Subtarget& subtarget,
     const AbiEntry& abi);

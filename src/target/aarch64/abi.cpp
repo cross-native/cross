@@ -187,6 +187,20 @@ AbiValue abi_value_for(const hir::Module& module, hir::TypeId id, const TargetIn
     return result;
 }
 
+bool planned_unread(const hir::Function& function, std::size_t index) {
+    return index < function.dynamic_unread.size() && function.dynamic_unread[index];
+}
+
+void apply_dynamic_plan(const hir::Function& function, SignatureLayout& layout) {
+    for (std::size_t index = 0; index < layout.call.arguments.size(); ++index) {
+        if (!planned_unread(function, index)) continue;
+        auto& assignment = layout.call.arguments[index];
+        assignment.pieces.clear();
+        assignment.shadows.clear();
+        assignment.stack_size = 0;
+    }
+}
+
 std::optional<SignatureLayout> classify_function(const hir::Module& module,
                                                  const hir::Function& function,
                                                  const Subtarget& subtarget,
@@ -195,6 +209,7 @@ std::optional<SignatureLayout> classify_function(const hir::Module& module,
     if (!signature) return std::nullopt;
     auto classified = classify_call(module, subtarget, *signature, abi);
     if (!classified) return std::nullopt;
+    apply_dynamic_plan(function, classified.layout);
     return std::move(classified.layout);
 }
 

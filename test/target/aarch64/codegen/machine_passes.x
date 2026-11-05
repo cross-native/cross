@@ -87,7 +87,7 @@ static u32 table[64];
 global u32 test_main() {
     const u64 z = zero;
     const u32 z32 = (u32)z;
-    if (divide_both(12345u32 + z32, 100u32) != 123045u32) return 1u32;
+    if (divide_both(12345u32 + z32, 100u32 + z32) != 123045u32) return 1u32;
     if (divide_signed(-1001i64 + (i64)z, 10i64) != ((-100i64) ^ (-1i64))) return 2u32;
     for (u32 k = 0u32; k < 8u32; ++k) {
         items[k].depth = (u16)(k * 10u32);

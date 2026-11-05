@@ -23,11 +23,12 @@ volatile u64 zero = 0u64;
 
 global u32 test_main() {
     const i32 z = (i32)zero;
-    if (both_selects(0x100001i32 + z, 6i32, 3i32) != (6i32 ^ -3i32) || both_selects(5i32 + z, 6i32, 3i32) != 5i32) {
+    if (both_selects(0x100001i32 + z, 6i32 + z, 3i32 + z) != (6i32 ^ -3i32) ||
+        both_selects(5i32 + z, 6i32 + z, 3i32 + z) != 5i32) {
         return 1u32;
     }
     bool flag = z != 0i32;
-    if (stored(8i32 + z, 4i32, 9i32, &flag) != 4i32 || !flag) return 2u32;
-    if (stored(7i32 + z, 4i32, 9i32, &flag) != -9i32 || flag) return 3u32;
+    if (stored(8i32 + z, 4i32 + z, 9i32 + z, &flag) != 4i32 || !flag) return 2u32;
+    if (stored(7i32 + z, 4i32 + z, 9i32 + z, &flag) != -9i32 || flag) return 3u32;
     return 0u32;
 }

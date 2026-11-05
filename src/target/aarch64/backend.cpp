@@ -22,6 +22,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace cross::aarch64 {
@@ -29,6 +30,87 @@ namespace {
 
 bool manual_location(const std::optional<std::string>& location) {
     return location && *location != "auto";
+}
+
+// Plans the interface of each function that only direct calls of the group
+// reach, outside the code that may reach it otherwise: an `in` parameter
+// that its body does not read, which travels whole in registers, takes no
+// piece, so its callers pass nothing for it.
+bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& module,
+                             const Subtarget& subtarget, const CompilerOptions& options) {
+    if (!options.private_abi || !options.ipa_ra || !options.register_allocation) return false;
+    // A function that a value other than a direct call names, or that a
+    // tail transfer leaves or enters, keeps its layout.
+    std::unordered_set<std::uint32_t> excluded;
+    for (const auto& function : managed.functions) {
+        for (const auto& value : function.values) {
+            if (!value.callee) continue;
+            if (value.kind != mir::ValueKind::Call) {
+                excluded.insert(value.callee->value);
+            } else if (value.must_tail) {
+                excluded.insert(value.callee->value);
+                excluded.insert(function.source.value);
+            }
+        }
+    }
+    bool changed = false;
+    for (const auto& function : managed.functions) {
+        auto& entity = module.function(function.source);
+        if (excluded.contains(function.source.value) ||
+            entity.abi_contract != hir::AbiContract::Dynamic ||
+            entity.linkage == Linkage::Global || entity.naked || entity.variadic ||
+            entity.used || entity.retain || entity.weak || entity.alias_target ||
+            entity.weakref_target || !function.labels.empty() ||
+            std::any_of(function.values.begin(), function.values.end(),
+                        [](const mir::ManagedValue& value) {
+                            return value.kind == mir::ValueKind::MachineInstruction ||
+                                   value.kind == mir::ValueKind::PatchValue;
+                        })) {
+            continue;
+        }
+        const auto* abi = abi_model(entity.abi);
+        const auto layout = abi ? classify_function(module, entity, subtarget, *abi)
+                                : std::optional<SignatureLayout>{};
+        if (!layout || layout->call.arguments.size() != entity.parameters.size()) continue;
+        // The values that something reads.
+        std::unordered_set<std::uint32_t> read;
+        const auto mark = [&](mir::ValueId id) { read.insert(id.value); };
+        for (const auto& value : function.values) {
+            for (const auto operand : value.operands) mark(operand);
+            for (const auto& incoming : value.incoming) mark(incoming.value);
+            for (const auto& argument : value.call_arguments) {
+                if (argument.value) mark(*argument.value);
+            }
+        }
+        for (const auto& block : function.blocks) {
+            if (block.terminator.value) mark(*block.terminator.value);
+        }
+        std::vector<bool> unread(entity.parameters.size());
+        for (std::size_t index = 0; index < unread.size(); ++index) {
+            const auto& assignment = layout->call.arguments[index];
+            unread[index] =
+                entity.parameters[index].mode == ParameterMode::In &&
+                !is_aggregate(module, entity.parameters[index].type) &&
+                !assignment.indirect && !assignment.pieces.empty() &&
+                std::all_of(assignment.pieces.begin(), assignment.pieces.end(),
+                            [](const ValuePiece& piece) {
+                                return piece.location.kind == LocationKind::Register;
+                            }) &&
+                std::none_of(function.values.begin(), function.values.end(),
+                             [&](const mir::ManagedValue& value) {
+                                 return value.kind == mir::ValueKind::Parameter &&
+                                        value.parameter_index == index &&
+                                        (read.contains(value.id.value) || value.slot ||
+                                         value.parameter_byte_offset ||
+                                         value.parameter_address || value.parameter_memory);
+                             });
+        }
+        if (std::any_of(unread.begin(), unread.end(), [](bool skipped) { return skipped; })) {
+            entity.dynamic_unread = std::move(unread);
+            changed = true;
+        }
+    }
+    return changed;
 }
 
 class Backend final : public TargetBackend {
@@ -92,6 +174,20 @@ public:
                          const CompilerOptions& options, Diagnostics& diagnostics) const override {
         if (options.emit == EmitKind::LlvmTextDebug || options.emit == EmitKind::GimpleTextDebug ||
             options.emit == EmitKind::GimpleRtlTextDebug) return diagnostics.errors() == 0;
+        // A dynamic function to which every call passes the same constant
+        // reads the constant instead of the parameter, which the cleanup
+        // folds into its body; its own calls may then pass constants in
+        // turn, and its interface drops the parameter.
+        for (unsigned round = 0; options.private_abi && options.ipa_ra && round < 4 &&
+                                 mir::propagate_constant_arguments(managed, module);
+             ++round) {
+            CompilerOptions cleanup_options = options;
+            cleanup_options.inline_functions = false;
+            cleanup_options.inline_unit_limit = 0;
+            cleanup_options.ipa_cp_clone = false;
+            mir::optimize(managed, module, subtarget, cleanup_options, diagnostics);
+            if (!mir::verify(managed, module, diagnostics)) return false;
+        }
         bool changed = false;
         for (auto& function : managed.functions) {
             const auto& entity = module.function(function.source);
@@ -101,7 +197,9 @@ public:
             if (layout) changed = mir::lower_record_parameters(function, module, subtarget, options,
                                                               layout->call.arguments) || changed;
         }
-        return (!changed || mir::verify(managed, module, diagnostics)) && diagnostics.errors() == 0;
+        if (changed && !mir::verify(managed, module, diagnostics)) return false;
+        (void)plan_dynamic_interfaces(managed, module, subtarget, options);
+        return diagnostics.errors() == 0;
     }
 
     machine::Module lower_machine(const mir::ManagedModule& managed_module,

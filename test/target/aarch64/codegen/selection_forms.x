@@ -10,7 +10,7 @@
 // failed check.
 
 volatile u32 words[6] = {0x00000001u32, 0xfffffff0u32, 0x80000000u32, 0x7fffffffu32, 0x12345678u32, 0x9abcdef0u32};
-const u64 constant_term = 0x0123456789abcdefu64;
+volatile u64 constant_term = 0x0123456789abcdefu64;
 const u64 expected[6][9] = {
     {0xfffffff0u64, 0xfffffffffffffff0u64, 0x123456889abcddfu64, 0x123456789abcdffu64, 0xf4240u64,
      0xfffffffffffffffdu64, 0xffffffffu64, 0u64, 0u64},
@@ -78,7 +78,7 @@ global u32 test_main() {
     if (load_unsigned(&table[0], 2u32 + z) != 30u32) return 8u32;
     if (load_signed(((const i32 *)&table[2]), -1i32 + (i32)z) != 20i32) return 9u32;
     u16 halves[4] = {1u16, 2u16, 3u16, 4u16};
-    store_index(&halves[0], 3u32 + z, 0xfff0u16);
+    store_index(&halves[0], 3u32 + z, (u16)(0xfff0u32 + z));
     if (halves[3] != 0xfff0u16 || halves[2] != 3u16) return 10u32;
     u64 wide = 7u64;
     clear_words(&table[0], &wide);
@@ -86,7 +86,7 @@ global u32 test_main() {
     u8 bytes[4] = {1u8, 0x80u8, 3u8, 4u8};
     clear_byte(&bytes[0]);
     if (bytes[2] != 0u8 || bytes[1] != 0x80u8 || bytes[3] != 4u8) return 12u32;
-    if (select_zero(3u32 + z, 4u32) != 3u32 || select_zero(5u32 + z, 4u32) != 0u32) return 13u32;
+    if (select_zero(3u32 + z, 4u32 + z) != 3u32 || select_zero(5u32 + z, 4u32 + z) != 0u32) return 13u32;
     if (widened_load(&halves[0], (const i8 *)&bytes[0]) != 2u32 + 0xffffff80u32) return 14u32;
     u64 longs[5] = {1u64, 0x100000000u64, 3u64, 4u64, 5u64};
     if (index_sum(&longs[0], 5u32 + z) != 0x10000000du64 || index_sum(&longs[0], z) != 0u64) return 15u32;

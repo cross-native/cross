@@ -1995,6 +1995,8 @@ private:
             return;
         }
         const auto& assignment = arguments[item.parameter_index];
+        // A parameter that the plan leaves unread arrives nowhere.
+        if (planned_unread(hir_.function(source_->source), item.parameter_index)) return;
         if (item.slot) {
             lower_aggregate_parameter(item, assignment, {item.slot->value});
             return;
@@ -4173,7 +4175,9 @@ private:
         }
         std::vector<hir::TypeId> actual;
         for (const auto& argument : item.call_arguments) actual.push_back(argument.type);
-        const auto classified = classify_call(hir_, subtarget_, *signature, *abi, actual);
+        auto classified = classify_call(hir_, subtarget_, *signature, *abi, actual);
+        // A direct call places what its callee's plan takes.
+        if (classified && callee) apply_dynamic_plan(*callee, classified.layout);
         if (!classified ||
             classified.layout.call.arguments.size() != item.call_arguments.size()) {
             diagnostics_.error(item.location, "the AArch64 ABI '" + abi->canonical_name +
