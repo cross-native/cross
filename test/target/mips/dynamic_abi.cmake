@@ -10,8 +10,9 @@
 # registers, which `halves` reads, so neither touches a channel, and which
 # `order` takes as `sorted_halves` passes them, so nothing moves between the
 # calls; `doubled` computes the channel address it passes to a registered
-# callee in its argument register. Without -fipa-ra both keep the Cross
-# convention.
+# callee in its argument register, and saves no `fp`, which it keeps, like
+# its kept s-registers, only as far as that o32 callee does. Without
+# -fipa-ra both keep the Cross convention.
 
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
@@ -71,6 +72,7 @@ foreach(level O2 O3)
     expect("${level} sorted_halves" "\tmove\t" FALSE)
     body(doubled)
     expect("${level} doubled" "\tmove\t[$][a-z0-9]+,[$]at\n" FALSE)
+    expect("${level} doubled" "\t(sd|sw)\t[$]fp," FALSE)
     expect("${level} doubled" "\taddiu\t[$]a1,[$]sp,[0-9]+\n" TRUE)
 endforeach()
 

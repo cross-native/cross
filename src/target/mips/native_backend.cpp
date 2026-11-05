@@ -805,6 +805,15 @@ bool keeps_preserved(std::string_view name) {
     return name == "sp" || name == "fp";
 }
 
+// Of those, it keeps the stack pointer whole, and the frame pointer whole
+// only for doubleword addresses: a frame address that is a sign-extended
+// word survives a callee that keeps the low word, as an o32 callee does, so
+// a planned function keeps it, like its kept s-registers, only as far as
+// its own calls do.
+bool keeps_whole(std::string_view name, bool word_addresses) {
+    return name == "sp" || (name == "fp" && !word_addresses);
+}
+
 // A planned function preserves, besides those, the s-registers outside its
 // free set, which plan_dynamic_interfaces sized against its callers' needs;
 // it changes any other register, and its callers, all direct, keep across a
@@ -825,7 +834,8 @@ bool planned_preserves(const hir::Function& entity, std::string_view name) {
 // instead of saving the difference. A register that a call changes
 // outright is still saved.
 void unpreserve_planned(const hir::Function& entity, const native::RegisterFile& file,
-                        const machine::Function& function, native::CallPreservation& own) {
+                        const machine::Function& function, native::CallPreservation& own,
+                        bool word_addresses) {
     if (!entity.dynamic_registers) return;
     for (std::size_t unit = 0; unit < own.preserved_bits.size(); ++unit) {
         const auto name = unit < fpr_physical_base
@@ -840,7 +850,7 @@ void unpreserve_planned(const hir::Function& entity, const native::RegisterFile&
             for (std::size_t unit = 0; unit < fpr_physical_base && unit < own.preserved_bits.size();
                  ++unit) {
                 const auto name = gpr_name({static_cast<std::uint32_t>(unit)});
-                if (!keeps_preserved(name) && call.preserved_bits[unit] != 0) {
+                if (!keeps_whole(name, word_addresses) && call.preserved_bits[unit] != 0) {
                     own.preserved_bits[unit] =
                         std::min(own.preserved_bits[unit], call.preserved_bits[unit]);
                 }
@@ -3354,7 +3364,7 @@ private:
                                               std::span<const std::string_view>(fpr_names)}) {
                         for (const auto name : names) {
                             if (name != "zero" && name != "k0" && name != "k1" &&
-                                !keeps_preserved(name)) {
+                                !keeps_whole(name, hir_.address_bits == 32)) {
                                 everything.emplace_back(name);
                             }
                         }
@@ -3434,7 +3444,10 @@ private:
             if (planned_kept) preserved_bits = kept->second;
             if (preserved_bits < register_bits) {
                 for (std::uint32_t id = 1; id < fpr_physical_base; ++id) {
-                    if (planned_kept && keeps_preserved(gpr_name({id}))) continue;
+                    if (planned_kept &&
+                        keeps_whole(gpr_name({id}), hir_.address_bits == 32)) {
+                        continue;
+                    }
                     if (std::none_of(result.clobbers.begin(), result.clobbers.end(),
                                      [&](const machine::Register& clobber) {
                                          return clobber.id == id;
@@ -5675,7 +5688,8 @@ private:
         const auto file = register_file(function);
         auto own = native::call_preservation(file, subtarget_.target(),
             *abi_model(function.abi), pic_ != PicModel::None, physical_register_id);
-        unpreserve_planned(hir_.function(function.source), file, function, own);
+        unpreserve_planned(hir_.function(function.source), file, function, own,
+                           hir_.address_bits == 32);
         // The frame lowering preserves the stack pointer, and the frame
         // pointer unless $fp is free to hold values.
         own.preserved_bits[29] = 0;
@@ -13900,7 +13914,8 @@ private:
             for (const auto& block : function.blocks) {
                 for (const auto& instruction : block.instructions) {
                     for (const auto& view : instruction.call_preserved_views) {
-                        if (view.id < fpr_physical_base && !keeps_preserved(gpr_name({view.id})) &&
+                        if (view.id < fpr_physical_base &&
+                            !keeps_whole(gpr_name({view.id}), hir_.address_bits == 32) &&
                             !preserved.contains(view.id)) {
                             kept = std::min(kept, view.mode.bits);
                         }
@@ -13986,7 +14001,7 @@ private:
             }
         }
         auto own = native::call_preservation(file, subtarget_.target(), *abi_model(function.abi), pic_ != PicModel::None, physical_register_id);
-        unpreserve_planned(entity, file, function, own);
+        unpreserve_planned(entity, file, function, own, hir_.address_bits == 32);
         own.preserved_bits[29] = 0;
         if (!frame_pointer_free(function)) own.preserved_bits[30] = 0;
         for (const auto& name : entity.clobbers) if (auto id = physical_register_id(name)) own.preserved_bits[id->value] = 0;
@@ -19699,10 +19714,12 @@ private:
             ? register_bits
             : preserved_integer_bits(*active_signature_->abi, register_bits);
         for (const auto& view : call.call_preserved_views) {
-            // A planned caller keeps its s-registers only as far as its
-            // calls do, and this is one of them.
+            // A planned caller keeps its s-registers, and a frame pointer
+            // that holds words, only as far as its calls do, and this is
+            // one of them.
             if (view.id == 29 || caller_changes(view.id) ||
-                (caller.dynamic_registers && view.id != 30)) {
+                (caller.dynamic_registers &&
+                 !keeps_whole(gpr_name({view.id}), hir_.address_bits == 32))) {
                 continue;
             }
             if (view.mode.bits < promised) return false;

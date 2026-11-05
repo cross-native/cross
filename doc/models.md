@@ -435,8 +435,9 @@ around the call (an `inout` cell leaves in the volatile register it arrives
 in, the others in `v0` and `v1` beside the result, then `a0`-`a3` and other
 temporaries, and such an `out` parameter takes no register), and preserves
 `sp`, `fp`, and the share of `s0`-`s7` that weighing saves in its body
-against spills in its callers favors, as far as its own callees keep them;
-it changes the others freely, and its callers keep across a call to it only
+against spills in its callers favors, keeping those s-registers, and `fp`
+where addresses are 32 bits, only as far as its own callees keep them; it
+changes the others freely, and its callers keep across a call to it only
 what its compiled body leaves unchanged.
 
 `natural_alignment_limit`, a power of two, is the largest alignment in bytes
