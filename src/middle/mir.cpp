@@ -25267,6 +25267,23 @@ bool specialize_surviving_calls(ManagedModule& module,
     return changed;
 }
 
+namespace {
+
+// Whether an integer constant lies within 4095 of zero as its type reads it.
+bool small_constant(const hir::Module& hir_module, const ManagedValue& constant) {
+    if (constant.integer_high != 0 && constant.integer_high != ~std::uint64_t{0}) return false;
+    const bool signed_type = integer_type(hir_module, constant.type) &&
+                             !unsigned_integer_type(hir_module, constant.type);
+    const auto bits = std::min<unsigned>(64, std::max<unsigned>(1, type_bits(hir_module, constant.type)));
+    const auto mask = bits == 64 ? ~std::uint64_t{0} : (std::uint64_t{1} << bits) - 1U;
+    const auto value = constant.integer & mask;
+    if (value <= 4095U) return true;
+    if (!signed_type || ((value >> (bits - 1U)) & 1U) == 0) return false;
+    return mask - value + 1U <= 4095U;
+}
+
+} // namespace
+
 bool propagate_constant_arguments(ManagedModule& module,
                                   const hir::Module& hir_module) {
     // The direct calls of each function, by its caller's index.
@@ -25312,7 +25329,10 @@ bool propagate_constant_arguments(ManagedModule& module,
                 incoming.parameter_fields || incoming.parameter_unused) {
                 continue;
             }
-            // The constant that every call passes.
+            // The constant that every call passes. Only a small integer,
+            // which one instruction materializes where an operation does not
+            // take it as an immediate: a callee that rebuilt a wider one at
+            // each call would lose what a caller gains by hoisting it.
             const ManagedValue* constant = nullptr;
             bool uniform = true;
             for (const auto& [caller, call] : found->second) {
@@ -25323,9 +25343,8 @@ bool propagate_constant_arguments(ManagedModule& module,
                 const auto* passed = argument
                     ? &module.functions[caller].values[argument->value]
                     : nullptr;
-                if (!passed || (passed->kind != ValueKind::ConstantInteger &&
-                                passed->kind != ValueKind::ConstantFloating) ||
-                    passed->type != incoming.type ||
+                if (!passed || passed->kind != ValueKind::ConstantInteger ||
+                    !small_constant(hir_module, *passed) || passed->type != incoming.type ||
                     (constant && (passed->kind != constant->kind ||
                                   passed->integer != constant->integer ||
                                   passed->integer_high != constant->integer_high))) {
