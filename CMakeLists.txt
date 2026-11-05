@@ -3136,6 +3136,21 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.mips;backend.native;feature.abi;feature.calls;profile.o32;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${dynamic_level}"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endforeach()
+    # On AArch64 the same program checks direct calls that know what each
+    # private callee changes.
+    foreach(dynamic_level O2 O3 Os)
+        add_test(NAME cross_runtime_dynamic_abi_aarch64_${dynamic_level}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DAS=$<TARGET_FILE:cross_as>
+                -DLD=$<TARGET_FILE:cross_ld>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/dynamic_abi.x
+                -DOPT_LEVEL=-${dynamic_level} -DFLAGS=-fno-eval-calls
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-dynamic-abi-aarch64-${dynamic_level}
+                -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+        set_tests_properties(cross_runtime_dynamic_abi_aarch64_${dynamic_level} PROPERTIES
+            LABELS "check.runtime;arch.aarch64;backend.native;feature.abi;feature.calls;endian.little;opt.${dynamic_level}")
+    endforeach()
     add_test(NAME cross_mips_dynamic_abi_codegen
         COMMAND "${CMAKE_COMMAND}"
             -DCC=$<TARGET_FILE:cross_cc>
@@ -3143,7 +3158,7 @@ if(BUILD_TESTING)
             -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-dynamic-abi
             -P "${CMAKE_SOURCE_DIR}/test/target/mips/dynamic_abi.cmake")
     set_tests_properties(cross_mips_dynamic_abi_codegen PROPERTIES
-        LABELS "check.compile;arch.mips;backend.native;feature.abi;feature.calls;feature.register_allocation;isa.vr4300;endian.big;opt.O2;opt.O3")
+        LABELS "check.compile;arch.mips;arch.aarch64;backend.native;feature.abi;feature.calls;feature.register_allocation;isa.vr4300;endian.big;endian.little;opt.O2;opt.O3")
     foreach(call_variant "frame_pointer|-O2;-fno-omit-frame-pointer" "debug|-O2;-g"
                          "gcc|-O2;-DGCC_CALLER" "gcc_O3|-O3;-DGCC_CALLER" "gcc_Oz|-Oz;-DGCC_CALLER")
         string(REPLACE "|" ";" call_fields "${call_variant}")

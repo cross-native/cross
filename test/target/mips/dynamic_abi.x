@@ -5,7 +5,9 @@
 // (the dynamic ABI): across calls that change every register their ABI does
 // not preserve, as arguments of other private calls, and as results, and
 // pass words sign-extended. test_entry returns zero when every result
-// matches, or the number of the first check that fails.
+// matches, or the number of the first check that fails; AArch64, where
+// direct calls know what each private callee changes, calls it through
+// test_main.
 
 global u32 inputs[8] = {
     0x12345678u32, 0x9abcdef0u32, 7u32, 0x80000001u32,
@@ -188,3 +190,5 @@ global i32 test_entry() {
     }
     return 0;
 }
+
+global i32 test_main() { return test_entry(); }

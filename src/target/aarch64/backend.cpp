@@ -18,7 +18,11 @@
 #include "target/subtarget.hpp"
 
 #include <algorithm>
+#include <functional>
+#include <optional>
 #include <string>
+#include <unordered_map>
+#include <vector>
 
 namespace cross::aarch64 {
 namespace {
@@ -108,9 +112,44 @@ public:
         const native::MachinePrinter printer(options, machine_names(), hir_module, diagnostics);
         printer.check(selected_passes());
         auto selected = select_module(managed_module, hir_module, subtarget, options, diagnostics);
-        for (auto& function : selected) {
+        // With -fipa-ra a function that only direct calls reach is lowered
+        // before its callers, and their calls of it change only the
+        // registers its allocated body writes, instead of all those that
+        // its ABI leaves to callees. Its contract is unchanged, so other
+        // callers keep the ABI's assumptions.
+        const bool summaries = options.ipa_ra && options.register_allocation;
+        std::unordered_map<std::uint32_t, std::size_t> positions;
+        for (std::size_t index = 0; index < selected.size(); ++index) {
+            positions.emplace(selected[index].function.source.value, index);
+        }
+        std::vector<std::size_t> order;
+        std::vector<unsigned char> visited(selected.size());
+        std::function<void(std::size_t)> visit = [&](std::size_t index) {
+            if (visited[index]) return;
+            visited[index] = 1;
+            if (summaries) {
+                for (const auto& block : selected[index].function.blocks) {
+                    for (const auto& instruction : block.instructions) {
+                        if (instruction.kind != machine::InstructionKind::Call ||
+                            !instruction.direct_callee) {
+                            continue;
+                        }
+                        const auto found = positions.find(instruction.direct_callee->value);
+                        if (found != positions.end()) visit(found->second);
+                    }
+                }
+            }
+            order.push_back(index);
+        };
+        for (std::size_t index = 0; index < selected.size(); ++index) visit(index);
+        // The units each summarized function's calls change, sorted.
+        std::unordered_map<std::uint32_t, std::vector<std::uint32_t>> summary;
+        std::vector<std::optional<machine::Function>> lowered(selected.size());
+        for (const auto position : order) {
+            auto& function = selected[position];
             const auto& entity = hir_module.function(function.function.source);
             const auto* abi = abi_model(entity.abi);
+            if (summaries) narrow_call_clobbers(function.function, summary);
             auto file = allocation_register_file(subtarget, options, *abi);
             const auto colors = [&](std::size_t index) {
                 return static_cast<unsigned>(std::count_if(
@@ -185,9 +224,90 @@ public:
                 printer.print(native::MachinePoint::Allocation, function.function);
                 if (!finalize_frame(function, entity, *abi, own, options, diagnostics)) continue;
             }
-            result.functions.push_back(std::move(function.function));
+            if (summaries && entity.abi_contract == hir::AbiContract::Dynamic &&
+                entity.linkage != Linkage::Global && !entity.naked && !entity.weak) {
+                summary[entity.id.value] = written_registers(function.function, file, own);
+            }
+            lowered[position] = std::move(function.function);
+        }
+        for (auto& function : lowered) {
+            if (function) result.functions.push_back(std::move(*function));
         }
         return result;
+    }
+
+    // The units that a call of the allocated `function` may change: what
+    // its body writes and what its own calls change, less the registers its
+    // frame saves, and always the registers that a branch veneer (x16,
+    // x17), the call itself (x30), and the flags take. A cycle of floating
+    // PHI copies may go through any vector register the function's contract
+    // lets it write, since the copies are lowered after this.
+    static std::vector<std::uint32_t> written_registers(const machine::Function& function,
+                                                        const native::RegisterFile& file,
+                                                        const native::CallPreservation& own) {
+        std::vector<bool> written(flags + 1U);
+        const auto add = [&](std::uint32_t unit) {
+            if (unit < written.size()) written[unit] = true;
+        };
+        for (const auto unit : {16U, 17U, 30U, flags}) add(unit);
+        for (const auto& assignment : function.virtual_register_assignments) {
+            if (assignment) add(assignment->value);
+        }
+        bool floating_phis = false;
+        for (const auto& block : function.blocks) {
+            for (const auto& instruction : block.instructions) {
+                for (const auto& reg : instruction.defs) {
+                    if (reg.kind == machine::RegisterKind::Physical) add(reg.id);
+                    else if (instruction.opcode == Opcode::Phi &&
+                             reg.id < function.virtual_register_classes.size() &&
+                             function.virtual_register_classes[reg.id] ==
+                                 machine::VirtualRegisterClass::Floating) {
+                        floating_phis = true;
+                    }
+                }
+                for (const auto& reg : instruction.clobbers) {
+                    if (reg.kind == machine::RegisterKind::Physical) add(reg.id);
+                }
+            }
+        }
+        if (floating_phis) {
+            for (std::uint32_t unit = first_vector; unit < flags; ++unit) {
+                if (unit < own.preserved_bits.size() && unit < file.units.size() &&
+                    own.preserved_bits[unit] < file.units[unit].bits) {
+                    add(unit);
+                }
+            }
+        }
+        for (const auto saved : function.callee_saved_registers) {
+            if (saved.value < written.size()) written[saved.value] = false;
+        }
+        std::vector<std::uint32_t> result;
+        for (std::uint32_t unit = 0; unit < written.size(); ++unit) {
+            if (written[unit]) result.push_back(unit);
+        }
+        return result;
+    }
+
+    // A direct call of a summarized function changes only what the summary
+    // names; the registers it keeps in part keep their views.
+    static void narrow_call_clobbers(
+        machine::Function& function,
+        const std::unordered_map<std::uint32_t, std::vector<std::uint32_t>>& summary) {
+        for (auto& block : function.blocks) {
+            for (auto& instruction : block.instructions) {
+                if (instruction.kind != machine::InstructionKind::Call ||
+                    !instruction.direct_callee) {
+                    continue;
+                }
+                const auto found = summary.find(instruction.direct_callee->value);
+                if (found == summary.end()) continue;
+                std::erase_if(instruction.clobbers, [&](const machine::Register& reg) {
+                    return reg.kind == machine::RegisterKind::Physical &&
+                           !std::binary_search(found->second.begin(), found->second.end(),
+                                               reg.id);
+                });
+            }
+        }
     }
 
     bool finalize_machine(machine::Module& module, const hir::Module& hir_module,
