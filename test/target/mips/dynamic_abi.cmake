@@ -2,11 +2,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 # The dynamic ABI on the VR4300: `across`, whose parameters outlive calls to
-# a registered function, receives them in s0-s2, which it neither moves nor
-# saves, and saves no other s-register either, since its callers keep only
-# what its summary leaves them; `forward` receives what it passes to `leaf`
-# where leaf reads it, with words that need no extension. Without -fipa-ra
-# both keep the Cross convention.
+# a registered function, receives them in s-registers that it changes
+# freely, so it neither moves nor saves them, and saves no other s-register,
+# since its callers keep only what its summary leaves them; `forward`
+# receives what it passes to `leaf` where leaf reads it, with words that need
+# no extension. Without -fipa-ra both keep the Cross convention.
 
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
@@ -53,9 +53,9 @@ foreach(level O2 O3)
     compile(planned-${level} -${level})
     body(across)
     expect("${level} across" "\t(sd|sw)\t[$]s[0-7]," FALSE)
-    expect("${level} across" "\tmove\t[$]s[012]," FALSE)
+    expect("${level} across" "\tmove\t[$]s[0-7],[$]a[0-3]\n" FALSE)
     expect("${level} across" "\tsll\t([$][a-z0-9]+),[$][a-z0-9]+,0\n" FALSE)
-    expect("${level} across" "\t[a-z]+\t[$][a-z0-9]+,[$]s0" TRUE)
+    expect("${level} across" "\t[a-z]+\t[$][a-z0-9]+,[$]s[0-7]" TRUE)
     body(forward)
     expect("${level} forward" "\t(move|sll)\t" FALSE)
 endforeach()
@@ -69,4 +69,4 @@ expect("-fno-ipa-ra across" "\tmove\t[$]s[012],[$]a[0-2]\n" TRUE)
 # undefined, since it does not save them.
 compile(debug -O2 -g)
 body(across)
-expect("-g across" "\n[.]cfi_undefined 16\n" TRUE)
+expect("-g across" "\n[.]cfi_undefined (1[6-9]|2[0-3])\n" TRUE)

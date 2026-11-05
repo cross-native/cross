@@ -771,21 +771,53 @@ void apply_dynamic_plan(const hir::Module& module, const hir::Function& entity,
     }
 }
 
-// A planned function preserves only the stack and frame pointers, which a
-// caller's frame may need; it changes any other register, and its callers,
-// all direct, keep across a call only what the callee's exact summary leaves
-// them (doc/spec.md: only values live across an edge are preserved).
+// A planned function always preserves the stack and frame pointers, which
+// a caller's frame may need.
 bool keeps_preserved(std::string_view name) {
     return name == "sp" || name == "fp";
 }
 
-void unpreserve_planned(const hir::Function& entity, native::CallPreservation& own) {
+// A planned function preserves, besides those, the s-registers outside its
+// free set, which plan_dynamic_interfaces sized against its callers' needs;
+// it changes any other register, and its callers, all direct, keep across a
+// call only what its exact summary leaves them (doc/spec.md: only values
+// live across an edge are preserved).
+bool planned_preserves(const hir::Function& entity, std::string_view name) {
+    if (keeps_preserved(name)) return true;
+    const bool preserved_gpr =
+        name.size() == 2 && name[0] == 's' && name[1] >= '0' && name[1] <= '7';
+    return preserved_gpr &&
+           std::find(entity.dynamic_free.begin(), entity.dynamic_free.end(), name) ==
+               entity.dynamic_free.end();
+}
+
+// A planned function's own contract: none for what it changes freely, and
+// the s-registers it keeps only as far as its callees keep them, as an o32
+// callee keeps their low words, which its summary passes on to its callers
+// instead of saving the difference. A register that a call changes
+// outright is still saved.
+void unpreserve_planned(const hir::Function& entity, const native::RegisterFile& file,
+                        const machine::Function& function, native::CallPreservation& own) {
     if (!entity.dynamic_registers) return;
     for (std::size_t unit = 0; unit < own.preserved_bits.size(); ++unit) {
         const auto name = unit < fpr_physical_base
             ? gpr_name({static_cast<std::uint32_t>(unit)})
             : fpr_name({static_cast<std::uint32_t>(unit)});
-        if (!keeps_preserved(name)) own.preserved_bits[unit] = 0;
+        if (!planned_preserves(entity, name)) own.preserved_bits[unit] = 0;
+    }
+    for (const auto& block : function.blocks) {
+        for (const auto& instruction : block.instructions) {
+            if (instruction.kind != machine::InstructionKind::Call) continue;
+            const auto call = native::instruction_preservation(file, instruction);
+            for (std::size_t unit = 0; unit < fpr_physical_base && unit < own.preserved_bits.size();
+                 ++unit) {
+                const auto name = gpr_name({static_cast<std::uint32_t>(unit)});
+                if (!keeps_preserved(name) && call.preserved_bits[unit] != 0) {
+                    own.preserved_bits[unit] =
+                        std::min(own.preserved_bits[unit], call.preserved_bits[unit]);
+                }
+            }
+        }
     }
 }
 
@@ -4068,12 +4100,19 @@ private:
             integer_colors.push_back({8});
             integer_colors.push_back({9});
         }
-        for (std::uint32_t id = 16; id <= 23; ++id) {
-            if (function.frame.cfa_anchor_register &&
-                function.frame.cfa_anchor_register->value == id) {
-                continue;
+        // A planned function takes the s-registers it changes freely before
+        // those it keeps for its callers.
+        const auto& entity = hir_.function(function.source);
+        for (const bool kept : {false, true}) {
+            for (std::uint32_t id = 16; id <= 23; ++id) {
+                if (function.frame.cfa_anchor_register &&
+                    function.frame.cfa_anchor_register->value == id) {
+                    continue;
+                }
+                const bool keeps =
+                    !entity.dynamic_registers || planned_preserves(entity, gpr_name({id}));
+                if (keeps == kept) integer_colors.push_back({id});
             }
-            integer_colors.push_back({id});
         }
         if (frame_pointer_free(function)) integer_colors.push_back({30});
         std::erase_if(integer_colors, [&](machine::PhysicalRegisterId color) {
@@ -5387,7 +5426,7 @@ private:
         const auto file = register_file(function);
         auto own = native::call_preservation(file, subtarget_.target(),
             *abi_model(function.abi), pic_ != PicModel::None, physical_register_id);
-        unpreserve_planned(hir_.function(function.source), own);
+        unpreserve_planned(hir_.function(function.source), file, function, own);
         // The frame lowering preserves the stack pointer, and the frame
         // pointer unless $fp is free to hold values.
         own.preserved_bits[29] = 0;
@@ -5469,7 +5508,7 @@ private:
         const auto* function_abi = managed_abi_model(hir_, entity, subtarget_, options_);
         const auto function_clobbers = [&](std::string_view name) {
             return (function_abi && abi_clobbers(*function_abi, name, pic_ != PicModel::None)) ||
-                (entity.dynamic_registers && !keeps_preserved(name)) ||
+                (entity.dynamic_registers && !planned_preserves(entity, name)) ||
                 std::find(entity.clobbers.begin(), entity.clobbers.end(), name) != entity.clobbers.end();
         };
         native::AllocationPolicy policy;
@@ -13693,7 +13732,7 @@ private:
             }
         }
         auto own = native::call_preservation(file, subtarget_.target(), *abi_model(function.abi), pic_ != PicModel::None, physical_register_id);
-        unpreserve_planned(entity, own);
+        unpreserve_planned(entity, file, function, own);
         own.preserved_bits[29] = 0;
         if (!frame_pointer_free(function)) own.preserved_bits[30] = 0;
         for (const auto& name : entity.clobbers) if (auto id = physical_register_id(name)) own.preserved_bits[id->value] = 0;
@@ -19291,11 +19330,10 @@ private:
                     return id && id->value == physical;
                 });
         };
-        // A planned caller keeps only the stack and frame pointers.
         const auto caller_changes = [&](std::uint32_t physical) {
             const auto name = physical < fpr_physical_base
                 ? gpr_name({physical}) : fpr_name({physical});
-            return (caller.dynamic_registers && !keeps_preserved(name)) ||
+            return (caller.dynamic_registers && !planned_preserves(caller, name)) ||
                    permits_clobber(active_signature_->abi->call_clobbers, physical) ||
                    permits_clobber(caller.clobbers, physical);
         };
@@ -19310,9 +19348,13 @@ private:
             ? register_bits
             : preserved_integer_bits(*active_signature_->abi, register_bits);
         for (const auto& view : call.call_preserved_views) {
-            if (view.id != 29 && !caller_changes(view.id) && view.mode.bits < promised) {
-                return false;
+            // A planned caller keeps its s-registers only as far as its
+            // calls do, and this is one of them.
+            if (view.id == 29 || caller_changes(view.id) ||
+                (caller.dynamic_registers && view.id != 30)) {
+                continue;
             }
+            if (view.mode.bits < promised) return false;
         }
         auto signature = classify_entity(
             callee, call.location, call.call_argument_types);
@@ -26423,6 +26465,167 @@ bool lower_record_parameter_storage(mir::ManagedFunction& function, hir::Module&
                                                    layout->call.arguments);
 }
 
+namespace {
+
+// A call of a function with the number of its integer and pointer values
+// that live across the call, and how often the call runs relative to the
+// function: eight times in a block of a CFG cycle, once otherwise or under a
+// size goal. Constants and addresses are left out, since the caller remakes
+// them after the call.
+struct CallLiveness {
+    mir::ValueId call;
+    std::optional<hir::FunctionId> callee;
+    unsigned live{};
+    unsigned frequency{1};
+};
+
+std::vector<CallLiveness> call_liveness(const hir::Module& module,
+                                        const mir::ManagedFunction& function,
+                                        bool size_goal) {
+    const auto values = function.values.size();
+    const auto words = (values + 63U) / 64U;
+    using Bits = std::vector<std::uint64_t>;
+    const auto tracked = [&](mir::ValueId id) {
+        if (id.value >= values) return false;
+        const auto& value = function.values[id.value];
+        switch (value.kind) {
+        case mir::ValueKind::ConstantInteger:
+        case mir::ValueKind::ConstantFloating:
+        case mir::ValueKind::GlobalAddress:
+        case mir::ValueKind::FunctionAddress:
+        case mir::ValueKind::SlotAddress:
+        case mir::ValueKind::LabelAddress:
+        case mir::ValueKind::VoidValue:
+            return false;
+        default:
+            break;
+        }
+        const auto& type = module.type(value.type);
+        return type.kind == hir::Type::Kind::Pointer ||
+               (type.kind == hir::Type::Kind::Builtin && !is_void(module, value.type) &&
+                !is_floating(module, value.type) && type_bits(module, value.type) <= 64);
+    };
+    const auto set = [&](Bits& bits, mir::ValueId id) {
+        if (tracked(id)) bits[id.value / 64U] |= std::uint64_t{1} << (id.value % 64U);
+    };
+    const auto clear = [&](Bits& bits, mir::ValueId id) {
+        if (id.value < values) bits[id.value / 64U] &= ~(std::uint64_t{1} << (id.value % 64U));
+    };
+    const auto read = [&](const mir::ManagedValue& value, Bits& live) {
+        if (value.kind == mir::ValueKind::Phi) return;
+        for (const auto operand : value.operands) set(live, operand);
+        for (const auto& argument : value.call_arguments) {
+            if (argument.value) set(live, *argument.value);
+        }
+    };
+
+    const auto blocks = function.blocks.size();
+    std::unordered_map<std::uint32_t, std::size_t> position;
+    for (std::size_t block = 0; block < blocks; ++block) {
+        position.emplace(function.blocks[block].id.value, block);
+    }
+    // Liveness over the CFG; a phi reads its incoming value at the end of
+    // that edge's predecessor.
+    std::vector<Bits> live_in(blocks, Bits(words));
+    std::vector<Bits> live_out(blocks, Bits(words));
+    const auto exit_live = [&](std::size_t index) {
+        const auto& block = function.blocks[index];
+        Bits out(words);
+        for (const auto successor : block.terminator.successors) {
+            const auto found = position.find(successor.value);
+            if (found == position.end()) continue;
+            Bits incoming = live_in[found->second];
+            for (const auto id : function.blocks[found->second].values) {
+                const auto& value = function.values[id.value];
+                if (value.kind != mir::ValueKind::Phi) continue;
+                for (const auto& entry : value.incoming) {
+                    if (entry.predecessor.value == block.id.value) set(incoming, entry.value);
+                }
+            }
+            for (std::size_t word = 0; word < words; ++word) out[word] |= incoming[word];
+        }
+        return out;
+    };
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (std::size_t index = blocks; index-- > 0;) {
+            const auto& block = function.blocks[index];
+            auto out = exit_live(index);
+            auto in = out;
+            if (block.terminator.value) set(in, *block.terminator.value);
+            for (auto id = block.values.rbegin(); id != block.values.rend(); ++id) {
+                clear(in, *id);
+                read(function.values[id->value], in);
+            }
+            if (out != live_out[index] || in != live_in[index]) {
+                live_out[index] = std::move(out);
+                live_in[index] = std::move(in);
+                changed = true;
+            }
+        }
+    }
+    // Blocks in a CFG cycle (Tarjan's components).
+    std::vector<int> number(blocks, -1);
+    std::vector<int> low(blocks);
+    std::vector<bool> stacked(blocks);
+    std::vector<bool> looped(blocks);
+    std::vector<std::size_t> stack;
+    int next = 0;
+    std::function<void(std::size_t)> connect = [&](std::size_t block) {
+        number[block] = low[block] = next++;
+        stack.push_back(block);
+        stacked[block] = true;
+        for (const auto successor : function.blocks[block].terminator.successors) {
+            const auto found = position.find(successor.value);
+            if (found == position.end()) continue;
+            const auto target = found->second;
+            if (target == block) looped[block] = true;
+            if (number[target] < 0) {
+                connect(target);
+                low[block] = std::min(low[block], low[target]);
+            } else if (stacked[target]) {
+                low[block] = std::min(low[block], number[target]);
+            }
+        }
+        if (low[block] != number[block]) return;
+        std::vector<std::size_t> component;
+        std::size_t member = 0;
+        do {
+            member = stack.back();
+            stack.pop_back();
+            stacked[member] = false;
+            component.push_back(member);
+        } while (member != block);
+        if (component.size() > 1) {
+            for (const auto entry : component) looped[entry] = true;
+        }
+    };
+    for (std::size_t block = 0; block < blocks; ++block) {
+        if (number[block] < 0) connect(block);
+    }
+
+    std::vector<CallLiveness> result;
+    for (std::size_t index = 0; index < blocks; ++index) {
+        const auto& block = function.blocks[index];
+        auto live = live_out[index];
+        if (block.terminator.value) set(live, *block.terminator.value);
+        for (auto id = block.values.rbegin(); id != block.values.rend(); ++id) {
+            const auto& value = function.values[id->value];
+            clear(live, *id);
+            if (value.kind == mir::ValueKind::Call) {
+                unsigned count = 0;
+                for (const auto word : live) count += static_cast<unsigned>(std::popcount(word));
+                result.push_back({*id, value.callee, count,
+                                  size_goal || !looped[index] ? 1U : 8U});
+            }
+            read(value, live);
+        }
+    }
+    return result;
+}
+
+} // namespace
+
 bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& module,
                              const Subtarget& subtarget, const CompilerOptions& options) {
     // A planned body changes preserved registers without restoring them,
@@ -26526,6 +26729,22 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
     for (std::size_t index = 0; index < count; ++index) {
         if (number[index] < 0) connect(index);
     }
+
+    // The calls each function makes, and the calls that reach each one.
+    const bool size_goal = options.optimize_for == OptimizationGoal::Size ||
+                           options.optimize_for == OptimizationGoal::MinimumSize;
+    std::vector<std::vector<CallLiveness>> calls_of(count);
+    std::vector<std::vector<CallLiveness>> sites_of(count);
+    for (std::size_t index = 0; index < count; ++index) {
+        calls_of[index] = call_liveness(module, managed.functions[index], size_goal);
+        for (const auto& call : calls_of[index]) {
+            if (!call.callee) continue;
+            const auto found = indices.find(call.callee->value);
+            if (found != indices.end()) sites_of[found->second].push_back(call);
+        }
+    }
+    const std::array<std::string_view, 8> preserved_registers{
+        "s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7"};
 
     bool changed = false;
     for (const auto index : order) {
@@ -26722,10 +26941,81 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
             }
         }
 
-        // A read after an opaque call takes a register that calls preserve,
-        // which the function then changes without a save. The others take,
-        // in turn, the register a call or the result needs, or the first
-        // free one that allocation colors.
+        // How many s-registers the function keeps for its callers, as the
+        // cheapest balance of saves in the function against spills in its
+        // callers, each two accesses for every run of the code that pays
+        // (only the static code under a size goal). A caller's value that
+        // lives across a call to it takes one of the kept registers or a
+        // spill; a leaf leaves its callers most volatile registers too. The
+        // function's own values across calls that change every volatile
+        // register take the s-registers that it changes freely and that its
+        // planned callees leave alone, or saved ones.
+        std::unordered_set<std::string> callee_free;
+        for (const auto callee : callees[index]) {
+            const auto& planned_callee = module.function(managed.functions[callee].source);
+            for (const auto& name : planned_callee.dynamic_free) callee_free.insert(name);
+        }
+        unsigned own_need = 0;
+        for (const auto& call : calls_of[index]) {
+            const auto found =
+                call.callee ? indices.find(call.callee->value) : indices.end();
+            const bool wide = found == indices.end() ||
+                module.function(*call.callee).abi_contract != hir::AbiContract::Dynamic ||
+                !calls_of[found->second].empty();
+            if (wide) own_need = std::max(own_need, call.live);
+        }
+        std::uint64_t runs = 0;
+        for (const auto& site : sites_of[index]) runs += site.frequency;
+        runs = std::max<std::uint64_t>(runs, 1);
+        const bool leaf = calls_of[index].empty();
+        const auto available =
+            static_cast<unsigned>(preserved_registers.size() - callee_free.size());
+        unsigned kept = 0;
+        std::uint64_t best = std::numeric_limits<std::uint64_t>::max();
+        for (unsigned count = 0; count <= preserved_registers.size(); ++count) {
+            const unsigned own_free = available > count ? available - count : 0;
+            const unsigned saves = (own_need > own_free ? own_need - own_free : 0) +
+                                   (count > available ? count - available : 0);
+            std::uint64_t cost = 2U * runs * saves;
+            for (const auto& site : sites_of[index]) {
+                const unsigned need = leaf ? (site.live > 6 ? site.live - 6 : 0) : site.live;
+                if (need > count) cost += 2U * site.frequency * (need - count);
+            }
+            // Ties keep fewer registers for speed, as the spills of a
+            // caller's straight-line code often go to its own preserved
+            // registers, and more under a size goal, as the saves of one
+            // definition serve all its calls.
+            if (cost < best || (cost == best && size_goal)) {
+                best = cost;
+                kept = count;
+            }
+        }
+        // Callers allocate s0 upward: keep the lowest s-registers that the
+        // planned callees leave alone, then the lowest that they change.
+        std::vector<std::string> keep;
+        for (const bool changed_by_callees : {false, true}) {
+            for (const auto name : preserved_registers) {
+                if (keep.size() < kept &&
+                    callee_free.contains(std::string(name)) == changed_by_callees) {
+                    keep.emplace_back(name);
+                }
+            }
+        }
+        std::vector<std::string> free;
+        for (const auto name : preserved_registers) {
+            if (std::find(keep.begin(), keep.end(), name) == keep.end()) free.emplace_back(name);
+        }
+        // Parameters that outlive opaque calls take the free registers that
+        // the planned callees leave alone, from the top.
+        std::vector<std::string_view> parameter_preserved;
+        for (auto name = free.rbegin(); name != free.rend(); ++name) {
+            if (!callee_free.contains(*name)) parameter_preserved.push_back(*name);
+        }
+
+        // A read after an opaque call takes one of those registers, which
+        // the function then changes without a save. The others take, in
+        // turn, the register a call or the result needs, or the first free
+        // one that allocation colors.
         std::vector<std::string_view> volatile_registers{
             "a0", "a1", "a2", "a3", "t6", "t7", "t8", "t9", "t4", "t5", "v1", "v0"};
         if (compare_exchange) {
@@ -26733,8 +27023,6 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
                 return name == "t4" || name == "t5";
             });
         }
-        const std::array<std::string_view, 8> preserved_registers{
-            "s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7"};
         std::optional<std::string> result_register;
         if (layout->results.size() == 1 && !layout->results.front().indirect &&
             layout->results.front().pieces.size() == 1 &&
@@ -26756,7 +27044,7 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
         };
         for (std::size_t parameter = 0; parameter < parameters; ++parameter) {
             if (!movable[parameter] || !reads[parameter].after_call) continue;
-            first_free(parameter, preserved_registers);
+            first_free(parameter, parameter_preserved);
         }
         const auto volatile_register = [&](std::string_view name) {
             return std::find(volatile_registers.begin(), volatile_registers.end(), name) !=
@@ -26790,6 +27078,7 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
             continue;
         }
         entity.dynamic_registers = std::move(planned);
+        entity.dynamic_free = std::move(free);
         changed = true;
     }
     return changed;

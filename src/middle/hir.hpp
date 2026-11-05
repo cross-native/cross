@@ -233,6 +233,9 @@ struct Function {
     // its body: the register of each parameter, where empty names keep
     // those of its base ABI. Absent, the function keeps its base layout.
     std::optional<std::vector<std::string>> dynamic_registers;
+    // The registers, among those its base ABI preserves, that a planned
+    // dynamic function may change without restoring them.
+    std::vector<std::string> dynamic_free;
     bool variadic{};
     std::vector<VariadicBinding> variadic_bindings;
     bool naked{};
