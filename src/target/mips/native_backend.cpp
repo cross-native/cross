@@ -734,10 +734,10 @@ bool binds_variadic_kind(const hir::Function& entity, const AbiEntry& abi,
 void apply_dynamic_plan(const hir::Module& module, const hir::Function& entity,
                         SignatureLayout& layout) {
     if (!entity.dynamic_registers) return;
-    const auto canonical = [&](ValuePiece& piece, hir::TypeId type) {
-        const auto kind = module.type(type).kind;
+    const auto canonical = [&](ValuePiece& piece, std::optional<hir::TypeId> type) {
+        const auto kind = type ? module.type(*type).kind : hir::Type::Kind::Pointer;
         if ((kind == hir::Type::Kind::Pointer ||
-             (kind == hir::Type::Kind::Builtin && !is_floating(module, type))) &&
+             (kind == hir::Type::Kind::Builtin && !is_floating(module, *type))) &&
             piece.location.kind == LocationKind::Register && gpr_id(piece.location.reg) &&
             piece.value_bits == 32 && piece.value_bit_offset == 0 &&
             piece.carrier_bits == 64 && piece.extension == AbiExtensionKind::None &&
@@ -759,10 +759,11 @@ void apply_dynamic_plan(const hir::Module& module, const hir::Function& entity,
         if (index < planned.size() && !planned[index].empty()) {
             piece.location.reg = planned[index];
         }
-        // An out or inout parameter passes the address of its cell.
-        if (entity.parameters[index].mode == ParameterMode::In) {
-            canonical(piece, entity.parameters[index].type);
-        }
+        // An out or inout parameter passes the address of its channel,
+        // which its caller computes from its frame base.
+        canonical(piece, entity.parameters[index].mode == ParameterMode::In
+                             ? std::optional{entity.parameters[index].type}
+                             : std::nullopt);
     }
     for (auto& result : layout.results) {
         if (!result.indirect && result.pieces.size() == 1) {

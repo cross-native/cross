@@ -7,8 +7,8 @@
 # since its callers keep only what its summary leaves them; `forward`
 # receives what it passes to `leaf` where leaf reads it, with words that need
 # no extension; `halves` computes the channel addresses it passes to `split`
-# in their argument registers. Without -fipa-ra both keep the Cross
-# convention.
+# in their argument registers, where split takes them without an extension.
+# Without -fipa-ra both keep the Cross convention.
 
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
@@ -63,6 +63,8 @@ foreach(level O2 O3)
     body(halves)
     expect("${level} halves" "\tmove\t[$][a-z0-9]+,[$]at\n" FALSE)
     expect("${level} halves" "\taddiu\t[$](a[0-3]|t[0-9]|v[01]),[$]sp,[0-9]+\n" TRUE)
+    body(split)
+    expect("${level} split" "\tsll\t([$][a-z0-9]+),[$][a-z0-9]+,0\n" FALSE)
 endforeach()
 
 compile(registered -O2 -fno-ipa-ra)
