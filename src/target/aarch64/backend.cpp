@@ -224,8 +224,7 @@ public:
                 printer.print(native::MachinePoint::Allocation, function.function);
                 if (!finalize_frame(function, entity, *abi, own, options, diagnostics)) continue;
             }
-            if (summaries && entity.abi_contract == hir::AbiContract::Dynamic &&
-                entity.linkage != Linkage::Global && !entity.naked && !entity.weak) {
+            if (summaries && summarized(entity, options.position_independent)) {
                 summary[entity.id.value] = written_registers(function.function, file, own);
             }
             lowered[position] = std::move(function.function);
@@ -234,6 +233,20 @@ public:
             if (function) result.functions.push_back(std::move(*function));
         }
         return result;
+    }
+
+    // Whether direct calls of a function defined here may keep what its
+    // allocated body leaves unchanged: one that returns once and is not
+    // weak or naked, and that no other definition may replace, since it is
+    // static or the code is not position-independent.
+    static bool summarized(const hir::Function& entity, bool position_independent) {
+        const auto special = [](const FunctionDecl* declaration) {
+            return declaration && (declaration->attribute("returns_twice") ||
+                                   declaration->attribute("interrupt"));
+        };
+        return !entity.naked && !entity.weak && !special(entity.definition) &&
+               std::none_of(entity.declarations.begin(), entity.declarations.end(), special) &&
+               (entity.linkage != Linkage::Global || !position_independent);
     }
 
     // The units that a call of the allocated `function` may change: what

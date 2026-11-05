@@ -96,9 +96,10 @@ compile(debug -O2 -g)
 body(across)
 expect("-g across" "\n[.]cfi_undefined (1[6-9]|2[0-3])\n" TRUE)
 
-# AArch64 keeps its ABI's convention but knows what each private callee
-# changes: forward keeps r across leaf in a register that leaf leaves alone,
-# without saving x19.
+# AArch64 keeps its ABI's convention but knows what each callee that no
+# other definition may replace changes: forward keeps r across leaf, and
+# around keeps value across hashed, in a register that the callee leaves
+# alone, without saving x19.
 execute_process(COMMAND "${CC}" -S -O2 -fno-eval-calls -target aarch64-none-elf "${SOURCE}"
                         -o "${OUTPUT}/aarch64.s"
     RESULT_VARIABLE status OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr)
@@ -106,13 +107,15 @@ if(NOT status EQUAL 0)
     message(FATAL_ERROR "aarch64 failed to compile\n${stdout}\n${stderr}")
 endif()
 file(READ "${OUTPUT}/aarch64.s" assembly)
-string(REGEX MATCH "\n(__cross_static_[0-9]+_forward):\n" label "${assembly}")
-set(symbol "${CMAKE_MATCH_1}")
-string(FIND "${assembly}" "\n${symbol}:\n" start)
-string(FIND "${assembly}" "\n.size ${symbol}," end)
-if(NOT label OR start EQUAL -1 OR end EQUAL -1)
-    message(FATAL_ERROR "no function forward in\n${assembly}")
-endif()
-math(EXPR length "${end} - ${start}")
-string(SUBSTRING "${assembly}" ${start} ${length} text)
-expect("aarch64 forward" "[xw]19" FALSE)
+foreach(name forward around)
+    string(REGEX MATCH "\n(__cross_static_[0-9]+_${name}):\n" label "${assembly}")
+    set(symbol "${CMAKE_MATCH_1}")
+    string(FIND "${assembly}" "\n${symbol}:\n" start)
+    string(FIND "${assembly}" "\n.size ${symbol}," end)
+    if(NOT label OR start EQUAL -1 OR end EQUAL -1)
+        message(FATAL_ERROR "no function ${name} in\n${assembly}")
+    endif()
+    math(EXPR length "${end} - ${start}")
+    string(SUBSTRING "${assembly}" ${start} ${length} text)
+    expect("aarch64 ${name}" "[xw]19" FALSE)
+endforeach()

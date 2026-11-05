@@ -5,7 +5,9 @@
 
 union bits64 { f64 value; u64 bits; };
 
-[[noinline]] global f64 opaque(in f64 x) { return x; }
+// Another definition may replace a weak one, so calls of opaque change
+// every register that the ABI does not preserve.
+[[noinline, weak]] global f64 opaque(in f64 x) { return x; }
 
 global f64 two() { return 2.0; }
 global f32 zero32() { return 0.0f32; }
