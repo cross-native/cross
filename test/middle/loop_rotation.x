@@ -63,6 +63,24 @@ static u32 reference_scans(in const u32 *words, in uptr count) {
     return result;
 }
 
+// A loop that tests its index against a bound only inside, before it tests
+// its exit at the bottom, keeps the inner test: the index passes the bound
+// and keeps going, here for more passes than complete peeling unrolls.
+global u32 bound_words[64];
+
+[[runtime_only, noinline]]
+static u32 below_bound(in const u32 *words, in uptr bound) {
+    u32 result = 0u32;
+    uptr index = 0;
+    do {
+        if (index < bound) {
+            result = result + words[index];
+        }
+        index = index + 1;
+    } while (index < 64);
+    return result;
+}
+
 global i32 loop_rotation_entry() {
     u32 words[6];
     words[0] = 0u32;
@@ -75,6 +93,18 @@ global i32 loop_rotation_entry() {
         if (rotated_scans(&words[0], count) !=
             reference_scans(&words[0], count)) {
             return 4;
+        }
+    }
+    for (uptr index = 0; index < 64; ++index) {
+        bound_words[index] = (u32)index * 7u32 + 1u32;
+    }
+    for (uptr bound = 0; bound <= 70; bound += 9) {
+        u32 expected = 0u32;
+        for (uptr index = 0; index < bound && index < 64; ++index) {
+            expected = expected + bound_words[index];
+        }
+        if (below_bound(&bound_words[0], bound) != expected) {
+            return 5;
         }
     }
     if (rotated_nested(2, 0) != 17u32) {

@@ -15788,6 +15788,15 @@ bool select_unit_induction_exits(
             header.terminator.value->value >= function.values.size()) {
             continue;
         }
+        // Only the loop's exit test: the induction never passes a bound
+        // that the loop leaves at, but it passes one that a test inside the
+        // loop only branches on, as a rotated loop's header may.
+        if (header.terminator.kind != TerminatorKind::ConditionalBranch ||
+            header.terminator.successors.size() != 2 ||
+            !loop.blocks.contains(header.terminator.successors[0].value) ||
+            loop.blocks.contains(header.terminator.successors[1].value)) {
+            continue;
+        }
         const auto condition_id = *header.terminator.value;
         const auto& condition = function.values[condition_id.value];
         if (condition.kind != ValueKind::Binary ||
