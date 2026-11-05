@@ -3,6 +3,7 @@
 #include "target/aarch64/backend.hpp"
 
 #include "common/options.hpp"
+#include "middle/mir_analysis.hpp"
 #include "middle/mir_transform.hpp"
 #include "target/aarch64/abi.hpp"
 #include "target/aarch64/emission.hpp"
@@ -35,7 +36,12 @@ bool manual_location(const std::optional<std::string>& location) {
 // Plans the interface of each function that only direct calls of the group
 // reach, outside the code that may reach it otherwise: an `in` parameter
 // that its body does not read, which travels whole in registers, takes no
-// piece, so its callers pass nothing for it.
+// piece, so its callers pass nothing for it; and the cell of an `out` or
+// `inout` parameter of 32 or 64 bits that the body only copies in and out,
+// and whose channel every caller only copies in just before the call and out
+// just after it, comes back in a register: an `inout` one in the register it
+// arrives in where calls change that register, the others in x0 beside no
+// result, then x1-x7 and x9-x15.
 bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& module,
                              const Subtarget& subtarget, const CompilerOptions& options) {
     if (!options.private_abi || !options.ipa_ra || !options.register_allocation) return false;
@@ -51,6 +57,14 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
                 excluded.insert(value.callee->value);
                 excluded.insert(function.source.value);
             }
+        }
+    }
+    std::unordered_map<std::uint32_t, std::vector<std::size_t>> callers;
+    for (std::size_t index = 0; index < managed.functions.size(); ++index) {
+        for (const auto& value : managed.functions[index].values) {
+            if (value.kind != mir::ValueKind::Call || !value.callee) continue;
+            auto& list = callers[value.callee->value];
+            if (std::find(list.begin(), list.end(), index) == list.end()) list.push_back(index);
         }
     }
     bool changed = false;
@@ -107,6 +121,68 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
         }
         if (std::any_of(unread.begin(), unread.end(), [](bool skipped) { return skipped; })) {
             entity.dynamic_unread = std::move(unread);
+            changed = true;
+        }
+
+        // Returned cells, beside a result in registers.
+        std::unordered_set<std::string> delivered;
+        bool results_in_registers = true;
+        for (const auto& result : layout->results) {
+            for (const auto& piece : result.pieces) {
+                if (result.indirect || piece.location.kind != LocationKind::Register) {
+                    results_in_registers = false;
+                } else {
+                    delivered.insert(piece.location.reg);
+                }
+            }
+        }
+        if (!results_in_registers) continue;
+        const auto& calling = callers[function.source.value];
+        std::vector<std::string> outputs(entity.parameters.size());
+        std::vector<bool> returned(entity.parameters.size());
+        for (std::size_t index = 0; index < entity.parameters.size(); ++index) {
+            const auto& parameter = entity.parameters[index];
+            const auto& type = module.type(parameter.type);
+            const bool inout = parameter.mode == ParameterMode::InOut;
+            const auto& assignment = layout->call.arguments[index];
+            if (parameter.mode == ParameterMode::In || !is_general_scalar(module, parameter.type) ||
+                (type_bits(module, parameter.type) != 32 &&
+                 type_bits(module, parameter.type) != 64) ||
+                type.is_volatile || type.is_atomic ||
+                (inout && (assignment.pieces.size() != 1 ||
+                           assignment.pieces.front().location.kind != LocationKind::Register)) ||
+                !mir::copies_cell_only(function, static_cast<std::uint32_t>(index), inout,
+                                       parameter.type) ||
+                !std::all_of(calling.begin(), calling.end(), [&](std::size_t caller) {
+                    return mir::copies_channels_only(managed.functions[caller],
+                                                     function.source, index, inout,
+                                                     parameter.type);
+                })) {
+                continue;
+            }
+            returned[index] = true;
+            // A register that calls preserve would come back restored.
+            const auto& arrival = assignment.pieces.front().location.reg;
+            if (inout &&
+                std::find(abi->call_clobbers.begin(), abi->call_clobbers.end(), arrival) !=
+                    abi->call_clobbers.end() &&
+                delivered.insert(arrival).second) {
+                outputs[index] = arrival;
+            }
+        }
+        for (std::size_t index = 0; index < outputs.size(); ++index) {
+            if (!returned[index] || !outputs[index].empty()) continue;
+            for (const auto* name : {"x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x9",
+                                     "x10", "x11", "x12", "x13", "x14", "x15"}) {
+                if (delivered.insert(name).second) {
+                    outputs[index] = name;
+                    break;
+                }
+            }
+        }
+        if (std::any_of(outputs.begin(), outputs.end(),
+                        [](const std::string& name) { return !name.empty(); })) {
+            entity.dynamic_outputs = std::move(outputs);
             changed = true;
         }
     }
@@ -323,7 +399,17 @@ public:
                 if (!finalize_frame(function, entity, *abi, own, options, diagnostics)) continue;
             }
             if (summaries && summarized(entity, options.position_independent)) {
-                summary[entity.id.value] = written_registers(function.function, file, own);
+                auto& written = summary[entity.id.value];
+                written = written_registers(function.function, file, own);
+                // A returned cell's register changes even where no copy-out
+                // assigns the cell.
+                for (const auto& name : entity.dynamic_outputs) {
+                    if (const auto unit = name.empty() ? std::nullopt : physical_register(name)) {
+                        written.push_back(*unit);
+                    }
+                }
+                std::sort(written.begin(), written.end());
+                written.erase(std::unique(written.begin(), written.end()), written.end());
             }
             lowered[position] = std::move(function.function);
         }

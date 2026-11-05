@@ -191,13 +191,34 @@ bool planned_unread(const hir::Function& function, std::size_t index) {
     return index < function.dynamic_unread.size() && function.dynamic_unread[index];
 }
 
-void apply_dynamic_plan(const hir::Function& function, SignatureLayout& layout) {
+std::optional<std::string_view> planned_output(const hir::Function& function,
+                                               std::size_t index) {
+    if (index >= function.dynamic_outputs.size() || function.dynamic_outputs[index].empty()) {
+        return std::nullopt;
+    }
+    return std::string_view{function.dynamic_outputs[index]};
+}
+
+bool returns_cells(const hir::Function& function) {
+    return std::any_of(function.dynamic_outputs.begin(), function.dynamic_outputs.end(),
+                       [](const std::string& name) { return !name.empty(); });
+}
+
+void apply_dynamic_plan(const hir::Module& module, const hir::Function& function,
+                        SignatureLayout& layout) {
     for (std::size_t index = 0; index < layout.call.arguments.size(); ++index) {
-        if (!planned_unread(function, index)) continue;
         auto& assignment = layout.call.arguments[index];
-        assignment.pieces.clear();
-        assignment.shadows.clear();
-        assignment.stack_size = 0;
+        const bool returned = planned_output(function, index).has_value() &&
+                              index < function.parameters.size();
+        if (planned_unread(function, index) ||
+            (returned && function.parameters[index].mode == ParameterMode::Out)) {
+            assignment.pieces.clear();
+            assignment.shadows.clear();
+            assignment.stack_size = 0;
+        } else if (returned && assignment.pieces.size() == 1) {
+            assignment.pieces.front().value_bits =
+                static_cast<std::uint16_t>(type_bits(module, function.parameters[index].type));
+        }
     }
 }
 
@@ -209,7 +230,7 @@ std::optional<SignatureLayout> classify_function(const hir::Module& module,
     if (!signature) return std::nullopt;
     auto classified = classify_call(module, subtarget, *signature, abi);
     if (!classified) return std::nullopt;
-    apply_dynamic_plan(function, classified.layout);
+    apply_dynamic_plan(module, function, classified.layout);
     return std::move(classified.layout);
 }
 

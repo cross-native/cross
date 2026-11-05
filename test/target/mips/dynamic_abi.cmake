@@ -100,7 +100,9 @@ expect("-g across" "\n[.]cfi_undefined (1[6-9]|2[0-3])\n" TRUE)
 # other definition may replace changes: forward keeps r across leaf, and
 # around keeps value across hashed, in a register that the callee leaves
 # alone, without saving x19. capped compares with the 9 that every call
-# passes, which capped_sum then does not pass.
+# passes, which capped_sum then does not pass. split and bump return their
+# cells in registers, so neither stores them, and halves and sorted_halves
+# keep no cells in their frames.
 execute_process(COMMAND "${CC}" -S -O2 -fno-eval-calls -target aarch64-none-elf "${SOURCE}"
                         -o "${OUTPUT}/aarch64.s"
     RESULT_VARIABLE status OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr)
@@ -128,3 +130,7 @@ aarch64_body(capped)
 expect("aarch64 capped" "\tcmp w[0-9]+, #9\n" TRUE)
 aarch64_body(capped_sum)
 expect("aarch64 capped_sum" ", #0x9\n" FALSE)
+foreach(name split bump halves sorted_halves)
+    aarch64_body(${name})
+    expect("aarch64 ${name}" "\t(str|ldr) w|\tsub sp" FALSE)
+endforeach()

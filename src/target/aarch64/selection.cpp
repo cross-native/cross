@@ -12,6 +12,8 @@
 #include <algorithm>
 #include <bit>
 #include <limits>
+#include <map>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -247,6 +249,7 @@ public:
         create_slots();
         capture_result_addresses();
         create_registers();
+        prepare_returned_cells();
         find_fused_comparisons();
         find_folds();
         find_compare_chains();
@@ -1309,6 +1312,11 @@ private:
                 folded_.contains(operand.value)) {
                 continue;
             }
+            if (cell_loads_.contains(operand.value) || vanishing_values_.contains(operand.value) ||
+                (loaded.kind == mir::ValueKind::PointerLoad &&
+                 returned_channels_.contains(loaded.operands.front().value))) {
+                continue;
+            }
             extended_loads_.emplace(operand.value, item.id);
             load_extensions_.insert(item.id.value);
         }
@@ -1583,6 +1591,98 @@ private:
         }
     }
 
+    // The channels of the function's returned cells, and its calls'
+    // copy-ins and copy-outs of the cells that their callees return, which
+    // plan_dynamic_interfaces found in these places: each copy-in just
+    // before its call in its block, and each copy-out after it. A returned
+    // cell's register is live where the function returns.
+    void prepare_returned_cells() {
+        returned_channels_.clear();
+        cell_initials_.clear();
+        block_cells_.clear();
+        vanishing_values_.clear();
+        cell_inputs_.clear();
+        cell_definitions_.clear();
+        cell_loads_.clear();
+        cell_outputs_.clear();
+        shared_cells_.clear();
+        const auto& entity = hir_.function(source_->source);
+        for (const auto& name : entity.dynamic_outputs) {
+            if (name.empty()) continue;
+            if (const auto physical = physical_register(name)) {
+                result_.result_registers.push_back(*physical);
+            }
+        }
+        std::unordered_set<std::uint32_t> channels;
+        for (const auto& item : source_->values) {
+            if (item.kind == mir::ValueKind::Parameter &&
+                planned_output(entity, item.parameter_index) &&
+                item.parameter_index < entity.parameters.size()) {
+                const auto& parameter = entity.parameters[item.parameter_index];
+                returned_channels_.emplace(item.id.value, item.parameter_index);
+                if (parameter.mode == ParameterMode::InOut) {
+                    cell_initials_.emplace(item.parameter_index,
+                                           new_register(type_bits(hir_, parameter.type)));
+                }
+            }
+            if (item.kind != mir::ValueKind::Call || !item.callee) continue;
+            const auto& callee = hir_.function(*item.callee);
+            for (std::size_t index = 0; index < item.call_arguments.size(); ++index) {
+                const auto& channel = item.call_arguments[index].cell;
+                if (planned_output(callee, index) && channel) channels.insert(channel->value);
+            }
+        }
+        for (const auto& block : source_->blocks) {
+            std::unordered_map<std::uint32_t, std::uint32_t> copied_in;
+            std::unordered_map<std::uint32_t, std::pair<std::uint32_t, std::size_t>> called;
+            for (const auto id : block.values) {
+                const auto& item = value(id);
+                if (item.kind == mir::ValueKind::Store && item.slot &&
+                    channels.contains(item.slot->value)) {
+                    copied_in[item.slot->value] = id.value;
+                    vanishing_values_.insert(id.value);
+                } else if (item.kind == mir::ValueKind::Load && item.slot &&
+                           channels.contains(item.slot->value)) {
+                    if (const auto found = called.find(item.slot->value); found != called.end()) {
+                        cell_loads_.emplace(id.value, found->second);
+                    }
+                } else if (item.kind == mir::ValueKind::Call && item.callee) {
+                    const auto& callee = hir_.function(*item.callee);
+                    for (std::size_t index = 0; index < item.call_arguments.size(); ++index) {
+                        const auto& channel = item.call_arguments[index].cell;
+                        if (!planned_output(callee, index) || !channel) continue;
+                        if (const auto found = copied_in.find(channel->value);
+                            found != copied_in.end()) {
+                            cell_inputs_.emplace(std::pair{id.value, index},
+                                                 value(mir::ValueId{found->second}).operands.front());
+                            copied_in.erase(found);
+                        }
+                        called[channel->value] = {id.value, index};
+                    }
+                }
+            }
+        }
+        // A call defines the value of its cell's only copy-out itself.
+        std::map<std::pair<std::uint32_t, std::size_t>, std::vector<std::uint32_t>> copies;
+        for (const auto& [load, call] : cell_loads_) copies[call].push_back(load);
+        for (const auto& [call, loads] : copies) {
+            if (loads.size() != 1) {
+                shared_cells_.insert(call);
+                continue;
+            }
+            cell_definitions_.emplace(call, mir::ValueId{loads.front()});
+            cell_loads_.erase(loads.front());
+            vanishing_values_.insert(loads.front());
+        }
+        // Nothing addresses a vanished channel, whose slot stays, elided,
+        // only so that slots keep MIR's numbering.
+        for (const auto slot : channels) {
+            if (slot < result_.function.stack_slots.size()) {
+                result_.function.stack_slots[slot].elided = true;
+            }
+        }
+    }
+
     // --- Blocks ---
 
     void lower_block(const mir::ManagedBlock& block) {
@@ -1602,10 +1702,21 @@ private:
         function.layout.push_back({block.id.value});
         block_ = &function.blocks.back();
         tail_call_ = false;
+        block_cells_.clear();
         for (const auto id : block.values) {
             const auto& item = value(id);
             location_ = item.location;
             site_ = item.inline_site;
+            // A returned cell's copy-in and only copy-out vanish, and its
+            // copy-out names the cell that the block's return delivers.
+            if (vanishing_values_.contains(id.value)) continue;
+            if (item.kind == mir::ValueKind::PointerStore && item.operands.size() == 2) {
+                if (const auto found = returned_channels_.find(item.operands.front().value);
+                    found != returned_channels_.end()) {
+                    block_cells_[found->second] = item.operands[1];
+                    continue;
+                }
+            }
             if (tail_call_) {
                 // A tail transfer leaves the frame; what follows it in MIR
                 // ends the lifetimes of its slots.
@@ -1735,6 +1846,17 @@ private:
         case ValueKind::LifetimeEnd:
         case ValueKind::VoidValue: return;
         case ValueKind::Load: {
+            // The copy-out of a returned cell reads what its call defined.
+            if (const auto found = cell_loads_.find(item.id.value); found != cell_loads_.end()) {
+                const auto output = cell_outputs_.find(found->second);
+                if (output == cell_outputs_.end()) {
+                    diagnostics_.error(item.location,
+                                       "AArch64 copy-out precedes the call that returns its cell");
+                    return;
+                }
+                copy(reg(item.id), output->second);
+                return;
+            }
             const auto bytes = (bits_of(item.id) + 7U) / 8U;
             load(item, reg(item.id), Address::in_slot({item.slot->value}), bytes);
             return;
@@ -1743,6 +1865,12 @@ private:
             store_value(item, item.operands.front(), Address::in_slot({item.slot->value}));
             return;
         case ValueKind::PointerLoad: {
+            // A returned `inout` cell's copy-in reads its initial value.
+            if (const auto found = returned_channels_.find(item.operands.front().value);
+                found != returned_channels_.end()) {
+                copy(reg(item.id), cell_initials_.at(found->second));
+                return;
+            }
             const auto bytes = (bits_of(item.id) + 7U) / 8U;
             load(item, reg(item.id), address_of(item.operands.front(), bytes), bytes);
             return;
@@ -1995,8 +2123,24 @@ private:
             return;
         }
         const auto& assignment = arguments[item.parameter_index];
-        // A parameter that the plan leaves unread arrives nowhere.
-        if (planned_unread(hir_.function(source_->source), item.parameter_index)) return;
+        // A parameter that the plan leaves unread, and an `out` one whose
+        // cell the function returns, arrive nowhere.
+        const auto& entity = hir_.function(source_->source);
+        if (planned_unread(entity, item.parameter_index) ||
+            (planned_output(entity, item.parameter_index) &&
+             item.parameter_index < entity.parameters.size() &&
+             entity.parameters[item.parameter_index].mode == ParameterMode::Out)) {
+            return;
+        }
+        // An `inout` one whose cell the function returns arrives as the
+        // cell's initial value.
+        if (const auto found = cell_initials_.find(item.parameter_index);
+            found != cell_initials_.end()) {
+            const auto& piece = assignment.pieces.front();
+            const auto physical = transport_register(piece.location.reg, item.location);
+            if (physical) capture_into(found->second, *physical);
+            return;
+        }
         if (item.slot) {
             lower_aggregate_parameter(item, assignment, {item.slot->value});
             return;
@@ -4177,7 +4321,7 @@ private:
         for (const auto& argument : item.call_arguments) actual.push_back(argument.type);
         auto classified = classify_call(hir_, subtarget_, *signature, *abi, actual);
         // A direct call places what its callee's plan takes.
-        if (classified && callee) apply_dynamic_plan(*callee, classified.layout);
+        if (classified && callee) apply_dynamic_plan(hir_, *callee, classified.layout);
         if (!classified ||
             classified.layout.call.arguments.size() != item.call_arguments.size()) {
             diagnostics_.error(item.location, "the AArch64 ABI '" + abi->canonical_name +
@@ -4211,7 +4355,19 @@ private:
                 return;
             }
             std::vector<Register> parts;
-            if (argument.value) {
+            // The cell that a callee returns: nothing for an `out` one, the
+            // copy-in's value for an `inout` one.
+            if (callee && planned_output(*callee, index) && index < callee->parameters.size()) {
+                if (callee->parameters[index].mode == ParameterMode::Out) continue;
+                const auto found = cell_inputs_.find({item.id.value, index});
+                if (found == cell_inputs_.end()) {
+                    diagnostics_.error(item.location,
+                                       "AArch64 call of a returned inout cell has no copy-in");
+                    return;
+                }
+                if (!held(found->second)) return;
+                parts = chunks(found->second);
+            } else if (argument.value) {
                 parts = chunks(*argument.value);
                 // A floating value that the ABI splits travels as its bits.
                 if (assignment.pieces.size() != 1 && !is_vector(hir_, argument.type)) {
@@ -4381,6 +4537,20 @@ private:
                 call.constraints.push_back({C::Role::Use, 0, C::Kind::Subset, 0, {}});
             }
         }
+        // The registers of the cells that the callee returns.
+        std::vector<std::pair<std::size_t, Register>> cells;
+        if (callee && returns_cells(*callee)) {
+            for (std::size_t index = 0; index < item.call_arguments.size(); ++index) {
+                const auto name = planned_output(*callee, index);
+                if (!name || index >= callee->parameters.size()) continue;
+                const auto physical = transport_register(std::string{*name}, item.location);
+                if (!physical) return;
+                const auto bits = type_bits(hir_, callee->parameters[index].type);
+                const auto view = gpr(*physical, bits);
+                call.defs.push_back(view);
+                cells.emplace_back(index, view);
+            }
+        }
         const auto [cached, inserted] = call_preservations_.try_emplace(abi->id.value);
         if (inserted) {
             const auto registers = allocation_register_file(subtarget_, options_, *abi);
@@ -4395,6 +4565,18 @@ private:
                 machine::Register::physical_register({static_cast<std::uint32_t>(unit)}, {kept.preserved_bits[unit]}));
         }
         emit(std::move(call));
+        // The only copy-out of a cell takes its register, which other
+        // copy-outs read through a register of their own.
+        for (const auto& [index, view] : cells) {
+            const std::pair key{item.id.value, index};
+            if (const auto found = cell_definitions_.find(key); found != cell_definitions_.end()) {
+                move(reg(found->second), view);
+            } else if (shared_cells_.contains(key)) {
+                const auto output = new_register(view.mode.bits);
+                move(output, view);
+                cell_outputs_.insert_or_assign(key, output);
+            }
+        }
         if (results.empty()) return;
         if (aggregate_result) {
             const auto slot = aggregates_.at(item.id.value);
@@ -4429,6 +4611,33 @@ private:
     }
 
     // --- Terminators ---
+
+    // The final cells that the function returns: what the block's copy-out
+    // stores, or an `inout` cell's initial value where it stores nothing.
+    bool return_cells(const mir::ManagedTerminator& terminator, Instruction& result) {
+        const auto& entity = hir_.function(source_->source);
+        if (!returns_cells(entity)) return true;
+        for (std::size_t index = 0; index < entity.parameters.size(); ++index) {
+            const auto name = planned_output(entity, index);
+            if (!name) continue;
+            std::optional<Register> source;
+            if (const auto found = block_cells_.find(static_cast<std::uint32_t>(index));
+                found != block_cells_.end()) {
+                if (!held(found->second)) return false;
+                source = reg(found->second);
+            } else if (const auto initial = cell_initials_.find(static_cast<std::uint32_t>(index));
+                       initial != cell_initials_.end()) {
+                source = initial->second;
+            }
+            if (!source) continue;
+            const auto physical = transport_register(std::string{*name}, terminator.location);
+            if (!physical) return false;
+            const auto destination = gpr(*physical, source->mode.bits);
+            move(destination, *source);
+            result.uses.push_back(destination);
+        }
+        return true;
+    }
 
     // Returns a record or array value: its pieces in the result registers,
     // or a copy at the addresses the caller passed, which an ABI that
@@ -4601,6 +4810,7 @@ private:
                     result.uses.push_back(destination);
                 }
             }
+            if (!tail_call_ && !return_cells(terminator, result)) return;
             break;
         case mir::TerminatorKind::Branch:
             result.kind = machine::InstructionKind::Branch;
@@ -4676,6 +4886,24 @@ private:
     // those extensions.
     std::unordered_map<std::uint32_t, mir::ValueId> extended_loads_;
     std::unordered_set<std::uint32_t> load_extensions_;
+    // Cells that planned functions return (plan_dynamic_interfaces). In
+    // such a function: the parameter index of each channel value, the
+    // register that receives each `inout` cell's initial value, and the
+    // final cell that the copy-out of the block being lowered stores. In a
+    // caller: the copy-ins and only copy-outs that vanish, the value each
+    // copy-in passes, the only copy-out of a cell, whose value its call
+    // defines, the call and argument that each other copy-out reads, the
+    // value each call defines for such a cell, and the calls whose cells
+    // several copy-outs read.
+    std::unordered_map<std::uint32_t, std::uint32_t> returned_channels_;
+    std::unordered_map<std::uint32_t, Register> cell_initials_;
+    std::unordered_map<std::uint32_t, mir::ValueId> block_cells_;
+    std::unordered_set<std::uint32_t> vanishing_values_;
+    std::map<std::pair<std::uint32_t, std::size_t>, mir::ValueId> cell_inputs_;
+    std::map<std::pair<std::uint32_t, std::size_t>, mir::ValueId> cell_definitions_;
+    std::unordered_map<std::uint32_t, std::pair<std::uint32_t, std::size_t>> cell_loads_;
+    std::map<std::pair<std::uint32_t, std::size_t>, Register> cell_outputs_;
+    std::set<std::pair<std::uint32_t, std::size_t>> shared_cells_;
     // Horizontal reductions by their last operation, tests whether any lane
     // of a vector is nonzero by their test, and the values that those emit.
     std::unordered_map<std::uint32_t, Reduction> reductions_;

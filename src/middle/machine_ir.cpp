@@ -480,6 +480,12 @@ bool verify(const Function& function, Diagnostics& diagnostics) {
                   "dominate every block it reaches");
     }
     std::vector<bool> referenced_virtuals(function.virtual_registers.size());
+    std::vector<bool> referenced_slots(function.stack_slots.size());
+    for (const auto& slot : function.stack_slots) {
+        if (slot.address_home && slot.address_home->value < referenced_slots.size()) {
+            referenced_slots[slot.address_home->value] = true;
+        }
+    }
     const auto mark_virtual = [&](const Register& value) {
         if (value.kind == RegisterKind::Virtual &&
             value.id < referenced_virtuals.size()) {
@@ -497,6 +503,10 @@ bool verify(const Function& function, Diagnostics& diagnostics) {
                 if (const auto* reg =
                         std::get_if<RegisterOperand>(&operand)) {
                     mark_virtual(reg->value);
+                } else if (const auto* stack =
+                               std::get_if<StackSlotOperand>(&operand);
+                           stack && stack->slot.value < referenced_slots.size()) {
+                    referenced_slots[stack->slot.value] = true;
                 }
             }
         }
@@ -547,13 +557,18 @@ bool verify(const Function& function, Diagnostics& diagnostics) {
             slot.spill_for &&
             slot.spill_for->value < referenced_virtuals.size() &&
             !referenced_virtuals[slot.spill_for->value];
+        // A local that nothing addresses may stay only to keep the
+        // numbering of the slots.
+        const bool unused_local = slot.kind == StackSlotKind::Local &&
+                                  !slot.spill_for && !referenced_slots[index];
         if (slot.elided &&
-            ((!assigned_spill && !rematerialized_spill && !unused_spill) ||
+            ((!assigned_spill && !rematerialized_spill && !unused_spill &&
+              !unused_local) ||
              slot.frame_offset)) {
             ok = fail(diagnostics, slot.location,
                       "machine stack slot may be elided only for an assigned "
-                      "or rematerialized virtual register, or one removed "
-                      "from Machine IR");
+                      "or rematerialized virtual register, one removed "
+                      "from Machine IR, or a local that nothing addresses");
         }
         if (function.frame.finalized && !slot.elided &&
             !slot.frame_offset.has_value()) {

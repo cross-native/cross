@@ -880,8 +880,14 @@ keeps the registers that the function's compiled body leaves unchanged. With
 `-fprivate-abi` too, a function that only direct calls of the compilation
 group reach takes nothing for an `in` parameter that its body does not read,
 and reads, instead of a parameter, a small integer constant that every call
-passes it; its other parameters, its result, and its preserved registers
-follow its ABI.
+passes it. It returns the 32- or 64-bit integer or pointer cell of an `out`
+or `inout` parameter in a register rather than its channel when its body and
+every caller only copy the cell in and out around the call: an `inout` cell
+arrives where its channel's address would, and leaves there when calls
+change that register; the others leave in `x0` beside no result, then
+`x1`–`x7` and `x9`–`x15`, and such an `out` parameter takes no register.
+Its other parameters, its result, and its preserved registers follow its
+ABI.
 
 `aapcs64` passes arguments in `x0`–`x7` and `v0`–`v7`, unnamed ones as named
 ones, and returns results in the registers that the same value would take as

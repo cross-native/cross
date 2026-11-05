@@ -39,10 +39,20 @@ namespace cross::aarch64 {
 // its callers then do not pass (plan_dynamic_interfaces).
 [[nodiscard]] bool planned_unread(const hir::Function& function, std::size_t index);
 
+// The register in which a planned function returns the final cell of its
+// `out` or `inout` parameter `index` instead of storing it through the
+// channel (plan_dynamic_interfaces).
+[[nodiscard]] std::optional<std::string_view> planned_output(const hir::Function& function,
+                                                             std::size_t index);
+[[nodiscard]] bool returns_cells(const hir::Function& function);
+
 // Overlays the plan of a dynamic function on a classification of its
-// interface: a parameter it does not read takes no piece. Its definition and
-// its direct calls apply the same plan.
-void apply_dynamic_plan(const hir::Function& function, SignatureLayout& layout);
+// interface: a parameter it does not read, and an `out` parameter whose cell
+// it returns, take no piece, and an `inout` one whose cell it returns takes
+// its initial value where it would take the channel's address. Its
+// definition and its direct calls apply the same plan.
+void apply_dynamic_plan(const hir::Module& module, const hir::Function& function,
+                        SignatureLayout& layout);
 
 // The interface of a function definition under `abi`, with its plan.
 [[nodiscard]] std::optional<SignatureLayout> classify_function(

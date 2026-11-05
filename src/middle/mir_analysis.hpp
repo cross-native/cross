@@ -26,6 +26,20 @@ bool may_trap_floating(const ManagedValue& value,
                        const hir::Module& hir_module,
                        const floating::Environment& environment);
 
+// Whether a body touches the channel of its `out` or `inout` parameter
+// `index`, of cell `type`, only to copy the cell in, before any copy-out in
+// the same block, and out once at most in each block that returns, so that
+// its returns may deliver the final cell in a register instead.
+bool copies_cell_only(const ManagedFunction& function, std::uint32_t index,
+                      bool inout, hir::TypeId type);
+// Whether the calls of `callee` in `function` pass, as their argument
+// `index`, channels that only such calls use and that the caller only copies
+// in just before a call, in its block, for an `inout` parameter, and copies
+// out after it in that block, before any other access. Copies of one call
+// may sit between two others that share its channel.
+bool copies_channels_only(const ManagedFunction& function, hir::FunctionId callee,
+                          std::size_t index, bool inout, hir::TypeId type);
+
 // The bytes an ordinary load or store accesses: a base, a constant byte
 // displacement, at most one scaled variable index, and a size. Slot and
 // object bases are distinct storage; a value base is any other pointer.

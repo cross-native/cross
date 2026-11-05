@@ -8,6 +8,8 @@
 #include <bit>
 #include <limits>
 #include <utility>
+#include <unordered_set>
+#include <unordered_map>
 
 namespace cross::mir {
 
@@ -569,6 +571,144 @@ void FunctionAnalysisManager::invalidate(PreservedAnalyses preserved) {
         loops_.reset();
         dominators_.reset();
     }
+}
+
+// Whether a body touches the channel of its `out` or `inout` parameter
+// `index` only to copy the cell in, before any copy-out in the same block,
+// and out once at most in each block that returns, so that its returns may
+// deliver the final cell in a register instead.
+bool copies_cell_only(const mir::ManagedFunction& function, std::uint32_t index,
+                      bool inout, hir::TypeId type) {
+    std::optional<mir::ValueId> channel;
+    for (const auto& block : function.blocks) {
+        for (const auto id : block.values) {
+            const auto& value = function.values[id.value];
+            if (value.kind != mir::ValueKind::Parameter || value.parameter_index != index) {
+                continue;
+            }
+            if (channel || value.parameter_byte_offset || value.parameter_address ||
+                value.parameter_memory || value.slot || value.parameter_fields ||
+                value.parameter_unused) {
+                return false;
+            }
+            channel = id;
+        }
+    }
+    // Without a channel the body leaves an `out` cell unassigned, which
+    // any word may carry back; an `inout` one would need its initial word.
+    if (!channel) return !inout;
+    const auto is_channel = [&](mir::ValueId operand) { return operand == *channel; };
+    for (const auto& block : function.blocks) {
+        const bool returns = block.terminator.kind == mir::TerminatorKind::Return;
+        bool stored = false;
+        if (block.terminator.value && is_channel(*block.terminator.value)) return false;
+        for (const auto id : block.values) {
+            const auto& value = function.values[id.value];
+            if (id == *channel) continue;
+            const auto copy = (value.kind == mir::ValueKind::PointerStore ||
+                               value.kind == mir::ValueKind::PointerLoad) &&
+                !value.operands.empty() && is_channel(value.operands.front()) &&
+                !value.is_volatile_access;
+            if (copy && value.kind == mir::ValueKind::PointerStore) {
+                if (!returns || stored || value.operands.size() != 2 ||
+                    is_channel(value.operands[1]) ||
+                    function.values[value.operands[1].value].type != type) {
+                    return false;
+                }
+                stored = true;
+                continue;
+            }
+            if (copy) {
+                if (!inout || stored || value.operands.size() != 1 || value.type != type) {
+                    return false;
+                }
+                continue;
+            }
+            if (std::any_of(value.operands.begin(), value.operands.end(), is_channel) ||
+                std::any_of(value.incoming.begin(), value.incoming.end(),
+                            [&](const mir::PhiIncoming& incoming) {
+                                return is_channel(incoming.value);
+                            }) ||
+                std::any_of(value.call_arguments.begin(), value.call_arguments.end(),
+                            [&](const mir::CallArgument& argument) {
+                                return argument.value && is_channel(*argument.value);
+                            })) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+// Whether the calls of `callee` in `function` pass, as their argument
+// `index`, channels that only such calls use and that the caller only
+// copies in just before a call, in its block, for an `inout` parameter,
+// and copies out after it in that block, before any other access. Copies of
+// one call may sit between two others that share its channel.
+bool copies_channels_only(const mir::ManagedFunction& function, hir::FunctionId callee,
+                          std::size_t index, bool inout, hir::TypeId type) {
+    std::unordered_set<std::uint32_t> channels;
+    for (const auto& block : function.blocks) {
+        for (const auto id : block.values) {
+            const auto& call = function.values[id.value];
+            if (call.kind != mir::ValueKind::Call || call.callee != callee) continue;
+            if (index >= call.call_arguments.size() || !call.call_arguments[index].cell ||
+                call.call_arguments[index].cell->value >= function.slots.size()) {
+                return false;
+            }
+            const auto& slot = function.slots[call.call_arguments[index].cell->value];
+            if (slot.type != type || slot.is_volatile || slot.physical_location ||
+                slot.live_on_return || slot.result) {
+                return false;
+            }
+            channels.insert(call.call_arguments[index].cell->value);
+        }
+    }
+    enum class Last { None, CopyIn, Call };
+    for (const auto& block : function.blocks) {
+        std::unordered_map<std::uint32_t, Last> last;
+        for (const auto id : block.values) {
+            const auto& value = function.values[id.value];
+            for (std::size_t argument = 0; argument < value.call_arguments.size(); ++argument) {
+                const auto& cell = value.call_arguments[argument].cell;
+                if (!cell || !channels.contains(cell->value)) continue;
+                auto& state = last[cell->value];
+                if (value.kind != mir::ValueKind::Call || value.callee != callee ||
+                    argument != index || (state == Last::CopyIn) != inout) {
+                    return false;
+                }
+                state = Last::Call;
+            }
+            if (!value.slot || !channels.contains(value.slot->value)) continue;
+            auto& state = last[value.slot->value];
+            switch (value.kind) {
+            case mir::ValueKind::LifetimeStart:
+            case mir::ValueKind::LifetimeEnd:
+                break;
+            case mir::ValueKind::Store:
+                if (!inout || state == Last::CopyIn || value.is_volatile_access ||
+                    value.bit_field_region || value.operands.size() != 1 ||
+                    function.values[value.operands.front().value].type != type) {
+                    return false;
+                }
+                state = Last::CopyIn;
+                break;
+            case mir::ValueKind::Load:
+                if (state != Last::Call || value.is_volatile_access || value.bit_field_region ||
+                    value.partial_update_read || value.type != type) {
+                    return false;
+                }
+                break;
+            default:
+                return false;
+            }
+        }
+        if (std::any_of(last.begin(), last.end(),
+                        [](const auto& entry) { return entry.second == Last::CopyIn; })) {
+            return false;
+        }
+    }
+    return true;
 }
 
 } // namespace cross::mir
