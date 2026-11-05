@@ -4790,8 +4790,9 @@ private:
                 // hidden-result, and count registers (besides emitter
                 // scratches): first every multi-step placement in order,
                 // then one parallel copy of the single-register arguments,
-                // and the call reads its target register last. So a source
-                // of an argument avoids the registers that multi-step
+                // then the frame addresses that travel in registers, and
+                // the call reads its target register last. So a source of
+                // an argument avoids the registers that multi-step
                 // placements write, and the target register avoids them all.
                 const auto site = classify_call_site(hir_, subtarget_,
                                                      options_, instruction);
@@ -4845,6 +4846,15 @@ private:
                             ? std::get_if<machine::RegisterOperand>(
                                   &instruction.operands[operands.first])
                             : nullptr;
+                        if (operands.first < instruction.operands.size() &&
+                            std::holds_alternative<machine::StackSlotOperand>(
+                                instruction.operands[operands.first])) {
+                            for (const auto& piece : assignment.pieces) {
+                                add(copied, piece);
+                            }
+                            single.push_back(std::nullopt);
+                            continue;
+                        }
                         const auto type = instruction.call_argument_types[index];
                         const bool simple = operand &&
                             !is_aggregate(hir_, type) &&
@@ -18847,19 +18857,43 @@ private:
         }
     }
 
+    // Whether a frame address arrives in its carrier as computed: a word
+    // address the frame base gives is sign-canonical already.
+    bool canonical_address(const ValuePiece& piece) const {
+        return !subtarget_.has_feature(Feature::Mips3) ||
+            piece.extension == AbiExtensionKind::None ||
+            piece.carrier_bits >= 64 ||
+            (!wide_addresses_ && piece.extension == AbiExtensionKind::Sign &&
+             piece.carrier_bits == 32);
+    }
+
+    // Whether place_pointer_piece places `piece` with one instruction.
+    bool single_address_instruction(const machine::Function& function,
+                                    const machine::StackSlotOperand& source,
+                                    const ValuePiece& piece,
+                                    SourceLocation location) {
+        const auto offset = slot_offset(function, source.slot, location) +
+                            source.offset;
+        return piece.location.kind == LocationKind::Register &&
+            canonical_address(piece) && offset >= -32768 && offset <= 32767;
+    }
+
     void place_pointer_piece(const machine::Function& function,
                              const machine::StackSlotOperand& source,
                              const ValuePiece& piece,
                              SourceLocation location) {
         const auto offset = slot_offset(function, source.slot, location) +
                             source.offset;
+        // A register piece receives the address directly.
+        const bool direct = piece.location.kind == LocationKind::Register;
+        const std::string target = direct ? piece.location.reg : "at";
         instruction(address_add_immediate(),
-                    "$at," + reg_name(frame_base()) + "," +
+                    reg_name(target) + "," + reg_name(frame_base()) + "," +
                         std::to_string(offset));
-        apply_abi_register_extension("at", piece);
-        if (piece.location.kind == LocationKind::Register) {
-            instruction("move", reg_name(piece.location.reg) + ",$at");
-        } else {
+        if (!canonical_address(piece)) {
+            apply_abi_register_extension(target, piece);
+        }
+        if (!direct) {
             instruction(address_store(),
                         "$at," + memory(static_cast<std::int64_t>(
                                             piece.location.stack_offset),
@@ -19752,6 +19786,10 @@ private:
         // then form one parallel copy, whose last move may fill the call's
         // delay slot.
         auto moves = call_register_moves(function, call, signature->layout);
+        // Frame addresses in registers read only the frame base, so they
+        // follow the copy, and the last may wait in the delay slot.
+        std::vector<std::pair<const machine::StackSlotOperand*, const ValuePiece*>>
+            addresses;
         for (std::size_t index = 0;
              index < signature->layout.call.arguments.size(); ++index) {
             if (memory_argument(call, index)) continue;
@@ -19781,8 +19819,12 @@ private:
             if (const auto* cell =
                     std::get_if<machine::StackSlotOperand>(&operand)) {
                 for (const auto& piece : assignment.pieces) {
-                    place_pointer_piece(function, *cell, piece,
-                                        call.location);
+                    if (piece.location.kind == LocationKind::Register) {
+                        addresses.push_back({cell, &piece});
+                    } else {
+                        place_pointer_piece(function, *cell, piece,
+                                            call.location);
+                    }
                 }
                 continue;
             }
@@ -19837,12 +19879,30 @@ private:
             }
         }
         auto steps = argument_copy_steps(function, std::move(moves));
+        // A move waits in the delay slot only if no frame address placed
+        // after the copy overwrites its source.
         const bool delayed_argument =
-            delays_argument(function, steps, signature->layout, tail);
+            delays_argument(function, steps, signature->layout, tail) &&
+            std::none_of(addresses.begin(), addresses.end(),
+                         [&](const auto& address) {
+                             return address.second->location.reg ==
+                                 argument_location(function, steps.back().move);
+                         });
         if (spare && delayed_argument) emit_delay_slot(function, *spare);
         for (std::size_t index = 0;
              index + (delayed_argument ? 1U : 0U) < steps.size(); ++index) {
             emit_argument_step(function, steps[index], call.location);
+        }
+        const bool delayed_address =
+            !tail && !delayed_argument && !spare && options_.schedule_insns2 &&
+            signature->layout.call.implicit_register_values.empty() &&
+            !addresses.empty() &&
+            single_address_instruction(function, *addresses.back().first,
+                                       *addresses.back().second, call.location);
+        for (std::size_t index = 0;
+             index + (delayed_address ? 1U : 0U) < addresses.size(); ++index) {
+            place_pointer_piece(function, *addresses[index].first,
+                                *addresses[index].second, call.location);
         }
         for (const auto& hidden :
              signature->layout.call.implicit_register_values) {
@@ -19947,6 +20007,9 @@ private:
             emit_argument_step(function, steps.back(), call.location);
         } else if (spare) {
             emit_delay_slot(function, *spare);
+        } else if (delayed_address) {
+            place_pointer_piece(function, *addresses.back().first,
+                                *addresses.back().second, call.location);
         } else {
             instruction("nop");
         }

@@ -89,6 +89,14 @@ global u64 wide_input = 0xfedcba9876543210u64;
     low = value & 0xffffu32;
 }
 
+// The channels of high and low are frame addresses.
+[[noinline]] static u32 halves(in u32 value) {
+    u32 high;
+    u32 low;
+    split(value, high, low);
+    return high * 3u32 + low;
+}
+
 [[noinline]] static u32 depth(in u32 n) {
     if (n == 0u32) {
         return 0u32;
@@ -187,6 +195,9 @@ global i32 test_entry() {
     }
     if (twice(c) != c * 2u32 + 1u32 || twice_pointer(c) != c * 2u32 + 1u32) {
         return 14;
+    }
+    if (halves(b) != (b >> 16) * 3u32 + (b & 0xffffu32)) {
+        return 15;
     }
     return 0;
 }
