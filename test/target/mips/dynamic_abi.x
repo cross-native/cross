@@ -1,0 +1,190 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// Private functions receive their parameters where their bodies read them
+// (the dynamic ABI): across calls that change every register their ABI does
+// not preserve, as arguments of other private calls, and as results, and
+// pass words sign-extended. test_entry returns zero when every result
+// matches, or the number of the first check that fails.
+
+global u32 inputs[8] = {
+    0x12345678u32, 0x9abcdef0u32, 7u32, 0x80000001u32,
+    0xfffffff0u32, 3u32, 0x7fffffffu32, 41u32,
+};
+global u64 wide_input = 0xfedcba9876543210u64;
+
+// A registered callee: calls to it change every unpreserved register.
+[[noinline]] global u32 opaque(in u32 value) {
+    return (value ^ 0x5au32) * 3u32;
+}
+
+[[noinline]] static u32 across(in u32 a, in u32 b, in u32 c) {
+    u32 x = opaque(a);
+    u32 y = opaque(x + b);
+    return x + y + a * 3u32 + b + c;
+}
+
+// Many values stay live across calls that change s-registers unsaved.
+[[noinline]] static u32 crowded(in u32 v) {
+    u32 k0 = v * 3u32;
+    u32 k1 = v ^ 0x1111u32;
+    u32 k2 = v + 0x2222u32;
+    u32 k3 = v >> 3;
+    u32 k4 = v * 7u32;
+    u32 k5 = v - 9u32;
+    u32 k6 = v | 0x40u32;
+    u32 k7 = v * v;
+    u32 first = across(k0, k1, k2);
+    u32 second = across(k3, k4, k5);
+    return first + second + k0 + k1 + k2 + k3 + k4 + k5 + k6 + k7;
+}
+
+[[noinline]] static u32 leaf(in u32 x, in u32 y) {
+    return x * 7u32 - y;
+}
+
+// q and p go on to leaf, r after it.
+[[noinline]] static u32 forward(in u32 p, in u32 q, in u32 r) {
+    return leaf(q, p) + r;
+}
+
+[[noinline]] static u32 pick(in u32 a, in u32 b, in bool first) {
+    if (first) {
+        return a;
+    }
+    return b;
+}
+
+[[noinline]] static u32 ignore(in u32 unused, in u32 value) {
+    return value + 1u32;
+}
+
+[[noinline]] static u32 many(in u32 a, in u32 b, in u32 c, in u32 d, in u32 e,
+                             in u32 f, in u32 g, in u32 h, in u32 i, in u32 j) {
+    return a + b * 2u32 + c * 3u32 + d * 4u32 + e * 5u32 + f * 6u32 +
+           g * 7u32 + h * 8u32 + i * 9u32 + j * 10u32;
+}
+
+// Words that 64-bit arithmetic produces travel sign-extended both ways.
+[[noinline]] static u64 widen(in u32 word, in i32 signed_word) {
+    return (u64)word + (u64)(i64)signed_word;
+}
+
+[[noinline]] static u32 low_word(in u64 value) {
+    return (u32)(value >> 4);
+}
+
+[[noinline]] static i16 narrow(in i8 small, in u16 half, in u64 wide) {
+    return (i16)((i32)small * 3 + (i32)half - (i32)(wide & 0xffu64));
+}
+
+[[noinline]] static f32 mixed(in f32 x, in u32 n, in f32 y, in u32 m) {
+    return x * (f32)n + y - (f32)m;
+}
+
+[[noinline]] static void split(in u32 value, out u32 high, out u32 low) {
+    high = value >> 16;
+    low = value & 0xffffu32;
+}
+
+[[noinline]] static u32 depth(in u32 n) {
+    if (n == 0u32) {
+        return 0u32;
+    }
+    return 2u32 + depth(n - 1u32);
+}
+
+// A planned function that calls planned functions and recursion.
+[[noinline]] static u32 chain(in u32 a, in u32 b) {
+    u32 x = across(a, b, a ^ b);
+    u32 y = depth(b & 7u32);
+    return x + y + opaque(a) + b;
+}
+
+[[noinline]] static u32 twice(in u32 value) {
+    return value * 2u32 + 1u32;
+}
+
+global u32 (*twice_pointer)(in u32) = twice;
+
+global i32 test_entry() {
+    u32 a = inputs[0];
+    u32 b = inputs[1];
+    u32 c = inputs[2];
+    u32 d = inputs[3];
+    if (across(a, b, c) !=
+        ((a ^ 0x5au32) * 3u32) +
+            (((((a ^ 0x5au32) * 3u32) + b) ^ 0x5au32) * 3u32) + a * 3u32 + b + c) {
+        return 1;
+    }
+    u32 v = inputs[7];
+    u32 expected = 0u32;
+    {
+        u32 k0 = v * 3u32;
+        u32 k1 = v ^ 0x1111u32;
+        u32 k2 = v + 0x2222u32;
+        u32 k3 = v >> 3;
+        u32 k4 = v * 7u32;
+        u32 k5 = v - 9u32;
+        u32 k6 = v | 0x40u32;
+        u32 k7 = v * v;
+        u32 x0 = (k0 ^ 0x5au32) * 3u32;
+        u32 y0 = ((x0 + k1) ^ 0x5au32) * 3u32;
+        u32 x1 = (k3 ^ 0x5au32) * 3u32;
+        u32 y1 = ((x1 + k4) ^ 0x5au32) * 3u32;
+        expected = x0 + y0 + k0 * 3u32 + k1 + k2 + x1 + y1 + k3 * 3u32 + k4 + k5 +
+                   k0 + k1 + k2 + k3 + k4 + k5 + k6 + k7;
+    }
+    if (crowded(v) != expected) {
+        return 2;
+    }
+    if (forward(a, b, c) != b * 7u32 - a + c) {
+        return 3;
+    }
+    if (pick(a, b, c == 7u32) != a || pick(a, b, c != 7u32) != b) {
+        return 4;
+    }
+    if (ignore(a, b) != b + 1u32) {
+        return 5;
+    }
+    if (many(1u32, 2u32, 3u32, 4u32, 5u32, 6u32, 7u32, 8u32, 9u32, a) !=
+        1u32 + 4u32 + 9u32 + 16u32 + 25u32 + 36u32 + 49u32 + 64u32 + 81u32 + a * 10u32) {
+        return 6;
+    }
+    u64 wide = wide_input;
+    u32 word = (u32)(wide >> 8);
+    i32 signed_word = (i32)(wide >> 20);
+    if (widen(word, signed_word) != (u64)word + (u64)(i64)signed_word) {
+        return 7;
+    }
+    if (widen(d, (i32)d) != 0x80000001u64 + 0xffffffff80000001u64) {
+        return 8;
+    }
+    u32 low = low_word(wide);
+    if ((u64)low != ((wide >> 4) & 0xffffffffu64) || (i64)(i32)low != (i64)(i32)(u32)(wide >> 4)) {
+        return 9;
+    }
+    if (narrow((i8)inputs[4], (u16)inputs[1], wide) !=
+        (i16)((i32)(i8)inputs[4] * 3 + (i32)(u16)inputs[1] - (i32)(wide & 0xffu64))) {
+        return 10;
+    }
+    if (mixed(1.5f32, c, 2.25f32, inputs[5]) != 1.5f32 * (f32)c + 2.25f32 - (f32)inputs[5]) {
+        return 11;
+    }
+    u32 high = 0u32;
+    u32 rest = 0u32;
+    split(a, high, rest);
+    if (high != a >> 16 || rest != (a & 0xffffu32)) {
+        return 12;
+    }
+    u32 chained = chain(d, inputs[6]);
+    u32 chained_expected = across(d, inputs[6], d ^ inputs[6]) + 2u32 * (inputs[6] & 7u32) +
+                           opaque(d) + inputs[6];
+    if (chained != chained_expected) {
+        return 13;
+    }
+    if (twice(c) != c * 2u32 + 1u32 || twice_pointer(c) != c * 2u32 + 1u32) {
+        return 14;
+    }
+    return 0;
+}

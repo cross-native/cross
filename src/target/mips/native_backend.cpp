@@ -725,6 +725,70 @@ bool binds_variadic_kind(const hir::Function& entity, const AbiEntry& abi,
                        });
 }
 
+// A planned dynamic function (plan_dynamic_interfaces) receives the
+// parameters its base layout passes whole in one register in its planned
+// registers, and passes words in their MIPS III form: the 32-bit integers
+// and pointers among its parameters and its result arrive sign-extended,
+// as o32 passes them, so neither side extends them again. Its definition
+// and every direct call apply the same plan.
+void apply_dynamic_plan(const hir::Module& module, const hir::Function& entity,
+                        SignatureLayout& layout) {
+    if (!entity.dynamic_registers) return;
+    const auto canonical = [&](ValuePiece& piece, hir::TypeId type) {
+        const auto kind = module.type(type).kind;
+        if ((kind == hir::Type::Kind::Pointer ||
+             (kind == hir::Type::Kind::Builtin && !is_floating(module, type))) &&
+            piece.location.kind == LocationKind::Register && gpr_id(piece.location.reg) &&
+            piece.value_bits == 32 && piece.value_bit_offset == 0 &&
+            piece.carrier_bits == 64 && piece.extension == AbiExtensionKind::None &&
+            piece.promotion == AbiExtensionKind::None) {
+            piece.carrier_bits = 32;
+            piece.extension = AbiExtensionKind::Sign;
+        }
+    };
+    const auto& planned = *entity.dynamic_registers;
+    for (std::size_t index = 0;
+         index < layout.call.arguments.size() && index < entity.parameters.size(); ++index) {
+        auto& assignment = layout.call.arguments[index];
+        if (assignment.pieces.size() != 1 || !assignment.shadows.empty() ||
+            assignment.indirect ||
+            assignment.pieces.front().location.kind != LocationKind::Register) {
+            continue;
+        }
+        auto& piece = assignment.pieces.front();
+        if (index < planned.size() && !planned[index].empty()) {
+            piece.location.reg = planned[index];
+        }
+        // An out or inout parameter passes the address of its cell.
+        if (entity.parameters[index].mode == ParameterMode::In) {
+            canonical(piece, entity.parameters[index].type);
+        }
+    }
+    for (auto& result : layout.results) {
+        if (!result.indirect && result.pieces.size() == 1) {
+            canonical(result.pieces.front(), entity.result_type);
+        }
+    }
+}
+
+// A planned function preserves only the stack and frame pointers, which a
+// caller's frame may need; it changes any other register, and its callers,
+// all direct, keep across a call only what the callee's exact summary leaves
+// them (doc/spec.md: only values live across an edge are preserved).
+bool keeps_preserved(std::string_view name) {
+    return name == "sp" || name == "fp";
+}
+
+void unpreserve_planned(const hir::Function& entity, native::CallPreservation& own) {
+    if (!entity.dynamic_registers) return;
+    for (std::size_t unit = 0; unit < own.preserved_bits.size(); ++unit) {
+        const auto name = unit < fpr_physical_base
+            ? gpr_name({static_cast<std::uint32_t>(unit)})
+            : fpr_name({static_cast<std::uint32_t>(unit)});
+        if (!keeps_preserved(name)) own.preserved_bits[unit] = 0;
+    }
+}
+
 std::optional<SignatureLayout> classify_managed_interface(
     const hir::Module& module, const hir::Function& entity,
     const Subtarget& subtarget, const AbiEntry& abi) {
@@ -746,6 +810,7 @@ std::optional<SignatureLayout> classify_managed_interface(
                                       subtarget.enabled_features())
         : classify_signature(abi, arguments, results, subtarget.enabled_features());
     if (!classified) return std::nullopt;
+    apply_dynamic_plan(module, entity, classified.layout);
     return std::move(classified.layout);
 }
 
@@ -922,6 +987,9 @@ classify_call_site(const hir::Module& module, const Subtarget& subtarget,
     auto classified = classify_signature_layout(
         module, subtarget, *signature, *abi, call.call_argument_types);
     if (!classified) return std::nullopt;
+    if (call.direct_callee) {
+        apply_dynamic_plan(module, module.function(*call.direct_callee), classified.layout);
+    }
     return std::pair{abi, std::move(classified.layout)};
 }
 
@@ -3168,6 +3236,20 @@ private:
                         : private_clobbers_.end();
                 if (exact != private_clobbers_.end()) {
                     append_physical_clobbers(exact->second);
+                } else if (entity && entity->dynamic_registers) {
+                    // A planned callee keeps only the stack and frame
+                    // pointers.
+                    std::vector<std::string> everything;
+                    for (const auto& names : {std::span<const std::string_view>(gpr_names),
+                                              std::span<const std::string_view>(fpr_names)}) {
+                        for (const auto name : names) {
+                            if (name != "zero" && name != "k0" && name != "k1" &&
+                                !keeps_preserved(name)) {
+                                everything.emplace_back(name);
+                            }
+                        }
+                    }
+                    append_clobbers(everything);
                 } else {
                     append_clobbers(abi->call_clobbers);
                 }
@@ -3191,7 +3273,7 @@ private:
                         abi_value_for(hir_, callee.result_type,
                                       subtarget_.target(), *abi));
                 }
-                const auto classified =
+                auto classified =
                     callee.variadic
                         ? classify_variadic_signature(
                               *abi, arguments, results,
@@ -3199,6 +3281,10 @@ private:
                               subtarget_.enabled_features())
                         : classify_signature(*abi, arguments, results,
                                              subtarget_.enabled_features());
+                // Placing an argument writes its planned register.
+                if (classified && entity) {
+                    apply_dynamic_plan(hir_, *entity, classified.layout);
+                }
                 if (classified) {
                     const auto append_pieces = [&](const auto& pieces) {
                         for (const auto& piece : pieces) {
@@ -3227,10 +3313,18 @@ private:
             const auto* abi = entity
                 ? managed_abi_model(hir_, *entity, subtarget_, options_)
                 : abi_model(callee.abi);
-            const auto preserved_bits = abi
+            auto preserved_bits = abi
                 ? preserved_integer_bits(*abi, register_bits) : register_bits;
+            // A planned callee keeps the GPRs outside its summary only as
+            // far as its own callees keep them.
+            const auto kept = entity && entity->dynamic_registers
+                ? private_kept_bits_.find(entity->id.value) : private_kept_bits_.end();
+            const bool planned_kept =
+                kept != private_kept_bits_.end() && kept->second < preserved_bits;
+            if (planned_kept) preserved_bits = kept->second;
             if (preserved_bits < register_bits) {
                 for (std::uint32_t id = 1; id < fpr_physical_base; ++id) {
+                    if (planned_kept && keeps_preserved(gpr_name({id}))) continue;
                     if (std::none_of(result.clobbers.begin(), result.clobbers.end(),
                                      [&](const machine::Register& clobber) {
                                          return clobber.id == id;
@@ -5293,6 +5387,7 @@ private:
         const auto file = register_file(function);
         auto own = native::call_preservation(file, subtarget_.target(),
             *abi_model(function.abi), pic_ != PicModel::None, physical_register_id);
+        unpreserve_planned(hir_.function(function.source), own);
         // The frame lowering preserves the stack pointer, and the frame
         // pointer unless $fp is free to hold values.
         own.preserved_bits[29] = 0;
@@ -5374,6 +5469,7 @@ private:
         const auto* function_abi = managed_abi_model(hir_, entity, subtarget_, options_);
         const auto function_clobbers = [&](std::string_view name) {
             return (function_abi && abi_clobbers(*function_abi, name, pic_ != PicModel::None)) ||
+                (entity.dynamic_registers && !keeps_preserved(name)) ||
                 std::find(entity.clobbers.begin(), entity.clobbers.end(), name) != entity.clobbers.end();
         };
         native::AllocationPolicy policy;
@@ -13503,6 +13599,23 @@ private:
                   });
         private_clobbers_.insert_or_assign(entity.id.value,
                                             std::move(summary));
+
+        // A planned function keeps the GPRs it does not change only as far
+        // as its callees do: an o32 callee keeps their low words.
+        std::uint16_t kept = subtarget_.has_feature(Feature::Mips3) ? 64U : 32U;
+        if (entity.dynamic_registers) {
+            for (const auto& block : function.blocks) {
+                for (const auto& instruction : block.instructions) {
+                    for (const auto& view : instruction.call_preserved_views) {
+                        if (view.id < fpr_physical_base && !keeps_preserved(gpr_name({view.id})) &&
+                            !preserved.contains(view.id)) {
+                            kept = std::min(kept, view.mode.bits);
+                        }
+                    }
+                }
+            }
+        }
+        private_kept_bits_.insert_or_assign(entity.id.value, kept);
     }
 
     void color_home_slots(machine::Function& function) const {
@@ -13580,6 +13693,7 @@ private:
             }
         }
         auto own = native::call_preservation(file, subtarget_.target(), *abi_model(function.abi), pic_ != PicModel::None, physical_register_id);
+        unpreserve_planned(entity, own);
         own.preserved_bits[29] = 0;
         if (!frame_pointer_free(function)) own.preserved_bits[30] = 0;
         for (const auto& name : entity.clobbers) if (auto id = physical_register_id(name)) own.preserved_bits[id->value] = 0;
@@ -13713,6 +13827,9 @@ private:
     std::unordered_map<std::uint32_t,
                        std::vector<machine::PhysicalRegisterId>>
         private_clobbers_;
+    // The bits of the GPRs outside its summary that a private function
+    // keeps (record_private_clobbers).
+    std::unordered_map<std::uint32_t, std::uint16_t> private_kept_bits_;
     // The function is naked: frameless, spill-free allocation over its
     // declared registers, and hard-bound objects live in their registers.
     bool naked_{};
@@ -16186,8 +16303,10 @@ private:
             }
             return ActiveSignature{abi, std::move(*layout)};
         }
-        return classify_interface(signature, abi, location, actual_types,
-                                  definition);
+        auto active = classify_interface(signature, abi, location, actual_types,
+                                         definition);
+        if (active) apply_dynamic_plan(hir_, entity, active->layout);
+        return active;
     }
 
     std::optional<ActiveSignature>
@@ -16955,15 +17074,21 @@ private:
     }
 
     // A frame that skips the saves of a function that never returns loses
-    // the incoming values of the preserved registers it overwrites.
+    // the incoming values of the preserved registers it overwrites, and so
+    // does a planned function, which saves only the frame pointer.
     void describe_unsaved_registers(const machine::Function& function) {
-        if (!function.frame.elide_incoming_saves || !active_signature_) return;
+        const bool planned = hir_.function(function.source).dynamic_registers.has_value();
+        if ((!function.frame.elide_incoming_saves && !planned) || !active_signature_) return;
         const auto& clobbers = active_signature_->abi->call_clobbers;
         std::vector<std::uint32_t> overwritten;
         const auto add = [&](std::uint32_t id) {
             const auto name = id < fpr_physical_base ? gpr_name({id}) : fpr_name({id});
             if (!name.empty() && id != 0 && id != 29 && id != 31 &&
                 std::find(clobbers.begin(), clobbers.end(), name) == clobbers.end() &&
+                std::find(function.callee_saved_registers.begin(),
+                          function.callee_saved_registers.end(),
+                          machine::PhysicalRegisterId{id}) ==
+                    function.callee_saved_registers.end() &&
                 std::find(overwritten.begin(), overwritten.end(), id) == overwritten.end())
                 overwritten.push_back(id);
         };
@@ -19166,11 +19291,26 @@ private:
                     return id && id->value == physical;
                 });
         };
+        // A planned caller keeps only the stack and frame pointers.
+        const auto caller_changes = [&](std::uint32_t physical) {
+            const auto name = physical < fpr_physical_base
+                ? gpr_name({physical}) : fpr_name({physical});
+            return (caller.dynamic_registers && !keeps_preserved(name)) ||
+                   permits_clobber(active_signature_->abi->call_clobbers, physical) ||
+                   permits_clobber(caller.clobbers, physical);
+        };
         for (const auto& clobber : call.clobbers) {
             if (clobber.kind != machine::RegisterKind::Physical) continue;
-            if (!permits_clobber(active_signature_->abi->call_clobbers,
-                                 clobber.id) &&
-                !permits_clobber(caller.clobbers, clobber.id)) {
+            if (!caller_changes(clobber.id)) return false;
+        }
+        // Nor may a callee that keeps a register only in part, as an o32
+        // callee keeps words, leave in place of a caller that keeps more.
+        const unsigned register_bits = subtarget_.has_feature(Feature::Mips3) ? 64U : 32U;
+        const unsigned promised = caller.dynamic_registers
+            ? register_bits
+            : preserved_integer_bits(*active_signature_->abi, register_bits);
+        for (const auto& view : call.call_preserved_views) {
+            if (view.id != 29 && !caller_changes(view.id) && view.mode.bits < promised) {
                 return false;
             }
         }
@@ -26281,6 +26421,378 @@ bool lower_record_parameter_storage(mir::ManagedFunction& function, hir::Module&
                             : std::optional<SignatureLayout>{};
     return layout && mir::lower_record_parameters(function, module, subtarget, options,
                                                    layout->call.arguments);
+}
+
+bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& module,
+                             const Subtarget& subtarget, const CompilerOptions& options) {
+    // A planned body changes preserved registers without restoring them,
+    // which would misdescribe its callers' frames to an unwinder.
+    if (!options.private_abi || !options.ipa_ra || !options.register_allocation ||
+        !subtarget.has_feature(Feature::Mips3) ||
+        pic_model(subtarget, options) != PicModel::None || options.unwind_tables ||
+        options.asynchronous_unwind_tables || options.unwind_model != UnwindModel::None) {
+        return false;
+    }
+
+    const auto count = managed.functions.size();
+    std::unordered_map<std::uint32_t, std::size_t> indices;
+    for (std::size_t index = 0; index < count; ++index) {
+        indices.emplace(managed.functions[index].source.value, index);
+    }
+    // The direct calls between definitions; a function whose address a
+    // value names, or that a tail transfer leaves or enters, keeps its base
+    // layout. Hard-bound objects and data bases keep their registers.
+    std::vector<std::vector<std::size_t>> callees(count);
+    std::vector<bool> excluded(count);
+    std::unordered_set<std::string> bound;
+    for (const auto& base : options.data_bases) bound.insert(base.base);
+    // So does a function that code outside the group's direct calls may
+    // reach: one kept for the linker or an assembler, a weak one, and one
+    // that an alias or weak reference names.
+    std::unordered_set<std::string> aliased;
+    const auto alias = [&](const auto& entities) {
+        for (const auto& entity : entities) {
+            if (entity.alias_target) aliased.insert(*entity.alias_target);
+            if (entity.weakref_target) aliased.insert(*entity.weakref_target);
+        }
+    };
+    alias(module.functions);
+    alias(module.objects);
+    for (std::size_t index = 0; index < count; ++index) {
+        const auto& entity = module.function(managed.functions[index].source);
+        if (entity.used || entity.retain || entity.weak || entity.alias_target ||
+            entity.weakref_target || aliased.contains(entity.link_symbol)) {
+            excluded[index] = true;
+        }
+    }
+    for (std::size_t index = 0; index < count; ++index) {
+        const auto& function = managed.functions[index];
+        for (const auto& slot : function.slots) {
+            if (slot.physical_location) bound.insert(*slot.physical_location);
+        }
+        for (const auto& value : function.values) {
+            if (value.kind == mir::ValueKind::MachineInstruction ||
+                value.kind == mir::ValueKind::PatchValue ||
+                value.kind == mir::ValueKind::DynamicAlloca) {
+                excluded[index] = true;
+            }
+            if (!value.callee) continue;
+            const auto found = indices.find(value.callee->value);
+            if (found == indices.end()) continue;
+            if (value.kind != mir::ValueKind::Call) {
+                excluded[found->second] = true;
+                continue;
+            }
+            callees[index].push_back(found->second);
+            if (value.must_tail) excluded[index] = excluded[found->second] = true;
+        }
+    }
+    // A caller in the same call cycle is lowered before its callee knows
+    // its plan, so cycles keep their base layouts. Tarjan's components
+    // complete callees first, which is the planning order.
+    std::vector<int> number(count, -1);
+    std::vector<int> low(count);
+    std::vector<bool> stacked(count);
+    std::vector<std::size_t> stack;
+    std::vector<std::size_t> order;
+    int next = 0;
+    std::function<void(std::size_t)> connect = [&](std::size_t function) {
+        number[function] = low[function] = next++;
+        stack.push_back(function);
+        stacked[function] = true;
+        for (const auto callee : callees[function]) {
+            if (callee == function) excluded[function] = true;
+            if (number[callee] < 0) {
+                connect(callee);
+                low[function] = std::min(low[function], low[callee]);
+            } else if (stacked[callee]) {
+                low[function] = std::min(low[function], number[callee]);
+            }
+        }
+        if (low[function] != number[function]) return;
+        std::vector<std::size_t> component;
+        std::size_t member = 0;
+        do {
+            member = stack.back();
+            stack.pop_back();
+            stacked[member] = false;
+            component.push_back(member);
+        } while (member != function);
+        for (const auto entry : component) {
+            if (component.size() > 1) excluded[entry] = true;
+            order.push_back(entry);
+        }
+    };
+    for (std::size_t index = 0; index < count; ++index) {
+        if (number[index] < 0) connect(index);
+    }
+
+    bool changed = false;
+    for (const auto index : order) {
+        const auto& function = managed.functions[index];
+        auto& entity = module.function(function.source);
+        if (excluded[index] || entity.abi_contract != hir::AbiContract::Dynamic ||
+            entity.naked || entity.variadic || entity.linkage == Linkage::Global ||
+            !function.labels.empty() ||
+            entity.result_location ||
+            std::any_of(entity.parameters.begin(), entity.parameters.end(),
+                        [](const hir::Parameter& parameter) {
+                            return parameter.physical_location.has_value();
+                        })) {
+            continue;
+        }
+        const auto* abi = managed_abi_model(module, entity, subtarget, options);
+        const auto layout =
+            abi ? classify_managed_interface(module, entity, subtarget, *abi)
+                : std::optional<SignatureLayout>{};
+        if (!layout || !layout->call.implicit_register_values.empty() ||
+            layout->call.arguments.size() != entity.parameters.size()) {
+            continue;
+        }
+
+        // Each parameter that travels whole in one GPR may move; the others
+        // keep their pieces, and so do indirect results.
+        std::unordered_set<std::string> taken = bound;
+        const auto take = [&](const std::vector<ValuePiece>& pieces) {
+            for (const auto& piece : pieces) {
+                if (piece.location.kind == LocationKind::Register) {
+                    taken.insert(piece.location.reg);
+                }
+            }
+        };
+        const auto parameters = entity.parameters.size();
+        std::vector<bool> movable(parameters);
+        for (std::size_t parameter = 0; parameter < parameters; ++parameter) {
+            const auto& assignment = layout->call.arguments[parameter];
+            const auto type = entity.parameters[parameter].type;
+            const auto kind = module.type(type).kind;
+            movable[parameter] =
+                (kind == hir::Type::Kind::Pointer ||
+                 (kind == hir::Type::Kind::Builtin && !is_floating(module, type))) &&
+                assignment.pieces.size() == 1 && assignment.shadows.empty() &&
+                !assignment.indirect &&
+                assignment.pieces.front().location.kind == LocationKind::Register &&
+                gpr_id(assignment.pieces.front().location.reg).has_value();
+            if (!movable[parameter]) {
+                take(assignment.pieces);
+                take(assignment.shadows);
+            }
+        }
+        for (const auto& result : layout->results) {
+            if (result.indirect) take(result.pieces);
+        }
+
+        // Where the body reads each parameter: after a call, as an argument
+        // of a direct call, or as the returned value.
+        std::vector<std::size_t> positions(function.blocks.size());
+        std::unordered_map<std::uint32_t, std::size_t> block_index;
+        for (std::size_t block = 0; block < function.blocks.size(); ++block) {
+            block_index.emplace(function.blocks[block].id.value, block);
+        }
+        // A call changes only what its exact summary names when it reaches
+        // a dynamic or naked callee, which the lowering finishes first; other
+        // calls change every register their ABI does not preserve.
+        const auto opaque_call = [&](const mir::ManagedValue& value) {
+            if (value.kind != mir::ValueKind::Call) return false;
+            if (!value.callee || !managed.owns(*value.callee)) return true;
+            const auto& callee = module.function(*value.callee);
+            return callee.abi_contract != hir::AbiContract::Dynamic && !callee.naked;
+        };
+        std::vector<bool> calls(function.blocks.size());
+        bool compare_exchange = false;
+        for (std::size_t block = 0; block < function.blocks.size(); ++block) {
+            for (const auto id : function.blocks[block].values) {
+                const auto& value = function.values[id.value];
+                calls[block] = calls[block] || opaque_call(value);
+                compare_exchange = compare_exchange ||
+                    (value.kind == mir::ValueKind::Atomic &&
+                     value.atomic == mir::AtomicOperation::CompareExchange);
+            }
+        }
+        // The blocks that some path enters after a call.
+        std::vector<bool> after_call(function.blocks.size());
+        std::vector<std::size_t> work;
+        const auto reach = [&](const mir::ManagedBlock& block) {
+            for (const auto successor : block.terminator.successors) {
+                const auto found = block_index.find(successor.value);
+                if (found != block_index.end() && !after_call[found->second]) {
+                    after_call[found->second] = true;
+                    work.push_back(found->second);
+                }
+            }
+        };
+        for (std::size_t block = 0; block < function.blocks.size(); ++block) {
+            if (calls[block]) reach(function.blocks[block]);
+        }
+        while (!work.empty()) {
+            const auto block = work.back();
+            work.pop_back();
+            reach(function.blocks[block]);
+        }
+
+        struct Reads {
+            bool any{};
+            bool after_call{};
+            bool returned{};
+            std::optional<std::string> argument;
+        };
+        std::vector<Reads> reads(parameters);
+        std::vector<std::optional<std::size_t>> parameter_of(function.values.size());
+        bool unusual = false;
+        for (const auto& block : function.blocks) {
+            for (const auto id : block.values) {
+                const auto& value = function.values[id.value];
+                if (value.kind != mir::ValueKind::Parameter ||
+                    value.parameter_index >= parameters) {
+                    continue;
+                }
+                if (!movable[value.parameter_index]) continue;
+                if (parameter_of[id.value] || value.parameter_byte_offset ||
+                    value.parameter_address || value.parameter_memory || value.slot ||
+                    value.parameter_fields ||
+                    std::any_of(parameter_of.begin(), parameter_of.end(),
+                                [&](const std::optional<std::size_t>& other) {
+                                    return other == value.parameter_index;
+                                })) {
+                    unusual = true;
+                }
+                parameter_of[id.value] = value.parameter_index;
+            }
+        }
+        if (unusual) continue;
+        const auto read = [&](mir::ValueId operand, bool late) -> Reads* {
+            if (operand.value >= parameter_of.size() || !parameter_of[operand.value]) {
+                return nullptr;
+            }
+            auto& entry = reads[*parameter_of[operand.value]];
+            entry.any = true;
+            entry.after_call = entry.after_call || late;
+            return &entry;
+        };
+        for (std::size_t block = 0; block < function.blocks.size(); ++block) {
+            const auto& current = function.blocks[block];
+            bool late = after_call[block];
+            for (const auto id : current.values) {
+                const auto& value = function.values[id.value];
+                if (value.kind == mir::ValueKind::Phi) {
+                    // A phi reads its incoming value at the end of the edge's
+                    // predecessor.
+                    for (const auto& incoming : value.incoming) {
+                        const auto found = block_index.find(incoming.predecessor.value);
+                        const bool at_end = found != block_index.end() &&
+                            (calls[found->second] || after_call[found->second]);
+                        (void)read(incoming.value, at_end);
+                    }
+                    continue;
+                }
+                for (const auto operand : value.operands) (void)read(operand, late);
+                for (std::size_t argument = 0; argument < value.call_arguments.size();
+                     ++argument) {
+                    const auto& passed = value.call_arguments[argument];
+                    if (!passed.value) continue;
+                    auto* entry = read(*passed.value, late);
+                    if (!entry || entry->argument || !value.callee ||
+                        value.kind != mir::ValueKind::Call) {
+                        continue;
+                    }
+                    // The register of a callee planned before this function,
+                    // or of its base layout.
+                    const auto& callee = module.function(*value.callee);
+                    const auto* callee_abi =
+                        managed_abi_model(module, callee, subtarget, options);
+                    const auto callee_layout = callee_abi
+                        ? classify_managed_interface(module, callee, subtarget, *callee_abi)
+                        : std::optional<SignatureLayout>{};
+                    if (callee_layout && argument < callee_layout->call.arguments.size()) {
+                        const auto& pieces = callee_layout->call.arguments[argument].pieces;
+                        if (pieces.size() == 1 &&
+                            pieces.front().location.kind == LocationKind::Register &&
+                            gpr_id(pieces.front().location.reg)) {
+                            entry->argument = pieces.front().location.reg;
+                        }
+                    }
+                }
+                if (opaque_call(value)) late = true;
+            }
+            if (current.terminator.value) {
+                if (auto* entry = read(*current.terminator.value, late)) {
+                    entry->returned = entry->returned ||
+                        current.terminator.kind == mir::TerminatorKind::Return;
+                }
+            }
+        }
+
+        // A read after an opaque call takes a register that calls preserve,
+        // which the function then changes without a save. The others take,
+        // in turn, the register a call or the result needs, or the first
+        // free one that allocation colors.
+        std::vector<std::string_view> volatile_registers{
+            "a0", "a1", "a2", "a3", "t6", "t7", "t8", "t9", "t4", "t5", "v1", "v0"};
+        if (compare_exchange) {
+            std::erase_if(volatile_registers, [](std::string_view name) {
+                return name == "t4" || name == "t5";
+            });
+        }
+        const std::array<std::string_view, 8> preserved_registers{
+            "s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7"};
+        std::optional<std::string> result_register;
+        if (layout->results.size() == 1 && !layout->results.front().indirect &&
+            layout->results.front().pieces.size() == 1 &&
+            layout->results.front().pieces.front().location.kind == LocationKind::Register &&
+            gpr_id(layout->results.front().pieces.front().location.reg)) {
+            result_register = layout->results.front().pieces.front().location.reg;
+        }
+        std::vector<std::string> planned(parameters);
+        const auto claim = [&](std::size_t parameter, std::string_view name) {
+            if (!planned[parameter].empty() || taken.contains(std::string(name))) return false;
+            planned[parameter] = std::string(name);
+            taken.insert(planned[parameter]);
+            return true;
+        };
+        const auto first_free = [&](std::size_t parameter, const auto& names) {
+            for (const auto name : names) {
+                if (claim(parameter, name)) return;
+            }
+        };
+        for (std::size_t parameter = 0; parameter < parameters; ++parameter) {
+            if (!movable[parameter] || !reads[parameter].after_call) continue;
+            first_free(parameter, preserved_registers);
+        }
+        const auto volatile_register = [&](std::string_view name) {
+            return std::find(volatile_registers.begin(), volatile_registers.end(), name) !=
+                   volatile_registers.end();
+        };
+        for (std::size_t parameter = 0; parameter < parameters; ++parameter) {
+            if (!movable[parameter] || reads[parameter].after_call) continue;
+            if (reads[parameter].argument && volatile_register(*reads[parameter].argument)) {
+                (void)claim(parameter, *reads[parameter].argument);
+            }
+            if (reads[parameter].returned && result_register &&
+                volatile_register(*result_register)) {
+                (void)claim(parameter, *result_register);
+            }
+        }
+        // Read parameters before unread ones, which still take a register
+        // that their callers fill.
+        for (const bool any : {true, false}) {
+            for (std::size_t parameter = 0; parameter < parameters; ++parameter) {
+                if (movable[parameter] && reads[parameter].any == any) {
+                    first_free(parameter, volatile_registers);
+                }
+            }
+        }
+        // Every movable parameter found a register (twenty GPRs cover the
+        // signatures that the base layout keeps in registers).
+        if (std::any_of(planned.begin(), planned.end(), [&](const std::string& name) {
+                return name.empty() &&
+                       movable[static_cast<std::size_t>(&name - planned.data())];
+            })) {
+            continue;
+        }
+        entity.dynamic_registers = std::move(planned);
+        changed = true;
+    }
+    return changed;
 }
 
 machine::Module lower_managed_machine(

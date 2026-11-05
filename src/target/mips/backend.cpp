@@ -481,6 +481,7 @@ public:
                 boundaries = lower_record_parameter_storage(function, hir_module, subtarget,
                                                              options) || boundaries;
             }
+            (void)plan_dynamic_interfaces(managed_module, hir_module, subtarget, options);
         }
         if (boundaries && !mir::verify(managed_module, hir_module, diagnostics)) return false;
         return diagnostics.errors() == 0;

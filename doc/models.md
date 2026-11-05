@@ -418,6 +418,17 @@ per `architecture`, address width, and register width may set it. A
 function whose signature the entry cannot place keeps its normal ABI.
 x86-64 and AArch64 ignore the property.
 
+With `-fipa-ra` on MIPS III and later, outside abicalls code and without
+unwind tables, the entry is only the base of such a function's interface
+when direct calls alone reach the function and it is outside call cycles:
+the function receives each integer or pointer parameter that the entry
+passes in one GPR in a register chosen for its body (one of `s0`-`s7` when
+it reads the parameter after a call to a function with a registered ABI, the
+register a direct call or its result needs, or the first free one of
+`a0`-`a3`, `t4`-`t9`, `v0`, and `v1`), passes 32-bit integers sign-extended
+as `o32` does, and preserves only `sp` and `fp`. Its callers keep across a
+call to it only the registers that its compiled body leaves unchanged.
+
 `natural_alignment_limit`, a power of two, is the largest alignment in bytes
 that a scalar type has by its size in compilations with the entry as their
 ABI; records, arrays, and alignment requests follow from it. Without it the

@@ -229,6 +229,10 @@ struct Function {
     bool no_stack_protector{};
     std::vector<std::string> no_sanitize;
     std::vector<std::string> clobbers;
+    // A dynamic function's interface as its target's planner chose it for
+    // its body: the register of each parameter, where empty names keep
+    // those of its base ABI. Absent, the function keeps its base layout.
+    std::optional<std::vector<std::string>> dynamic_registers;
     bool variadic{};
     std::vector<VariadicBinding> variadic_bindings;
     bool naked{};

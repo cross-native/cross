@@ -38,6 +38,22 @@ enum class PicModel : std::uint8_t { None, Pic, Executable };
 bool lower_record_parameter_storage(mir::ManagedFunction& function, hir::Module& module,
                                      const Subtarget& subtarget, const CompilerOptions& options);
 
+// The dynamic ABI (doc/spec.md, "Dynamic ABI"): a dynamic function that only
+// direct calls reach, outside call cycles, receives each integer parameter
+// in a register that suits its body (hir::Function::dynamic_registers).
+// Callees are planned before their callers. A parameter the body reads after
+// a call that changes every register its ABI does not preserve (one to a
+// registered, external, or indirect callee) arrives in s0-s7, which the
+// function then changes without restoring them (inferred clobbers); one that
+// the body passes to a call or returns arrives in that call's register or the
+// result register; the others take a0-a3, then t4-t9 and v0-v1, all of which
+// allocation colors. Words travel sign-extended. Callers place arguments by
+// the same layout and learn what the callee changes from its exact clobber
+// summary, so planning needs -fipa-ra, MIPS III, and code without abicalls,
+// whose calls need t9.
+bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& module,
+                             const Subtarget& subtarget, const CompilerOptions& options);
+
 [[nodiscard]] machine::Module lower_managed_machine(
     const mir::ManagedModule& managed, const hir::Module& hir_module,
     const Subtarget& subtarget, const CompilerOptions& options,

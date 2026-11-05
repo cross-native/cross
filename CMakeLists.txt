@@ -3120,6 +3120,30 @@ if(BUILD_TESTING)
                 SKIP_REGULAR_EXPRESSION "skipping MIPS")
         endforeach()
     endforeach()
+    # Private functions receive their parameters where their bodies read
+    # them, and words sign-extended, on the VR4300 (the R3000 keeps the Cross
+    # convention).
+    foreach(dynamic_level O0 O2 O3 Os)
+        add_test(NAME cross_runtime_dynamic_abi_mips_${dynamic_level}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/dynamic_abi.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-dynamic-abi-mips-${dynamic_level}
+                -DEXPECTED=P "-DCC_FLAGS=-${dynamic_level};-fno-eval-calls"
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_runtime_dynamic_abi_mips_${dynamic_level} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.abi;feature.calls;profile.o32;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${dynamic_level}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
+    add_test(NAME cross_mips_dynamic_abi_codegen
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/dynamic_abi.x
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-dynamic-abi
+            -P "${CMAKE_SOURCE_DIR}/test/target/mips/dynamic_abi.cmake")
+    set_tests_properties(cross_mips_dynamic_abi_codegen PROPERTIES
+        LABELS "check.compile;arch.mips;backend.native;feature.abi;feature.calls;feature.register_allocation;isa.vr4300;endian.big;opt.O2;opt.O3")
     foreach(call_variant "frame_pointer|-O2;-fno-omit-frame-pointer" "debug|-O2;-g"
                          "gcc|-O2;-DGCC_CALLER" "gcc_O3|-O3;-DGCC_CALLER" "gcc_Oz|-Oz;-DGCC_CALLER")
         string(REPLACE "|" ";" call_fields "${call_variant}")
