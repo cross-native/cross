@@ -736,6 +736,13 @@ std::optional<std::string_view> planned_output(const hir::Function& entity,
     return std::string_view{entity.dynamic_outputs[index]};
 }
 
+// Whether a planned function does not read its parameter `index`, which
+// its callers then do not pass.
+bool planned_unread(const hir::Function& entity, std::size_t index) {
+    return entity.dynamic_registers && index < entity.dynamic_unread.size() &&
+           entity.dynamic_unread[index];
+}
+
 bool returns_cells(const hir::Function& entity) {
     return entity.dynamic_registers &&
            std::any_of(entity.dynamic_outputs.begin(), entity.dynamic_outputs.end(),
@@ -747,9 +754,10 @@ bool returns_cells(const hir::Function& entity) {
 // registers, and passes words in their MIPS III form: the 32-bit integers
 // and pointers among its parameters and its result arrive sign-extended,
 // as o32 passes them, so neither side extends them again. An `out`
-// parameter whose cell it returns takes nothing, and such an `inout` one
-// takes its initial word where it would take the channel's address. Its
-// definition and every direct call apply the same plan.
+// parameter whose cell it returns, and a parameter it does not read, take
+// nothing, and an `inout` one whose cell it returns takes its initial word
+// where it would take the channel's address. Its definition and every
+// direct call apply the same plan.
 void apply_dynamic_plan(const hir::Module& module, const hir::Function& entity,
                         SignatureLayout& layout) {
     if (!entity.dynamic_registers) return;
@@ -769,8 +777,9 @@ void apply_dynamic_plan(const hir::Module& module, const hir::Function& entity,
     for (std::size_t index = 0;
          index < layout.call.arguments.size() && index < entity.parameters.size(); ++index) {
         auto& assignment = layout.call.arguments[index];
-        if (planned_output(entity, index) &&
-            entity.parameters[index].mode == ParameterMode::Out) {
+        if (planned_unread(entity, index) ||
+            (planned_output(entity, index) &&
+             entity.parameters[index].mode == ParameterMode::Out)) {
             assignment.pieces.clear();
             assignment.shadows.clear();
             assignment.stack_size = 0;
@@ -2032,6 +2041,11 @@ private:
         for (std::size_t index = 0; index < value.call_arguments.size(); ++index) {
             const auto& assignment = site->second.call.arguments[index];
             const auto& argument = value.call_arguments[index];
+            // An argument that the callee does not read takes no register.
+            if (value.callee && planned_unread(hir_.function(*value.callee), index)) {
+                registers.push_back(std::nullopt);
+                continue;
+            }
             const auto* operand = std::get_if<machine::RegisterOperand>(&call.operands[index + 1]);
             if (!operand || argument.in_memory || !argument.value || assignment.indirect ||
                 assignment.pieces.size() != 1 || !assignment.shadows.empty() ||
@@ -2070,6 +2084,7 @@ private:
         // scratch registers that an ABI may pass arguments in.
         for (std::size_t index = 0;
              options_.rematerialize && index < registers.size(); ++index) {
+            if (!registers[index]) continue;
             auto& operand = std::get<machine::RegisterOperand>(call.operands[index + 1]);
             const auto argument = *value.call_arguments[index].value;
             const auto& passed = source_->values[argument.value];
@@ -2092,6 +2107,7 @@ private:
             operand.value = fresh;
         }
         for (std::size_t index = 0; index < registers.size(); ++index) {
+            if (!registers[index]) continue;
             auto& operand = std::get<machine::RegisterOperand>(call.operands[index + 1]);
             const auto destination =
                 machine::Register::physical_register(*registers[index], operand.value.mode);
@@ -3232,6 +3248,12 @@ private:
                 if (wide_argument(argument)) {
                     // Its pieces follow once the call is classified.
                     result.operands.push_back(immediate_operand(0, 0, machine::i64));
+                } else if (argument.value && value.callee &&
+                           planned_unread(hir_.function(*value.callee),
+                                          result.call_argument_types.size() - 1)) {
+                    // The callee does not read this argument.
+                    result.operands.push_back(immediate_operand(
+                        0, 0, {static_cast<std::uint16_t>(type_bits(hir_, argument.type))}));
                 } else if (argument.value) {
                     const auto source = reg(*argument.value);
                     result.operands.push_back(register_operand(source));
@@ -3940,6 +3962,10 @@ private:
         for (const auto& block : source.blocks) {
             for (const auto id : block.values) {
                 const auto& value = source.values[id.value];
+                if (value.kind == mir::ValueKind::Parameter &&
+                    planned_unread(entity, value.parameter_index)) {
+                    vanishing_values_.insert(id.value);
+                }
                 if (value.kind == mir::ValueKind::Parameter &&
                     planned_output(entity, value.parameter_index)) {
                     returned_channels_.emplace(id.value, value.parameter_index);
@@ -27546,6 +27572,17 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
             }
         }
 
+        // A movable `in` parameter that the body does not read takes no
+        // register, so its callers pass nothing.
+        std::vector<bool> unread(parameters);
+        for (std::size_t parameter = 0; parameter < parameters; ++parameter) {
+            if (movable[parameter] && !reads[parameter].any &&
+                entity.parameters[parameter].mode == ParameterMode::In) {
+                unread[parameter] = true;
+                movable[parameter] = false;
+            }
+        }
+
         // How many s-registers the function keeps for its callers, as the
         // cheapest balance of saves in the function against spills in its
         // callers, each two accesses for every run of the code that pays
@@ -27789,6 +27826,9 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
         }
         if (std::any_of(returned.begin(), returned.end(), [](bool cell) { return cell; })) {
             entity.dynamic_outputs = std::move(outputs);
+        }
+        if (std::any_of(unread.begin(), unread.end(), [](bool skipped) { return skipped; })) {
+            entity.dynamic_unread = std::move(unread);
         }
         entity.dynamic_registers = std::move(planned);
         entity.dynamic_free = std::move(free);

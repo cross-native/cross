@@ -241,6 +241,9 @@ struct Function {
     // names keep its channel. Such an `out` parameter receives nothing and
     // such an `inout` one its initial value in its dynamic register.
     std::vector<std::string> dynamic_outputs;
+    // The `in` parameters, by parameter, that a planned dynamic function
+    // does not read, which its callers then do not pass.
+    std::vector<bool> dynamic_unread;
     bool variadic{};
     std::vector<VariadicBinding> variadic_bindings;
     bool naked{};

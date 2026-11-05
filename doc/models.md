@@ -427,13 +427,14 @@ it reads the parameter after a call to a function with a registered ABI, the
 register a direct call or its result needs, the register in which most of
 its callers' arguments arrive as results or returned cells of other calls
 when no other parameter's argument arrives there, or the first free one of
-`a0`-`a3`, `t4`-`t9`, `v0`, and `v1`), passes 32-bit integers and the
-addresses of `out` and `inout` channels sign-extended as `o32` does, returns
-the 32-bit cell of an `out` or `inout` parameter in a register rather than
-its channel when its body and every caller only copy the cell in and out
-around the call (an `inout` cell leaves in the volatile register it arrives
-in, the others in `v0` and `v1` beside the result, then `a0`-`a3` and other
-temporaries, and such an `out` parameter takes no register), and preserves
+`a0`-`a3`, `t4`-`t9`, `v0`, and `v1`), or in none when its body does not
+read it, passes 32-bit integers and the addresses of `out` and `inout`
+channels sign-extended as `o32` does, returns the 32-bit cell of an `out` or
+`inout` parameter in a register rather than its channel when its body and
+every caller only copy the cell in and out around the call (an `inout` cell
+leaves in the volatile register it arrives in, the others in `v0` and `v1`
+beside the result, then `a0`-`a3` and other temporaries, and such an `out`
+parameter takes no register), and preserves
 `sp`, `fp`, and the share of `s0`-`s7` that weighing saves in its body
 against spills in its callers favors, keeping those s-registers, and `fp`
 where addresses are 32 bits, only as far as its own callees keep them; it
