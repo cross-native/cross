@@ -425,11 +425,17 @@ the function receives each integer or pointer parameter that the entry
 passes in one GPR in a register chosen for its body (one of `s0`-`s7` when
 it reads the parameter after a call to a function with a registered ABI, the
 register a direct call or its result needs, or the first free one of
-`a0`-`a3`, `t4`-`t9`, `v0`, and `v1`), passes 32-bit integers sign-extended
-as `o32` does, and preserves `sp`, `fp`, and the share of `s0`-`s7` that
-weighing saves in its body against spills in its callers favors, as far as
-its own callees keep them; it changes the others freely, and its callers keep
-across a call to it only what its compiled body leaves unchanged.
+`a0`-`a3`, `t4`-`t9`, `v0`, and `v1`), passes 32-bit integers and the
+addresses of `out` and `inout` channels sign-extended as `o32` does, returns
+the 32-bit cell of an `out` or `inout` parameter in a register rather than
+its channel when its body and every caller only copy the cell in and out
+around the call (an `inout` cell leaves in the volatile register it arrives
+in, the others in `v0` and `v1` beside the result, then `a0`-`a3` and other
+temporaries, and such an `out` parameter takes no register), and preserves
+`sp`, `fp`, and the share of `s0`-`s7` that weighing saves in its body
+against spills in its callers favors, as far as its own callees keep them;
+it changes the others freely, and its callers keep across a call to it only
+what its compiled body leaves unchanged.
 
 `natural_alignment_limit`, a power of two, is the largest alignment in bytes
 that a scalar type has by its size in compilations with the entry as their

@@ -725,12 +725,31 @@ bool binds_variadic_kind(const hir::Function& entity, const AbiEntry& abi,
                        });
 }
 
+// The register in which a planned function returns the final cell of its
+// parameter `index` instead of storing it through the channel.
+std::optional<std::string_view> planned_output(const hir::Function& entity,
+                                               std::size_t index) {
+    if (!entity.dynamic_registers || index >= entity.dynamic_outputs.size() ||
+        entity.dynamic_outputs[index].empty()) {
+        return std::nullopt;
+    }
+    return std::string_view{entity.dynamic_outputs[index]};
+}
+
+bool returns_cells(const hir::Function& entity) {
+    return entity.dynamic_registers &&
+           std::any_of(entity.dynamic_outputs.begin(), entity.dynamic_outputs.end(),
+                       [](const std::string& name) { return !name.empty(); });
+}
+
 // A planned dynamic function (plan_dynamic_interfaces) receives the
 // parameters its base layout passes whole in one register in its planned
 // registers, and passes words in their MIPS III form: the 32-bit integers
 // and pointers among its parameters and its result arrive sign-extended,
-// as o32 passes them, so neither side extends them again. Its definition
-// and every direct call apply the same plan.
+// as o32 passes them, so neither side extends them again. An `out`
+// parameter whose cell it returns takes nothing, and such an `inout` one
+// takes its initial word where it would take the channel's address. Its
+// definition and every direct call apply the same plan.
 void apply_dynamic_plan(const hir::Module& module, const hir::Function& entity,
                         SignatureLayout& layout) {
     if (!entity.dynamic_registers) return;
@@ -750,6 +769,13 @@ void apply_dynamic_plan(const hir::Module& module, const hir::Function& entity,
     for (std::size_t index = 0;
          index < layout.call.arguments.size() && index < entity.parameters.size(); ++index) {
         auto& assignment = layout.call.arguments[index];
+        if (planned_output(entity, index) &&
+            entity.parameters[index].mode == ParameterMode::Out) {
+            assignment.pieces.clear();
+            assignment.shadows.clear();
+            assignment.stack_size = 0;
+            continue;
+        }
         if (assignment.pieces.size() != 1 || !assignment.shadows.empty() ||
             assignment.indirect ||
             assignment.pieces.front().location.kind != LocationKind::Register) {
@@ -760,7 +786,8 @@ void apply_dynamic_plan(const hir::Module& module, const hir::Function& entity,
             piece.location.reg = planned[index];
         }
         // An out or inout parameter passes the address of its channel,
-        // which its caller computes from its frame base.
+        // which its caller computes from its frame base, or a returned
+        // inout cell's initial word.
         canonical(piece, entity.parameters[index].mode == ParameterMode::In
                              ? std::optional{entity.parameters[index].type}
                              : std::nullopt);
@@ -2995,6 +3022,31 @@ private:
             copy.has_side_effects = !load;
             return copy;
         }
+        if (value.kind == ValueKind::Load && cell_loads_.contains(value.id.value)) {
+            // The copy-out of a returned cell reads what its call defined.
+            machine::Instruction copy;
+            copy.kind = machine::InstructionKind::Copy;
+            copy.location = value.location;
+            const auto found = cell_outputs_.find(cell_loads_.at(value.id.value));
+            if (found == cell_outputs_.end()) {
+                diagnostics_.error(value.location,
+                                   "MIPS copy-out precedes the call that returns its cell");
+                return copy;
+            }
+            copy.defs = {reg(value.id)};
+            copy.uses = {found->second};
+            return copy;
+        }
+        if (value.kind == ValueKind::PointerLoad && !value.operands.empty() &&
+            returned_channels_.contains(value.operands.front().value)) {
+            // A returned inout cell's channel value is its initial word.
+            machine::Instruction copy;
+            copy.kind = machine::InstructionKind::Copy;
+            copy.location = value.location;
+            copy.defs = {reg(value.id)};
+            copy.uses = {reg(value.operands.front())};
+            return copy;
+        }
         if (value.kind == ValueKind::Load) {
             const auto opcode = load_opcode(
                 value.type, Opcode::LoadSigned, Opcode::LoadUnsigned,
@@ -3179,6 +3231,20 @@ private:
                                                   value.location);
                     result.operands.push_back(register_operand(loaded));
                     result.uses.push_back(loaded);
+                } else if (const auto index = result.call_argument_types.size() - 1;
+                           value.callee &&
+                           planned_output(hir_.function(*value.callee), index)) {
+                    // A returned cell passes no channel: an `out` one
+                    // nothing, an `inout` one its initial word.
+                    const auto input = cell_inputs_.find({value.id.value, index});
+                    if (input == cell_inputs_.end()) {
+                        result.operands.push_back(immediate_operand(
+                            0, 0, {static_cast<std::uint16_t>(hir_.address_bits)}));
+                    } else {
+                        const auto source = reg(input->second);
+                        result.operands.push_back(register_operand(source));
+                        result.uses.push_back(source);
+                    }
                 } else {
                     result.operands.push_back(stack_operand(
                         {argument.cell->value},
@@ -3195,6 +3261,17 @@ private:
             } else {
                 place_call_arguments(value, result);
                 if (has_result(value)) result.defs.push_back(reg(value.id));
+                // The cells it returns follow the result, in parameter order.
+                for (std::size_t index = 0; value.callee && index < value.call_arguments.size();
+                     ++index) {
+                    if (!planned_output(hir_.function(*value.callee), index)) continue;
+                    const auto copy = cell_definitions_.find({value.id.value, index});
+                    const auto cell = copy != cell_definitions_.end()
+                        ? reg(copy->second)
+                        : create_integer_temporary(current_, {32}, value.location, "cell");
+                    result.defs.push_back(cell);
+                    cell_outputs_.emplace(std::pair{value.id.value, index}, cell);
+                }
             }
             if (value.slot) result.result_slot = record_slot(*value.slot);
             if (memory_arguments || value.slot) {
@@ -3745,7 +3822,8 @@ private:
                              subtarget_.has_feature(Feature::Mips2))
                         ? fpr_id(piece->location.reg)
                         : std::nullopt;
-                if (physical && returned.kind != mir::ValueKind::Call) {
+                if (physical && (returned.kind != mir::ValueKind::Call ||
+                                 returns_cells(hir_.function(current_.source)))) {
                     const auto destination =
                         machine::Register::physical_register(*physical, source.mode);
                     machine::Instruction copy;
@@ -3758,6 +3836,34 @@ private:
                 }
                 result.operands.push_back(register_operand(source));
                 result.uses.push_back(source);
+            }
+            // A planned function returns its cells beside its result: the
+            // block's copy-out, or an inout cell's initial word; an `out`
+            // cell that the block leaves unassigned takes no register.
+            if (const auto& entity = hir_.function(current_.source); returns_cells(entity)) {
+                for (std::uint32_t index = 0; index < entity.parameters.size(); ++index) {
+                    const auto name = planned_output(entity, index);
+                    if (!name) continue;
+                    std::optional<machine::Register> cell;
+                    if (const auto found = block_cells_.find(index); found != block_cells_.end()) {
+                        cell = reg(found->second);
+                    } else if (entity.parameters[index].mode == ParameterMode::InOut) {
+                        for (const auto& [channel, parameter] : returned_channels_) {
+                            if (parameter == index) cell = reg(mir::ValueId{channel});
+                        }
+                    }
+                    const auto physical = gpr_id(*name);
+                    if (!cell || !physical) continue;
+                    const auto destination =
+                        machine::Register::physical_register(*physical, cell->mode);
+                    machine::Instruction copy;
+                    copy.kind = machine::InstructionKind::Copy;
+                    copy.location = terminator.location;
+                    copy.defs = {destination};
+                    copy.uses = {*cell};
+                    prelude_.push_back(std::move(copy));
+                    result.uses.push_back(destination);
+                }
             }
             break;
         case mir::TerminatorKind::Branch:
@@ -3804,9 +3910,95 @@ private:
         return result;
     }
 
+    // The channels of the function's returned cells, and its calls'
+    // copy-ins and copy-outs of the cells that their callees return, which
+    // plan_dynamic_interfaces found in these places: each copy-in just
+    // before its call in its block, and each copy-out after it.
+    void prepare_returned_cells(const mir::ManagedFunction& source) {
+        returned_channels_.clear();
+        block_cells_.clear();
+        vanishing_values_.clear();
+        vanishing_slots_.clear();
+        cell_inputs_.clear();
+        cell_loads_.clear();
+        cell_definitions_.clear();
+        cell_outputs_.clear();
+        const auto& entity = hir_.function(source.source);
+        for (const auto& block : source.blocks) {
+            for (const auto id : block.values) {
+                const auto& value = source.values[id.value];
+                if (value.kind == mir::ValueKind::Parameter &&
+                    planned_output(entity, value.parameter_index)) {
+                    returned_channels_.emplace(id.value, value.parameter_index);
+                    if (entity.parameters[value.parameter_index].mode == ParameterMode::Out) {
+                        vanishing_values_.insert(id.value);
+                    }
+                }
+                if (value.kind != mir::ValueKind::Call || !value.callee) continue;
+                const auto& callee = hir_.function(*value.callee);
+                for (std::size_t index = 0; index < value.call_arguments.size(); ++index) {
+                    const auto& channel = value.call_arguments[index].cell;
+                    if (planned_output(callee, index) && channel) {
+                        vanishing_slots_.insert(channel->value);
+                    }
+                }
+            }
+        }
+        for (const auto& block : source.blocks) {
+            std::unordered_map<std::uint32_t, std::uint32_t> copied_in;
+            std::unordered_map<std::uint32_t, std::pair<std::uint32_t, std::size_t>> called;
+            for (const auto id : block.values) {
+                const auto& value = source.values[id.value];
+                if (value.kind == mir::ValueKind::Store && value.slot &&
+                    vanishing_slots_.contains(value.slot->value)) {
+                    copied_in[value.slot->value] = id.value;
+                    vanishing_values_.insert(id.value);
+                } else if (value.kind == mir::ValueKind::Load && value.slot &&
+                           vanishing_slots_.contains(value.slot->value)) {
+                    if (const auto found = called.find(value.slot->value);
+                        found != called.end()) {
+                        cell_loads_.emplace(id.value, found->second);
+                    }
+                } else if (value.kind == mir::ValueKind::Call && value.callee) {
+                    const auto& callee = hir_.function(*value.callee);
+                    for (std::size_t index = 0; index < value.call_arguments.size(); ++index) {
+                        const auto& channel = value.call_arguments[index].cell;
+                        if (!planned_output(callee, index) || !channel) continue;
+                        if (const auto found = copied_in.find(channel->value);
+                            found != copied_in.end()) {
+                            cell_inputs_.emplace(
+                                std::pair{id.value, index},
+                                source.values[found->second].operands.front());
+                            copied_in.erase(found);
+                        }
+                        called[channel->value] = {id.value, index};
+                    }
+                }
+            }
+        }
+        // A call defines the value of its cell's only copy-out itself.
+        std::map<std::pair<std::uint32_t, std::size_t>, std::vector<std::uint32_t>> copies;
+        for (const auto& [load, call] : cell_loads_) copies[call].push_back(load);
+        for (const auto& [call, loads] : copies) {
+            if (loads.size() != 1) continue;
+            cell_definitions_.emplace(call, mir::ValueId{loads.front()});
+            cell_loads_.erase(loads.front());
+            vanishing_values_.insert(loads.front());
+        }
+        // Nothing addresses a vanished channel, which keeps one byte of the
+        // frame only so that slots keep MIR's numbering.
+        for (const auto slot : vanishing_slots_) {
+            if (slot < current_.stack_slots.size()) {
+                current_.stack_slots[slot].size = 1;
+                current_.stack_slots[slot].alignment = 1;
+            }
+        }
+    }
+
     void lower_blocks(const mir::ManagedFunction& source) {
         const mir::AccessAnalysis accesses(source, hir_, subtarget_.target());
         for (const auto& block : source.blocks) {
+            block_cells_.clear();
             machine::Block target;
             target.id = {block.id.value};
             target.location = block.location;
@@ -3823,6 +4015,23 @@ private:
                 if (managed_value.parameter_unused || managed_value.kind == mir::ValueKind::VoidValue ||
                     returned_in_place(managed_value))
                     continue;
+                // A returned cell's channel and copy-in vanish, and its
+                // copy-out names the cell that the return delivers.
+                if (vanishing_values_.contains(value.value) ||
+                    ((managed_value.kind == mir::ValueKind::LifetimeStart ||
+                      managed_value.kind == mir::ValueKind::LifetimeEnd) &&
+                     managed_value.slot && vanishing_slots_.contains(managed_value.slot->value))) {
+                    continue;
+                }
+                if (managed_value.kind == mir::ValueKind::PointerStore &&
+                    managed_value.operands.size() == 2) {
+                    if (const auto found =
+                            returned_channels_.find(managed_value.operands.front().value);
+                        found != returned_channels_.end()) {
+                        block_cells_[found->second] = managed_value.operands[1];
+                        continue;
+                    }
+                }
                 if (!target.instructions.empty() &&
                     target.instructions.back().kind ==
                         machine::InstructionKind::Call &&
@@ -4760,6 +4969,35 @@ private:
                                 problem.values[*id].endpoints.push_back(
                                     static_cast<std::uint16_t>(physical->value));
                             }
+                        }
+                    }
+                } else if (instruction.direct_callee &&
+                           returns_cells(hir_.function(*instruction.direct_callee))) {
+                    // The result and each returned cell prefer the
+                    // registers they arrive in.
+                    const auto& callee = hir_.function(*instruction.direct_callee);
+                    std::vector<std::optional<machine::PhysicalRegisterId>> arrivals;
+                    if (!is_void(hir_, callee.result_type)) {
+                        const auto site =
+                            classify_call_site(hir_, subtarget_, options_, instruction);
+                        arrivals.push_back(
+                            site && site->second.results.size() == 1 &&
+                                    site->second.results.front().pieces.size() == 1
+                                ? physical_register_id(
+                                      site->second.results.front().pieces.front().location.reg)
+                                : std::nullopt);
+                    }
+                    for (std::size_t index = 0; index < callee.parameters.size(); ++index) {
+                        if (const auto name = planned_output(callee, index)) {
+                            arrivals.push_back(physical_register_id(*name));
+                        }
+                    }
+                    for (std::size_t index = 0;
+                         index < arrivals.size() && index < instruction.defs.size(); ++index) {
+                        const auto id = virtual_id(instruction.defs[index]);
+                        if (id && arrivals[index]) {
+                            problem.values[*id].endpoints.push_back(
+                                static_cast<std::uint16_t>(arrivals[index]->value));
                         }
                     }
                 } else if (instruction.direct_callee &&
@@ -13624,6 +13862,11 @@ private:
             }
         }
         for (const auto& name : entity.clobbers) append_name(name);
+        // A returned cell's register changes even where the cell stays
+        // unassigned.
+        for (const auto& name : entity.dynamic_outputs) {
+            if (!name.empty()) append_name(name);
+        }
 
         if (const auto* abi = managed_abi_model(
                 hir_, entity, subtarget_, options_)) {
@@ -13778,6 +14021,7 @@ private:
         hard_slots_.clear();
         create_registers(source);
         create_stack_slots(source);
+        prepare_returned_cells(source);
         lower_blocks(source);
         for (const auto& label : source.labels) {
             current_.labels.push_back({label.label, {label.block.value}});
@@ -13910,6 +14154,21 @@ private:
         hard_slots_;
     // The home of the hidden pointer to the function's result object.
     std::optional<machine::StackSlotId> result_pointer_home_;
+    // Cells that planned functions return (plan_dynamic_interfaces). In
+    // such a function: the parameter index of each channel value, and the
+    // final cell that the copy-out of the block being lowered stores. In a
+    // caller: the copy-ins and channel lifetimes that vanish, the word each
+    // copy-in passes, the call and argument that each copy-out reads, the
+    // only copy-out of a cell, whose value its call defines, and the value
+    // each call defines for a cell.
+    std::unordered_map<std::uint32_t, std::uint32_t> returned_channels_;
+    std::unordered_map<std::uint32_t, mir::ValueId> block_cells_;
+    std::unordered_set<std::uint32_t> vanishing_values_;
+    std::unordered_set<std::uint32_t> vanishing_slots_;
+    std::map<std::pair<std::uint32_t, std::size_t>, mir::ValueId> cell_inputs_;
+    std::unordered_map<std::uint32_t, std::pair<std::uint32_t, std::size_t>> cell_loads_;
+    std::map<std::pair<std::uint32_t, std::size_t>, mir::ValueId> cell_definitions_;
+    std::map<std::pair<std::uint32_t, std::size_t>, machine::Register> cell_outputs_;
 };
 
 } // namespace
@@ -19135,9 +19394,66 @@ private:
         }
     }
 
+    // A call of a planned function that returns cells: its result, if
+    // any, and then each cell in parameter order move from their registers
+    // as one parallel copy, after an uncolored value stores to its home.
+    void capture_returned_cells(const machine::Function& function,
+                                const machine::Instruction& call,
+                                const ActiveSignature& signature) {
+        const auto& callee = hir_.function(*call.direct_callee);
+        std::vector<std::pair<machine::Register, std::string_view>> sources;
+        const ValuePiece* result = nullptr;
+        if (!is_void(hir_, callee.result_type)) {
+            if (signature.layout.results.size() != 1 ||
+                signature.layout.results.front().pieces.size() != 1 || call.defs.empty()) {
+                diagnostics_.error(call.location,
+                                   "MIPS returned cells need a one-register result");
+                return;
+            }
+            result = &signature.layout.results.front().pieces.front();
+            sources.emplace_back(call.defs.front(), result->location.reg);
+        }
+        for (std::size_t index = 0; index < callee.parameters.size(); ++index) {
+            if (const auto name = planned_output(callee, index)) {
+                if (sources.size() >= call.defs.size()) {
+                    diagnostics_.error(call.location,
+                                       "MIPS call defines fewer cells than its callee returns");
+                    return;
+                }
+                sources.emplace_back(call.defs[sources.size()], *name);
+            }
+        }
+        const auto bits = result ? type_bits(hir_, callee.result_type) : 0U;
+        const bool sign = result && (is_signed_integer(hir_, callee.result_type) ||
+                                     is_address_value(hir_, callee.result_type));
+        const bool canonical = !result || abi_supplies_canonical(*result, bits, sign);
+        std::vector<std::pair<std::string_view, std::string_view>> moves;
+        for (std::size_t index = 0; index < sources.size(); ++index) {
+            const auto [definition, source] = sources[index];
+            if (const auto assigned = assigned_gpr(function, definition)) {
+                moves.emplace_back(*assigned, source);
+            } else if (index == 0 && !canonical) {
+                canonicalize_integer_value("at", source, bits, sign);
+                store_vreg(function, definition, "at", call.location);
+            } else {
+                store_vreg(function, definition, source, call.location);
+            }
+        }
+        emit_parallel_gpr_moves(moves);
+        if (!canonical) {
+            if (const auto assigned = assigned_gpr(function, call.defs.front())) {
+                canonicalize_integer_value(*assigned, bits, sign);
+            }
+        }
+    }
+
     void capture_call_result(const machine::Function& function,
                              const machine::Instruction& call,
                              const ActiveSignature& signature) {
+        if (call.direct_callee && returns_cells(hir_.function(*call.direct_callee))) {
+            capture_returned_cells(function, call, signature);
+            return;
+        }
         if (call.result_slot && !signature.layout.results.empty() &&
             !signature.layout.results.front().indirect) {
             // The result's pieces store into the slot that receives it,
@@ -26688,6 +27004,144 @@ std::vector<CallLiveness> call_liveness(const hir::Module& module,
     return result;
 }
 
+// Whether a body touches the channel of its `out` or `inout` parameter
+// `index` only to copy the cell in, before any copy-out in the same block,
+// and out once at most in each block that returns, so that its returns may
+// deliver the final cell in a register instead.
+bool copies_cell_only(const mir::ManagedFunction& function, std::uint32_t index,
+                      bool inout, hir::TypeId type) {
+    std::optional<mir::ValueId> channel;
+    for (const auto& block : function.blocks) {
+        for (const auto id : block.values) {
+            const auto& value = function.values[id.value];
+            if (value.kind != mir::ValueKind::Parameter || value.parameter_index != index) {
+                continue;
+            }
+            if (channel || value.parameter_byte_offset || value.parameter_address ||
+                value.parameter_memory || value.slot || value.parameter_fields ||
+                value.parameter_unused) {
+                return false;
+            }
+            channel = id;
+        }
+    }
+    // Without a channel the body leaves an `out` cell unassigned, which
+    // any word may carry back; an `inout` one would need its initial word.
+    if (!channel) return !inout;
+    const auto is_channel = [&](mir::ValueId operand) { return operand == *channel; };
+    for (const auto& block : function.blocks) {
+        const bool returns = block.terminator.kind == mir::TerminatorKind::Return;
+        bool stored = false;
+        if (block.terminator.value && is_channel(*block.terminator.value)) return false;
+        for (const auto id : block.values) {
+            const auto& value = function.values[id.value];
+            if (id == *channel) continue;
+            const auto copy = (value.kind == mir::ValueKind::PointerStore ||
+                               value.kind == mir::ValueKind::PointerLoad) &&
+                !value.operands.empty() && is_channel(value.operands.front()) &&
+                !value.is_volatile_access;
+            if (copy && value.kind == mir::ValueKind::PointerStore) {
+                if (!returns || stored || value.operands.size() != 2 ||
+                    is_channel(value.operands[1]) ||
+                    function.values[value.operands[1].value].type != type) {
+                    return false;
+                }
+                stored = true;
+                continue;
+            }
+            if (copy) {
+                if (!inout || stored || value.operands.size() != 1 || value.type != type) {
+                    return false;
+                }
+                continue;
+            }
+            if (std::any_of(value.operands.begin(), value.operands.end(), is_channel) ||
+                std::any_of(value.incoming.begin(), value.incoming.end(),
+                            [&](const mir::PhiIncoming& incoming) {
+                                return is_channel(incoming.value);
+                            }) ||
+                std::any_of(value.call_arguments.begin(), value.call_arguments.end(),
+                            [&](const mir::CallArgument& argument) {
+                                return argument.value && is_channel(*argument.value);
+                            })) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+// Whether the calls of `callee` in `function` pass, as their argument
+// `index`, channels that only such calls use and that the caller only
+// copies in just before a call, in its block, for an `inout` parameter,
+// and copies out after it in that block, before any other access. Copies of
+// one call may sit between two others that share its channel.
+bool copies_channels_only(const mir::ManagedFunction& function, hir::FunctionId callee,
+                          std::size_t index, bool inout, hir::TypeId type) {
+    std::unordered_set<std::uint32_t> channels;
+    for (const auto& block : function.blocks) {
+        for (const auto id : block.values) {
+            const auto& call = function.values[id.value];
+            if (call.kind != mir::ValueKind::Call || call.callee != callee) continue;
+            if (index >= call.call_arguments.size() || !call.call_arguments[index].cell ||
+                call.call_arguments[index].cell->value >= function.slots.size()) {
+                return false;
+            }
+            const auto& slot = function.slots[call.call_arguments[index].cell->value];
+            if (slot.type != type || slot.is_volatile || slot.physical_location ||
+                slot.live_on_return || slot.result) {
+                return false;
+            }
+            channels.insert(call.call_arguments[index].cell->value);
+        }
+    }
+    enum class Last { None, CopyIn, Call };
+    for (const auto& block : function.blocks) {
+        std::unordered_map<std::uint32_t, Last> last;
+        for (const auto id : block.values) {
+            const auto& value = function.values[id.value];
+            for (std::size_t argument = 0; argument < value.call_arguments.size(); ++argument) {
+                const auto& cell = value.call_arguments[argument].cell;
+                if (!cell || !channels.contains(cell->value)) continue;
+                auto& state = last[cell->value];
+                if (value.kind != mir::ValueKind::Call || value.callee != callee ||
+                    argument != index || (state == Last::CopyIn) != inout) {
+                    return false;
+                }
+                state = Last::Call;
+            }
+            if (!value.slot || !channels.contains(value.slot->value)) continue;
+            auto& state = last[value.slot->value];
+            switch (value.kind) {
+            case mir::ValueKind::LifetimeStart:
+            case mir::ValueKind::LifetimeEnd:
+                break;
+            case mir::ValueKind::Store:
+                if (!inout || state == Last::CopyIn || value.is_volatile_access ||
+                    value.bit_field_region || value.operands.size() != 1 ||
+                    function.values[value.operands.front().value].type != type) {
+                    return false;
+                }
+                state = Last::CopyIn;
+                break;
+            case mir::ValueKind::Load:
+                if (state != Last::Call || value.is_volatile_access || value.bit_field_region ||
+                    value.partial_update_read || value.type != type) {
+                    return false;
+                }
+                break;
+            default:
+                return false;
+            }
+        }
+        if (std::any_of(last.begin(), last.end(),
+                        [](const auto& entry) { return entry.second == Last::CopyIn; })) {
+            return false;
+        }
+    }
+    return true;
+}
+
 } // namespace
 
 bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& module,
@@ -26809,6 +27263,15 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
     }
     const std::array<std::string_view, 8> preserved_registers{
         "s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7"};
+    std::vector<std::vector<std::size_t>> callers(count);
+    for (std::size_t index = 0; index < count; ++index) {
+        for (const auto callee : callees[index]) {
+            if (std::find(callers[callee].begin(), callers[callee].end(), index) ==
+                callers[callee].end()) {
+                callers[callee].push_back(index);
+            }
+        }
+    }
 
     bool changed = false;
     for (const auto index : order) {
@@ -26863,6 +27326,67 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
         }
         for (const auto& result : layout->results) {
             if (result.indirect) take(result.pieces);
+        }
+
+        // A word cell of an `out` or `inout` parameter that the body only
+        // copies in and out, and whose channel every caller only copies in
+        // just before the call and out just after it, comes back in a
+        // register, which spares the channel's stores and loads; the result,
+        // if any, then travels in one GPR too. Such an `out` parameter takes
+        // no register.
+        std::vector<bool> returned(parameters);
+        const auto word_type = [&](hir::TypeId type) {
+            const auto& declared = module.type(type);
+            return (declared.kind == hir::Type::Kind::Pointer ||
+                    (declared.kind == hir::Type::Kind::Builtin && !is_floating(module, type))) &&
+                   type_bits(module, type) == 32;
+        };
+        const bool word_result =
+            is_void(module, entity.result_type) ||
+            (word_type(entity.result_type) && layout->results.size() == 1 &&
+             !layout->results.front().indirect && layout->results.front().pieces.size() == 1 &&
+             layout->results.front().pieces.front().location.kind == LocationKind::Register &&
+             gpr_id(layout->results.front().pieces.front().location.reg).has_value());
+        const std::array<std::string_view, 12> output_registers{
+            "v0", "v1", "a0", "a1", "a2", "a3", "t6", "t7", "t8", "t9", "t4", "t5"};
+        // Ten of them stay free beside a compare-exchange's t4 and t5.
+        std::size_t deliverable = 0;
+        for (const auto name : output_registers) {
+            if (!bound.contains(std::string(name)) && name != "t4" && name != "t5") {
+                ++deliverable;
+            }
+        }
+        if (!is_void(module, entity.result_type) && deliverable > 0) --deliverable;
+        // Calls that pass a 128-bit integer place their arguments apart.
+        const bool wide_parameters =
+            std::any_of(entity.parameters.begin(), entity.parameters.end(),
+                        [&](const hir::Parameter& parameter) {
+                            return module.type(parameter.type).kind == hir::Type::Kind::Builtin &&
+                                   type_bits(module, parameter.type) > 64;
+                        });
+        for (std::size_t parameter = 0;
+             module.address_bits == 32 && word_result && !wide_parameters &&
+             parameter < parameters;
+             ++parameter) {
+            const auto& declared = entity.parameters[parameter];
+            const auto& type = module.type(declared.type);
+            const bool inout = declared.mode == ParameterMode::InOut;
+            if (declared.mode == ParameterMode::In || !word_type(declared.type) ||
+                type.is_volatile || type.is_atomic || (inout && !movable[parameter]) ||
+                deliverable == 0 ||
+                !copies_cell_only(function, static_cast<std::uint32_t>(parameter), inout,
+                                  declared.type) ||
+                !std::all_of(callers[index].begin(), callers[index].end(),
+                             [&](std::size_t caller) {
+                                 return copies_channels_only(managed.functions[caller],
+                                                             function.source, parameter,
+                                                             inout, declared.type);
+                             })) {
+                continue;
+            }
+            returned[parameter] = true;
+            --deliverable;
+            if (!inout) movable[parameter] = false;
         }
 
         // Where the body reads each parameter: after a call, as an argument
@@ -27140,6 +27664,34 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
                        movable[static_cast<std::size_t>(&name - planned.data())];
             })) {
             continue;
+        }
+        // A returned `inout` cell leaves in the volatile register it came
+        // in; the others take, in turn, v0 and v1 beside the result, then
+        // the argument registers and the other temporaries.
+        std::vector<std::string> outputs(parameters);
+        std::unordered_set<std::string> delivered = bound;
+        if (result_register) delivered.insert(*result_register);
+        for (std::size_t parameter = 0; parameter < parameters; ++parameter) {
+            if (returned[parameter] &&
+                entity.parameters[parameter].mode == ParameterMode::InOut &&
+                volatile_register(planned[parameter]) &&
+                delivered.insert(planned[parameter]).second) {
+                outputs[parameter] = planned[parameter];
+            }
+        }
+        for (std::size_t parameter = 0; parameter < parameters; ++parameter) {
+            if (!returned[parameter] || !outputs[parameter].empty()) continue;
+            for (const auto name : output_registers) {
+                if ((compare_exchange && (name == "t4" || name == "t5")) ||
+                    !delivered.insert(std::string(name)).second) {
+                    continue;
+                }
+                outputs[parameter] = std::string(name);
+                break;
+            }
+        }
+        if (std::any_of(returned.begin(), returned.end(), [](bool cell) { return cell; })) {
+            entity.dynamic_outputs = std::move(outputs);
         }
         entity.dynamic_registers = std::move(planned);
         entity.dynamic_free = std::move(free);

@@ -89,12 +89,47 @@ global u64 wide_input = 0xfedcba9876543210u64;
     low = value & 0xffffu32;
 }
 
-// The channels of high and low are frame addresses.
+// split returns the cells of high and low in registers.
 [[noinline]] static u32 halves(in u32 value) {
     u32 high;
     u32 low;
     split(value, high, low);
     return high * 3u32 + low;
+}
+
+// An inout cell beside a result.
+[[noinline]] static u32 bump(inout u32 counter, in u32 step) {
+    u32 old = counter;
+    counter = counter + step;
+    return old;
+}
+
+// An inout cell that the body only reads.
+[[noinline]] static u32 peek(inout u32 cell) {
+    return cell + 1u32;
+}
+
+// One return leaves the inout cell as it came.
+[[noinline]] static void clamp(inout u32 value, in u32 limit) {
+    if (value <= limit) {
+        return;
+    }
+    value = limit;
+}
+
+global u32 split_high = 0u32;
+global u32 split_lows[4] = {0u32, 0u32, 0u32, 0u32};
+
+// A registered callee keeps its channel, whose frame address doubled
+// computes in its argument register.
+[[noinline]] global void spread(in u32 value, out u32 twice) {
+    twice = value * 2u32;
+}
+
+[[noinline]] static u32 doubled(in u32 value) {
+    u32 twice;
+    spread(value, twice);
+    return twice + 1u32;
 }
 
 [[noinline]] static u32 depth(in u32 n) {
@@ -198,6 +233,39 @@ global i32 test_entry() {
     }
     if (halves(b) != (b >> 16) * 3u32 + (b & 0xffffu32)) {
         return 15;
+    }
+    u32 counter = c;
+    u32 total = 0u32;
+    for (u32 round = 0u32; round < 5u32; ++round) {
+        total = total + bump(counter, round);
+    }
+    if (counter != c + 10u32 || total != 5u32 * c + 0u32 + 1u32 + 3u32 + 6u32) {
+        return 16;
+    }
+    u32 kept = d;
+    if (peek(kept) != d + 1u32 || kept != d) {
+        return 17;
+    }
+    u32 small = c;
+    u32 large = d;
+    clamp(small, 100u32);
+    clamp(large, 100u32);
+    if (small != c || large != 100u32) {
+        return 18;
+    }
+    u32 same = 0u32;
+    u32 only = 0u32;
+    split(a, same, same);
+    split(b, _, only);
+    if (same != (a & 0xffffu32) || only != (b & 0xffffu32)) {
+        return 19;
+    }
+    split(a, split_high, split_lows[c & 3u32]);
+    if (split_high != a >> 16 || split_lows[c & 3u32] != (a & 0xffffu32)) {
+        return 20;
+    }
+    if (doubled(b) != b * 2u32 + 1u32) {
+        return 21;
     }
     return 0;
 }
