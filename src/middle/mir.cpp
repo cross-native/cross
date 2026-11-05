@@ -25258,6 +25258,105 @@ bool specialize_surviving_calls(ManagedModule& module,
     return changed;
 }
 
+bool propagate_constant_arguments(ManagedModule& module,
+                                  const hir::Module& hir_module) {
+    // The direct calls of each function, by its caller's index.
+    std::unordered_map<std::uint32_t, std::vector<std::pair<std::size_t, ValueId>>> calls;
+    std::unordered_set<std::uint32_t> tail_called;
+    for (std::size_t index = 0; index < module.functions.size(); ++index) {
+        const auto& caller = module.functions[index];
+        for (const auto& block : caller.blocks) {
+            for (const auto id : block.values) {
+                const auto& value = caller.values[id.value];
+                if (value.kind != ValueKind::Call || !value.callee) continue;
+                calls[value.callee->value].emplace_back(index, id);
+                if (value.must_tail) tail_called.insert(value.callee->value);
+            }
+        }
+    }
+    bool changed = false;
+    for (auto& function : module.functions) {
+        const auto& entity = hir_module.function(function.source);
+        const auto found = calls.find(function.source.value);
+        // A dynamic contract means that only direct calls of the group reach
+        // the function; code outside them may reach one that is kept for
+        // the linker or an assembler, weak, or named by an alias.
+        if (found == calls.end() || entity.abi_contract != hir::AbiContract::Dynamic ||
+            entity.linkage == Linkage::Global || entity.naked || entity.variadic ||
+            entity.used || entity.retain || entity.weak || entity.alias_target ||
+            entity.weakref_target || tail_called.contains(function.source.value) ||
+            !function.labels.empty() ||
+            std::any_of(function.values.begin(), function.values.end(),
+                        [](const ManagedValue& value) {
+                            return value.kind == ValueKind::PatchValue;
+                        })) {
+            continue;
+        }
+        for (std::size_t parameter = 0;
+             parameter < entity.parameters.size() && parameter < function.parameters.size();
+             ++parameter) {
+            if (entity.parameters[parameter].mode != ParameterMode::In) continue;
+            const auto channel = function.parameters[parameter];
+            const auto& incoming = function.values[channel.value];
+            if (incoming.kind != ValueKind::Parameter || incoming.parameter_byte_offset ||
+                incoming.parameter_address || incoming.parameter_memory || incoming.slot ||
+                incoming.parameter_fields || incoming.parameter_unused) {
+                continue;
+            }
+            // The constant that every call passes.
+            const ManagedValue* constant = nullptr;
+            bool uniform = true;
+            for (const auto& [caller, call] : found->second) {
+                const auto& site = module.functions[caller].values[call.value];
+                const auto& argument = parameter < site.call_arguments.size()
+                    ? site.call_arguments[parameter].value
+                    : std::nullopt;
+                const auto* passed = argument
+                    ? &module.functions[caller].values[argument->value]
+                    : nullptr;
+                if (!passed || (passed->kind != ValueKind::ConstantInteger &&
+                                passed->kind != ValueKind::ConstantFloating) ||
+                    passed->type != incoming.type ||
+                    (constant && (passed->kind != constant->kind ||
+                                  passed->integer != constant->integer ||
+                                  passed->integer_high != constant->integer_high))) {
+                    uniform = false;
+                    break;
+                }
+                constant = passed;
+            }
+            if (!uniform || !constant) continue;
+            auto value = *constant;
+            value.id = {static_cast<std::uint32_t>(function.values.size())};
+            value.location = incoming.location;
+            value.inline_site.reset();
+            value.parameter_index = 0;
+            value.slot.reset();
+            value.callee.reset();
+            value.label.reset();
+            value.object.reset();
+            value.patch_sink.reset();
+            value.patch_id = 0;
+            value.is_volatile_access = false;
+            value.effect_input.reset();
+            value.effect_output.reset();
+            value.operands.clear();
+            value.call_arguments.clear();
+            value.incoming.clear();
+            const auto id = value.id;
+            function.values.push_back(std::move(value));
+            auto& entry = function.blocks[function.entry.value].values;
+            const auto insertion = std::find_if(entry.begin(), entry.end(), [&](ValueId other) {
+                return function.values[other.value].kind != ValueKind::Parameter;
+            });
+            entry.insert(insertion, id);
+            replace_value_uses(function, channel, id);
+            changed = true;
+        }
+    }
+    return changed;
+}
+
 void discard_unreferenced_functions(ManagedModule& module,
                                     hir::Module& hir_module,
                                     const data::Module& data_module) {

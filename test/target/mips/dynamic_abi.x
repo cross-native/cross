@@ -139,6 +139,19 @@ global u64 wide_input = 0xfedcba9876543210u64;
     return first * 5u32 + second;
 }
 
+// Every call passes 9 as limit, which capped then compares with directly,
+// so capped_sum passes nothing for it.
+[[noinline]] static u32 capped(in u32 value, in u32 limit) {
+    if (value > limit) {
+        return limit;
+    }
+    return value;
+}
+
+[[noinline]] static u32 capped_sum(in u32 a, in u32 b) {
+    return capped(a, 9u32) + capped(b, 9u32) * 3u32;
+}
+
 global u32 split_high = 0u32;
 global u32 split_lows[4] = {0u32, 0u32, 0u32, 0u32};
 
@@ -297,6 +310,9 @@ global i32 test_entry() {
         if (sorted_halves(a) != least * 5u32 + most || sorted_halves(0x00030009u32) != 3u32 * 5u32 + 9u32) {
             return 22;
         }
+    }
+    if (capped_sum(c, d) != 7u32 + 9u32 * 3u32 || capped_sum(inputs[5], 9u32) != 3u32 + 27u32) {
+        return 23;
     }
     return 0;
 }

@@ -11,8 +11,9 @@
 # `order` takes as `sorted_halves` passes them, so nothing moves between the
 # calls; `doubled` computes the channel address it passes to a registered
 # callee in its argument register, and saves no `fp`, which it keeps, like
-# its kept s-registers, only as far as that o32 callee does. Without
-# -fipa-ra both keep the Cross convention.
+# its kept s-registers, only as far as that o32 callee does; `capped`,
+# which every call passes 9, compares with it directly. Without -fipa-ra
+# both keep the Cross convention.
 
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
@@ -68,6 +69,8 @@ foreach(level O2 O3)
     expect("${level} halves" "\t(addiu|lw)\t[$][atv][0-9],[$]?[0-9]*[(]?[$]sp" FALSE)
     body(split)
     expect("${level} split" "\t(sw|sll)\t" FALSE)
+    body(capped)
+    expect("${level} capped" "\tsltiu\t[$][a-z0-9]+,[$][a-z0-9]+,10\n" TRUE)
     body(sorted_halves)
     expect("${level} sorted_halves" "\tmove\t" FALSE)
     body(doubled)

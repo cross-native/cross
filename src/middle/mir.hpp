@@ -412,6 +412,14 @@ bool specialize_surviving_calls(ManagedModule& module,
                                 hir::Module& hir_module,
                                 const CompilerOptions& options);
 
+// Replaces each `in` parameter of a dynamic function that only direct calls
+// of the group reach, and to which each of them passes the same constant,
+// with that constant in its body, so that the body no longer reads the
+// parameter. The calls still pass it; a target's dynamic interface may
+// drop it. Returns whether a body changed.
+bool propagate_constant_arguments(ManagedModule& module,
+                                  const hir::Module& hir_module);
+
 // Discards the managed bodies that no root reaches once no later pass adds a
 // reference, and marks their HIR functions Discarded. The roots are `global`,
 // `used`, and `retain` functions, alias and weak-reference targets, bodies
