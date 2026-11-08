@@ -196,6 +196,17 @@ REMAINDERS(DEFINE_REMAINDER_CHECK)
     } while (value != 0u64);
     return count;
 }
+// The digits until two remain: the test compares the value before its
+// division with 1000.
+[[noinline]] global u32 pairs32(in u8 *text, in u32 value) {
+    u32 count = 0u32;
+    do {
+        text[count] = (u8)('0' + value % 10u32);
+        value = value / 10u32;
+        ++count;
+    } while (value >= 100u32);
+    return count;
+}
 // A signed value's digits, from remainders toward zero.
 [[noinline]] global u32 signed_digits(in u8 *text, in i32 value) {
     u32 count = 0u32;
@@ -273,6 +284,10 @@ static u32 same_text(in u32 count) {
                     return 403;
                 }
                 if (digit_count((u32)value) != count) return 404;
+                const u32 pairs = count > 2u32 ? count - 2u32 : 1u32;
+                if (pairs32(text, (u32)value) != pairs || same_text(pairs) == 0u32) {
+                    return 409;
+                }
             }
             if (value <= 0x7fffffffu64) {
                 i32 positive = (i32)value;

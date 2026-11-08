@@ -4,8 +4,11 @@
 # A comparison of a quotient by a constant with a constant tests the
 # dividend instead (no multiply or divide remains), a signed remainder by a
 # power of two compared with a constant tests the dividend's low bits and
-# sign, and a digit loop's exit test compares the dividend, on x86-64,
-# AArch64, and MIPS; -fno-tree-ccp keeps the division.
+# sign, and a digit loop's test of its quotient against 100 compares the
+# dividend with 1000, on x86-64, AArch64, and MIPS; -fno-tree-ccp keeps the
+# division. A quotient that stays live keeps its tests against zero, which
+# branches make at no cost, and under a size goal all of its tests, while a
+# test that removes the division still folds.
 
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
@@ -40,15 +43,18 @@ endfunction()
 set(x86_flags -target x86_64-unknown-linux-gnu)
 set(x86_divide "\t(i?mul|i?div)[lq]?\t")
 set(x86_shift "\tshrl\t[$]31,")
-set(x86_exit "\tcmpl\t[$]9, ")
+set(x86_exit "\tcmpl\t[$]999, ")
+set(x86_zero_exit "\tcmpl\t[$]9, ")
 set(aarch64_flags -target aarch64-none-elf)
 set(aarch64_divide "\t([us]mull|[us]mulh|mul|[us]div) ")
 set(aarch64_shift "lsr #31")
-set(aarch64_exit "\tcmp w[0-9]+, #9\n")
+set(aarch64_exit "\tcmp w[0-9]+, #999\n")
+set(aarch64_zero_exit "\tcmp w[0-9]+, #9\n")
 set(mips_flags -mprofile=vr4300-o32)
 set(mips_divide "\t(multu?|divu?|mfhi|mflo)\t")
 set(mips_shift "\tsrl\t[$][a-z0-9]+,[$][a-z0-9]+,31\n")
-set(mips_exit "\tsltiu\t[$][a-z0-9]+,[$][a-z0-9]+,10\n")
+set(mips_exit "\tsltiu\t[$][a-z0-9]+,[$][a-z0-9]+,1000\n")
+set(mips_zero_exit "\tsltiu\t[$][a-z0-9]+,[$][a-z0-9]+,10\n")
 foreach(target x86 aarch64 mips)
     compile(${target} -O2 -fno-peel-loops ${${target}_flags})
     compile(${target}-no-ccp -O2 -fno-peel-loops -fno-tree-ccp ${${target}_flags})
@@ -60,6 +66,10 @@ foreach(target x86 aarch64 mips)
     # x % 2 == -1 (signed).
     expect(${target} remainder_303 "${${target}_shift}" FALSE)
     expect(${target}-no-ccp remainder_303 "${${target}_shift}" TRUE)
-    expect(${target} digits32 "${${target}_exit}" TRUE)
-    expect(${target}-no-ccp digits32 "${${target}_exit}" FALSE)
+    expect(${target} pairs32 "${${target}_exit}" TRUE)
+    expect(${target}-no-ccp pairs32 "${${target}_exit}" FALSE)
+    expect(${target} digits32 "${${target}_zero_exit}" FALSE)
+    compile(${target}-Oz -Oz ${${target}_flags})
+    expect(${target}-Oz equal_103 "${${target}_divide}" FALSE)
+    expect(${target}-Oz pairs32 "${${target}_exit}" FALSE)
 endforeach()

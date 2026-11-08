@@ -1519,7 +1519,7 @@ global u32 mips_digit_wait(in u8 *text, in u32 value) {
         text[count] = (u8)('0' + value % 10u32);
         value = value / 10u32;
         ++count;
-    } while (value != 0u32);
+    } while (value >= 100u32);
     return count;
 }
 

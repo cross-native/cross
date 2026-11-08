@@ -1793,8 +1793,8 @@ endif()
 foreach(variant "pipelined" "pipelined_no_schedule;-fno-schedule-insns")
     list(POP_FRONT variant variant_name)
     execute_process(
-        COMMAND "${CC}" -S -O2 -target mips-unknown-elf -mabi=o32 -march=mips32r2
-                ${variant} "${SOURCE}" -o "${OUTPUT}.${variant_name}.s"
+        COMMAND "${CC}" -S -O2 -fno-peel-loops -target mips-unknown-elf -mabi=o32
+                -march=mips32r2 ${variant} "${SOURCE}" -o "${OUTPUT}.${variant_name}.s"
         RESULT_VARIABLE status OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr)
     if(NOT status EQUAL 0)
         message(FATAL_ERROR
@@ -1805,7 +1805,7 @@ function_body("${OUTPUT}.pipelined.s" mips_digit_wait digit_wait)
 function_body("${OUTPUT}.pipelined_no_schedule.s" mips_digit_wait
               digit_wait_unscheduled)
 if(NOT digit_wait MATCHES
-       "\tmultu\t[^\n]*\n(\t[a-z]+\t[^\n]*\n)*\tsltiu\t[$][a-z0-9]+,[^\n]*,10\n(\t[a-z]+\t[^\n]*\n)*\tmfhi\t" OR
+       "\tmultu\t[^\n]*\n(\t[a-z]+\t[^\n]*\n)*\tsltiu\t[$][a-z0-9]+,[^\n]*,1000\n(\t[a-z]+\t[^\n]*\n)*\tmfhi\t" OR
    NOT digit_wait_unscheduled MATCHES "\tmultu\t[^\n]*\n\tmfhi\t")
     message(FATAL_ERROR
         "the digit loop's test did not run while its multiply-high waited, "
