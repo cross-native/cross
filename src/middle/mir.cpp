@@ -11566,7 +11566,8 @@ void make_integer_constant(ManagedValue& value, UInt128 integer) {
 void fold_range_tests(ManagedFunction& function,
                       const hir::Module& hir_module);
 void fold_quotient_comparisons(ManagedFunction& function,
-                               const hir::Module& hir_module, bool size_goal);
+                               const hir::Module& hir_module, bool size_goal,
+                               bool removes_dead);
 void simplify_demanded_bits(ManagedFunction& function,
                             const hir::Module& hir_module);
 std::optional<UInt128> folded_integer_constant(
@@ -11576,7 +11577,8 @@ std::optional<UInt128> folded_integer_constant(
 void simplify_integer_operations(ManagedFunction& function,
                                  const hir::Module& hir_module,
                                  const TargetInfo& target,
-                                 bool size_goal = false) {
+                                 bool size_goal = false,
+                                 bool removes_dead = true) {
     std::unordered_set<std::uint32_t> removed;
     ValueReplacements replacements;
     // A replacement keeps the replaced value's type, which branches, phis,
@@ -11742,7 +11744,7 @@ void simplify_integer_operations(ManagedFunction& function,
     replacements.apply(function);
     remove_replaced_values(function, removed);
     simplify_demanded_bits(function, hir_module);
-    fold_quotient_comparisons(function, hir_module, size_goal);
+    fold_quotient_comparisons(function, hir_module, size_goal, removes_dead);
     fold_range_tests(function, hir_module);
 }
 
@@ -12151,13 +12153,15 @@ std::optional<IntegerRange> quotient_preimage(IntegerRange range,
 // turn, so `x / 10 / 10 != 0` is `x >u 99`. A comparison with zero, which
 // branches test at no cost, one that needs an offset, and any under a size
 // goal replace only one whose quotient nothing else reads, so that the
-// fold adds no operation and keeps no further value live. A signed
+// fold adds no operation and keeps no further value live; without dead
+// value elimination (REMOVES_DEAD) no quotient dies. A signed
 // remainder by a power of two that nothing else reads, compared with a
 // constant for equality, tests the dividend's low bits and, for a nonzero
 // constant, its sign. Lineage: LLVM InstCombine foldICmpDivConstant and
 // foldICmpSRemConstant; GCC match.pd range tests of X / C1 op C2.
 void fold_quotient_comparisons(ManagedFunction& function,
-                               const hir::Module& hir_module, bool size_goal) {
+                               const hir::Module& hir_module, bool size_goal,
+                               bool removes_dead) {
     const auto boolean = hir_module.builtin(BuiltinType::Bool);
     if (!boolean) return;
     std::optional<UseLists> uses;
@@ -12169,6 +12173,7 @@ void fold_quotient_comparisons(ManagedFunction& function,
     // through the views and constant offsets that comparison_range looks
     // through, have no other use, so that they die with the comparison.
     const auto dies_with = [&](const ManagedValue& compare, ValueId tested) {
+        if (!removes_dead) return false;
         const auto constant = [&](ValueId operand) {
             return function.values[operand.value].kind ==
                    ValueKind::ConstantInteger;
@@ -12256,7 +12261,7 @@ void fold_quotient_comparisons(ManagedFunction& function,
                      compare.operands[1] != range->tested) ||
                     !std::has_single_bit(divisor) ||
                     (divisor >> (bits - 1U)) != 0 || divisor < 2 ||
-                    !single_use(range->tested)) {
+                    !dies_with(compare, range->tested)) {
                     continue;
                 }
                 const auto all = mask_to(bit_not(UInt128{}), bits).low;
@@ -25068,7 +25073,8 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
             (void)fold_constants(function, hir_module,
                                  options.floating_environment,
                                  subtarget.nan_encoding());
-            simplify_integer_operations(function, hir_module, subtarget.target(), size_goal);
+            simplify_integer_operations(function, hir_module, subtarget.target(), size_goal,
+                                        options.tree_dce);
         }
         if (!options.tree_dce) {
             eliminate_dead_values(function, hir_module,
@@ -25137,7 +25143,8 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
         pipeline.add(
             PassId::IntegerSimplification,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
-                simplify_integer_operations(function, hir_module, subtarget.target(), size_goal);
+                simplify_integer_operations(function, hir_module, subtarget.target(), size_goal,
+                                        options.tree_dce);
                 return PassResult::changed_values();
             });
         pipeline.add(
@@ -25385,7 +25392,8 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
                         }
                         if (!folded) break;
                     }
-                    simplify_integer_operations(function, hir_module, subtarget.target(), size_goal);
+                    simplify_integer_operations(function, hir_module, subtarget.target(), size_goal,
+                                        options.tree_dce);
                     (void)fold_constant_branches(function);
                 }
                 if (options.tree_copy_prop) propagate_trivial_copies(function);
@@ -25520,7 +25528,8 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
         pipeline.add(
             PassId::IntegerSimplification,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
-                simplify_integer_operations(function, hir_module, subtarget.target(), size_goal);
+                simplify_integer_operations(function, hir_module, subtarget.target(), size_goal,
+                                        options.tree_dce);
                 if (widen_bounded_index_additions(function, hir_module) &&
                     options.tree_fre) {
                     // The widened operand is often extended already.
@@ -25708,7 +25717,8 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
                         (void)fold_constants(function, hir_module,
                                              options.floating_environment,
                                              subtarget.nan_encoding());
-                        simplify_integer_operations(function, hir_module, subtarget.target(), size_goal);
+                        simplify_integer_operations(function, hir_module, subtarget.target(), size_goal,
+                                        options.tree_dce);
                         (void)fold_constant_branches(function);
                         if (options.tree_copy_prop) {
                             propagate_trivial_copies(function);
