@@ -377,6 +377,12 @@ public:
         assume_at(condition, truth, 0);
     }
 
+    // ID holds a value within NARROWED from here on.
+    void bound(ValueId id, const Bounds& narrowed) {
+        memo_.clear();
+        restrict(id, narrowed, 0);
+    }
+
     // The path enters PHI's block from the predecessor that passes INCOMING.
     void choose(ValueId phi, ValueId incoming) {
         memo_.clear();
@@ -576,17 +582,21 @@ private:
                 if (left.umax < right.umin) return left;
                 return unsigned_bounds(bits, 0,
                                        std::min(left.umax, right.umax - 1U));
+            // A positive divisor keeps the order of the dividends, and a
+            // larger one moves a quotient toward zero; a remainder has the
+            // sign of its dividend and a smaller magnitude than the divisor.
             case BinaryOperation::SignedDivide:
-                if (left.smin >= 0 && right.smin > 0) {
-                    return unsigned_bounds(
-                        bits, left.umin / right.umax,
-                        left.umax / right.umin);
+                if (right.smin > 0) {
+                    return signed_bounds(
+                        bits, std::min(left.smin / right.smin, left.smin / right.smax),
+                        std::max(left.smax / right.smin, left.smax / right.smax));
                 }
                 return full;
             case BinaryOperation::SignedRemainder:
-                if (left.smin >= 0 && right.smin > 0) {
-                    return unsigned_bounds(
-                        bits, 0, std::min(left.umax, right.umax - 1U));
+                if (right.smin > 0) {
+                    return signed_bounds(
+                        bits, std::min<std::int64_t>(0, std::max(left.smin, 1 - right.smax)),
+                        std::max<std::int64_t>(0, std::min(left.smax, right.smax - 1)));
                 }
                 return full;
             case BinaryOperation::BitAnd:
@@ -1675,6 +1685,61 @@ std::optional<std::uint64_t> unsigned_difference_upper_bound(
 bool thread_decided_branches(ManagedFunction& function,
                              const hir::Module& hir_module, unsigned limit) {
     return JumpThreader(function, hir_module, limit).run();
+}
+
+std::optional<unsigned> range_bounded_passes(
+    const ManagedFunction& function, const hir::Module& hir_module,
+    const DominatorTree& dominators, BlockId preheader, BlockId header,
+    BlockId latch, ValueId test, bool exit_on_true, unsigned limit) {
+    // Each header phi with the value it enters with and the one the latch
+    // passes back.
+    struct Recurrence {
+        ValueId phi;
+        ValueId entry;
+        ValueId next;
+    };
+    std::vector<Recurrence> recurrences;
+    for (const auto id : function.blocks[header.value].values) {
+        const auto& value = function.values[id.value];
+        if (value.kind != ValueKind::Phi) continue;
+        std::optional<ValueId> entry;
+        std::optional<ValueId> next;
+        for (const auto& incoming : value.incoming) {
+            if (incoming.predecessor == preheader) entry = incoming.value;
+            if (incoming.predecessor == latch) next = incoming.value;
+        }
+        if (entry && next) recurrences.push_back({id, *entry, *next});
+    }
+    // The bounds of the phis in the current pass, first from the facts that
+    // hold where the loop is entered.
+    std::vector<std::pair<ValueId, Bounds>> bounds;
+    {
+        RangeContext context(function, hir_module, dominators);
+        assume_dominating_edges(context, function, dominators, preheader);
+        for (const auto& recurrence : recurrences) {
+            if (const auto entered = context.bounds(recurrence.entry)) {
+                bounds.emplace_back(recurrence.phi, *entered);
+            }
+        }
+    }
+    for (unsigned pass = 0; pass < limit; ++pass) {
+        RangeContext context(function, hir_module, dominators);
+        for (const auto& [phi, phi_bounds] : bounds) context.bound(phi, phi_bounds);
+        if (context.infeasible()) return std::nullopt;
+        const auto decided = context.decide(test);
+        if (decided == exit_on_true) return pass + 1U;
+        // The passes that continue satisfy the test's other outcome.
+        if (!decided) context.assume(test, !exit_on_true);
+        if (context.infeasible()) return pass + 1U;
+        std::vector<std::pair<ValueId, Bounds>> next;
+        for (const auto& recurrence : recurrences) {
+            if (const auto passed = context.bounds(recurrence.next)) {
+                next.emplace_back(recurrence.phi, *passed);
+            }
+        }
+        bounds = std::move(next);
+    }
+    return std::nullopt;
 }
 
 } // namespace cross::mir

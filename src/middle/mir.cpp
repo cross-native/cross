@@ -19639,10 +19639,11 @@ std::size_t kept_operations(const ManagedFunction& function,
 // header recurrences decide, when it makes at most `times` passes and its
 // copies keep at most `limit` operations, as `kept_operations` counts them
 // for the folding that `folds` and `objects` describe, of at most 16 times
-// as many that they hold before folding. With `extent_bounds`, a loop whose
-// test reads memory may instead be bounded by an access to an object of
-// known extent, when it makes at most `times` passes and its copies have at
-// most `limit` operations.
+// as many that they hold before folding. A loop whose test the
+// recurrences do not decide may instead be bounded by the bounds of the
+// values that decide its test (range_bounded_passes) or, with
+// `extent_bounds`, by an access to an object of known extent, when it makes
+// at most `times` passes and its copies have at most `limit` operations.
 std::optional<CompletePeel> plan_complete_peel(
     const ManagedFunction& function, const hir::Module& hir_module,
     const TargetInfo& target, const floating::Environment& environment,
@@ -19708,13 +19709,23 @@ std::optional<CompletePeel> plan_complete_peel(
         // Every pass may leave, so the exit must belong to the loop alone;
         // one that other blocks reach too gets a block of its own first.
         const auto& exit = function.blocks[peel.exit.value];
-        if (!extent_bounds || size == 0 ||
+        if (size == 0 ||
             function.effects[exit.effect.value].kind != EffectKind::Phi) {
             return std::nullopt;
         }
-        const auto passes = extent_bounded_passes(
-            function, hir_module, target, environment, definitions, loop,
-            latch, std::min(static_cast<unsigned>(limit / size), times));
+        // An access past an object's extent, or the bounds of the values
+        // that decide the exit test, bound the passes.
+        const auto most = std::min(static_cast<unsigned>(limit / size), times);
+        auto passes = extent_bounds
+            ? extent_bounded_passes(function, hir_module, target, environment,
+                                    definitions, loop, latch, most)
+            : std::nullopt;
+        if (const auto ranged = range_bounded_passes(
+                function, hir_module, dominators, loop.preheader, loop.header,
+                latch, *terminator.value, exit_on_true,
+                passes ? *passes : most)) {
+            passes = ranged;
+        }
         if (!passes) return std::nullopt;
         peel.backedges = *passes - 1U;
         peel.bounded = true;

@@ -87,6 +87,19 @@ canonicalize_bitwise_operations(ManagedFunction& function,
                                            const hir::Module& hir_module,
                                            unsigned limit);
 
+// The most passes through HEADER that a loop entered from PREHEADER makes,
+// when the bounds of its header phis decide its exit TEST (which leaves on
+// EXIT_ON_TRUE, in a block that every pass runs before LATCH) within
+// LIMIT passes: the bounds of the values the phis enter with, under the
+// branch edges that dominate PREHEADER, then in each pass those of the
+// values LATCH passes back when the test continues. A `u32` divided by 10
+// until it is below 10 makes at most 10 passes, and `t % 60` divided so
+// at most 2.
+[[nodiscard]] std::optional<unsigned> range_bounded_passes(
+    const ManagedFunction& function, const hir::Module& hir_module,
+    const DominatorTree& dominators, BlockId preheader, BlockId header,
+    BlockId latch, ValueId test, bool exit_on_true, unsigned limit);
+
 // Lowers each bit intrinsic and rotation to the target's instructions or to
 // an inline sequence, whichever the subtarget's costs favor; afterwards the
 // target lowers every remaining one itself.

@@ -5,9 +5,10 @@
 # within -fpeel-limit, and its reads of values stored before it become those
 # values, on x86-64 and MIPS. A search bounded by the extent of the array it
 # reads is peeled too under -floop-bounds-from-extents, also where it leaves
-# into another loop, and stays a loop without it. The limit counts the operations that the copies keep, without
-# the ones that fold in them, and -fpeel-times bounds the passes, on x86-64,
-# MIPS, and AArch64.
+# into another loop, and stays a loop without it; so are loops whose exit
+# test the bounds of their values decide. The limit counts the operations
+# that the copies keep, without the ones that fold in them, and -fpeel-times
+# bounds the passes, on x86-64, MIPS, and AArch64.
 
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
@@ -190,3 +191,25 @@ if(count GREATER 16)
     message(FATAL_ERROR
         "aarch64-forwarded-peeled: forwarded_transform makes ${count} floating loads\n${text}")
 endif()
+
+# Digit loops bounded by the values they divide: two copies of the minutes'
+# loop at -O2, and ten of a u32's at -O3 but not at -O2 or within nine
+# passes; each copy stores its digit.
+set(x86_store "\tmovb\t%[a-z0-9]+, ")
+set(mips_store "\tsb\t")
+set(aarch64_store "\tstrb ")
+foreach(target x86 mips aarch64)
+    set(function minute_digits)
+    compile(${target}-minutes -O2 ${${target}})
+    expect_count(${target}-minutes "${${target}_store}" 2)
+    compile(${target}-minutes-no-peel -O2 -fno-peel-loops ${${target}})
+    expect_count(${target}-minutes-no-peel "${${target}_store}" 1)
+    set(function word_digits)
+    compile(${target}-words-O3 -O3 ${${target}})
+    expect_count(${target}-words-O3 "${${target}_store}" 10)
+    foreach(mode "O2" "O3;-fpeel-times=9" "O3;-fpeel-limit=72")
+        string(REPLACE ";" "" label "${target}-words-${mode}")
+        compile(${label} -${mode} ${${target}})
+        expect_count(${label} "${${target}_store}" 1)
+    endforeach()
+endforeach()

@@ -179,3 +179,31 @@ static f32 forwarded_project(in f32 c, in f32 s, in f32 tx, in f32 ty,
                                             in f32 ty, in u32 passes) {
     return forwarded_project(c, s, tx, ty, passes, 4u32);
 }
+
+global u8 digits[12];
+
+// A value below 60 has at most two digits: the bounds of the value decide
+// the exit test of the second pass, so the loop becomes two copies, the
+// first keeping its test, at -O2.
+global u32 minute_digits(in u32 t) {
+    u32 value = (t / 60u32) % 60u32;
+    u32 count = 0u32;
+    do {
+        digits[count] = (u8)('0' + value % 10u32);
+        value = value / 10u32;
+        ++count;
+    } while (value != 0u32);
+    return count;
+}
+
+// Any u32 has at most ten digits: ten copies keep more operations than
+// -O2 allows and fewer than -O3 does.
+global u32 word_digits(in u32 value) {
+    u32 count = 0u32;
+    do {
+        digits[count] = (u8)('0' + value % 10u32);
+        value = value / 10u32;
+        ++count;
+    } while (value != 0u32);
+    return count;
+}

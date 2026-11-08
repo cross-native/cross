@@ -17,6 +17,11 @@
 // returns zero when every result matches; its reference loops run to bounds
 // that are not constant, and AArch64 calls it through test_main. It runs
 // with -fno-eval-calls, so that the calls run.
+// Loops whose exit test the bounds of their recurrences decide are peeled
+// to those bounds, each pass keeping its test, and keep their results for
+// every number of passes up to the bound, at the bound included; a loop
+// that its bounds stop only after more passes than -fpeel-times allows
+// stays a loop.
 
 global u32 table[8];
 global f32 matrix[16];
@@ -480,7 +485,162 @@ static f32 forwarded_project(in f32 c, in f32 s, in f32 tx, in f32 ty,
     return forwarded_project(c, s, tx, ty, passes, opaque(4u32));
 }
 
+static u8 decimal[12];
+static u8 reference[12];
+
+// Below 60: at most two digits.
+[[noinline]] global u32 minute_digits(in u32 t) {
+    u32 value = (t / 60u32) % 60u32;
+    u32 count = 0u32;
+    do {
+        decimal[count] = (u8)('0' + value % 10u32);
+        value = value / 10u32;
+        ++count;
+    } while (value != 0u32);
+    return count;
+}
+
+// Below 256, tested at the top: at most three passes, the last test only.
+[[noinline]] global u32 byte_digits(in u32 n) {
+    u32 value = n & 255u32;
+    u32 count = 0u32;
+    while (value >= 10u32) {
+        decimal[count] = (u8)('0' + value % 10u32);
+        value = value / 10u32;
+        ++count;
+    }
+    decimal[count] = (u8)('0' + value);
+    return count + 1u32;
+}
+
+// Any u32: at most ten digits.
+[[noinline]] global u32 word_digits(in u32 value) {
+    u32 count = 0u32;
+    do {
+        decimal[count] = (u8)('0' + value % 10u32);
+        value = value / 10u32;
+        ++count;
+    } while (value != 0u32);
+    return count;
+}
+
+// Between -999 and 999: at most three digits, of either sign.
+[[noinline]] global u32 signed_digits(in i32 v) {
+    i32 value = v % 1000;
+    u32 count = 0u32;
+    do {
+        const i32 digit = value % 10;
+        decimal[count] = (u8)('0' + (digit < 0 ? -digit : digit));
+        value = value / 10;
+        ++count;
+    } while (value != 0);
+    return count;
+}
+
+// Halving a value below 65536 to one: at most sixteen passes.
+[[noinline]] global u32 halvings(in u32 n) {
+    u32 value = n & 0xffffu32;
+    u32 count = 0u32;
+    while (value > 1u32) {
+        value = value >> 1u32;
+        count = count * 3u32 + value;
+    }
+    return count;
+}
+
+// Counting a byte down to zero takes up to 255 passes: it stays a loop.
+[[noinline]] global u32 count_down(in u32 n) {
+    u32 value = n & 255u32;
+    u32 total = 0u32;
+    while (value != 0u32) {
+        value = value - 1u32;
+        total = total * 3u32 + value;
+    }
+    return total;
+}
+
+// The digits of VALUE in `reference` through a divisor that is not
+// constant, and how many there are.
+static u32 count_reference_digits(in u32 value) {
+    const u32 ten = opaque(10u32);
+    u32 count = 0u32;
+    do {
+        reference[count] = (u8)('0' + value % ten);
+        value = value / ten;
+        ++count;
+    } while (value != 0u32);
+    return count;
+}
+
+static u32 same_digits(in u32 count) {
+    for (u32 k = 0u32; k < count; ++k) {
+        if (decimal[k] != reference[k]) return 0u32;
+    }
+    return 1u32;
+}
+
+static u32 check_bounded() {
+    const u32 minutes[5] = {0u32, 9u32, 10u32, 45u32, 59u32};
+    for (u32 k = 0u32; k < opaque(5u32); ++k) {
+        const u32 t = (opaque(7u32) * 60u32 + minutes[k]) * 60u32 + opaque(59u32);
+        const u32 count = count_reference_digits(minutes[k]);
+        if ($::runtime(minute_digits(t)) != count || same_digits(count) == 0u32) {
+            return 30u32;
+        }
+    }
+    const u32 bytes[7] = {0u32, 9u32, 10u32, 99u32, 100u32, 255u32, 0x1ffu32};
+    for (u32 k = 0u32; k < opaque(7u32); ++k) {
+        const u32 count = count_reference_digits(bytes[k] & 255u32);
+        if ($::runtime(byte_digits(bytes[k])) != count || same_digits(count) == 0u32) {
+            return 31u32;
+        }
+    }
+    u32 power = 1u32;
+    for (u32 digits = 1u32; digits <= opaque(10u32); ++digits) {
+        const u32 low = digits == 1u32 ? 0u32 : power;
+        const u32 high = digits == 10u32 ? 0xffffffffu32 : power * 10u32 - 1u32;
+        for (u32 value = low; ; value = high) {
+            const u32 count = count_reference_digits(value);
+            if (count != digits || $::runtime(word_digits(value)) != count ||
+                same_digits(count) == 0u32) {
+                return 32u32;
+            }
+            if (value == high) break;
+        }
+        power = power * 10u32;
+    }
+    const i32 signs[12] = {-999, -100, -99, -10, -9, -1, 0, 1, 9, 10, 999, 1999};
+    for (u32 k = 0u32; k < opaque(12u32); ++k) {
+        const i32 value = signs[k] % 1000;
+        const u32 count = count_reference_digits((u32)(value < 0 ? -value : value));
+        if ($::runtime(signed_digits(signs[k])) != count || same_digits(count) == 0u32) {
+            return 33u32;
+        }
+    }
+    const u32 halves_of[6] = {0u32, 1u32, 2u32, 3u32, 0x8000u32, 0x1ffffu32};
+    for (u32 k = 0u32; k < opaque(6u32); ++k) {
+        u32 value = halves_of[k] & opaque(0xffffu32);
+        u32 count = 0u32;
+        while (value > opaque(1u32)) {
+            value = value >> 1u32;
+            count = count * 3u32 + value;
+        }
+        if ($::runtime(halvings(halves_of[k])) != count) return 34u32;
+    }
+    for (u32 k = 0u32; k < opaque(6u32); ++k) {
+        u32 value = bytes[k] & opaque(255u32);
+        u32 total = 0u32;
+        while (value != 0u32) {
+            value = value - 1u32;
+            total = total * 3u32 + value;
+        }
+        if ($::runtime(count_down(bytes[k])) != total) return 35u32;
+    }
+    return 0u32;
+}
+
 global u32 test_entry() {
+    if (check_bounded() != 0u32) return check_bounded();
     for (u32 i = 0u32; i < 8u32; ++i) table[i] = i * i + 1u32;
     u32 expected = 3u32;
     for (u32 i = 0u32; i < opaque(5u32); ++i) {
