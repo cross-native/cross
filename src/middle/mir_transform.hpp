@@ -104,7 +104,8 @@ bool expand_wide_integers(ManagedFunction& function, hir::Module& hir_module,
                           const CompilerOptions& options);
 
 // The widest native vector that the subtarget and -mprefer-vector-width
-// allow for at least two lanes of `element_bits`, or zero.
+// allow for at least two lanes of `element_bits`, lanes it implements, or
+// zero.
 [[nodiscard]] unsigned preferred_vector_bits(const Subtarget& subtarget,
                                              const CompilerOptions& options,
                                              bool floating, unsigned element_bits);

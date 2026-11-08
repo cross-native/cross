@@ -644,11 +644,13 @@ struct AtomicWidthEntry {
 // Native fixed-vector widths exposed to target-independent vectorization.
 // Empty feature names mean that the width is part of the architecture
 // baseline. Integer and floating operations may become legal at different
-// feature levels (for example AVX2 versus AVX on x86-64).
+// feature levels (for example AVX2 versus AVX on x86-64). `lane_bits` is
+// the widest lane that the width's packed operations implement.
 struct VectorWidthEntry {
     unsigned bits{};
     std::string_view integer_feature;
     std::string_view floating_feature;
+    unsigned lane_bits{64};
 };
 
 // Source-level pointer spaces are distinct from Machine IR frame/outgoing

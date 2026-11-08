@@ -226,6 +226,33 @@ static i32 reference_ring[55];
     return result;
 }
 
+// A loop that XORs a u128 constant into an accumulator a variable number
+// of times (a differential-testing kernel). Packed x86-64 lanes are at most
+// 64 bits wide, so the loop stays scalar even where AVX2 offers two 128-bit
+// lanes per register.
+[[noinline]] global u32 wide_xor(in u32 a, in u32 b, in u32 c) {
+    u64 A = ((u64)a << 32) | (u64)(b ^ 0x9e3779b9u32);
+    u64 B = ((u64)c << 29) ^ (u64)b ^ 0x0123456789abcdefu64;
+    u64 t1 = ((u64)((i64)((i8)(((u64)(((i64)A) >> 51)) * (((u64)((i64)((i32)b))) % (A | 0x1u64))))));
+    u128 t2 = (((~((u128)t1)) + (0x24u128 + 0xfffffffffffffffffffffffffffffbf8u128)) << 21);
+    for (u32 i = 0u32; i < (c & 0x7u32); i = i + 1u32) { t2 = (t2 ^ 0x901935a452c9644dd1cd22bbea7f74e4u128); }
+    u128 t3 = (((t2 - (((u128)A) & t2)) >> 83) + ((((((u128)B) << 64) & t2) | (((u128)A) * t2)) * t2));
+    u64 t4 = t1;
+    u128 t5 = ((((t2 & ((u128)t1)) >> (((!((a & ((u32)B)) == 0x0u32)) ? 0xb3u32 : 0xb4u32) & 0x7fu32)) - ((t3 >> 31) & (t2 >> 112))) ^ (((t3 << 36) | (t2 - ((u128)t1))) & (((((u128)A) << 7) << (((u32)$::bswap(((u16)b))) & 0x7fu32)) | (~t2))));
+    return (u32)(t1 ^ (t1 >> 32)) ^ (u32)(t4 ^ (t4 >> 32)) ^ (u32)(t2 ^ (t2 >> 32) ^ (t2 >> 64) ^ (t2 >> 96)) ^ (u32)(t3 ^ (t3 >> 32) ^ (t3 >> 64) ^ (t3 >> 96)) ^ (u32)(t5 ^ (t5 >> 32) ^ (t5 >> 64) ^ (t5 >> 96));
+}
+
+static const u32 wide_inputs[18] = {
+    0x1u32, 0x3u32, 0x5u32, 0x7u32, 0x2u32, 0x0u32,
+    0xffffffffu32, 0x80000000u32, 0x7fffffffu32,
+    0x12345678u32, 0x9abcdef0u32, 0x2bu32,
+    0x80000000u32, 0xffffffffu32, 0x10u32, 0xfu32, 0x10u32, 0x21u32,
+};
+static const u32 wide_results[6] = {
+    0x06a20d9bu32, 0x1eb8d6acu32, 0xe5ab44afu32,
+    0x28a4ed50u32, 0xfa9cee9du32, 0xa776c562u32,
+};
+
 // A u32 counter that indexes memory and is read as a value.
 [[noinline]] global void offset_copy(in const u32 *source, in u32 *destination,
                                      in u32 count) {
@@ -291,6 +318,13 @@ global u32 test_entry() {
         if (gather_pairs(values, indices, count) !=
             gather_pairs_reference(values, indices, count)) {
             return 10u32;
+        }
+    }
+    for (uptr k = 0; k < 6; ++k) {
+        if (wide_xor($::runtime(wide_inputs[3 * k]),
+                     $::runtime(wide_inputs[3 * k + 1]),
+                     $::runtime(wide_inputs[3 * k + 2])) != wide_results[k]) {
+            return 16u32;
         }
     }
     for (uptr k = 0; k < 64; ++k) {

@@ -7,7 +7,9 @@
 # as they load, BMI2 rotates into another register, a running sum stays in
 # its register, a u32 counter indexes memory through its own register, a
 # select's constant leaves the loop (-fmove-loop-invariants), and scheduling
-# for two-address forms adds no spills to an unrolled select loop.
+# for two-address forms adds no spills to an unrolled select loop. A u128
+# accumulator never becomes a vector of 128-bit lanes, which x86-64 packed
+# operations do not implement.
 
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
@@ -79,6 +81,7 @@ expect(combined rotate_kept32 "\trorxl\t[$]19, ${register}, ${register}\n" TRUE)
 expect(combined rotate_right_kept "\trorxq\t[$]9, ${register}, ${register}\n" TRUE)
 
 compile(unrolled -O2 -march=x86-64-v3)
+expect(unrolled wide_xor "%ymm" FALSE)
 expect(unrolled scan "\taddq\t8[(]${register},${register},8[)], ${register}\n" TRUE)
 expect(unrolled scan "\tmovq\t8[(]" FALSE)
 

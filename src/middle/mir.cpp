@@ -21168,6 +21168,7 @@ unsigned preferred_vector_bits(const Subtarget& subtarget,
         const auto feature = floating ? width.floating_feature
                                       : width.integer_feature;
         if (width.bits > cap || width.bits % element_bits != 0 ||
+            element_bits > width.lane_bits ||
             width.bits / element_bits < 2 ||
             (!feature.empty() && !subtarget.has_feature(feature))) {
             continue;
@@ -23171,12 +23172,14 @@ bool vectorize_slp(ManagedFunction& function, hir::Module& hir_module,
     // groups increase packing latency and register pressure without the
     // amortization available to a counted loop.
     unsigned vector_bits{};
+    unsigned lane_bits{};
     for (const auto& width : subtarget.target().native_vector_widths) {
         const auto feature = width.floating_feature;
         if (!feature.empty() && !subtarget.has_feature(feature)) continue;
         if (width.bits < 128) continue;
         if (vector_bits == 0 || width.bits < vector_bits) {
             vector_bits = width.bits;
+            lane_bits = width.lane_bits;
         }
     }
     if (vector_bits == 0) return false;
@@ -23195,7 +23198,8 @@ bool vectorize_slp(ManagedFunction& function, hir::Module& hir_module,
             }
             const auto element_bits =
                 type_bits(hir_module, function.values[root.value].type);
-            if (element_bits == 0 || vector_bits % element_bits != 0) {
+            if (element_bits == 0 || element_bits > lane_bits ||
+                vector_bits % element_bits != 0) {
                 continue;
             }
             const auto lanes = vector_bits / element_bits;
