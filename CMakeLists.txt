@@ -7039,7 +7039,7 @@ if(BUILD_TESTING)
             -DAS=$<TARGET_FILE:cross_as>
             -DLD=$<TARGET_FILE:cross_ld>
             -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/address_offsets.x
-            -DOPT_LEVEL=-O2 "-DFLAGS=-fno-eval-calls"
+            -DOPT_LEVEL=-O2 "-DFLAGS=-fno-eval-calls -mstrict-align"
             -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-address-offsets-aarch64-O2
             -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
     set_tests_properties(cross_runtime_address_offsets_aarch64_O2 PROPERTIES
