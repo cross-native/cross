@@ -9110,10 +9110,15 @@ private:
                     // placing uses[0] in the two-address destination. A
                     // commutative operation whose result shares an address
                     // input's register loads memory into it first and
-                    // consumes uses[0] second, an extra instruction where
-                    // uses[0] dies, so the result keeps out of the address
-                    // registers.
-                    for (std::size_t index = 1;
+                    // consumes uses[0] second (liveness below decides where
+                    // that costs a move); SUB would also need a NEG, so its
+                    // result keeps out of its address registers.
+                    const auto base = binary_base_opcode(instruction.opcode);
+                    const bool commutative =
+                        base == Opcode::Add || base == Opcode::Mul ||
+                        base == Opcode::And || base == Opcode::Or ||
+                        base == Opcode::Xor;
+                    for (std::size_t index = 1; !commutative &&
                          index < instruction.uses.size(); ++index) {
                         const auto address = instruction.uses[index];
                         if (target.kind !=
@@ -9582,6 +9587,32 @@ private:
                     item->defs.front().id < count &&
                     dword_source[item->defs.front().id]) {
                     shared_source = dword_source[item->defs.front().id];
+                }
+                // A commutative folded-memory operation whose register input
+                // dies here updates that input in place; sharing an address
+                // register would load memory first and add a move. Where the
+                // input stays live, the load-first form costs nothing more.
+                if (has_property(item->opcode, OpcodeProperty::Memory) &&
+                    item->defs.size() == 1 && item->uses.size() >= 2) {
+                    const auto target = item->defs.front();
+                    const auto input = item->uses.front();
+                    if (target.kind == machine::RegisterKind::Virtual &&
+                        input.kind == machine::RegisterKind::Virtual &&
+                        target.id < count && !live.contains(input.id)) {
+                        for (std::size_t index = 1; index < item->uses.size();
+                             ++index) {
+                            const auto address = item->uses[index];
+                            if (address.kind != machine::RegisterKind::Virtual ||
+                                address.id >= count || address == input ||
+                                address.id == target.id ||
+                                current_.virtual_register_classes[target.id] !=
+                                    current_.virtual_register_classes[address.id]) {
+                                continue;
+                            }
+                            interference[target.id].insert(address.id);
+                            interference[address.id].insert(target.id);
+                        }
+                    }
                 }
                 for (const auto& definition : item->defs) {
                     if (definition.kind != machine::RegisterKind::Virtual) {

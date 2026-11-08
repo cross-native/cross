@@ -253,6 +253,33 @@ static const u32 wide_results[6] = {
     0x28a4ed50u32, 0xfa9cee9du32, 0xa776c562u32,
 };
 
+// A pointer chase: the masked load's result takes the register of the index
+// it replaces, since the mask stays live, so the loop needs no copy.
+[[noinline]] global u64 chase(in const u64 *next, in uptr count, in uptr steps) {
+    uptr slot = 0;
+    u64 sum = 0u64;
+    for (uptr n = 0; n < steps; ++n) {
+        slot = next[slot] & (count - 1);
+        sum = sum ^ slot;
+    }
+    return sum;
+}
+
+[[noinline]] global uptr masked_load(in const u64 *next, in uptr slot, in uptr count) {
+    return next[slot] & (count - 1);
+}
+
+[[noinline]] global u64 chase_reference(in const u64 *next, in uptr count,
+                                        in uptr steps) {
+    uptr slot = 0;
+    u64 sum = 0u64;
+    for (uptr n = 0; n < steps; ++n) {
+        slot = masked_load(next, slot, count);
+        sum = sum ^ slot;
+    }
+    return sum;
+}
+
 // A u32 counter that indexes memory and is read as a value.
 [[noinline]] global void offset_copy(in const u32 *source, in u32 *destination,
                                      in u32 count) {
@@ -304,6 +331,9 @@ global u32 test_entry() {
         if (widen(dwords, unsigned_dwords, count) !=
             widen_reference(dwords, unsigned_dwords, count)) {
             return 8u32;
+        }
+        if (chase(indices, 64, count * 7) != chase_reference(indices, 64, count * 7)) {
+            return 17u32;
         }
         if (select_sum(values, count, values[count]) !=
             select_sum_reference(values, count, values[count])) {

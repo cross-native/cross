@@ -9,7 +9,8 @@
 # select's constant leaves the loop (-fmove-loop-invariants), and scheduling
 # for two-address forms adds no spills to an unrolled select loop. A u128
 # accumulator never becomes a vector of 128-bit lanes, which x86-64 packed
-# operations do not implement.
+# operations do not implement. A masked pointer chase loads into the index
+# register it replaces.
 
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
@@ -77,6 +78,7 @@ expect(combined widen "\tmovslq\t${indexed}, ${register}\n" TRUE)
 expect(combined widen "\tmovslq\t%e" FALSE)
 expect(combined offset_copy "\tmovl\t${register}, ${register}\n" FALSE)
 expect(combined rotate_kept "\trorxq\t[$]57, ${register}, ${register}\n" TRUE)
+expect_loop(combined chase "\tmovq\t%r[a-z0-9]+, %r[a-z0-9]+\n" FALSE)
 expect(combined rotate_kept32 "\trorxl\t[$]19, ${register}, ${register}\n" TRUE)
 expect(combined rotate_right_kept "\trorxq\t[$]9, ${register}, ${register}\n" TRUE)
 
