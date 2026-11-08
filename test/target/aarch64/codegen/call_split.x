@@ -2,11 +2,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // A table's address that a loop of calls reads a few times per pass and a
-// long straight tail after it reads many times: by the frequency of its
-// uses, it stays in its frame home across the loop's calls instead of a
-// register that each call clobbers, which call_split.cmake checks. The
-// loop's values and the tail's sums are checked at runtime. test_main
-// returns 0, or the number of the failed check.
+// straight tail after it, such as complete peeling makes of a loop, reads
+// many times. Optimizing for speed, by the frequencies of its uses, it
+// stays in its frame home across the loop's calls instead of a register
+// that each call clobbers; for size, by their instructions, the register's
+// saves and restores around the calls take less than a reload at each use
+// of the tail. call_split.cmake checks both. The loop's values and the
+// tail's sums are checked at runtime. test_main returns 0, or the number of
+// the failed check.
 
 volatile u32 zero = 0u32;
 
@@ -56,12 +59,39 @@ static struct cell cells[16];
         s5 = s5 * 13u32 + count;
         s6 = s6 * 15u32 + total;
     }
-    // A tail that a loop in the source spells and complete peeling
-    // copies sixteen times: many uses of the table's address, once.
-    for (u32 k = 0u32; k < 16u32; ++k) {
-        hash = hash * 31u32 + cells[k].value;
-        hash = hash * 31u32 + cells[k].weight;
-    }
+    // The straight tail: many uses of the table's address, once.
+    hash = hash * 31u32 + cells[0].value;
+    hash = hash * 31u32 + cells[0].weight;
+    hash = hash * 31u32 + cells[1].value;
+    hash = hash * 31u32 + cells[1].weight;
+    hash = hash * 31u32 + cells[2].value;
+    hash = hash * 31u32 + cells[2].weight;
+    hash = hash * 31u32 + cells[3].value;
+    hash = hash * 31u32 + cells[3].weight;
+    hash = hash * 31u32 + cells[4].value;
+    hash = hash * 31u32 + cells[4].weight;
+    hash = hash * 31u32 + cells[5].value;
+    hash = hash * 31u32 + cells[5].weight;
+    hash = hash * 31u32 + cells[6].value;
+    hash = hash * 31u32 + cells[6].weight;
+    hash = hash * 31u32 + cells[7].value;
+    hash = hash * 31u32 + cells[7].weight;
+    hash = hash * 31u32 + cells[8].value;
+    hash = hash * 31u32 + cells[8].weight;
+    hash = hash * 31u32 + cells[9].value;
+    hash = hash * 31u32 + cells[9].weight;
+    hash = hash * 31u32 + cells[10].value;
+    hash = hash * 31u32 + cells[10].weight;
+    hash = hash * 31u32 + cells[11].value;
+    hash = hash * 31u32 + cells[11].weight;
+    hash = hash * 31u32 + cells[12].value;
+    hash = hash * 31u32 + cells[12].weight;
+    hash = hash * 31u32 + cells[13].value;
+    hash = hash * 31u32 + cells[13].weight;
+    hash = hash * 31u32 + cells[14].value;
+    hash = hash * 31u32 + cells[14].weight;
+    hash = hash * 31u32 + cells[15].value;
+    hash = hash * 31u32 + cells[15].weight;
     return hash ^ (count << 24) ^ total ^ s0 ^ s1 ^ s2 ^ s3 ^ s4 ^ s5 ^ s6;
 }
 

@@ -4849,8 +4849,10 @@ if(BUILD_TESTING)
         set_tests_properties(cross_aarch64_codegen_pairs_${pair_variant} PROPERTIES
             LABELS "check.runtime;arch.aarch64;backend.native;feature.codegen;feature.optimization;feature.memory;feature.records;feature.alignment;endian.little;opt.${pair_level}")
     endforeach()
-    # A value that a loop's calls would clobber, which the frequencies of
-    # its uses keep in its frame home there: the form, and the results.
+    # A value that a loop's calls would clobber: in its frame home there by
+    # the frequencies of its uses for speed, in a register that the calls
+    # save and restore by their instructions for size; the forms, and the
+    # results.
     add_test(NAME cross_aarch64_codegen_call_split_forms
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>
@@ -4859,7 +4861,7 @@ if(BUILD_TESTING)
                 -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/call-split-forms
                 -P "${aarch64_codegen}/call_split.cmake")
     set_tests_properties(cross_aarch64_codegen_call_split_forms PROPERTIES
-        LABELS "check.compile;arch.aarch64;backend.native;feature.register-allocation;feature.calls;feature.assembler;opt.O2;opt.O3")
+        LABELS "check.compile;arch.aarch64;backend.native;feature.register-allocation;feature.calls;feature.assembler;opt.O2;opt.O3;opt.Os")
     foreach(split_level O0 O2 O3 Os)
         add_test(NAME cross_aarch64_codegen_call_split_${split_level}
             COMMAND "${CMAKE_COMMAND}"

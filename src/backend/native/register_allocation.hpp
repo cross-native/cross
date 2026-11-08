@@ -10,6 +10,15 @@ namespace cross::native {
 
 enum class AllocationPriority { Weight, Degree };
 
+// What a value that crosses calls costs in a register they clobber, a save
+// and a restore at each call, against its frame home, a reload at each use:
+// its uses and calls, and with Weight priority the summed block frequencies
+// of its uses and calls and the highest frequency of a use.
+struct CallSplitCosts {
+    std::size_t uses{}, calls{};
+    std::uint64_t use_weight{}, hottest_use{}, call_weight{};
+};
+
 struct AllocationPolicy {
     AllocationPriority priority{AllocationPriority::Weight};
     bool evict{};
@@ -29,10 +38,8 @@ struct AllocationPolicy {
     // as an operation that copies one of them into its result first.
     std::function<std::vector<std::size_t>(const machine::Instruction&)> preferred_uses;
     std::function<unsigned(const DenseSet&, std::uint16_t)> save_cost;
-    // Whether a value may cross its calls in a register they clobber, from
-    // the block frequencies of its uses, of its hottest use, and of the
-    // calls it crosses (Weight priority).
-    std::function<bool(std::uint64_t, std::uint64_t, std::uint64_t)> call_split;
+    // Whether a value may cross its calls in a register they clobber.
+    std::function<bool(const CallSplitCosts&)> call_split;
 };
 struct AllocationValue {
     std::vector<RegisterCandidate> candidates;

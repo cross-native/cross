@@ -1,10 +1,12 @@
 # Copyright (C) 2026 Cross contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# The assembly of call_split.x: the table's address, which the loop's calls
-# would clobber in a caller-saved register, comes back from its frame home
-# where the loop reads it, not after each call, at O2 and with the tail
-# peeled at O3. Cross as and llvm-mc encode the results alike.
+# The assembly of call_split.x: optimizing for speed (O2, O3), the table's
+# address, which the loop's calls would clobber in a caller-saved register,
+# comes back from its frame home where the loop reads it, not after each
+# call; for size (Os), its saves and restores around the calls replace the
+# reloads at the tail's many uses. Cross as and llvm-mc encode the results
+# alike.
 
 foreach(required CC AS SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
@@ -13,7 +15,7 @@ foreach(required CC AS SOURCE OUTPUT)
 endforeach()
 file(MAKE_DIRECTORY "${OUTPUT}")
 
-foreach(level O2 O3)
+foreach(level O2 O3 Os)
     execute_process(COMMAND "${CC}" -target aarch64-none-elf -${level} -S "${SOURCE}" -o "${OUTPUT}/${level}.s"
                     RESULT_VARIABLE status OUTPUT_VARIABLE out ERROR_VARIABLE err)
     if(NOT status EQUAL 0)
@@ -25,7 +27,13 @@ foreach(level O2 O3)
     string(SUBSTRING "${text}" ${begin} -1 text)
     string(FIND "${text}" "\n.size " end)
     string(SUBSTRING "${text}" 0 ${end} text)
-    if(text MATCHES "\tbl [^\n]*_(step|mix|fold)\n\tldr x[0-9]+, \\[sp")
+    string(REGEX MATCHALL "\tldr x[0-9]+, \\[sp" reloads "${text}")
+    list(LENGTH reloads count)
+    if(level STREQUAL "Os")
+        if(NOT count LESS 16)
+            message(FATAL_ERROR "Os: run reloads from its frame ${count} times\n${text}")
+        endif()
+    elseif(text MATCHES "\tbl [^\n]*_(step|mix|fold)\n\tldr x[0-9]+, \\[sp")
         message(FATAL_ERROR "${level}: run reloads an address after a call\n${text}")
     endif()
     execute_process(COMMAND "${AS}" -target aarch64-none-elf "${OUTPUT}/${level}.s" -o "${OUTPUT}/${level}.o"

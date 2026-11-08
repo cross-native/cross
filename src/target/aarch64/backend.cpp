@@ -341,9 +341,13 @@ public:
                        instruction.opcode == Opcode::FmovImmediate;
             };
             // A save and a restore at each call against a reload at each
-            // use, which a tie favors, by frequency.
-            policy.call_split = [](std::uint64_t uses, std::uint64_t hottest, std::uint64_t calls) {
-                return uses + hottest >= 2 * calls;
+            // use, which a tie favors: by the frequencies of their blocks
+            // when optimizing for speed, by their instructions for size.
+            const bool size = options.optimize_for == OptimizationGoal::Size ||
+                              options.optimize_for == OptimizationGoal::MinimumSize;
+            policy.call_split = [size](const native::CallSplitCosts& costs) {
+                return size ? costs.uses + 1 >= 2 * costs.calls
+                            : costs.use_weight + costs.hottest_use >= 2 * costs.call_weight;
             };
             // A lane insertion and a multiply-add copy their vector into
             // the result before they read the other operands, which must
