@@ -210,6 +210,26 @@ struct PhiConstantPolicy {
 [[nodiscard]] bool rematerialize_phi_constants(
     machine::Function& function, const PhiConstantPolicy& policy);
 
+// What a target tells branch-tail merging: which instructions are PHIs,
+// which blocks a source-visible label keeps in place, and which
+// predecessors a tail should join, such as those whose waits its
+// operations could fill.
+struct BranchTailPolicy {
+    MachineInstructionPredicate is_phi;
+    MachineBlockPredicate is_addressable;
+    std::function<bool(const machine::Block&)> joins;
+};
+
+// A block that ends with a conditional branch, whose only predecessor falls
+// into it unconditionally and is its only predecessor's only successor, as
+// the latch of a bottom-tested loop is its body's, runs whenever that
+// predecessor does: it joins the predecessor when the policy asks, so that
+// block-local passes such as scheduling see its operations and its test
+// with the predecessor's. Its successors' PHIs then name the predecessor,
+// and it stays an unreachable block. Addressable blocks and the entry stay.
+[[nodiscard]] bool merge_branch_tails(machine::Function& function,
+                                      const BranchTailPolicy& policy);
+
 // A quotient and a remainder of the same SSA operands in one block become one
 // combined instruction at the first position, defining {quotient, remainder}.
 struct DivisionKind {

@@ -72,9 +72,10 @@ expect(x86-O0-enabled quotient_508 ".size" "${x86_divide}" FALSE)
 
 set(r3000 -target mips-unknown-elf -march=r3000 -mabi=o32)
 compile(r3000-O2 ${r3000} -O2)
+# Scheduling may run independent work before the MFHI.
 expect(r3000-O2 quotient_508 ".end" "\tdivu?\t" FALSE)
-expect(r3000-O2 quotient_508 ".end" "\tmultu\t[^\n]*\n\tmfhi\t" TRUE)
-expect(r3000-O2 quotient_609 ".end" "\tmult\t[^\n]*\n\tmfhi\t" TRUE)
+expect(r3000-O2 quotient_508 ".end" "\tmultu\t[^\n]*\n(\t[a-z]+\t[^\n]*\n)*\tmfhi\t" TRUE)
+expect(r3000-O2 quotient_609 ".end" "\tmult\t[^\n]*\n(\t[a-z]+\t[^\n]*\n)*\tmfhi\t" TRUE)
 expect(r3000-O2 remainder_613 ".end" "\tdivu?\t" FALSE)
 # 64-bit quotients multiply the words of their pairs instead of running the
 # shift-and-subtract loop, which a size goal keeps.

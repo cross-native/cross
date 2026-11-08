@@ -1966,6 +1966,49 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/target/mips/optimization/codegen.cmake")
     set_tests_properties(cross_mips_optimization_codegen PROPERTIES
         LABELS "check.compile;arch.mips;backend.native;feature.optimization")
+    # Multiplies, multiply-highs, divisions, and remainders whose HI and LO
+    # reads scheduling separates from their starts, at every level on
+    # VR4300 (both byte orders), R3000, MIPS32r2, and n64.
+    foreach(level O0 O2 O3 Os Oz)
+        foreach(config vr4300,b vr4300,l r3000,b mips32r2,l n64,b)
+            string(REPLACE "," ";" parts ${config})
+            list(GET parts 0 cpu)
+            list(GET parts 1 endian)
+            if(endian STREQUAL b)
+                set(byte_order big)
+            else()
+                set(byte_order little)
+            endif()
+            set(name cross_mips_hilo_schedule_${cpu}_${endian}_${level})
+            set(prefix ${CMAKE_CURRENT_BINARY_DIR}/mips-hilo-schedule-${cpu}-${endian}-${level})
+            set(labels "check.runtime;arch.mips;backend.native;feature.optimization;opt.${level};endian.${byte_order}")
+            if(cpu STREQUAL n64)
+                add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc>
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/hilo_schedule.x
+                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_n64_entry_start.s
+                    -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld
+                    -DOUTPUT=${prefix} -DN64_ENDIAN=${byte_order} -DRUNTIME_TIMEOUT=90
+                    "-DEXTRA_FLAGS=-${level} -fno-eval-calls"
+                    -P ${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake)
+                set_tests_properties(${name} PROPERTIES
+                    LABELS "${labels};profile.n64;isa.mips64"
+                    SKIP_REGULAR_EXPRESSION "skipping MIPS")
+            else()
+                add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc>
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/hilo_schedule.x
+                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                    -DOUTPUT=${prefix} -DMIPS_CPUS=${cpu} -DMIPS_ENDIANS=${endian}
+                    -DMIPS_SINGLE_CASE=ON -DQEMU_CPU=MIPS64R2-generic -DRUNTIME_TIMEOUT=90
+                    -DEXPECTED=P "-DCC_FLAGS=-${level};-fno-eval-calls"
+                    -P ${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake)
+                set_tests_properties(${name} PROPERTIES
+                    LABELS "${labels};profile.o32;isa.${cpu}"
+                    SKIP_REGULAR_EXPRESSION "skipping MIPS")
+            endif()
+        endforeach()
+    endforeach()
     # Selects by their costs: arithmetic without a conditional move where it
     # costs no more than a branch, the branches that cost less, Release 6
     # absolute values, unchanged conditional moves, a CPU model whose

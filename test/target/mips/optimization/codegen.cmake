@@ -1786,3 +1786,39 @@ if(record_result_count GREATER 3)
         "a MIPS record result filled by a loop was copied at the return\n"
         "${record_result}")
 endif()
+# Where the multiplier and divider do not hold the pipeline (MIPS32r2's
+# generic costs), independent work runs between MULTU or DIVU and the MFHI
+# or MFLO that waits for it, the digit loop's latch test among it as its
+# own SLTIU; -fno-schedule-insns leaves each read right after its start.
+foreach(variant "pipelined" "pipelined_no_schedule;-fno-schedule-insns")
+    list(POP_FRONT variant variant_name)
+    execute_process(
+        COMMAND "${CC}" -S -O2 -target mips-unknown-elf -mabi=o32 -march=mips32r2
+                ${variant} "${SOURCE}" -o "${OUTPUT}.${variant_name}.s"
+        RESULT_VARIABLE status OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr)
+    if(NOT status EQUAL 0)
+        message(FATAL_ERROR
+            "${variant_name} MIPS32r2 compilation failed\n${stdout}\n${stderr}")
+    endif()
+endforeach()
+function_body("${OUTPUT}.pipelined.s" mips_digit_wait digit_wait)
+function_body("${OUTPUT}.pipelined_no_schedule.s" mips_digit_wait
+              digit_wait_unscheduled)
+if(NOT digit_wait MATCHES
+       "\tmultu\t[^\n]*\n(\t[a-z]+\t[^\n]*\n)*\tsltiu\t[$][a-z0-9]+,[^\n]*,10\n(\t[a-z]+\t[^\n]*\n)*\tmfhi\t" OR
+   NOT digit_wait_unscheduled MATCHES "\tmultu\t[^\n]*\n\tmfhi\t")
+    message(FATAL_ERROR
+        "the digit loop's test did not run while its multiply-high waited, "
+        "or -fno-schedule-insns was ignored\n"
+        "scheduled:\n${digit_wait}\nunscheduled:\n${digit_wait_unscheduled}")
+endif()
+function_body("${OUTPUT}.pipelined.s" mips_division_wait division_wait)
+function_body("${OUTPUT}.pipelined_no_schedule.s" mips_division_wait
+              division_wait_unscheduled)
+if(division_wait MATCHES "\tdivu\t[^\n]*\n\tmflo\t" OR
+   NOT division_wait_unscheduled MATCHES "\tdivu\t[^\n]*\n\tmflo\t")
+    message(FATAL_ERROR
+        "independent work did not run while a division waited, or "
+        "-fno-schedule-insns was ignored\n"
+        "scheduled:\n${division_wait}\nunscheduled:\n${division_wait_unscheduled}")
+endif()

@@ -117,6 +117,7 @@ enum class LoweringPass : std::uint16_t {
     FoldExtendedShifts,
     FormJumpTables,
     SinkPastCalls,
+    MergeBranchTails,
 };
 
 // Physical GPR identities use the architectural register numbers.  Machine
@@ -1125,6 +1126,17 @@ bool single_register_argument(const ArgumentAssignment& assignment,
 
 machine::Operand register_operand(machine::Register value) {
     return machine::RegisterOperand{value};
+}
+
+// The scheduler-visible start of a split HI/LO operation, and the moves
+// from HI or LO that read its results.
+bool split_hilo_start(Opcode opcode) {
+    return opcode == Opcode::MulStart || opcode == Opcode::MultuStart ||
+        opcode == Opcode::DivStart || opcode == Opcode::DivuStart;
+}
+
+bool split_hilo_read(Opcode opcode) {
+    return opcode == Opcode::MoveFromLo || opcode == Opcode::MoveFromHi;
 }
 
 machine::Operand immediate_operand(std::uint64_t low, std::uint64_t high,
@@ -4650,7 +4662,11 @@ private:
         case Opcode::IndexedLoadSigned:
         case Opcode::IndexedLoadUnsigned:
         case Opcode::MulStart:
+        case Opcode::MultuStart:
+        case Opcode::DivStart:
+        case Opcode::DivuStart:
         case Opcode::MoveFromLo:
+        case Opcode::MoveFromHi:
             return true;
         case Opcode::Constant:
             return value.defs.size() == 1 && value.defs.front().mode.bits <= 32;
@@ -9040,9 +9056,10 @@ private:
         case Opcode::Shl:
         case Opcode::Mul:
         case Opcode::MoveFromLo:
+        case Opcode::MoveFromHi:
         case Opcode::Constant:
             // MIPS III word operations sign-extend their 32-bit results,
-            // and LI materializes a word sign-extended.
+            // HI and LO included, and LI materializes a word sign-extended.
             if (bits == 32 && mips3) known.sign = 32;
             break;
         default: {
@@ -9690,6 +9707,30 @@ private:
                     });
             },
             true);
+    }
+
+    // A loop's test, and what else its latch computes, joins the block
+    // that falls into it when that block waits for HI or LO, so that they
+    // may run during the wait (-fschedule-insns).
+    bool merge_tails(machine::Function& function) {
+        if (!options_.schedule_insns || release6(subtarget_)) return false;
+        native::BranchTailPolicy policy;
+        policy.is_phi = phi_instruction;
+        policy.is_addressable = [&](machine::BlockId block) {
+            return std::any_of(
+                function.labels.begin(), function.labels.end(),
+                [&](const machine::Function::LocalLabel& label) {
+                    return label.block == block;
+                });
+        };
+        policy.joins = [&](const machine::Block& head) {
+            return std::any_of(
+                head.instructions.begin(), head.instructions.end(),
+                [&](const machine::Instruction& value) {
+                    return hilo_split(value).has_value();
+                });
+        };
+        return native::merge_branch_tails(function, policy);
     }
 
     bool copy_rotations(machine::Function& function) {
@@ -10555,11 +10596,19 @@ private:
                 return sum({wide ? I::Ddivu : I::Divu, I::Mflo});
             }
             return sum({wide ? I::Ddiv : I::Div, I::Mflo});
-        // A split multiply's MFLO waits as long as the whole multiply.
-        case Opcode::Mul:
+        // A split operation's MFLO or MFHI waits as long as the whole
+        // operation, whose operands give its width.
         case Opcode::MulStart:
-            if (!wide && opcode == Opcode::Mul &&
-                selects_three_operand_multiply(subtarget_)) {
+            return sum({operands_wide(instruction) ? I::Dmult : I::Mult, I::Mflo});
+        case Opcode::MultuStart:
+            return sum({operands_wide(instruction) ? I::Dmultu : I::Multu,
+                        I::Mfhi});
+        case Opcode::DivStart:
+            return sum({operands_wide(instruction) ? I::Ddiv : I::Div, I::Mflo});
+        case Opcode::DivuStart:
+            return sum({operands_wide(instruction) ? I::Ddivu : I::Divu, I::Mflo});
+        case Opcode::Mul:
+            if (!wide && selects_three_operand_multiply(subtarget_)) {
                 return sum({I::Mul});
             }
             if (release6(subtarget_)) return sum({I::Dmul});
@@ -10652,12 +10701,18 @@ private:
         case Opcode::Urem:
         case Opcode::Udivrem: return issue(wide ? I::Ddivu : I::Divu);
         case Opcode::Mul:
-        case Opcode::MulStart:
-            if (!wide && decode_opcode(instruction.opcode) == Opcode::Mul &&
-                selects_three_operand_multiply(subtarget_)) {
+            if (!wide && selects_three_operand_multiply(subtarget_)) {
                 return issue(I::Mul);
             }
             return issue(wide ? I::Dmult : I::Mult);
+        case Opcode::MulStart:
+            return issue(operands_wide(instruction) ? I::Dmult : I::Mult);
+        case Opcode::MultuStart:
+            return issue(operands_wide(instruction) ? I::Dmultu : I::Multu);
+        case Opcode::DivStart:
+            return issue(operands_wide(instruction) ? I::Ddiv : I::Div);
+        case Opcode::DivuStart:
+            return issue(operands_wide(instruction) ? I::Ddivu : I::Divu);
         case Opcode::Mulhs: return issue(wide ? I::Dmult : I::Mult);
         case Opcode::Mulhu: return issue(wide ? I::Dmultu : I::Multu);
         case Opcode::Fadd: return issue(single ? I::AddS : I::AddD);
@@ -10675,6 +10730,13 @@ private:
                              ? I::TruncWS : I::TruncWD);
         default: return 1U;
         }
+    }
+
+    // Whether a split HI/LO start computes on doublewords.
+    bool operands_wide(const machine::Instruction& instruction) const {
+        return !instruction.uses.empty() &&
+            instruction.uses.front().mode.bits == 64 &&
+            subtarget_.has_feature(Feature::Mips3);
     }
 
     machine::Register create_hilo_dependency(machine::Function& function) {
@@ -10720,6 +10782,58 @@ private:
             indexed_operation_writes_hilo(instruction);
     }
 
+    // The start that an operation computing in HI and LO splits into, and
+    // whether its results are read from LO (the first result) and from HI
+    // (the last). The R4000 can misexecute an extended or variable shift
+    // while an integer multiply is in flight (-mfix-r4000), and the R4000
+    // and R4400 one just after a division starts (-mfix-r4400), so those
+    // stay atomic, their reads following at once. MUL computes a word
+    // product in one instruction.
+    struct HiloSplit {
+        Opcode start{};
+        bool low{};
+        bool high{};
+    };
+    std::optional<HiloSplit> hilo_split(
+        const machine::Instruction& instruction) const {
+        if (instruction.kind != machine::InstructionKind::Target ||
+            instruction.uses.size() < 2 || instruction.defs.empty() ||
+            subtarget_.has_feature(Feature::FixR4000)) {
+            return std::nullopt;
+        }
+        const auto opcode = decode_opcode(instruction.opcode);
+        const auto bits = instruction.defs.front().mode.bits;
+        if (opcode == Opcode::Mul) {
+            if (instruction.defs.size() != 1 ||
+                (bits <= 32 ? selects_three_operand_multiply(subtarget_)
+                            : !subtarget_.has_feature(Feature::Mips3))) {
+                return std::nullopt;
+            }
+            return HiloSplit{Opcode::MulStart, true, false};
+        }
+        const bool divide = opcode == Opcode::Sdiv || opcode == Opcode::Udiv ||
+            opcode == Opcode::Srem || opcode == Opcode::Urem ||
+            opcode == Opcode::Sdivrem || opcode == Opcode::Udivrem;
+        if (instruction.uses.size() != 2 ||
+            instruction.defs.size() !=
+                (opcode == Opcode::Sdivrem || opcode == Opcode::Udivrem ? 2U : 1U) ||
+            (bits > 32 && !subtarget_.has_feature(Feature::Mips3)) ||
+            (divide && subtarget_.has_feature(Feature::FixR4400))) {
+            return std::nullopt;
+        }
+        switch (opcode) {
+        case Opcode::Mulhs: return HiloSplit{Opcode::MulStart, false, true};
+        case Opcode::Mulhu: return HiloSplit{Opcode::MultuStart, false, true};
+        case Opcode::Sdiv: return HiloSplit{Opcode::DivStart, true, false};
+        case Opcode::Srem: return HiloSplit{Opcode::DivStart, false, true};
+        case Opcode::Sdivrem: return HiloSplit{Opcode::DivStart, true, true};
+        case Opcode::Udiv: return HiloSplit{Opcode::DivuStart, true, false};
+        case Opcode::Urem: return HiloSplit{Opcode::DivuStart, false, true};
+        case Opcode::Udivrem: return HiloSplit{Opcode::DivuStart, true, true};
+        default: return std::nullopt;
+        }
+    }
+
     bool split_hilo_operations(machine::Function& function) {
         // Release 6 has no HI and LO.
         if (release6(subtarget_)) return false;
@@ -10729,37 +10843,32 @@ private:
             std::vector<machine::Instruction> expanded;
             expanded.reserve(block.instructions.size());
             for (auto& instruction : block.instructions) {
-                const auto opcode = decode_opcode(instruction.opcode);
-                // The R4000 can misexecute an extended or variable shift
-                // while an integer multiply is in flight (-mfix-r4000), so
-                // its MFLO, which waits for the product, follows at once.
-                // MUL computes a word product in one instruction.
-                const bool native_multiply =
-                    opcode == Opcode::Mul && instruction.defs.size() == 1 &&
-                    instruction.uses.size() >= 2 &&
-                    !subtarget_.has_feature(Feature::FixR4000) &&
-                    (instruction.defs.front().mode.bits <= 32
-                         ? !selects_three_operand_multiply(subtarget_)
-                         : subtarget_.has_feature(Feature::Mips3));
-                if (native_multiply) {
-                    const auto result = instruction.defs.front();
-                    const auto active = create_hilo_dependency(function);
-                    const auto completed = create_hilo_dependency(function);
-
-                    instruction.opcode = Opcode::MulStart;
-                    instruction.defs = {active};
+                if (const auto split = hilo_split(instruction)) {
+                    const auto results = instruction.defs;
+                    const auto location = instruction.location;
+                    const auto inline_site = instruction.inline_site;
+                    auto token = create_hilo_dependency(function);
+                    instruction.opcode = split->start;
+                    instruction.defs = {token};
                     if (completed_hilo) {
                         instruction.uses.push_back(*completed_hilo);
                     }
                     expanded.push_back(std::move(instruction));
-
-                    auto read = target_instruction(Opcode::MoveFromLo,
-                                                   expanded.back().location);
-                    read.inline_site = expanded.back().inline_site;
-                    read.uses.push_back(active);
-                    read.defs = {result, completed};
-                    expanded.push_back(std::move(read));
-                    completed_hilo = completed;
+                    // Each read passes the token on, so the next writer
+                    // follows both of a division's reads.
+                    std::size_t result = 0;
+                    for (const bool high : {false, true}) {
+                        if (!(high ? split->high : split->low)) continue;
+                        auto read = target_instruction(
+                            high ? Opcode::MoveFromHi : Opcode::MoveFromLo,
+                            location);
+                        read.inline_site = inline_site;
+                        read.uses.push_back(token);
+                        token = create_hilo_dependency(function);
+                        read.defs = {results[result++], token};
+                        expanded.push_back(std::move(read));
+                    }
+                    completed_hilo = token;
                     changed = true;
                     continue;
                 }
@@ -11080,17 +11189,14 @@ private:
             return decode_opcode(instructions[begin + index].opcode);
         };
         const auto starts_hilo_operation = [&](std::size_t index) {
-            const auto opcode = opcode_at(index);
-            return opcode == Opcode::MulStart ||
+            return split_hilo_start(opcode_at(index)) ||
                 atomic_hilo_operation(instructions[begin + index]);
         };
         const auto reads_split_hilo = [&](std::size_t index) {
-            return opcode_at(index) == Opcode::MoveFromLo;
+            return split_hilo_read(opcode_at(index));
         };
         const auto completes_atomic_hilo = [&](std::size_t index) {
-            const auto opcode =
-                decode_opcode(instructions[begin + index].opcode);
-            return opcode != Opcode::MulStart &&
+            return !split_hilo_start(opcode_at(index)) &&
                 atomic_hilo_operation(instructions[begin + index]);
         };
         const auto ready_indegree = indegree;
@@ -11366,7 +11472,7 @@ private:
                         machine::RegisterKind::Virtual) {
                     delayed_result = instructions[begin + *best].defs.front().id;
                 }
-                if (opcode_at(*best) == Opcode::MulStart) {
+                if (split_hilo_start(opcode_at(*best))) {
                     // A remaining post-MFLO exclusion is paid as hardware/emitter
                     // stalls when no independent node can fill it.  It no longer
                     // applies after this writer has issued.
@@ -11533,7 +11639,7 @@ private:
                 if (starts_hilo_operation(index)) {
                     stalls += write_gap;
                     write_gap = 0;
-                    if (opcode_at(index) == Opcode::MulStart) {
+                    if (split_hilo_start(opcode_at(index))) {
                         result_gap = estimated_latency(
                             instructions[begin + index]);
                     } else if (completes_atomic_hilo(index)) {
@@ -11820,6 +11926,131 @@ private:
         return result;
     }
 
+    // A comparison that unfuse_waiting_compares made an operation of its
+    // own, in the block at `index`; a `negated` one tests the opposite of
+    // the branch's original predicate, whose targets it exchanged.
+    struct UnfusedCompare {
+        std::size_t index{};
+        bool negated{};
+    };
+
+    static Opcode negated_comparison(Opcode predicate) {
+        switch (predicate) {
+        case Opcode::CmpSlt: return Opcode::CmpSge;
+        case Opcode::CmpSge: return Opcode::CmpSlt;
+        case Opcode::CmpSle: return Opcode::CmpSgt;
+        case Opcode::CmpSgt: return Opcode::CmpSle;
+        case Opcode::CmpUlt: return Opcode::CmpUge;
+        case Opcode::CmpUge: return Opcode::CmpUlt;
+        case Opcode::CmpUle: return Opcode::CmpUgt;
+        case Opcode::CmpUgt: return Opcode::CmpUle;
+        default: return predicate;
+        }
+    }
+
+    static void exchange_targets(machine::Block& block) {
+        auto& branch = block.instructions.back();
+        std::swap(branch.operands[1], branch.operands[2]);
+        if (block.successors.size() == 2) {
+            std::swap(block.successors[0], block.successors[1]);
+        }
+    }
+
+    // A conditional branch that fuses an ordered integer comparison emits
+    // it as SLT or SLTU into $at just before branching on it. When the
+    // region before the branch waits for HI or LO, the comparison becomes
+    // an operation of its own at the region's end, so that scheduling can
+    // run it during the wait. One whose own SLT or SLTU would need its
+    // result complemented tests the opposite instead, with the branch's
+    // targets exchanged.
+    std::vector<UnfusedCompare> unfuse_waiting_compares(
+        machine::Function& function) {
+        std::vector<UnfusedCompare> unfused;
+        for (auto& block : function.blocks) {
+            if (block.instructions.empty()) continue;
+            auto& branch = block.instructions.back();
+            if (branch.kind != machine::InstructionKind::ConditionalBranch ||
+                branch.condition_predicate.empty() || branch.operands.size() < 3 ||
+                branch.uses.empty() || branch.uses.size() > 2) {
+                continue;
+            }
+            const auto predicate = decode_opcode(branch.condition_predicate);
+            const auto* immediate = branch.operands.size() == 4
+                ? std::get_if<machine::ImmediateOperand>(&branch.operands[3])
+                : nullptr;
+            if (predicate < Opcode::CmpSlt || predicate > Opcode::CmpUge ||
+                (immediate && immediate->value == 0 && zero_branches(predicate)) ||
+                (immediate == nullptr) != (branch.uses.size() == 2)) {
+                continue;
+            }
+            const auto form = immediate
+                ? compare_immediate(predicate, immediate->value,
+                                    branch.uses[0].mode.bits)
+                : std::nullopt;
+            if (immediate && !form) continue;
+            const bool negated = immediate
+                ? form->complement
+                : predicate == Opcode::CmpSle || predicate == Opcode::CmpSge ||
+                      predicate == Opcode::CmpUle || predicate == Opcode::CmpUge;
+            bool waits = false;
+            for (auto at = block.instructions.size() - 1; at-- > 0;) {
+                const auto& value = block.instructions[at];
+                if (scheduling_barrier(value)) break;
+                waits = waits || split_hilo_start(decode_opcode(value.opcode));
+            }
+            if (!waits) continue;
+            const auto condition = create_integer_temporary(
+                function, machine::i32, branch.location, "test");
+            auto compare = target_instruction(
+                negated ? negated_comparison(predicate) : predicate,
+                branch.location);
+            compare.inline_site = branch.inline_site;
+            compare.uses = branch.uses;
+            compare.defs = {condition};
+            compare.operands.push_back(register_operand(branch.uses[0]));
+            compare.operands.push_back(
+                immediate ? machine::Operand{*immediate}
+                          : register_operand(branch.uses[1]));
+            branch.condition_predicate = {};
+            branch.uses = {condition};
+            if (immediate) branch.operands.pop_back();
+            block.instructions.insert(block.instructions.end() - 1,
+                                      std::move(compare));
+            if (negated) exchange_targets(block);
+            unfused.push_back(
+                {static_cast<std::size_t>(&block - function.blocks.data()),
+                 negated});
+        }
+        return unfused;
+    }
+
+    // Fuses again each comparison that unfuse_waiting_compares made an
+    // operation of its own where it still runs just before its branch.
+    static void refuse_compares(machine::Function& function,
+                                const std::vector<UnfusedCompare>& blocks) {
+        for (const auto [index, negated] : blocks) {
+            auto& block = function.blocks[index];
+            if (block.instructions.size() < 2) continue;
+            auto& branch = block.instructions.back();
+            const auto& compare = block.instructions[block.instructions.size() - 2];
+            if (compare.defs.size() != 1 || branch.uses.size() != 1 ||
+                compare.defs.front() != branch.uses.front()) {
+                continue;
+            }
+            branch.condition_predicate = negated
+                ? machine::TargetOpcodeId{negated_comparison(
+                      decode_opcode(compare.opcode))}
+                : compare.opcode;
+            branch.uses = compare.uses;
+            if (std::holds_alternative<machine::ImmediateOperand>(
+                    compare.operands[1])) {
+                branch.operands.push_back(compare.operands[1]);
+            }
+            block.instructions.erase(block.instructions.end() - 2);
+            if (negated) exchange_targets(block);
+        }
+    }
+
     // At a speed goal, a second pass over the scheduled function lets each
     // region take a load-latency schedule, where stores order with memory
     // operations instead of ending regions, so that other operations move
@@ -11835,10 +12066,10 @@ private:
         schedule_fallback_.reset();
         ordered_stores_ = false;
         latency_schedules_ = false;
-        if (!options_.register_allocation) {
-            return schedule_regions(function) || changed;
-        }
+        const auto unfused = unfuse_waiting_compares(function);
         changed = schedule_regions(function) || changed;
+        refuse_compares(function, unfused);
+        if (!options_.register_allocation) return changed;
         auto fallback = function;
         // Lone scaled indices split into a shift and an add, which delay
         // slots and the latency schedules may place apart; allocation
@@ -11872,7 +12103,9 @@ private:
             });
         latency_schedules_ = true;
         latency_gain_ = 0;
-        const bool latency = schedule_regions(function);
+        const auto waiting = unfuse_waiting_compares(function);
+        const bool latency = schedule_regions(function) || !waiting.empty();
+        refuse_compares(function, waiting);
         ordered_stores_ = false;
         latency_schedules_ = false;
         if (latency || split) schedule_fallback_ = std::move(fallback);
@@ -13651,6 +13884,12 @@ private:
              "split-sign-extensions"},
             [this](machine::Function& function) {
                 return split_sign_extensions(function);
+            });
+        passes.add(
+            {{LoweringPass::MergeBranchTails}, Stage::Scheduling,
+              "merge-branch-tails"},
+            [this](machine::Function& function) {
+                return merge_tails(function);
             });
         passes.add(
             {{LoweringPass::ScheduleBlockLayout}, Stage::Scheduling,
@@ -21348,7 +21587,7 @@ private:
             candidate.defs.size() != 1) {
             return false;
         }
-        if (opcode == Opcode::MulStart) {
+        if (split_hilo_start(opcode)) {
             const auto memory_token = [&](machine::Register value) {
                 return value.kind == machine::RegisterKind::Virtual &&
                     value.id < function.virtual_register_classes.size() &&
@@ -22009,7 +22248,11 @@ private:
         if (value.kind == machine::InstructionKind::Target) {
             switch (decode_opcode(value.opcode)) {
             case Opcode::MulStart:
+            case Opcode::MultuStart:
+            case Opcode::DivStart:
+            case Opcode::DivuStart:
             case Opcode::MoveFromLo:
+            case Opcode::MoveFromHi:
             case Opcode::Mul:
             case Opcode::Mulhs:
             case Opcode::Mulhu:
@@ -22355,8 +22598,10 @@ private:
         case Opcode::IndexedAddress:
         case Opcode::Reinterpret:
         // A multiply writes only HI and LO, which no block reads before its
-        // own multiply writes them.
+        // own multiply writes them. A division would hold the divider far
+        // longer on the path that does not need it.
         case Opcode::MulStart:
+        case Opcode::MultuStart:
         case Opcode::Neg:
         case Opcode::Not:
         case Opcode::Iszero:
@@ -22441,7 +22686,7 @@ private:
                  ++index) {
                 const auto& candidate = instructions[index];
                 if (!speculative_delay_instruction(function, candidate) ||
-                    (decode_opcode(candidate.opcode) == Opcode::MulStart &&
+                    (split_hilo_start(decode_opcode(candidate.opcode)) &&
                      !hilo_writer_fits_slot(function, block.id)) ||
                     (physical_registers(function, candidate.defs.front()) &
                      live_taken).any() ||
@@ -22791,8 +23036,7 @@ private:
         if (index + 1 >= block->instructions.size() ||
             block->instructions[index].kind !=
                 machine::InstructionKind::Target ||
-            decode_opcode(block->instructions[index].opcode) ==
-                Opcode::MulStart ||
+            split_hilo_start(decode_opcode(block->instructions[index].opcode)) ||
             (!single_delay_slot_instruction(function,
                                             block->instructions[index]) &&
              !slot_store(function, block->instructions[index]))) {
@@ -22870,6 +23114,7 @@ private:
         const auto reads_hilo_last = [](const machine::Instruction& value) {
             switch (decode_opcode(value.opcode)) {
             case Opcode::MoveFromLo:
+            case Opcode::MoveFromHi:
             case Opcode::Mul:
             case Opcode::Mulhs:
             case Opcode::Mulhu:
@@ -22984,7 +23229,7 @@ private:
                 if (speculative_against) {
                     if (candidate.kind == machine::InstructionKind::Target &&
                         speculative_delay_instruction(function, candidate) &&
-                        (decode_opcode(candidate.opcode) != Opcode::MulStart ||
+                        (!split_hilo_start(decode_opcode(candidate.opcode)) ||
                          hilo_delay_safe(source.id)) &&
                         !(physical_registers(function,
                                              candidate.defs.front()) &
@@ -22998,7 +23243,7 @@ private:
                 if (candidate.kind == machine::InstructionKind::Target &&
                     (single_delay_slot_instruction(function, candidate) ||
                      slot_store(function, candidate))) {
-                    if (decode_opcode(candidate.opcode) == Opcode::MulStart &&
+                    if (split_hilo_start(decode_opcode(candidate.opcode)) &&
                         !prior_branch_clears_hilo &&
                         !hilo_delay_safe(source.id)) {
                         break;
@@ -25260,7 +25505,7 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
         commit_gpr(function, target, output, value.location);
         return;
     }
-    if (opcode == Opcode::MulStart) {
+    if (split_hilo_start(opcode)) {
         if (value.uses.size() < 2) {
             diagnostics_.error(value.location,
                                "malformed MIPS split multiply producer");
@@ -25272,11 +25517,27 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
             function, left, "t0", value.location);
         const auto right_gpr = input_gpr(
             function, right, "t1", value.location);
-        instruction(left.mode.bits > 32 ? "dmult" : "mult",
-                    reg_name(left_gpr) + "," + reg_name(right_gpr));
+        const bool wide = left.mode.bits > 32;
+        // DIV and DIVU name $zero so that assemblers add no zero check.
+        switch (opcode) {
+        case Opcode::MulStart:
+            instruction(wide ? "dmult" : "mult",
+                        reg_name(left_gpr) + "," + reg_name(right_gpr));
+            break;
+        case Opcode::MultuStart:
+            instruction(wide ? "dmultu" : "multu",
+                        reg_name(left_gpr) + "," + reg_name(right_gpr));
+            break;
+        default:
+            instruction(opcode == Opcode::DivStart ? (wide ? "ddiv" : "div")
+                                                   : (wide ? "ddivu" : "divu"),
+                        "$zero," + reg_name(left_gpr) + "," +
+                            reg_name(right_gpr));
+            break;
+        }
         return;
     }
-    if (opcode == Opcode::MoveFromLo) {
+    if (split_hilo_read(opcode)) {
         if (value.defs.empty()) {
             diagnostics_.error(value.location,
                                "malformed MIPS split multiply consumer");
@@ -25284,7 +25545,8 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
         }
         const auto target = value.defs.front();
         const auto destination = output_gpr(function, target, "t2");
-        instruction("mflo", reg_name(destination));
+        instruction(opcode == Opcode::MoveFromHi ? "mfhi" : "mflo",
+                    reg_name(destination));
         commit_gpr(function, target, destination, value.location);
         return;
     }
@@ -25681,7 +25943,7 @@ void AssemblyEmitter::emit_terminator(
     const bool planned_delay = delay != nullptr;
     // A HI/LO writer within two instructions of MFHI/MFLO would need a NOP
     // in front of it; it runs before the branch instead.
-    if (delay && decode_opcode(delay->opcode) == Opcode::MulStart &&
+    if (delay && split_hilo_start(decode_opcode(delay->opcode)) &&
         hilo_write_barrier_ > 1) {
         emit_delay_slot(function, *delay);
         delay = nullptr;
@@ -26615,7 +26877,7 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
         const auto found = std::find_if(
             function.blocks.begin(), function.blocks.end(),
             [&](const machine::Block& block) { return block.id == block_id; });
-        if (found == function.blocks.end() ||
+        if (found == function.blocks.end() || !found->reachable ||
             elided_returns_.contains(found->id.value) ||
             forwarded_blocks_.contains(found->id.value) ||
             skipped_layout_.contains(found->id.value)) {

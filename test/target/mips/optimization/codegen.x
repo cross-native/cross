@@ -1510,3 +1510,20 @@ global struct mips_record_result mips_record_reversed(in const u32 *source) {
     for (u32 i = 0u32; i < 16u32; ++i) r.v[i] = source[15u32 - i] + 1u32;
     return r;
 }
+
+// A do-while digit loop: the multiply-high's MFHI waits for the multiply,
+// and the loop's test, in the latch, compares the value it divides.
+global u32 mips_digit_wait(in u8 *text, in u32 value) {
+    u32 count = 0u32;
+    do {
+        text[count] = (u8)('0' + value % 10u32);
+        value = value / 10u32;
+        ++count;
+    } while (value != 0u32);
+    return count;
+}
+
+// A division whose MFLO waits for the divide, beside independent work.
+global u32 mips_division_wait(in u32 a, in u32 b, in u32 c) {
+    return a / b + c * 3u32;
+}

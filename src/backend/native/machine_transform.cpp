@@ -1824,4 +1824,58 @@ bool elide_unused_virtual_spill_slots(machine::Function& function) {
     return changed;
 }
 
+bool merge_branch_tails(machine::Function& function,
+                        const BranchTailPolicy& policy) {
+    const auto& is_phi = policy.is_phi;
+    const auto count = function.blocks.size();
+    for (std::uint32_t block = 0; block < count; ++block) {
+        if (function.blocks[block].id.value != block) return false;
+    }
+    bool changed = false;
+    for (auto& tail : function.blocks) {
+        if (tail.id == function.entry || tail.predecessors.size() != 1 ||
+            tail.instructions.empty() ||
+            tail.instructions.back().kind !=
+                machine::InstructionKind::ConditionalBranch ||
+            is_phi(tail.instructions.front()) || policy.is_addressable(tail.id) ||
+            tail.predecessors.front().value >= count) {
+            continue;
+        }
+        auto& head = function.blocks[tail.predecessors.front().value];
+        if (head.id == tail.id || head.successors.size() != 1 ||
+            head.successors.front() != tail.id || head.instructions.empty() ||
+            head.instructions.back().kind != machine::InstructionKind::Branch ||
+            !policy.joins(head)) {
+            continue;
+        }
+        head.instructions.pop_back();
+        for (auto& instruction : tail.instructions) {
+            head.instructions.push_back(std::move(instruction));
+        }
+        head.successors = tail.successors;
+        for (const auto successor : tail.successors) {
+            if (successor.value >= count) continue;
+            auto& block = function.blocks[successor.value];
+            std::replace(block.predecessors.begin(), block.predecessors.end(),
+                         tail.id, head.id);
+            for (auto& phi : block.instructions) {
+                if (!is_phi(phi)) break;
+                for (auto& operand : phi.operands) {
+                    auto* edge = std::get_if<machine::BlockOperand>(&operand);
+                    if (edge && edge->target == tail.id) edge->target = head.id;
+                }
+            }
+        }
+        machine::Instruction unreachable;
+        unreachable.kind = machine::InstructionKind::Unreachable;
+        unreachable.location = tail.location;
+        tail.instructions = {std::move(unreachable)};
+        tail.predecessors.clear();
+        tail.successors.clear();
+        tail.reachable = false;
+        changed = true;
+    }
+    return changed;
+}
+
 } // namespace cross::native

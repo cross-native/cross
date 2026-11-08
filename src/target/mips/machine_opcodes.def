@@ -99,6 +99,13 @@ X(Fptoui, "mips.fptoui")
 // it is not an allocatable program value.
 X(MulStart, "mips.mul.start")
 X(MoveFromLo, "mips.mflo")
+// The other HI/LO writers split the same way: MULTU, DIV, and DIVU (or
+// their doubleword forms), and MFHI reads a product's high word or a
+// remainder.
+X(MultuStart, "mips.multu.start")
+X(DivStart, "mips.div.start")
+X(DivuStart, "mips.divu.start")
+X(MoveFromHi, "mips.mfhi")
 X(Select, "mips.select")
 // A floating select; a fused comparison emits its C.cond.fmt.
 X(Fselect, "mips.fselect")
