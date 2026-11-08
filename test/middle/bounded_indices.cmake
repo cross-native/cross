@@ -61,7 +61,9 @@ foreach(config "n64|-target;mips64-unknown-elf;-mabi=n64"
         set(next "\n\tlw\t\\$[0-9]+,4[(]\\$[0-9]+[)]")
         set(skip "\n\tlw\t\\$[0-9]+,8[(]\\$[0-9]+[)]")
     else()
-        set(next "\n\tldr w[0-9]+, \\[x[0-9]+, #4\\]")
+        # A pair load of the element and the next reads the next at a
+        # displacement too.
+        set(next "\n\t(ldr w[0-9]+, \\[x[0-9]+, #4\\]|ldp w[0-9]+, w[0-9]+, \\[x[0-9]+)")
         set(skip "\n\tldr w[0-9]+, \\[x[0-9]+, #8\\]")
     endif()
     foreach(function pair_sum pair_differences)

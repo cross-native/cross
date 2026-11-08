@@ -91,8 +91,8 @@ foreach(name pairs O3)
     expect(${name} sum_ahead "ldp x${r}, x${r}, \\[x${r}, #16\\]!\n")
     expect(${name} scale_quads "stp q${r}, q${r}, \\[x${r}\\]\n")
     expect(${name} scale_quads "str q${r}, \\[x${r}\\], #16\n")
-    expect(${name} crowded "stp x${r}, x${r}, \\[sp\\]\n(\t[^\n]+\n)*\tbl ")
-    expect(${name} crowded "bl [^\n]+\n\tldp x${r}, x${r}, \\[sp\\]\n")
+    expect(${name} crowded "stp x${r}, x${r}, \\[sp\\]\n(\t[^\n]+\n)*\tblr? ")
+    expect(${name} crowded "blr? [^\n]+\n\tldp x${r}, x${r}, \\[sp\\]\n")
     # A store between that may alias, and volatile accesses, keep their
     # loads apart.
     reject(${name} load_store_load "ldp ")

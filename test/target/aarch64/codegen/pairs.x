@@ -177,8 +177,11 @@ static struct r13 g13[3];
     return s;
 }
 
-// Many values live across a call, in adjacent spill homes.
+// Many values live across a call, in adjacent spill homes; an indirect
+// call keeps the convention's clobbers, whatever the callee changes.
 [[noinline]] static u64 identity(in u64 x) { return x; }
+typedef u64 (*identity_fn)(in u64 x);
+volatile identity_fn identity_pointer = identity;
 
 [[noinline]] static u64 crowded(in u64 seed) {
     u64 a = seed * 3u64;
@@ -193,7 +196,7 @@ static struct r13 g13[3];
     u64 j = seed * 31u64;
     u64 k = seed * 37u64;
     u64 l = seed * 41u64;
-    const u64 m = identity(seed);
+    const u64 m = identity_pointer(seed);
     return (a ^ b) + (c ^ d) + (e ^ f) + (g ^ h) + (i ^ j) + (k ^ l) + m;
 }
 
@@ -237,7 +240,7 @@ global u32 test_main() {
 
     store_words(&w, 10u32 + z32);
     if (w.a != 10u32 || w.b != 11u32 || w.c != 20u32 || w.d != 30u32) return 7u32;
-    store_wide(&x, 9u64 + z, 4u64);
+    store_wide(&x, 9u64 + z, 4u64 + z);
     if (x.a != 9u64 || x.b != 4u64 || x.c != 13u64 || x.d != 5u64) return 8u32;
     store_doubles(&d, 1.25);
     if (d.a != 1.25 || d.b != 2.5) return 9u32;
