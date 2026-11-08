@@ -11565,6 +11565,8 @@ void make_integer_constant(ManagedValue& value, UInt128 integer) {
 
 void fold_range_tests(ManagedFunction& function,
                       const hir::Module& hir_module);
+void fold_quotient_comparisons(ManagedFunction& function,
+                               const hir::Module& hir_module);
 void simplify_demanded_bits(ManagedFunction& function,
                             const hir::Module& hir_module);
 std::optional<UInt128> folded_integer_constant(
@@ -11739,6 +11741,7 @@ void simplify_integer_operations(ManagedFunction& function,
     replacements.apply(function);
     remove_replaced_values(function, removed);
     simplify_demanded_bits(function, hir_module);
+    fold_quotient_comparisons(function, hir_module);
     fold_range_tests(function, hir_module);
 }
 
@@ -12064,6 +12067,272 @@ void fold_range_tests(ManagedFunction& function,
             values.insert(values.begin() + static_cast<std::ptrdiff_t>(position),
                           inserted.begin(), inserted.end());
             position += inserted.size();
+        }
+    }
+}
+
+// The dividends whose truncated quotient by DIVISOR lies in RANGE, a
+// circular range of quotients: one circular range, since a positive
+// divisor keeps the order of the dividends (signed order for a signed
+// division). Ranges are intersected with the quotients that occur, so a
+// test in the other order also maps.
+std::optional<IntegerRange> quotient_preimage(IntegerRange range,
+                                              ValueId dividend,
+                                              std::uint64_t divisor,
+                                              bool is_signed) {
+    const auto bits = range.bits;
+    const auto modulus = range_modulus(bits);
+    if (bits == 0 || bits > 64 || divisor == 0 ||
+        (is_signed && (divisor >> (bits - 1U)) != 0)) {
+        return std::nullopt;
+    }
+    const auto all = mask_to(bit_not(UInt128{}), bits).low;
+    const auto sign = std::uint64_t{1} << (bits - 1U);
+    // Signed order is unsigned order with the sign bit flipped.
+    const auto flip = is_signed ? sign : 0U;
+    const auto as_signed = [&](std::uint64_t ordered) {
+        auto raw = ordered ^ sign;
+        if (bits < 64 && (raw & sign) != 0) raw |= ~all;
+        return static_cast<std::int64_t>(raw);
+    };
+    const auto ordered = [&](std::int64_t value) {
+        return (static_cast<std::uint64_t>(value) & all) ^ sign;
+    };
+    const auto divide = static_cast<std::int64_t>(divisor);
+    const auto smin = as_signed(0);
+    const auto smax = as_signed(all);
+    const auto quotient_low = is_signed ? ordered(smin / divide) : 0U;
+    const auto quotient_high =
+        is_signed ? ordered(smax / divide) : all / divisor;
+    IntegerRange result{dividend, bits, {}, {}};
+    if (range.length == UInt128{} || range.length == modulus) {
+        result.length = range.length;
+        return result;
+    }
+    // A range that wraps in the order maps through its complement.
+    auto low = (range.low.low ^ flip) & all;
+    const bool wraps = modulus < add(UInt128{low}, range.length);
+    if (wraps) {
+        range = complement_range(range);
+        low = (range.low.low ^ flip) & all;
+    }
+    const auto first = std::max(low, quotient_low);
+    const auto last =
+        std::min(low + (range.length.low - 1U), quotient_high);
+    if (first <= last) {
+        std::uint64_t from;
+        std::uint64_t to;
+        if (!is_signed) {
+            from = first * divisor;
+            to = last == quotient_high ? all : (last + 1U) * divisor - 1U;
+        } else {
+            const auto quotient_first = as_signed(first);
+            const auto quotient_last = as_signed(last);
+            from = first == quotient_low ? ordered(smin)
+                 : quotient_first > 0 ? ordered(quotient_first * divide)
+                                      : ordered(quotient_first * divide -
+                                                (divide - 1));
+            to = last == quotient_high ? ordered(smax)
+               : quotient_last >= 0 ? ordered(quotient_last * divide +
+                                              (divide - 1))
+                                    : ordered(quotient_last * divide);
+        }
+        result.low = UInt128{(from ^ flip) & all};
+        result.length = add(UInt128{to - from}, UInt128{1});
+    }
+    return wraps ? complement_range(result) : result;
+}
+
+// A comparison of a quotient by a positive constant with a constant tests
+// a range of the dividend, so it no longer waits for the division: an
+// unsigned `x / 10 != 0` is `x >u 9`, and a signed `x / 10 == 0` is
+// `x + 9 <=u 18`. A dividend that is itself such a quotient is tested in
+// turn, so `x / 10 / 10 != 0` is `x >u 99`. A comparison that needs an
+// offset replaces one whose quotient nothing else reads, so the fold adds
+// no operation. A signed
+// remainder by a power of two that nothing else reads, compared with a
+// constant for equality, tests the dividend's low bits and, for a nonzero
+// constant, its sign. Lineage: LLVM InstCombine foldICmpDivConstant and
+// foldICmpSRemConstant; GCC match.pd range tests of X / C1 op C2.
+void fold_quotient_comparisons(ManagedFunction& function,
+                               const hir::Module& hir_module) {
+    const auto boolean = hir_module.builtin(BuiltinType::Bool);
+    if (!boolean) return;
+    std::optional<UseLists> uses;
+    const auto single_use = [&](ValueId id) {
+        if (!uses) uses.emplace(function);
+        return id.value < uses->value_count() && uses->uses(id).size() == 1;
+    };
+    // Whether the values from the tested operand of COMPARE down to TESTED,
+    // through the views and constant offsets that comparison_range looks
+    // through, have no other use, so that they die with the comparison.
+    const auto dies_with = [&](const ManagedValue& compare, ValueId tested) {
+        const auto constant = [&](ValueId operand) {
+            return function.values[operand.value].kind ==
+                   ValueKind::ConstantInteger;
+        };
+        auto at = constant(compare.operands[1]) ? compare.operands[0]
+                                                : compare.operands[1];
+        for (unsigned depth = 0; depth < 64; ++depth) {
+            if (!single_use(at)) return false;
+            if (at == tested) return true;
+            const auto& value = function.values[at.value];
+            if (value.kind == ValueKind::Cast && value.operands.size() == 1) {
+                at = value.operands[0];
+            } else if (value.kind == ValueKind::Binary &&
+                       value.operands.size() == 2) {
+                at = constant(value.operands[1]) ? value.operands[0]
+                                                 : value.operands[1];
+            } else {
+                return false;
+            }
+        }
+        return false;
+    };
+    // The positive constant that ID divides by, with its signedness and
+    // dividend, at the width of the division.
+    struct Division {
+        ValueId dividend;
+        std::uint64_t divisor{};
+        bool is_signed{};
+        bool remainder{};
+    };
+    const auto division_of = [&](ValueId id) -> std::optional<Division> {
+        const auto& value = function.values[id.value];
+        const bool quotient = value.binary == BinaryOperation::SignedDivide ||
+                              value.binary == BinaryOperation::UnsignedDivide;
+        if (value.kind != ValueKind::Binary || value.operands.size() != 2 ||
+            (!quotient && value.binary != BinaryOperation::SignedRemainder &&
+             value.binary != BinaryOperation::UnsignedRemainder)) {
+            return std::nullopt;
+        }
+        const auto bits = type_bits(hir_module, value.type);
+        const auto divisor =
+            folded_integer_constant(function, hir_module, value.operands[1]);
+        if (!integer_type(hir_module, value.type) || value.type == *boolean ||
+            bits == 0 || bits > 64 || !divisor || divisor->high != 0 ||
+            divisor->low == 0 ||
+            type_bits(hir_module, function.values[value.operands[0].value].type) !=
+                bits) {
+            return std::nullopt;
+        }
+        return Division{value.operands[0], divisor->low,
+                        value.binary == BinaryOperation::SignedDivide ||
+                            value.binary == BinaryOperation::SignedRemainder,
+                        !quotient};
+    };
+    for (std::size_t block_index = 0; block_index < function.blocks.size();
+         ++block_index) {
+        for (std::size_t position = 0;
+             position < function.blocks[block_index].values.size();
+             ++position) {
+            const auto id = function.blocks[block_index].values[position];
+            const auto compare = function.values[id.value];
+            if (compare.kind != ValueKind::Binary || !comparison(compare.binary) ||
+                compare.operands.size() != 2 || compare.type != *boolean) {
+                continue;
+            }
+            const auto range = comparison_range(function, hir_module, id);
+            if (!range) continue;
+            const auto division = division_of(range->tested);
+            if (!division) continue;
+            std::vector<ValueId> inserted;
+            auto& values = function.blocks[block_index].values;
+            if (division->remainder) {
+                // Only equality, of the remainder itself.
+                const bool equal = compare.binary == BinaryOperation::Equal;
+                const auto bits = range->bits;
+                const auto divisor = division->divisor;
+                const auto tested = compare.operands[0] == range->tested
+                                        ? compare.operands[1]
+                                        : compare.operands[0];
+                const auto constant =
+                    folded_integer_constant(function, hir_module, tested);
+                if (!division->is_signed || !constant ||
+                    (!equal && compare.binary != BinaryOperation::NotEqual) ||
+                    (compare.operands[0] != range->tested &&
+                     compare.operands[1] != range->tested) ||
+                    !std::has_single_bit(divisor) ||
+                    (divisor >> (bits - 1U)) != 0 || divisor < 2 ||
+                    !single_use(range->tested)) {
+                    continue;
+                }
+                const auto all = mask_to(bit_not(UInt128{}), bits).low;
+                const auto sign = std::uint64_t{1} << (bits - 1U);
+                const auto value = constant->low & all;
+                // A nonzero remainder has the sign of the dividend.
+                const auto magnitude = (value & sign) != 0 ? ((~value + 1U) & all)
+                                                           : value;
+                uses.reset();
+                if (value != 0 && magnitude >= divisor) {
+                    make_integer_constant(function.values[id.value],
+                                          equal ? UInt128{} : UInt128{1});
+                    continue;
+                }
+                const auto mask = value == 0 ? divisor - 1U
+                                             : sign | (divisor - 1U);
+                const auto type = function.values[range->tested.value].type;
+                const auto append = [&](ManagedValue appended) {
+                    appended.id = {static_cast<std::uint32_t>(function.values.size())};
+                    appended.type = type;
+                    appended.location = compare.location;
+                    appended.inline_site = compare.inline_site;
+                    inserted.push_back(appended.id);
+                    function.values.push_back(std::move(appended));
+                    return inserted.back();
+                };
+                ManagedValue mask_constant;
+                make_integer_constant(mask_constant, UInt128{mask});
+                const auto mask_id = append(std::move(mask_constant));
+                ManagedValue masked;
+                masked.kind = ValueKind::Binary;
+                masked.binary = BinaryOperation::BitAnd;
+                masked.operands = {division->dividend, mask_id};
+                const auto masked_id = append(std::move(masked));
+                ManagedValue expected;
+                make_integer_constant(expected, UInt128{value & mask});
+                const auto expected_id = append(std::move(expected));
+                auto& rewritten = function.values[id.value];
+                rewritten.operands = {masked_id, expected_id};
+            } else {
+                const auto preimage =
+                    quotient_preimage(*range, division->dividend,
+                                      division->divisor, division->is_signed);
+                if (!preimage) continue;
+                const auto modulus = range_modulus(preimage->bits);
+                if (preimage->length == UInt128{} ||
+                    preimage->length == modulus) {
+                    uses.reset();
+                    make_integer_constant(function.values[id.value],
+                                          preimage->length == UInt128{}
+                                              ? UInt128{} : UInt128{1});
+                    continue;
+                }
+                // The shorter of the range and its complement, as
+                // emit_range_comparison tests it, needs an offset unless
+                // it starts at zero.
+                const bool inside =
+                    !(subtract(modulus, preimage->length) < preimage->length);
+                const auto tested =
+                    inside ? *preimage : complement_range(*preimage);
+                if (tested.low != UInt128{} &&
+                    !dies_with(compare, range->tested)) {
+                    continue;
+                }
+                const auto emitted = emit_range_comparison(
+                    function, hir_module, *preimage, compare.location,
+                    compare.inline_site, inserted);
+                if (!emitted) continue;
+                uses.reset();
+                auto& rewritten = function.values[id.value];
+                rewritten.binary = emitted->operation;
+                rewritten.operands = {emitted->offset, emitted->span};
+            }
+            values.insert(values.begin() + static_cast<std::ptrdiff_t>(position),
+                          inserted.begin(), inserted.end());
+            // Test the rewritten comparison again; each fold moves it to an
+            // earlier definition, so this ends.
+            position += inserted.size() - 1U;
         }
     }
 }

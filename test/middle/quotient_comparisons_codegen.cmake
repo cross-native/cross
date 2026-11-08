@@ -1,0 +1,65 @@
+# Copyright (C) 2026 Cross contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# A comparison of a quotient by a constant with a constant tests the
+# dividend instead (no multiply or divide remains), a signed remainder by a
+# power of two compared with a constant tests the dividend's low bits and
+# sign, and a digit loop's exit test compares the dividend, on x86-64,
+# AArch64, and MIPS; -fno-tree-ccp keeps the division.
+
+foreach(required CC SOURCE OUTPUT)
+    if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
+        message(FATAL_ERROR "${required} must name a path")
+    endif()
+endforeach()
+file(MAKE_DIRECTORY "${OUTPUT}")
+
+function(compile label)
+    execute_process(COMMAND "${CC}" -S ${ARGN} "${SOURCE}" -o "${OUTPUT}/${label}.s"
+        RESULT_VARIABLE status OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr)
+    if(NOT status EQUAL 0)
+        message(FATAL_ERROR "${label} failed to compile\n${stdout}\n${stderr}")
+    endif()
+endfunction()
+
+function(expect label function pattern present)
+    file(READ "${OUTPUT}/${label}.s" assembly)
+    string(FIND "${assembly}" "\n${function}:" start)
+    if(start EQUAL -1)
+        message(FATAL_ERROR "${label}: no function ${function}")
+    endif()
+    string(SUBSTRING "${assembly}" ${start} -1 tail)
+    string(REGEX MATCH "\n${function}:.*\n(\\.size|\\.end) ${function}" text "${tail}")
+    if(present AND NOT text MATCHES "${pattern}")
+        message(FATAL_ERROR "${label}: ${function} lacks '${pattern}'\n${text}")
+    elseif(NOT present AND text MATCHES "${pattern}")
+        message(FATAL_ERROR "${label}: ${function} has '${pattern}'\n${text}")
+    endif()
+endfunction()
+
+set(x86_flags -target x86_64-unknown-linux-gnu)
+set(x86_divide "\t(i?mul|i?div)[lq]?\t")
+set(x86_shift "\tshrl\t[$]31,")
+set(x86_exit "\tcmpl\t[$]9, ")
+set(aarch64_flags -target aarch64-none-elf)
+set(aarch64_divide "\t([us]mull|[us]mulh|mul|[us]div) ")
+set(aarch64_shift "lsr #31")
+set(aarch64_exit "\tcmp w[0-9]+, #9\n")
+set(mips_flags -mprofile=vr4300-o32)
+set(mips_divide "\t(multu?|divu?|mfhi|mflo)\t")
+set(mips_shift "\tsrl\t[$][a-z0-9]+,[$][a-z0-9]+,31\n")
+set(mips_exit "\tsltiu\t[$][a-z0-9]+,[$][a-z0-9]+,10\n")
+foreach(target x86 aarch64 mips)
+    compile(${target} -O2 -fno-peel-loops ${${target}_flags})
+    compile(${target}-no-ccp -O2 -fno-peel-loops -fno-tree-ccp ${${target}_flags})
+    # x / 10u32 == 0 and x / 10 == 0 (signed).
+    foreach(function equal_103 equal_203)
+        expect(${target} ${function} "${${target}_divide}" FALSE)
+        expect(${target}-no-ccp ${function} "${${target}_divide}" TRUE)
+    endforeach()
+    # x % 2 == -1 (signed).
+    expect(${target} remainder_303 "${${target}_shift}" FALSE)
+    expect(${target}-no-ccp remainder_303 "${${target}_shift}" TRUE)
+    expect(${target} digits32 "${${target}_exit}" TRUE)
+    expect(${target}-no-ccp digits32 "${${target}_exit}" FALSE)
+endforeach()

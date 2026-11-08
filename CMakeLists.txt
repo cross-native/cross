@@ -6439,6 +6439,76 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/middle/loop_peeling_codegen.cmake")
     set_tests_properties(cross_loop_peeling_codegen PROPERTIES
         LABELS "check.compile;arch.x86_64;arch.mips;arch.aarch64;middle;backend.native;feature.optimization;isa.vr4300;opt.O1;opt.O2;opt.O3;opt.Os")
+    add_test(NAME cross_quotient_comparisons_codegen
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/quotient_comparisons.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/quotient-comparisons-codegen
+                -P "${CMAKE_SOURCE_DIR}/test/middle/quotient_comparisons_codegen.cmake")
+    set_tests_properties(cross_quotient_comparisons_codegen PROPERTIES
+        LABELS "check.compile;arch.x86_64;arch.mips;arch.aarch64;middle;backend.native;feature.optimization;isa.vr4300;opt.O2")
+    # Comparisons of quotients by constants and digit loops, at every level
+    # on the host, AArch64, and MIPS (VR4300 both byte orders, R3000,
+    # MIPS32r2, n64).
+    foreach(fixture quotient_comparisons)
+        set(source ${CMAKE_SOURCE_DIR}/test/middle/${fixture}.x)
+        foreach(level O0 O2 O3 Os Oz)
+            set(prefix ${CMAKE_CURRENT_BINARY_DIR}/${fixture}-${level})
+            set(labels "check.runtime;backend.native;middle;feature.optimization;opt.${level}")
+            add_test(NAME cross_${fixture}_host_${level} COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                -DSOURCE=${source} -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                -DOUTPUT=${prefix}-host -DENTRY=test_entry -DEXPECTED=0
+                "-DCC_FLAGS=-target;x86_64-unknown-linux-gnu;-${level};-fno-eval-calls"
+                -P ${CMAKE_SOURCE_DIR}/test/support/run_native.cmake)
+            set_tests_properties(cross_${fixture}_host_${level} PROPERTIES
+                LABELS "${labels};arch.x86_64")
+            add_test(NAME cross_${fixture}_aarch64_${level} COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as>
+                -DLD=$<TARGET_FILE:cross_ld> -DSOURCE=${source}
+                -DOUTPUT=${prefix}-aarch64 -DOPT_LEVEL=-${level} -DFLAGS=-fno-eval-calls
+                -P ${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake)
+            set_tests_properties(cross_${fixture}_aarch64_${level} PROPERTIES
+                LABELS "${labels};arch.aarch64;endian.little"
+                SKIP_REGULAR_EXPRESSION "skipping:")
+            foreach(config vr4300,b vr4300,l r3000,b mips32r2,l n64,b)
+                string(REPLACE "," ";" parts ${config})
+                list(GET parts 0 cpu)
+                list(GET parts 1 endian)
+                if(endian STREQUAL b)
+                    set(byte_order big)
+                else()
+                    set(byte_order little)
+                endif()
+                set(name cross_${fixture}_${cpu}_${endian}_${level})
+                set(mips_labels "${labels};arch.mips;endian.${byte_order}")
+                if(cpu STREQUAL n64)
+                    add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
+                        -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${source}
+                        -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_n64_entry_start.s
+                        -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld
+                        -DOUTPUT=${prefix}-${cpu}-${endian} -DN64_ENDIAN=${byte_order}
+                        -DRUNTIME_TIMEOUT=90 "-DEXTRA_FLAGS=-${level} -fno-eval-calls"
+                        -P ${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake)
+                    set_tests_properties(${name} PROPERTIES
+                        LABELS "${mips_labels};profile.n64;isa.mips64"
+                        SKIP_REGULAR_EXPRESSION "skipping MIPS")
+                else()
+                    add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
+                        -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${source}
+                        -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                        -DOUTPUT=${prefix}-${cpu}-${endian} -DMIPS_CPUS=${cpu}
+                        -DMIPS_ENDIANS=${endian} -DMIPS_SINGLE_CASE=ON
+                        -DQEMU_CPU=MIPS64R2-generic -DRUNTIME_TIMEOUT=90 -DEXPECTED=P
+                        "-DCC_FLAGS=-${level};-fno-eval-calls"
+                        -P ${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake)
+                    set_tests_properties(${name} PROPERTIES
+                        LABELS "${mips_labels};profile.o32;isa.${cpu}"
+                        SKIP_REGULAR_EXPRESSION "skipping MIPS")
+                endif()
+            endforeach()
+        endforeach()
+    endforeach()
     # Branches that value bounds decide on every path to them, or on the
     # path from one edge, folded and threaded.
     foreach(thread_mode O0 O2 O3 Os Oz O2-no-thread-jumps O3-thread-jumps-limit)
