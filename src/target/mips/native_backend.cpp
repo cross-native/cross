@@ -9711,9 +9711,12 @@ private:
 
     // A loop's test, and what else its latch computes, joins the block
     // that falls into it when that block waits for HI or LO, so that they
-    // may run during the wait (-fschedule-insns).
+    // may run during the wait (speed goals, -fschedule-insns).
     bool merge_tails(machine::Function& function) {
-        if (!options_.schedule_insns || release6(subtarget_)) return false;
+        if (!options_.schedule_insns || release6(subtarget_) ||
+            options_.optimize_for != OptimizationGoal::Speed) {
+            return false;
+        }
         native::BranchTailPolicy policy;
         policy.is_phi = phi_instruction;
         policy.is_addressable = [&](machine::BlockId block) {
@@ -10739,6 +10742,14 @@ private:
             subtarget_.has_feature(Feature::Mips3);
     }
 
+    // Whether the -mtune CPU's unit for an instruction runs beside the
+    // pipeline: its latency exceeds the issue cycles for which it holds it.
+    bool unit_overlaps(Instruction item) const {
+        return subtarget_.latency(item) >
+            std::max(1U, subtarget_.instruction_cost(item).issue);
+    }
+
+
     machine::Register create_hilo_dependency(machine::Function& function) {
         const machine::VirtualRegisterId id{
             static_cast<std::uint32_t>(function.virtual_registers.size())};
@@ -10788,7 +10799,10 @@ private:
     // while an integer multiply is in flight (-mfix-r4000), and the R4000
     // and R4400 one just after a division starts (-mfix-r4400), so those
     // stay atomic, their reads following at once. MUL computes a word
-    // product in one instruction.
+    // product in one instruction. A multiply-high or a division splits only
+    // where the -mtune unit runs beside the pipeline, which leaves a wait
+    // to fill; one that holds the pipeline for the whole operation keeps
+    // its reads with it.
     struct HiloSplit {
         Opcode start{};
         bool low{};
@@ -10821,17 +10835,37 @@ private:
             (divide && subtarget_.has_feature(Feature::FixR4400))) {
             return std::nullopt;
         }
+        using I = Instruction;
+        const bool wide = bits > 32;
+        std::optional<HiloSplit> split;
+        I item{};
         switch (opcode) {
-        case Opcode::Mulhs: return HiloSplit{Opcode::MulStart, false, true};
-        case Opcode::Mulhu: return HiloSplit{Opcode::MultuStart, false, true};
-        case Opcode::Sdiv: return HiloSplit{Opcode::DivStart, true, false};
-        case Opcode::Srem: return HiloSplit{Opcode::DivStart, false, true};
-        case Opcode::Sdivrem: return HiloSplit{Opcode::DivStart, true, true};
-        case Opcode::Udiv: return HiloSplit{Opcode::DivuStart, true, false};
-        case Opcode::Urem: return HiloSplit{Opcode::DivuStart, false, true};
-        case Opcode::Udivrem: return HiloSplit{Opcode::DivuStart, true, true};
+        case Opcode::Mulhs:
+            split = HiloSplit{Opcode::MulStart, false, true};
+            item = wide ? I::Dmult : I::Mult;
+            break;
+        case Opcode::Mulhu:
+            split = HiloSplit{Opcode::MultuStart, false, true};
+            item = wide ? I::Dmultu : I::Multu;
+            break;
+        case Opcode::Sdiv:
+        case Opcode::Srem:
+        case Opcode::Sdivrem:
+            split = HiloSplit{Opcode::DivStart, opcode != Opcode::Srem,
+                              opcode != Opcode::Sdiv};
+            item = wide ? I::Ddiv : I::Div;
+            break;
+        case Opcode::Udiv:
+        case Opcode::Urem:
+        case Opcode::Udivrem:
+            split = HiloSplit{Opcode::DivuStart, opcode != Opcode::Urem,
+                              opcode != Opcode::Udiv};
+            item = wide ? I::Ddivu : I::Divu;
+            break;
         default: return std::nullopt;
         }
+        if (!unit_overlaps(item)) return std::nullopt;
+        return split;
     }
 
     bool split_hilo_operations(machine::Function& function) {

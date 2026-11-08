@@ -212,9 +212,10 @@ endforeach()
 count_check()
 
 # R4000 and R4400: a divide's MFLO or MFHI follows it, so neither a shift
-# nor a delay slot follows the divide.
+# nor a delay slot follows the divide, also where the costs would let the
+# divider run beside the pipeline.
 foreach(cpu r4000 r4400)
-    compile(${cpu}-divide "-march=${cpu} -O2" text)
+    compile(${cpu}-divide "-march=${cpu} -mtune=mips32r2 -O2" text)
     body("${text}" errata_quotient lines)
     always_followed("${lines}" "div|divu|ddiv|ddivu" "mflo|mfhi" adjacent)
     if(NOT adjacent)
