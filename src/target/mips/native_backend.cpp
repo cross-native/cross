@@ -13059,10 +13059,10 @@ private:
             // So does a constant that nothing reads, which a comparison
             // with zero leaves behind.
             for (std::size_t index = 0; index + 1 < block.instructions.size(); ++index) {
-                const auto& value = block.instructions[index];
-                if (decode_opcode(value.opcode) == Opcode::Constant && value.defs.size() == 1 &&
-                    value.defs.front().kind == machine::RegisterKind::Virtual &&
-                    value.defs.front().id < readers.size() && readers[value.defs.front().id] == 0 &&
+                const auto& unread = block.instructions[index];
+                if (decode_opcode(unread.opcode) == Opcode::Constant && unread.defs.size() == 1 &&
+                    unread.defs.front().kind == machine::RegisterKind::Virtual &&
+                    unread.defs.front().id < readers.size() && readers[unread.defs.front().id] == 0 &&
                     std::find(result.test.begin(), result.test.end(), index) == result.test.end()) {
                     result.test.push_back(index);
                 }
@@ -27493,14 +27493,14 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
             static_cast<unsigned>(preserved_registers.size() - callee_free.size());
         unsigned kept = 0;
         std::uint64_t best = std::numeric_limits<std::uint64_t>::max();
-        for (unsigned count = 0; count <= preserved_registers.size(); ++count) {
-            const unsigned own_free = available > count ? available - count : 0;
+        for (unsigned trial = 0; trial <= preserved_registers.size(); ++trial) {
+            const unsigned own_free = available > trial ? available - trial : 0;
             const unsigned saves = (own_need > own_free ? own_need - own_free : 0) +
-                                   (count > available ? count - available : 0);
+                                   (trial > available ? trial - available : 0);
             std::uint64_t cost = 2U * runs * saves;
             for (const auto& site : sites_of[index]) {
                 const unsigned need = leaf ? (site.live > 6 ? site.live - 6 : 0) : site.live;
-                if (need > count) cost += 2U * site.frequency * (need - count);
+                if (need > trial) cost += 2U * site.frequency * (need - trial);
             }
             // Ties keep fewer registers for speed, as the spills of a
             // caller's straight-line code often go to its own preserved
@@ -27508,7 +27508,7 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
             // definition serve all its calls.
             if (cost < best || (cost == best && size_goal)) {
                 best = cost;
-                kept = count;
+                kept = trial;
             }
         }
         // Callers allocate s0 upward: keep the lowest s-registers that the
