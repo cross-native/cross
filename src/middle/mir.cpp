@@ -16639,15 +16639,18 @@ bool reduce_affine_address_inductions(
         if (bits == 64) return Bounds{bound, comparison, 0, 0};
         // Only narrower arithmetic needs these numerical ranges; 64-bit
         // address arithmetic already has the recurrence's modular width.
+        // In every pass the index is at least a step inside the bound,
+        // which the type's own range bounds when the bound is unknown.
         auto minimum = is_signed ? -(std::int64_t{1} << (bits - 1U)) : 0;
         auto maximum = (std::int64_t{1} << (bits - (is_signed ? 1U : 0U))) - 1;
         if (step > 0) {
-            maximum -= static_cast<std::int64_t>(magnitude - 1U);
+            maximum -= static_cast<std::int64_t>(magnitude);
             if (start_constant && (is_signed || *start_constant >= 0)) minimum = *start_constant;
             if (end_constant && (is_signed || *end_constant > 0)) {
                 maximum = *end_constant - static_cast<std::int64_t>(magnitude);
             }
         } else {
+            minimum += static_cast<std::int64_t>(magnitude);
             if (end_constant && (is_signed || *end_constant >= 0)) {
                 minimum = *end_constant + static_cast<std::int64_t>(magnitude);
             }
