@@ -324,6 +324,48 @@ public:
 
     std::optional<Bounds> bounds(ValueId id) { return evaluate(id, 0); }
 
+    std::optional<std::uint64_t> difference(ValueId left, ValueId right,
+                                             unsigned depth = 0) {
+        if (depth >= depth_limit) return std::nullopt;
+        if (const auto found = chosen_.find(left.value); found != chosen_.end()) {
+            return difference(found->second, right, depth + 1);
+        }
+        if (const auto found = chosen_.find(right.value); found != chosen_.end()) {
+            return difference(left, found->second, depth + 1);
+        }
+        const auto l = bounds(left);
+        const auto r = bounds(right);
+        if (!l || !r || l->bits != r->bits) return std::nullopt;
+        if (left == right) return 0;
+        const auto& lv = function_.values[left.value];
+        const auto& rv = function_.values[right.value];
+        // Modular identities retain correlations that two intervals lose.
+        if (rv.kind == ValueKind::Binary && rv.operands.size() == 2) {
+            if (rv.binary == BinaryOperation::Subtract && rv.operands[0] == left) {
+                const auto other = bounds(rv.operands[1]);
+                return other ? std::optional{other->umax} : std::nullopt;
+            }
+            if (rv.binary == BinaryOperation::BitAnd) {
+                for (unsigned side = 0; side != 2; ++side) {
+                    if (rv.operands[side] != left) continue;
+                    const auto mask = bounds(rv.operands[1U - side]);
+                    if (mask && exact(*mask)) return ~mask->umin & unsigned_max(l->bits);
+                }
+            }
+        }
+        if (lv.kind == ValueKind::Binary && lv.operands.size() == 2) {
+            for (unsigned side = 0; side != 2; ++side) {
+                if (lv.operands[side] != right) continue;
+                const auto other = bounds(lv.operands[1U - side]);
+                if (!other) continue;
+                if (lv.binary == BinaryOperation::Add || lv.binary == BinaryOperation::BitOr) {
+                    return other->umax;
+                }
+            }
+        }
+        return subtract_bounds(*l, *r, l->bits).umax;
+    }
+
     std::optional<bool> decide(ValueId condition) {
         if (infeasible_) return std::nullopt;
         return decide_at(condition, 0);
@@ -1620,6 +1662,15 @@ private:
 };
 
 } // namespace
+
+std::optional<std::uint64_t> unsigned_difference_upper_bound(
+    const ManagedFunction& function, const hir::Module& module,
+    const DominatorTree& dominators, ValueId left, ValueId right,
+    std::span<const std::pair<ValueId, ValueId>> equalities) {
+    RangeContext context(function, module, dominators);
+    for (const auto& [value, equal] : equalities) context.choose(value, equal);
+    return context.difference(left, right);
+}
 
 bool thread_decided_branches(ManagedFunction& function,
                              const hir::Module& hir_module, unsigned limit) {

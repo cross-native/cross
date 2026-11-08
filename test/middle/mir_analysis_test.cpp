@@ -673,9 +673,64 @@ bool local_pointer_analysis_checks() {
     return ok;
 }
 
+bool integer_distance_checks() {
+    using namespace cross;
+    using namespace cross::mir;
+    auto module = transform_hir();
+    auto byte = module.types[3];
+    byte.builtin = BuiltinType::U8;
+    const hir::TypeId type{static_cast<std::uint32_t>(module.types.size())};
+    module.types.push_back(byte);
+    ManagedFunction function;
+    function.entry = {0};
+    function.blocks.resize(1);
+    function.blocks[0].id = {0};
+    function.blocks[0].terminator.kind = TerminatorKind::Return;
+    function.values.resize(5);
+    for (unsigned i = 0; i != function.values.size(); ++i) {
+        function.values[i].id = {i};
+        function.values[i].type = type;
+        function.blocks[0].values.push_back({i});
+    }
+    function.values[0].kind = ValueKind::Parameter;
+    function.values[1].kind = ValueKind::ConstantInteger;
+    function.values[2].kind = ValueKind::Binary;
+    function.values[2].binary = BinaryOperation::BitAnd;
+    function.values[2].operands = {{0}, {1}};
+    function.values[3].kind = ValueKind::Parameter;
+    function.values[4].kind = ValueKind::ConstantInteger;
+    const DominatorTree dominators(function);
+    bool ok = true;
+    // Exhaust the byte domain: arbitrary masks, not only aligned low bits.
+    for (unsigned mask = 0; mask != 256; ++mask) {
+        function.values[1].integer = mask;
+        const auto limit = unsigned_difference_upper_bound(function, module,
+                                                            dominators, {0}, {2});
+        ok &= expect(limit == (255U ^ mask), "masked distance bound");
+        for (unsigned x = 0; x != 256; ++x) {
+            ok &= expect(limit && x - (x & mask) <= *limit,
+                         "masked distance must contain every value");
+        }
+        const std::array equalities{std::pair{ValueId{3}, ValueId{2}}};
+        ok &= expect(unsigned_difference_upper_bound(function, module, dominators,
+                                                      {0}, {3}, equalities) == limit,
+                     "distance should use established value equalities");
+    }
+    function.values[1].integer = 255;
+    function.values[4].integer = 2;
+    ok &= expect(unsigned_difference_upper_bound(function, module, dominators,
+                                                  {4}, {1}) == 3,
+                 "distance must use the integer's modular width");
+    ok &= expect(unsigned_difference_upper_bound(function, module, dominators,
+                                                  {0}, {3}) == 255,
+                 "unrelated values must keep the full distance range");
+    return ok;
+}
+
 int main() {
     using namespace cross::mir;
     bool ok = local_pointer_analysis_checks();
+    ok &= integer_distance_checks();
     auto function = loop_function();
 
     UseLists uses(function);

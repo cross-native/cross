@@ -16886,6 +16886,67 @@ bool reduce_affine_address_inductions(
                                           (before_pass - chosen));
         };
 
+    struct IndexInduction {
+        ValueId initial;
+        ValueId update;
+        BlockId latch;
+        std::int64_t step;
+    };
+    const auto index_induction = [&](const CanonicalLoop& loop, ValueId id)
+        -> std::optional<IndexInduction> {
+        const auto& phi = function.values[id.value];
+        if (phi.kind != ValueKind::Phi || phi.incoming.size() != 2 ||
+            !integer_type(hir_module, phi.type)) return std::nullopt;
+        const auto initial = phi_value_from(phi, loop.preheader);
+        const auto carried = std::find_if(phi.incoming.begin(), phi.incoming.end(),
+            [&](const PhiIncoming& incoming) { return incoming.predecessor != loop.preheader; });
+        if (!initial || carried == phi.incoming.end() ||
+            !loop.blocks.contains(carried->predecessor.value) || !invariant(loop, *initial)) {
+            return std::nullopt;
+        }
+        auto update = function.values[carried->value.value];
+        if (update.kind == ValueKind::Cast && update.cast == CastOperation::Truncate &&
+            update.operands.size() == 1) update = function.values[update.operands[0].value];
+        if (update.kind != ValueKind::Binary || update.operands.size() != 2 ||
+            (update.binary != BinaryOperation::Add && update.binary != BinaryOperation::Subtract)) {
+            return std::nullopt;
+        }
+        std::optional<ValueId> step_id;
+        if (index_source(update.operands[0], phi.type) == id) step_id = update.operands[1];
+        else if (update.binary == BinaryOperation::Add &&
+                 index_source(update.operands[1], phi.type) == id) step_id = update.operands[0];
+        if (!step_id) return std::nullopt;
+        const auto step = signed_constant(*step_id);
+        if (!step || *step == 0 || *step <= -32768 || *step >= 32768) return std::nullopt;
+        return IndexInduction{*initial, carried->value, carried->predecessor,
+            update.binary == BinaryOperation::Subtract ? -*step : *step};
+    };
+    struct ExitIndex {
+        ValueId index;
+        ValueId bound;
+        BlockId exit;
+    };
+    std::vector<ExitIndex> exit_indices;
+    // A bounded induction that reaches its bound exactly equals that bound
+    // after its header exit. Record this before any exit becomes a pointer
+    // comparison; later loops can use the fact when pricing their setup.
+    for (const auto& loop : loops) {
+        for (const auto id : function.blocks[loop.header.value].values) {
+            const auto induction = index_induction(loop, id);
+            if (!induction) continue;
+            const auto bound = bounded_index(loop, id, induction->initial, induction->step);
+            if (!bound) continue;
+            const auto start = integer_constant(induction->initial);
+            const auto end = integer_constant(bound->bound);
+            const bool ordered = (start && end &&
+                (induction->step > 0 ? *start <= *end : *start >= *end)) ||
+                (unsigned_integer_type(hir_module, function.values[id.value].type) &&
+                 (induction->step > 0 ? start == 0 : end == 0));
+            if (ordered) exit_indices.push_back({id, bound->bound,
+                function.blocks[loop.header.value].terminator.successors[1]});
+        }
+    }
+
     for (const auto& loop : loops) {
         if (loop.header.value >= function.blocks.size() ||
             loop.preheader.value >= function.blocks.size()) {
@@ -16909,47 +16970,13 @@ bool reduce_affine_address_inductions(
                 index_phi.incoming.size() != 2) {
                 continue;
             }
-            const auto initial = std::find_if(
-                index_phi.incoming.begin(), index_phi.incoming.end(),
-                [&](const PhiIncoming& incoming) {
-                    return incoming.predecessor == loop.preheader;
-                });
-            const auto carried = std::find_if(
-                index_phi.incoming.begin(), index_phi.incoming.end(),
-                [&](const PhiIncoming& incoming) {
-                    return incoming.predecessor != loop.preheader;
-                });
-            if (initial == index_phi.incoming.end() ||
-                carried == index_phi.incoming.end() ||
-                !loop.blocks.contains(carried->predecessor.value) ||
-                initial->value.value >= function.values.size() ||
-                carried->value.value >= function.values.size()) {
-                continue;
-            }
-            const auto initial_id = initial->value;
-            const auto update_id = carried->value;
-            const auto latch = carried->predecessor;
-            auto update = function.values[update_id.value];
-            if (update.kind == ValueKind::Cast && update.cast == CastOperation::Truncate &&
-                update.operands.size() == 1) update = function.values[update.operands[0].value];
-            if (!invariant(loop, initial_id) ||
-                update.kind != ValueKind::Binary ||
-                (update.binary != BinaryOperation::Add &&
-                 update.binary != BinaryOperation::Subtract) ||
-                update.operands.size() != 2) continue;
-            std::optional<ValueId> step_id;
-            if (index_source(update.operands[0], index_phi.type) == index_phi_id) {
-                step_id = update.operands[1];
-            } else if (update.binary == BinaryOperation::Add &&
-                       index_source(update.operands[1], index_phi.type) == index_phi_id) {
-                step_id = update.operands[0];
-            }
-            if (!step_id) continue;
-            const auto constant_step = signed_constant(*step_id);
-            if (!constant_step || *constant_step == 0 ||
-                *constant_step <= -32768 || *constant_step >= 32768) continue;
-            const auto step_elements = update.binary == BinaryOperation::Subtract
-                ? -*constant_step : *constant_step;
+            const auto induction = index_induction(loop, index_phi_id);
+            if (!induction) continue;
+            const auto initial_id = induction->initial;
+            const auto update_id = induction->update;
+            const auto latch = induction->latch;
+            const auto step_elements = induction->step;
+            const auto update_location = function.values[update_id.value].location;
             const auto index_type = index_phi.type;
             const auto index_bits = type_bits(hir_module, index_type);
             const auto bounds = bounded_index(loop, index_phi_id, initial_id,
@@ -16964,7 +16991,6 @@ bool reduce_affine_address_inductions(
             const auto address_index_type = index_bits == hir_module.address_bits
                 ? index_type : *hir_module.builtin(BuiltinType::Iptr);
             const auto index_location = index_phi.location;
-            const auto update_location = update.location;
             const auto exact_affine = [&](const Affine& affine, hir::TypeId type) {
                 const auto bits = type_bits(hir_module, type);
                 if (!bounds || bits == 0 || bits >= 64 || index_bits >= 64) return false;
@@ -17313,6 +17339,117 @@ bool reduce_affine_address_inductions(
                 }
                 selected[index] = weight > 100U;
             }
+            // Price setup once per entry and savings once per pass. Bounds
+            // on the distance, including a masked distance, cap how much a
+            // short loop can repay even if every possible pass runs.
+            std::vector<std::pair<ValueId, ValueId>> equalities;
+            for (const auto& exited : exit_indices) {
+                if (function.blocks[exited.exit.value].predecessors.size() == 1 &&
+                    dominators.dominates(exited.exit, loop.preheader)) {
+                    equalities.emplace_back(exited.index, exited.bound);
+                }
+            }
+            std::optional<std::uint64_t> maximum_passes;
+            if (bounds) {
+                const auto distance = unsigned_difference_upper_bound(
+                    function, hir_module, dominators,
+                    step_elements > 0 ? bounds->bound : initial_id,
+                    step_elements > 0 ? initial_id : bounds->bound, equalities);
+                if (distance) {
+                    const auto step = static_cast<std::uint64_t>(std::abs(step_elements));
+                    maximum_passes = *distance / step + (*distance % step != 0);
+                }
+            }
+            const auto profitable_setup = [&](const std::vector<bool>& choices) {
+                const auto bound = counting_bound(index_phi_id, update_id, loop,
+                                                   latch, groups, choices);
+                const bool shared = options.tree_reassoc && options.risc_cisc_balance <= 50U;
+                std::unordered_set<std::uint64_t> scales;
+                std::int64_t saving = bound ? 100 : 0;
+                std::uint64_t setup = 0;
+                bool extended = false;
+                bool guarded = false;
+                const auto start = integer_constant(initial_id);
+                const auto end = bounds ? integer_constant(bounds->bound) : std::nullopt;
+                const auto endpoint_cost = [&](const Group& group, ValueId index) {
+                    if (const auto c = integer_constant(index)) {
+                        return *c == 0 && group.anchor == 0 ? 0U : 1U;
+                    }
+                    const auto bytes = group.element_size * static_cast<std::uint64_t>(std::abs(group.scale));
+                    return 1U + (bytes <= 1 ? 0U : std::has_single_bit(bytes)
+                        ? 1U : multiply_latency(bytes)) + (group.anchor != 0 ? 1U : 0U) +
+                        (index_bits < hir_module.address_bits ? 1U : 0U);
+                };
+                const auto select = subtarget.select_cost({hir_module.address_bits, false, false})
+                                        .value_or(3U);
+                for (std::size_t index = 0; index < groups.size(); ++index) {
+                    if (!choices[index]) continue;
+                    const auto& group = groups[index];
+                    const auto bytes = group.element_size * static_cast<std::uint64_t>(std::abs(group.scale));
+                    std::unordered_set<std::uint32_t> addresses;
+                    for (const auto& access : group.accesses) addresses.insert(access.address.value);
+                    const bool new_shape = !original || group.scale < 0 || group.anchor != 0;
+                    const auto addressing = target.cost_model.indexed_address;
+                    if (new_shape && addressing) {
+                        unsigned cost = 0;
+                        for (const auto& access : group.accesses) {
+                            const auto& load = function.values[access.load.value];
+                            const auto type = load.kind == ValueKind::PointerStore
+                                ? function.values[load.operands[1].value].type : load.type;
+                            cost = std::max(cost, addressing(subtarget, bytes,
+                                static_cast<unsigned>(storage_size(hir_module, type, target))));
+                        }
+                        saving += static_cast<std::int64_t>((shared ? 1U : addresses.size()) * cost * risc_weight);
+                    } else {
+                        saving += static_cast<std::int64_t>((shared ? 1U : addresses.size()) * risc_weight);
+                        if (bytes > 1 && std::has_single_bit(bytes) &&
+                            (!shared || scales.insert(bytes).second)) saving += risc_weight;
+                    }
+                    if (!std::has_single_bit(bytes) && (!shared || scales.insert(bytes).second)) {
+                        saving += 100U * multiply_latency(bytes);
+                    }
+                    if (group.scale < 0) saving += 100;
+                    saving -= 100;
+                    if (!new_shape) continue;
+                    extended = true;
+                    const bool guard = !(start && end &&
+                        (step_elements > 0 ? *start < *end : *start > *end)) &&
+                        !(step_elements < 0 && end == 0 && group.anchor == 0 && group.scale > 0 &&
+                          unsigned_integer_type(hir_module, index_type));
+                    setup += 100U * (endpoint_cost(group, initial_id) + (guard ? select : 0U));
+                    guarded = guarded || guard;
+                }
+                if (!extended) return true;
+                if (bound) {
+                    for (std::size_t index = 0; index < groups.size(); ++index) {
+                        const auto& group = groups[index];
+                        if (!choices[index] || std::abs(group.scale) != 1 ||
+                            !std::any_of(group.accesses.begin(), group.accesses.end(),
+                                [&](const Access& access) { return dominators.dominates(access.block, latch); })) {
+                            continue;
+                        }
+                        setup += 100U * (endpoint_cost(group, *bound) + (guarded ? select : 0U));
+                        break;
+                    }
+                }
+                if (guarded) setup += 100;
+                return saving > 0 && (!maximum_passes ||
+                    *maximum_passes > setup / static_cast<std::uint64_t>(saving));
+            };
+            const auto filter_setup = [&] {
+                if (profitable_setup(selected)) return;
+                // Try the groups individually; an expensive multiply can
+                // still repay setup when another pointer would not.
+                const auto all = selected;
+                std::fill(selected.begin(), selected.end(), false);
+                for (std::size_t index = 0; index < groups.size(); ++index) {
+                    if (!all[index]) continue;
+                    auto candidate = selected;
+                    candidate[index] = true;
+                    if (profitable_setup(candidate)) selected = std::move(candidate);
+                }
+            };
+            filter_setup();
             if (options.optimize_for == OptimizationGoal::Size ||
                 options.optimize_for == OptimizationGoal::MinimumSize) {
                 const auto all = selected;
@@ -17347,24 +17484,31 @@ bool reduce_affine_address_inductions(
             const auto chosen = static_cast<unsigned>(
                 std::count(selected.begin(), selected.end(), true));
             if (chosen != 0) {
-                const auto added =
-                    chosen - (counting_bound(index_phi_id, update_id, loop,
-                                             latch, groups, selected)
-                                  ? 1U
-                                  : 0U);
+                const auto bound = counting_bound(index_phi_id, update_id, loop,
+                                                   latch, groups, selected);
+                bool extended = !original;
+                for (std::size_t index = 0; index < groups.size(); ++index) {
+                    if (selected[index]) extended = extended || groups[index].scale < 0 || groups[index].anchor != 0;
+                }
+                // An end pointer remains live too, unless the base itself
+                // is the endpoint. A variable integer bound often remains
+                // live in surrounding loops even when this counter dies.
+                const auto added = chosen - (bound ? 1U : 0U) +
+                    (extended && bound && integer_constant(*bound) != 0 ? 1U : 0U);
                 const std::array header{loop.header};
                 if (added != 0 &&
                     !loop_pressure_fits(function, hir_module, subtarget,
                                         options, header, added, true)) {
                     for (std::size_t index = 0; index < groups.size();
                          ++index) {
-                        if (std::has_single_bit(groups[index].element_size)) {
+                        if (extended || std::has_single_bit(groups[index].element_size)) {
                             selected[index] = false;
                         }
                     }
                 }
             }
 
+            filter_setup();
             auto& preheader = function.blocks[loop.preheader.value].values;
             const auto preappend = [&](ManagedValue value) {
                 const auto id = append(std::move(value));

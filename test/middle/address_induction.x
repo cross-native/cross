@@ -22,6 +22,29 @@ global void reverse_copy(in u32 *d, in const u32 *s) {
     for (u32 i = 0u32; i < 16u32; ++i) d[i] = s[15u32 - i];
 }
 
+[[noinline]] global u32 short_up(in const u32 *a, in u32 n) {
+    u32 c = 0u32;
+    for (u32 i = n & ~3u32; i < n; ++i) c += a[i];
+    return c;
+}
+[[noinline]] global u32 short_down(in const u32 *a, in u32 n) {
+    u32 c = 0u32;
+    for (u32 i = n; i > (n & ~3u32); --i) c += a[i - 1u32];
+    return c;
+}
+[[noinline]] global u32 short_signed(in const u32 *a, in i32 k, in u32 distance) {
+    u32 c = 0u32;
+    for (i32 i = k; i < k + (i32)(distance & 3u32); ++i) c += a[i];
+    return c;
+}
+[[noinline]] global u32 after_stride(in const u32 *a, in u32 n) {
+    u32 c = 0u32;
+    u32 i = 0u32;
+    for (; i < (n & ~3u32); i += 4u32) c += a[i];
+    for (; i < n; ++i) c += a[i];
+    return c;
+}
+
 // Narrow unsigned cases cross the sign bit. The references use closed-form
 // sums, independently of the transformed loops.
 #define COUNTER(T, NAME) \
@@ -261,6 +284,16 @@ global u32 test_entry() {
             u32 expected = k < n ? (n - k) * (6u32 * (k + n - 1u32) + 5u32) : 0u32;
             if (from(bodies, opaque(k), opaque(n)) != expected) return 2u32;
         }
+    }
+    for (u32 n = 0u32; n <= 40u32; ++n) {
+        u32 expected = sum(n & ~3u32, n);
+        if (short_up(scalars, opaque(n)) != expected ||
+            short_down(scalars, opaque(n)) != expected) return 26u32;
+        for (u32 k = 0u32; k <= 32u32; ++k) {
+            if (short_signed(scalars, (i32)opaque(k), opaque(n)) != sum(k, k + (n & 3u32))) return 27u32;
+        }
+        u32 count = n / 4u32;
+        if (after_stride(scalars, opaque(n)) != expected + count * (6u32 * count - 5u32)) return 28u32;
     }
     reverse_copy(output, scalars);
     for (u32 i = 0u32; i < 16u32; ++i) if (output[i] != scalars[15u32 - i]) return 3u32;

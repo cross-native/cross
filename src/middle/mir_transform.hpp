@@ -8,6 +8,7 @@
 #include <functional>
 #include <span>
 #include <unordered_map>
+#include <utility>
 
 namespace cross::mir {
 
@@ -53,6 +54,14 @@ canonicalize_bitwise_operations(ManagedFunction& function,
 [[nodiscard]] unsigned known_leading_zeros(const ManagedFunction& function,
                                           const hir::Module& hir_module,
                                           ValueId value);
+
+// Upper bound on the modular unsigned difference LEFT - RIGHT. EQUALITIES
+// are value equalities already proved at the query point. Uses integer
+// ranges and cancellation, including x - (x & mask).
+[[nodiscard]] std::optional<std::uint64_t> unsigned_difference_upper_bound(
+    const ManagedFunction& function, const hir::Module& module,
+    const DominatorTree& dominators, ValueId left, ValueId right,
+    std::span<const std::pair<ValueId, ValueId>> equalities = {});
 
 // Convert a legal top-tested natural loop into an initial zero-trip guard
 // and a bottom-tested loop. The transform repairs value SSA and effect SSA

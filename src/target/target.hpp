@@ -849,6 +849,10 @@ struct TargetCostModel {
     RegisterPressureModel (*register_pressure)(
         const Subtarget&, const CompilerOptions&,
         const RegisterPressureQuery&){};
+    // Extra address arithmetic of base + index * scale in a memory access
+    // of bytes bytes, excluding a non-power-of-two scale's multiply.
+    unsigned (*indexed_address)(const Subtarget&, std::uint64_t scale,
+                                 unsigned bytes){};
     MemoryAccessInstructions memory_access{};
 };
 
