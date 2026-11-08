@@ -936,19 +936,34 @@ bool movable(const Units& units, const std::vector<Instruction>& code, std::size
 // Before allocation, a load moves up next to an earlier load, or a store
 // down next to a later store, that pair_accesses may join it with
 // (-fschedule-insns), so that allocation gives two loads distinct
-// registers instead of reusing one between them.
+// registers instead of reusing one between them. The later access moves
+// up together with the one after it that it may join; otherwise an access
+// next to one that it may join stays. No access moves between two such, so
+// every move joins two more neighbors and separates none.
 bool cluster_accesses(machine::Function& function) {
     const Units units(function, false);
     return for_each_partner(function, units, 12,
                             [&](std::vector<Instruction>& code, std::size_t& index, std::size_t at,
                                 const PairCandidate& first, const PairCandidate& second) {
         if (at == index + 1) return false;
-        const bool up = movable(units, code, at, second.place, index + 1, at);
-        const bool down = movable(units, code, index, first.place, index + 1, at);
+        // Whether the access of `position` may join the one of `neighbor`.
+        const auto beside = [&](std::size_t position, std::size_t neighbor) {
+            if (neighbor >= code.size()) return false;
+            const auto mine = pair_candidate(units, code[position]);
+            const auto theirs = pair_candidate(units, code[neighbor]);
+            return mine && theirs && pairable(*mine, *theirs);
+        };
+        const bool joined = beside(at, at - 1);
+        const auto third = beside(at, at + 1) ? pair_candidate(units, code[at + 1]) : std::nullopt;
+        const bool up = !joined && (!third || !beside(at + 1, at + 2)) &&
+                        movable(units, code, at, second.place, index + 1, at) &&
+                        (!third || movable(units, code, at + 1, third->place, index + 1, at));
+        const bool down = !joined && !beside(index, index - 1) &&
+                          movable(units, code, index, first.place, index + 1, at);
         if (up && (first.load || !down)) {
             std::rotate(code.begin() + static_cast<std::ptrdiff_t>(index + 1),
                         code.begin() + static_cast<std::ptrdiff_t>(at),
-                        code.begin() + static_cast<std::ptrdiff_t>(at + 1));
+                        code.begin() + static_cast<std::ptrdiff_t>(at + (third ? 2U : 1U)));
             return true;
         }
         if (down) {

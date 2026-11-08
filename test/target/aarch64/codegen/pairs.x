@@ -80,6 +80,13 @@ struct node { struct node *next; u64 value; };
     p->b = 0u32;
 }
 
+// Stores to adjacent places, the middle one last.
+[[noinline]] static void scatter(in u64 *p, in u64 a, in u64 b, in u64 c) {
+    p[0] = a;
+    p[2] = c;
+    p[1] = b;
+}
+
 // The store may write the second word, so the loads stay apart.
 [[noinline]] static u64 load_store_load(in u64 *p, in u64 *q, in u64 x) {
     const u64 first = p[0];
@@ -310,5 +317,8 @@ global u32 test_main() {
     if (crowded(3u64 + z) != (9u64 ^ 15u64) + (21u64 ^ 33u64) + (39u64 ^ 51u64) + (57u64 ^ 69u64) +
                                  (87u64 ^ 93u64) + (111u64 ^ 123u64) + 3u64)
         return 29u32;
+    u64 spread[3] = {0u64, 0u64, 0u64};
+    scatter(&spread[0], 1u64 + z, 2u64, 3u64);
+    if (spread[0] != 1u64 || spread[1] != 2u64 || spread[2] != 3u64) return 31u32;
     return 0u32;
 }
