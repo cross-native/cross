@@ -267,6 +267,13 @@ global u8 g_bytes[40] [[aligned(16)]];
     for (u32 i = 0u32; i < count; ++i) total = total + items[i] * (u32x4)(i + 1u32);
     return total;
 }
+// The same with a constant count: its peeled first step adds a product
+// to zero.
+[[noinline]] static u32x4 accumulate_five(in const u32x4 *items) {
+    u32x4 total = (u32x4)0u32;
+    for (u32 i = 0u32; i < 5u32; ++i) total = total + items[i] * (u32x4)(i + 1u32);
+    return total;
+}
 
 global i32 test_main() {
     const u32 x = v_u32;
@@ -434,5 +441,6 @@ global i32 test_main() {
     u32x4 items[5];
     for (u32 i = 0u32; i < 5u32; ++i) items[i] = splat_u32(i);
     if (accumulate(&items[0], 5u32)[2] != 0u32 + 2u32 + 6u32 + 12u32 + 20u32) return 70;
+    if (accumulate_five(&items[0])[1] != 0u32 + 2u32 + 6u32 + 12u32 + 20u32) return 71;
     return 0;
 }

@@ -1531,6 +1531,29 @@ private:
     }
 
     // The operand that the instruction of `item` computes too, if any.
+    // The operand whose value integer lanes keep when they add, or, or
+    // exclusive-or zero, or subtract it (-fmachine-combine), as a peeled
+    // reduction's first step does.
+    std::optional<mir::ValueId> kept_lanes(const mir::ManagedValue& item) const {
+        using mir::BinaryOperation;
+        if (!options_.machine_combine || item.kind != mir::ValueKind::Binary || item.operands.size() != 2) {
+            return std::nullopt;
+        }
+        const auto shape = shape_of(item.operands[0]);
+        if (!shape || shape->floating) return std::nullopt;
+        const auto zero = [&](mir::ValueId id) {
+            const auto known = splat_constant(id);
+            return known && (*known & low_mask(shape->element_bits)) == 0;
+        };
+        const bool keeps = item.binary == BinaryOperation::Add || item.binary == BinaryOperation::BitOr ||
+                           item.binary == BinaryOperation::BitXor;
+        if ((keeps || item.binary == BinaryOperation::Subtract) && zero(item.operands[1])) {
+            return item.operands[0];
+        }
+        if (keeps && zero(item.operands[0])) return item.operands[1];
+        return std::nullopt;
+    }
+
     std::optional<mir::ValueId> folded_operand(const mir::ManagedValue& item) {
         using mir::BinaryOperation;
         if (!registers_[item.id.value]) return std::nullopt;
@@ -1538,10 +1561,13 @@ private:
             // A product that mla or fmla adds, or mls or fmls subtracts: of
             // integer lanes up to 32 bits, or of floating lanes where
             // contraction is permitted.
+            // An operation that keeps one operand is a copy of it, which
+            // folds nothing.
             const auto shape = vector_shape(item.type);
             if (!shape || item.kind != mir::ValueKind::Binary ||
                 (shape->floating ? !floating_contraction(options_) : shape->element_bits > 32) ||
-                (item.binary != BinaryOperation::Add && item.binary != BinaryOperation::Subtract)) {
+                (item.binary != BinaryOperation::Add && item.binary != BinaryOperation::Subtract) ||
+                kept_lanes(item)) {
                 return std::nullopt;
             }
             for (const auto side : {item.operands[1], item.operands[0]}) {
@@ -3878,24 +3904,9 @@ private:
         const auto right = item.operands[1];
         const auto arrangement = shape.arrangement();
         const auto two = [&](Opcode opcode) { define(opcode, to, {reg(left), reg(right)}, {arrangement}); };
-        // Integer lanes that add, or, or exclusive-or zero, or subtract it,
-        // keep their value (-fmachine-combine), as a peeled reduction's
-        // first step does.
-        if (!shape.floating && options_.machine_combine) {
-            const auto zero = [&](mir::ValueId id) {
-                const auto known = splat_constant(id);
-                return known && (*known & low_mask(shape.element_bits)) == 0;
-            };
-            const bool keeps = item.binary == BinaryOperation::Add || item.binary == BinaryOperation::BitOr ||
-                               item.binary == BinaryOperation::BitXor;
-            if ((keeps || item.binary == BinaryOperation::Subtract) && zero(right)) {
-                copy(to, reg(left));
-                return;
-            }
-            if (keeps && zero(left)) {
-                copy(to, reg(right));
-                return;
-            }
+        if (const auto kept = kept_lanes(item)) {
+            copy(to, reg(*kept));
+            return;
         }
         if (item.binary == BinaryOperation::BitAnd || item.binary == BinaryOperation::BitOr ||
             item.binary == BinaryOperation::BitXor) {
