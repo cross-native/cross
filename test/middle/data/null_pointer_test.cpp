@@ -113,10 +113,12 @@ int main() {
                 require(read(object, record.members[2].offset) == UInt128{alternate.null_low});
             } else if (entity.source_name == "array") {
                 require(read(object, 0) == null && read(object, bits / 8) == null);
+            } else if (entity.source_name == "absolute") {
+                // Address zero is all zero bits, which start zero-filled.
+                require(object.initializer == data::InitializerKind::Zero && object.bits == UInt128{});
             } else {
                 require(object.initializer == data::InitializerKind::Integer);
-                require(object.bits == (entity.source_name == "absolute" ? UInt128{} : entity.source_name == "numbered"
-                    ? UInt128{alternate.null_low} : null));
+                require(object.bits == (entity.source_name == "numbered" ? UInt128{alternate.null_low} : null));
             }
         }
         const auto managed = mir::lower_managed(module, *subtarget, options, diagnostics);

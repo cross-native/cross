@@ -233,7 +233,10 @@ or includes, and a record, union, or enumeration defined with the same tokens
 in several inputs of one command, as by a shared header, is one type; defining
 a tag differently in two inputs is an error.
 
-A `static` or `global` object without an initializer is zero-initialized.
+A `static` or `global` object without an initializer is zero-initialized; it
+and an object whose initializer is all zero bits start in zero-filled storage
+such as `.bss`, unless `-fzero-init-in-data` keeps them with the initialized
+data.
 Exported names are the qualified source names (`net::send`) unless
 `-mmangling` selects another encoding or `[[link_name("send")]]` gives an exact
 spelling. Initializers support C99 designators; missing members are zero, and

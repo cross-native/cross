@@ -1,7 +1,8 @@
 # Copyright (C) 2026 Cross contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# `return !(x)` is a negation whether or not the unit defines macros.
+# `return !(x)` is a negation whether or not the unit defines macros; a false
+# result starts in zero-filled storage.
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")
@@ -21,7 +22,7 @@ foreach(target x86_64-unknown-linux-gnu mips-unknown-elf)
         endif()
         file(READ "${stem}.s" assembly)
         if(NOT assembly MATCHES "\neven_two:\n\t[.]byte 1\n" OR
-           NOT assembly MATCHES "\neven_three:\n\t[.]byte 0\n")
+           NOT assembly MATCHES "\neven_three:\n\t[.](byte 0|zero 1)\n")
             message(FATAL_ERROR "keyword negation has the wrong value (${target}/${macros})\n${assembly}")
         endif()
     endforeach()

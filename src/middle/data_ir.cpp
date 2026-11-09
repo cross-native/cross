@@ -1133,6 +1133,18 @@ void resolve_fixed_addresses(Object& object, const hir::Module& module, ByteOrde
     });
 }
 
+bool zero_valued(const Object& object) {
+    if (object.address || !object.relocations.empty()) return false;
+    switch (object.initializer) {
+    case InitializerKind::Integer:
+    case InitializerKind::Floating: return object.bits == UInt128{};
+    case InitializerKind::Bytes:
+    case InitializerKind::Aggregate:
+        return std::ranges::all_of(object.bytes, [](unsigned char byte) { return byte == 0; });
+    default: return false;
+    }
+}
+
 bool lower_initializer(Object& result, const hir::Module& module,
                        const hir::Object& entity,
                        const ObjectDecl& declaration,
@@ -1930,6 +1942,13 @@ Module lower(hir::Module& hir_module, const Subtarget& subtarget,
                                     subtarget, diagnostics);
         }
         resolve_fixed_addresses(object, hir_module, result.byte_order);
+        // An initializer of all zero bits starts in zero-filled storage, like
+        // a definition without one.
+        if (zero_valued(object)) {
+            object.initializer = InitializerKind::Zero;
+            object.bits = {};
+            object.bytes.clear();
+        }
         result.object_indices.emplace(entity.id.value, result.objects.size());
         const auto stabilize = [&](const AddressConstant& address) {
             if (address.kind == AddressKind::Label && address.label)

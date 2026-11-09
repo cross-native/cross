@@ -1,8 +1,10 @@
 # Copyright (C) 2026 Cross contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# -fzero-init-in-data places zero-valued static objects with the initialized
-# data, with and without -fdata-sections, on every object format.
+# Zero-valued static objects, with or without an initializer of all zero
+# bits, start in zero-filled storage; -fzero-init-in-data places them with
+# the initialized data, with and without -fdata-sections, on every object
+# format. A negative zero, an address, and a constant object keep theirs.
 foreach(required CC OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must name a path")
@@ -12,6 +14,11 @@ endforeach()
 file(WRITE "${OUTPUT}.x"
     "global i32 zero_global;\n"
     "global i32 zero_explicit = 0;\n"
+    "global f32 zero_floats[3] = { 0.0f32, 0.0f32, 0.0f32 };\n"
+    "global f64 negative_zero = -0.0f64;\n"
+    "global void *null_pointer = (void *)0;\n"
+    "global i32 *address_value = &zero_explicit;\n"
+    "global const u32 constant_zero = 0u32;\n"
     "[[noinit]] global u32 noinit_value;\n"
     "global i32 read_all() { return zero_global + zero_explicit + (i32)noinit_value; }\n")
 file(WRITE "${OUTPUT}-tls.x"
@@ -48,8 +55,11 @@ endfunction()
 # The label of each object follows the directive of its section.
 foreach(target x86_64-unknown-linux-gnu mips-unknown-elf)
     compile(text "${OUTPUT}.x" ${target} ${target}-default)
-    expect("${text}" ${target}-default "\n[.]bss\n[^:]*zero_global:" "\n[.]data\n[^:]*zero_explicit:"
+    expect("${text}" ${target}-default "\n[.]bss\n[^:]*zero_global:" "\n[.]bss\n[^:]*zero_explicit:"
+        "\n[.]bss\n[^:]*zero_floats:" "\n[.]bss\n[^:]*null_pointer:"
+        "\n[.]data\n[^:]*negative_zero:" "\n[.]data\n[^:]*address_value:"
         "[.]noinit\"?,\"aw\",@nobits\n[^:]*noinit_value:")
+    reject("${text}" ${target}-default "[.]bss\n[^:]*constant_zero:")
     compile(text "${OUTPUT}.x" ${target} ${target}-data -fzero-init-in-data)
     expect("${text}" ${target}-data "\n[.]data\n[^:]*zero_global:" "\n[.]data\n[^:]*zero_explicit:"
         "[.]noinit\"?,\"aw\",@nobits\n[^:]*noinit_value:")
