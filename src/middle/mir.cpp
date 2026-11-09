@@ -4157,6 +4157,9 @@ private:
                 destination = *to.element;
                 continue;
             }
+            // Callable identity ignores may_alias at every level.
+            if (from.kind == hir::Type::Kind::Function && to.kind == hir::Type::Kind::Function)
+                return hir::same_callable_type(hir_, source, destination);
             return representation_compatible(hir_, source, destination);
         }
     }

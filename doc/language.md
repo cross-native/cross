@@ -885,9 +885,12 @@ global u32 example() {
 }
 ```
 
-When a named function is converted to a pointer whose ABI, register or stack
-locations, clobbers, or stack cleanup differ from the function's, `cc` emits a
-small wrapper with the pointer's interface:
+A `static` function whose address is taken as a pointer of the default ABI
+uses that ABI itself, as C compilers compile address-taken static functions,
+so the pointer designates the function with no wrapper. When a named
+function is converted to a pointer whose ABI, register or stack locations,
+clobbers, or stack cleanup differ from the function's, `cc` emits a small
+wrapper with the pointer's interface:
 
 ```x
 typedef u64 (*hash_fn)(in u64 value);

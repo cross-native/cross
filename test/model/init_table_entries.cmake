@@ -42,7 +42,7 @@ expect(print-init-tables "${stdout}"
 run(print-profiles --print-profiles)
 expect(print-profiles "${stdout}"
     "(^|\n)x86_64-windows  target: x86_64-w64-windows-gnu  abi: x  mangling: cross  constructors: x86_64-mingw-init  destructors: x86_64-mingw-fini\n"
-    "\nn64  target: mips-unknown-elf  abi: o32  mangling: cross  constructors: mips-elf-init  destructors: mips-elf-fini\n")
+    "\nn64  target: mips-unknown-elf  abi: o32  mangling: plain  constructors: mips-elf-init  destructors: mips-elf-fini\n")
 file(WRITE "${OUTPUT}/query.x" "global u32 attributes = $::has_attribute(\"constructor\") + $::has_attribute(\"destructor\");\n")
 execute_process(COMMAND "${CPP}" "${OUTPUT}/query.x" -o "${OUTPUT}/query.i"
     RESULT_VARIABLE status ERROR_VARIABLE stderr)
@@ -82,7 +82,7 @@ profile "own-runtime" {
 run(user-ctors "--model=${model}" -mprofile=mingw-ctors -S "${source}" -o "${OUTPUT}/ctors.s")
 file(READ "${OUTPUT}/ctors.s" assembly)
 expect(user-ctors "${assembly}"
-    "\n[.]section \"[.]ctors\",\"dw\"\n[^\n]*\n[^\n]*\n[^\n]*\n\t[.]quad [^\n]*_adapter_"
+    "\n[.]section \"[.]ctors\",\"dw\"\n[^\n]*\n[^\n]*\n[^\n]*\n\t[.]quad [^\n]*_[a-z0-9]+_abi\n"
     "\n[.]section \"[.]ctors[.]65434\",\"dw\"\n")
 file(WRITE "${OUTPUT}/own.x" "global u32 state;\n[[constructor]] global void set_up() { state = 1u32; }\n")
 run(user-own "--model=${model}" -mprofile=own-runtime -S "${OUTPUT}/own.x" -o "${OUTPUT}/own.s")

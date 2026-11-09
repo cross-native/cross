@@ -13,7 +13,7 @@ set(error "error: required inlining emits this $::patch in more than one functio
 # case, error position, note positions and texts
 foreach(case "TWO_CALLERS|9:49|10:41: note: inlined here|11:42: note: inlined here"
              "OUT_OF_LINE|13:49|13:26: note: emitted out of line in 'patched'|14:41: note: inlined here"
-             "ADDRESS|16:49|18:41: note: inlined here|17:27: note: inlined here"
+             "ADDRESS|16:49|18:41: note: inlined here|16:26: note: emitted out of line in 'patched'"
              "NESTED|20:47|22:41: note: inlined here|23:42: note: inlined here")
     string(REPLACE "|" ";" fields "${case}")
     list(GET fields 0 name)

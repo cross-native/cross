@@ -36,7 +36,8 @@ function(expect label text)
     endforeach()
 endfunction()
 
-set(adapter "[^\n]*_adapter_[^\n]*\n")
+# An adapter is named after its function and the ABI it bridges to.
+set(adapter "[^\n]*_[a-z0-9]+_abi\n")
 run_checked(coff "${CC}" -O2 -DPRIORITIES=1 -target x86_64-w64-windows-gnu
             -c "${SOURCE}" -o "${OUTPUT}/coff.o")
 run_checked(coff-relocations "${LLVM_OBJDUMP}" -r "${OUTPUT}/coff.o")

@@ -3394,7 +3394,7 @@ or `x64` on MIPS) for their data model. A platform profile may select its
 platform ABI instead, as the PSP
 profile selects `eabi32`. The selected entry applies, unless an `abi` attribute
 or manual locations override it, to `global` functions, unresolved declarations,
-indirect calls, and adapters for address-taken dynamic functions. `global`
+indirect calls, and dynamic functions whose address is taken. `global`
 therefore means linker-visible, not C-compatible. The Cross ABI is a stable
 registered interface rather than a dynamic ABI, but independently produced
 callers and definitions must use the same ABI model, target features that affect
@@ -3471,11 +3471,12 @@ condition-code resource.
 
 ### Function pointers
 
-A function pointer always has a stable interface. Taking a dynamic function's
-address creates a private registered-ABI adapter unless it already has a
-complete stable manual ABI. Converting a named function to a pointer type
-whose interface differs from the function's own likewise creates an adapter
-when the target can synthesize one; an implicit conversion of one function
+A function pointer always has a stable interface. A dynamic function whose
+address becomes a pointer with the selected registered ABI takes that ABI as
+its own, so the pointer designates the function itself and the function is
+no longer dynamic. Converting a named function to a pointer type whose
+interface differs from the function's own creates an adapter when the target
+can synthesize one; an implicit conversion of one function
 pointer to another function-pointer type with a different interface is an
 error, and an explicit cast reinterprets the pointer. Indirect calls use the
 pointed-to modes/ABI

@@ -8054,6 +8054,48 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/backend/native/symbol_metadata.cmake")
     set_tests_properties(cross_symbol_metadata PROPERTIES
         LABELS "check.compile;arch.x86_64;arch.mips;backend.native;feature.object")
+    # Static functions whose addresses are taken: tables, a conditional
+    # choice, and a pointer of another ABI through an adapter.
+    foreach(level O0 O2)
+        add_test(NAME cross_runtime_address_taken_statics_${level}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/frontend/address_taken_statics.x
+                -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-address-taken-statics-${level}
+                -DENTRY=test_entry -DEXPECTED=0 "-DCC_FLAGS=-${level};-fno-eval-calls"
+                -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+        set_tests_properties(cross_runtime_address_taken_statics_${level} PROPERTIES
+            LABELS "check.runtime;arch.x86_64;backend.native;frontend;feature.abi;feature.calls;opt.${level}")
+        add_test(NAME cross_runtime_address_taken_statics_aarch64_${level}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/frontend/address_taken_statics.x
+                -DOPT_LEVEL=-${level} "-DFLAGS=-fno-eval-calls -mstrict-align -DOTHER_AAPCS64"
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-address-taken-statics-aarch64-${level}
+                -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+        set_tests_properties(cross_runtime_address_taken_statics_aarch64_${level} PROPERTIES
+            LABELS "check.runtime;arch.aarch64;backend.native;frontend;feature.abi;feature.calls;endian.little;opt.${level}")
+        add_test(NAME cross_runtime_address_taken_statics_mips_${level}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/frontend/address_taken_statics.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-address-taken-statics-mips-${level}
+                -DEXPECTED=P "-DCC_FLAGS=-${level};-fno-eval-calls;-mabi=o32;-DOTHER_X32"
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_runtime_address_taken_statics_mips_${level} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;frontend;feature.abi;feature.calls;profile.o32;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${level}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
+    add_test(NAME cross_address_taken_statics
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/frontend/address_taken_statics.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/address-taken-statics
+                -P "${CMAKE_SOURCE_DIR}/test/frontend/address_taken_statics.cmake")
+    set_tests_properties(cross_address_taken_statics PROPERTIES
+        LABELS "check.compile;arch.mips;frontend;feature.abi;feature.calls;profile.n64")
     add_test(NAME cross_local_names
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>

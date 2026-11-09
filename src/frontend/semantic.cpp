@@ -3668,6 +3668,25 @@ private:
             .value_or(std::string{});
     }
 
+    // A dynamic function whose address becomes a pointer of exactly its own
+    // interface with the selected registered ABI takes that ABI, so the
+    // pointer designates the function itself, as C compilers give an
+    // address-taken static function the platform's convention; other
+    // interfaces still get adapters.
+    void adopt_registered_abi(const FunctionDecl& source, const TypePtr& destination) {
+        if (!source.definition() || source.linkage == Linkage::Global ||
+            !explicit_abi(source).empty() ||
+            !same_interface(source, default_abi_, destination)) {
+            return;
+        }
+        for (auto& function : program_.functions) {
+            if (function.get() != &source) continue;
+            function->attributes.push_back(
+                {"abi", {"\"" + default_abi_ + "\""}, source.location});
+            return;
+        }
+    }
+
     // A non-dynamic function whose complete interface already matches the
     // destination keeps its own address.
     bool already_stable(const FunctionDecl& source,
@@ -3676,6 +3695,13 @@ private:
         const bool dynamic = source.definition() && !source.variadic &&
                              source.linkage != Linkage::Global;
         if (dynamic && source_abi.empty()) return false;
+        return same_interface(source, source_abi, destination);
+    }
+
+    // Whether SOURCE, with ABI SOURCE_ABI (the selected one when empty), has
+    // exactly the interface that DESTINATION points to.
+    bool same_interface(const FunctionDecl& source, std::string_view source_abi,
+                        const TypePtr& destination) const {
         const auto canonical = [&](std::string_view abi) -> std::optional<std::string> {
             const auto effective = abi.empty() ? std::string_view(default_abi_) : abi;
             if (program_.canonical_callable_abi) return program_.canonical_callable_abi(effective);
@@ -3838,10 +3864,13 @@ private:
             return found->second;
         }
 
+        // Named after the function and the ABI it bridges to, as GCC names
+        // a function's clones, so symbol tables show whose adapter it is.
         auto adapter = std::make_unique<FunctionDecl>();
         adapter->location = location;
-        adapter->name = "$adapter." + std::to_string(stable_hash(source.source_unit)) + '.' +
-                        std::to_string(ordinals_[source.source_unit]++);
+        adapter->name = source.name + '.' + adapter_abi;
+        if (const auto repeat = ordinals_[adapter->name]++; repeat != 0)
+            adapter->name += '.' + std::to_string(repeat);
         adapter->source_unit = source.source_unit;
         adapter->adapted_function = &source;
         adapter->return_type = clone_type(signature.result);
@@ -3949,10 +3978,11 @@ private:
                              expression->evaluated_address;
         const auto* source = named_function(*expression);
         if (!source || evaluation_only(*source) || source->variadic ||
-            !same_signature(*source, *signature) ||
-            already_stable(*source, destination->pointee)) {
+            !same_signature(*source, *signature)) {
             return false;
         }
+        adopt_registered_abi(*source, destination->pointee);
+        if (already_stable(*source, destination->pointee)) return false;
         bind_exact_name(*expression, make_adapter(*source, destination->pointee,
                                                   expression->location));
         if (address) {
