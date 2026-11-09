@@ -327,11 +327,14 @@ std::size_t color_degree(machine::Function& function, const RegisterFile& file,
                 if (assignments[other] && split(id, candidate(id, assignments[other]->value)) == volatile_color) append(assignments[other]->value);
             }
         };
+        // A partner's color comes before the endpoints of partners without
+        // one, which may still take the color this value takes.
         for (auto first : value.endpoints) if (!split(id, candidate(id, first))) append(first);
+        append_affinity(false);
         for (auto other : value.affinities) {
+            if (assignments[other]) continue;
             for (auto first : problem.values[other].endpoints) if (!split(id, candidate(id, first))) append(first);
         }
-        append_affinity(false);
         for (auto color : colors) if (!split(id, color)) append(color.first);
         append_affinity(true);
         for (auto color : colors) if (split(id, color)) append(color.first);
