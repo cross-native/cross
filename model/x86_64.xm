@@ -4,6 +4,15 @@ mangling "cross" {
     generic = concat(entity, "::<", arguments(",", text, text), ">");
 }
 
+# cross, with local definitions named by their source names, as C compilers
+# name static functions and objects.
+mangling "plain" {
+    entity = name;
+    label = name;
+    generic = concat(entity, "::<", arguments(",", text, text), ">");
+    local = name;
+}
+
 mangling "simple" {
     entity = concat(
         "_XN",

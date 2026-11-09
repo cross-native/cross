@@ -2342,7 +2342,7 @@ profile "vr4300-o32" {
 profile "n64" {
     target = "mips-unknown-elf";
     abi = "o32";
-    mangling = "cross";
+    mangling = "plain";
     constructors = "mips-elf-init";
     destructors = "mips-elf-fini";
     m.arch = "vr4300";

@@ -95,6 +95,9 @@ struct ManglingEntry {
     ManglingExpression entity;
     ManglingExpression label;
     ManglingExpression generic;
+    // The link name of a static or compilation-group definition, unless
+    // absent: then a name derived from its source unit.
+    std::optional<ManglingExpression> local;
     std::vector<ManglingHelper> helpers;
 };
 
@@ -475,6 +478,9 @@ std::string encode_model_link_name(std::string_view qualified_name, bool label,
 std::string encode_model_link_name(
     const ManglingEntityDescriptor& entity, bool label,
     std::string_view mangling_name);
+// The `local` rule's name for ENTITY, or nothing when the mangling has none.
+std::optional<std::string> encode_model_local_name(
+    const ManglingEntityDescriptor& entity, std::string_view mangling_name);
 std::string encode_model_generic_link_name(
     std::string_view qualified_name,
     std::span<const ManglingArgument> arguments,

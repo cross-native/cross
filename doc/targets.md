@@ -293,6 +293,10 @@ a spill, or a stack object is an error.
 | `allegrex-o32` | `mipsallegrexel-sony-psp-elf` | Allegrex | `o32` |
 | `mips64-n64`, `mips64el-n64` | `mips64-unknown-elf`, `mips64el-unknown-elf` | MIPS64 | `x64` |
 
+The `n64` profile also selects the `plain` mangling, so `static` functions
+and objects keep their source names as link names and section names, as GCC
+names them (see the mangling entries in [models.md](models.md)).
+
 For example, these two commands select the same CPU and ABI:
 
 ```sh

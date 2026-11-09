@@ -115,6 +115,15 @@ std::string resolved_link_name(const FunctionDecl& function,
              .variadic = function.variadic},
             false, options.mangling);
     }
+    if (const auto local = encode_model_local_name(
+            {.qualified_name = model_name,
+             .kind = "function",
+             .result = canonical_type_name(callable_result_type(function.return_type)),
+             .parameters = {},
+             .variadic = function.variadic},
+            options.mangling)) {
+        return *local;
+    }
     if (function.linkage == Linkage::Static) {
         return "__cross_static_" + std::to_string(stable_hash(function.source_unit)) + '_' +
                sanitize(model_name);
@@ -143,6 +152,15 @@ std::string resolved_link_name(const ObjectDecl& object,
              .parameters = {},
              .variadic = false},
             false, options.mangling);
+    }
+    if (const auto local = encode_model_local_name(
+            {.qualified_name = model_name,
+             .kind = "object",
+             .result = canonical_type_name(object.type),
+             .parameters = {},
+             .variadic = false},
+            options.mangling)) {
+        return *local;
     }
     if (object.linkage == Linkage::Static) {
         return "__cross_static_" + std::to_string(stable_hash(object.source_unit)) + '_' +
@@ -279,6 +297,7 @@ public:
         finish_symbol_indirections();
         co_await finish_patch_sink_indices_async();
         if (resource_failed()) co_return std::move(module_);
+        number_repeated_local_names();
         diagnose_symbol_collisions();
         co_return std::move(module_);
     }
@@ -2767,6 +2786,50 @@ private:
                 object.link_symbol = *object.weakref_target;
             }
         }
+    }
+
+    // A mangling's `local` rule may give local definitions of several source
+    // units, or a local and another definition, one name: in module order,
+    // each repeat takes the first free `.N` suffix, as C compilers number
+    // repeated local statics.
+    void number_repeated_local_names() {
+        if (!model_registry().find_mangling(options_.mangling) ||
+            !model_registry().find_mangling(options_.mangling)->local) {
+            return;
+        }
+        const auto ruled = [](const auto& entity, const auto* declaration, bool named) {
+            return entity.linkage != Linkage::Global && !entity.weakref_target &&
+                   declaration && !named;
+        };
+        const auto function_ruled = [&](const Function& function) {
+            const auto* declaration = function.definition ? function.definition
+                : function.declarations.empty() ? nullptr : function.declarations.back();
+            return ruled(function, declaration, declaration &&
+                !decode_attribute_string(declaration->attribute("link_name")).empty());
+        };
+        const auto object_ruled = [&](const Object& object) {
+            const auto* declaration = object.definition ? object.definition
+                : object.declarations.empty() ? nullptr : object.declarations.back();
+            return ruled(object, declaration, declaration &&
+                !decode_attribute_string(object_attribute(*declaration, "link_name")).empty());
+        };
+        std::unordered_set<std::string> taken;
+        for (const auto& function : module_.functions)
+            if (!function_ruled(function)) taken.insert(function.link_symbol);
+        for (const auto& object : module_.objects)
+            if (!object_ruled(object)) taken.insert(object.link_symbol);
+        for (const auto& label : module_.labels)
+            if (label.is_global) taken.insert(label.link_symbol);
+        const auto number = [&](std::string& symbol) {
+            auto name = symbol;
+            for (unsigned repeat = 1; !taken.insert(name).second; ++repeat)
+                name = symbol + '.' + std::to_string(repeat);
+            symbol = std::move(name);
+        };
+        for (auto& function : module_.functions)
+            if (function_ruled(function)) number(function.link_symbol);
+        for (auto& object : module_.objects)
+            if (object_ruled(object)) number(object.link_symbol);
     }
 
     void diagnose_symbol_collisions() {

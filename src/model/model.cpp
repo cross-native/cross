@@ -1246,6 +1246,7 @@ private:
                 if (helper_key == "entity" ||
                     helper_key == "label" ||
                     helper_key == "generic" ||
+                    helper_key == "local" ||
                     !helpers.emplace(helper_key, std::move(helper)).second) {
                     fail(line, "duplicate or reserved mangler helper name");
                     return std::nullopt;
@@ -1277,7 +1278,7 @@ private:
         }
         for (const auto& [rule_name, rule] : rules) {
             if (rule_name != "entity" && rule_name != "label" &&
-                rule_name != "generic") {
+                rule_name != "generic" && rule_name != "local") {
                 fail(rule.line, "unknown mangler rule '" + rule_name + "'");
                 return std::nullopt;
             }
@@ -1333,6 +1334,11 @@ private:
         auto generic = take("generic", generic_scope);
         if (!entity || !label || !generic || !error_.empty()) {
             return std::nullopt;
+        }
+        if (rules.contains("local")) {
+            auto local = take("local", {});
+            if (!local) return std::nullopt;
+            result.local = std::move(*local);
         }
         result.entity = std::move(*entity);
         result.label = std::move(*label);
@@ -5257,6 +5263,14 @@ std::string encode_model_link_name(
     return evaluate_mangling_rule(
         *mangling, label ? mangling->label : mangling->entity,
         entity, state);
+}
+
+std::optional<std::string> encode_model_local_name(
+    const ManglingEntityDescriptor& entity, std::string_view mangling_name) {
+    const auto* mangling = model_registry().find_mangling(mangling_name);
+    if (!mangling || !mangling->local) return std::nullopt;
+    ManglingEvaluationState state;
+    return evaluate_mangling_rule(*mangling, *mangling->local, entity, state);
 }
 
 std::string encode_model_generic_link_name(

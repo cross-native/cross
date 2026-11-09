@@ -8054,6 +8054,13 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/backend/native/symbol_metadata.cmake")
     set_tests_properties(cross_symbol_metadata PROPERTIES
         LABELS "check.compile;arch.x86_64;arch.mips;backend.native;feature.object")
+    add_test(NAME cross_local_names
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/local-names
+                -P "${CMAKE_SOURCE_DIR}/test/frontend/local_names.cmake")
+    set_tests_properties(cross_local_names PROPERTIES
+        LABELS "check.compile;arch.x86_64;arch.mips;frontend;feature.model;feature.object")
     add_test(NAME cross_zero_init_in_data
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>

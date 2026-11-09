@@ -888,9 +888,18 @@ mangling "simple" {
 }
 ```
 
-A mangling has three rules, which must produce text: `entity` gives the link
-name of a function or object, `label` that of a global label, and `generic`
-that of one instance of a generic function. Other rule names are errors.
+A mangling has three required rules and one optional rule, which must produce
+text: `entity` gives the link name of a function or object, `label` that of a
+global label, `generic` that of one instance of a generic function, and
+`local` that of a `static` definition or a definition that stays within the
+compilation group, from the same values as `entity`. Without `local`, such a
+definition is named after its source unit, so that local definitions of
+several source units never share a name. With it, a name that a local
+definition shares with an earlier definition of the output takes the first
+free suffix `.1`, `.2`, ..., as C compilers number repeated local statics.
+Other rule names are errors. The shipped `plain` mangling is `cross` with
+`local = name;`, which names local definitions as C compilers do, and the
+`n64` profile selects it.
 
 A `helper` is a named expression with a result type and typed parameters;
 the types are `text`, `integer`, and `boolean`. This helper, written inside
