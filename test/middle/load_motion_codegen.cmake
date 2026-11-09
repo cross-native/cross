@@ -121,6 +121,9 @@ expect_loop(mips shrinking "${mips_load}" 4 "a read was hoisted past a store to 
 expect_loop(mips other_pointer "${mips_load}" 4 "a read was hoisted past a store that may alias it")
 expect_loop(mips with_call "${mips_load}" 3 "a read was hoisted past a call")
 expect_loop(mips with_volatile "${mips_load}" 4 "a read was hoisted past a volatile access")
+# A read of a local table at a variable index may fault, so it stays after
+# a call that may not return.
+expect_loop(mips after_check "${mips_load}" 1 "a read moved before a call that may not return")
 # A read that only some passes run stays; one that every pass runs leaves
 # behind the loop's guard.
 expect_loop(mips some_passes "${mips_load}" 1 "a conditional read left the loop")

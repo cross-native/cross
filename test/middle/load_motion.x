@@ -7,8 +7,9 @@
 // loads they may affect, a load that only some passes run stays, and a loop
 // that runs zero times reads nothing through a pointer that the source
 // never dereferences there (`broken` holds an address that no access may
-// use). Constant-bound counted loops, guarded loops, searches that return
-// from the loop, floating comparisons, and nested loops are covered.
+// use), and a read that may fault stays after a call that may not return.
+// Constant-bound counted loops, guarded loops, searches that return from
+// the loop, floating comparisons, and nested loops are covered.
 // test_entry returns zero when every result matches, and AArch64 calls it
 // through test_main. It runs with -fno-eval-calls, so that the calls run.
 
@@ -181,6 +182,25 @@ global struct fspan fspan_values;
     return total;
 }
 
+// Spins for an index outside the table: the call may not return.
+[[noinline]] global void checked(in i32 k) {
+    if (k < 0 || k >= 4) {
+        for (;;) ticks = ticks + 1u32;
+    }
+}
+
+// The local table's read at an index that the call checks keeps its place.
+[[noinline]] global i32 after_check(in i32 n, in i32 k, in i32 seed) {
+    i32 local_table[4];
+    for (i32 i = 0; i < 4; i++) local_table[i] = seed + i;
+    i32 total = 0;
+    for (i32 i = 0; i < n; i++) {
+        checked(k);
+        total += local_table[k];
+    }
+    return total;
+}
+
 [[noinline]] global void fill() {
     for (i32 i = 0; i < 8; i++) {
         items[i].value = i * 3 - 5;
@@ -244,6 +264,8 @@ global u32 test_entry() {
     if ($::runtime(reach(&fspan_values)) != 0.0f32) return 28u32;
     if ($::runtime(scaled(&weights[1], weights, 6)) != 7.5390625f32) return 29u32;
     if ($::runtime(scaled((f32 *)broken, weights, 0)) != 0.0f32) return 30u32;
+    if ($::runtime(after_check(3, 1, 10)) != 33 || $::runtime(after_check(0, 9, 10)) != 0)
+        return 31u32;
     return 0u32;
 }
 

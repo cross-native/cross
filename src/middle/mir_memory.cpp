@@ -947,7 +947,7 @@ std::unordered_map<std::uint32_t, LoadPlacement> invariant_loop_loads(
         }
         if (!runs) continue;
         // The blocks of the first pass before it, and its own values before
-        // it, raise no trap first.
+        // it, raise no trap and call nothing that may not return.
         std::vector<BlockId> before;
         std::vector<bool> seen(function.blocks.size());
         std::vector<BlockId> pending{block};
@@ -964,8 +964,15 @@ std::unordered_map<std::uint32_t, LoadPlacement> invariant_loop_loads(
             }
         }
         const auto traps = [&](ValueId id) {
-            return may_trap_floating(function.values[id.value], function, hir_module,
-                                     environment);
+            const auto& value = function.values[id.value];
+            if (may_trap_floating(value, function, hir_module, environment)) return true;
+            if (!value.effect_input && !value.effect_output) return false;
+            if ((value.kind == ValueKind::LifetimeStart ||
+                 value.kind == ValueKind::LifetimeEnd) && value.slot) {
+                return false;
+            }
+            return !(load_kind(value.kind) || store_kind(value.kind)) ||
+                   !analysis.access(value);
         };
         const auto& own = function.blocks[block.value].values;
         if ((block != header && loop_header(block)) ||

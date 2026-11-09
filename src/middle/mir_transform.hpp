@@ -281,8 +281,9 @@ enum class LoadPlacement : std::uint8_t {
 // call, atomic, volatile access, machine instruction, or other effect
 // (calls and the others reach no slot whose address is not taken). A load
 // that may fault qualifies when it runs in the first pass, before a latch
-// or an exit is reached and after no inner loop or floating operation that
-// may raise a trap `environment` enables.
+// or an exit is reached and after no inner loop, call or other effect that
+// may not return, or floating operation that may raise a trap `environment`
+// enables.
 [[nodiscard]] std::unordered_map<std::uint32_t, LoadPlacement> invariant_loop_loads(
     const ManagedFunction& function, const hir::Module& hir_module,
     const TargetInfo& target, const floating::Environment& environment,
