@@ -515,7 +515,7 @@ $::static_assert((u32)first_code<3u32>() == 3u32 && (u32)second_code<5u32>() == 
 
 check(named_header_tag_escape [=[
 static struct Private { T value; } *make<T>() { return (void *)0uptr; }
-struct Private escaped;
+static struct Private escaped;
 ]=] 1 "error: object has incomplete type")
 check(named_header_enumerator_escape [=[
 static enum Code { code = N } make<u32 N>() { return code; }
