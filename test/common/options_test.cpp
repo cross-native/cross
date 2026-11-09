@@ -102,11 +102,20 @@ int main() {
          ok;
 
     const auto og = parse({"cc", "-Og"});
-    ok = expect(og && og->tree_ccp && !og->tree_dce && og->div_by_constant &&
-                    !og->inline_functions &&
-                    og->machine_combine && !og->machine_dce &&
+    ok = expect(og && og->tree_ccp && og->tree_copy_prop && og->tree_dce &&
+                    og->tree_fre && og->div_by_constant &&
+                    og->register_allocation && og->omit_frame_pointer &&
+                    og->machine_combine && og->machine_dce &&
+                    !og->inline_functions && !og->inline_functions_called_once &&
+                    !og->tree_dse && !og->move_loop_invariants &&
+                    !og->optimize_sibling_calls && !og->schedule_insns2 &&
                     !og->machine_cse,
                 "Og preset does not preserve debuggable policy") &&
+         ok;
+    const auto o1 = parse({"cc", "-O1"});
+    ok = expect(o1 && o1->register_allocation && o1->tree_dse && o1->inline_functions &&
+                    o1->move_loop_invariants && !o1->schedule_insns2,
+                "O1 preset does not resolve to the model-defined passes") &&
          ok;
 
     const auto o2 = parse({"cc", "-O2"});

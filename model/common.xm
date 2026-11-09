@@ -69,15 +69,27 @@ optimization "O0" {
     f.ipa-cp-clone = false;
 }
 
+# Og keeps values in registers and leaves out what moves code, removes
+# stores, or removes frames: inlining, loop-invariant motion, dead-store
+# elimination, sibling calls, and delay-slot filling.
 optimization "Og" {
     inherits = "O0";
     f.tree-ccp = true;
     f.tree-bit-ccp = true;
+    f.tree-copy-prop = true;
+    f.tree-dce = true;
+    f.tree-fre = true;
     f.div-by-constant = true;
     f.tree-cfg-cleanup = true;
     f.machine-combine = true;
+    f.machine-dce = true;
     f.compare-branch-fusion = true;
     f.combine-addresses = true;
+    f.jump-tables = true;
+    f.reorder-blocks = true;
+    f.register-allocation = true;
+    f.cprop-registers = true;
+    f.omit-frame-pointer = true;
 }
 
 # O1 enables what Og enables, and more.
@@ -85,21 +97,16 @@ optimization "O1" {
     inherits = "Og";
     f.optimize-for = "speed";
     f.loop-bounds-from-extents = true;
-    f.tree-copy-prop = true;
-    f.tree-dce = true;
     f.tree-dse = true;
     f.inline-functions = true;
     f.inline-functions-called-once = true;
     f.inline-limit = 32;
-    f.omit-frame-pointer = true;
     f.elide-noreturn-saves = true;
     f.shrink-wrap = true;
     f.align-loops = true;
     f.move-loop-invariants = true;
     f.ipa-reference-addressable = true;
-    f.machine-dce = true;
     f.optimize-sibling-calls = true;
-    f.cprop-registers = true;
     f.peephole2 = true;
 }
 
@@ -117,7 +124,6 @@ optimization "O2" {
     f.ipa-ra = true;
     f.ipa-pure-const = true;
     f.private-abi = true;
-    f.tree-fre = true;
     f.tree-sra = true;
     f.tree-tail-merge = true;
     f.thread-jumps = true;
@@ -134,12 +140,9 @@ optimization "O2" {
     f.machine-cse = true;
     f.machine-load-cse = true;
     f.compare-select-fusion = true;
-    f.jump-tables = true;
     f.fold-memory-operands = true;
     f.schedule-insns = true;
     f.schedule-insns2 = true;
-    f.reorder-blocks = true;
-    f.register-allocation = true;
     f.rematerialize = true;
     f.wide-digit-division = true;
 }

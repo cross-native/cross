@@ -177,6 +177,15 @@ options override the preset regardless of order, so `-O0 -ftree-ccp` and
 `-fno-inline-functions -O3` work as written. No preset changes floating-point
 semantics, the ABI, or the required instruction set.
 
+`-O0` keeps every value in a frame slot. From `-Og`, local variables and
+temporaries live in registers (`-fregister-allocation`), and copy and
+constant propagation, value numbering, dead-code removal, block layout, and
+jump tables apply. `-Og` leaves out what moves code away from its lines or
+removes what a debugger reads: it inlines only `[[always_inline]]`
+functions, and does not move loop invariants, remove dead stores, turn calls
+into jumps, or fill delay slots. `-O1` adds those, except delay-slot filling,
+which starts at `-O2` with instruction scheduling.
+
 `--print-options` lists every option with its value, its origin (default,
 preset, profile, or command line), and whether it is `implemented` or only
 `partial`. Commonly useful options:
@@ -184,7 +193,7 @@ preset, profile, or command line), and whether it is `implemented` or only
 | Option | Effect |
 | --- | --- |
 | `-ffunction-sections`, `-fdata-sections` | Put each function or object in its own section; a function's jump tables and pooled constants go to a read-only section named after it ([targets.md](targets.md#object-formats)). |
-| `-fjump-tables`, `-fno-jump-tables` | Permit or disable dispatching a `switch` through a jump table. From `-O2`, a chain of tests of one value against constants may become a load of the matching case's block address from a table in the function's read-only data and an indirect branch, after a range check that sends other values to the default unless the value cannot leave the table's range. On MIPS and AArch64 a table is used where it costs less than the tests it replaces on the selected CPU: in cycles under the speed presets, in bytes under `-Os` and `-Oz`. x86-64 uses a table for a run of at least four tests of 0, 1, 2, and so on, whose cases are distinct blocks. |
+| `-fjump-tables`, `-fno-jump-tables` | Permit or disable dispatching a `switch` through a jump table. From `-Og`, a chain of tests of one value against constants may become a load of the matching case's block address from a table in the function's read-only data and an indirect branch, after a range check that sends other values to the default unless the value cannot leave the table's range. On MIPS and AArch64 a table is used where it costs less than the tests it replaces on the selected CPU: in cycles under the speed presets, in bytes under `-Os` and `-Oz`. x86-64 uses a table for a run of at least four tests of 0, 1, 2, and so on, whose cases are distinct blocks. |
 | `-ffast-math` | Relax floating-point rules: finite math only, no signed zeros, `-ffp-contract=fast`. Under a profile that traps floating exceptions ([models.md](models.md#profiles)), it reassociates floating operations only when no exception but divide-by-zero traps, and `-ffp-contract=fast` fuses a multiply and an add only when overflow and underflow do not trap. |
 | `-funwind-tables` | Emit unwind tables (CFI or SEH). No unwinder is linked. |
 | `-finline`, `-fno-inline` | Permit or disable discretionary inlining; `-finline` also enables ordinary inlining explicitly. `[[always_inline]]` still applies. |

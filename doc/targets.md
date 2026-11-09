@@ -367,7 +367,7 @@ pointer. The Cross ABIs are not compatible with the C ABIs. Across calls,
 `x64` and `n64` it preserves all 64 bits. A function whose ABI preserves more
 bits than a callee's saves the difference itself, so an `x64` function that
 calls `o32` code saves the upper halves of `s0`–`s7` and `fp`. Under
-`-fomit-frame-pointer` (the default from `-O1`), a function whose frame
+`-fomit-frame-pointer` (the default from `-Og`), a function whose frame
 neither allocates on the stack nor realigns for an over-aligned local may
 keep values in `fp` as in `s0`–`s7`, saving it where it writes it; otherwise
 `fp` is its frame pointer. No ABI preserves `k0` and `k1`, which exception
@@ -1090,8 +1090,8 @@ ABI preserves and its code changes, such as `x19` and `x20` when it passes a
 seventeenth and eighteenth argument under `x`, and `d8`–`d15` when floating
 values live across calls in them. Calls keep only those low halves, so a
 128-bit vector that lives across a call is in another register or in its
-frame home there. With `-fno-omit-frame-pointer` (`-O0` and
-`-Og`), a function with frame storage or calls also keeps a frame record
+frame home there. With `-fno-omit-frame-pointer` (`-O0`), a
+function with frame storage or calls also keeps a frame record
 (`stp x29, x30` and `mov x29, sp`); with `-fomit-frame-pointer`, it keeps
 none and saves `x30` with the other registers where it makes a call other
 than a tail call. `-funwind-tables`

@@ -8264,7 +8264,7 @@ if(BUILD_TESTING)
                 -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/debug-info-locations
                 -P "${CMAKE_SOURCE_DIR}/test/backend/native/debug_info_locations.cmake")
     set_tests_properties(cross_debug_info_locations PROPERTIES
-        LABELS "check.compile;arch.mips;arch.x86_64;arch.aarch64;backend.native;feature.debug;endian.big;endian.little;opt.O2")
+        LABELS "check.compile;arch.mips;arch.x86_64;arch.aarch64;backend.native;feature.debug;endian.big;endian.little;opt.Og;opt.O2")
     foreach(gdb_config
             "n64_big;mips64-unknown-elf;n64;qemu-system-mips64;MIPS64R2-generic;mips64;elf64btsmip;bare-n64.ld;start64;big"
             "n64_little;mips64el-unknown-elf;n64;qemu-system-mips64el;MIPS64R2-generic;mips64;elf64ltsmip;bare-n64.ld;start64;little"
@@ -8296,7 +8296,7 @@ if(BUILD_TESTING)
                     -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/debug-info-gdb-${gdb_name}
                     -P "${CMAKE_SOURCE_DIR}/test/backend/native/debug_info_gdb.cmake")
         set_tests_properties(cross_debug_info_gdb_${gdb_name} PROPERTIES
-            LABELS "check.runtime;arch.mips;backend.native;feature.debug;feature.frame;endian.${gdb_endian};opt.O0;opt.O2")
+            LABELS "check.runtime;arch.mips;backend.native;feature.debug;feature.frame;endian.${gdb_endian};opt.O0;opt.Og;opt.O2")
     endforeach()
     add_test(NAME cross_stack_usage
         COMMAND "${CMAKE_COMMAND}"

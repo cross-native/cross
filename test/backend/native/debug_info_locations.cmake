@@ -1,7 +1,7 @@
 # Copyright (C) 2026 Cross contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# -g at -O2 describes a variable whose place changes with a DWARF 5
+# -g at -Og and -O2 describes a variable whose place changes with a DWARF 5
 # location list on every native target: llvm-dwarfdump verifies the objects
 # and GNU readelf reads the lists, which give registers, frame homes, and
 # constants; -g changes no instruction.
@@ -53,7 +53,7 @@ foreach(config
     list(GET config 0 name)
     list(GET config 1 triple)
     list(GET config 2 abi)
-    foreach(level -O2)
+    foreach(level -Og -O2)
         set(base "${OUTPUT}/${name}${level}")
         run("cc ${name} ${level}" "${CC}" -c -g ${level} -target ${triple} ${abi}
             "${SOURCE}" -o "${base}.o")

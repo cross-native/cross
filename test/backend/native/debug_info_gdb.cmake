@@ -5,7 +5,7 @@
 # -S`, the pipe form of `-s -S`), gdb-multiarch stops at a file:line
 # breakpoint, and the backtrace names the callers at their lines, an inlined
 # caller among them; at -O0 a record built in its caller's memory reads
-# through the hidden result pointer. At -O2 the variables of the
+# through the hidden result pointer. At -Og and -O2 the variables of the
 # callers are where their values are: in registers, in the frame homes of
 # the values a call splits, and nowhere once a value is dead or before it is
 # computed.
@@ -89,7 +89,7 @@ endforeach()
 # in sum_to, twelve values live across the call in crowd, and in entry the
 # values that are dead or not yet computed.
 find_program(LLVM_DWARFDUMP NAMES llvm-dwarfdump)
-foreach(level -O2)
+foreach(level -Og -O2)
     set(image "${OUTPUT}/values${level}.elf")
     run("cc values ${level}" "${CC}" -c -g ${level} -target ${TRIPLE} -mabi=${ABI}
         "${VALUES}" -o "${OUTPUT}/values${level}.o")
@@ -111,25 +111,30 @@ foreach(level -O2)
         "Breakpoint 2, bump [(]v=1304[)]"
         "\nt = <optimized out>\n"
         "\nfirst = <optimized out>\nsecond = 304\nthird = <optimized out>\n")
-    # -O2 may compute some of crowd's values later, but never shows another
-    # value.
+    # -Og keeps every value of crowd until the call; -O2 may compute some
+    # later, but never shows another value.
     set(values a=912 b=1520 c=2128 d=3344 e=3952 f=5168 g=5776 h=6992 j=8816
         k=9424 m=11248 n=12464)
     foreach(pair IN LISTS values)
         string(REPLACE "=" ";" pair "${pair}")
         list(GET pair 0 name)
         list(GET pair 1 value)
-        expect("gdb values ${level}" "${session}"
-            "\n${name} = (${value}|<optimized out>)\n")
+        if(level STREQUAL "-Og")
+            expect("gdb values ${level}" "${session}" "\n${name} = ${value}\n")
+        else()
+            expect("gdb values ${level}" "${session}"
+                "\n${name} = (${value}|<optimized out>)\n")
+        endif()
     endforeach()
     if(LLVM_DWARFDUMP)
         run("verify values ${level}" "${LLVM_DWARFDUMP}" --verify "${OUTPUT}/values${level}.o")
         expect("verify values ${level}" "${stdout}" "No errors[.]")
     endif()
 endforeach()
-# At -O2 crowd's variables are in registers.
+# At -Og crowd's variables are in registers and, while the call runs, in
+# frame homes.
 if(LLVM_DWARFDUMP)
-    run("values locations" "${LLVM_DWARFDUMP}" --debug-info "${OUTPUT}/values-O2.o")
+    run("values locations" "${LLVM_DWARFDUMP}" --debug-info "${OUTPUT}/values-Og.o")
     string(REGEX MATCH "DW_AT_name\t[(]\"crowd\"[)].*DW_AT_name\t[(]\"entry\"[)]" crowd "${stdout}")
-    expect("values locations" "${crowd}" "DW_OP_reg[0-9]+ ")
+    expect("values locations" "${crowd}" "DW_OP_reg[0-9]+ " "DW_OP_fbreg [+-]?[0-9]+")
 endif()
