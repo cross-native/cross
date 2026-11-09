@@ -1,0 +1,47 @@
+# Copyright (C) 2026 Cross contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# A call outside every loop of its caller is inlined only within
+# -finline-growth-outside-loops (0 from -O2, 256 at -O3), and a call in a
+# loop within -finline-limit.
+
+foreach(required CC SOURCE OUTPUT)
+    if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
+        message(FATAL_ERROR "${required} must name a path")
+    endif()
+endforeach()
+
+function(check label kept_once kept_loop)
+    execute_process(COMMAND "${CC}" -emit-llvm -fno-eval-calls ${ARGN} "${SOURCE}"
+                            -o "${OUTPUT}.${label}.ll"
+        RESULT_VARIABLE status OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr)
+    if(NOT status EQUAL 0)
+        message(FATAL_ERROR "${label} failed\n${stdout}\n${stderr}")
+    endif()
+    file(READ "${OUTPUT}.${label}.ll" ir)
+    foreach(caller scramble_once scramble_loop)
+        string(REGEX MATCH "define [^@]*@\"${caller}\"\\([^}]*}" body "${ir}")
+        if(body STREQUAL "")
+            message(FATAL_ERROR "${label}: no ${caller}\n${ir}")
+        endif()
+        if(caller STREQUAL "scramble_once")
+            set(kept ${kept_once})
+        else()
+            set(kept ${kept_loop})
+        endif()
+        if(kept AND NOT body MATCHES "call [^\n]*scramble\"")
+            message(FATAL_ERROR "${label}: ${caller} inlined scramble\n${body}")
+        elseif(NOT kept AND body MATCHES "call [^\n]*scramble\"")
+            message(FATAL_ERROR "${label}: ${caller} kept its call of scramble\n${body}")
+        endif()
+        if(body MATCHES "call [^\n]*doubled\"")
+            message(FATAL_ERROR "${label}: ${caller} kept its call of doubled\n${body}")
+        endif()
+    endforeach()
+endfunction()
+
+check(O2 TRUE FALSE -O2)
+check(O3 FALSE FALSE -O3)
+check(O2-growth FALSE FALSE -O2 -finline-growth-outside-loops=64)
+check(O3-no-growth TRUE FALSE -O3 -finline-growth-outside-loops=0)
+check(Os TRUE TRUE -Os)

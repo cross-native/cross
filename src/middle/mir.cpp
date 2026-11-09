@@ -9680,8 +9680,8 @@ bool has_function_attribute(const hir::Function& function,
 }
 
 // The callee's size in emitted operations. A conditional branch or a trap
-// counts like any operation; parameters, phis, lifetime markers, and void
-// values emit nothing.
+// counts like any operation, and a call also counts one per argument it
+// passes; parameters, phis, lifetime markers, and void values emit nothing.
 std::size_t inline_cost(const ManagedFunction& function) {
     std::size_t cost = 0;
     for (const auto& value : function.values) {
@@ -9690,6 +9690,7 @@ std::size_t inline_cost(const ManagedFunction& function) {
             value.kind != ValueKind::LifetimeStart &&
             value.kind != ValueKind::LifetimeEnd) {
             ++cost;
+            if (value.kind == ValueKind::Call) cost += value.call_arguments.size();
         }
     }
     for (const auto& block : function.blocks) {
@@ -9699,6 +9700,22 @@ std::size_t inline_cost(const ManagedFunction& function) {
         }
     }
     return cost;
+}
+
+// The operations that inlining `callee` adds at `call`: its cost without the
+// loads and stores of scalar cells whose address it does not take, which
+// become values, less the call's own cost.
+std::ptrdiff_t inline_growth(const ManagedFunction& callee, const ManagedValue& call,
+                             const hir::Module& hir_module) {
+    auto size = static_cast<std::ptrdiff_t>(inline_cost(callee));
+    for (const auto& value : callee.values) {
+        if ((value.kind != ValueKind::Load && value.kind != ValueKind::Store) || !value.slot)
+            continue;
+        const auto& slot = callee.slots[value.slot->value];
+        if (!slot.address_taken && !slot.is_volatile && scalar_type(hir_module, slot.type))
+            --size;
+    }
+    return size - 1 - static_cast<std::ptrdiff_t>(call.call_arguments.size());
 }
 
 bool allocates_dynamic_stack(const ManagedFunction& function) {
@@ -10226,6 +10243,8 @@ void inline_managed_calls(ManagedModule& module,
                           Diagnostics& diagnostics) {
     const auto ordinary_limit =
         static_cast<std::size_t>(options.inline_unit_limit);
+    const auto outside_limit =
+        static_cast<std::ptrdiff_t>(options.inline_growth_outside_loops);
     const std::size_t expansion_multiplier =
         options.optimize_for == OptimizationGoal::Speed
             ? 8U
@@ -10263,6 +10282,18 @@ void inline_managed_calls(ManagedModule& module,
         std::unordered_map<std::uint32_t, std::string> failures;
         std::size_t expanded_units = 0;
         bool changed = false;
+        // The blocks of the caller's loops, after the latest inlining.
+        std::vector<bool> looped;
+        const auto in_loop = [&](std::uint32_t block) {
+            if (looped.empty()) {
+                const DominatorTree dominators(caller);
+                const LoopForest forest(caller, dominators);
+                looped.assign(caller.blocks.size(), false);
+                for (const auto& loop : forest.loops())
+                    for (const auto member : loop.blocks) looped[member] = true;
+            }
+            return looped[block];
+        };
 
         for (std::uint32_t block_index = 0;
              block_index < caller.blocks.size(); ++block_index) {
@@ -10297,17 +10328,20 @@ void inline_managed_calls(ManagedModule& module,
                     continue;
                 }
                 const auto cost = inline_cost(*callee);
-                const auto hinted_limit =
-                    entity.definition && entity.definition->inline_hint
-                        ? ordinary_limit * 2
-                        : ordinary_limit;
+                const std::size_t hint =
+                    entity.definition && entity.definition->inline_hint ? 2 : 1;
                 // Like a frame of its own, an inlined variable-length array
                 // is released at the call's end; only a mandatory call pays
-                // for the dynamic frame this gives the caller.
+                // for the dynamic frame this gives the caller. A call outside
+                // every loop runs at most once per call of its caller, so
+                // inlining it saves no more than the call itself.
                 if (!mandatory &&
-                    (cost > hinted_limit ||
+                    (cost > ordinary_limit * hint ||
                      expanded_units + cost > expansion_limit ||
-                     allocates_dynamic_stack(*callee))) {
+                     allocates_dynamic_stack(*callee) ||
+                     (inline_growth(*callee, call, hir_module) >
+                          outside_limit * static_cast<std::ptrdiff_t>(hint) &&
+                      !in_loop(block_index)))) {
                     ++position;
                     continue;
                 }
@@ -10320,6 +10354,7 @@ void inline_managed_calls(ManagedModule& module,
                                         BlockId{block_index}) + 1,
                               added.begin(), added.end());
                 changed = true;
+                looped.clear();
                 expanded_units += cost;
                 // The inserted body can itself contain profitable calls.
             }
@@ -19844,6 +19879,9 @@ std::optional<CompletePeel> plan_complete_peel(
                            : header.predecessors[0];
     std::optional<std::pair<BlockId, BlockId>> exit_edge;
     std::size_t size = 0;
+    // A call costs a pass more than the loop's control, so a loop that makes
+    // one is peeled only when its copies keep no more than the loop does.
+    bool calls = false;
     CompletePeel peel{loop.header, loop.preheader, latch, {}, {}, {}, 0};
     for (const auto& block : function.blocks) {
         if (!loop.blocks.contains(block.id.value)) continue;
@@ -19868,6 +19906,7 @@ std::optional<CompletePeel> plan_complete_peel(
             case ValueKind::Phi:
             case ValueKind::ConstantInteger:
             case ValueKind::ConstantFloating: break;
+            case ValueKind::Call: calls = true; ++size; break;
             default: ++size;
             }
         }
@@ -19905,7 +19944,7 @@ std::optional<CompletePeel> plan_complete_peel(
                 passes ? *passes : most)) {
             passes = ranged;
         }
-        if (!passes) return std::nullopt;
+        if (!passes || (calls && *passes > 1U)) return std::nullopt;
         peel.backedges = *passes - 1U;
         peel.bounded = true;
         peel.dedicate_exit = exit.predecessors.size() != 1;
@@ -19945,6 +19984,7 @@ std::optional<CompletePeel> plan_complete_peel(
                                 loop, peel.exiting, leaves, evaluate);
         if (kept > limit) return std::nullopt;
         if (leaves) {
+            if (calls && kept > size) return std::nullopt;
             peel.backedges = backedges;
             return peel;
         }

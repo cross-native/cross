@@ -6049,6 +6049,57 @@ if(BUILD_TESTING)
                 SKIP_REGULAR_EXPRESSION "skipping MIPS")
         endforeach()
     endforeach()
+    # Calls outside every loop are inlined only within
+    # -finline-growth-outside-loops, calls in loops within -finline-limit,
+    # on x86-64, MIPS, and AArch64.
+    add_test(NAME cross_inline_loops_codegen
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/inline_loops.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/inline-loops
+                -P "${CMAKE_SOURCE_DIR}/test/middle/inline_loops.cmake")
+    set_tests_properties(cross_inline_loops_codegen PROPERTIES
+        LABELS "check.compile;middle;feature.optimization;feature.calls;opt.O2;opt.O3;opt.Os")
+    foreach(mode O2 O3 O2-growth)
+        string(REGEX MATCH "^O[0-9]" loops_level "${mode}")
+        set(loops_flags "-${loops_level}")
+        if(mode STREQUAL "O2-growth")
+            list(APPEND loops_flags -finline-growth-outside-loops=64)
+        endif()
+        add_test(NAME cross_inline_loops_runtime_x86_64_${mode}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/inline_loops.x
+                -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/inline-loops-runtime-x86_64-${mode}
+                -DENTRY=test_entry -DEXPECTED=0 "-DCC_FLAGS=${loops_flags};-fno-eval-calls"
+                -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+        set_tests_properties(cross_inline_loops_runtime_x86_64_${mode} PROPERTIES
+            LABELS "check.runtime;arch.x86_64;middle;backend.native;feature.optimization;feature.calls;opt.${loops_level}")
+        add_test(NAME cross_inline_loops_runtime_mips_${mode}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/inline_loops.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/inline-loops-runtime-mips-${mode}
+                -DEXPECTED=P "-DCC_FLAGS=${loops_flags};-fno-eval-calls"
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_inline_loops_runtime_mips_${mode} PROPERTIES
+            LABELS "check.runtime;arch.mips;middle;backend.native;feature.optimization;feature.calls;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${loops_level}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        string(REPLACE ";" " " loops_aarch64_flags "${loops_flags};-fno-eval-calls")
+        add_test(NAME cross_inline_loops_runtime_aarch64_${mode}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DAS=$<TARGET_FILE:cross_as>
+                -DLD=$<TARGET_FILE:cross_ld>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/inline_loops.x
+                -DOPT_LEVEL=-${loops_level} "-DFLAGS=${loops_aarch64_flags}"
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/inline-loops-runtime-aarch64-${mode}
+                -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+        set_tests_properties(cross_inline_loops_runtime_aarch64_${mode} PROPERTIES
+            LABELS "check.runtime;arch.aarch64;middle;backend.native;feature.optimization;feature.calls;endian.little;opt.${loops_level}")
+    endforeach()
     add_test(NAME cross_call_cloning
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>

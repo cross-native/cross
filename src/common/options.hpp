@@ -285,6 +285,7 @@ struct CompilerOptions {
     bool private_abi{};
     bool ipa_cp_clone{};
     unsigned inline_unit_limit{96};
+    unsigned inline_growth_outside_loops{1048576};
     std::optional<DebugInfoOptions> debug_info;
     // In -mdata-bases order.
     std::vector<DataBaseOptions> data_bases;

@@ -213,3 +213,17 @@ foreach(target x86 mips aarch64)
         expect_count(${label} "${${target}_store}" 1)
     endforeach()
 endforeach()
+
+# A loop that makes a call is peeled only when that does not grow it, so
+# `observed` keeps one call at every level that peels.
+set(function observed)
+set(x86_call "\tcall[q]?\t")
+set(mips_call "\tjal\t")
+set(aarch64_call "\tbl ")
+foreach(target x86 mips aarch64)
+    foreach(mode O2 O3 "O3;-fpeel-limit=4096")
+        string(REPLACE ";" "" label "${target}-observed-${mode}")
+        compile(${label} -${mode} ${${target}})
+        expect_count(${label} "${${target}_call}" 1)
+    endforeach()
+endforeach()

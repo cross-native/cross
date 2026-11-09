@@ -207,3 +207,16 @@ global u32 word_digits(in u32 value) {
     } while (value != 0u32);
     return count;
 }
+
+global void observe(in u32 value);
+
+// A pass that makes a call costs more than the loop's control, so the loop
+// stays one loop: its copies would keep more operations than it has.
+global u32 observed(in u32 base) {
+    u32 total = base;
+    for (u32 i = 0u32; i < 4u32; ++i) {
+        observe(i);
+        total = total * 5u32 + i;
+    }
+    return total;
+}
