@@ -1127,8 +1127,9 @@ allocation checks its bound and size and traps on an invalid bound or overflow.
 64- and 128-bit ones of two or more integer, `f32`, or `f64` lanes (binary
 operators promote more than four 8- or 16-bit lanes to such vectors),
 `[[naked]]` functions, manual register locations of parameters and results,
-atomics wider than 64 bits, thread-local objects, `$::patch`
-values, machine instruction built-ins (`$::_name`), and a `[[musttail]]` call
+stack objects aligned to more than 16 bytes, atomics wider than 64 bits,
+thread-local objects, `$::patch` values, machine instruction built-ins
+(`$::_name`), and a `[[musttail]]` call
 that needs stack arguments, passes an argument in a register that the
 caller's ABI preserves, passes or returns a record in memory, or leaves a
 function with bound variadic state. Variadic state that saves SIMD registers
