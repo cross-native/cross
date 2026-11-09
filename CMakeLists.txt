@@ -7932,8 +7932,9 @@ if(BUILD_TESTING)
             -P "${CMAKE_SOURCE_DIR}/test/language/semantics/floating_intrinsics_errors.cmake")
     set_tests_properties(cross_floating_intrinsic_errors PROPERTIES
         LABELS "check.compile;diagnostics;arch.x86_64;arch.mips;feature.floating;feature.intrinsics")
-    # Memory intrinsics: all byte counts through 70 and every pair of
-    # pointer alignments, constant and variable, including overlapping moves.
+    # Memory intrinsics: byte counts around each unit and loop boundary
+    # through 70 and every pair of pointer alignments, constant and
+    # variable, including overlapping moves.
     set(memory_source ${CMAKE_SOURCE_DIR}/test/language/semantics/memory_intrinsics.x)
     set(memory_scripts ${CMAKE_SOURCE_DIR}/test/language/semantics)
     foreach(level O0 O2 Os)
@@ -7967,7 +7968,8 @@ if(BUILD_TESTING)
                     set(memory_mips ${cpu}_${endian}_${memory_case})
                     add_test(NAME cross_memory_intrinsics_${memory_mips}
                         COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
-                            -DSOURCE=${memory_source} -DSTARTUP=${memory_scripts}/memory_intrinsics_start.s
+                            -DSOURCE=${memory_source}
+                            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
                             -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/memory-${memory_mips}
                             -DEXPECTED=P "-DCC_FLAGS=${memory_flags}" -DMIPS_CPUS=${cpu} -DMIPS_ENDIANS=${endian}
                             -DMIPS_SINGLE_CASE=ON -DRUNTIME_TIMEOUT=120

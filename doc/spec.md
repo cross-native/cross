@@ -4189,11 +4189,8 @@ may be assumed aligned for its pointee type, including a type's requested
 alignment when that request lowers alignment; `void` and byte types give
 alignment 1.
 
-Memory intrinsics never call a function. Constant counts expand into target
-load/store units at the known alignment, with loops permitted for size or long
-runs of units. Variable counts use inline unit loops and byte tails where
-alignment permits, and byte loops otherwise. `memmove` selects a safe direction
-from the source and destination addresses.
+Memory intrinsics never call a function: on every target they lower to
+inline loads, stores, and loops.
 
 The memory intrinsics also execute during translation-time evaluation,
 including `$::eval`, when the evaluator can access the specified bytes under

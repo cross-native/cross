@@ -142,8 +142,8 @@ inline std::size_t floating_intrinsic_arity(FloatingIntrinsic operation) {
     return operation == FloatingIntrinsic::Sqrt || operation == FloatingIntrinsic::Fabs ? 1 : 2;
 }
 
-// Operations on the bits of one integer: counts return u32, rotations and
-// byte swaps the operand's type.
+// Byte copies and fills through object pointers; each returns its
+// destination.
 enum class MemoryIntrinsic { None, Copy, Move, Set };
 
 inline MemoryIntrinsic memory_intrinsic(std::string_view name) {
@@ -159,6 +159,8 @@ inline MemoryIntrinsic memory_intrinsic(const Expr& expression) {
         ? memory_intrinsic(expression.left->text) : MemoryIntrinsic::None;
 }
 
+// Operations on the bits of one integer: counts return u32, rotations and
+// byte swaps the operand's type.
 enum class BitIntrinsic { None, Clz, Ctz, Popcount, Rotl, Rotr, Bswap };
 
 inline BitIntrinsic bit_intrinsic(std::string_view name) {

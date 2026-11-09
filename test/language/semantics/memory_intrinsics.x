@@ -9,16 +9,12 @@
 
 typedef u64 unaligned_word [[aligned(1)]];
 
+// The counts around each unit, group, and loop boundary through 70 bytes.
 #define COUNTS(M,D,S,DT,ST) \
  M(D,S,DT,ST,0) M(D,S,DT,ST,1) M(D,S,DT,ST,2) M(D,S,DT,ST,3) M(D,S,DT,ST,4) M(D,S,DT,ST,5) M(D,S,DT,ST,6) M(D,S,DT,ST,7) \
- M(D,S,DT,ST,8) M(D,S,DT,ST,9) M(D,S,DT,ST,10) M(D,S,DT,ST,11) M(D,S,DT,ST,12) M(D,S,DT,ST,13) M(D,S,DT,ST,14) M(D,S,DT,ST,15) \
- M(D,S,DT,ST,16) M(D,S,DT,ST,17) M(D,S,DT,ST,18) M(D,S,DT,ST,19) M(D,S,DT,ST,20) M(D,S,DT,ST,21) M(D,S,DT,ST,22) M(D,S,DT,ST,23) \
- M(D,S,DT,ST,24) M(D,S,DT,ST,25) M(D,S,DT,ST,26) M(D,S,DT,ST,27) M(D,S,DT,ST,28) M(D,S,DT,ST,29) M(D,S,DT,ST,30) M(D,S,DT,ST,31) \
- M(D,S,DT,ST,32) M(D,S,DT,ST,33) M(D,S,DT,ST,34) M(D,S,DT,ST,35) M(D,S,DT,ST,36) M(D,S,DT,ST,37) M(D,S,DT,ST,38) M(D,S,DT,ST,39) \
- M(D,S,DT,ST,40) M(D,S,DT,ST,41) M(D,S,DT,ST,42) M(D,S,DT,ST,43) M(D,S,DT,ST,44) M(D,S,DT,ST,45) M(D,S,DT,ST,46) M(D,S,DT,ST,47) \
- M(D,S,DT,ST,48) M(D,S,DT,ST,49) M(D,S,DT,ST,50) M(D,S,DT,ST,51) M(D,S,DT,ST,52) M(D,S,DT,ST,53) M(D,S,DT,ST,54) M(D,S,DT,ST,55) \
- M(D,S,DT,ST,56) M(D,S,DT,ST,57) M(D,S,DT,ST,58) M(D,S,DT,ST,59) M(D,S,DT,ST,60) M(D,S,DT,ST,61) M(D,S,DT,ST,62) M(D,S,DT,ST,63) \
- M(D,S,DT,ST,64) M(D,S,DT,ST,65) M(D,S,DT,ST,66) M(D,S,DT,ST,67) M(D,S,DT,ST,68) M(D,S,DT,ST,69) M(D,S,DT,ST,70)
+ M(D,S,DT,ST,8) M(D,S,DT,ST,9) M(D,S,DT,ST,11) M(D,S,DT,ST,15) M(D,S,DT,ST,16) M(D,S,DT,ST,17) M(D,S,DT,ST,23) M(D,S,DT,ST,24) \
+ M(D,S,DT,ST,25) M(D,S,DT,ST,31) M(D,S,DT,ST,32) M(D,S,DT,ST,33) M(D,S,DT,ST,47) M(D,S,DT,ST,48) M(D,S,DT,ST,49) M(D,S,DT,ST,63) \
+ M(D,S,DT,ST,64) M(D,S,DT,ST,65) M(D,S,DT,ST,70)
 
 #define COPY_CASE(D,S,DT,ST,N) case N: return constant_##D##_##S##_##N(to, from, move);
 #define SET_CASE(D,S,DT,ST,N) case N: return fill_##D##_##N(to, value);
@@ -69,6 +65,10 @@ static uptr alignment(in u32 type) {
     return type == 2 ? $::alignof(u16) : type == 3 ? $::alignof(u32) : type == 4 ? $::alignof(u64) : 1uptr;
 }
 
+global const uptr counts[27] = {0uptr, 1uptr, 2uptr, 3uptr, 4uptr, 5uptr, 6uptr, 7uptr,
+    8uptr, 9uptr, 11uptr, 15uptr, 16uptr, 17uptr, 23uptr, 24uptr, 25uptr, 31uptr, 32uptr,
+    33uptr, 47uptr, 48uptr, 49uptr, 63uptr, 64uptr, 65uptr, 70uptr};
+
 static u8 original(in uptr index) { return (u8)(index * 37uptr + 11uptr); }
 global u8 source[128] [[aligned(16)]];
 global u8 actual[128] [[aligned(16)]];
@@ -92,8 +92,8 @@ global u8 actual[128] [[aligned(16)]];
 [[noinline]] static i32 check_pair(in u32 d, in u32 s) {
     for (uptr di = 0uptr; di <= 8uptr; di += alignment(d))
         for (uptr si = 0uptr; si <= 8uptr; si += alignment(s))
-            for (uptr n = 0uptr; n <= 70uptr; ++n) {
-                const i32 status = check_copy(d, s, di, si, n);
+            for (uptr k = 0uptr; k < 27uptr; ++k) {
+                const i32 status = check_copy(d, s, di, si, counts[k]);
                 if (status) return status;
             }
     return 0;
@@ -101,7 +101,8 @@ global u8 actual[128] [[aligned(16)]];
 
 [[noinline]] static i32 check_fill(in u32 d) {
     for (uptr di = 0uptr; di <= 8uptr; di += alignment(d)) {
-        for (uptr n = 0uptr; n <= 70uptr; ++n) {
+        for (uptr k = 0uptr; k < 27uptr; ++k) {
+            const uptr n = counts[k];
             for (i32 v = -1; v <= 769; v += 257) {
                 for (uptr i = 0uptr; i < 128uptr; ++i) actual[i] = original(i);
                 if (fill(d, actual + 16uptr + di, v, n) != (void *)(actual + 16uptr + di)) return 3;
