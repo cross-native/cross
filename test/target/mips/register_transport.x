@@ -3,6 +3,7 @@
 
 // GCC and Cross call each other with the same records and floating scalars.
 struct word_record { u32 first; u32 second; };
+struct stored_words { u32 words[4]; };
 struct float_record { f32 first; f32 second; };
 struct byte_record { u16 half; u8 first; u8 second; u32 last; };
 struct short_record { u8 first; u8 second; u8 third; };
@@ -11,6 +12,8 @@ struct volatile_record { volatile u32 first; u32 second; };
 struct wide_record { u64 first; u64 second; };
 union double_view { f64 number; u64 bits; };
 
+global u32 c_tag(u32 value);
+global u32 c_stored(struct stored_words r, u32 tag);
 global u32 c_words(struct word_record r);
 global f32 c_singles(i32 tag, struct float_record r);
 global u32 c_bytes(struct byte_record r);
@@ -84,6 +87,12 @@ global u64 send_partial_wide(u64 first, u64 second) {
     return c_partial_wide(1i32, 2i32, 3i32, 4i32, 5i32, 6i32, 7i32, r);
 }
 
+[[noinline]] global u32 send_stored(u32 index, u32 value) {
+    struct stored_words r = { { 0u32, 0u32, 0u32, 0u32 } };
+    r.words[index & 3u32] = value;
+    return c_stored(r, c_tag(value));
+}
+
 global u32 test_entry() {
     const u32 s = transport_seed;
     if (send_words(s, s + 7u32) != (s ^ ((s + 7u32) * 3u32))) return 1u32;
@@ -105,6 +114,8 @@ global u32 test_entry() {
     if (send_partial(s, s + 7u32) != 41u32 + s * 3u32 + s + 7u32) return 10u32;
     if (send_partial_wide((u64)s << 32u32, (u64)s + 1u64) !=
         28u64 + ((u64)s << 32u32) * 3u64 + (u64)s + 1u64) return 11u32;
+    if (send_stored(1u32, s) != s * 5u32 + (s ^ 0x12345678u32)) return 13u32;
+    if (send_stored(3u32, s) != s * 11u32 + (s ^ 0x12345678u32)) return 14u32;
     if (c_transport_calls() != 0u32) return 9u32;
     return 0u32;
 }

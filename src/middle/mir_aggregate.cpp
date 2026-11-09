@@ -123,6 +123,18 @@ bool copied_record(const hir::Module& module, hir::TypeId id) {
            module.record(*type.record).size != 0;
 }
 
+bool scalar_record_access(const hir::Module& module, hir::TypeId type,
+                           const std::optional<MemoryAccess>& memory, std::uint64_t size) {
+    const auto& description = module.type(type);
+    // Integer cells also carry pointers and ordinary floating representations.
+    const bool scalar = description.kind == hir::Type::Kind::Pointer ||
+                        description.kind == hir::Type::Kind::Builtin;
+    return memory && !memory->address.index && memory->address.offset >= 0 &&
+        scalar && !description.is_atomic && memory->size <= 8 &&
+        std::has_single_bit(memory->size) &&
+        static_cast<std::uint64_t>(memory->address.offset) + memory->size <= size;
+}
+
 unsigned natural_alignment_of(const hir::Module& module, hir::TypeId type,
                               const TargetInfo& target) {
     return static_cast<unsigned>(std::max<std::uint64_t>(
@@ -1450,145 +1462,181 @@ bool split_record_arguments(ManagedFunction& function, hir::Module& module,
         return *module.builtin(bytes == 1 ? BuiltinType::U8 : bytes == 2 ? BuiltinType::U16
             : bytes == 4 ? BuiltinType::U32 : BuiltinType::U64);
     };
-    for (std::size_t call_id = 0; call_id < original_size; ++call_id) {
-        const auto call = function.values[call_id];
-        if (call.kind != ValueKind::Call || call.must_tail ||
-            std::any_of(call.call_arguments.begin(), call.call_arguments.end(),
-                [](const CallArgument& argument) { return argument.native_piece_count != 0; })) continue;
-        const auto signature = hir::call_signature(module, call.callee, call.call_signature);
-        if (!signature || hir::manual_interface(*signature) ||
-            (call.callee && module.function(*call.callee).naked)) continue;
-        std::vector<ValueId> operands;
-        if (call.call_signature) operands.push_back(call.operands.front());
-        for (std::size_t index = 0; index < call.call_arguments.size(); ++index) {
-            const auto argument = call.call_arguments[index];
-            std::vector<ValueId> carriers;
-            if (argument.value && !argument.in_memory && !argument.native_piece_count &&
-                std::count_if(call.call_arguments.begin(), call.call_arguments.end(),
-                    [&](const CallArgument& other) { return other.value == argument.value; }) == 1 &&
-                copied_record(module, argument.type) &&
-                (index >= signature->parameters.size() ||
-                 signature->parameters[index].mode == ParameterMode::In)) {
-                auto id = *argument.value;
-                std::vector<ValueId> chain;
-                bool sole_use = true;
-                for (;;) {
-                    chain.push_back(id);
-                    for (const auto& use : uses.uses(id))
-                        sole_use &= use.user && (*use.user == call.id ||
-                            std::find(chain.begin(), chain.end(), *use.user) != chain.end());
-                    const auto& value = function.values[id.value];
-                    if (value.kind != ValueKind::Cast || value.cast != CastOperation::Reinterpret ||
-                        value.operands.size() != 1 ||
-                        module.type(function.values[value.operands[0].value].type).record !=
-                            module.type(argument.type).record) break;
-                    id = value.operands.front();
-                }
-                const auto load = function.values[id.value];
-                const auto access = load_kind(load.kind) ? analysis.access(load) : std::nullopt;
-                const auto layout = pieces(call, index);
-                const auto* slot = access && access->address.base == MemoryAddress::Base::Slot
-                    ? &function.slots[access->address.id] : nullptr;
-                if (sole_use && !removed.contains(id.value) && !load.is_volatile_access && slot &&
-                    !slot->source_parameter && !slot->result && !slot->is_volatile &&
-                    !volatile_storage[slot->id.value] &&
-                    !slot->physical_location && !slot->live_on_return &&
-                    !analysis.addressed(slot->id) && !access->address.index &&
-                    access->address.offset >= 0 && !layout.empty()) {
-                    auto& inserted = before[id.value];
-                    const auto add = [&](ManagedValue value) {
-                        value.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
-                        value.location = load.location;
-                        value.inline_site = load.inline_site;
-                        inserted.push_back(value.id);
-                        function.values.push_back(std::move(value));
-                        return function.values.back().id;
-                    };
-                    const auto constant = [&](hir::TypeId type, std::uint64_t bits) {
-                        ManagedValue value;
-                        value.kind = ValueKind::ConstantInteger;
-                        value.type = type;
-                        value.integer = bits;
-                        return add(std::move(value));
-                    };
-                    const auto binary = [&](BinaryOperation operation, hir::TypeId type,
-                                            ValueId left, ValueId right) {
-                        ManagedValue value;
-                        value.kind = ValueKind::Binary;
-                        value.type = type;
-                        value.binary = operation;
-                        value.operands = {left, right};
-                        return add(std::move(value));
-                    };
-                    ManagedValue base;
-                    base.kind = ValueKind::SlotAddress;
-                    base.type = module.pointer_to(slot->type);
-                    base.slot = slot->id;
-                    function.slots[slot->id.value].address_taken = true;
-                    const auto object = add(std::move(base));
-                    ManagedValue bytes_pointer;
-                    bytes_pointer.kind = ValueKind::Cast;
-                    bytes_pointer.cast = CastOperation::Reinterpret;
-                    bytes_pointer.type = module.pointer_to(unsigned_type(1));
-                    bytes_pointer.operands = {object};
-                    const auto address = add(std::move(bytes_pointer));
-                    for (const auto& piece : layout) {
-                        const auto carrier_bytes = piece.carrier_bits / 8U;
-                        const auto type = unsigned_type(std::bit_ceil(carrier_bytes));
-                        const auto bytes = piece.value_bits / 8U;
-                        std::optional<ValueId> assembled;
-                        for (unsigned at = 0; at < bytes;) {
-                            const auto width = std::bit_floor(bytes - at);
-                            const auto offset = static_cast<std::uint64_t>(access->address.offset) +
-                                                piece.value_bit_offset / 8U + at;
-                            auto pointer = address;
-                            if (offset != 0) {
-                                ManagedValue indexed;
-                                indexed.kind = ValueKind::IndexedAddress;
-                                indexed.type = module.pointer_to(unsigned_type(1));
-                                indexed.operands = {address, constant(*module.builtin(BuiltinType::Uptr), offset)};
-                                pointer = add(std::move(indexed));
-                            }
-                            ManagedValue cast;
-                            cast.kind = ValueKind::Cast;
-                            cast.cast = CastOperation::Reinterpret;
-                            cast.type = module.pointer_to(unsigned_type(width));
-                            cast.operands = {pointer};
-                            pointer = add(std::move(cast));
-                            ManagedValue unit;
-                            unit.kind = ValueKind::PointerLoad;
-                            unit.type = unsigned_type(width);
-                            unit.operands = {pointer};
-                            unit.memory_alignment = aligned_at(slot->minimum_alignment, offset);
-                            auto part = add(std::move(unit));
-                            if (width != std::bit_ceil(carrier_bytes)) {
-                                ManagedValue extend;
-                                extend.kind = ValueKind::Cast;
-                                extend.cast = CastOperation::ZeroExtend;
-                                extend.type = type;
-                                extend.operands = {part};
-                                part = add(std::move(extend));
-                            }
-                            const auto shift = (target.data_layout.byte_order == ByteOrder::Big
-                                ? carrier_bytes - at - width : at) * 8U;
-                            if (shift != 0)
-                                part = binary(BinaryOperation::ShiftLeft, type, part, constant(type, shift));
-                            assembled = assembled ? binary(BinaryOperation::BitOr, type, *assembled, part) : part;
-                            at += width;
-                        }
-                        carriers.push_back(*assembled);
+    std::unordered_set<std::uint32_t> scalar_reads;
+    std::vector<bool> scalar_slots(function.slots.size());
+    // First find the record reads that can disappear. The remaining accesses
+    // must all permit scalar replacement before any argument is split.
+    for (const bool assemble : {false, true}) {
+        for (std::size_t call_id = 0; call_id < original_size; ++call_id) {
+            const auto call = function.values[call_id];
+            if (call.kind != ValueKind::Call || call.must_tail ||
+                std::any_of(call.call_arguments.begin(), call.call_arguments.end(),
+                    [](const CallArgument& argument) { return argument.native_piece_count != 0; })) continue;
+            const auto signature = hir::call_signature(module, call.callee, call.call_signature);
+            if (!signature || hir::manual_interface(*signature) ||
+                (call.callee && module.function(*call.callee).naked)) continue;
+            std::vector<ValueId> operands;
+            if (call.call_signature) operands.push_back(call.operands.front());
+            for (std::size_t index = 0; index < call.call_arguments.size(); ++index) {
+                const auto argument = call.call_arguments[index];
+                std::vector<ValueId> carriers;
+                if (argument.value && !argument.in_memory && !argument.native_piece_count &&
+                    std::count_if(call.call_arguments.begin(), call.call_arguments.end(),
+                        [&](const CallArgument& other) { return other.value == argument.value; }) == 1 &&
+                    copied_record(module, argument.type) &&
+                    (index >= signature->parameters.size() ||
+                     signature->parameters[index].mode == ParameterMode::In)) {
+                    auto id = *argument.value;
+                    std::vector<ValueId> chain;
+                    bool sole_use = true;
+                    for (;;) {
+                        chain.push_back(id);
+                        for (const auto& use : uses.uses(id))
+                            sole_use &= use.user && (*use.user == call.id ||
+                                std::find(chain.begin(), chain.end(), *use.user) != chain.end());
+                        const auto& value = function.values[id.value];
+                        if (value.kind != ValueKind::Cast || value.cast != CastOperation::Reinterpret ||
+                            value.operands.size() != 1 ||
+                            module.type(function.values[value.operands[0].value].type).record !=
+                                module.type(argument.type).record) break;
+                        id = value.operands.front();
                     }
-                    for (const auto member : chain) removed.insert(member.value);
-                    auto& updated = function.values[call_id].call_arguments[index];
-                    updated.value = carriers.front();
-                    updated.native_piece_count = static_cast<unsigned>(carriers.size());
-                    changed = true;
+                    const auto load = function.values[id.value];
+                    const auto access = load_kind(load.kind) ? analysis.access(load) : std::nullopt;
+                    const auto layout = pieces(call, index);
+                    const auto* slot = access && access->address.base == MemoryAddress::Base::Slot
+                        ? &function.slots[access->address.id] : nullptr;
+                    if (sole_use && !removed.contains(id.value) && !load.is_volatile_access && slot &&
+                        !slot->source_parameter && !slot->result && !slot->is_volatile &&
+                        !volatile_storage[slot->id.value] &&
+                        !slot->physical_location && !slot->live_on_return &&
+                        !analysis.addressed(slot->id) && !access->address.index &&
+                        access->address.offset >= 0 && !layout.empty() &&
+                        (!assemble || scalar_slots[slot->id.value])) {
+                        if (!assemble) {
+                            scalar_reads.insert(id.value);
+                            continue;
+                        }
+                        auto& inserted = before[id.value];
+                        const auto add = [&](ManagedValue value) {
+                            value.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
+                            value.location = load.location;
+                            value.inline_site = load.inline_site;
+                            inserted.push_back(value.id);
+                            function.values.push_back(std::move(value));
+                            return function.values.back().id;
+                        };
+                        const auto constant = [&](hir::TypeId type, std::uint64_t bits) {
+                            ManagedValue value;
+                            value.kind = ValueKind::ConstantInteger;
+                            value.type = type;
+                            value.integer = bits;
+                            return add(std::move(value));
+                        };
+                        const auto binary = [&](BinaryOperation operation, hir::TypeId type,
+                                                ValueId left, ValueId right) {
+                            ManagedValue value;
+                            value.kind = ValueKind::Binary;
+                            value.type = type;
+                            value.binary = operation;
+                            value.operands = {left, right};
+                            return add(std::move(value));
+                        };
+                        ManagedValue base;
+                        base.kind = ValueKind::SlotAddress;
+                        base.type = module.pointer_to(slot->type);
+                        base.slot = slot->id;
+                        function.slots[slot->id.value].address_taken = true;
+                        const auto object = add(std::move(base));
+                        ManagedValue bytes_pointer;
+                        bytes_pointer.kind = ValueKind::Cast;
+                        bytes_pointer.cast = CastOperation::Reinterpret;
+                        bytes_pointer.type = module.pointer_to(unsigned_type(1));
+                        bytes_pointer.operands = {object};
+                        const auto address = add(std::move(bytes_pointer));
+                        for (const auto& piece : layout) {
+                            const auto carrier_bytes = piece.carrier_bits / 8U;
+                            const auto type = unsigned_type(std::bit_ceil(carrier_bytes));
+                            const auto bytes = piece.value_bits / 8U;
+                            std::optional<ValueId> assembled;
+                            for (unsigned at = 0; at < bytes;) {
+                                const auto width = std::bit_floor(bytes - at);
+                                const auto offset = static_cast<std::uint64_t>(access->address.offset) +
+                                                    piece.value_bit_offset / 8U + at;
+                                auto pointer = address;
+                                if (offset != 0) {
+                                    ManagedValue indexed;
+                                    indexed.kind = ValueKind::IndexedAddress;
+                                    indexed.type = module.pointer_to(unsigned_type(1));
+                                    indexed.operands = {address, constant(*module.builtin(BuiltinType::Uptr), offset)};
+                                    pointer = add(std::move(indexed));
+                                }
+                                ManagedValue cast;
+                                cast.kind = ValueKind::Cast;
+                                cast.cast = CastOperation::Reinterpret;
+                                cast.type = module.pointer_to(unsigned_type(width));
+                                cast.operands = {pointer};
+                                pointer = add(std::move(cast));
+                                ManagedValue unit;
+                                unit.kind = ValueKind::PointerLoad;
+                                unit.type = unsigned_type(width);
+                                unit.operands = {pointer};
+                                unit.memory_alignment = aligned_at(slot->minimum_alignment, offset);
+                                auto part = add(std::move(unit));
+                                if (width != std::bit_ceil(carrier_bytes)) {
+                                    ManagedValue extend;
+                                    extend.kind = ValueKind::Cast;
+                                    extend.cast = CastOperation::ZeroExtend;
+                                    extend.type = type;
+                                    extend.operands = {part};
+                                    part = add(std::move(extend));
+                                }
+                                const auto shift = (target.data_layout.byte_order == ByteOrder::Big
+                                    ? carrier_bytes - at - width : at) * 8U;
+                                if (shift != 0)
+                                    part = binary(BinaryOperation::ShiftLeft, type, part, constant(type, shift));
+                                assembled = assembled ? binary(BinaryOperation::BitOr, type, *assembled, part) : part;
+                                at += width;
+                            }
+                            carriers.push_back(*assembled);
+                        }
+                        for (const auto member : chain) removed.insert(member.value);
+                        auto& updated = function.values[call_id].call_arguments[index];
+                        updated.value = carriers.front();
+                        updated.native_piece_count = static_cast<unsigned>(carriers.size());
+                        changed = true;
+                    }
                 }
+                if (!carriers.empty()) operands.insert(operands.end(), carriers.begin(), carriers.end());
+                else if (argument.value) operands.push_back(*argument.value);
             }
-            if (!carriers.empty()) operands.insert(operands.end(), carriers.begin(), carriers.end());
-            else if (argument.value) operands.push_back(*argument.value);
+            if (assemble) function.values[call_id].operands = std::move(operands);
         }
-        function.values[call_id].operands = std::move(operands);
+        if (assemble) continue;
+        for (const auto& slot : function.slots)
+            scalar_slots[slot.id.value] = copied_record(module, slot.type) &&
+                !slot.source_parameter && !slot.result && !slot.is_volatile &&
+                !slot.physical_location && !slot.live_on_return &&
+                !volatile_storage[slot.id.value] && !analysis.addressed(slot.id);
+        for (const auto& value : function.values) {
+            if (value.slot && value.kind != ValueKind::SlotAddress &&
+                value.kind != ValueKind::LifetimeStart && value.kind != ValueKind::LifetimeEnd &&
+                value.kind != ValueKind::Load && value.kind != ValueKind::Store)
+                scalar_slots[value.slot->value] = false;
+            if (!load_kind(value.kind) && !store_kind(value.kind)) continue;
+            const auto address = value.slot
+                ? MemoryAddress{MemoryAddress::Base::Slot, value.slot->value, std::nullopt, 0, 0}
+                : !value.operands.empty() ? analysis.decompose(value.operands[0]) : MemoryAddress{};
+            if (address.base != MemoryAddress::Base::Slot || !scalar_slots[address.id]) continue;
+            const auto memory = analysis.access(value);
+            const auto size = module.record(*module.type(function.slots[address.id].type).record).size;
+            if (scalar_reads.contains(value.id.value) && memory && !memory->address.index &&
+                memory->address.offset >= 0 &&
+                static_cast<std::uint64_t>(memory->address.offset) + memory->size <= size) continue;
+            const auto type = store_kind(value.kind)
+                ? function.values[value.operands[stored_operand(value)].value].type : value.type;
+            if (!scalar_record_access(module, type, memory, size)) scalar_slots[address.id] = false;
+        }
     }
     if (!changed) return false;
     for (auto& block : function.blocks) {
@@ -1662,16 +1710,8 @@ bool scalarize_local_records(ManagedFunction& function, hir::Module& module,
         const bool store = store_kind(value.kind);
         const auto type = store ? function.values[value.operands[stored_operand(value)].value].type
                                 : value.type;
-        const auto& description = module.type(type);
-        // Integer cells also carry the representations of pointers and ordinary
-        // floating scalars. Other representations keep their existing storage.
-        const bool scalar = description.kind == hir::Type::Kind::Pointer ||
-                            description.kind == hir::Type::Kind::Builtin;
         const auto size = module.record(*module.type(function.slots[address.id].type).record).size;
-        if (!memory || memory->address.index || memory->address.offset < 0 ||
-            !scalar || description.is_atomic || memory->size > 8 ||
-            !std::has_single_bit(memory->size) ||
-            static_cast<std::uint64_t>(memory->address.offset) + memory->size > size) {
+        if (!scalar_record_access(module, type, memory, size)) {
             eligible[address.id] = false;
             continue;
         }

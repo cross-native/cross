@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 struct word_record { unsigned first, second; };
+struct stored_words { unsigned words[4]; };
 struct float_record { float first, second; };
 struct byte_record { unsigned short half; unsigned char first, second; unsigned last; };
 struct short_record { unsigned char first, second, third; };
@@ -10,6 +11,10 @@ struct volatile_record { volatile unsigned first; unsigned second; };
 struct wide_record { unsigned long long first, second; };
 union double_view { double number; unsigned long long bits; };
 
+unsigned c_tag(unsigned value) { return value ^ 0x12345678u; }
+unsigned c_stored(struct stored_words r, unsigned tag) {
+    return r.words[0] * 3u + r.words[1] * 5u + r.words[2] * 7u + r.words[3] * 11u + tag;
+}
 unsigned c_words(struct word_record r) { return r.first ^ (r.second * 3u); }
 float c_singles(int tag, struct float_record r) { return r.first + r.second + tag; }
 unsigned c_bytes(struct byte_record r) {

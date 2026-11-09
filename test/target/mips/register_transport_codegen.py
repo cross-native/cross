@@ -35,6 +35,8 @@ for endian, arch in [('big', 'mips'), ('little', 'mipsel')]:
         assembly = compile_source(cpu + '-' + endian, source, flags)
         for name in ['send_words', 'send_singles', 'send_bytes', 'send_short', 'send_nested']:
             no_memory(function(assembly, name))
+        stored = function(assembly, 'send_stored').split('\tjal\tc_tag', 1)[0]
+        assert not re.search(r'\t(?:lw|ld)\t', stored), stored
         body = function(assembly, 'send_partial')
         assert len(re.findall(r'\tsw\t', body)) == 2, body  # ra and one outgoing word
         body = function(assembly, 'send_double')
