@@ -215,6 +215,7 @@ public:
                 macros_.push_back(*value);
             } else if ((value = take(argument, "--script", "-T", true))) {
                 options.script = *value;
+                options.definitions_before_script = options.definitions.size();
                 options.script_position = options.inputs.size();
             } else if ((value = take(argument, "--entry", "-e", true))) {
                 options.entry = *value;

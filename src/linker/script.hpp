@@ -25,6 +25,9 @@ struct InputPattern {
     std::vector<std::string> exclude_files;
     std::vector<std::string> sections;
     bool keep{};
+    bool sort_files{};
+    std::uint64_t required_flags{};
+    std::uint64_t excluded_flags{};
     enum class Sort : std::uint8_t { None, Name, Alignment, InitPriority } sort{};
     SourceLocation location;
 };
@@ -55,6 +58,7 @@ struct Assignment {
     std::string op;
     ExpressionPtr value;
     bool provide{};
+    mutable bool active{};
     bool hidden{};
     bool exported{};
     SourceLocation location;

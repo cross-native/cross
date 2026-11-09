@@ -350,6 +350,8 @@ struct Options {
     std::vector<std::string> undefined;
     // `--defsym NAME=EXPRESSION`, as script assignments.
     std::vector<std::string> definitions;
+    // Definitions before the main -T, preserving assignment evaluation order.
+    std::size_t definitions_before_script{};
     // `-Ttext=ADDRESS` and `--section-start=NAME=ADDRESS`.
     std::vector<std::pair<std::string, std::uint64_t>> section_starts;
     std::optional<std::uint64_t> page_size;

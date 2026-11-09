@@ -63,7 +63,7 @@ template <typename Visit>
 void each_expression(const script::Script& script, Visit visit) {
     for (const auto& command : script.commands) {
         if (const auto* assignment = std::get_if<script::Assignment>(&command)) {
-            visit(*assignment->value);
+            if (!assignment->provide || assignment->active) visit(*assignment->value);
         } else if (const auto* assertion = std::get_if<script::Assert>(&command)) {
             visit(*assertion->condition);
         } else if (const auto* section = std::get_if<script::OutputSection>(&command)) {
@@ -75,7 +75,7 @@ void each_expression(const script::Script& script, Visit visit) {
             }
             for (const auto& item : section->items) {
                 if (const auto* inner = std::get_if<script::Assignment>(&item)) {
-                    visit(*inner->value);
+                    if (!inner->provide || inner->active) visit(*inner->value);
                 } else if (const auto* data = std::get_if<script::Data>(&item)) {
                     visit(*data->value);
                 } else if (const auto* check = std::get_if<script::Assert>(&item)) {
@@ -563,7 +563,7 @@ bool Link::read_inputs() {
     return ok && diagnostics_.errors() == 0;
 }
 
-void Link::define_script_symbols() {
+void Link::define_script_symbols(bool provides) {
     // Assignments define their symbols; PROVIDE only defines a symbol that
     // is referenced and not otherwise defined.
     each_assignment(script_, [&](const script::Assignment& assignment) {
@@ -571,8 +571,11 @@ void Link::define_script_symbols() {
         if (assignment.symbol == ".") return;
         auto& target = symbol(assignment.symbol);
         if (assignment.provide) {
-            if (target.defined() && !target.script) return;
+            if (!provides) return;
+            if (assignment.hidden) target.hidden = true;
+            if (target.defined() || target.kind == Symbol::Kind::Common) return;
             if (!target.referenced && !script_references_.contains(assignment.symbol)) return;
+            assignment.active = true;
         }
         if (target.kind == Symbol::Kind::Common) target.size = 0;
         target.kind = Symbol::Kind::Defined;
@@ -985,6 +988,13 @@ bool Link::run() {
         diagnostics_.command_error("-r and -pie may not be used together");
         return false;
     }
+    const auto definition = [&](const std::string& text) {
+        const auto* source = sources_.add("--defsym", text);
+        return script::parse_definition(*source, script_, sources_, diagnostics_);
+    };
+    for (std::size_t index = 0; index < options_.definitions_before_script; ++index) {
+        if (!definition(options_.definitions[index])) return false;
+    }
     if (options_.script) {
         std::string message;
         const auto* source = options_.process_script ? options_.process_script(*options_.script, sources_, diagnostics_)
@@ -997,9 +1007,8 @@ bool Link::run() {
             return false;
         }
     }
-    for (const auto& definition : options_.definitions) {
-        const auto* source = sources_.add("--defsym", definition);
-        if (!script::parse_definition(*source, script_, sources_, diagnostics_)) return false;
+    for (std::size_t index = options_.definitions_before_script; index < options_.definitions.size(); ++index) {
+        if (!definition(options_.definitions[index])) return false;
     }
     if (!script_.images) each_expression(script_, [&](const script::Expression& expression) {
         collect_references(expression, script_references_);
@@ -1028,6 +1037,16 @@ bool Link::run() {
         collect_references(expression, script_references_);
     });
     define_script_symbols();
+    // An active PROVIDE may reference another provided symbol or an archive.
+    std::size_t references;
+    do {
+        references = script_references_.size();
+        define_script_symbols(true);
+        each_expression(script_, [&](const script::Expression& expression) {
+            collect_references(expression, script_references_);
+        });
+        for (const auto& name : script_references_) require(name);
+    } while (references != script_references_.size());
     target_->merge_sections(included_sections(), diagnostics_);
     if (diagnostics_.errors() != 0) return false;
     if (options_.relocatable) {

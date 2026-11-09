@@ -720,7 +720,14 @@ section descriptions), `INPUT` and `GROUP` (files, `-lNAME` libraries, and
 directories), `SEARCH_DIR`, `EXTERN`, `INSERT AFTER` and `INSERT BEFORE`,
 `REGION_ALIAS`, `NOCROSSREFS`, `NOCROSSREFS_TO`, `ASSERT`, `OUTPUT_ARCH`,
 `OUTPUT_FORMAT` (both ignored), and assignments, also inside `PROVIDE`,
-`HIDDEN`, and `PROVIDE_HIDDEN`. An input file that is neither an object nor
+`HIDDEN`, and `PROVIDE_HIDDEN`. `PROVIDE` and `PROVIDE_HIDDEN` supply a
+symbol only when it is referenced and defined nowhere else; an object or
+`--defsym` definition takes precedence regardless of which side of `-T` the
+option appears on. `PROVIDE_HIDDEN` also gives the symbol hidden visibility.
+Ordinary assignments and `--defsym` expressions are evaluated in command-line
+and script order: an assignment after `-T` replaces the final symbol value,
+while earlier script expressions use the value at their position.
+An input file that is neither an object nor
 an archive is an implicit linker script, which adds to the main one; files
 its `INPUT` names are searched in its own directory first. A script with
 `INSERT` adds to the default layout instead of replacing it: the statements
@@ -742,14 +749,20 @@ section description is `FILE(SECTION ...)` with the wildcards `*`, `?`, and
 `[...]`, optionally in `KEEP(...)`, with `EXCLUDE_FILE(...)`, `SORT`,
 `SORT_BY_NAME`, `SORT_BY_ALIGNMENT`, `SORT_BY_INIT_PRIORITY`, `SORT_NONE`, and
 `ARCHIVE:MEMBER` file patterns; a file pattern matches the path as written,
-and an archive member matches its archive's path. `COMMON` names the common
+and an archive member matches its archive's path.
+`INPUT_SECTION_FLAGS (SHF_ALLOC & !SHF_WRITE)` before a description restricts
+it to inputs with every required flag bit and none of the negated bits.
+Operands are ELF `SHF_*` names or numeric masks (decimal, octal, or hexadecimal),
+joined with `&`; this also works inside `KEEP` with sorted descriptions, for
+example `KEEP(INPUT_SECTION_FLAGS (!SHF_STRINGS) *(SORT_BY_NAME(.rodata.*)))`.
+`COMMON` names the common
 symbols and `/DISCARD/` drops what it matches. Expressions have C's operators
 and the functions `ABSOLUTE`, `ADDR`, `ALIGN`, `ALIGNOF`, `BLOCK`, `CONSTANT`,
 `DATA_SEGMENT_ALIGN`, `DATA_SEGMENT_END`, `DATA_SEGMENT_RELRO_END`, `DEFINED`,
 `LENGTH`, `LOADADDR`, `LOG2CEIL`, `MAX`, `MIN`, `NEXT`, `ORIGIN`,
 `SEGMENT_START`, `SIZEOF`, and `SIZEOF_HEADERS`; `NEXT_SECTION` names the next
 output section. Other commands, such as `STARTUP`, `OUTPUT`, `TARGET`,
-`INPUT_SECTION_FLAGS`, `CREATE_OBJECT_SYMBOLS`, and the `SPECIAL` constraint,
+`CREATE_OBJECT_SYMBOLS`, and the `SPECIAL` constraint,
 are diagnosed.
 
 **Layout.** Addresses, load addresses, empty sections, and the location

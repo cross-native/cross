@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <charconv>
 #include <utility>
 
 namespace cross::linker::script {
@@ -85,7 +86,7 @@ public:
             return false;
         }
         if (script_.images) assignment->exported = true;
-        script_.commands.insert(script_.commands.begin(), std::move(*assignment));
+        script_.commands.emplace_back(std::move(*assignment));
         return !failed_;
     }
 
@@ -781,11 +782,52 @@ private:
     std::optional<InputPattern> input_pattern() {
         InputPattern pattern;
         pattern.location = location(pos_);
+        if (keyword("INPUT_SECTION_FLAGS")) {
+            if (!expect("(")) return std::nullopt;
+            do {
+                const auto start = pos_;
+                const bool negate = consume("!");
+                const auto name = word();
+                static constexpr std::pair<std::string_view, std::uint64_t> flags[] = {
+                    {"SHF_WRITE", 0x1}, {"SHF_ALLOC", 0x2}, {"SHF_EXECINSTR", 0x4},
+                    {"SHF_MERGE", 0x10}, {"SHF_STRINGS", 0x20}, {"SHF_INFO_LINK", 0x40},
+                    {"SHF_LINK_ORDER", 0x80}, {"SHF_OS_NONCONFORMING", 0x100},
+                    {"SHF_GROUP", 0x200}, {"SHF_TLS", 0x400}, {"SHF_COMPRESSED", 0x800},
+                    {"SHF_GNU_RETAIN", 0x200000}, {"SHF_MASKOS", 0x0ff00000},
+                    {"SHF_MASKPROC", 0xf0000000}, {"SHF_EXCLUDE", 0x80000000},
+                };
+                const auto found = std::find_if(std::begin(flags), std::end(flags),
+                    [&](const auto& flag) { return flag.first == name; });
+                std::uint64_t bits{};
+                if (found != std::end(flags)) bits = found->second;
+                else {
+                    const auto* begin = name.data();
+                    auto base = 10;
+                    if (name.starts_with("0x") || name.starts_with("0X")) {
+                        begin += 2;
+                        base = 16;
+                    } else if (name.starts_with('0')) base = 8;
+                    const auto parsed = std::from_chars(begin, name.data() + name.size(), bits, base);
+                    if (begin == name.data() + name.size() || parsed.ec != std::errc{} ||
+                        parsed.ptr != name.data() + name.size()) {
+                        error(start, "unrecognized INPUT_SECTION_FLAGS flag '" + name + "'");
+                        return std::nullopt;
+                    }
+                }
+                (negate ? pattern.excluded_flags : pattern.required_flags) |= bits;
+            } while (consume("&"));
+            if (!expect(")")) return std::nullopt;
+        }
+        bool file_wrapper = false;
+        if (keyword("SORT") || keyword("SORT_BY_NAME")) {
+            pattern.sort_files = file_wrapper = true;
+        } else if (keyword("SORT_NONE")) file_wrapper = true;
+        if (file_wrapper && !expect("(")) return std::nullopt;
         if (keyword("EXCLUDE_FILE")) {
             if (!expect("(") || !names(pattern.exclude_files)) return std::nullopt;
         }
         pattern.file = required_word("an input section description");
-        if (failed_) return std::nullopt;
+        if (failed_ || (file_wrapper && !expect(")"))) return std::nullopt;
         if (!consume("(")) return pattern;
         while (!failed_ && !consume(")")) {
             const auto start = pos_;
@@ -880,7 +922,7 @@ private:
                 if (!include_items(items)) return false;
                 continue;
             }
-            if (keyword("CREATE_OBJECT_SYMBOLS") || keyword("INPUT_SECTION_FLAGS") || keyword("ASCIZ")) {
+            if (keyword("CREATE_OBJECT_SYMBOLS") || keyword("ASCIZ")) {
                 error(start, "unsupported output section command");
                 return false;
             }

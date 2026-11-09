@@ -174,7 +174,7 @@ private:
     [[nodiscard]] Symbol* find(const std::string& name) const;
     void reference(Symbol& symbol, bool weak, InputFile* file);
     void fetch_pending();
-    void define_script_symbols();
+    void define_script_symbols(bool provides = false);
     void allocate_commons();
     void collect_garbage();
     [[nodiscard]] bool gc_root_defined() const;

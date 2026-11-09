@@ -125,6 +125,8 @@ static bool matches_file(const script::InputPattern& pattern, const InputFile& f
 
 bool matches(const script::InputPattern& pattern, const InputSection& section) {
     if (!matches_file(pattern, *section.file)) return false;
+    if ((section.flags & pattern.required_flags) != pattern.required_flags ||
+        (section.flags & pattern.excluded_flags) != 0) return false;
     if (pattern.sections.empty()) return true;
     return std::any_of(pattern.sections.begin(), pattern.sections.end(), [&](const std::string& name) {
         return script::glob_match(name, section.name);
@@ -254,6 +256,12 @@ bool Link::place_sections() {
                                          if (pa && pb && *pa != *pb) return *pa < *pb;
                                          return a->name < b->name;
                                      });
+                }
+                if (pattern->sort_files) {
+                    std::stable_sort(entry.sections.begin(), entry.sections.end(),
+                        [](const InputSection* a, const InputSection* b) {
+                            return a->file->name() < b->file->name();
+                        });
                 }
             }
             placement->items.push_back(std::move(entry));
@@ -944,6 +952,7 @@ const OutputSection* Link::nearby_section(const OutputSection& section, std::uin
 }
 
 void Link::assign(const script::Assignment& assignment, OutputSection* section, bool final) {
+    if (assignment.provide && !assignment.active) return;
     if (assignment.symbol != ".") {
         const auto* target = find(assignment.symbol);
         // An inactive PROVIDE.
