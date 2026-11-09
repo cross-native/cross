@@ -48,6 +48,11 @@ for endian, arch in [('big', 'mips'), ('little', 'mipsel')]:
         assert '\tsw\t' in function(assembly, 'send_addressed')
         assert '\tsw\t' in function(assembly, 'send_volatile')
         assert '\tlw\t' in function(assembly, 'send_memory')
+        byte_source = str(pathlib.Path(source).with_name('byte_carrier.x'))
+        byte_carrier = compile_source(cpu + '-' + endian + '-byte-carrier', byte_source,
+                                      flags + ['-mabi=eabi32'])
+        no_memory(function(byte_carrier, 'send_three'))
+        no_memory(function(byte_carrier, 'x_three'))
         fallback = compile_source(cpu + '-' + endian + '-no-sra', source, flags + ['-fno-tree-sra'])
         assert '\tsw\t' in function(fallback, 'send_words')
         custom = compile_source(cpu + '-' + endian + '-model', model_source,

@@ -1534,7 +1534,7 @@ bool split_record_arguments(ManagedFunction& function, hir::Module& module,
                     const auto address = add(std::move(bytes_pointer));
                     for (const auto& piece : layout) {
                         const auto carrier_bytes = piece.carrier_bits / 8U;
-                        const auto type = unsigned_type(carrier_bytes);
+                        const auto type = unsigned_type(std::bit_ceil(carrier_bytes));
                         const auto bytes = piece.value_bits / 8U;
                         std::optional<ValueId> assembled;
                         for (unsigned at = 0; at < bytes;) {
@@ -1561,7 +1561,7 @@ bool split_record_arguments(ManagedFunction& function, hir::Module& module,
                             unit.operands = {pointer};
                             unit.memory_alignment = aligned_at(slot->minimum_alignment, offset);
                             auto part = add(std::move(unit));
-                            if (width != carrier_bytes) {
+                            if (width != std::bit_ceil(carrier_bytes)) {
                                 ManagedValue extend;
                                 extend.kind = ValueKind::Cast;
                                 extend.cast = CastOperation::ZeroExtend;
@@ -2107,7 +2107,7 @@ bool lower_record_parameters(ManagedFunction& function, hir::Module& module,
                         part = found->second;
                         // A big-endian piece holds its first byte most significantly
                         // within its carrier, the low bits of the register.
-                        const auto held = std::bit_ceil(std::max(8U, static_cast<unsigned>(piece.carrier_bits)));
+                        const auto held = static_cast<unsigned>(piece.carrier_bits);
                         const auto shift = big ? held - (static_cast<unsigned>(unit.offset - start) + unit.bytes) * 8U
                                                : static_cast<unsigned>(unit.offset - start) * 8U;
                         if (shift) {

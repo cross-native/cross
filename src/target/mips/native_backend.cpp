@@ -18001,9 +18001,9 @@ private:
                 home.id = {static_cast<std::uint32_t>(
                     function.stack_slots.size())};
                 home.kind = machine::StackSlotKind::IncomingArgument;
-                home.size = std::max(
+                home.size = std::bit_ceil(std::max(
                     4U, (static_cast<unsigned>(piece.carrier_bits) + 7U) /
-                            8U);
+                            8U));
                 home.alignment = std::min(home.size, 8U);
                 home.location = function.location;
                 home.name = name;
@@ -19498,12 +19498,16 @@ private:
         }
         if (!whole_piece(piece, byte_alignment(storage, at))) {
             const auto carrier = aggregate_carrier_offset(function, location);
-            zero_frame_bytes(carrier, (piece.carrier_bits + 7U) / 8U);
+            const auto bytes = (static_cast<unsigned>(piece.carrier_bits) + 7U) / 8U;
+            const auto held = std::bit_ceil(bytes);
+            zero_frame_bytes(carrier, held);
             // Aggregate offsets describe address-ordered object bytes, not
             // scalar significance. A short piece occupies the beginning of
             // its carrier on both endians (high bits on big endian, low bits
             // on little endian).
-            copy_bytes(frame_base(), carrier, storage.base, offset,
+            const auto bias = subtarget_.target().data_layout.byte_order == ByteOrder::Big
+                ? held - bytes : 0U;
+            copy_bytes(frame_base(), carrier + bias, storage.base, offset,
                        piece.value_bits / 8U, bases);
             source = memory(carrier);
         }
@@ -19599,6 +19603,11 @@ private:
                                      piece.carrier_bits);
             }
             if (whole) return;
+        }
+        if (piece.location.kind == LocationKind::Register &&
+            subtarget_.target().data_layout.byte_order == ByteOrder::Big) {
+            const auto bytes = (static_cast<unsigned>(piece.carrier_bits) + 7U) / 8U;
+            offset += std::bit_ceil(bytes) - bytes;
         }
         copy_bytes(storage.base, destination, base, offset,
                    piece.value_bits / 8U, bases);
@@ -28327,8 +28336,10 @@ bool lower_register_record_arguments(mir::ManagedFunction& function, hir::Module
                     return (piece.location.kind == LocationKind::Register && !gpr_id(piece.location.reg)) ||
                         piece.indirect_value_bits != 0 ||
                         piece.carrier_bits > subtarget.integer_register_bits() ||
-                        (piece.carrier_bits != 8 && piece.carrier_bits != 16 &&
-                         piece.carrier_bits != 32 && piece.carrier_bits != 64) ||
+                        piece.carrier_bits == 0 || piece.carrier_bits % 8 != 0 ||
+                        (!std::has_single_bit(piece.carrier_bits) &&
+                         (piece.extension == AbiExtensionKind::Sign ||
+                          piece.location.kind == LocationKind::Stack)) ||
                         piece.value_bits == 0 || piece.value_bits > piece.carrier_bits ||
                         piece.value_bits % 8 != 0 || piece.value_bit_offset % 8 != 0 ||
                         piece.value_bit_offset + piece.value_bits > bits;

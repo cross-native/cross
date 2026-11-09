@@ -2699,6 +2699,20 @@ if(BUILD_TESTING)
         set_tests_properties(${name} PROPERTIES
             LABELS "check.runtime;arch.mips;backend.native;feature.abi;feature.records;feature.floating;profile.custom;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${level}"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        set(name cross_mips_byte_carrier_${level})
+        add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/byte_carrier.x
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/target/mips/register_transport_start.s
+            -DSTARTUP_AS=$<TARGET_FILE:cross_as> -DSTARTUP_AS_FLAGS=-mabi=eabi32
+            -DGCC_SOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/byte_carrier.c
+            "-DGCC_FLAGS=-G0;-mabi=eabi;-mgp32" -DEXPECTED=P
+            "-DCC_FLAGS=-${level};-mabi=eabi32"
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-byte-carrier-${level}
+            -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(${name} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.abi;feature.records;profile.eabi32;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${level}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
         set(name cross_mips_soft_transport_${level})
         add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
             -DCC=$<TARGET_FILE:cross_cc>
