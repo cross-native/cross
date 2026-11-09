@@ -28,6 +28,11 @@ static i32 evaluated_record_ranges() {
     struct Parcel copies[3] = { [0 ... 2] = new_parcel(&count) };
     return count * 100 + copies[0].first + copies[1].second + copies[2].first;
 }
+struct Divided { u32 : 0; i32 lanes[3]; i32 tail; };
+static const struct Divided divided = { .lanes[0 ... 1] = 61, 67 };
+static const struct Parcel revised[4] = {
+    [0 ... 2] = (struct Parcel){ 41, 43 }, [1].first = 47, [3] = { 53, 59 }
+};
 static i32 generic_range<uptr count>() {
     i32 values[] = { [1 ... count] = 13 };
     return (i32)sizeof(values) + values[count];
@@ -67,6 +72,11 @@ global i32 test_entry() {
     if (count != 9 || dynamic[0] != 0 || dynamic[1] != 27 || dynamic[3] != 27 || dynamic[5] != 0) return 13;
 
 #endif
+    struct Parcel revised_local[3] = { [0 ... 2] = new_parcel(&count), [1].first = 71 };
+    if (revised_local[0].first != count || revised_local[1].first != 71 ||
+        revised_local[2].second != count + 8) return 15;
+    if (divided.lanes[0] != 61 || divided.lanes[1] != 61 || divided.lanes[2] != 0 || divided.tail != 67) return 17;
+    if (revised[0].first != 41 || revised[1].first != 47 || revised[2].second != 43 || revised[3].first != 53) return 16;
     if (generic_range<3>() != 29 || evaluated_record_ranges() != 111) return 14;
     return evaluated_ranges() == 212 ? 0 : 11;
 }

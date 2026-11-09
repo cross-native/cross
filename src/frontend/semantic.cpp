@@ -21118,14 +21118,18 @@ private:
         return same_type(left, right);
     }
 
-    // The steps of an entry's destination path in a list of `type`: members,
-    // and array indices, empty until known. Null for a malformed path.
-    using Step = std::variant<const RecordMemberDecl*, std::optional<std::uint64_t>>;
+    // The steps of an entry's destination path: members and inclusive array
+    // intervals, whose endpoints may still be unknown.
+    struct ArraySelection {
+        std::optional<std::uint64_t> first, last;
+        bool operator==(const ArraySelection&) const = default;
+    };
+    using Step = std::variant<const RecordMemberDecl*, ArraySelection>;
     std::optional<std::vector<Step>> steps(TypePtr type, const Expr::InitializerEntry& entry,
                                            std::size_t position) const {
         std::vector<Step> result;
         if (entry.designators.empty()) {
-            if (type && type->kind == Type::Kind::Array) result.emplace_back(std::optional<std::uint64_t>{position});
+            if (type && type->kind == Type::Kind::Array) result.emplace_back(ArraySelection{position, position});
             else if (const auto record = type && type->kind == Type::Kind::Record
                          ? program_.record_definition(type->nominal_key()) : nullptr) {
                 std::size_t logical{};
@@ -21139,11 +21143,12 @@ private:
             if (!type) return std::nullopt;
             if (designator.kind == Expr::InitializerDesignator::Kind::Index) {
                 if (type->kind != Type::Kind::Array) return std::nullopt;
-                std::optional<std::uint64_t> index;
-                if (designator.index && designator.index->evaluated_integer &&
-                    designator.index->evaluated_integer->value.high == 0)
-                    index = designator.index->evaluated_integer->value.low;
-                result.emplace_back(index);
+                const auto bound = [](const Expr* value) -> std::optional<std::uint64_t> {
+                    if (value && value->evaluated_integer && value->evaluated_integer->value.high == 0)
+                        return value->evaluated_integer->value.low;
+                    return {};
+                };
+                result.emplace_back(ArraySelection{bound(designator.index.get()), bound(designator.final_index())});
                 type = type->element;
                 continue;
             }
@@ -21169,10 +21174,11 @@ private:
             if (!theirs || theirs->size() <= mine->size()) continue;
             bool prefix = true;
             for (std::size_t step = 0; prefix && step < mine->size(); ++step) {
-                const auto* a = std::get_if<std::optional<std::uint64_t>>(&(*mine)[step]);
-                const auto* b = std::get_if<std::optional<std::uint64_t>>(&(*theirs)[step]);
+                const auto* a = std::get_if<ArraySelection>(&(*mine)[step]);
+                const auto* b = std::get_if<ArraySelection>(&(*theirs)[step]);
                 if (!a || !b) prefix = (*mine)[step] == (*theirs)[step];
-                else prefix = !*a || !*b || **a == **b;
+                else prefix = (!a->first || !b->last || *a->first <= *b->last) &&
+                              (!b->first || !a->last || *b->first <= *a->last);
             }
             if (prefix) return true;
         }

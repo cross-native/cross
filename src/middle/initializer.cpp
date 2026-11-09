@@ -646,9 +646,12 @@ private:
                 continue;
             }
             std::vector<Selection> selections;
+            Position direct = cursor;
             if (entry.designators.empty()) {
-                if (auto selected = child(type, offset, path, cursor, entry.location))
+                if (auto selected = child(type, offset, path, cursor, entry.location)) {
+                    direct = selected->direct_index;
                     selections.push_back(std::move(*selected));
+                }
             } else {
                 selections.push_back({type, offset, path, cursor, std::nullopt, 0});
                 for (const auto& designator : entry.designators) {
@@ -686,11 +689,12 @@ private:
                                                       Position{at}, designator.location))
                                 next.push_back(std::move(*selected));
                     }
+                    if (&designator == &entry.designators.front() && !next.empty())
+                        direct = next.back().direct_index;
                     selections = std::move(next);
                 }
             }
             if (selections.empty()) continue;
-            const auto direct = selections.back().path[path.size()];
             cursor = is_union ? Position{std::uint64_t{1}} : next_position(direct);
             const bool first_union_entry = !union_entry;
             union_entry = true;
