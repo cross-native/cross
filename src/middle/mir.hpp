@@ -149,6 +149,10 @@ enum class IntrinsicOperation {
     Ctz,
     Popcount,
     Bswap,
+    // Lowering-only memory operations, expanded before MIR validation.
+    Memcpy,
+    Memmove,
+    Memset,
 };
 [[nodiscard]] inline bool floating_intrinsic_operation(IntrinsicOperation operation) {
     return operation == IntrinsicOperation::Sqrt ||

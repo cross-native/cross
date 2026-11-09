@@ -4137,6 +4137,9 @@ Required intrinsics are:
 | `$::clz(x)`, `$::ctz(x)`, `$::popcount(x)` | Leading zero bits, trailing zero bits, and one bits of the integer `x` at the width of its type, as a `u32`; a zero `x` gives the width for the first two. |
 | `$::rotl(x, n)`, `$::rotr(x, n)` | The integer `x` rotated left or right by the integer `n` modulo the width of `x`'s type, so a negative `n` rotates the other way; the result has `x`'s type. |
 | `$::bswap(x)` | The integer `x`, whose width is a multiple of 8 bits, with its bytes in reverse order; the result has `x`'s type. |
+| `$::memcpy(destination, source, count)` | Copy `count` bytes of the source's object representation to the destination; overlapping ranges are undefined. Return `destination` with its type. |
+| `$::memmove(destination, source, count)` | Copy `count` bytes as if through a temporary, allowing overlap. Return `destination` with its type. |
+| `$::memset(destination, value, count)` | Store `value` converted to `u8` into `count` bytes of the destination. Return `destination` with its type. |
 | `$::static_assert(constant, string)` | Compile-time declaration requiring nonzero `constant`. |
 | `$::patch(initial[, site])` | Siteful runtime scalar source with the lifecycle, identity, sink, and lowering contract defined under patchable values. |
 
@@ -4174,6 +4177,38 @@ named instrumentation per function, optional instrumentation never applies to
 The bit intrinsics `$::clz` through `$::bswap` evaluate at translation time
 like operators and, on every target, lower to an instruction or a finite
 inline sequence.
+The memory intrinsics take object pointers of any pointee type, including
+`void *`, an arithmetic `count` converted to `uptr`, and, for `memset`, an
+arithmetic `value`. A function pointer is invalid. A const destination or a
+pointer to a volatile or atomic pointee is invalid; array qualification is
+checked through its element types. Arguments evaluate once, in source order.
+The bytes are accessed as `u8` lvalues, with the effective-type rules for byte
+types. A zero count accesses no memory and requires no accessible storage.
+For nonzero counts each range must designate accessible bytes. Each pointer
+may be assumed aligned for its pointee type, including a type's requested
+alignment when that request lowers alignment; `void` and byte types give
+alignment 1.
+
+Memory intrinsics never call a function. Constant counts expand into target
+load/store units at the known alignment, with loops permitted for size or long
+runs of units. Variable counts use inline unit loops and byte tails where
+alignment permits, and byte loops otherwise. `memmove` selects a safe direction
+from the source and destination addresses.
+
+The memory intrinsics also execute during translation-time evaluation,
+including `$::eval`, when the evaluator can access the specified bytes under
+the same byte-lvalue rules. An inaccessible range, an uninitialized source
+byte, or a source byte containing an opaque pointer or code-label
+representation is diagnosed when evaluation is required. No runtime storage
+or symbolic address is inspected to obtain unavailable bytes. Optional
+constant evaluation may instead leave such an expression for runtime.
+
+```x
+void copy_matrix(in f32 (*destination)[4], in const f32 (*source)[4]) {
+    $::memcpy(destination, source, sizeof(f32[4][4]));
+}
+```
+
 The atomic intrinsics are listed under “Atomic and concurrent access.”
 `$::eval`, `$::runtime`, `$::quote`, and `$::unquote` are translation
 intrinsics and therefore emit no runtime operation. Additional intrinsics must

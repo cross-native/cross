@@ -189,7 +189,21 @@ public:
         return true;
     }
 
+    bool run_memory() {
+        if (std::none_of(function_.values.begin(), function_.values.end(), memory_operation)) return false;
+        rebuild();
+        remove_effectful_values(function_, dropped_);
+        return true;
+    }
+
 private:
+    static bool memory_operation(const ManagedValue& value) {
+        return value.kind == ValueKind::Intrinsic &&
+            (value.intrinsic == IntrinsicOperation::Memcpy ||
+             value.intrinsic == IntrinsicOperation::Memmove ||
+             value.intrinsic == IntrinsicOperation::Memset);
+    }
+
     // Where a copy's units load: all where the record was loaded, each just
     // before its store in address order, or so in the direction that the
     // addresses of the source and destination choose.
@@ -720,7 +734,7 @@ private:
     // group in each pass, or one unit for size.
     void move_units(const Copy& copy, const ManagedValue& load, ValueId source,
                     const ManagedValue& store, ValueId destination,
-                    bool descending = false) {
+                    bool descending = false, std::optional<ValueId> fill = {}) {
         constexpr std::uint64_t group = 4;
         const std::uint64_t pass_units =
             options_.optimize_for == OptimizationGoal::Size ||
@@ -744,6 +758,7 @@ private:
         for (const auto& run : runs) {
             const auto& unit = copy.units[run.first];
             const auto type = memory_unit_type(module_, unit);
+            const auto filled = fill ? std::optional(broadcast_byte(*fill, unit)) : std::nullopt;
             const auto from = unit_alignment(load, record_type, unit);
             const auto to = unit_alignment(store, record_type, unit);
             const auto count = run.last - run.first + 1;
@@ -755,7 +770,7 @@ private:
                     std::vector<std::pair<const MemoryUnit*, ValueId>> values;
                     for (std::uint64_t step = 0; step < members; ++step) {
                         const auto& at = copy.units[run.first + first + begin + step];
-                        values.push_back({&at, load_unit(unit_pointer(source, at.offset, type), type,
+                        values.push_back({&at, filled ? *filled : load_unit(unit_pointer(source, at.offset, type), type,
                                                          unit_alignment(load, record_type, at))});
                     }
                     for (const auto& [at, value] : values)
@@ -779,7 +794,7 @@ private:
                           [&](ValueId from_pass, ValueId to_pass) {
                     std::vector<ValueId> values;
                     for (std::uint64_t step = 0; step < pass_units; ++step) {
-                        values.push_back(load_unit(
+                        values.push_back(filled ? *filled : load_unit(
                             step == 0 ? from_pass : indexed(from_pass, constant(step)), type, from));
                     }
                     for (std::uint64_t step = 0; step < pass_units; ++step) {
@@ -799,7 +814,7 @@ private:
                 for (std::uint64_t step = 0; step < pass_units; ++step) {
                     const auto index = step == 0
                         ? first : binary(BinaryOperation::Add, uptr_, first, constant(step));
-                    values.push_back(load_unit(indexed(source_run, index), type, from));
+                    values.push_back(filled ? *filled : load_unit(indexed(source_run, index), type, from));
                 }
                 for (std::uint64_t step = 0; step < pass_units; ++step) {
                     const auto index = step == 0
@@ -810,6 +825,134 @@ private:
             // The units no whole pass takes are last in the run.
             straight(passes * pass_units, rest);
         }
+    }
+
+    ValueId broadcast_byte(ValueId byte, const MemoryUnit& unit) {
+        const auto type = memory_unit_type(module_, unit);
+        const auto scalar = unit.vector ? *module_.type(type).element : type;
+        const auto bytes = unit.vector ? 8U : unit.bytes;
+        ManagedValue cast;
+        cast.kind = ValueKind::Cast;
+        cast.type = scalar;
+        cast.cast = bytes == 1 ? CastOperation::Reinterpret : CastOperation::ZeroExtend;
+        cast.operands = {byte};
+        auto result = add(std::move(cast));
+        if (bytes > 1) {
+            std::uint64_t repeated = 0;
+            for (unsigned at = 0; at < bytes; ++at) repeated |= std::uint64_t{1} << (8 * at);
+            result = binary(BinaryOperation::Multiply, scalar, result, constant(scalar, repeated));
+        }
+        if (unit.vector) {
+            ManagedValue splat;
+            splat.kind = ValueKind::Splat;
+            splat.type = type;
+            splat.operands = {result};
+            result = add(std::move(splat));
+        }
+        return result;
+    }
+
+    template<class Body>
+    void runtime_loop(ValueId count, const Body& body) {
+        const auto head = block_;
+        const auto start = constant(0);
+        const auto nonzero = binary(BinaryOperation::NotEqual, *module_.builtin(BuiltinType::Bool), count, start);
+        const auto after = split();
+        const auto repeat = new_block();
+        current_ = std::move(function_.blocks[head.value].values);
+        terminate(TerminatorKind::ConditionalBranch, nonzero, {repeat, after});
+        open(repeat);
+        ManagedValue phi;
+        phi.kind = ValueKind::Phi;
+        phi.type = uptr_;
+        phi.incoming = {{head, start}};
+        const auto index = add(std::move(phi));
+        body(index);
+        const auto next = binary(BinaryOperation::Add, uptr_, index, constant(1));
+        const auto more = binary(BinaryOperation::NotEqual, *module_.builtin(BuiltinType::Bool), next, count);
+        function_.values[index.value].incoming.push_back({repeat, next});
+        terminate(TerminatorKind::ConditionalBranch, more, {repeat, after});
+        open(after);
+    }
+
+    unsigned pointee_alignment(ValueId pointer) const {
+        const auto& type = module_.type(function_.values[pointer.value].type);
+        return static_cast<unsigned>(hir::layout_alignment(module_, *type.pointee, target_).value_or(1));
+    }
+
+    void expand_memory(const ManagedValue& value, const ManagedBlock& block, std::size_t position) {
+        const bool set = value.intrinsic == IntrinsicOperation::Memset;
+        const auto destination_alignment = pointee_alignment(value.operands[0]);
+        const auto source_alignment = set ? destination_alignment : pointee_alignment(value.operands[1]);
+        const auto bytes_pointer = [&](ValueId pointer_value) {
+            return reinterpret(pointer_value, pointer(byte_, function_.values[pointer_value.value].type));
+        };
+        const auto destination = bytes_pointer(value.operands[0]);
+        const auto source = set ? destination : bytes_pointer(value.operands[1]);
+        const auto count = value.operands[2];
+        const auto fill = set ? std::optional(value.operands[1]) : std::nullopt;
+        const auto amount = function_.values[count.value];
+        const auto direction = [&](bool descending) {
+            if (amount.kind == ValueKind::ConstantInteger) {
+                Copy copy;
+                ManagedValue access;
+                access.kind = ValueKind::PointerLoad;
+                access.type = byte_;
+                access.operands = {value.operands[1]};
+                const AccessAnalysis analysis(function_, module_, target_);
+                const auto memory = set ? std::nullopt : analysis.access(access);
+                copy.units = memory && memory->address.base == MemoryAddress::Base::Slot
+                    ? source_units(block, position, *memory, amount.integer, source_alignment,
+                                   destination_alignment, analysis)
+                    : plan_memory_units(amount.integer, set ? std::nullopt : std::optional(source_alignment),
+                                        destination_alignment, subtarget_, options_);
+                copy.large = true;
+                ManagedValue load;
+                load.type = byte_;
+                load.memory_alignment = source_alignment;
+                ManagedValue store;
+                store.memory_alignment = destination_alignment;
+                move_units(copy, load, source, store, destination, descending, fill);
+                return;
+            }
+            auto width = std::bit_floor(std::min({source_alignment, destination_alignment,
+                                                 std::max(1U, subtarget_.integer_register_bits() / 8U)}));
+            while (width > 1 &&
+                (!subtarget_.memory_access_instructions(options_, {width, destination_alignment, true, false}) ||
+                 (!set && !subtarget_.memory_access_instructions(options_, {width, source_alignment, false, false}))))
+                width /= 2;
+            const auto shift = constant(static_cast<unsigned>(std::countr_zero(width)));
+            const auto whole = width == 1 ? count : binary(BinaryOperation::ShiftRightLogical, uptr_, count, shift);
+            const auto tail = width == 1 ? constant(0) : binary(BinaryOperation::BitAnd, uptr_, count, constant(width - 1));
+            const auto boundary = width == 1 ? count : binary(BinaryOperation::ShiftLeft, uptr_, whole, shift);
+            const auto units = [&](bool remainder) {
+                const auto size = remainder ? 1U : width;
+                const MemoryUnit unit{0, size, false};
+                const auto type = memory_unit_type(module_, unit);
+                const auto filled = fill ? std::optional(broadcast_byte(*fill, unit)) : std::nullopt;
+                const auto passes = remainder ? tail : whole;
+                runtime_loop(passes, [&](ValueId index) {
+                    if (descending)
+                        index = binary(BinaryOperation::Subtract, uptr_,
+                            binary(BinaryOperation::Subtract, uptr_, passes, constant(1)), index);
+                    auto offset = size == 1 ? index : binary(BinaryOperation::ShiftLeft, uptr_, index, shift);
+                    if (remainder) offset = binary(BinaryOperation::Add, uptr_, boundary, offset);
+                    const auto address = [&](ValueId base) {
+                        return reinterpret(indexed(base, offset), pointer(type, function_.values[base.value].type));
+                    };
+                    const auto data = filled ? *filled : load_unit(address(source), type, 0);
+                    store_unit(address(destination), data, 0);
+                });
+            };
+            if (descending && width > 1) units(true);
+            units(false);
+            if (!descending && width > 1) units(true);
+        };
+        if (value.intrinsic == IntrinsicOperation::Memmove) {
+            const auto upward = binary(BinaryOperation::UnsignedLessEqual, *module_.builtin(BuiltinType::Bool),
+                                       reinterpret(destination, uptr_), reinterpret(source, uptr_));
+            choose(upward, [&] { direction(false); }, [&] { direction(true); });
+        } else direction(false);
     }
 
     void expand_load(const ManagedValue& value, const Copy& copy) {
@@ -854,11 +997,18 @@ private:
         const auto count = static_cast<std::uint32_t>(function_.blocks.size());
         for (std::uint32_t index = 0; index < count; ++index) {
             open(BlockId{index});
-            const auto original = function_.blocks[index].values;
-            for (const auto id : original) {
+            const auto original_block = function_.blocks[index];
+            const auto& original = original_block.values;
+            for (std::size_t position = 0; position < original.size(); ++position) {
+                const auto id = original[position];
                 const auto value = function_.values[id.value];
                 location_ = value.location;
                 inline_site_ = value.inline_site;
+                if (memory_operation(value)) {
+                    expand_memory(value, original_block, position);
+                    finish(value);
+                    continue;
+                }
                 if (casts_.contains(id.value)) continue;
                 if (const auto found = loads_.find(id.value); found != loads_.end()) {
                     if (copies_[found->second].strategy == Strategy::Gather)
@@ -1432,6 +1582,11 @@ private:
 };
 
 } // namespace
+
+bool expand_memory_intrinsics(ManagedFunction& function, hir::Module& module,
+                              const Subtarget& subtarget, const CompilerOptions& options) {
+    return AggregateCopyExpansion(function, module, subtarget, options).run_memory();
+}
 
 bool copy_records_by_units(ManagedFunction& function, hir::Module& module,
                            const Subtarget& subtarget, const CompilerOptions& options) {

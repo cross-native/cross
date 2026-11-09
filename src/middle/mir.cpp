@@ -36,6 +36,9 @@
 namespace cross::mir {
 namespace {
 
+bool fold_constants(ManagedFunction& function, const hir::Module& module,
+                    const floating::Environment& environment, floating::NanEncoding encoding);
+
 unsigned type_bits(const hir::Module& module, hir::TypeId id) {
     const auto& type = module.type(id);
     if (type.kind == hir::Type::Kind::Pointer) return module.address_bits;
@@ -537,7 +540,8 @@ bool eligible_expression(const Expr& expression) {
             return true;
         }
         if (floating_intrinsic(expression) != FloatingIntrinsic::None ||
-            bit_intrinsic(expression) != BitIntrinsic::None) {
+            bit_intrinsic(expression) != BitIntrinsic::None ||
+            memory_intrinsic(expression) != MemoryIntrinsic::None) {
             return std::all_of(expression.arguments.begin(),
                                expression.arguments.end(),
                                [](const auto& argument) {
@@ -3899,6 +3903,8 @@ private:
                 const auto type = infer_type(*expression.arguments.front());
                 return type ? std::optional(hir_.unqualified(*type)) : std::nullopt;
             }
+            if (memory_intrinsic(expression) != MemoryIntrinsic::None)
+                return expression.arguments.empty() ? std::nullopt : infer_type(*expression.arguments.front());
             if (const auto operation = bit_intrinsic(expression);
                 operation != BitIntrinsic::None) {
                 if (bit_count_intrinsic(operation)) return hir_.builtin(BuiltinType::U32);
@@ -6654,6 +6660,25 @@ private:
                 : operation == FloatingIntrinsic::Fmin ? IntrinsicOperation::Fmin
                                                         : IntrinsicOperation::Fmax;
             intrinsic.operands = std::move(operands);
+            co_return result;
+        }
+        if (const auto operation = memory_intrinsic(expression); operation != MemoryIntrinsic::None) {
+            if (expression.arguments.size() != 3) co_return std::nullopt;
+            std::vector<ValueId> operands;
+            for (const auto& argument : expression.arguments) {
+                auto value = co_await lower_expression_async(*argument);
+                if (!value) co_return std::nullopt;
+                operands.push_back(*value);
+            }
+            if (operation == MemoryIntrinsic::Set)
+                operands[1] = cast(operands[1], *hir_.builtin(BuiltinType::U8), expression.location);
+            operands[2] = cast(operands[2], *hir_.builtin(BuiltinType::Uptr), expression.location);
+            const auto result = operands[0];
+            const auto id = add_effectful(ValueKind::Intrinsic, *hir_.builtin(BuiltinType::Void), expression.location);
+            auto& value = current_.values[id.value];
+            value.intrinsic = operation == MemoryIntrinsic::Copy ? IntrinsicOperation::Memcpy
+                : operation == MemoryIntrinsic::Move ? IntrinsicOperation::Memmove : IntrinsicOperation::Memset;
+            value.operands = std::move(operands);
             co_return result;
         }
         if (const auto operation = bit_intrinsic(expression);
@@ -9570,8 +9595,16 @@ ManagedModule lower_managed(hir::Module& hir_module,
                             Diagnostics& diagnostics) {
     auto module = ManagedLowerer(
         hir_module, subtarget, options, diagnostics).run();
-    for (auto& function : module.functions)
+    for (auto& function : module.functions) {
+        if (std::any_of(function.values.begin(), function.values.end(), [](const ManagedValue& value) {
+                return value.kind == ValueKind::Intrinsic &&
+                    (value.intrinsic == IntrinsicOperation::Memcpy ||
+                     value.intrinsic == IntrinsicOperation::Memmove || value.intrinsic == IntrinsicOperation::Memset);
+            }))
+            (void)fold_constants(function, hir_module, options.floating_environment, subtarget.nan_encoding());
+        (void)expand_memory_intrinsics(function, hir_module, subtarget, options);
         narrow_indirect_branches(function, hir_module);
+    }
     if (options.debug_info && options.debug_info->variables) {
         for (auto& function : module.functions) describe_debug_variables(function, hir_module);
     }

@@ -155,6 +155,9 @@ struct MemoryUnit {
 
 // Copies the records that only stores consume as units, without the
 // temporary that holds a record value (-ftree-sra).
+bool expand_memory_intrinsics(ManagedFunction& function, hir::Module& module,
+                              const Subtarget& subtarget, const CompilerOptions& options);
+
 bool copy_records_by_units(ManagedFunction& function, hir::Module& module,
                            const Subtarget& subtarget, const CompilerOptions& options);
 

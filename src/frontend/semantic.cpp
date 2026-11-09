@@ -1621,6 +1621,8 @@ TypePtr translation_intrinsic_type(const Expr& expression, bool procedural, Type
         return builtin_type(BuiltinType::Uptr);
     case ControlIntrinsic::None: break;
     }
+    if (memory_intrinsic(expression) != MemoryIntrinsic::None)
+        return expression.arguments.empty() ? TypePtr{} : atomic_value_type(type_of(*expression.arguments.front()));
     if (floating_intrinsic(expression) != FloatingIntrinsic::None)
         return expression.arguments.empty() ? TypePtr{} : type_of(*expression.arguments.front());
     if (const auto operation = bit_intrinsic(expression); operation != BitIntrinsic::None) {
@@ -6831,6 +6833,43 @@ std::optional<SourceExpressionIssue> source_bit_intrinsic_error(
     return std::nullopt;
 }
 
+template<class TypeOf>
+std::optional<SourceExpressionIssue> source_memory_intrinsic_error(
+    const Expr& call, const TypeOf& type_of) {
+    const auto operation = memory_intrinsic(call);
+    if (operation == MemoryIntrinsic::None) return std::nullopt;
+    const auto& name = call.left->text;
+    if (call.arguments.size() != 3)
+        return SourceExpressionIssue{call.location, name + " requires three arguments"};
+    for (unsigned index = 0; index < 3; ++index) {
+        const auto& argument = *call.arguments[index];
+        const auto type = type_of(argument, true);
+        if (!type || type->kind == Type::Kind::Generic) continue;
+        if (index == 2 || (index == 1 && operation == MemoryIntrinsic::Set)) {
+            if (!is_integer(type) && !is_floating(type))
+                return SourceExpressionIssue{argument.location, name + " requires an arithmetic " +
+                    (index == 2 ? "count" : "value")};
+            continue;
+        }
+        if (type->kind != Type::Kind::Pointer || !type->pointee ||
+            type->pointee->kind == Type::Kind::Function)
+            return SourceExpressionIssue{argument.location, name + " requires object pointers"};
+        auto pointee = type->pointee;
+        if (index == 0 && pointee->is_const)
+            return SourceExpressionIssue{argument.location, name + " destination is const"};
+        // Array qualification applies to its elements.
+        while (pointee) {
+            if (pointee->is_volatile || pointee->is_atomic)
+                return SourceExpressionIssue{argument.location,
+                    name + " does not accept volatile or atomic pointees"};
+            if (index == 0 && pointee->is_const)
+                return SourceExpressionIssue{argument.location, name + " destination is const"};
+            pointee = pointee->kind == Type::Kind::Array ? pointee->element : nullptr;
+        }
+    }
+    return std::nullopt;
+}
+
 // Portable source constraints do not execute an atomic access or ask a target
 // to select its lock-free sequence. Pointer representation/address-space
 // lowering stays with the ordinary resolved-model conversion path.
@@ -7471,6 +7510,12 @@ private:
         }
         if (floating_intrinsic(node) != FloatingIntrinsic::None) {
             if (const auto issue = source_floating_intrinsic_error(node,
+                    [&](const Expr& operand, bool decay) { return type(operand, decay); }))
+                error(issue->location, issue->message);
+            co_return;
+        }
+        if (memory_intrinsic(node) != MemoryIntrinsic::None) {
+            if (const auto issue = source_memory_intrinsic_error(node,
                     [&](const Expr& operand, bool decay) { return type(operand, decay); }))
                 error(issue->location, issue->message);
             co_return;
@@ -11119,6 +11164,11 @@ private:
             fail(issue->location, issue->message);
             co_return false;
         }
+        if (const auto issue = source_memory_intrinsic_error(node,
+                [&](const Expr& operand, bool decay) { return expression_type(operand, decay); })) {
+            fail(issue->location, issue->message);
+            co_return false;
+        }
         if (!(co_await validate_atomic_intrinsic_async(node))) co_return false;
         if (!(co_await validate_patch_constraints_async(node, patch_operand))) co_return false;
         if (source_instruction_call(node)) {
@@ -11267,6 +11317,7 @@ private:
         }
         if (control_intrinsic(node) != ControlIntrinsic::None || atomic_builtin(node) != AtomicBuiltin::None ||
             floating_intrinsic(node) != FloatingIntrinsic::None || bit_intrinsic(node) != BitIntrinsic::None ||
+            memory_intrinsic(node) != MemoryIntrinsic::None ||
             patch_intrinsic(node) || source_instruction_call(node))
             co_return co_await validate_unevaluated_constraints_async(node, true, {}, false, use);
         if (node.kind == Expr::Kind::Call) {
@@ -15412,6 +15463,97 @@ private:
         return true;
     }
 
+    EvaluationTask<std::optional<EvalValue>> memory_intrinsic_async(const Expr& expression) {
+        if (const auto issue = source_memory_intrinsic_error(expression,
+                [&](const Expr& operand, bool decay) { return expression_type(operand, decay); })) {
+            fail(issue->location, issue->message);
+            co_return std::nullopt;
+        }
+        std::vector<EvalValue> arguments;
+        for (const auto& argument : expression.arguments) {
+            auto value = co_await expression_async(*argument);
+            if (!value) co_return std::nullopt;
+            arguments.push_back(std::move(*value));
+        }
+        const auto location = expression.location;
+        const auto operation = memory_intrinsic(expression);
+        auto count = co_await convert_async(arguments[2], builtin_type(BuiltinType::Uptr), location);
+        if (!count) co_return std::nullopt;
+        std::optional<EvalValue> fill;
+        if (operation == MemoryIntrinsic::Set) {
+            fill = co_await convert_async(arguments[1], builtin_type(BuiltinType::U8), location);
+            if (!fill) co_return std::nullopt;
+        }
+        if (count->integer == UInt128{}) co_return arguments[0];
+        if (count->integer.high || count->integer.low > std::numeric_limits<std::size_t>::max()) {
+            fail(location, "memory intrinsic count exceeds translation-time storage");
+            co_return std::nullopt;
+        }
+        const auto size = static_cast<std::size_t>(count->integer.low);
+        if (!step(location, size) || !charge_meta_bytes(size, location)) co_return std::nullopt;
+        for (unsigned index = 0; index < (fill ? 1U : 2U); ++index) {
+            auto& value = arguments[index];
+            if (!value.meta_pointer) {
+                if (value.string) {
+                    EvalMetaPointer pointer;
+                    pointer.immutable = value.string;
+                    pointer.view_length = value.string->size();
+                    pointer.position = value.offset;
+                    value.meta_pointer = std::move(pointer);
+                } else if (auto view = co_await constant_pointer_async(value, location)) {
+                    value = std::move(*view);
+                }
+            }
+            if (!value.meta_pointer) {
+                fail(location, "memory intrinsic cannot access these bytes during translation-time evaluation");
+                co_return std::nullopt;
+            }
+            if (!live_meta_pointer(value, location) ||
+                (index == 0 && !meta_write_target(value, location))) co_return std::nullopt;
+            auto& pointer = *value.meta_pointer;
+            if (pointer.position > pointer.view_length || size > pointer.view_length - pointer.position) {
+                fail(location, "memory intrinsic range is outside its translation-time object");
+                co_return std::nullopt;
+            }
+            const auto pointee = value.type->pointee;
+            const auto alignment = pointee->kind == Type::Kind::Builtin && pointee->builtin == BuiltinType::Void
+                ? std::optional<std::size_t>(1) : co_await meta_object_alignment_async(pointee);
+            if (!alignment || (pointer.view_offset + pointer.position) % *alignment != 0) {
+                fail(location, "misaligned memory intrinsic pointer during translation-time evaluation");
+                co_return std::nullopt;
+            }
+            value.type = pointer_type(builtin_type(BuiltinType::U8, index != 0));
+            pointer.access_alignment = 1;
+        }
+        if (operation == MemoryIntrinsic::Copy) {
+            const auto& to = *arguments[0].meta_pointer;
+            const auto& from = *arguments[1].meta_pointer;
+            const auto start = to.view_offset + to.position;
+            const auto source_start = from.view_offset + from.position;
+            if (to.mutable_buffer && to.mutable_buffer == from.mutable_buffer &&
+                start < source_start + size && source_start < start + size) {
+                fail(location, "$::memcpy ranges overlap during translation-time evaluation");
+                co_return std::nullopt;
+            }
+        }
+        std::string bytes(size, fill ? static_cast<char>(fill->integer.low) : 0);
+        if (!fill) {
+            auto source = arguments[1];
+            for (std::size_t at = 0; at < size; ++at, ++source.meta_pointer->position) {
+                auto byte = co_await read_meta_pointer_async(source, location);
+                if (!byte) co_return std::nullopt;
+                bytes[at] = static_cast<char>(byte->integer.low);
+            }
+        }
+        auto destination = arguments[0];
+        for (std::size_t at = 0; at < size; ++at, ++destination.meta_pointer->position)
+            if (!(co_await store_meta_pointer_async(destination,
+                    EvalValue{UInt128{static_cast<unsigned char>(bytes[at])}, builtin_type(BuiltinType::U8)},
+                    location))) co_return std::nullopt;
+        arguments[0].type = expression_type(*expression.arguments[0]);
+        co_return arguments[0];
+    }
+
     EvaluationTask<std::optional<EvalValue>> store_meta_pointer_async(std::optional<EvalValue> pointer,
                                                 std::optional<EvalValue> source,
                                                 SourceLocation location) {
@@ -15925,6 +16067,8 @@ private:
             if (!floating_environment_permits(raised, nullptr, expression.location)) co_return std::nullopt;
             co_return EvalValue{result, builtin_type(operands.front().type->builtin)};
         }
+        if (memory_intrinsic(name) != MemoryIntrinsic::None)
+            co_return co_await memory_intrinsic_async(expression);
         if (const auto operation = bit_intrinsic(name); operation != BitIntrinsic::None) {
             if (const auto issue = source_bit_intrinsic_error(expression,
                     [&](const Expr& operand, bool decay) { return expression_type(operand, decay); })) {

@@ -1218,6 +1218,11 @@ private:
         }
         if (value.kind == ValueKind::Intrinsic) {
             switch (value.intrinsic) {
+            case mir::IntrinsicOperation::Memcpy:
+            case mir::IntrinsicOperation::Memmove:
+            case mir::IntrinsicOperation::Memset:
+                diagnostics_.error(value.location, "memory intrinsic was not expanded");
+                break;
             case mir::IntrinsicOperation::Expect: {
                 const auto source = value.operands.front();
                 const auto type = ir_type(hir_, value.type);

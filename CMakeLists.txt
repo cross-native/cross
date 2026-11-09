@@ -7932,6 +7932,78 @@ if(BUILD_TESTING)
             -P "${CMAKE_SOURCE_DIR}/test/language/semantics/floating_intrinsics_errors.cmake")
     set_tests_properties(cross_floating_intrinsic_errors PROPERTIES
         LABELS "check.compile;diagnostics;arch.x86_64;arch.mips;feature.floating;feature.intrinsics")
+    # Memory intrinsics: all byte counts through 70 and every pair of
+    # pointer alignments, constant and variable, including overlapping moves.
+    set(memory_source ${CMAKE_SOURCE_DIR}/test/language/semantics/memory_intrinsics.x)
+    set(memory_scripts ${CMAKE_SOURCE_DIR}/test/language/semantics)
+    foreach(level O0 O2 Os)
+        foreach(counts variable constant)
+            set(memory_flags "-${level};-fno-eval-calls")
+            if(counts STREQUAL constant)
+                list(APPEND memory_flags -DCONSTANT_COUNTS)
+            endif()
+            set(memory_labels "feature.intrinsics;feature.memory;feature.evaluation;backend.native;check.runtime;opt.${level}")
+            set(memory_case ${counts}_${level})
+            add_test(NAME cross_memory_intrinsics_x86_64_${memory_case}
+                COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                    -DHOST_CXX=${CMAKE_CXX_COMPILER} -DSOURCE=${memory_source}
+                    -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/memory-x86_64-${memory_case}
+                    -DENTRY=test_entry -DEXPECTED=0 "-DCC_FLAGS=${memory_flags}"
+                    -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+            set_tests_properties(cross_memory_intrinsics_x86_64_${memory_case} PROPERTIES
+                LABELS "${memory_labels};arch.x86_64")
+            string(REPLACE ";" " " memory_space_flags "${memory_flags}")
+            add_test(NAME cross_memory_intrinsics_aarch64_${memory_case}
+                COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                    -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>
+                    -DSOURCE=${memory_source} -DOPT_LEVEL=-${level} "-DFLAGS=${memory_space_flags}"
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/memory-aarch64-${memory_case}
+                    -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+            set_tests_properties(cross_memory_intrinsics_aarch64_${memory_case} PROPERTIES
+                LABELS "${memory_labels};arch.aarch64;endian.little" SKIP_REGULAR_EXPRESSION "skipping")
+            foreach(cpu vr4300 r3000)
+                foreach(endian b l)
+                    set(memory_mips ${cpu}_${endian}_${memory_case})
+                    add_test(NAME cross_memory_intrinsics_${memory_mips}
+                        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                            -DSOURCE=${memory_source} -DSTARTUP=${memory_scripts}/memory_intrinsics_start.s
+                            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/memory-${memory_mips}
+                            -DEXPECTED=P "-DCC_FLAGS=${memory_flags}" -DMIPS_CPUS=${cpu} -DMIPS_ENDIANS=${endian}
+                            -DMIPS_SINGLE_CASE=ON -DRUNTIME_TIMEOUT=120
+                            -P "${memory_scripts}/mips.cmake")
+                    set_tests_properties(cross_memory_intrinsics_${memory_mips} PROPERTIES
+                        LABELS "${memory_labels};arch.mips;profile.o32;isa.${cpu};endian.${endian}"
+                        SKIP_REGULAR_EXPRESSION "skipping MIPS")
+                endforeach()
+            endforeach()
+            foreach(endian big little)
+                set(memory_n64 n64_${endian}_${memory_case})
+                add_test(NAME cross_memory_intrinsics_${memory_n64}
+                    COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${memory_source}
+                        -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_n64_entry_start.s
+                        -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld
+                        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/memory-${memory_n64}
+                        -DN64_ENDIAN=${endian} "-DEXTRA_FLAGS=${memory_space_flags}" -DRUNTIME_TIMEOUT=120
+                        -P "${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake")
+                set_tests_properties(cross_memory_intrinsics_${memory_n64} PROPERTIES
+                    LABELS "${memory_labels};arch.mips;profile.n64;endian.${endian}"
+                    SKIP_REGULAR_EXPRESSION "skipping MIPS")
+            endforeach()
+        endforeach()
+    endforeach()
+    add_test(NAME cross_memory_intrinsics_errors COMMAND "${CMAKE_COMMAND}"
+        -DCC=$<TARGET_FILE:cross_cc> -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/memory-errors
+        -P "${memory_scripts}/memory_intrinsics_errors.cmake")
+    set_tests_properties(cross_memory_intrinsics_errors PROPERTIES
+        LABELS "check.compile;diagnostics;feature.intrinsics;feature.memory;feature.evaluation;arch.x86_64;arch.aarch64;arch.mips")
+    add_test(NAME cross_memory_intrinsics_codegen COMMAND "${CMAKE_COMMAND}"
+        -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${memory_scripts}/memory_intrinsics_codegen.x
+        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/memory-codegen
+        -P "${memory_scripts}/memory_intrinsics_codegen.cmake")
+    set_tests_properties(cross_memory_intrinsics_codegen PROPERTIES
+        LABELS "check.compile;feature.intrinsics;feature.memory;feature.optimization;arch.x86_64;arch.aarch64;arch.mips")
+
     # Bit intrinsics at run time and in evaluation: x86-64 with and without
     # LZCNT, TZCNT, and POPCNT, with no bit instructions at all, and through
     # LLVM IR; MIPS I, III, MIPS32, MIPS32 without CLZ, and n64.

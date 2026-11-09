@@ -505,6 +505,21 @@ $::static_assert($::rotl(0x81u8, -1) == 0xc0u8, "a negative count rotates right"
 $::static_assert($::bswap(0x1234u16) == 0x3412u16, "bytes in reverse order");
 ```
 
+- `$::memcpy(destination, source, count)`, `$::memmove(destination, source,
+  count)`, and `$::memset(destination, value, count)` copy or fill bytes and
+  return the destination pointer with its type. `memmove` allows overlap;
+  `memcpy` requires nonoverlapping ranges. `memset` converts its value to `u8`,
+  and each converts its count to `uptr`. Object pointers, including `void *`,
+  are accepted; const destinations and volatile or atomic pointees are errors.
+  Zero counts access no memory. They compile to inline loads, stores, and
+  loops, and also evaluate at translation time when their bytes are accessible.
+
+```x
+void initialize_bytes(in void *storage, in uptr size) {
+    $::memset(storage, 0, size);
+}
+```
+
 ## Namespaces
 
 ```x
