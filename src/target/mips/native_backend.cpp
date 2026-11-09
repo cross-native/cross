@@ -19572,6 +19572,17 @@ private:
             piece, source.mode.bits,
             subtarget_.target().data_layout.byte_order);
         const auto assigned = assigned_fpr(function, source);
+        // A whole value in a register piece moves there directly: MFC1
+        // sign-extends a word, and DMFC1 fills the register.
+        if (assigned && !doubleword_transfer(source) && shift == 0 &&
+            piece.location.kind == LocationKind::Register &&
+            (!subtarget_.has_feature(Feature::Mips3) ||
+             piece.extension == AbiExtensionKind::None || piece.carrier_bits >= 64 ||
+             (piece.extension == AbiExtensionKind::Sign && source.mode.bits == 32 &&
+              piece.carrier_bits == 32))) {
+            move_fpr_to_gpr(*assigned, piece.location.reg, source.mode.bits);
+            return;
+        }
         if (assigned && !doubleword_transfer(source)) {
             move_fpr_to_gpr(*assigned, "at", source.mode.bits);
         } else if (doubleword_transfer(source)) {

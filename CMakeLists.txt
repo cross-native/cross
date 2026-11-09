@@ -8510,6 +8510,29 @@ if(BUILD_TESTING)
                 SKIP_REGULAR_EXPRESSION "skipping MIPS")
         endforeach()
     endforeach()
+    # Floating arguments that o32 passes in integer registers, at runtime
+    # on R3000 and VR4300 in both byte orders, and their direct transfers.
+    add_test(NAME cross_mips_float_gpr_arguments_codegen
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/float_gpr_arguments.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-float-gpr-arguments
+                -P "${CMAKE_SOURCE_DIR}/test/target/mips/float_gpr_arguments.cmake")
+    set_tests_properties(cross_mips_float_gpr_arguments_codegen PROPERTIES
+        LABELS "check.compile;arch.mips;backend.native;feature.abi;feature.calls;feature.floating;profile.o32;isa.vr4300;isa.r3000;opt.O2")
+    foreach(level O0 O2)
+        add_test(NAME cross_mips_float_gpr_arguments_runtime_${level}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/float_gpr_arguments.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-float-gpr-arguments-${level}
+                -DEXPECTED=P "-DCC_FLAGS=-${level};-fno-eval-calls"
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_mips_float_gpr_arguments_runtime_${level} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.abi;feature.calls;feature.floating;profile.o32;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${level}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
     # Locals aligned beyond the stack: rounded addresses of their own on
     # MIPS (o32 on R3000 and VR4300 and n64, each in both byte orders, with
     # and without a frame pointer) and AArch64, and a realigned frame on
