@@ -19550,10 +19550,23 @@ private:
             load_integer_memory("at", memory(offset), source.mode.bits,
                                 false);
         }
-        if (!doubleword_transfer(source) && shift != 0) {
-            instruction("dsrl", "$at,$at," + std::to_string(shift));
+        // Words from 32-bit operations (mfc1, mfhc1, lw, srl) are already
+        // sign-extended; one arithmetic shift takes the high word of a
+        // doubleword image.
+        const bool image =
+            !doubleword_transfer(source) && source.mode.bits > 32;
+        const bool signed_word = piece.extension == AbiExtensionKind::Sign &&
+                                 piece.carrier_bits == 32;
+        if (image && shift == 32 && signed_word) {
+            instruction("dsra32", "$at,$at,0");
+        } else {
+            if (!doubleword_transfer(source) && shift != 0) {
+                instruction("dsrl", "$at,$at," + std::to_string(shift));
+            }
+            if (image || !signed_word) {
+                apply_abi_register_extension("at", piece);
+            }
         }
-        apply_abi_register_extension("at", piece);
         if (piece.location.kind == LocationKind::Register) {
             instruction("move", reg_name(piece.location.reg) + ",$at");
         } else {
@@ -19565,7 +19578,9 @@ private:
         }
     }
 
-    bool place_split_integer_registers(
+    // A 64-bit value in two sign-extended word pieces, from its GPR or,
+    // for a floating value, through $at from its FPR.
+    bool place_split_word_registers(
         const machine::Function& function, machine::Register source,
         const std::vector<ValuePiece>& pieces, unsigned value_bits,
         bool fill_return_delay = false) {
@@ -19587,10 +19602,16 @@ private:
             if (offset == 0) low = &piece;
             if (offset == 32) high = &piece;
         }
-        const auto assigned = assigned_gpr(function, source);
-        if (!low || !high || !assigned ||
+        auto assigned = assigned_gpr(function, source);
+        const auto floating =
+            assigned ? std::nullopt : assigned_fpr(function, source);
+        if (!low || !high || (!assigned && !floating) ||
             low->location.reg == high->location.reg) {
             return false;
+        }
+        if (floating) {
+            move_fpr_to_gpr(*floating, "at", 64);
+            assigned = "at";
         }
 
         const auto place_low = [&] {
@@ -19598,10 +19619,8 @@ private:
                                    reg_name(*assigned) + ",0");
         };
         const auto place_high = [&] {
-            instruction("dsrl32", reg_name(high->location.reg) + "," +
+            instruction("dsra32", reg_name(high->location.reg) + "," +
                                       reg_name(*assigned) + ",0");
-            instruction("sll", reg_name(high->location.reg) + "," +
-                                   reg_name(high->location.reg) + ",0");
         };
         if (fill_return_delay) {
             if (*assigned == low->location.reg ||
@@ -20502,9 +20521,9 @@ private:
                                          subtarget_)) {
                 continue;
             }
-            if (floating || !place_split_integer_registers(
-                                function, source, assignment.pieces,
-                                argument_bits)) {
+            if (!place_split_word_registers(function, source,
+                                            assignment.pieces,
+                                            argument_bits)) {
                 for (const auto& piece : assignment.pieces) {
                     if (floating) {
                         place_floating_piece(function, source, piece,
@@ -21482,10 +21501,9 @@ private:
                                    result.pieces.front().location.reg,
                                    value.location);
                     } else if (
-                        !is_floating(hir_, entity.result_type) &&
                         value.result_extension ==
                             machine::ExtensionKind::None &&
-                        place_split_integer_registers(
+                        place_split_word_registers(
                             function, source, result.pieces,
                             type_bits(hir_, entity.result_type),
                             direct_return() || !fallthrough_epilogue)) {

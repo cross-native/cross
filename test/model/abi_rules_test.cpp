@@ -278,10 +278,10 @@ bool validate_shipped_abis() {
         !o32_soft_f64_result ||
         !register_is(o32_soft_f64_result, 0, "v0") ||
         !extension_is(o32_soft_f64_result, 0,
-                      AbiExtensionKind::None) ||
+                      AbiExtensionKind::Sign) ||
         !register_is(o32_soft_f64_result, 1, "v1") ||
         !extension_is(o32_soft_f64_result, 1,
-                      AbiExtensionKind::None)) {
+                      AbiExtensionKind::Sign)) {
         return false;
     }
 

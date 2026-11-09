@@ -618,7 +618,8 @@ In an `"integer"`-class bank, a
 `"sign"`, which fills the register bits above `carrier_bits` by zero- or
 sign-extending the carrier; the default `"none"` leaves them undefined.
 Extension belongs to the transfer, not to the source type: the shipped
-`o32` entry sign-extends every 32-bit integer, signed or not, which matters
+`o32` entry sign-extends every 32-bit integer, signed or not, and every
+word of a floating value that it passes in integer registers, which matters
 on 64-bit CPUs. Stack pieces and the copies made by a `variadic_shadow` are
 not extended, and a `"flatten"` rule does not extend fields; use `"direct"`
 or `"coerce"` for an aggregate that needs extension.

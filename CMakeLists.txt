@@ -2523,6 +2523,21 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.mips;backend.native;feature.abi;feature.records;profile.o32;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${level}"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endforeach()
+    # o32 floating values in integer registers arrive as sign-extended words
+    # on 64-bit CPUs; the startup checks the registers as it receives them.
+    foreach(level O0 O2)
+        set(name cross_mips_o32_floating_words_${level})
+        add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/o32_floating_words.x
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/target/mips/o32_floating_words_start.s
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-o32-floating-words-${level}
+            -DEXPECTED=1 "-DCC_FLAGS=-${level}"
+            -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(${name} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.abi;feature.floating;profile.o32;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${level}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
     # o32 integers narrower than a word travel extended by their type, in
     # both call directions against GCC.
     foreach(level O0 O2)

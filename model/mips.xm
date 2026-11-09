@@ -529,6 +529,7 @@ abi "o32" {
         min_bits = 32;
         max_bits = 32;
         unit_bits = 32;
+        extension = "sign";
         applies_to = ["arguments"];
     }
 
@@ -539,6 +540,7 @@ abi "o32" {
         min_bits = 33;
         max_bits = 128;
         unit_bits = 32;
+        extension = "sign";
         cursor_alignment = "value";
         applies_to = ["arguments"];
     }
@@ -550,6 +552,7 @@ abi "o32" {
         min_bits = 32;
         max_bits = 64;
         unit_bits = 32;
+        extension = "sign";
         applies_to = ["results"];
     }
 
