@@ -894,6 +894,44 @@ private:
         const auto amount = function_.values[count.value];
         const auto direction = [&](bool descending) {
             if (amount.kind == ValueKind::ConstantInteger) {
+                ManagedValue load;
+                load.type = byte_;
+                load.memory_alignment = source_alignment;
+                ManagedValue store;
+                store.memory_alignment = destination_alignment;
+                const auto widest = std::max(subtarget_.integer_register_bits() / 8U,
+                    preferred_vector_bits(subtarget_, options_, false, 64) / 8U);
+                if (amount.integer > static_cast<std::uint64_t>(straight_unit_limit(options_)) * widest) {
+                    // Plan one repeating group, rather than a range-sized list.
+                    const auto unit = plan_memory_units(widest,
+                        set ? std::nullopt : std::optional(source_alignment), destination_alignment,
+                        subtarget_, options_).front();
+                    const auto members = options_.optimize_for == OptimizationGoal::Size ||
+                        options_.optimize_for == OptimizationGoal::MinimumSize ? 1U : 4U;
+                    const auto span = static_cast<std::uint64_t>(unit.bytes) * members;
+                    const auto passes = amount.integer / span;
+                    const auto rest = amount.integer % span;
+                    Copy group;
+                    for (unsigned at = 0; at < members; ++at)
+                        group.units.push_back({static_cast<std::uint64_t>(at) * unit.bytes, unit.bytes, unit.vector});
+                    const auto tail = [&] {
+                        Copy copy;
+                        copy.units = plan_memory_units(rest,
+                            set ? std::nullopt : std::optional(source_alignment), destination_alignment,
+                            subtarget_, options_);
+                        const auto offset = constant(passes * span);
+                        move_units(copy, load, indexed(source, offset), store, indexed(destination, offset), descending, fill);
+                    };
+                    if (descending && rest) tail();
+                    loop(passes, [&](ValueId pass) {
+                        if (descending)
+                            pass = binary(BinaryOperation::Subtract, uptr_, constant(passes - 1), pass);
+                        const auto offset = binary(BinaryOperation::Multiply, uptr_, pass, constant(span));
+                        move_units(group, load, indexed(source, offset), store, indexed(destination, offset), descending, fill);
+                    });
+                    if (!descending && rest) tail();
+                    return;
+                }
                 Copy copy;
                 ManagedValue access;
                 access.kind = ValueKind::PointerLoad;
@@ -907,11 +945,6 @@ private:
                     : plan_memory_units(amount.integer, set ? std::nullopt : std::optional(source_alignment),
                                         destination_alignment, subtarget_, options_);
                 copy.large = true;
-                ManagedValue load;
-                load.type = byte_;
-                load.memory_alignment = source_alignment;
-                ManagedValue store;
-                store.memory_alignment = destination_alignment;
                 move_units(copy, load, source, store, destination, descending, fill);
                 return;
             }

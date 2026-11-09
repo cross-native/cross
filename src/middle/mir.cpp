@@ -9600,9 +9600,10 @@ ManagedModule lower_managed(hir::Module& hir_module,
                 return value.kind == ValueKind::Intrinsic &&
                     (value.intrinsic == IntrinsicOperation::Memcpy ||
                      value.intrinsic == IntrinsicOperation::Memmove || value.intrinsic == IntrinsicOperation::Memset);
-            }))
+            })) {
             (void)fold_constants(function, hir_module, options.floating_environment, subtarget.nan_encoding());
-        (void)expand_memory_intrinsics(function, hir_module, subtarget, options);
+            (void)expand_memory_intrinsics(function, hir_module, subtarget, options);
+        }
         narrow_indirect_branches(function, hir_module);
     }
     if (options.debug_info && options.debug_info->variables) {

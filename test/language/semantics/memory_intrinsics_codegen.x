@@ -23,3 +23,8 @@ global u32 eliminated(in u32 value) {
     $::memcpy(&local, &value, sizeof(local));
     return local;
 }
+
+// Counts need not fit the compiler's storage or describe a static object.
+global void enormous_copy(in u32 *to, in const u32 *from) { $::memcpy(to, from, 1073741824uptr); }
+global void enormous_move(in u32 *to, in const u32 *from) { $::memmove(to, from, 1073741823uptr); }
+global void enormous_set(in u32 *to, in u8 value) { $::memset(to, value, 1073741823uptr); }

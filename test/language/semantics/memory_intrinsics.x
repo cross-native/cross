@@ -138,7 +138,30 @@ global u8 actual[128] [[aligned(16)]];
     return 0;
 }
 
+[[noinline]] static i32 check_large() {
+    u64 a[512];
+    u64 b[512];
+    u8 *src = (u8 *)a;
+    u8 *dst = (u8 *)b;
+    for (uptr i = 0uptr; i < sizeof(a); ++i) src[i] = original(i);
+    $::memcpy(b, a, sizeof(a));
+    for (uptr i = 0uptr; i < sizeof(a); ++i)
+        if (dst[i] != original(i)) return 10;
+    $::memmove(dst + 16, dst, 4079);
+    for (uptr i = 0uptr; i < sizeof(a); ++i)
+        if (dst[i] != original(i >= 16uptr && i < 4095uptr ? i - 16uptr : i)) return 11;
+    $::memmove(src, src + 16, 4079);
+    for (uptr i = 0uptr; i < sizeof(a); ++i)
+        if (src[i] != original(i < 4079uptr ? i + 16uptr : i)) return 12;
+    $::memset(b, 0x1234, sizeof(b) - 1uptr);
+    for (uptr i = 0uptr; i < sizeof(b) - 1uptr; ++i)
+        if (dst[i] != 0x34u8) return 13;
+    return 0;
+}
+
 global i32 test_entry() {
+    const i32 large_status = check_large();
+    if (large_status) return large_status;
     const i32 object_status = check_objects();
     if (object_status) return object_status;
     for (uptr i = 0uptr; i < 128uptr; ++i) source[i] = original(i);
