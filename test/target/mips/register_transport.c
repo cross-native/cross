@@ -6,6 +6,7 @@ struct float_record { float first, second; };
 struct byte_record { unsigned short half; unsigned char first, second; unsigned last; };
 struct short_record { unsigned char first, second, third; };
 struct nested_record { struct short_record bytes; unsigned short half; };
+struct wide_record { unsigned long long first, second; };
 union double_view { double number; unsigned long long bits; };
 
 unsigned c_words(struct word_record r) { return r.first ^ (r.second * 3u); }
@@ -26,6 +27,15 @@ unsigned x_nested(struct nested_record r);
 double x_double(int tag, double number);
 extern unsigned transport_seed;
 
+unsigned c_partial(int a, int b, int c, struct word_record r) {
+    return (unsigned)(a + b + c) + r.first * 3u + r.second;
+}
+unsigned long long c_partial_wide(int a, int b, int c, int d, int e, int f, int g, struct wide_record r) {
+    return (unsigned long long)(a + b + c + d + e + f + g) + r.first * 3ull + r.second;
+}
+unsigned x_partial(int a, int b, int c, struct word_record r);
+unsigned long long x_partial_wide(int a, int b, int c, int d, int e, int f, int g, struct wide_record r);
+
 unsigned c_transport_calls(void) {
     unsigned s = transport_seed;
     struct word_record words = { s, s + 3u };
@@ -41,5 +51,8 @@ unsigned c_transport_calls(void) {
     union double_view d;
     d.bits = 0xc004000080000001ull;
     if (x_double(3, d.number) != d.number * 2.0 + 3.0) return 6;
+    if (x_partial(11, 13, 17, words) != c_partial(11, 13, 17, words)) return 7;
+    struct wide_record wide = { (unsigned long long)s << 32, (unsigned long long)s + 1ull };
+    if (x_partial_wide(1, 2, 3, 4, 5, 6, 7, wide) != c_partial_wide(1, 2, 3, 4, 5, 6, 7, wide)) return 8;
     return 0;
 }

@@ -7,6 +7,7 @@ struct float_record { f32 first; f32 second; };
 struct byte_record { u16 half; u8 first; u8 second; u32 last; };
 struct short_record { u8 first; u8 second; u8 third; };
 struct nested_record { struct short_record bytes; u16 half; };
+struct wide_record { u64 first; u64 second; };
 union double_view { f64 number; u64 bits; };
 
 global u32 c_words(struct word_record r);
@@ -16,6 +17,8 @@ global u32 c_short(struct short_record r);
 global u32 c_nested(struct nested_record r);
 global f64 c_double(i32 tag, f64 number);
 global u32 c_transport_calls();
+global u32 c_partial(i32 a, i32 b, i32 c, struct word_record r);
+global u64 c_partial_wide(i32 a, i32 b, i32 c, i32 d, i32 e, i32 f, i32 g, struct wide_record r);
 global void c_touch(struct word_record *r);
 
 global u32 transport_seed = 0x89abcdefu32;
@@ -60,6 +63,21 @@ global u32 send_addressed(u32 first, u32 second) {
 global u32 send_memory(const struct word_record *r) { return c_words(*r); }
 global f64 send_double(i32 tag, f64 number) { return c_double(tag, number * 2.0); }
 
+global u32 x_partial(i32 a, i32 b, i32 c, struct word_record r) {
+    return (u32)(a + b + c) + r.first * 3u32 + r.second;
+}
+global u64 x_partial_wide(i32 a, i32 b, i32 c, i32 d, i32 e, i32 f, i32 g, struct wide_record r) {
+    return (u64)(a + b + c + d + e + f + g) + r.first * 3u64 + r.second;
+}
+global u32 send_partial(u32 first, u32 second) {
+    struct word_record r = { first, second };
+    return c_partial(11i32, 13i32, 17i32, r);
+}
+global u64 send_partial_wide(u64 first, u64 second) {
+    struct wide_record r = { first, second };
+    return c_partial_wide(1i32, 2i32, 3i32, 4i32, 5i32, 6i32, 7i32, r);
+}
+
 global u32 test_entry() {
     const u32 s = transport_seed;
     if (send_words(s, s + 7u32) != (s ^ ((s + 7u32) * 3u32))) return 1u32;
@@ -77,6 +95,9 @@ global u32 test_entry() {
     union double_view d;
     d.bits = 0xc004000080000001u64;
     if (send_double(7i32, d.number) != d.number * 2.0 + 7.0) return 8u32;
+    if (send_partial(s, s + 7u32) != 41u32 + s * 3u32 + s + 7u32) return 10u32;
+    if (send_partial_wide((u64)s << 32u32, (u64)s + 1u64) !=
+        28u64 + ((u64)s << 32u32) * 3u64 + (u64)s + 1u64) return 11u32;
     if (c_transport_calls() != 0u32) return 9u32;
     return 0u32;
 }

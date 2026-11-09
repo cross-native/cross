@@ -35,6 +35,8 @@ for endian, arch in [('big', 'mips'), ('little', 'mipsel')]:
         assembly = compile_source(cpu + '-' + endian, source, flags)
         for name in ['send_words', 'send_singles', 'send_bytes', 'send_short', 'send_nested']:
             no_memory(function(assembly, name))
+        body = function(assembly, 'send_partial')
+        assert len(re.findall(r'\tsw\t', body)) == 2, body  # ra and one outgoing word
         body = function(assembly, 'send_double')
         if cpu == 'vr4300':
             no_memory(body)
@@ -56,6 +58,9 @@ for endian, arch in [('big', 'mips'), ('little', 'mipsel')]:
         target = arch if abi == 'x32' else ('mips64' if endian == 'big' else 'mips64el')
         flags = ['-target', target + '-unknown-elf', '-march=mips64', '-mabi=' + abi]
         assembly = compile_source(abi + '-' + endian, source, flags)
+        if abi == 'n64':
+            body = function(assembly, 'send_partial_wide')
+            assert len(re.findall(r'\tsd\t', body)) == 2, body  # ra and one outgoing doubleword
         for name in ['send_words', 'send_bytes', 'send_short', 'send_nested']:
             no_memory(function(assembly, name))
 print('register transport codegen passed')

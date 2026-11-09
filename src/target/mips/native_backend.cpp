@@ -28288,10 +28288,12 @@ bool lower_register_record_arguments(mir::ManagedFunction& function, hir::Module
         const auto& assignment = classified->second.call.arguments[index];
         const auto bits = type_bits(module, call.call_arguments[index].type);
         if (assignment.indirect || !assignment.shadows.empty() ||
+            std::none_of(assignment.pieces.begin(), assignment.pieces.end(),
+                [](const ValuePiece& piece) { return piece.location.kind == LocationKind::Register; }) ||
             std::any_of(assignment.pieces.begin(), assignment.pieces.end(),
                 [&](const ValuePiece& piece) {
-                    return piece.location.kind != LocationKind::Register ||
-                        !gpr_id(piece.location.reg) || piece.indirect_value_bits != 0 ||
+                    return (piece.location.kind == LocationKind::Register && !gpr_id(piece.location.reg)) ||
+                        piece.indirect_value_bits != 0 ||
                         piece.carrier_bits > subtarget.integer_register_bits() ||
                         (piece.carrier_bits != 8 && piece.carrier_bits != 16 &&
                          piece.carrier_bits != 32 && piece.carrier_bits != 64) ||
