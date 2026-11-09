@@ -4084,6 +4084,14 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/target/mips/differential/differential.cmake")
     set_tests_properties(cross_mips_differential_private_r3000 PROPERTIES
         LABELS "check.runtime;arch.mips;backend.native;feature.optimization")
+    add_test(NAME cross_mips_branch_transfers_codegen
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/branch_transfers.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-branch-transfers-codegen
+                -P "${CMAKE_SOURCE_DIR}/test/target/mips/branch_transfers.cmake")
+    set_tests_properties(cross_mips_branch_transfers_codegen PROPERTIES
+        LABELS "check.compile;arch.mips;backend.native;feature.delay_slots;feature.block_layout;isa.vr4300;endian.big;opt.O2;opt.Os;opt.Oz")
     foreach(branch_level O2 Os)
         foreach(branch_cpu vr4300 r3000)
             foreach(branch_endian b l)

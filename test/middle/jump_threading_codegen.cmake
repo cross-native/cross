@@ -53,7 +53,8 @@ foreach(target x86 mips)
         compile(${target}-${mode} -${mode} ${${target}})
         expect_count(${target}-${mode} dominated "${${target}_branch}" 1)
     endforeach()
-    compile(${target}-no-thread -O2 -fno-thread-jumps ${${target}})
+    # Isolate MIR threading from later duplication of shared machine tests.
+    compile(${target}-no-thread -O2 -fno-thread-jumps -fno-reorder-blocks ${${target}})
     expect_count(${target}-no-thread dominated "${${target}_branch}" 2)
 endforeach()
 

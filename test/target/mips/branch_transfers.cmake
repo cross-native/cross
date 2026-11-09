@@ -1,0 +1,38 @@
+# Copyright (C) 2026 Cross contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+foreach(mode O2 Os Oz no-slots)
+    if(mode STREQUAL "no-slots")
+        set(flags -O2 -fno-schedule-insns2)
+    else()
+        set(flags -${mode})
+    endif()
+    execute_process(
+        COMMAND "${CC}" -S -mprofile=vr4300-o32 ${flags} "${SOURCE}"
+                -o "${OUTPUT}-${mode}.s"
+        RESULT_VARIABLE status ERROR_VARIABLE errors)
+    if(NOT status EQUAL 0)
+        message(FATAL_ERROR "${mode} compilation failed\n${errors}")
+    endif()
+    file(READ "${OUTPUT}-${mode}.s" assembly)
+    string(REGEX MATCH "[.]ent ([^\r\n]*_transfer_zero)\n" declaration "${assembly}")
+    set(symbol "${CMAKE_MATCH_1}")
+    string(FIND "${assembly}" "\n${symbol}:\n" first)
+    string(FIND "${assembly}" "\n.end ${symbol}" last)
+    if(symbol STREQUAL "" OR first EQUAL -1 OR last EQUAL -1)
+        message(FATAL_ERROR "${mode} has no floating-zero test")
+    endif()
+    math(EXPR length "${last} - ${first}")
+    string(SUBSTRING "${assembly}" ${first} ${length} body)
+    string(REGEX MATCH
+        "\n\tb[a-z0-9]*\t[^\n]*\n\tmtc1\t[$]zero,[$]f[0-9]+"
+        transfer_slot "${body}")
+    if(mode STREQUAL "O2")
+        if(transfer_slot STREQUAL "" OR NOT body MATCHES
+           "\n\tmtc1\t[$]zero,[$]f[0-9]+\n([.]L[^\n]+:\n)*\tnop\n\tc[.]lt[.]s")
+            message(FATAL_ERROR "missing successor transfer or hazard padding\n${body}")
+        endif()
+    elseif(NOT transfer_slot STREQUAL "")
+        message(FATAL_ERROR "${mode} copied a floating-zero transfer\n${body}")
+    endif()
+endforeach()

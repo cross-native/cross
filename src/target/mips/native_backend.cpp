@@ -22908,6 +22908,7 @@ private:
     bool successor_zero_transfer(const machine::Function& function,
                                  const machine::Instruction& value) const {
         if (!options_.schedule_insns2 ||
+            options_.optimize_for != OptimizationGoal::Speed ||
             subtarget_.has_feature(Feature::FixR5900) ||
             value.kind != machine::InstructionKind::Target ||
             decode_opcode(value.opcode) != Opcode::Fconstant ||
@@ -23090,6 +23091,9 @@ private:
             candidate.condition_predicate);
         if (!release6(subtarget_) &&
             predicate >= Opcode::FcmpEq && predicate <= Opcode::FcmpGe) {
+            if (options_.optimize_for != OptimizationGoal::Speed) {
+                return false;
+            }
             return std::all_of(
                 candidate.uses.begin(), candidate.uses.end(),
                 [&](machine::Register use) {
@@ -24103,6 +24107,8 @@ private:
              opcode == Opcode::LifetimeEnd || opcode == Opcode::IntrinsicNoop)) {
             return true;
         }
+        // Retain the size presets' existing slot and forwarding choices.
+        if (options_.optimize_for != OptimizationGoal::Speed) return false;
         if ((value.kind != machine::InstructionKind::Copy &&
              (value.kind != machine::InstructionKind::Target ||
               opcode != Opcode::Reinterpret)) ||
