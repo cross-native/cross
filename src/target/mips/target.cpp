@@ -740,6 +740,7 @@ TargetInfo make_target(ByteOrder order, std::vector<TriplePrefix> prefixes) {
     result.integrated_assembler = &mips::assemble;
     result.elf_machine = mips::em_mips;
     result.linker = &mips::make_linker_target;
+    result.round_overaligned_locals = true;
     return result;
 }
 

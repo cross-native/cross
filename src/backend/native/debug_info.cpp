@@ -93,6 +93,7 @@ constexpr unsigned op_addr = 0x03;
 constexpr unsigned op_deref = 0x06;
 constexpr unsigned op_constu = 0x10;
 constexpr unsigned op_consts = 0x11;
+constexpr unsigned op_and = 0x1a;
 constexpr unsigned op_reg0 = 0x50;
 constexpr unsigned op_breg0 = 0x70;
 constexpr unsigned op_regx = 0x90;
@@ -910,28 +911,36 @@ std::string DebugInfo::finish(std::string assembly) {
         }
     };
     // A home based on the register the CFA is a fixed distance from is
-    // described from the frame base, the CFA.
+    // described from the frame base, the CFA. An object aligned beyond the
+    // stack lives at its home's address rounded up to `rounded`.
     const auto add_location = [&](Die& die, const Function& function,
-                                  const Home& home) {
+                                  const Home& home, unsigned rounded = 0) {
         if (home.reg >= 32) return;
+        const std::int64_t bias = rounded && !home.in_register && !home.indirect
+            ? static_cast<std::int64_t>(rounded) - 1 : 0;
         std::vector<std::uint8_t> bytes;
         if (home.in_register) {
             bytes.push_back(static_cast<std::uint8_t>(dw::op_reg0 + home.reg));
         } else if (function.base && function.base->first == home.reg) {
             bytes.push_back(static_cast<std::uint8_t>(dw::op_fbreg));
-            append_sleb(bytes, home.offset - function.base->second);
+            append_sleb(bytes, home.offset + bias - function.base->second);
         } else {
             bytes.push_back(static_cast<std::uint8_t>(dw::op_breg0 + home.reg));
-            append_sleb(bytes, home.offset);
+            append_sleb(bytes, home.offset + bias);
         }
         if (home.indirect) bytes.push_back(static_cast<std::uint8_t>(dw::op_deref));
+        if (bias) {
+            bytes.push_back(static_cast<std::uint8_t>(dw::op_consts));
+            append_sleb(bytes, -static_cast<std::int64_t>(rounded));
+            bytes.push_back(static_cast<std::uint8_t>(dw::op_and));
+        }
         die.attributes.push_back({dw::at_location, dw::form_exprloc, expression(bytes)});
     };
     const auto add_home = [&](Die& die, const Function& function,
                               const mir::ManagedSlot& slot) {
         const auto found = function.homes.find(slot.id.value);
         if (found != function.homes.end() && found->second.name == slot.name)
-            add_location(die, function, found->second);
+            add_location(die, function, found->second, slot.rounded_alignment);
     };
     const auto location_bytes = [&](const Function& function, const DebugLocation& location) {
         std::vector<std::uint8_t> bytes;

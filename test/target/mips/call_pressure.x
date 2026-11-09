@@ -109,7 +109,8 @@ global u32 dynamic(in const i16 *data, in u32 count) {
     return sum ^ b ^ c ^ d ^ e;
 }
 
-// The same pressure in a frame that an over-aligned local realigns.
+// The same pressure with a local aligned beyond the stack, whose address
+// of its own leaves the frame unaligned and fp free.
 [[noinline, runtime_only]]
 global u32 realigned(in const i16 *data, in u32 count) {
     [[aligned(64)]] u32 kept[16];

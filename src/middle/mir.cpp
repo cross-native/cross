@@ -19129,8 +19129,8 @@ RegisterPressureQuery loop_register_query(
     query.frame_pointer = !options.omit_frame_pointer;
     for (const auto& slot : function.slots) {
         query.constrained |= slot.physical_location.has_value();
-        query.frame_pointer |= slot.minimum_alignment >
-                               subtarget.abi_info().stack_alignment;
+        query.frame_pointer |= !subtarget.target().round_overaligned_locals &&
+                               slot.minimum_alignment > subtarget.abi_info().stack_alignment;
     }
     for (const auto& value : function.values) {
         const auto& type = module.type(value.type);
@@ -25212,6 +25212,198 @@ bool promote_native_induction_views(ManagedModule& module,
     return pipeline.run(module);
 }
 
+namespace {
+
+// Gives each local whose alignment `stack` does not provide an address of
+// its own: its slot grows by the difference, the entry rounds the slot's
+// address up once, and every access goes through that address, so the frame
+// keeps the stack's alignment. A slot that a call's result fills or that a
+// parameter or a cell argument passes keeps its alignment.
+void round_overaligned_slots(ManagedFunction& function, hir::Module& hir_module,
+                             const TargetInfo& target, unsigned stack) {
+    std::vector<unsigned> rounding(function.slots.size());
+    bool any = false;
+    for (const auto& slot : function.slots) {
+        const auto alignment = std::max(
+            {storage_alignment(hir_module, slot.type, target),
+             static_cast<unsigned>(
+                 hir::natural_alignment(hir_module, slot.type, target).value_or(1)),
+             slot.minimum_alignment});
+        if (alignment > stack && !slot.physical_location && !slot.result &&
+            !slot.is_volatile && !slot.live_on_return) {
+            rounding[slot.id.value] = alignment;
+            any = true;
+        }
+    }
+    if (!any) return;
+    for (const auto& block : function.blocks) {
+        for (const auto id : block.values) {
+            const auto& value = function.values[id.value];
+            for (const auto& argument : value.call_arguments)
+                if (argument.cell) rounding[argument.cell->value] = 0;
+            if (!value.slot) continue;
+            switch (value.kind) {
+            case ValueKind::SlotAddress:
+            case ValueKind::LifetimeStart:
+            case ValueKind::LifetimeEnd:
+            case ValueKind::Load:
+            case ValueKind::Store: break;
+            default: rounding[value.slot->value] = 0;
+            }
+        }
+    }
+    const auto uptr = *hir_module.builtin(BuiltinType::Uptr);
+    const auto width_mask = hir_module.address_bits >= 64
+        ? ~std::uint64_t{0}
+        : (std::uint64_t{1} << hir_module.address_bits) - 1U;
+    // Each slot's address is rounded where it is first needed: before its
+    // first access in the block that dominates them all, or at that block's
+    // end, so that it lives no longer than its uses.
+    const DominatorTree dominators(function);
+    std::vector<std::optional<std::pair<std::uint32_t, std::size_t>>> place(function.slots.size());
+    for (std::uint32_t block = 0; block < function.blocks.size(); ++block) {
+        const auto& values = function.blocks[block].values;
+        for (std::size_t position = 0; position < values.size(); ++position) {
+            const auto& value = function.values[values[position].value];
+            if (!value.slot || !rounding[value.slot->value] ||
+                value.kind == ValueKind::LifetimeStart || value.kind == ValueKind::LifetimeEnd)
+                continue;
+            auto& at = place[value.slot->value];
+            const BlockId here{block};
+            if (!dominators.reachable(here)) {
+                at = {function.entry.value, 0};
+            } else if (!at) {
+                at = {block, position};
+            } else if (at->first != block) {
+                auto common = BlockId{at->first};
+                while (!dominators.dominates(common, here))
+                    common = *dominators.immediate_dominator(common);
+                if (common.value != at->first)
+                    at = {common.value, function.blocks[common.value].values.size()};
+            }
+        }
+    }
+    for (auto& at : place) {
+        if (!at || at->first != function.entry.value) continue;
+        const auto& values = function.blocks[at->first].values;
+        const auto leading = static_cast<std::size_t>(
+            std::find_if(values.begin(), values.end(), [&](ValueId id) {
+                const auto kind = function.values[id.value].kind;
+                return kind != ValueKind::Parameter && kind != ValueKind::VariadicState;
+            }) - values.begin());
+        at->second = std::max(at->second, leading);
+    }
+    // The rounded address of each slot, and the one that its stores use,
+    // which a constant object's initialization writes through.
+    std::unordered_map<std::uint32_t, std::pair<ValueId, ValueId>> rounded;
+    std::unordered_set<std::uint32_t> starts;
+    std::vector<std::tuple<std::uint32_t, std::size_t, std::vector<ValueId>>> insertions;
+    for (std::uint32_t index = 0; index < function.slots.size(); ++index) {
+        const auto alignment = rounding[index];
+        if (!alignment) continue;
+        auto& slot = function.slots[index];
+        slot.rounded_alignment = alignment;
+        slot.address_taken = true;
+        if (!place[index]) continue;
+        const auto pointer = hir_module.pointer_to(slot.type);
+        std::vector<ValueId> added;
+        const auto append = [&](ManagedValue value) {
+            value.id = {static_cast<std::uint32_t>(function.values.size())};
+            value.location = slot.location;
+            added.push_back(value.id);
+            function.values.push_back(std::move(value));
+            return added.back();
+        };
+        const auto constant = [&](std::uint64_t bits) {
+            ManagedValue value;
+            value.type = uptr;
+            make_integer_constant(value, UInt128{bits & width_mask});
+            return append(std::move(value));
+        };
+        const auto operation = [&](ValueKind kind, hir::TypeId type,
+                                   std::vector<ValueId> operands) {
+            ManagedValue value;
+            value.kind = kind;
+            value.type = type;
+            value.operands = std::move(operands);
+            return append(std::move(value));
+        };
+        ManagedValue start;
+        start.kind = ValueKind::SlotAddress;
+        start.type = pointer;
+        start.slot = SlotId{index};
+        const auto address = append(std::move(start));
+        starts.insert(address.value);
+        const auto bits = operation(ValueKind::Cast, uptr, {address});
+        function.values[bits.value].cast = CastOperation::Reinterpret;
+        const auto sum = operation(ValueKind::Binary, uptr, {bits, constant(alignment - 1U)});
+        const auto mask = constant(~std::uint64_t{alignment - 1U});
+        const auto aligned = operation(ValueKind::Binary, uptr, {sum, mask});
+        function.values[aligned.value].binary = BinaryOperation::BitAnd;
+        const auto object = operation(ValueKind::Cast, pointer, {aligned});
+        function.values[object.value].cast = CastOperation::Reinterpret;
+        auto writable = object;
+        if (hir_module.type(slot.type).is_const) {
+            writable = operation(ValueKind::Cast,
+                                 hir_module.pointer_to(hir_module.without_top_level_const(slot.type)),
+                                 {object});
+            function.values[writable.value].cast = CastOperation::Reinterpret;
+        }
+        rounded.emplace(index, std::pair{object, writable});
+        insertions.emplace_back(place[index]->first, place[index]->second, std::move(added));
+    }
+    // Later positions first, so that earlier ones stay valid.
+    std::sort(insertions.begin(), insertions.end(), [](const auto& left, const auto& right) {
+        return std::get<1>(left) > std::get<1>(right);
+    });
+    for (const auto& [block, position, added] : insertions) {
+        auto& values = function.blocks[block].values;
+        values.insert(values.begin() + static_cast<std::ptrdiff_t>(position), added.begin(),
+                      added.end());
+    }
+    if (rounded.empty()) return;
+    // Accesses and addresses of the slot now use its rounded address.
+    std::unordered_map<std::uint32_t, ValueId> replaced;
+    for (auto& block : function.blocks) {
+        std::erase_if(block.values, [&](ValueId id) {
+            auto& value = function.values[id.value];
+            if (!value.slot) return false;
+            const auto found = rounded.find(value.slot->value);
+            if (found == rounded.end()) return false;
+            const auto [object, writable] = found->second;
+            if (value.kind == ValueKind::SlotAddress) {
+                if (starts.contains(id.value)) return false;
+                replaced.emplace(id.value, object);
+                return true;
+            }
+            if (value.kind == ValueKind::Load || value.kind == ValueKind::Store) {
+                const bool store = value.kind == ValueKind::Store;
+                value.kind = store ? ValueKind::PointerStore : ValueKind::PointerLoad;
+                value.operands.insert(value.operands.begin(), store ? writable : object);
+                value.memory_alignment = function.slots[value.slot->value].rounded_alignment;
+                value.slot.reset();
+            }
+            return false;
+        });
+    }
+    if (replaced.empty()) return;
+    const auto map = [&](ValueId id) {
+        const auto found = replaced.find(id.value);
+        return found == replaced.end() ? id : found->second;
+    };
+    for (auto& value : function.values) {
+        for (auto& operand : value.operands) operand = map(operand);
+        for (auto& argument : value.call_arguments)
+            if (argument.value) argument.value = map(*argument.value);
+        for (auto& incoming : value.incoming) incoming.value = map(incoming.value);
+    }
+    for (auto& block : function.blocks)
+        if (block.terminator.value) block.terminator.value = map(*block.terminator.value);
+    compact_managed_values(function);
+}
+
+} // namespace
+
 void optimize(ManagedModule& module, hir::Module& hir_module,
               const Subtarget& subtarget, const CompilerOptions& options,
               Diagnostics& diagnostics, const data::Module* data_module) {
@@ -25998,6 +26190,13 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
     }
 
     (void)pipeline.run(module);
+    if (subtarget.target().round_overaligned_locals) {
+        const auto stack = std::max(1U, subtarget.abi_info().stack_alignment);
+        for (auto& function : module.functions) {
+            if (!hir_module.function(function.source).naked)
+                round_overaligned_slots(function, hir_module, subtarget.target(), stack);
+        }
+    }
 }
 
 bool specialize_surviving_calls(ManagedModule& module,

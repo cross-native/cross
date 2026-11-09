@@ -8510,6 +8510,72 @@ if(BUILD_TESTING)
                 SKIP_REGULAR_EXPRESSION "skipping MIPS")
         endforeach()
     endforeach()
+    # Locals aligned beyond the stack: rounded addresses of their own on
+    # MIPS (o32 on R3000 and VR4300 and n64, each in both byte orders, with
+    # and without a frame pointer) and AArch64, and a realigned frame on
+    # x86-64.
+    add_test(NAME cross_overaligned_locals_codegen
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/overaligned_locals.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/overaligned-locals-codegen
+                -P "${CMAKE_SOURCE_DIR}/test/backend/native/overaligned_locals.cmake")
+    set_tests_properties(cross_overaligned_locals_codegen PROPERTIES
+        LABELS "check.compile;arch.mips;arch.aarch64;backend.native;feature.frame;feature.layout;profile.o32;profile.n64;isa.vr4300;isa.r3000;isa.mips64;opt.O0;opt.O2")
+    foreach(mode O0 O2 O2-frame-pointer Os)
+        string(REGEX MATCH "^O[0-9s]" aligned_level "${mode}")
+        set(aligned_flags "-${aligned_level};-fno-eval-calls")
+        if(mode STREQUAL "O2-frame-pointer")
+            list(APPEND aligned_flags -fno-omit-frame-pointer)
+        endif()
+        string(REPLACE ";" " " aligned_spaced "${aligned_flags}")
+        add_test(NAME cross_overaligned_locals_runtime_x86_64_${mode}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/overaligned_locals.x
+                -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/overaligned-locals-x86_64-${mode}
+                -DENTRY=test_entry -DEXPECTED=0 "-DCC_FLAGS=${aligned_flags}"
+                -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+        set_tests_properties(cross_overaligned_locals_runtime_x86_64_${mode} PROPERTIES
+            LABELS "check.runtime;arch.x86_64;backend.native;feature.frame;feature.layout;opt.${aligned_level}")
+        add_test(NAME cross_overaligned_locals_runtime_o32_${mode}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/overaligned_locals.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/overaligned-locals-o32-${mode}
+                -DEXPECTED=P "-DCC_FLAGS=${aligned_flags}"
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_overaligned_locals_runtime_o32_${mode} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.frame;feature.layout;profile.o32;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${aligned_level}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        foreach(endian big little)
+            add_test(NAME cross_overaligned_locals_runtime_n64_${mode}_${endian}
+                COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc>
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/overaligned_locals.x
+                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_n64_entry_start.s
+                    -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/overaligned-locals-n64-${mode}-${endian}
+                    -DN64_ENDIAN=${endian} "-DEXTRA_FLAGS=${aligned_spaced}"
+                    -P "${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake")
+            set_tests_properties(cross_overaligned_locals_runtime_n64_${mode}_${endian} PROPERTIES
+                LABELS "check.runtime;arch.mips;backend.native;feature.frame;feature.layout;profile.n64;isa.mips64;endian.${endian};opt.${aligned_level}"
+                SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        endforeach()
+        add_test(NAME cross_overaligned_locals_runtime_aarch64_${mode}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DAS=$<TARGET_FILE:cross_as>
+                -DLD=$<TARGET_FILE:cross_ld>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/overaligned_locals.x
+                -DOPT_LEVEL=-${aligned_level} "-DFLAGS=${aligned_spaced} -DNO_VLA"
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/overaligned-locals-aarch64-${mode}
+                -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+        set_tests_properties(cross_overaligned_locals_runtime_aarch64_${mode} PROPERTIES
+            LABELS "check.runtime;arch.aarch64;backend.native;feature.frame;feature.layout;endian.little;opt.${aligned_level}")
+    endforeach()
     # Under-aligned typedefs, compound literals, braced initializers,
     # initializer overrides, and address comparison: x86-64 natively and
     # through LLVM IR, o32 on R3000 and VR4300 and n64, each in both byte

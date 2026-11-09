@@ -1733,6 +1733,12 @@ private:
             target.alignment = std::max({storage_alignment(hir_, slot.type, layout),
                 static_cast<unsigned>(hir::natural_alignment(hir_, slot.type, layout).value_or(1)),
                 slot.minimum_alignment});
+            // An object aligned beyond the stack sits at the slot's address
+            // rounded up, within the room the rounding needs.
+            if (slot.rounded_alignment) {
+                target.alignment = current_.frame.stack_alignment;
+                target.size += slot.rounded_alignment - target.alignment;
+            }
             target.location = slot.location;
             target.name = slot.name;
             if (slot.result && whole_result) {

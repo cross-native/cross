@@ -368,9 +368,13 @@ pointer. The Cross ABIs are not compatible with the C ABIs. Across calls,
 bits than a callee's saves the difference itself, so an `x64` function that
 calls `o32` code saves the upper halves of `s0`–`s7` and `fp`. Under
 `-fomit-frame-pointer` (the default from `-Og`), a function whose frame
-neither allocates on the stack nor realigns for an over-aligned local may
-keep values in `fp` as in `s0`–`s7`, saving it where it writes it; otherwise
-`fp` is its frame pointer. No ABI preserves `k0` and `k1`, which exception
+does not allocate on the stack may keep values in `fp` as in `s0`–`s7`,
+saving it where it writes it; otherwise `fp` is its frame pointer. A local
+aligned beyond the ABI's stack alignment takes an address of its own, which
+the function rounds up within a larger frame slot, so its frame keeps the
+stack's alignment; only an over-aligned record that an `out` or `inout`
+argument or a record parameter passes in its cell realigns the frame through
+`fp`. No ABI preserves `k0` and `k1`, which exception
 handlers may change at any time. Select `o32`, `n64`, or `eabi32` at C
 boundaries, per declaration with `[[abi("n64")]]` or for the whole
 compilation with `-mabi=n64`.
@@ -1127,9 +1131,10 @@ allocation checks its bound and size and traps on an invalid bound or overflow.
 64- and 128-bit ones of two or more integer, `f32`, or `f64` lanes (binary
 operators promote more than four 8- or 16-bit lanes to such vectors),
 `[[naked]]` functions, manual register locations of parameters and results,
-stack objects aligned to more than 16 bytes, atomics wider than 64 bits,
-thread-local objects, `$::patch` values, machine instruction built-ins
-(`$::_name`), and a `[[musttail]]` call
+an object aligned to more than 16 bytes that an `out` or `inout` argument or
+a record parameter passes in its cell (other locals take rounded addresses
+of their own), atomics wider than 64 bits, thread-local objects, `$::patch`
+values, machine instruction built-ins (`$::_name`), and a `[[musttail]]` call
 that needs stack arguments, passes an argument in a register that the
 caller's ABI preserves, passes or returns a record in memory, or leaves a
 function with bound variadic state. Variadic state that saves SIMD registers

@@ -1044,6 +1044,11 @@ struct TargetInfo {
     // rules for them; none while the linker does not support the target.
     std::uint16_t elf_machine{};
     LinkerTarget linker{};
+    // A local that asks for more alignment than the stack gives gets an
+    // address of its own, which the body rounds up in a larger slot
+    // (mir::ManagedSlot::rounded_alignment), instead of a frame that the
+    // prologue realigns.
+    bool round_overaligned_locals{};
 
     [[nodiscard]] bool matches(std::string_view triple) const;
     // The address width of `triple`'s objects; 0 when no prefix matches.

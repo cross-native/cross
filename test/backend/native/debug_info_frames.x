@@ -35,8 +35,8 @@ struct wide_cell [[aligned(64)]] {
     return *cell;
 }
 
-// An over-aligned local whose address escapes realigns $fp; the CFA stays
-// on $sp.
+// An over-aligned local whose address escapes takes a rounded address of its
+// own; the CFA stays on $sp.
 global i32 aligned(i32 v) {
     struct wide_cell cell;
     cell.value = v;

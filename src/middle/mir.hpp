@@ -338,6 +338,11 @@ struct ManagedSlot {
     // the caller's result memory when the ABI passes one hidden pointer to
     // all of it, and otherwise a frame object that the return reads.
     bool result{};
+    // Nonzero for an object aligned beyond the stack: it lives at the slot's
+    // address rounded up to this alignment, which every access goes
+    // through, and its frame slot, aligned like the stack, holds the
+    // difference more.
+    unsigned rounded_alignment{};
 };
 
 enum class EffectKind { Entry, Phi, Operation };

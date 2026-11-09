@@ -120,11 +120,11 @@ static u32 initialized_vla(in u32 count) {
     return 1u32;
 }
 
-// Frames that realign for a local aligned beyond the ABI stack alignment and
-// also allocate on the stack: register saves and incoming arguments stay at
-// the fixed frame bottom, which an anchor register holds.
+// Frames with a local aligned beyond the ABI stack alignment that also
+// allocate on the stack: the local takes a rounded address of its own in
+// the fixed frame, which the frame pointer addresses.
 [[runtime_only, noinline]]
-static u32 realigned_vla(in u32 count) {
+static u32 aligned_vla(in u32 count) {
     [[aligned(64)]] u8 line[64];
     u32 values[count];
     if (((uptr)line & 63uptr) != 0uptr) return 0u32;
@@ -141,9 +141,9 @@ static u32 realigned_vla(in u32 count) {
            line[0] + line[63];
 }
 
-// Incoming stack arguments of a realigned frame that allocates.
+// Incoming stack arguments of such a frame.
 [[runtime_only, noinline]]
-static u32 realigned_vla_arguments(in u32 a, in u32 b, in u32 c, in u32 d,
+static u32 aligned_vla_arguments(in u32 a, in u32 b, in u32 c, in u32 d,
                                    in u32 e, in u32 f, in u32 g, in u32 h,
                                    in u32 i, in u32 count) {
     [[aligned(32)]] u64 cell[2];
@@ -162,9 +162,9 @@ static u32 realigned_vla_arguments(in u32 a, in u32 b, in u32 c, in u32 d,
     return values[count - 1u32];
 }
 
-// An always_inline callee allocates in a realigned frame.
+// An always_inline callee allocates in such a frame.
 [[runtime_only, noinline]]
-static u32 realigned_inline(in u32 count) {
+static u32 aligned_inline(in u32 count) {
     [[aligned(64)]] u8 buffer[64];
     buffer[0] = (u8)count;
     if (((uptr)buffer & 63uptr) != 0uptr) return 0u32;
@@ -185,8 +185,8 @@ global u32 vla_entry(in u32 count) {
            inferred[2] == 0u8 && padded[0] == 122u8 &&
            padded[1] == 0u8 && padded[23] == 0u8 &&
            goto_cleanup(count) == 19u32 &&
-           realigned_vla(count) == 69u32 &&
-           realigned_vla_arguments(1u32, 2u32, 3u32, 4u32, 5u32, 6u32, 7u32,
+           aligned_vla(count) == 69u32 &&
+           aligned_vla_arguments(1u32, 2u32, 3u32, 4u32, 5u32, 6u32, 7u32,
                                    8u32, 9u32, count) == 45u32 + count &&
-           realigned_inline(count) == count - 1u32 + (count & 255u32);
+           aligned_inline(count) == count - 1u32 + (count & 255u32);
 }

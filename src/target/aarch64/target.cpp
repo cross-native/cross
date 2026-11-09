@@ -234,6 +234,7 @@ TargetInfo make_target() {
     result.integrated_assembler = &aarch64::assemble;
     result.elf_machine = aarch64::em_aarch64;
     result.linker = &aarch64::make_linker_target;
+    result.round_overaligned_locals = true;
     return result;
 }
 

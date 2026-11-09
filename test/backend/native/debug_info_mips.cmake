@@ -153,7 +153,8 @@ endforeach()
 # moves the CFA from $fp to $sp before $fp is reloaded, a block a
 # shrink-wrapped frame does not cover has the entry state and the epilogue
 # the body state, a sibling call's epilogue is bracketed, a variable-length
-# array keeps the CFA on $fp, and a realigned frame keeps it on $sp.
+# array keeps the CFA on $fp, and an over-aligned local, which takes a
+# rounded address of its own, leaves it on $sp.
 file(READ "${OUTPUT}/o32-be-O0-g.s" assembly)
 expect("o32 -O0 epilogue" "${assembly}"
     "\n\tmove\t[$]sp,[$]fp\n[.]cfi_def_cfa_register 29\n\tlw\t[$]fp,[0-9]+[(][$]sp[)]\n[.]cfi_restore 30\n")
@@ -179,11 +180,11 @@ expect("dynamic frame" "${dynamic}"
     "\n\tmove\t[$]sp,[$]fp\n[.]cfi_def_cfa_register 29\n")
 reject("dynamic frame" "${dynamic}" "[.]cfi_offset 29," "[.]cfi_restore 29\n")
 string(REGEX MATCH "\naligned:\n.*\n[.]end aligned\n" aligned "${assembly}")
-expect("realigned frame" "${aligned}" "\n\tand\t[$]fp,[$]fp,[$]at\n" "[.]cfi_restore 30\n")
-reject("realigned frame" "${aligned}" "[.]cfi_def_cfa_register")
+expect("over-aligned local" "${aligned}" "\n\tli\t[$][a-z0-9]+,-64\n\tand\t")
+reject("over-aligned local" "${aligned}" "[.]cfi_def_cfa_register" "[$]fp")
 
-# A shrink-wrapped frame's local is described from the CFA, a realigned
-# frame's from the realigned $fp.
+# A shrink-wrapped frame's local is described from the CFA, and so is an
+# over-aligned local, at its home's address rounded up.
 set(object "${OUTPUT}/frames.o")
 run("cc frames" "${CC}" -c -g -O2 -target mips-unknown-elf -mabi=o32 "${FRAMES}" -o "${object}")
 verify("${object}")
@@ -192,8 +193,8 @@ string(REGEX MATCH "DW_AT_name\t[(]\"shrunk\"[)].*" shrunk "${stdout}")
 expect("shrink-wrapped home" "${shrunk}"
     "DW_TAG_variable\n[^\n]*DW_AT_name\t[(]\"cell\"[)]\n[^\n]*\n[^\n]*\n[^\n]*\n[^\n]*DW_AT_location\t[(]DW_OP_fbreg -[0-9]+[)]")
 string(REGEX MATCH "DW_AT_name\t[(]\"aligned\"[)].*" aligned "${stdout}")
-expect("realigned home" "${aligned}"
-    "DW_TAG_variable\n[^\n]*DW_AT_name\t[(]\"cell\"[)]\n[^\n]*\n[^\n]*\n[^\n]*\n[^\n]*DW_AT_location\t[(]DW_OP_breg30 FP_64[+][0-9]+[)]")
+expect("rounded home" "${aligned}"
+    "DW_TAG_variable\n[^\n]*DW_AT_name\t[(]\"cell\"[)]\n[^\n]*\n[^\n]*\n[^\n]*\n[^\n]*DW_AT_location\t[(]DW_OP_fbreg -[0-9]+, DW_OP_consts -64, DW_OP_and[)]")
 
 # With -funwind-tables the frames are in both sections; dwarf-lines
 # describes no variables or types.

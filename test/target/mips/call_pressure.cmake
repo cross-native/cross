@@ -9,8 +9,9 @@
 # - every MIPS ABI with preserved registers saves fp and keeps a value in
 #   it, and -g describes the save;
 # - fp stays the frame pointer, which only the frame code writes, under
-#   -fno-omit-frame-pointer and in frames that allocate on the stack or
-#   realign, and its home keeps all the bits that the ABI preserves.
+#   -fno-omit-frame-pointer and in frames that allocate on the stack, and
+#   its home keeps all the bits that the ABI preserves; a local aligned
+#   beyond the stack takes an address of its own and leaves fp free.
 
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
@@ -66,7 +67,6 @@ endfunction()
 # Register names are symbolic except under n64, where they are numeric.
 set(fp "\\$(fp|30)")
 set(sp "\\$(sp|29)")
-set(at "\\$(at|1)")
 
 # fp holds a value: its save, its restore, and other instructions name it,
 # and it never becomes the frame pointer.
@@ -85,11 +85,11 @@ function(check_fp_frame name symbol)
     function_body(${name} ${symbol} body)
     string(REGEX MATCHALL "\n\t[a-z][a-z0-9.]*\t${fp},[^\n]*" writes "${body}")
     foreach(write IN LISTS writes)
-        if(NOT write MATCHES "^\n\t(move\t${fp},${sp}|(lw|ld|sw|sd)\t${fp},-?[0-9]+\\(${sp}\\)|d?addiu\t${fp},${sp},[0-9]+|and\t${fp},${fp},${at})$")
+        if(NOT write MATCHES "^\n\t(move\t${fp},${sp}|(lw|ld|sw|sd)\t${fp},-?[0-9]+\\(${sp}\\))$")
             message(FATAL_ERROR "${name} ${symbol} writes fp outside its frame code:${write}\n${body}")
         endif()
     endforeach()
-    if(NOT body MATCHES "move\t${fp},${sp}" AND NOT body MATCHES "addiu\t${fp},${sp},")
+    if(NOT body MATCHES "move\t${fp},${sp}")
         message(FATAL_ERROR "${name} ${symbol} sets no frame pointer\n${body}")
     endif()
 endfunction()
@@ -129,7 +129,7 @@ foreach(config
     check_fp_value(${name} pressure)
     check_fp_value(${name} crowded)
     check_fp_frame(${name} dynamic)
-    check_fp_frame(${name} realigned)
+    check_fp_value(${name} realigned)
 endforeach()
 
 compile(debug -O2 -g -mprofile=vr4300-o32)

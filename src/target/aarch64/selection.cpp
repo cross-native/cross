@@ -1007,6 +1007,12 @@ private:
                 {static_cast<unsigned>(hir::layout_alignment(hir_, slot.type, target_).value_or(1)),
                  static_cast<unsigned>(hir::natural_alignment(hir_, slot.type, target_).value_or(1)),
                  slot.minimum_alignment, 1U});
+            // An object aligned beyond the stack sits at the slot's address
+            // rounded up, within the room the rounding needs.
+            if (slot.rounded_alignment) {
+                target.alignment = function.frame.stack_alignment;
+                target.size += slot.rounded_alignment - target.alignment;
+            }
             target.location = slot.location;
             target.name = slot.name;
             if (target.size == 0) {

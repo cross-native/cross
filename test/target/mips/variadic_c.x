@@ -186,10 +186,10 @@ global u32 cross_stack(in const u8 *format, in i64 a, in i64 b, in i64 c,
     return c_vcheck(format, LIST_ARGUMENT);
 }
 
-// A frame that realigns for an over-aligned local and also allocates on the
-// stack reaches its home area and stack arguments through its anchor.
+// A frame with an over-aligned local that also allocates on the stack
+// reaches its home area and stack arguments.
 [[runtime_only, noinline, LIST_STATES]]
-global u32 cross_realigned(in const u8 *format, in u32 count, ...) {
+global u32 cross_aligned(in const u8 *format, in u32 count, ...) {
     [[aligned(64)]] u8 line[64];
     u8 bytes[count];
     line[1] = 3u8;
@@ -242,7 +242,7 @@ global u32 variadic_entry() {
     EXPECT(8u32, cross_forward("ilblilil", w[1], l[2], (i8)b[3], l[4], w[5], l[6], w[7], l[8]));
     EXPECT(9u32, cross_even("lilil", -5i32, l[1], w[2], l[3], w[4], l[5]));
     EXPECT(10u32, cross_stack("ilil", STACKED, w[1], l[2], w[3], l[4]));
-    EXPECT(20u32, cross_realigned("ilil", 37u32, w[1], l[2], w[3], l[4]));
+    EXPECT(20u32, cross_aligned("ilil", 37u32, w[1], l[2], w[3], l[4]));
 #if DOUBLES
     EXPECT(11u32, c_check("idldili", w[1], d[2], l[3], d[4], w[5], l[6], w[7]));
     EXPECT(12u32, c_check("dddddddddd", d[1], d[2], d[3], d[4], d[5], d[6], d[7], d[8], d[9], (f32)d[10]));
