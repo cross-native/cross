@@ -70,10 +70,11 @@ canonicalize_bitwise_operations(ManagedFunction& function,
 // and deliberately rejects secondary exits, multiple latches, and
 // addressable blocks rather than weakening those invariants. An inner loop,
 // or one whose body is its latch, rotates only when its first test, given
-// the constant values its header phis enter with, folds an operation:
-// duplicating a test that does not specialize costs code without saving
-// work. Under a size goal a loop rotates only when that first test folds to
-// a constant, so that no guard remains.
+// the constant values its header phis enter with, folds an operation, or
+// the branches before the loop decide it: duplicating a test that does not
+// specialize costs code without saving work. Under a size goal a loop
+// rotates only when that first test folds to a constant or is decided, so
+// that no guard remains.
 [[nodiscard]] bool rotate_guarded_loops(ManagedFunction& function,
                                         const hir::Module& hir_module,
                                         bool size_goal = false);
@@ -101,6 +102,15 @@ canonicalize_bitwise_operations(ManagedFunction& function,
     const ManagedFunction& function, const hir::Module& hir_module,
     const DominatorTree& dominators, BlockId preheader, BlockId header,
     BlockId latch, ValueId test, bool exit_on_true, unsigned limit);
+
+// Whether a loop entered from PREHEADER passes its first exit TEST (which
+// leaves on EXIT_ON_TRUE): the branch edges that dominate PREHEADER, with
+// HEADER's phis holding the values they enter with, decide it.
+[[nodiscard]] bool first_test_continues(const ManagedFunction& function,
+                                        const hir::Module& hir_module,
+                                        const DominatorTree& dominators,
+                                        BlockId preheader, BlockId header,
+                                        ValueId test, bool exit_on_true);
 
 // Lowers each bit intrinsic and rotation to the target's instructions or to
 // an inline sequence, whichever the subtarget's costs favor; afterwards the
@@ -255,6 +265,29 @@ bool eliminate_overwritten_stores(ManagedFunction& function,
                                     const hir::Module& hir_module,
                                     const TargetInfo& target,
                                     const floating::Environment& environment);
+
+// Where a load of a loop may run once, before the loop, instead of in it.
+enum class LoadPlacement : std::uint8_t {
+    // Its bytes cannot fault, or it runs in the loop's first pass before
+    // anything that may end the pass or raise a trap.
+    Preheader,
+    // As Preheader once the loop is entered only when its first test
+    // continues.
+    Entered,
+};
+
+// The non-volatile scalar loads of LOOP whose bytes no operation of the loop
+// may write: no store that may overlap them, lifetime marker of their slot,
+// call, atomic, volatile access, machine instruction, or other effect
+// (calls and the others reach no slot whose address is not taken). A load
+// that may fault qualifies when it runs in the first pass, before a latch
+// or an exit is reached and after no inner loop or floating operation that
+// may raise a trap `environment` enables.
+[[nodiscard]] std::unordered_map<std::uint32_t, LoadPlacement> invariant_loop_loads(
+    const ManagedFunction& function, const hir::Module& hir_module,
+    const TargetInfo& target, const floating::Environment& environment,
+    const CanonicalLoop& loop, const DominatorTree& dominators,
+    const AccessAnalysis& analysis);
 
 // The initial bytes of the const objects defined in the compilation group
 // whose contents no store, loader, or patcher may change.

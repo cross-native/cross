@@ -16154,97 +16154,767 @@ bool supports_loop_invariant(const ManagedValue& value,
            !value.is_volatile_access && !value.patch_sink;
 }
 
-void move_loop_invariants(ManagedFunction& function,
-                          const hir::Module& hir_module,
-                          const Subtarget& subtarget,
-                          const floating::Environment& environment,
-                          std::span<const CanonicalLoop> loops) {
-    if (function.blocks.size() < 2) return;
-    std::vector<std::optional<BlockId>> definition_block(
-        function.values.size());
-    for (const auto& block : function.blocks) {
-        for (const auto value : block.values) {
-            definition_block[value.value] = block.id;
+RegisterPressureQuery loop_register_query(
+    const ManagedFunction& function, const hir::Module& module,
+    const Subtarget& subtarget, const CompilerOptions& options);
+
+// The registers of the target's pressure model that values live across a
+// loop of a function may take, and how many of them a value takes.
+class RegisterBudget {
+public:
+    RegisterBudget(const ManagedFunction& function, const hir::Module& module,
+                   const Subtarget& subtarget, const CompilerOptions& options)
+        : function_(function), module_(module), target_(subtarget.target()) {
+        const auto describe = target_.cost_model.register_pressure;
+        if (!describe) return;
+        const auto query = loop_register_query(function, module, subtarget, options);
+        const auto model = describe(subtarget, options, query);
+        banks_ = {model.integer, model.floating};
+        modeled_ = true;
+        for (unsigned bank = 0; bank < banks_.size(); ++bank) {
+            for (const auto name : banks_[bank].registers) {
+                const auto* reg = find_register(target_, name);
+                if (!reg || reg->register_class != banks_[bank].register_class ||
+                    !subtarget.supports_registry_feature(reg->feature)) continue;
+                const auto reserved = [&](std::string_view name) {
+                    const auto* other = find_register(target_, name);
+                    return other && other->storage == reg->storage;
+                };
+                if (std::any_of(options.data_bases.begin(), options.data_bases.end(),
+                        [&](const DataBaseOptions& base) { return reserved(base.base); }) ||
+                    std::any_of(function.slots.begin(), function.slots.end(),
+                        [&](const ManagedSlot& slot) {
+                            return slot.physical_location && reserved(*slot.physical_location);
+                        })) {
+                    continue;
+                }
+                auto& storage = storage_[bank];
+                if (std::find(storage.begin(), storage.end(), reg->storage) == storage.end())
+                    storage.push_back(reg->storage);
+            }
         }
     }
-    for (const auto& loop : loops) {
-        std::unordered_set<std::uint32_t> invariant;
-        std::vector<ValueId> moved;
-        bool changed = true;
-        while (changed) {
-            changed = false;
-            for (const auto block_id : loop.blocks) {
-                const auto& block = function.blocks[block_id];
-                for (const auto id : block.values) {
-                    if (invariant.contains(id.value)) continue;
-                    const auto& value = function.values[id.value];
-                    // A floating operation that may trap leaves only the
-                    // header, which runs whenever the preheader does.
-                    if (!supports_loop_invariant(
-                            value, function, hir_module, subtarget) ||
-                        (block_id != loop.header.value &&
-                         may_trap_floating(value, function, hir_module,
-                                           environment))) {
-                        continue;
-                    }
-                    const bool operands_invariant = std::all_of(
-                        value.operands.begin(), value.operands.end(),
-                        [&](ValueId operand) {
-                            if (!definition_block[operand.value]) {
-                                return false;
-                            }
-                            return !loop.blocks.contains(
-                                       definition_block[operand.value]
-                                           ->value) ||
-                                   invariant.contains(operand.value);
-                        });
-                    if (!operands_invariant) continue;
-                    invariant.insert(id.value);
-                    moved.push_back(id);
-                    changed = true;
+
+    // Whether the target describes its registers.
+    [[nodiscard]] bool modeled() const { return modeled_; }
+
+    // The colors of each bank, integer and floating, less its scratch
+    // colors; across calls of the ABIs `calls` (an unknown one is null),
+    // only those that each of them preserves.
+    [[nodiscard]] std::array<unsigned, 2> capacity(
+        std::span<const AbiEntry* const> calls = {}) const {
+        std::array<unsigned, 2> result{};
+        for (unsigned bank = 0; bank < banks_.size(); ++bank) {
+            const auto& storage = storage_[bank];
+            const auto scratch = banks_[bank].scratch_registers;
+            result[bank] = storage.size() > scratch
+                ? static_cast<unsigned>(storage.size()) - scratch : 0U;
+            if (calls.empty()) continue;
+            const auto preserved = static_cast<unsigned>(std::count_if(
+                storage.begin(), storage.end(), [&](std::string_view held) {
+                    return std::all_of(calls.begin(), calls.end(), [&](const AbiEntry* abi) {
+                        return abi && std::none_of(abi->call_clobbers.begin(),
+                            abi->call_clobbers.end(), [&](const std::string& name) {
+                                const auto* reg = find_register(target_, name);
+                                return name == held || (reg && reg->storage == held);
+                            });
+                    });
+                }));
+            result[bank] = std::min(result[bank], preserved);
+        }
+        return result;
+    }
+
+    // The registers of each bank that the value takes.
+    [[nodiscard]] std::array<unsigned, 2> weight(ValueId id) const {
+        std::array<unsigned, 2> result{};
+        const auto& value = function_.values[id.value];
+        const auto& type = module_.type(value.type);
+        unsigned bank = floating_type(module_, value.type) &&
+                        banks_[1].register_bits != 0 ? 1U : 0U;
+        auto bits = type_bits(module_, value.type);
+        unsigned width = banks_[bank].register_bits;
+        if (type.kind == hir::Type::Kind::Vector && type.element) {
+            if (banks_[1].vector_bits != 0 && bits <= banks_[1].vector_bits) {
+                bank = 1;
+                width = banks_[1].vector_bits;
+            } else {
+                bank = floating_type(module_, *type.element) &&
+                       banks_[1].register_bits != 0 ? 1U : 0U;
+                width = banks_[bank].register_bits;
+                if (width != 0) {
+                    result[bank] = type.lanes *
+                        ((type_bits(module_, *type.element) + width - 1U) / width);
                 }
+                return result;
             }
         }
+        if (width != 0) result[bank] = (bits + width - 1U) / width;
+        return result;
+    }
+
+private:
+    const ManagedFunction& function_;
+    const hir::Module& module_;
+    const TargetInfo& target_;
+    bool modeled_{};
+    std::array<RegisterPressureBank, 2> banks_{};
+    std::array<std::vector<std::string_view>, 2> storage_{};
+};
+
+// Whole-function SSA liveness: the values live into and out of each block,
+// where a phi reads its operands on its predecessor edges.
+struct BlockLiveness {
+    std::vector<std::unordered_set<std::uint32_t>> live_in;
+    std::vector<std::unordered_set<std::uint32_t>> live_out;
+};
+
+BlockLiveness block_liveness(const ManagedFunction& function) {
+    using LiveSet = std::unordered_set<std::uint32_t>;
+    BlockLiveness result{std::vector<LiveSet>(function.blocks.size()),
+                         std::vector<LiveSet>(function.blocks.size())};
+    auto& live_in = result.live_in;
+    auto& live_out = result.live_out;
+    bool changed;
+    do {
+        changed = false;
+        for (auto block = function.blocks.rbegin();
+             block != function.blocks.rend(); ++block) {
+            LiveSet live;
+            for (const auto next : block->terminator.successors) {
+                live.insert(live_in[next.value].begin(), live_in[next.value].end());
+                for (const auto id : function.blocks[next.value].values) {
+                    const auto& phi = function.values[id.value];
+                    if (phi.kind != ValueKind::Phi) continue;
+                    for (const auto& incoming : phi.incoming) {
+                        if (incoming.predecessor == block->id) {
+                            live.insert(incoming.value.value);
+                        }
+                    }
+                }
+            }
+            live_out[block->id.value] = live;
+            if (block->terminator.value) live.insert(block->terminator.value->value);
+            for (auto id = block->values.rbegin(); id != block->values.rend(); ++id) {
+                const auto& value = function.values[id->value];
+                live.erase(id->value);
+                if (value.kind == ValueKind::Phi) continue;
+                for (const auto operand : value.operands) live.insert(operand.value);
+                for (const auto& argument : value.call_arguments) {
+                    if (argument.value) live.insert(argument.value->value);
+                }
+            }
+            if (live != live_in[block->id.value]) {
+                live_in[block->id.value] = std::move(live);
+                changed = true;
+            }
+        }
+    } while (changed);
+    return result;
+}
+
+// The ABIs of the calls in `blocks`, null where unknown.
+std::vector<const AbiEntry*> loop_call_abis(const ManagedFunction& function,
+                                            const hir::Module& module,
+                                            const TargetInfo& target,
+                                            const std::unordered_set<std::uint32_t>& blocks) {
+    std::vector<const AbiEntry*> result;
+    for (const auto block : blocks) {
+        for (const auto id : function.blocks[block].values) {
+            const auto& value = function.values[id.value];
+            if (value.kind != ValueKind::Call) continue;
+            const auto signature = hir::call_signature(module, value.callee, value.call_signature);
+            const auto* abi = signature ? find_abi(target, signature->abi) : nullptr;
+            if (std::find(result.begin(), result.end(), abi) == result.end())
+                result.push_back(abi);
+        }
+    }
+    return result;
+}
+
+// Whether an invariant costs about as much to compute again in each pass
+// as to reload: a literal or an address that the target forms from
+// literals and the frame, or a cast or constant offset of one.
+bool rematerializable_invariant(const ManagedFunction& function, ValueId id) {
+    for (unsigned depth = 0; depth < 8; ++depth) {
+        const auto& value = function.values[id.value];
+        switch (value.kind) {
+        case ValueKind::ConstantInteger:
+        case ValueKind::ConstantFloating:
+        case ValueKind::LabelAddress:
+        case ValueKind::FunctionAddress:
+        case ValueKind::SlotAddress:
+        case ValueKind::GlobalAddress:
+            return true;
+        case ValueKind::Cast:
+            if (value.cast != CastOperation::Reinterpret || value.operands.size() != 1)
+                return false;
+            id = value.operands[0];
+            continue;
+        case ValueKind::IndexedAddress:
+            if (value.operands.size() != 2 ||
+                function.values[value.operands[1].value].kind != ValueKind::ConstantInteger)
+                return false;
+            id = value.operands[0];
+            continue;
+        default: return false;
+        }
+    }
+    return false;
+}
+
+// Whether computing an invariant again in each pass costs more than
+// reloading it from the frame: a multiply, a select, a bit operation, or a
+// literal the target forms in more than one instruction.
+bool costlier_than_reload(const ManagedValue& value, const hir::Module& hir_module,
+                          const Subtarget& subtarget) {
+    switch (value.kind) {
+    case ValueKind::Binary:
+        return value.binary == BinaryOperation::Multiply ||
+               value.binary == BinaryOperation::UnsignedMultiplyHigh ||
+               value.binary == BinaryOperation::SignedMultiplyHigh;
+    case ValueKind::Intrinsic:
+        return bit_intrinsic_operation(value.intrinsic);
+    case ValueKind::Select:
+    case ValueKind::Splat:
+    case ValueKind::InsertElement:
+        return true;
+    case ValueKind::ConstantInteger:
+        return subtarget.integer_constant_materialization_cost(
+                   {type_bits(hir_module, value.type), value.integer, value.integer_high,
+                    signed_type(hir_module, value.type)}) > 1;
+    default: return false;
+    }
+}
+
+// Makes the loop's preheader run only when the loop's first test continues:
+// it computes that test from the values the header's phis enter with and
+// leaves for the loop's exit when the test fails, through which the header's
+// values reach their uses after the loop in new phis. Returns the new
+// preheader, which runs only when the loop's body does. The header may hold
+// no operation with an effect, and its exit must be its own.
+std::optional<BlockId> guard_loop_entry(ManagedFunction& function,
+                                        const hir::Module& hir_module,
+                                        const floating::Environment& environment,
+                                        const CanonicalLoop& loop,
+                                        const DominatorTree& dominators) {
+    const UseLists uses(function);
+    const auto header_id = loop.header;
+    const auto preheader_id = loop.preheader;
+    const auto& header = function.blocks[header_id.value];
+    const auto& terminator = header.terminator;
+    if (terminator.kind != TerminatorKind::ConditionalBranch || !terminator.value ||
+        terminator.successors.size() != 2 ||
+        loop.blocks.contains(terminator.successors[0].value) ==
+            loop.blocks.contains(terminator.successors[1].value)) {
+        return std::nullopt;
+    }
+    const auto exit_id = loop.blocks.contains(terminator.successors[0].value)
+        ? terminator.successors[1] : terminator.successors[0];
+    const auto& exit = function.blocks[exit_id.value];
+    const auto labeled = [&](BlockId block) {
+        return std::any_of(function.labels.begin(), function.labels.end(),
+                           [&](const ManagedLabel& label) { return label.block == block; });
+    };
+    if (exit.predecessors != std::vector<BlockId>{header_id} || labeled(exit_id) ||
+        labeled(header_id) || function.effects[exit.effect.value].kind != EffectKind::Phi ||
+        function.effects[header.effect.value].kind != EffectKind::Phi ||
+        std::any_of(exit.values.begin(), exit.values.end(), [&](ValueId id) {
+            return function.values[id.value].kind == ValueKind::Phi;
+        })) {
+        return std::nullopt;
+    }
+    // The test's operations in the header, in order, which the guard
+    // repeats with the values the phis enter with.
+    std::unordered_map<std::uint32_t, ValueId> entering;
+    std::unordered_set<std::uint32_t> chain;
+    for (const auto id : header.values) {
+        const auto& value = function.values[id.value];
+        if (value.effect_input || value.effect_output) return std::nullopt;
+        if (value.kind != ValueKind::Phi) continue;
+        for (const auto& incoming : value.incoming) {
+            if (incoming.predecessor == preheader_id) entering.emplace(id.value, incoming.value);
+        }
+    }
+    std::vector<ValueId> pending{*terminator.value};
+    while (!pending.empty()) {
+        const auto id = pending.back();
+        pending.pop_back();
+        if (entering.contains(id.value) || chain.contains(id.value) ||
+            uses.definition_block(id) != header_id) {
+            continue;
+        }
+        const auto& value = function.values[id.value];
+        if (!value.call_arguments.empty() || !value.incoming.empty() || value.slot ||
+            value.object || value.callee || value.label || value.patch_sink ||
+            value.is_volatile_access ||
+            may_trap_floating(value, function, hir_module, environment)) {
+            return std::nullopt;
+        }
+        switch (value.kind) {
+        case ValueKind::Unary:
+        case ValueKind::Binary:
+        case ValueKind::Cast:
+        case ValueKind::Select:
+            break;
+        default: return std::nullopt;
+        }
+        chain.insert(id.value);
+        pending.insert(pending.end(), value.operands.begin(), value.operands.end());
+    }
+    // The blocks a path that leaves through the guard reaches.
+    std::vector<bool> reached(function.blocks.size());
+    pending.clear();
+    std::vector<BlockId> blocks{exit_id};
+    reached[exit_id.value] = true;
+    while (!blocks.empty()) {
+        const auto block = blocks.back();
+        blocks.pop_back();
+        for (const auto next : function.blocks[block.value].terminator.successors) {
+            if (!reached[next.value]) {
+                reached[next.value] = true;
+                blocks.push_back(next);
+            }
+        }
+    }
+    // Each header value that a block after the guard's exit reads takes a
+    // phi there; a block that the exit reaches without dominating it
+    // cannot read one.
+    struct Outside {
+        ValueId value;
+        ValueUse use;
+    };
+    std::vector<Outside> outside;
+    std::vector<ValueId> leaving;
+    for (const auto id : header.values) {
+        bool read = false;
+        for (const auto& use : uses.uses(id)) {
+            auto block = use.block;
+            if (use.kind == UseKind::PhiIncoming) {
+                block = function.values[use.user->value].incoming[use.index].predecessor;
+            }
+            if (loop.blocks.contains(block.value) || !reached[block.value]) continue;
+            if (!dominators.dominates(exit_id, block) ||
+                (!entering.contains(id.value) && !chain.contains(id.value))) {
+                return std::nullopt;
+            }
+            outside.push_back({id, use});
+            read = true;
+        }
+        if (read) leaving.push_back(id);
+    }
+
+    const auto append = [&](ManagedValue value, std::vector<ValueId>& into) {
+        value.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
+        const auto id = value.id;
+        function.values.push_back(std::move(value));
+        into.push_back(id);
+        return id;
+    };
+    std::unordered_map<std::uint32_t, ValueId> repeated;
+    const auto entered_value = [&](ValueId id) {
+        if (const auto found = entering.find(id.value); found != entering.end()) {
+            return found->second;
+        }
+        const auto found = repeated.find(id.value);
+        return found == repeated.end() ? id : found->second;
+    };
+    std::vector<ValueId> guard;
+    for (const auto id : function.blocks[header_id.value].values) {
+        if (!chain.contains(id.value)) continue;
+        auto clone = function.values[id.value];
+        for (auto& operand : clone.operands) operand = entered_value(operand);
+        repeated.emplace(id.value, append(std::move(clone), guard));
+    }
+    const auto test = entered_value(*terminator.value);
+    std::vector<ValueId> exit_phis;
+    std::unordered_map<std::uint32_t, ValueId> replacement;
+    for (const auto id : leaving) {
+        ManagedValue phi;
+        phi.location = function.values[id.value].location;
+        phi.inline_site = function.values[id.value].inline_site;
+        phi.type = function.values[id.value].type;
+        phi.kind = ValueKind::Phi;
+        phi.incoming = {{header_id, id}, {preheader_id, entered_value(id)}};
+        replacement.emplace(id.value, append(std::move(phi), exit_phis));
+    }
+    for (const auto& [value, use] : outside) {
+        const auto to = replacement.at(value.value);
+        switch (use.kind) {
+        case UseKind::Operand:
+            function.values[use.user->value].operands[use.index] = to;
+            break;
+        case UseKind::CallArgument:
+            function.values[use.user->value].call_arguments[use.index].value = to;
+            break;
+        case UseKind::PhiIncoming:
+            function.values[use.user->value].incoming[use.index].value = to;
+            break;
+        case UseKind::Terminator:
+            function.blocks[use.block.value].terminator.value = to;
+            break;
+        }
+    }
+    for (auto& binding : function.debug_bindings) {
+        if (!binding.value || !reached[binding.block.value] ||
+            loop.blocks.contains(binding.block.value)) {
+            continue;
+        }
+        const auto found = replacement.find(binding.value->value);
+        if (found != replacement.end() && dominators.dominates(exit_id, binding.block)) {
+            binding.value = found->second;
+        } else if (found != replacement.end() ||
+                   uses.definition_block(*binding.value) == header_id) {
+            binding.value.reset();
+        }
+    }
+
+    const BlockId entry_id{static_cast<std::uint32_t>(function.blocks.size())};
+    auto& preheader = function.blocks[preheader_id.value];
+    preheader.values.insert(preheader.values.end(), guard.begin(), guard.end());
+    const auto preheader_effect = preheader.terminator.effect;
+    const bool continue_on_true = loop.blocks.contains(terminator.successors[0].value);
+    preheader.terminator.kind = TerminatorKind::ConditionalBranch;
+    preheader.terminator.value = test;
+    preheader.terminator.successors = continue_on_true
+        ? std::vector<BlockId>{entry_id, exit_id}
+        : std::vector<BlockId>{exit_id, entry_id};
+
+    ManagedEffect entry_effect;
+    entry_effect.id = EffectId{static_cast<std::uint32_t>(function.effects.size())};
+    entry_effect.location = function.blocks[header_id.value].location;
+    entry_effect.kind = EffectKind::Phi;
+    entry_effect.incoming = {{preheader_id, preheader_effect}};
+    ManagedBlock entry;
+    entry.id = entry_id;
+    entry.location = entry_effect.location;
+    entry.predecessors = {preheader_id};
+    entry.effect = entry_effect.id;
+    entry.terminator = {TerminatorKind::Branch, entry.location, std::nullopt, {header_id},
+                        entry_effect.id};
+    function.effects.push_back(std::move(entry_effect));
+
+    auto& mutable_header = function.blocks[header_id.value];
+    std::replace(mutable_header.predecessors.begin(), mutable_header.predecessors.end(),
+                 preheader_id, entry_id);
+    for (const auto id : mutable_header.values) {
+        for (auto& incoming : function.values[id.value].incoming) {
+            if (incoming.predecessor == preheader_id) incoming.predecessor = entry_id;
+        }
+    }
+    for (auto& incoming : function.effects[mutable_header.effect.value].incoming) {
+        if (incoming.predecessor == preheader_id) incoming = {entry_id, entry.effect};
+    }
+    auto& mutable_exit = function.blocks[exit_id.value];
+    mutable_exit.predecessors.push_back(preheader_id);
+    mutable_exit.values.insert(mutable_exit.values.begin(), exit_phis.begin(), exit_phis.end());
+    function.effects[mutable_exit.effect.value].incoming.push_back(
+        {preheader_id, preheader_effect});
+    function.blocks.push_back(std::move(entry));
+    return entry_id;
+}
+
+// Appends `moved` to `block`, which ends by branching to `successor` only,
+// and links the loads among them into its effect chain in order.
+void append_to_preheader(ManagedFunction& function, BlockId block_id,
+                         BlockId successor, std::span<const ValueId> moved) {
+    auto& block = function.blocks[block_id.value];
+    auto effect = block.terminator.effect;
+    for (const auto id : moved) {
+        block.values.push_back(id);
+        auto& value = function.values[id.value];
+        if (!value.effect_output) continue;
+        value.effect_input = effect;
+        function.effects[value.effect_output->value].input = effect;
+        effect = *value.effect_output;
+    }
+    block.terminator.effect = effect;
+    for (auto& incoming : function.effects[function.blocks[successor.value].effect.value].incoming) {
+        if (incoming.predecessor == block_id) incoming.effect = effect;
+    }
+}
+
+// Moves the invariant values of each loop, innermost first, to its
+// preheader: the pure values that safely_loop_invariant admits, the literals
+// they need, and the loads invariant_loop_loads admits. A load that runs in
+// the loop's body but not before its first test leaves when that test
+// passes whenever the loop is entered, or, for speed, once a guard makes it
+// so. Where the values live across a loop with these would outgrow the
+// target's registers (only those calls preserve, when it calls), the loads
+// and the invariants that are about as cheap to compute again as to reload
+// leave only while they fit. Returns whether the CFG changed.
+bool move_loop_invariants(ManagedFunction& function,
+                          const hir::Module& hir_module,
+                          const Subtarget& subtarget,
+                          const CompilerOptions& options,
+                          std::span<const CanonicalLoop> input_loops) {
+    if (function.blocks.size() < 2) return false;
+    const auto& environment = options.floating_environment;
+    const auto& target = subtarget.target();
+    std::vector<CanonicalLoop> loops(input_loops.begin(), input_loops.end());
+    std::vector<std::optional<BlockId>> definition_block(
+        function.values.size());
+    const auto define = [&](const ManagedBlock& block) {
+        definition_block.resize(function.values.size());
+        for (const auto value : block.values) definition_block[value.value] = block.id;
+    };
+    for (const auto& block : function.blocks) define(block);
+    // Rebuilt once a guard changes the CFG.
+    std::optional<DominatorTree> dominators;
+    std::optional<AccessAnalysis> analysis;
+    std::optional<UseLists> uses;
+    std::optional<BlockLiveness> liveness;
+    const RegisterBudget budget(function, hir_module, subtarget, options);
+    // A guard costs a test where its loop is entered.
+    const bool guards = options.optimize_for == OptimizationGoal::Speed;
+    bool cfg_changed = false;
+    for (auto& loop : loops) {
+        if (!dominators) dominators.emplace(function);
+        if (!analysis) analysis.emplace(function, hir_module, target);
+        const auto loads = invariant_loop_loads(function, hir_module, target, environment,
+                                                loop, *dominators, *analysis);
+        const auto& terminator = function.blocks[loop.header.value].terminator;
+        const bool tested = terminator.kind == TerminatorKind::ConditionalBranch &&
+            terminator.value && terminator.successors.size() == 2 &&
+            loop.blocks.contains(terminator.successors[0].value) !=
+                loop.blocks.contains(terminator.successors[1].value);
+        const bool entered = tested && std::any_of(loads.begin(), loads.end(),
+            [](const auto& load) { return load.second == LoadPlacement::Entered; }) &&
+            first_test_continues(function, hir_module, *dominators, loop.preheader,
+                                 loop.header, *terminator.value,
+                                 !loop.blocks.contains(terminator.successors[0].value));
+        // The invariant values in an order that defines each before its
+        // users, with the loads that need the loop entered only when its
+        // body runs when `guarded`.
+        const auto collect = [&](bool guarded) {
+            std::unordered_set<std::uint32_t> invariant;
+            std::vector<ValueId> moved;
+            bool changed = true;
+            while (changed) {
+                changed = false;
+                for (const auto block_id : loop.blocks) {
+                    const auto& block = function.blocks[block_id];
+                    for (const auto id : block.values) {
+                        if (invariant.contains(id.value)) continue;
+                        const auto& value = function.values[id.value];
+                        const auto load = loads.find(id.value);
+                        const bool movable_load = load != loads.end() &&
+                            (load->second == LoadPlacement::Preheader || guarded);
+                        // A floating operation that may trap leaves only the
+                        // header, which runs whenever the preheader does.
+                        if (!movable_load &&
+                            (!supports_loop_invariant(
+                                 value, function, hir_module, subtarget) ||
+                             (block_id != loop.header.value &&
+                              may_trap_floating(value, function, hir_module,
+                                                environment)))) {
+                            continue;
+                        }
+                        const bool operands_invariant = std::all_of(
+                            value.operands.begin(), value.operands.end(),
+                            [&](ValueId operand) {
+                                if (!definition_block[operand.value]) {
+                                    return false;
+                                }
+                                return !loop.blocks.contains(
+                                           definition_block[operand.value]
+                                               ->value) ||
+                                       invariant.contains(operand.value);
+                            });
+                        if (!operands_invariant) continue;
+                        invariant.insert(id.value);
+                        moved.push_back(id);
+                        changed = true;
+                    }
+                }
+            }
+            return std::pair{std::move(invariant), std::move(moved)};
+        };
+        auto [invariant, moved] = collect(entered || guards);
         // Support-only literals are not roots: retain ordinary loop
         // rematerialization unless a profitable invariant expression needs
-        // them. Walk operands backwards from the real roots to select the
+        // them. Walk operands backwards from the chosen roots to select the
         // minimal dependency subset to move.
-        std::unordered_set<std::uint32_t> required;
-        std::vector<ValueId> pending;
+        const auto close = [&](std::span<const ValueId> roots) {
+            std::unordered_set<std::uint32_t> required;
+            std::vector<ValueId> pending;
+            for (const auto id : roots) {
+                if (required.insert(id.value).second) pending.push_back(id);
+            }
+            while (!pending.empty()) {
+                const auto id = pending.back();
+                pending.pop_back();
+                for (const auto operand : function.values[id.value].operands) {
+                    if (invariant.contains(operand.value) &&
+                        required.insert(operand.value).second) {
+                        pending.push_back(operand);
+                    }
+                }
+            }
+            return required;
+        };
+        std::vector<ValueId> roots;
+        std::vector<ValueId> optional_roots;
         for (const auto id : moved) {
-            if (safely_loop_invariant(
-                    function.values[id.value], function, hir_module,
-                    subtarget)) {
-                required.insert(id.value);
-                pending.push_back(id);
+            const auto& value = function.values[id.value];
+            if (loads.contains(id.value)) {
+                optional_roots.push_back(id);
+            } else if (safely_loop_invariant(value, function, hir_module, subtarget)) {
+                (costlier_than_reload(value, hir_module, subtarget) ? roots : optional_roots)
+                    .push_back(id);
             }
         }
-        while (!pending.empty()) {
-            const auto id = pending.back();
-            pending.pop_back();
-            for (const auto operand : function.values[id.value].operands) {
-                if (invariant.contains(operand.value) &&
-                    required.insert(operand.value).second) {
-                    pending.push_back(operand);
+        // Loads first, then the other values, then those as cheap to form
+        // again as any operation, each while the loop's live values fit the
+        // target's registers.
+        std::stable_partition(optional_roots.begin(), optional_roots.end(),
+                              [&](ValueId id) { return loads.contains(id.value); });
+        std::stable_partition(optional_roots.begin(), optional_roots.end(),
+                              [&](ValueId id) {
+                                  return loads.contains(id.value) ||
+                                         !rematerializable_invariant(function, id);
+                              });
+        // Every register is free for a loop without calls, where a value
+        // that does not fit costs a reload about as dear as what it saves.
+        const auto calls = loop_call_abis(function, hir_module, target, loop.blocks);
+        auto required = close(roots);
+        if (!budget.modeled() || calls.empty()) {
+            roots.insert(roots.end(), optional_roots.begin(), optional_roots.end());
+            required = close(roots);
+        } else if (!optional_roots.empty()) {
+            if (!uses) uses.emplace(function);
+            if (!liveness) liveness = block_liveness(function);
+            const auto capacity = budget.capacity();
+            const auto preserved = budget.capacity(calls);
+            // The most values of each bank live at once at a point of the
+            // loop, and right after one of its calls, where only the
+            // registers the calls preserve hold them.
+            std::array<unsigned, 2> peak{};
+            std::array<unsigned, 2> across{};
+            const auto count = [&](const std::unordered_set<std::uint32_t>& live,
+                                   std::array<unsigned, 2>& most) {
+                std::array<unsigned, 2> pressure{};
+                for (const auto id : live) {
+                    const auto units = budget.weight(ValueId{id});
+                    for (unsigned bank = 0; bank < pressure.size(); ++bank) {
+                        if (units[bank] == 1) ++pressure[bank];
+                    }
                 }
+                for (unsigned bank = 0; bank < pressure.size(); ++bank) {
+                    most[bank] = std::max(most[bank], pressure[bank]);
+                }
+            };
+            for (const auto block_id : loop.blocks) {
+                const auto& block = function.blocks[block_id];
+                auto live = liveness->live_out[block_id];
+                if (block.terminator.value) live.insert(block.terminator.value->value);
+                count(live, peak);
+                for (auto id = block.values.rbegin(); id != block.values.rend(); ++id) {
+                    const auto& value = function.values[id->value];
+                    live.erase(id->value);
+                    if (value.kind == ValueKind::Phi) {
+                        live.insert(id->value);
+                        continue;
+                    }
+                    if (value.kind == ValueKind::Call) count(live, across);
+                    for (const auto operand : value.operands) live.insert(operand.value);
+                    for (const auto& argument : value.call_arguments) {
+                        if (argument.value) live.insert(argument.value->value);
+                    }
+                    count(live, peak);
+                }
+            }
+            // A moved value that the loop still reads is live at each of
+            // its points.
+            const auto fits = [&](const std::unordered_set<std::uint32_t>& set) {
+                std::array<unsigned, 2> added{};
+                for (const auto id : set) {
+                    const auto& reads = uses->uses(ValueId{id});
+                    if (std::none_of(reads.begin(), reads.end(), [&](const ValueUse& use) {
+                            return !use.user || !set.contains(use.user->value);
+                        })) {
+                        continue;
+                    }
+                    const auto units = budget.weight(ValueId{id});
+                    for (unsigned bank = 0; bank < added.size(); ++bank) {
+                        if (units[bank] == 1) ++added[bank];
+                    }
+                }
+                for (unsigned bank = 0; bank < added.size(); ++bank) {
+                    if (added[bank] == 0) continue;
+                    if (peak[bank] + added[bank] > capacity[bank] ||
+                        across[bank] + added[bank] > preserved[bank]) {
+                        return false;
+                    }
+                }
+                return true;
+            };
+            for (const auto id : optional_roots) {
+                roots.push_back(id);
+                auto trial = close(roots);
+                if (fits(trial)) required = std::move(trial);
+                else roots.pop_back();
             }
         }
         std::erase_if(moved, [&](ValueId id) {
             return !required.contains(id.value);
         });
         if (moved.empty()) continue;
-        for (const auto block_id : loop.blocks) {
-            auto& values = function.blocks[block_id].values;
-            std::erase_if(values, [&](ValueId id) {
-                return required.contains(id.value);
-            });
+        // The values that a load needing the loop's guard leads to.
+        std::unordered_set<std::uint32_t> guarded;
+        if (!entered) {
+            for (const auto id : moved) {
+                const auto& value = function.values[id.value];
+                const auto load = loads.find(id.value);
+                if ((load != loads.end() && load->second == LoadPlacement::Entered) ||
+                    std::any_of(value.operands.begin(), value.operands.end(),
+                                [&](ValueId operand) { return guarded.contains(operand.value); })) {
+                    guarded.insert(id.value);
+                }
+            }
         }
-        auto& preheader = function.blocks[loop.preheader.value].values;
-        preheader.insert(preheader.end(), moved.begin(), moved.end());
-        for (const auto id : moved) {
-            definition_block[id.value] = loop.preheader;
+        std::vector<ValueId> early;
+        std::vector<ValueId> late;
+        for (const auto id : moved) (guarded.contains(id.value) ? late : early).push_back(id);
+        std::unordered_map<std::uint32_t, EffectId> forwarded;
+        const auto take = [&](std::span<const ValueId> values) {
+            std::unordered_set<std::uint32_t> taken;
+            for (const auto id : values) {
+                taken.insert(id.value);
+                const auto& value = function.values[id.value];
+                if (value.effect_output) forwarded[value.effect_output->value] = *value.effect_input;
+            }
+            for (const auto block_id : loop.blocks) {
+                std::erase_if(function.blocks[block_id].values, [&](ValueId id) {
+                    return taken.contains(id.value);
+                });
+            }
+            if (!forwarded.empty()) forward_effects(function, forwarded);
+            forwarded.clear();
+        };
+        take(early);
+        append_to_preheader(function, loop.preheader, loop.header, early);
+        for (const auto id : early) definition_block[id.value] = loop.preheader;
+        liveness.reset();
+        if (late.empty()) continue;
+        const auto entry = guard_loop_entry(function, hir_module, environment, loop,
+                                            *dominators);
+        if (!entry) continue;
+        take(late);
+        append_to_preheader(function, *entry, loop.header, late);
+        cfg_changed = true;
+        const auto preheader = loop.preheader;
+        for (auto& other : loops) {
+            if (other.blocks.contains(preheader.value)) other.blocks.insert(entry->value);
         }
+        loop.preheader = *entry;
+        for (const auto& block : function.blocks) define(block);
+        dominators.reset();
+        analysis.reset();
+        uses.reset();
+        liveness.reset();
     }
+    return cfg_changed;
 }
 
 struct AffineLoopValue {
@@ -16944,7 +17614,7 @@ bool reduce_affine_address_inductions(
                         const CanonicalLoop& right) {
                          return left.blocks.size() < right.blocks.size();
                      });
-    const auto definition_blocks = value_definition_blocks(function);
+    auto definition_blocks = value_definition_blocks(function);
     const DominatorTree dominators(function);
     const auto append = [&](ManagedValue value) {
         value.id = ValueId{static_cast<std::uint32_t>(
@@ -17451,6 +18121,76 @@ bool reduce_affine_address_inductions(
         return IndexInduction{*initial, carried->value, carried->predecessor,
             update.binary == BinaryOperation::Subtract ? -*step : *step};
     };
+    // A test that includes a constant bound excludes the next value of its
+    // type: `i <= 24` is `i < 25`, so a loop that counts up to its bound,
+    // or down to it with `i >= c`, has the bound and end of a strict test.
+    for (const auto& loop : loops) {
+        auto& header = function.blocks[loop.header.value];
+        const auto& terminator = header.terminator;
+        if (terminator.kind != TerminatorKind::ConditionalBranch || !terminator.value ||
+            terminator.successors.size() != 2 ||
+            !loop.blocks.contains(terminator.successors[0].value) ||
+            loop.blocks.contains(terminator.successors[1].value)) {
+            continue;
+        }
+        const auto condition_id = *terminator.value;
+        const auto position = std::find(header.values.begin(), header.values.end(), condition_id);
+        const auto& condition = function.values[condition_id.value];
+        if (position == header.values.end() || condition.kind != ValueKind::Binary ||
+            condition.operands.size() != 2) {
+            continue;
+        }
+        const auto operation = condition.binary;
+        const bool is_signed = operation == BinaryOperation::SignedLessEqual ||
+                               operation == BinaryOperation::SignedGreaterEqual;
+        if (!is_signed && operation != BinaryOperation::UnsignedLessEqual &&
+            operation != BinaryOperation::UnsignedGreaterEqual) {
+            continue;
+        }
+        // The constant's side; `i <= c` and `c >= i` rise to c, `i >= c`
+        // and `c <= i` fall to it.
+        const bool less = operation == BinaryOperation::SignedLessEqual ||
+                          operation == BinaryOperation::UnsignedLessEqual;
+        for (unsigned side = 0; side < 2; ++side) {
+            const auto bound = condition.operands[side];
+            const auto constant = folded_integer_constant(function, hir_module, bound);
+            const auto bits = type_bits(hir_module, function.values[bound.value].type);
+            if (!constant || bits == 0 || bits > 64 ||
+                std::none_of(header.values.begin(), header.values.end(), [&](ValueId id) {
+                    return index_induction(loop, id) &&
+                           index_source(condition.operands[1U - side],
+                                        function.values[id.value].type) == id;
+                })) {
+                continue;
+            }
+            const bool rising = less == (side == 1);
+            const auto sign = shift_left(UInt128{1}, bits - 1U);
+            const auto limit = rising
+                ? (is_signed ? subtract(sign, UInt128{1}) : mask_to(bit_not(UInt128{}), bits))
+                : (is_signed ? sign : UInt128{});
+            if (*constant == limit) continue;
+            ManagedValue next;
+            next.location = function.values[bound.value].location;
+            next.inline_site = function.values[bound.value].inline_site;
+            next.type = function.values[bound.value].type;
+            make_integer_constant(next, mask_to(rising ? add(*constant, UInt128{1})
+                                                       : subtract(*constant, UInt128{1}),
+                                                bits));
+            next.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
+            const auto next_id = next.id;
+            function.values.push_back(std::move(next));
+            header.values.insert(position, next_id);
+            definition_blocks.resize(function.values.size());
+            definition_blocks[next_id.value] = loop.header;
+            auto& rewritten = function.values[condition_id.value];
+            rewritten.operands[side] = next_id;
+            rewritten.binary = less
+                ? (is_signed ? BinaryOperation::SignedLess : BinaryOperation::UnsignedLess)
+                : (is_signed ? BinaryOperation::SignedGreater : BinaryOperation::UnsignedGreater);
+            changed = true;
+            break;
+        }
+    }
     struct ExitIndex {
         ValueId index;
         ValueId bound;
@@ -17490,6 +18230,16 @@ bool reduce_affine_address_inductions(
                         return loop.blocks.contains(next.value);
                     });
             });
+        // A loop entered only when its first test passes needs no endpoint
+        // that keeps a loop that does not run from running.
+        const auto& loop_test = function.blocks[loop.header.value].terminator;
+        const bool entered = loop_test.kind == TerminatorKind::ConditionalBranch &&
+            loop_test.value && loop_test.successors.size() == 2 &&
+            loop.blocks.contains(loop_test.successors[0].value) !=
+                loop.blocks.contains(loop_test.successors[1].value) &&
+            first_test_continues(function, hir_module, dominators, loop.preheader,
+                                 loop.header, *loop_test.value,
+                                 !loop.blocks.contains(loop_test.successors[0].value));
         const auto header_values =
             function.blocks[loop.header.value].values;
         for (const auto index_phi_id : header_values) {
@@ -17718,8 +18468,10 @@ bool reduce_affine_address_inductions(
                                      target);
                     constexpr auto displacement_limit = static_cast<std::uint64_t>(
                         std::numeric_limits<std::int16_t>::max());
-                    if ((member && function.values[address_id.value].type !=
-                                       base_value.type) ||
+                    // A member's element address has the base's pointee; the
+                    // base may be a const view of that pointer.
+                    if ((member && hir_module.type(function.values[address_id.value].type)
+                                           .pointee != pointer.pointee) ||
                         element_size == 0 || element_size != pointee_size ||
                         static_cast<std::uint64_t>(std::abs(*offset)) >
                             displacement_limit / element_size ||
@@ -17942,7 +18694,7 @@ bool reduce_affine_address_inductions(
                     saving -= 100;
                     if (!new_shape) continue;
                     extended = true;
-                    const bool guard = !(start && end &&
+                    const bool guard = !entered && !(start && end &&
                         (step_elements > 0 ? *start < *end : *start > *end)) &&
                         !(step_elements < 0 && end == 0 && group.anchor == 0 && group.scale > 0 &&
                           unsigned_integer_type(hir_module, index_type));
@@ -18074,7 +18826,7 @@ bool reduce_affine_address_inductions(
             const auto endpoint = [&](const Group& group, ValueId index, bool guard) {
                 const auto start = integer_constant(initial_id);
                 const auto end = bounds ? integer_constant(bounds->bound) : std::nullopt;
-                if ((start && end && (step_elements > 0 ? *start < *end : *start > *end)) ||
+                if (entered || (start && end && (step_elements > 0 ? *start < *end : *start > *end)) ||
                     (step_elements < 0 && end == 0 && group.anchor == 0 && group.scale > 0 &&
                      unsigned_integer_type(hir_module, index_type))) guard = false;
                 ValueId offset;
@@ -18221,7 +18973,8 @@ bool reduce_affine_address_inductions(
                         if (address.kind != ValueKind::IndexedAddress ||
                             address.operands.size() != 2 ||
                             address.operands[0] != group.base ||
-                            address.type != group.pointer_type) {
+                            hir_module.type(address.type).pointee !=
+                                hir_module.type(group.pointer_type).pointee) {
                             continue;
                         }
                         const auto affine = affine_offset(address.operands[1]);
@@ -19208,112 +19961,28 @@ bool loop_pressure_fits(const ManagedFunction& function,
                         const CompilerOptions& options,
                         std::span<const BlockId> blocks,
                         unsigned extra_integer, bool entries_only) {
-    const auto describe = subtarget.target().cost_model.register_pressure;
-    if (!describe) return true;
-    const auto query = loop_register_query(function, module, subtarget, options);
-    const auto model = describe(subtarget, options, query);
-    const std::array banks{model.integer, model.floating};
-    std::array<unsigned, 2> capacity{};
-    for (unsigned bank = 0; bank < banks.size(); ++bank) {
-        std::unordered_set<std::string_view> storage;
-        for (const auto name : banks[bank].registers) {
-            const auto* reg = find_register(subtarget.target(), name);
-            if (!reg || reg->register_class != banks[bank].register_class ||
-                !subtarget.supports_registry_feature(reg->feature)) continue;
-            const auto reserved = [&](std::string_view name) {
-                const auto* other = find_register(subtarget.target(), name);
-                return other && other->storage == reg->storage;
-            };
-            if (std::any_of(options.data_bases.begin(), options.data_bases.end(),
-                    [&](const DataBaseOptions& base) { return reserved(base.base); }) ||
-                std::any_of(function.slots.begin(), function.slots.end(),
-                    [&](const ManagedSlot& slot) {
-                        return slot.physical_location && reserved(*slot.physical_location);
-                    })) {
-                continue;
-            }
-            storage.insert(reg->storage);
-        }
-        capacity[bank] = storage.size() > banks[bank].scratch_registers
-            ? static_cast<unsigned>(storage.size()) - banks[bank].scratch_registers
-            : 0U;
-        // Toward CISC, spills fold into memory operands and cost less than
-        // the loop overhead unrolling removes; tolerate up to twice the colors.
-        capacity[bank] += capacity[bank] *
-                          std::min(options.risc_cisc_balance, 100U) / 100U;
+    const RegisterBudget budget(function, module, subtarget, options);
+    if (!budget.modeled()) return true;
+    auto capacity = budget.capacity();
+    // Toward CISC, spills fold into memory operands and cost less than
+    // the loop overhead unrolling removes; tolerate up to twice the colors.
+    for (auto& colors : capacity) {
+        colors += colors * std::min(options.risc_cisc_balance, 100U) / 100U;
     }
+    // Integer literals fold into instructions or are rematerialized.
     const auto weight = [&](ValueId id) {
-        std::array<unsigned, 2> result{};
-        const auto& value = function.values[id.value];
-        // Integer literals fold into instructions or are rematerialized.
-        if (value.kind == ValueKind::ConstantInteger) return result;
-        const auto& type = module.type(value.type);
-        unsigned bank = floating_type(module, value.type) &&
-                        banks[1].register_bits != 0 ? 1U : 0U;
-        auto bits = type_bits(module, value.type);
-        unsigned width = banks[bank].register_bits;
-        if (type.kind == hir::Type::Kind::Vector && type.element) {
-            if (banks[1].vector_bits != 0 && bits <= banks[1].vector_bits) {
-                bank = 1;
-                width = banks[1].vector_bits;
-            } else {
-                bank = floating_type(module, *type.element) &&
-                       banks[1].register_bits != 0 ? 1U : 0U;
-                width = banks[bank].register_bits;
-                if (width != 0) {
-                    result[bank] = type.lanes *
-                        ((type_bits(module, *type.element) + width - 1U) / width);
-                }
-                return result;
-            }
-        }
-        if (width != 0) result[bank] = (bits + width - 1U) / width;
-        return result;
+        return function.values[id.value].kind == ValueKind::ConstantInteger
+            ? std::array<unsigned, 2>{} : budget.weight(id);
     };
     using LiveSet = std::unordered_set<std::uint32_t>;
-    std::vector<LiveSet> live_in(function.blocks.size());
-    std::vector<LiveSet> live_out(function.blocks.size());
-    // PHI operands are reads on their predecessor edges, not in the header.
-    bool changed;
-    do {
-        changed = false;
-        for (auto block = function.blocks.rbegin();
-             block != function.blocks.rend(); ++block) {
-            LiveSet live;
-            for (const auto next : block->terminator.successors) {
-                live.insert(live_in[next.value].begin(), live_in[next.value].end());
-                for (const auto id : function.blocks[next.value].values) {
-                    const auto& phi = function.values[id.value];
-                    if (phi.kind != ValueKind::Phi) continue;
-                    for (const auto& incoming : phi.incoming) {
-                        if (incoming.predecessor == block->id) {
-                            live.insert(incoming.value.value);
-                        }
-                    }
-                }
-            }
-            live_out[block->id.value] = live;
-            if (block->terminator.value) live.insert(block->terminator.value->value);
-            for (auto id = block->values.rbegin(); id != block->values.rend(); ++id) {
-                const auto& value = function.values[id->value];
-                live.erase(id->value);
-                if (value.kind == ValueKind::Phi) continue;
-                for (const auto operand : value.operands) live.insert(operand.value);
-                for (const auto& argument : value.call_arguments) {
-                    if (argument.value) live.insert(argument.value->value);
-                }
-            }
-            if (live != live_in[block->id.value]) {
-                live_in[block->id.value] = std::move(live);
-                changed = true;
-            }
-        }
-    } while (changed);
+    const auto liveness = block_liveness(function);
+    const auto& live_in = liveness.live_in;
+    const auto& live_out = liveness.live_out;
     const auto fits = [&](const LiveSet& live) {
         std::array<unsigned, 2> pressure{extra_integer, 0U};
         for (const auto id : live) {
             const auto units = weight(ValueId{id});
-            for (unsigned bank = 0; bank < banks.size(); ++bank) {
+            for (unsigned bank = 0; bank < units.size(); ++bank) {
                 if (!entries_only || units[bank] == 1) {
                     pressure[bank] += units[bank];
                 }
@@ -25825,11 +26494,11 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
             PassId::LoopInvariantMotion,
             [&](ManagedFunction& function,
                 FunctionAnalysisManager& analyses) {
-                move_loop_invariants(
-                    function, hir_module, subtarget,
-                    options.floating_environment,
-                    analyses.loops().canonical_loops());
-                return PassResult::changed_values();
+                return move_loop_invariants(
+                           function, hir_module, subtarget, options,
+                           analyses.loops().canonical_loops())
+                    ? PassResult::changed_cfg()
+                    : PassResult::changed_values();
             });
     }
     if (options.tree_loop_vectorize && options.if_conversion) {
@@ -25979,11 +26648,11 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
             PassId::LoopInvariantMotion,
             [&](ManagedFunction& function,
                 FunctionAnalysisManager& analyses) {
-                move_loop_invariants(
-                    function, hir_module, subtarget,
-                    options.floating_environment,
-                    analyses.loops().canonical_loops());
-                return PassResult::changed_values();
+                return move_loop_invariants(
+                           function, hir_module, subtarget, options,
+                           analyses.loops().canonical_loops())
+                    ? PassResult::changed_cfg()
+                    : PassResult::changed_values();
             });
     }
     // LICM can place equivalent constants and derived expressions from
@@ -26024,11 +26693,10 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
                 if (!vectorize_slp(function, hir_module, subtarget, options)) {
                     return PassResult::unchanged();
                 }
-                if (options.move_loop_invariants) {
-                    move_loop_invariants(
-                        function, hir_module, subtarget,
-                        options.floating_environment,
-                        analyses.loops().canonical_loops());
+                if (options.move_loop_invariants &&
+                    move_loop_invariants(function, hir_module, subtarget, options,
+                                         analyses.loops().canonical_loops())) {
+                    return PassResult::changed_cfg();
                 }
                 return PassResult::changed_values();
             });

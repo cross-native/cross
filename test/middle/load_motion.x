@@ -1,0 +1,250 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// Loads whose bytes a loop does not write may run once, before the loop;
+// the others keep their place. A store to the same object, a store through
+// another pointer of the same type, a call, and a volatile access keep the
+// loads they may affect, a load that only some passes run stays, and a loop
+// that runs zero times reads nothing through a pointer that the source
+// never dereferences there (`broken` holds an address that no access may
+// use). Constant-bound counted loops, guarded loops, searches that return
+// from the loop, floating comparisons, and nested loops are covered.
+// test_entry returns zero when every result matches, and AArch64 calls it
+// through test_main. It runs with -fno-eval-calls, so that the calls run.
+
+struct item { i32 value; i32 flag; i32 pad[2]; };
+struct span { i32 count; struct item *items; };
+struct fspan { i32 count; f32 *values; };
+struct box { i32 lo; i32 hi; };
+
+global struct item items[8];
+global struct span primary;
+global struct span empty;
+global i32 unrelated;
+global i32 *broken;
+global volatile u32 ticks;
+global i32 table[12] = {3, 1, 4, 1, 5, 9, 2, 6, 5, 3, 5, 8};
+global i32 window[56];
+global u8 bytes[256];
+global f32 weights[6];
+global struct fspan fspan_values;
+
+[[noinline]] global i32 span_total(in const struct span *s) {
+    i32 total = 0;
+    for (i32 i = 0; i < s->count; i++) total += s->items[i].value;
+    return total;
+}
+
+// Each flagged item drops the last one: the count changes in the loop.
+[[noinline]] global i32 shrinking(in struct span *s) {
+    i32 total = 0;
+    for (i32 i = 0; i < s->count; i++) {
+        total += s->items[i].value;
+        if (s->items[i].flag != 0) s->count = s->count - 1;
+    }
+    return total;
+}
+
+// `target` may point to s->count.
+[[noinline]] global i32 other_pointer(in const struct span *s, in i32 *target) {
+    i32 total = 0;
+    for (i32 i = 0; i < s->count; i++) {
+        total += s->items[i].value;
+        *target = *target - 1;
+    }
+    return total;
+}
+
+[[noinline]] global void trim(in struct span *s) { s->count = s->count - 2; }
+
+[[noinline]] global i32 with_call(in struct span *s) {
+    i32 total = 0;
+    for (i32 i = 0; i < s->count; i++) {
+        total += s->items[i].value;
+        if (total > 12) trim(s);
+    }
+    return total;
+}
+
+[[noinline]] global i32 with_volatile(in const struct span *s) {
+    i32 total = 0;
+    for (i32 i = 0; i < s->count; i++) {
+        ticks = ticks + 1u32;
+        total += s->items[i].value;
+    }
+    return total;
+}
+
+// Only pass k reads *p.
+[[noinline]] global i32 some_passes(in const i32 *p, in i32 n, in i32 k) {
+    i32 total = 0;
+    for (i32 i = 0; i < n; i++) {
+        if (i == k) total += *p;
+        total += i;
+    }
+    return total;
+}
+
+// Every pass reads *p, and none runs when n is not positive.
+[[noinline]] global i32 every_pass(in const i32 *p, in i32 n) {
+    i32 total = 0;
+    for (i32 i = 0; i < n; i++) total += *p + i;
+    return total;
+}
+
+[[noinline]] global i32 noted(in i32 x) { return x * 3; }
+
+// The local record's address is never taken: the call cannot change it.
+[[noinline]] global i32 local_with_call(in i32 n, in i32 seed) {
+    struct box bounds;
+    bounds.lo = seed;
+    bounds.hi = seed * 2 + 1;
+    i32 total = 0;
+    for (i32 i = 0; i < n; i++) total += noted(i) + bounds.lo * bounds.hi;
+    return total;
+}
+
+[[noinline]] global i32 table_entry(in i32 n, in i32 k) {
+    i32 total = 0;
+    for (i32 i = 0; i < n; i++) {
+        if ((i & 1) != 0) total += table[k];
+        total += i;
+    }
+    return total;
+}
+
+[[noinline]] global i32 rounds(in const struct span *s, in i32 count) {
+    i32 total = 0;
+    for (i32 r = 0; r < count; r++) {
+        for (i32 i = 0; i < s->count; i++) total += s->items[i].value * (r + 1);
+    }
+    return total;
+}
+
+[[noinline]] global void inclusive_up(in i32 *t) {
+    for (i32 i = 1; i <= 24; i++) t[i] = (t[i] - t[i + 31]) & 0x3fffffff;
+}
+
+[[noinline]] global void inclusive_down(in i32 *t) {
+    for (i32 i = 24; i >= 1; i--) t[i + 31] = t[i + 31] + (t[i] >> 20) * 3;
+}
+
+[[noinline]] global u32 inclusive_bytes(in const u8 *b) {
+    u32 total = 0u32;
+    for (u8 i = 0u8; i <= 254u8; i++) total += (u32)b[i] * ((u32)i + 1u32);
+    return total;
+}
+
+[[noinline]] global i32 guarded(in const struct span *s) {
+    i32 total = 0;
+    if (s->count > 0) {
+        for (i32 i = 0; i < s->count; i++) total += s->items[i].value;
+    }
+    return total;
+}
+
+// Several values leave the loop, also when it does not run.
+[[noinline]] global i32 extremes(in const struct span *s) {
+    i32 low = 1000;
+    i32 high = -1000;
+    for (i32 i = 0; i < s->count; i++) {
+        const i32 v = s->items[i].value;
+        if (v < low) low = v;
+        if (v > high) high = v;
+    }
+    return low * 10000 + high;
+}
+
+// Returns from inside the loop.
+[[noinline]] global i32 find(in const struct span *s, in i32 key) {
+    for (i32 i = 0; i < s->count; i++) {
+        if (s->items[i].value == key) return i;
+    }
+    return -1;
+}
+
+[[noinline]] global f32 reach(in const struct fspan *s) {
+    f32 r = 0.0f32;
+    for (i32 i = 0; i < s->count; i++) {
+        if (r < s->values[i]) r = s->values[i];
+    }
+    return r;
+}
+
+// A floating multiply that may trap runs before the load in each pass.
+[[noinline]] global f32 scaled(in const f32 *factor, in const f32 *v, in i32 n) {
+    f32 total = 0.0f32;
+    for (i32 i = 0; i < n; i++) {
+        total = total * 0.5f32;
+        total = total + v[i] * *factor;
+    }
+    return total;
+}
+
+[[noinline]] global void fill() {
+    for (i32 i = 0; i < 8; i++) {
+        items[i].value = i * 3 - 5;
+        items[i].flag = (i == 2 || i == 5) ? 1 : 0;
+    }
+    for (i32 i = 0; i < 56; i++) window[i] = i * 7 + 11;
+    for (i32 i = 0; i < 256; i++) bytes[i] = (u8)(i * 37 + 5);
+    for (i32 i = 0; i < 6; i++) weights[i] = (f32)(i * 5 % 7) - 2.5f32;
+}
+
+global u32 test_entry() {
+    $::runtime(fill());
+    broken = (i32 *)1uptr;
+    primary.count = 8;
+    primary.items = items;
+    // -5 -2 1 4 7 10 13 16
+    if ($::runtime(span_total(&primary)) != 44) return 1u32;
+    empty.count = 0;
+    empty.items = (struct item *)broken;
+    if ($::runtime(span_total(&empty)) != 0) return 2u32;
+    empty.count = -3;
+    if ($::runtime(span_total(&empty)) != 0) return 3u32;
+    struct span local = primary;
+    if ($::runtime(shrinking(&local)) != 15 || local.count != 6) return 4u32;
+    local = primary;
+    unrelated = 0;
+    if ($::runtime(other_pointer(&local, &unrelated)) != 44 || unrelated != -8) return 5u32;
+    if ($::runtime(other_pointer(&local, &local.count)) != -2 || local.count != 4) return 6u32;
+    local = primary;
+    if ($::runtime(with_call(&local)) != 15 || local.count != 6) return 7u32;
+    ticks = 0u32;
+    if ($::runtime(with_volatile(&primary)) != 44 || ticks != 8u32) return 8u32;
+    if ($::runtime(some_passes(broken, 6, -1)) != 15) return 9u32;
+    if ($::runtime(some_passes(&table[5], 6, 3)) != 24) return 10u32;
+    if ($::runtime(every_pass(broken, 0)) != 0) return 11u32;
+    if ($::runtime(every_pass(broken, -4)) != 0) return 12u32;
+    if ($::runtime(every_pass(&table[2], 5)) != 30) return 13u32;
+    if ($::runtime(local_with_call(5, 3)) != 135) return 14u32;
+    if ($::runtime(local_with_call(0, 3)) != 0) return 15u32;
+    if ($::runtime(table_entry(7, 5)) != 48) return 16u32;
+    if ($::runtime(table_entry(0, 5)) != 0) return 17u32;
+    if ($::runtime(rounds(&primary, 3)) != 264) return 18u32;
+    if ($::runtime(rounds(&empty, 3)) != 0) return 19u32;
+    $::runtime(inclusive_up(window));
+    if (window[0] != 11 || window[1] != 1073741607 || window[24] != 1073741607 ||
+        window[25] != 186 || window[32] != 235) return 20u32;
+    $::runtime(inclusive_down(window));
+    if (window[31] != 228 || window[32] != 3304 || window[55] != 3465 ||
+        window[24] != 1073741607) return 21u32;
+    if ($::runtime(inclusive_bytes(bytes)) != 4198784u32) return 22u32;
+    if ($::runtime(guarded(&primary)) != 44 || $::runtime(guarded(&empty)) != 0) return 23u32;
+    if ($::runtime(extremes(&primary)) != -49984) return 24u32;
+    if ($::runtime(extremes(&empty)) != 9999000) return 25u32;
+    if ($::runtime(find(&primary, 7)) != 4 || $::runtime(find(&primary, 8)) != -1 ||
+        $::runtime(find(&empty, 7)) != -1) return 26u32;
+    fspan_values.count = 6;
+    fspan_values.values = weights;
+    if ($::runtime(reach(&fspan_values)) != 3.5f32) return 27u32;
+    fspan_values.count = 0;
+    fspan_values.values = (f32 *)broken;
+    if ($::runtime(reach(&fspan_values)) != 0.0f32) return 28u32;
+    if ($::runtime(scaled(&weights[1], weights, 6)) != 7.5390625f32) return 29u32;
+    if ($::runtime(scaled((f32 *)broken, weights, 0)) != 0.0f32) return 30u32;
+    return 0u32;
+}
+
+global u32 test_main() { return test_entry(); }

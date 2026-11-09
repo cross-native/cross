@@ -6645,6 +6645,84 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.mips;backend.native;middle;feature.optimization;feature.object;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${motion_level}"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endforeach()
+    # Loads of locations that loops do not write, which run once before the
+    # loop where they may.
+    foreach(motion_mode O0 O1 O2 O3 Os O2-no-move-loop-invariants O2-no-tree-loop-rotate)
+        string(REGEX MATCH "^O[0-9s]" motion_level "${motion_mode}")
+        if(motion_mode MATCHES "^O[0-9s]-no-(.*)$")
+            set(motion_flags "-${motion_level};-fno-${CMAKE_MATCH_1}")
+        else()
+            set(motion_flags "-${motion_mode}")
+        endif()
+        add_test(NAME cross_runtime_load_motion_${motion_mode}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/load_motion.x
+                -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-load-motion-${motion_mode}
+                -DENTRY=test_entry -DEXPECTED=0 "-DCC_FLAGS=${motion_flags};-fno-eval-calls"
+                -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+        set_tests_properties(cross_runtime_load_motion_${motion_mode} PROPERTIES
+            LABELS "check.runtime;arch.x86_64;backend.native;middle;feature.optimization;feature.memory;opt.${motion_level}")
+    endforeach()
+    foreach(motion_mode O2 O3 Os O2-no-move-loop-invariants)
+        string(REGEX MATCH "^O[0-9s]" motion_level "${motion_mode}")
+        if(motion_mode MATCHES "^O[0-9s]-no-(.*)$")
+            set(motion_flags "-${motion_level};-fno-${CMAKE_MATCH_1}")
+        else()
+            set(motion_flags "-${motion_mode}")
+        endif()
+        add_test(NAME cross_runtime_load_motion_mips_${motion_mode}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/load_motion.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-load-motion-mips-${motion_mode}
+                -DEXPECTED=P "-DCC_FLAGS=${motion_flags};-fno-eval-calls"
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_runtime_load_motion_mips_${motion_mode} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;middle;feature.optimization;feature.memory;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${motion_level}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
+    foreach(motion_level O2 O3)
+        foreach(motion_endian big little)
+            set(name cross_runtime_load_motion_mips_n64_${motion_endian}_${motion_level})
+            add_test(NAME ${name}
+                COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc>
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/load_motion.x
+                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_n64_entry_start.s
+                    -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-load-motion-mips-n64-${motion_endian}-${motion_level}
+                    -DN64_ENDIAN=${motion_endian}
+                    "-DEXTRA_FLAGS=-${motion_level} -fno-eval-calls"
+                    -P "${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake")
+            set_tests_properties(${name} PROPERTIES
+                LABELS "check.runtime;arch.mips;backend.native;middle;feature.optimization;feature.memory;feature.floating;isa.mips64;profile.n64;endian.${motion_endian};opt.${motion_level}"
+                SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        endforeach()
+    endforeach()
+    foreach(motion_level O2 O3 Os)
+        add_test(NAME cross_runtime_load_motion_aarch64_${motion_level}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DAS=$<TARGET_FILE:cross_as>
+                -DLD=$<TARGET_FILE:cross_ld>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/load_motion.x
+                -DOPT_LEVEL=-${motion_level} "-DFLAGS=-fno-eval-calls -mstrict-align"
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-load-motion-aarch64-${motion_level}
+                -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+        set_tests_properties(cross_runtime_load_motion_aarch64_${motion_level} PROPERTIES
+            LABELS "check.runtime;arch.aarch64;backend.native;middle;feature.optimization;feature.memory;endian.little;opt.${motion_level}")
+    endforeach()
+    add_test(NAME cross_load_motion_codegen
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/load_motion.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/load-motion-codegen
+                -P "${CMAKE_SOURCE_DIR}/test/middle/load_motion_codegen.cmake")
+    set_tests_properties(cross_load_motion_codegen PROPERTIES
+        LABELS "check.compile;arch.x86_64;arch.mips;arch.aarch64;middle;backend.native;feature.optimization;feature.memory;feature.floating;isa.vr4300;profile.n64;opt.O2;opt.Os")
     add_test(NAME cross_store_motion_codegen
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>

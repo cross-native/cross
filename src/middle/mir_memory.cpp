@@ -825,6 +825,166 @@ bool sink_loop_stores(ManagedFunction& function, const hir::Module& hir_module,
     return changed;
 }
 
+std::unordered_map<std::uint32_t, LoadPlacement> invariant_loop_loads(
+    const ManagedFunction& function, const hir::Module& hir_module,
+    const TargetInfo& target, const floating::Environment& environment,
+    const CanonicalLoop& loop, const DominatorTree& dominators,
+    const AccessAnalysis& analysis) {
+    std::unordered_map<std::uint32_t, LoadPlacement> result;
+    std::vector<std::uint32_t> members(loop.blocks.begin(), loop.blocks.end());
+    std::sort(members.begin(), members.end());
+    std::vector<bool> labeled(function.blocks.size());
+    for (const auto& label : function.labels) labeled[label.block.value] = true;
+    std::vector<Access> written;
+    std::vector<std::uint32_t> lifetimes;
+    std::vector<LoopAccess> loads;
+    bool unknown = false;
+    for (const auto member : members) {
+        // A labeled block may be entered other than through the header.
+        if (labeled[member] || !dominators.dominates(loop.header, BlockId{member})) {
+            return result;
+        }
+        const auto& block = function.blocks[member];
+        for (std::size_t position = 0; position < block.values.size(); ++position) {
+            const auto id = block.values[position];
+            const auto& value = function.values[id.value];
+            if (value.kind == ValueKind::PatchValue) unknown = true;
+            if (!value.effect_input && !value.effect_output) continue;
+            if ((value.kind == ValueKind::LifetimeStart ||
+                 value.kind == ValueKind::LifetimeEnd) && value.slot) {
+                lifetimes.push_back(value.slot->value);
+                continue;
+            }
+            const auto access = load_kind(value.kind) || store_kind(value.kind)
+                                    ? analysis.access(value)
+                                    : std::nullopt;
+            // Calls, atomics, volatile accesses, machine instructions, and
+            // the other effects may write any memory a pointer reaches.
+            if (!access) {
+                unknown = true;
+            } else if (store_kind(value.kind)) {
+                written.push_back(*access);
+            } else if (const auto& type = hir_module.type(value.type);
+                       type.kind == hir::Type::Kind::Pointer ||
+                       (type.kind == hir::Type::Kind::Builtin &&
+                        type.builtin != BuiltinType::Void)) {
+                loads.push_back({id, block.id, position, *access});
+            }
+        }
+    }
+    // The header's exit test, which the first pass passes when the loop is
+    // entered only then.
+    const auto header = loop.header;
+    std::vector<BlockId> latches;
+    std::vector<BlockId> exiting;
+    for (const auto predecessor : function.blocks[header.value].predecessors) {
+        if (loop.blocks.contains(predecessor.value)) latches.push_back(predecessor);
+    }
+    for (const auto member : members) {
+        for (const auto successor : function.blocks[member].terminator.successors) {
+            if (!loop.blocks.contains(successor.value)) {
+                exiting.push_back(BlockId{member});
+                break;
+            }
+        }
+    }
+    // Whether bytes at a constant place in a slot or a defined object lie
+    // within it: reading them cannot fault.
+    const auto mapped = [&](const Access& access) {
+        const auto& address = access.address;
+        if (address.index || address.offset < 0) return false;
+        std::optional<std::uint64_t> size;
+        if (address.base == Address::Base::Slot) {
+            size = hir::layout_size(hir_module, function.slots[address.id].type, target);
+        } else if (address.base == Address::Base::Object) {
+            const auto& object = hir_module.object(hir::ObjectId{address.id});
+            if (!object.definition || object.weak) return false;
+            size = hir::layout_size(hir_module, object.type, target);
+        }
+        return size && static_cast<std::uint64_t>(address.offset) <= *size &&
+               access.size <= *size - static_cast<std::uint64_t>(address.offset);
+    };
+    // Whether a block heads a loop: an edge into it leaves a block it
+    // dominates.
+    const auto loop_header = [&](BlockId block) {
+        const auto& predecessors = function.blocks[block.value].predecessors;
+        return std::any_of(predecessors.begin(), predecessors.end(), [&](BlockId from) {
+            return dominators.dominates(block, from);
+        });
+    };
+    for (const auto& load : loads) {
+        const auto& access = load.access;
+        const bool hidden_slot =
+            access.address.base == Address::Base::Slot && !access.address.addressed;
+        if ((unknown && !hidden_slot) ||
+            (access.address.base == Address::Base::Slot &&
+             std::find(lifetimes.begin(), lifetimes.end(), access.address.id) !=
+                 lifetimes.end()) ||
+            std::any_of(written.begin(), written.end(), [&](const Access& store) {
+                return analysis.may_alias(store, access);
+            })) {
+            continue;
+        }
+        if (mapped(access)) {
+            result.emplace(load.value.value, LoadPlacement::Preheader);
+            continue;
+        }
+        // A load that may fault runs in every first pass: every latch and
+        // exit lies after it, except the header's exit when the first test
+        // passes, and no inner loop lies before it.
+        const auto block = load.block;
+        if (!std::all_of(latches.begin(), latches.end(), [&](BlockId latch) {
+                return dominators.dominates(block, latch);
+            })) {
+            continue;
+        }
+        bool entered = false;
+        bool runs = true;
+        for (const auto from : exiting) {
+            if (dominators.dominates(block, from)) continue;
+            if (from == header) entered = true;
+            else runs = false;
+        }
+        if (!runs) continue;
+        // The blocks of the first pass before it, and its own values before
+        // it, raise no trap first.
+        std::vector<BlockId> before;
+        std::vector<bool> seen(function.blocks.size());
+        std::vector<BlockId> pending{block};
+        seen[block.value] = true;
+        while (!pending.empty()) {
+            const auto at = pending.back();
+            pending.pop_back();
+            if (at == header) continue;
+            for (const auto from : function.blocks[at.value].predecessors) {
+                if (!loop.blocks.contains(from.value) || seen[from.value]) continue;
+                seen[from.value] = true;
+                before.push_back(from);
+                pending.push_back(from);
+            }
+        }
+        const auto traps = [&](ValueId id) {
+            return may_trap_floating(function.values[id.value], function, hir_module,
+                                     environment);
+        };
+        const auto& own = function.blocks[block.value].values;
+        if ((block != header && loop_header(block)) ||
+            std::any_of(before.begin(), before.end(), [&](BlockId at) {
+                const auto& values = function.blocks[at.value].values;
+                return (at != header && loop_header(at)) ||
+                       std::any_of(values.begin(), values.end(), traps);
+            }) ||
+            std::any_of(own.begin(),
+                        own.begin() + static_cast<std::ptrdiff_t>(load.position),
+                        traps)) {
+            continue;
+        }
+        result.emplace(load.value.value,
+                       entered ? LoadPlacement::Entered : LoadPlacement::Preheader);
+    }
+    return result;
+}
+
 ConstantObjects::ConstantObjects(const hir::Module& hir_module,
                                  const data::Module& data_module,
                                  const CompilerOptions& options)

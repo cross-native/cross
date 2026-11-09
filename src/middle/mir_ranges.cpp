@@ -1742,4 +1742,21 @@ std::optional<unsigned> range_bounded_passes(
     return std::nullopt;
 }
 
+bool first_test_continues(const ManagedFunction& function,
+                          const hir::Module& hir_module,
+                          const DominatorTree& dominators, BlockId preheader,
+                          BlockId header, ValueId test, bool exit_on_true) {
+    RangeContext context(function, hir_module, dominators);
+    assume_dominating_edges(context, function, dominators, preheader);
+    for (const auto id : function.blocks[header.value].values) {
+        const auto& value = function.values[id.value];
+        if (value.kind != ValueKind::Phi) continue;
+        for (const auto& incoming : value.incoming) {
+            if (incoming.predecessor == preheader) context.choose(id, incoming.value);
+        }
+    }
+    const auto decided = context.decide(test);
+    return decided && !context.infeasible() && *decided != exit_on_true;
+}
+
 } // namespace cross::mir

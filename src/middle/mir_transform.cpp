@@ -1173,6 +1173,7 @@ bool static_first_test(const ManagedFunction& function,
 bool rotate_one_guarded_loop(ManagedFunction& function,
                              const hir::Module& hir_module,
                              const NaturalLoop& loop,
+                             const DominatorTree& dominators,
                              const UseLists& uses, bool size_goal) {
     if (!loop.preheader || loop.latches.size() != 1 ||
         loop.header.value >= function.blocks.size()) {
@@ -1226,21 +1227,27 @@ bool rotate_one_guarded_loop(ManagedFunction& function,
                                return id.value < function.values.size();
                            });
     };
+    // A guard of the loop's own may leave for the exit too; the exit's phis
+    // then carry every value the loop passes out, and the latch's edge
+    // extends them.
+    const bool shared_exit = exit_snapshot.predecessors.size() > 1;
     if (!valid_values(header_snapshot) || !valid_values(body_snapshot) ||
         !valid_values(exit_snapshot) ||
         header_snapshot.terminator.value->value >= function.values.size() ||
         body_snapshot.predecessors != std::vector<BlockId>{header_id} ||
-        exit_snapshot.predecessors != std::vector<BlockId>{header_id} ||
+        std::count(exit_snapshot.predecessors.begin(), exit_snapshot.predecessors.end(),
+                   header_id) != 1 ||
         std::any_of(body_snapshot.values.begin(), body_snapshot.values.end(),
                     [&](ValueId id) {
                         return function.values[id.value].kind ==
                                ValueKind::Phi;
                     }) ||
-        std::any_of(exit_snapshot.values.begin(), exit_snapshot.values.end(),
-                    [&](ValueId id) {
-                        return function.values[id.value].kind ==
-                               ValueKind::Phi;
-                    })) {
+        (!shared_exit &&
+         std::any_of(exit_snapshot.values.begin(), exit_snapshot.values.end(),
+                     [&](ValueId id) {
+                         return function.values[id.value].kind ==
+                                ValueKind::Phi;
+                     }))) {
         return false;
     }
 
@@ -1393,8 +1400,20 @@ bool rotate_one_guarded_loop(ManagedFunction& function,
         }
     }
     std::optional<UInt128> first_test;
-    const bool specializes = static_first_test(
+    bool specializes = static_first_test(
         function, hir_module, guard_clone_order, std::move(entry), &first_test);
+    // A first test that the branches before the loop decide, such as a
+    // guard of the loop's own, leaves the copy nothing to test: the body
+    // runs first.
+    const bool continue_on_true =
+        loop.blocks.contains(header_snapshot.terminator.successors[0].value);
+    const bool entered = !first_test &&
+        first_test_continues(function, hir_module, dominators, preheader_id, header_id,
+                             condition_id, !continue_on_true);
+    if (entered) {
+        first_test = continue_on_true ? UInt128{1} : UInt128{};
+        specializes = true;
+    }
     // A top test of an inner loop, or of a loop whose body is its latch,
     // costs no more than a bottom test once the target lays the loop out;
     // copying it pays only when the first test specializes. Under a size
@@ -1415,7 +1434,31 @@ bool rotate_one_guarded_loop(ManagedFunction& function,
                 !recorded_use_matches(function, use, state.header)) {
                 return false;
             }
+            // A shared exit's phis read the states the loop passes out.
+            if (shared_exit && use.block != header_id &&
+                !loop.blocks.contains(use.block.value) &&
+                (use.kind != UseKind::PhiIncoming || use.block != *exit_id ||
+                 function.values[use.user->value].incoming[use.index].predecessor !=
+                     header_id)) {
+                return false;
+            }
         }
+    }
+    std::vector<ValueId> exit_phis;
+    for (const auto id : exit_snapshot.values) {
+        const auto& phi = function.values[id.value];
+        if (phi.kind != ValueKind::Phi) continue;
+        const auto from = std::find_if(phi.incoming.begin(), phi.incoming.end(),
+                                       [&](const PhiIncoming& incoming) {
+                                           return incoming.predecessor == header_id;
+                                       });
+        if (from == phi.incoming.end()) return false;
+        const auto definition = uses.definition_block(from->value);
+        if (!state_index.contains(from->value.value) && definition &&
+            loop.blocks.contains(definition->value)) {
+            return false;
+        }
+        exit_phis.push_back(id);
     }
 
     const auto first_body_phi = function.values.size();
@@ -1445,6 +1488,7 @@ bool rotate_one_guarded_loop(ManagedFunction& function,
         function.values.push_back(std::move(phi));
     }
     for (const auto& state : states) {
+        if (shared_exit) break;
         ManagedValue phi;
         phi.id = state.exit;
         phi.location = state.location;
@@ -1454,17 +1498,29 @@ bool rotate_one_guarded_loop(ManagedFunction& function,
                         {latch_id, map_carried(state.carried)}};
         function.values.push_back(std::move(phi));
     }
+    for (const auto id : exit_phis) {
+        auto& phi = function.values[id.value];
+        const auto from = std::find_if(phi.incoming.begin(), phi.incoming.end(),
+                                       [&](const PhiIncoming& incoming) {
+                                           return incoming.predecessor == header_id;
+                                       })->value;
+        const auto state = state_index.find(from.value);
+        phi.incoming.push_back(
+            {latch_id, state == state_index.end() ? from
+                                                  : map_carried(states[state->second].carried)});
+    }
 
     // The use list predates the new PHIs, which is exactly what scoped
     // replacement needs: initial guard uses remain on the old state, body
     // uses receive the rotated recurrence, and live-outs receive exit PHIs.
+    // A shared exit's phis keep the header's edge.
     for (const auto& state : states) {
         for (const auto& use : uses.uses(state.header)) {
             if (use.block == header_id) continue;
-            const auto replacement = loop.blocks.contains(use.block.value)
-                ? state.body
-                : state.exit;
-            rewrite_recorded_use(function, use, state.header, replacement);
+            const bool inside = loop.blocks.contains(use.block.value);
+            if (!inside && shared_exit) continue;
+            rewrite_recorded_use(function, use, state.header,
+                                 inside ? state.body : state.exit);
         }
     }
 
@@ -1534,7 +1590,9 @@ bool rotate_one_guarded_loop(ManagedFunction& function,
     mutable_exit.predecessors.push_back(latch_id);
     std::vector<ValueId> exit_values;
     exit_values.reserve(states.size() + mutable_exit.values.size());
-    for (const auto& state : states) exit_values.push_back(state.exit);
+    for (const auto& state : states) {
+        if (!shared_exit) exit_values.push_back(state.exit);
+    }
     exit_values.insert(exit_values.end(), mutable_exit.values.begin(),
                        mutable_exit.values.end());
     mutable_exit.values = std::move(exit_values);
@@ -1543,6 +1601,19 @@ bool rotate_one_guarded_loop(ManagedFunction& function,
         {latch_id, latch_final_effect});
     function.effects[mutable_exit.effect.value].incoming.push_back(
         {latch_id, latch_final_effect});
+    if (entered) {
+        ManagedValue decided;
+        decided.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
+        decided.location = header_snapshot.terminator.location;
+        decided.type = function.values[condition_id.value].type;
+        decided.kind = ValueKind::ConstantInteger;
+        decided.integer = first_test->low;
+        const auto decided_id = decided.id;
+        function.values.push_back(std::move(decided));
+        auto& guard = function.blocks[header_id.value];
+        guard.values.push_back(decided_id);
+        guard.terminator.value = decided_id;
+    }
     return true;
 }
 
@@ -2068,7 +2139,7 @@ bool rotate_guarded_loops(ManagedFunction& function,
         const UseLists uses(function);
         bool rotated = false;
         for (const auto& loop : loops.loops()) {
-            if (!rotate_one_guarded_loop(function, hir_module, loop, uses,
+            if (!rotate_one_guarded_loop(function, hir_module, loop, dominators, uses,
                                          size_goal)) {
                 continue;
             }

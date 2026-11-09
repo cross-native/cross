@@ -615,8 +615,8 @@ std::span<const OptionDefinition> common_option_definitions() {
         {"f.move-loop-invariants", {}, OptionValueKind::Boolean, false, {},
          0, 0, OptionCategory::Optimization, true,
          OptionImplementation::Implemented,
-         "hoist proven nontrapping loop-invariant values and sink stores to "
-         "fixed locations to loop exits"},
+         "hoist proven nontrapping loop-invariant values and loads of memory "
+         "the loop does not write, and sink stores to fixed locations to loop exits"},
         {"f.unroll-loops", {}, OptionValueKind::Boolean, false, {}, 0, 0,
          OptionCategory::Optimization, true, OptionImplementation::Partial,
          "unroll target-independent loops when legality and profitability are proven"},
