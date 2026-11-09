@@ -27,12 +27,15 @@ driver = benchmark.driver
 TARGET = benchmark.TARGET
 
 
-def test_parse_levels_is_stable_and_rejects_non_objectives() -> None:
-    """Only the speed and minimum-size objectives belong in this corpus."""
+def test_parse_levels_is_stable_and_rejects_unsupported_presets() -> None:
+    """Standard speed and size presets extend the default objectives."""
 
     assert driver.parse_levels(TARGET, "O3,-Oz,O3") == ("O3", "Oz")
-    with pytest.raises(driver.BenchmarkError, match="O3 and Oz only"):
-        driver.parse_levels(TARGET, "O2")
+    assert driver.parse_levels(TARGET, "O2,O3,-Os,Oz,O2") == (
+        "O2", "O3", "Os", "Oz"
+    )
+    with pytest.raises(driver.BenchmarkError, match="currently accepts"):
+        driver.parse_levels(TARGET, "O1")
 
 
 def test_native_cross_compiles_every_kernel() -> None:
