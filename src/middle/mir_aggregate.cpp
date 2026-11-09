@@ -1524,6 +1524,7 @@ bool split_record_arguments(ManagedFunction& function, hir::Module& module,
                     base.kind = ValueKind::SlotAddress;
                     base.type = module.pointer_to(slot->type);
                     base.slot = slot->id;
+                    function.slots[slot->id.value].address_taken = true;
                     const auto object = add(std::move(base));
                     ManagedValue bytes_pointer;
                     bytes_pointer.kind = ValueKind::Cast;
