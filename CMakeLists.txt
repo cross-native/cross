@@ -4084,6 +4084,41 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/target/mips/differential/differential.cmake")
     set_tests_properties(cross_mips_differential_private_r3000 PROPERTIES
         LABELS "check.runtime;arch.mips;backend.native;feature.optimization")
+    foreach(branch_level O2 Os)
+        foreach(branch_cpu vr4300 r3000)
+            foreach(branch_endian b l)
+                if(branch_endian STREQUAL "b")
+                    set(branch_endian_label big)
+                else()
+                    set(branch_endian_label little)
+                endif()
+                add_test(NAME cross_mips_branch_transfers_${branch_cpu}_${branch_endian}_${branch_level}
+                    COMMAND "${CMAKE_COMMAND}"
+                            -DCC=$<TARGET_FILE:cross_cc>
+                            -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/branch_transfers.x
+                            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-branch-transfers-${branch_cpu}-${branch_endian}-${branch_level}
+                            -DMIPS_CPUS=${branch_cpu} -DMIPS_ENDIANS=${branch_endian}
+                            -DMIPS_SINGLE_CASE=ON -DEXPECTED=P -DCC_FLAGS=-${branch_level}
+                            -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+                set_tests_properties(cross_mips_branch_transfers_${branch_cpu}_${branch_endian}_${branch_level} PROPERTIES
+                    LABELS "check.runtime;arch.mips;backend.native;feature.delay_slots;feature.block_layout;isa.${branch_cpu};endian.${branch_endian_label};opt.${branch_level}"
+                    SKIP_REGULAR_EXPRESSION "skipping MIPS")
+            endforeach()
+        endforeach()
+        add_test(NAME cross_mips_branch_transfers_n64_${branch_level}
+            COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc>
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/branch_transfers.x
+                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_n64_entry_start.s
+                    -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-branch-transfers-n64-${branch_level}
+                    -DEXPECTED=P -DEXTRA_FLAGS=-${branch_level}
+                    -P "${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake")
+        set_tests_properties(cross_mips_branch_transfers_n64_${branch_level} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.delay_slots;feature.block_layout;isa.mips64;abi.n64;endian.big;opt.${branch_level}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
     # Global addressing, immediate comparisons, filled delay slots, loop
     # constants, narrow values, and shared addresses on each CPU class and
     # byte order, under the N64 console profile's trapping floating

@@ -1,0 +1,78 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+global u32 transfer_observed;
+
+[[noinline]]
+static u32 transfer_call(in u32 x) {
+    transfer_observed = x;
+    return x * 3u32;
+}
+
+// Several exits share a small fixed frame. Results and stores must precede
+// the restored registers, including when the result lives in a saved color.
+[[noinline]]
+static u32 transfer_exits(in u32 x) {
+    u32 y = transfer_call(x);
+    if (x & 1u32) {
+        transfer_observed = y + 11u32;
+        return y + 1u32;
+    }
+    if (x & 2u32) {
+        transfer_observed = y + 13u32;
+        return y + 2u32;
+    }
+    transfer_observed = y + 17u32;
+    return y + 4u32;
+}
+
+[[noinline]]
+static f64 transfer_float(in u32 x) {
+    u32 y = transfer_call(x);
+    f64 result = (f64)y;
+    if (x & 1u32) return result + 1.5f64;
+    if (x & 2u32) return result - 2.5f64;
+    return result * 2.0f64;
+}
+
+// The two arms join at another test; its operands include PHIs and a
+// floating zero. Some paths leave the loop before its pointer advances.
+[[noinline]]
+static u32 transfer_join(in u32 x, in u32 n) {
+    u32 result = 0u32;
+    for (u32 i = 0u32; i < n; i = i + 1u32) {
+        u32 next;
+        if (x & 1u32) next = x + 5u32;
+        else next = x + 3u32;
+        if ((f32)next < 0.0f32) return 999u32;
+        if (next > 100u32) return result;
+        result = result + next;
+        x = next;
+    }
+    return result;
+}
+
+global u32 test_entry() {
+    for (u32 x = 0u32; x < 32u32; x = x + 1u32) {
+        u32 offset = (x & 1u32) ? 1u32 : ((x & 2u32) ? 2u32 : 4u32);
+        u32 stored = (x & 1u32) ? 11u32 : ((x & 2u32) ? 13u32 : 17u32);
+        if (transfer_exits(x) != x * 3u32 + offset) return 1u32;
+        if (transfer_observed != x * 3u32 + stored) return 2u32;
+        f64 expect = (f64)(x * 3u32);
+        if (x & 1u32) expect = expect + 1.5f64;
+        else if (x & 2u32) expect = expect - 2.5f64;
+        else expect = expect * 2.0f64;
+        if (transfer_float(x) != expect) return 3u32;
+        for (u32 n = 0u32; n < 24u32; n = n + 1u32) {
+            u32 current = x;
+            u32 total = 0u32;
+            for (u32 i = 0u32; i < n; i = i + 1u32) {
+                current = current + ((current & 1u32) ? 5u32 : 3u32);
+                if (current > 100u32) break;
+                total = total + current;
+            }
+            if (transfer_join(x, n) != total) return 4u32;
+        }
+    }
+    return 0u32;
+}

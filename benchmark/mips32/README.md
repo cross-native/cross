@@ -76,7 +76,8 @@ overstate dependencies for calls and other blocks that are not self-loops, so
 the layer is a comparative diagnostic rather than a cycle oracle. Text and load-image bytes are reported separately after
 subtracting the common runner/startup footprint. Linker padding and extracted
 runtime support remain charged to the candidate. The intended objectives are
-`O3` for speed and `Oz` for minimum size.
+`O3` for speed and `Oz` for minimum size by default. `--levels` also accepts
+`O2` and `Os` for comparisons at the standard speed and size presets.
 
 The runner needs a `mips64-elf` GCC, found on `PATH` as `mips64-elf-gcc` or
 given with `--gcc`. Build Cross into `build/` as described in

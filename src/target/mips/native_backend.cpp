@@ -22276,6 +22276,27 @@ private:
         return direct_return() || !fallthrough_epilogue;
     }
 
+    // A short fixed epilogue at a return saves the jump to the shared one.
+    // Size goals keep sharing; speed goals allow up to four jump-and-slot
+    // pairs, including the return itself. Late frames keep their one exit.
+    bool duplicate_epilogue(const machine::Function& function,
+                            machine::BlockId block) const {
+        if (!options_.reorder_blocks ||
+            options_.optimize_for != OptimizationGoal::Speed ||
+            frame_size_ == 0 || !framed_[block.value] ||
+            last_in_layout(function, block) || !function.frame.program) {
+            return false;
+        }
+        const auto& code = function.frame.program->epilogue;
+        unsigned words = 2;
+        for (const auto& value : code) {
+            const auto& effect = *value.frame_effect;
+            words += effect.operation == machine::FrameOperation::Restore
+                ? effect.transfers.size() : 1;
+        }
+        return words <= 8;
+    }
+
     // Returns the record that memory holds: the result object, which is the
     // caller's memory itself when an incoming-argument slot holds its
     // address, or the record at the returned address.
@@ -23039,6 +23060,8 @@ private:
         const auto terminator_index = block.instructions.size() - 1;
         const auto& terminator = block.instructions[terminator_index];
         if (terminator.kind == machine::InstructionKind::Return) {
+            // Result placement and all body operations precede restores.
+            if (duplicate_epilogue(function, block.id)) return std::nullopt;
             const auto placement =
                 simple_result_placement(function, terminator);
             if (!placement || placement->has_value() ||
@@ -27056,6 +27079,14 @@ void AssemblyEmitter::emit_terminator(
         else instruction("nop");
     };
     if (value.kind == machine::InstructionKind::Return) {
+        if (duplicate_epilogue(function, predecessor)) {
+            place_return(function, value, true);
+            const auto* release = emit_prepared_epilogue(function);
+            instruction("jr", "$ra");
+            if (release) emit_frame_instruction(*release, false);
+            else instruction("nop");
+            return;
+        }
         const bool fallthrough_epilogue = frame_size_ != 0 && frame_active_ &&
             last_in_layout(function, predecessor);
         place_return(function, value, fallthrough_epilogue, delay);

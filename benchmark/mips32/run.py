@@ -311,7 +311,7 @@ class Mips32(driver.Target):
     address_mask = 0xFFFFFFFF
     instruction_bytes = 4
     cross_features = frozenset({"float", "float_intrinsics"})
-    levels = ("O3", "Oz")
+    levels = ("O2", "O3", "Os", "Oz")
     default_levels = "O3,Oz"
     default_gcc = "mips64-elf-gcc"
     default_qemu = "qemu-system-mips64"
