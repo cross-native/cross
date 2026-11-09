@@ -16364,11 +16364,14 @@ bool rematerializable_invariant(const ManagedFunction& function, ValueId id) {
 }
 
 // Whether computing an invariant again in each pass costs more than
-// reloading it from the frame: a multiply, a select, a bit operation, or a
-// literal the target forms in more than one instruction.
+// reloading it from the frame: a multiply, a select, a bit operation, a
+// floating literal, which a general register forms and transfers, or an
+// integer literal the target forms in more than one instruction.
 bool costlier_than_reload(const ManagedValue& value, const hir::Module& hir_module,
                           const Subtarget& subtarget) {
     switch (value.kind) {
+    case ValueKind::ConstantFloating:
+        return true;
     case ValueKind::Binary:
         return value.binary == BinaryOperation::Multiply ||
                value.binary == BinaryOperation::UnsignedMultiplyHigh ||
