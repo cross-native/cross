@@ -16270,46 +16270,79 @@ struct BlockLiveness {
 };
 
 BlockLiveness block_liveness(const ManagedFunction& function) {
-    using LiveSet = std::unordered_set<std::uint32_t>;
-    BlockLiveness result{std::vector<LiveSet>(function.blocks.size()),
-                         std::vector<LiveSet>(function.blocks.size())};
-    auto& live_in = result.live_in;
-    auto& live_out = result.live_out;
-    bool changed;
-    do {
+    // Bit sets per block: the values a block reads before it defines them,
+    // those it defines, and those its successors' phis read on its edges.
+    using Bits = std::vector<std::uint64_t>;
+    const auto blocks = function.blocks.size();
+    const auto words = (function.values.size() + 63U) / 64U;
+    const auto set = [](Bits& bits, ValueId id) {
+        bits[id.value / 64U] |= std::uint64_t{1} << (id.value % 64U);
+    };
+    const auto clear = [](Bits& bits, ValueId id) {
+        bits[id.value / 64U] &= ~(std::uint64_t{1} << (id.value % 64U));
+    };
+    std::vector<Bits> read(blocks, Bits(words));
+    std::vector<Bits> defined(blocks, Bits(words));
+    std::vector<Bits> edge(blocks, Bits(words));
+    for (const auto& block : function.blocks) {
+        auto& reads = read[block.id.value];
+        if (block.terminator.value) set(reads, *block.terminator.value);
+        for (auto id = block.values.rbegin(); id != block.values.rend(); ++id) {
+            const auto& value = function.values[id->value];
+            clear(reads, *id);
+            set(defined[block.id.value], *id);
+            if (value.kind == ValueKind::Phi) {
+                for (const auto& incoming : value.incoming) {
+                    set(edge[incoming.predecessor.value], incoming.value);
+                }
+                continue;
+            }
+            for (const auto operand : value.operands) set(reads, operand);
+            for (const auto& argument : value.call_arguments) {
+                if (argument.value) set(reads, *argument.value);
+            }
+        }
+    }
+    std::vector<Bits> live_in(blocks, Bits(words));
+    std::vector<Bits> live_out(blocks, Bits(words));
+    for (bool changed = true; changed;) {
         changed = false;
-        for (auto block = function.blocks.rbegin();
-             block != function.blocks.rend(); ++block) {
-            LiveSet live;
+        for (auto block = function.blocks.rbegin(); block != function.blocks.rend(); ++block) {
+            const auto index = block->id.value;
+            auto out = edge[index];
             for (const auto next : block->terminator.successors) {
-                live.insert(live_in[next.value].begin(), live_in[next.value].end());
-                for (const auto id : function.blocks[next.value].values) {
-                    const auto& phi = function.values[id.value];
-                    if (phi.kind != ValueKind::Phi) continue;
-                    for (const auto& incoming : phi.incoming) {
-                        if (incoming.predecessor == block->id) {
-                            live.insert(incoming.value.value);
-                        }
-                    }
+                for (std::size_t word = 0; word < words; ++word) {
+                    out[word] |= live_in[next.value][word];
                 }
             }
-            live_out[block->id.value] = live;
-            if (block->terminator.value) live.insert(block->terminator.value->value);
-            for (auto id = block->values.rbegin(); id != block->values.rend(); ++id) {
-                const auto& value = function.values[id->value];
-                live.erase(id->value);
-                if (value.kind == ValueKind::Phi) continue;
-                for (const auto operand : value.operands) live.insert(operand.value);
-                for (const auto& argument : value.call_arguments) {
-                    if (argument.value) live.insert(argument.value->value);
-                }
+            Bits in(words);
+            for (std::size_t word = 0; word < words; ++word) {
+                in[word] = read[index][word] | (out[word] & ~defined[index][word]);
             }
-            if (live != live_in[block->id.value]) {
-                live_in[block->id.value] = std::move(live);
+            live_out[index] = std::move(out);
+            if (in != live_in[index]) {
+                live_in[index] = std::move(in);
                 changed = true;
             }
         }
-    } while (changed);
+    }
+    const auto values = [&](const Bits& bits) {
+        std::unordered_set<std::uint32_t> result;
+        for (std::size_t word = 0; word < words; ++word) {
+            for (auto rest = bits[word]; rest != 0; rest &= rest - 1U) {
+                result.insert(static_cast<std::uint32_t>(word * 64U) +
+                              static_cast<std::uint32_t>(std::countr_zero(rest)));
+            }
+        }
+        return result;
+    };
+    BlockLiveness result;
+    result.live_in.reserve(blocks);
+    result.live_out.reserve(blocks);
+    for (std::size_t index = 0; index < blocks; ++index) {
+        result.live_in.push_back(values(live_in[index]));
+        result.live_out.push_back(values(live_out[index]));
+    }
     return result;
 }
 
@@ -16785,8 +16818,15 @@ bool move_loop_invariants(ManagedFunction& function,
         } else if (!optional_roots.empty()) {
             if (!uses) uses.emplace(function);
             if (!liveness) liveness = block_liveness(function);
-            const auto capacity = budget.capacity();
-            const auto preserved = budget.capacity(calls);
+            // Toward CISC a spilled value is a memory operand, about as
+            // cheap to use as a register: tolerate up to twice the colors.
+            auto capacity = budget.capacity();
+            auto preserved = budget.capacity(calls);
+            for (unsigned bank = 0; bank < capacity.size(); ++bank) {
+                const auto balance = std::min(options.risc_cisc_balance, 100U);
+                capacity[bank] += capacity[bank] * balance / 100U;
+                preserved[bank] += preserved[bank] * balance / 100U;
+            }
             // The most values of each bank live at once at a point of the
             // loop, and right after one of its calls, where only the
             // registers the calls preserve hold them.
