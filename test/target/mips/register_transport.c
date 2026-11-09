@@ -6,6 +6,7 @@ struct float_record { float first, second; };
 struct byte_record { unsigned short half; unsigned char first, second; unsigned last; };
 struct short_record { unsigned char first, second, third; };
 struct nested_record { struct short_record bytes; unsigned short half; };
+struct volatile_record { volatile unsigned first; unsigned second; };
 struct wide_record { unsigned long long first, second; };
 union double_view { double number; unsigned long long bits; };
 
@@ -27,6 +28,7 @@ unsigned x_nested(struct nested_record r);
 double x_double(int tag, double number);
 extern unsigned transport_seed;
 
+unsigned c_volatile(struct volatile_record r) { return r.first ^ r.second; }
 unsigned c_partial(int a, int b, int c, struct word_record r) {
     return (unsigned)(a + b + c) + r.first * 3u + r.second;
 }

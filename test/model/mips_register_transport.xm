@@ -45,6 +45,7 @@ abi "word_carriers" {
         bank = "integer";
         unit_bits = 32;
         carrier_bits = 32;
+        extension = "zero";
         applies_to = ["arguments"];
     }
     rule "memory" {

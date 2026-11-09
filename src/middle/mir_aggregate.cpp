@@ -1434,6 +1434,15 @@ bool split_record_arguments(ManagedFunction& function, hir::Module& module,
     const AccessAnalysis analysis(function, module, target);
     const UseLists uses(function);
     const auto original_size = function.values.size();
+    std::vector<bool> volatile_storage(function.slots.size());
+    for (const auto& value : function.values) {
+        if (!value.is_volatile_access) continue;
+        auto access = value;
+        access.is_volatile_access = false;
+        const auto memory = analysis.access(access);
+        if (memory && memory->address.base == MemoryAddress::Base::Slot)
+            volatile_storage[memory->address.id] = true;
+    }
     std::unordered_map<std::uint32_t, std::vector<ValueId>> before;
     std::unordered_set<std::uint32_t> removed;
     bool changed = false;
@@ -1482,6 +1491,7 @@ bool split_record_arguments(ManagedFunction& function, hir::Module& module,
                     ? &function.slots[access->address.id] : nullptr;
                 if (sole_use && !removed.contains(id.value) && !load.is_volatile_access && slot &&
                     !slot->source_parameter && !slot->result && !slot->is_volatile &&
+                    !volatile_storage[slot->id.value] &&
                     !slot->physical_location && !slot->live_on_return &&
                     !analysis.addressed(slot->id) && !access->address.index &&
                     access->address.offset >= 0 && !layout.empty()) {

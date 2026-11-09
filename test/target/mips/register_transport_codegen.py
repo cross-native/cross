@@ -46,12 +46,15 @@ for endian, arch in [('big', 'mips'), ('little', 'mipsel')]:
         else:
             assert len(re.findall(r'\tmtc1\t', body)) >= 2 and '\tdmtc1\t' not in body, body
         assert '\tsw\t' in function(assembly, 'send_addressed')
+        assert '\tsw\t' in function(assembly, 'send_volatile')
         assert '\tlw\t' in function(assembly, 'send_memory')
         fallback = compile_source(cpu + '-' + endian + '-no-sra', source, flags + ['-fno-tree-sra'])
         assert '\tsw\t' in function(fallback, 'send_words')
         custom = compile_source(cpu + '-' + endian + '-model', model_source,
                                 flags + ['--model=' + model])
         if cpu == 'vr4300':
+            body = function(custom, 'send_packed')
+            assert '\tdsrl32\t' in body, body
             body = function(custom, 'use_word_result').split('\tjal\tword_result', 1)[1]
             assert re.search(r'\tdsll32\t.*\n\tdsll32\t.*\n\tdsrl32\t.*\n\tor\t.*\n\tdmtc1\t', body), body
     for abi in ['n64', 'x64', 'x32']:

@@ -1536,10 +1536,21 @@ private:
             auto arguments = value.call_arguments;
             std::vector<ValueId> operands;
             if (value.call_signature) operands.push_back(value.operands.front());
+            std::size_t first = value.call_signature ? 1U : 0U;
             for (auto& argument : arguments) {
+                if (argument.native_piece_count) {
+                    const auto begin = value.operands.begin() + static_cast<std::ptrdiff_t>(first);
+                    operands.insert(operands.end(), begin,
+                                    begin + static_cast<std::ptrdiff_t>(argument.native_piece_count));
+                    first += argument.native_piece_count;
+                    continue;
+                }
                 if (argument.value && wide(function_.values[argument.value->value].type))
                     argument.value = join(*argument.value);
-                if (argument.value) operands.push_back(*argument.value);
+                if (argument.value) {
+                    operands.push_back(*argument.value);
+                    ++first;
+                }
             }
             function_.values[id.value].call_arguments = std::move(arguments);
             function_.values[id.value].operands = std::move(operands);

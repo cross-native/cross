@@ -2463,8 +2463,22 @@ private:
             const auto first = ordinary;
             if (argument.value) ordinary += std::max(1U, argument.native_piece_count);
             if (argument.native_piece_count) {
-                for (unsigned part = 0; part < argument.native_piece_count; ++part)
-                    operands.push_back(register_operand(reg(value.operands[first + part])));
+                const auto& pieces = layout.call.arguments[index].pieces;
+                for (unsigned part = 0; part < argument.native_piece_count; ++part) {
+                    auto source = reg(value.operands[first + part]);
+                    const auto& piece = pieces[part];
+                    const auto native_bits = subtarget_.integer_register_bits();
+                    if (piece.carrier_bits < native_bits && piece.extension != AbiExtensionKind::None &&
+                        !(piece.carrier_bits == 32 && piece.extension == AbiExtensionKind::Sign)) {
+                        const auto extended = create_integer_temporary(
+                            current_, {static_cast<std::uint16_t>(native_bits)}, location, "record.piece");
+                        code.push_back(register_instruction(
+                            piece.extension == AbiExtensionKind::Sign ? Opcode::Sext : Opcode::Zext,
+                            extended, {source}, location));
+                        source = extended;
+                    }
+                    operands.push_back(register_operand(source));
+                }
                 counts.push_back(static_cast<std::uint16_t>(argument.native_piece_count));
                 continue;
             }
