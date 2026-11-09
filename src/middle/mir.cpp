@@ -9308,7 +9308,20 @@ bool verify_function(const ManagedFunction& function, const hir::Module& hir_mod
                                                               ->value]
                                                   .type)
                                         : nullptr;
-                                if (argument.in_memory) {
+                                if (argument.native_piece_count) {
+                                    if (!actual || argument.type != expected || forwarded ||
+                                        argument.in_memory || !hir_module.type(expected).record ||
+                                        ordinary_index + argument.native_piece_count > value.operands.size()) {
+                                        fail(value.location, "invalid native record argument pieces");
+                                    } else {
+                                        for (std::size_t part = 0; part < argument.native_piece_count; ++part) {
+                                            const auto piece = value.operands[ordinary_index + part];
+                                            if (piece.value >= function.values.size() ||
+                                                !integer_type(hir_module, function.values[piece.value].type))
+                                                fail(value.location, "native record argument piece is not an integer");
+                                        }
+                                    }
+                                } else if (argument.in_memory) {
                                     // The address of a record of the
                                     // parameter's type.
                                     if (!actual || argument.type != expected ||
@@ -9344,7 +9357,7 @@ bool verify_function(const ManagedFunction& function, const hir::Module& hir_mod
                                          "call ordinary operand list disagrees "
                                          "with argument cells");
                                 }
-                                ++ordinary_index;
+                                ordinary_index += std::max(1U, argument.native_piece_count);
                             } else if (unnamed ||
                                        (callee.parameters[index].mode ==
                                             ParameterMode::In &&
@@ -25430,6 +25443,29 @@ void round_overaligned_slots(ManagedModule& module, hir::Module& hir_module,
         if (!hir_module.function(function.source).naked)
             round_function_slots(function, hir_module, subtarget.target(), stack);
     }
+}
+
+void optimize_record_arguments(ManagedFunction& function, hir::Module& module,
+                               const Subtarget& subtarget, const CompilerOptions& options,
+                               Diagnostics& diagnostics) {
+    (void)scalarize_local_records(function, module, subtarget);
+    promote_scalar_slots(function, module);
+    const bool size_goal = options.optimize_for == OptimizationGoal::Size ||
+                           options.optimize_for == OptimizationGoal::MinimumSize;
+    for (unsigned round = 0; round < 3; ++round) {
+        propagate_trivial_copies(function);
+        if (options.tree_ccp)
+            (void)fold_constants(function, module, options.floating_environment, subtarget.nan_encoding());
+        simplify_integer_operations(function, module, subtarget.target(), size_goal, options.tree_dce);
+        if (options.tree_bit_ccp)
+            (void)eliminate_redundant_bit_masks(function, module);
+        if (options.tree_ccp)
+            (void)fold_constants(function, module, options.floating_environment, subtarget.nan_encoding());
+        if (options.tree_dce)
+            eliminate_dead_values(function, module, options.floating_environment);
+    }
+    (void)expand_wide_integers(function, module, subtarget, diagnostics, options);
+    refresh_debug_bindings(function);
 }
 
 void optimize(ManagedModule& module, hir::Module& hir_module,

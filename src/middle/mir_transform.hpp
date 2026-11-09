@@ -21,6 +21,8 @@ canonicalize_bitwise_operations(ManagedFunction& function,
 [[nodiscard]] bool narrow_bitwise_values(
     ManagedFunction& function, hir::Module& hir_module,
     const TargetInfo& target);
+[[nodiscard]] bool eliminate_redundant_bit_masks(
+    ManagedFunction& function, const hir::Module& module);
 // Combine equal-width narrow operands before one shared zero extension. This
 // preserves exact bitwise semantics while shortening wide XOR/OR/AND chains.
 [[nodiscard]] bool factor_zero_extended_bitwise_chains(
@@ -163,6 +165,16 @@ bool scalarize_local_records(ManagedFunction& function, hir::Module& module,
 
 // Whether a target reads record argument `index` of a call from memory.
 using RecordArgumentFilter = std::function<bool(const ManagedValue& call, std::size_t index)>;
+
+// Integer-register pieces a target can pass without a record's memory image.
+using RecordArgumentPieces =
+    std::function<std::vector<ValuePiece>(const ManagedValue& call, std::size_t index)>;
+bool split_record_arguments(ManagedFunction& function, hir::Module& module,
+                            const Subtarget& subtarget, const RecordArgumentPieces& pieces);
+// Scalar replacement and ordinary scalar cleanup after native ABI splitting.
+void optimize_record_arguments(ManagedFunction& function, hir::Module& module,
+                               const Subtarget& subtarget, const CompilerOptions& options,
+                               Diagnostics& diagnostics);
 
 // Resolve record parameter storage after ABI planning and ordinary MIR passes.
 bool lower_record_parameters(ManagedFunction& function, hir::Module& module,

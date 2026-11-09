@@ -210,6 +210,10 @@ struct CallArgument {
     // alignment). Created after optimization, for the targets.
     bool in_memory{};
     unsigned memory_alignment{};
+    // Native register transport: `value` is the first carrier, followed by
+    // the remaining carriers in the call's ordinary operands, in ABI order.
+    // Zero keeps the source value. Created after ordinary optimization.
+    unsigned native_piece_count{};
 };
 
 struct PatchSink {

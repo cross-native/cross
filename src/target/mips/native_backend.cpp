@@ -1160,6 +1160,25 @@ unsigned effective_piece_offset(const ValuePiece& piece,
                               : piece.value_bit_offset;
 }
 
+// The low and high words of a doubleword carried in integer registers.
+std::pair<const ValuePiece*, const ValuePiece*> doubleword_words(
+    const std::vector<ValuePiece>& pieces, ByteOrder order) {
+    const ValuePiece* low = nullptr;
+    const ValuePiece* high = nullptr;
+    if (pieces.size() != 2) return {low, high};
+    for (const auto& piece : pieces) {
+        if (piece.location.kind != LocationKind::Register ||
+            !gpr_id(piece.location.reg) || piece.indirect_value_bits != 0 ||
+            piece.value_bits != 32 || piece.carrier_bits < 32) continue;
+        const auto offset = effective_piece_offset(piece, 64, order);
+        if (offset == 0) low = &piece;
+        if (offset == 32) high = &piece;
+    }
+    if (!low || !high || low->location.reg == high->location.reg)
+        return {nullptr, nullptr};
+    return {low, high};
+}
+
 // Whether an argument travels in one register that receives the source
 // value unshifted and unconverted, so that one move places it. A word-sized
 // integer is sign-canonical in a 64-bit register, as a sign-extending ABI
@@ -2420,10 +2439,9 @@ private:
         return false;
     }
 
-    // A call with 128-bit arguments or result passes each such argument as
-    // one operand per ABI piece and defines one register per result piece,
-    // from which the result's halves are composed after the call.
-    void lower_wide_call(const mir::ManagedValue& value,
+    // Scalarized records and wide integers pass one operand per ABI piece.
+    // Wide results define one register per piece, composed after the call.
+    void lower_piece_call(const mir::ManagedValue& value,
                          machine::Instruction& call) {
         const auto location = value.location;
         const auto site = classify_call_site(hir_, subtarget_, options_, call);
@@ -2438,9 +2456,18 @@ private:
         std::vector<machine::Operand> operands{call.operands.front()};
         std::vector<std::uint16_t> counts;
         std::vector<machine::Instruction> code;
+        std::size_t ordinary = value.call_signature ? 1U : 0U;
         for (std::size_t index = 0; index < value.call_arguments.size(); ++index) {
             const auto& argument = value.call_arguments[index];
             const auto& operand = call.operands[index + 1];
+            const auto first = ordinary;
+            if (argument.value) ordinary += std::max(1U, argument.native_piece_count);
+            if (argument.native_piece_count) {
+                for (unsigned part = 0; part < argument.native_piece_count; ++part)
+                    operands.push_back(register_operand(reg(value.operands[first + part])));
+                counts.push_back(static_cast<std::uint16_t>(argument.native_piece_count));
+                continue;
+            }
             if (!argument.value ||
                 !wide_integer(source_->values[argument.value->value].type)) {
                 operands.push_back(operand);
@@ -3343,6 +3370,9 @@ private:
             const bool memory_arguments = std::any_of(
                 value.call_arguments.begin(), value.call_arguments.end(),
                 [](const mir::CallArgument& argument) { return argument.in_memory; });
+            const bool record_pieces = std::any_of(
+                value.call_arguments.begin(), value.call_arguments.end(),
+                [](const mir::CallArgument& argument) { return argument.native_piece_count != 0; });
             for (const auto& argument : value.call_arguments) {
                 result.call_argument_types.push_back(argument.type);
                 if (memory_arguments) {
@@ -3352,7 +3382,7 @@ private:
                         : std::max<unsigned>(1, static_cast<unsigned>(hir::natural_alignment(
                               hir_, argument.type, subtarget_.target()).value_or(1)))));
                 }
-                if (wide_argument(argument)) {
+                if (wide_argument(argument) || argument.native_piece_count) {
                     // Its pieces follow once the call is classified.
                     result.operands.push_back(immediate_operand(0, 0, machine::i64));
                 } else if (argument.value && value.callee &&
@@ -3393,10 +3423,10 @@ private:
             promote_call_arguments(value, result);
             const bool wide_result =
                 has_result(value) && wide_integer(value.type);
-            if (wide_result ||
+            if (wide_result || record_pieces ||
                 std::any_of(value.call_arguments.begin(),
                             value.call_arguments.end(), wide_argument)) {
-                lower_wide_call(value, result);
+                lower_piece_call(value, result);
             } else {
                 place_call_arguments(value, result);
                 if (has_result(value)) result.defs.push_back(reg(value.id));
@@ -17740,11 +17770,17 @@ private:
                 [&](auto value) { return assigned_gpr(function, value).has_value(); });
         }
         if (!pointer && is_floating(hir_, entity.parameters[index].type)) {
+            if (targets.size() != 1 || !assigned_fpr(function, targets.front()))
+                return false;
+            if (type_bits(hir_, entity.parameters[index].type) == 64 &&
+                subtarget_.has_feature(Feature::Mips3) &&
+                incoming_registers_survive() &&
+                doubleword_words(assignment.pieces,
+                    subtarget_.target().data_layout.byte_order).first)
+                return true;
             return assignment.pieces.size() == 1 &&
                 assignment.pieces.front().location.kind ==
-                    LocationKind::Register &&
-                targets.size() == 1 &&
-                assigned_fpr(function, targets.front()).has_value();
+                    LocationKind::Register;
         }
         if (std::any_of(targets.begin(), targets.end(),
                         [&](machine::Register target) {
@@ -19981,6 +20017,13 @@ private:
             if (is_floating(hir_, parameter.type)) {
                 const auto destination = assigned_fpr(function, target);
                 if (!destination) return;
+                if (assignment.pieces.size() == 2) {
+                    const auto [low, high] = doubleword_words(
+                        assignment.pieces, subtarget_.target().data_layout.byte_order);
+                    compose_doubleword("t0", low->location.reg, high->location.reg);
+                    move_gpr_to_fpr("t0", *destination, target.mode.bits);
+                    return;
+                }
                 if (fpr(piece.location.reg)) {
                     if (*destination != piece.location.reg) {
                         instruction(target.mode.bits == 32 ? "mov.s" : "mov.d",
@@ -20689,25 +20732,16 @@ private:
         }
         // Two word pieces of a doubleword form it in its register.
         if (bits == 64 && subtarget_.has_feature(Feature::Mips3) &&
-            !is_floating(hir_, callee.result_type) &&
             assignment.pieces.size() == 2) {
-            const ValuePiece* low = nullptr;
-            const ValuePiece* high = nullptr;
-            for (const auto& piece : assignment.pieces) {
-                if (piece.location.kind != LocationKind::Register ||
-                    piece.value_bits != 32) {
-                    continue;
-                }
-                const auto offset = effective_piece_offset(
-                    piece, bits, subtarget_.target().data_layout.byte_order);
-                if (offset == 0) low = &piece;
-                if (offset == 32) high = &piece;
-            }
-            const auto destination = assigned_gpr(function, target);
-            if (low && high && destination &&
-                low->location.reg != high->location.reg) {
-                compose_doubleword(*destination, low->location.reg,
-                                   high->location.reg);
+            const auto [low, high] = doubleword_words(
+                assignment.pieces, subtarget_.target().data_layout.byte_order);
+            const bool floating = is_floating(hir_, callee.result_type);
+            const auto destination = floating ? assigned_fpr(function, target)
+                                              : assigned_gpr(function, target);
+            if (low && high && destination) {
+                compose_doubleword(floating ? "t0" : *destination,
+                                   low->location.reg, high->location.reg);
+                if (floating) move_gpr_to_fpr("t0", *destination, target.mode.bits);
                 return;
             }
         }
@@ -28236,6 +28270,40 @@ bool lower_record_parameter_storage(mir::ManagedFunction& function, hir::Module&
                             : std::optional<SignatureLayout>{};
     return layout && mir::lower_record_parameters(function, module, subtarget, options,
                                                    layout->call.arguments);
+}
+
+bool lower_register_record_arguments(mir::ManagedFunction& function, hir::Module& module,
+                                     const Subtarget& subtarget, const CompilerOptions& options,
+                                     Diagnostics& diagnostics) {
+    if (!options.tree_sra) return false;
+    const auto pieces = [&](const mir::ManagedValue& call, std::size_t index) {
+        machine::Instruction site;
+        site.direct_callee = call.callee;
+        site.call_signature = call.call_signature;
+        for (const auto& argument : call.call_arguments)
+            site.call_argument_types.push_back(argument.type);
+        const auto classified = classify_call_site(module, subtarget, options, site);
+        if (!classified || index >= classified->second.call.arguments.size())
+            return std::vector<ValuePiece>{};
+        const auto& assignment = classified->second.call.arguments[index];
+        const auto bits = type_bits(module, call.call_arguments[index].type);
+        if (assignment.indirect || !assignment.shadows.empty() ||
+            std::any_of(assignment.pieces.begin(), assignment.pieces.end(),
+                [&](const ValuePiece& piece) {
+                    return piece.location.kind != LocationKind::Register ||
+                        !gpr_id(piece.location.reg) || piece.indirect_value_bits != 0 ||
+                        piece.carrier_bits > subtarget.integer_register_bits() ||
+                        (piece.carrier_bits != 8 && piece.carrier_bits != 16 &&
+                         piece.carrier_bits != 32 && piece.carrier_bits != 64) ||
+                        piece.value_bits == 0 || piece.value_bits > piece.carrier_bits ||
+                        piece.value_bits % 8 != 0 || piece.value_bit_offset % 8 != 0 ||
+                        piece.value_bit_offset + piece.value_bits > bits;
+                })) return std::vector<ValuePiece>{};
+        return assignment.pieces;
+    };
+    if (!mir::split_record_arguments(function, module, subtarget, pieces)) return false;
+    mir::optimize_record_arguments(function, module, subtarget, options, diagnostics);
+    return true;
 }
 
 namespace {

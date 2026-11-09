@@ -570,6 +570,7 @@ abi "o32" {
         bank = "integer";
         min_bits = 1;
         unit_bits = 32;
+        carrier_bits = 32;
         cursor_alignment = "value";
         applies_to = ["arguments"];
     }

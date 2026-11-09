@@ -38,6 +38,10 @@ enum class PicModel : std::uint8_t { None, Pic, Executable };
 bool lower_record_parameter_storage(mir::ManagedFunction& function, hir::Module& module,
                                      const Subtarget& subtarget, const CompilerOptions& options);
 
+bool lower_register_record_arguments(mir::ManagedFunction& function, hir::Module& module,
+                                     const Subtarget& subtarget, const CompilerOptions& options,
+                                     Diagnostics& diagnostics);
+
 // The dynamic ABI (doc/spec.md, "Dynamic ABI"): a dynamic function that only
 // direct calls reach, outside call cycles, receives each integer parameter
 // in a register that suits its body (hir::Function::dynamic_registers).

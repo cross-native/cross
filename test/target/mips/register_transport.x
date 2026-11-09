@@ -1,0 +1,82 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// GCC and Cross call each other with the same records and floating scalars.
+struct word_record { u32 first; u32 second; };
+struct float_record { f32 first; f32 second; };
+struct byte_record { u16 half; u8 first; u8 second; u32 last; };
+struct short_record { u8 first; u8 second; u8 third; };
+struct nested_record { struct short_record bytes; u16 half; };
+union double_view { f64 number; u64 bits; };
+
+global u32 c_words(struct word_record r);
+global f32 c_singles(i32 tag, struct float_record r);
+global u32 c_bytes(struct byte_record r);
+global u32 c_short(struct short_record r);
+global u32 c_nested(struct nested_record r);
+global f64 c_double(i32 tag, f64 number);
+global u32 c_transport_calls();
+global void c_touch(struct word_record *r);
+
+global u32 transport_seed = 0x89abcdefu32;
+
+global u32 x_words(struct word_record r) { return r.first ^ (r.second * 3u32); }
+global f32 x_singles(i32 tag, struct float_record r) { return r.first * 2.0f32 + r.second + (f32)tag; }
+global u32 x_bytes(struct byte_record r) {
+    return (u32)r.half + (u32)r.first * 257u32 + (u32)r.second * 65537u32 + r.last;
+}
+global u32 x_short(struct short_record r) {
+    return (u32)r.first * 65537u32 + (u32)r.second * 257u32 + (u32)r.third;
+}
+global u32 x_nested(struct nested_record r) { return x_short(r.bytes) + (u32)r.half; }
+global f64 x_double(i32 tag, f64 number) { return number * 2.0 + (f64)tag; }
+
+// These forwarding functions also serve as instruction-sequence regressions.
+global u32 send_words(u32 first, u32 second) {
+    struct word_record r = { first, second };
+    return c_words(r);
+}
+global f32 send_singles(f32 first, f32 second) {
+    struct float_record r = { first * 2.0f32, second };
+    return c_singles(3i32, r);
+}
+global u32 send_bytes(u16 half, u8 byte, u32 last) {
+    struct byte_record r = { half, byte, byte, last + 1u32 };
+    return c_bytes(r);
+}
+global u32 send_short(u8 first, u8 second, u8 third) {
+    struct short_record r = { first, second, third };
+    return c_short(r);
+}
+global u32 send_nested(u8 first, u8 second, u8 third, u16 half) {
+    struct nested_record r = { { first, second, third }, half };
+    return c_nested(r);
+}
+global u32 send_addressed(u32 first, u32 second) {
+    struct word_record r = { first, second };
+    c_touch(&r);
+    return c_words(r);
+}
+global u32 send_memory(const struct word_record *r) { return c_words(*r); }
+global f64 send_double(i32 tag, f64 number) { return c_double(tag, number * 2.0); }
+
+global u32 test_entry() {
+    const u32 s = transport_seed;
+    if (send_words(s, s + 7u32) != (s ^ ((s + 7u32) * 3u32))) return 1u32;
+    if (send_singles(-2.5f32, 7.25f32) != 5.25f32) return 2u32;
+    const u16 h = (u16)s;
+    const u8 b = (u8)(s >> 16u32);
+    if (send_bytes(h, b, s) != (u32)h + (u32)b * 65794u32 + s + 1u32) return 3u32;
+    if (send_short((u8)s, b, (u8)(s >> 8u32)) !=
+        (u32)(u8)s * 65537u32 + (u32)b * 257u32 + (u32)(u8)(s >> 8u32)) return 4u32;
+    if (send_nested((u8)s, b, 3u8, h) !=
+        (u32)(u8)s * 65537u32 + (u32)b * 257u32 + 3u32 + (u32)h) return 5u32;
+    if (send_addressed(s, 9u32) != ((s + 1u32) ^ 27u32)) return 6u32;
+    struct word_record r = { s, 11u32 };
+    if (send_memory(&r) != (s ^ 33u32)) return 7u32;
+    union double_view d;
+    d.bits = 0xc004000080000001u64;
+    if (send_double(7i32, d.number) != d.number * 2.0 + 7.0) return 8u32;
+    if (c_transport_calls() != 0u32) return 9u32;
+    return 0u32;
+}

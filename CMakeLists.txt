@@ -2675,6 +2675,69 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.mips;backend.native;feature.abi;profile.o32;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${level}"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endforeach()
+    foreach(level O0 O2)
+        set(name cross_mips_register_transport_${level})
+        add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/register_transport.x
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/target/mips/register_transport_start.s
+            -DGCC_SOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/register_transport.c
+            -DGCC_FLAGS=-G0 -DEXPECTED=P "-DCC_FLAGS=-${level}"
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-register-transport-${level}
+            -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(${name} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.abi;feature.records;feature.floating;profile.o32;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${level}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        set(name cross_mips_register_transport_model_${level})
+        add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/register_transport_model.x
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/target/mips/register_transport_start.s
+            -DEXPECTED=P "-DCC_FLAGS=-${level};--model=${CMAKE_SOURCE_DIR}/test/model/mips_register_transport.xm"
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-register-transport-model-${level}
+            -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(${name} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.abi;feature.records;feature.floating;profile.custom;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${level}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        foreach(endian big little)
+            set(name cross_mips_register_transport_n64_${endian}_${level})
+            add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/register_transport.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/target/mips/register_transport_start.s
+                -DGCC_SOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/register_transport.c
+                -DGCC_FLAGS=-G0 -DN64_ENDIAN=${endian} "-DEXTRA_FLAGS=-${level}"
+                -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-register-transport-n64-${endian}-${level}
+                -P "${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake")
+            set_tests_properties(${name} PROPERTIES
+                LABELS "check.runtime;arch.mips;backend.native;feature.abi;feature.records;feature.floating;profile.n64;isa.mips64;endian.${endian};opt.${level}"
+                SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        endforeach()
+    endforeach()
+    foreach(abi x32 x64)
+        set(name cross_mips_register_transport_${abi})
+        add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/register_transport_model.x
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/target/mips/register_transport_start.s
+            -DMIPS_CPUS=vr4300 -DEXPECTED=P
+            "-DCC_FLAGS=-O2;-mabi=${abi};--model=${CMAKE_SOURCE_DIR}/test/model/mips_register_transport.xm"
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-register-transport-${abi}
+            -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(${name} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.abi;feature.records;feature.floating;profile.${abi};isa.vr4300;endian.big;endian.little;opt.O2"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
+    add_test(NAME cross_mips_register_transport_codegen COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_SOURCE_DIR}/test/target/mips/register_transport_codegen.py"
+        $<TARGET_FILE:cross_cc>
+        "${CMAKE_SOURCE_DIR}/test/target/mips/register_transport.x"
+        "${CMAKE_SOURCE_DIR}/test/target/mips/register_transport_model.x"
+        "${CMAKE_SOURCE_DIR}/test/model/mips_register_transport.xm"
+        "${CMAKE_CURRENT_BINARY_DIR}/mips-register-transport-codegen")
+    set_tests_properties(cross_mips_register_transport_codegen PROPERTIES
+        LABELS "check.codegen;arch.mips;backend.native;feature.abi;feature.records;feature.floating;opt.O2")
     # o32 record arguments start at a slot of their alignment; Cross and a
     # Clang-compiled C reference call each other.
     foreach(level O0 O2)
