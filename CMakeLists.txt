@@ -6049,6 +6049,16 @@ if(BUILD_TESTING)
                 SKIP_REGULAR_EXPRESSION "skipping MIPS")
         endforeach()
     endforeach()
+    # Called-once inlining measures growth from the bodies that ordinary and
+    # required inlining leave.
+    add_test(NAME cross_inline_once_growth
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/inline_once_growth.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/inline-once-growth
+                -P "${CMAKE_SOURCE_DIR}/test/middle/inline_once_growth.cmake")
+    set_tests_properties(cross_inline_once_growth PROPERTIES
+        LABELS "check.compile;middle;feature.optimization;feature.calls;opt.O2")
     # Calls outside every loop are inlined only within
     # -finline-growth-outside-loops, calls in loops within -finline-limit,
     # on x86-64, MIPS, and AArch64.

@@ -25410,13 +25410,16 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
     const bool size_goal =
         options.optimize_for == OptimizationGoal::Size ||
         options.optimize_for == OptimizationGoal::MinimumSize;
+    inline_managed_calls(module, hir_module, options, diagnostics);
+    // Called-once inlining limits a caller's growth by the bodies that
+    // ordinary and required inlining left, as GCC measures its growth from
+    // the bodies that early inlining leaves.
     std::vector<InlineSize> original;
     if (options.inline_functions_called_once && data_module) {
         original.resize(hir_module.functions.size());
         for (const auto& function : module.functions)
             original[function.source.value] = inline_size(function, hir_module, subtarget.target());
     }
-    inline_managed_calls(module, hir_module, options, diagnostics);
     // Specialization cleanup has no complete data-reference graph and must
     // leave the function set intact until its ABI plans have been rebuilt.
     if (options.inline_functions_called_once && data_module)
