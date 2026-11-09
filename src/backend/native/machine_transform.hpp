@@ -41,6 +41,9 @@ struct BranchDuplicationPolicy {
     MachineInstructionPredicate emits_nothing;
     std::function<bool(machine::BlockId, machine::BlockId)> copy_free;
     MachineBlockPredicate is_addressable;
+    // Permit a copy of a non-fallthrough test when one of its successors
+    // follows the predecessor. Targets account for the test's encoded size.
+    MachineInstructionPredicate duplicate_test;
 };
 
 // Loop rotation by tail duplication after register allocation: a latch
@@ -52,7 +55,9 @@ struct BranchDuplicationPolicy {
 // the branch's targets, so that predecessor falls through, or else after
 // any predecessor that jumps to it, whose jump the header then makes. The
 // targets gain the latch as a predecessor with the values the header passed
-// them.
+// them. A non-fallthrough predecessor can also take a copy when one target
+// follows it in layout and duplicate_test permits the encoded cost. This
+// replaces its jump by a test with a fallthrough, without moving the tail.
 [[nodiscard]] bool duplicate_branch_blocks(
     machine::Function& function, const BranchDuplicationPolicy& policy);
 

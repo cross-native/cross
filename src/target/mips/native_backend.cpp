@@ -14763,6 +14763,21 @@ private:
                             return label.block == block;
                         });
                 };
+                policy.duplicate_test = [&](const machine::Instruction& branch) {
+                    return std::all_of(
+                        branch.uses.begin(), branch.uses.end(),
+                        [&](machine::Register value) {
+                            if (value.kind != machine::RegisterKind::Virtual ||
+                                value.id >= function.virtual_register_assignments.size() ||
+                                !function.virtual_register_assignments[value.id]) {
+                                return false;
+                            }
+                            return function.virtual_register_classes[value.id] ==
+                                       machine::VirtualRegisterClass::Floating ||
+                                value.mode.bits <=
+                                    (subtarget_.has_feature(Feature::Mips3) ? 64 : 32);
+                        });
+                };
                 return native::duplicate_branch_blocks(function, policy);
             });
         passes.add(

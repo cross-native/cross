@@ -305,8 +305,13 @@ bool duplicate_branch_blocks(machine::Function& function,
                 // path; one laid out after its loop already branches back
                 // with a useful slot.
                 const auto after_tested = next(tested);
-                if (next(source) != tested || !target(after_tested) ||
-                    !looping(tested, source, *after_tested)) {
+                const bool rotation = next(source) == tested &&
+                    target(after_tested) &&
+                    looping(tested, source, *after_tested);
+                const bool shortcut = next(source) != tested &&
+                    target(next(source)) && policy.duplicate_test &&
+                    policy.duplicate_test(branch);
+                if (!rotation && !shortcut) {
                     continue;
                 }
                 // The tested block moves after another block that jumps to
@@ -330,7 +335,7 @@ bool duplicate_branch_blocks(machine::Function& function,
                     if (!jumping) jumping = other.value;
                 }
                 if (!host) host = jumping;
-                if (!host) continue;
+                if (rotation && !host) continue;
 
                 // The source passes its own incoming value where the tested
                 // block's PHI result would flow.
@@ -419,11 +424,13 @@ bool duplicate_branch_blocks(machine::Function& function,
                         }
                     }
                 }
-                std::erase(function.layout, machine::BlockId{tested});
-                const auto at = std::find(function.layout.begin(),
-                                          function.layout.end(),
-                                          machine::BlockId{*host});
-                function.layout.insert(at + 1, machine::BlockId{tested});
+                if (rotation) {
+                    std::erase(function.layout, machine::BlockId{tested});
+                    const auto at = std::find(function.layout.begin(),
+                                              function.layout.end(),
+                                              machine::BlockId{*host});
+                    function.layout.insert(at + 1, machine::BlockId{tested});
+                }
                 duplicated = true;
                 changed = true;
                 break;
