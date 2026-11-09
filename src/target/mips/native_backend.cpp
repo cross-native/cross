@@ -18031,10 +18031,6 @@ private:
         const auto found = scan_delay_candidates(
             function, sequence, sequence.size(), branch, block.id);
         if (!found) return std::nullopt;
-        // A load the compare's trap would have followed keeps its order.
-        if (trapping_branch(branch) && sequence[found->first]->may_load) {
-            return std::nullopt;
-        }
         return std::pair{indices[found->first], found->second};
     }
 
@@ -22426,8 +22422,10 @@ private:
                 (trapping && trapping_branch(terminator))) {
                 break;
             }
+            // A load keeps its order with a comparison that may trap.
             if (!can_fill_delay_slot(function, candidate, terminator,
-                                     block)) {
+                                     block) ||
+                (candidate.may_load && trapping_branch(terminator))) {
                 if (trapping || store) break;
                 continue;
             }

@@ -869,6 +869,16 @@ global f32 mips_trap_order(in f32 x, in f32 y, in u32 flag) {
     return product;
 }
 
+// A load ahead of a comparison that may trap stays ahead of it under the
+// console profile rather than fill its branch's delay slot.
+[[abi("o32"), noinline]]
+global f32 mips_trap_load(in const f32 *p, in f32 a, in f32 b) {
+    f32 r = 0.0f32;
+    const f32 x = p[3];
+    if (a < b) r = x;
+    return r + x;
+}
+
 // A test of one value against both ends of a range is one unsigned
 // comparison of its offset, and a subtraction from zero is a negation.
 [[abi("o32"), noinline]]

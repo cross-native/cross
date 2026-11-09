@@ -1286,6 +1286,13 @@ if(NOT trap_order MATCHES "[\t ]beq[\t ][^\n]*\n[\t ]+add\\.s[\t ]" OR
         "a MIPS floating operation that may trap left its delay slot or "
         "passed a trapping comparison\n${trap_order}")
 endif()
+# Nor does a load move past such a comparison into its branch's delay slot.
+function_body("${OUTPUT}.console.s" mips_trap_load trap_load)
+if(trap_load MATCHES "[\t ]bc1[tf][\t ][^\n]*\n[\t ]+lwc1[\t ]" OR
+   NOT trap_load MATCHES "[\t ]lwc1[\t ][^\n]*\n([^\n]*\n)*[\t ]+c\.lt\.s[\t ]")
+    message(FATAL_ERROR
+        "a MIPS load passed a comparison that may trap\n${trap_load}")
+endif()
 # A range test is one unsigned comparison under -ftree-reassoc, also
 # without -fif-conversion and at -Oz, and a subtraction from zero subtracts
 # from $zero.
