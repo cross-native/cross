@@ -25274,11 +25274,15 @@ void round_overaligned_slots(ManagedFunction& function, hir::Module& hir_module,
                 at = {function.entry.value, 0};
             } else if (!at) {
                 at = {block, position};
-            } else if (at->first != block) {
+            } else if (at->first == block) {
+                at->second = std::min(at->second, position);
+            } else {
                 auto common = BlockId{at->first};
                 while (!dominators.dominates(common, here))
                     common = *dominators.immediate_dominator(common);
-                if (common.value != at->first)
+                if (common == here)
+                    at = {block, position};
+                else if (common.value != at->first)
                     at = {common.value, function.blocks[common.value].values.size()};
             }
         }
