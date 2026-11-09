@@ -16213,11 +16213,7 @@ public:
             const auto preserved = static_cast<unsigned>(std::count_if(
                 storage.begin(), storage.end(), [&](std::string_view held) {
                     return std::all_of(calls.begin(), calls.end(), [&](const AbiEntry* abi) {
-                        return abi && std::none_of(abi->call_clobbers.begin(),
-                            abi->call_clobbers.end(), [&](const std::string& name) {
-                                const auto* reg = find_register(target_, name);
-                                return name == held || (reg && reg->storage == held);
-                            });
+                        return abi && !clobbered(*abi).contains(held);
                     });
                 }));
             result[bank] = std::min(result[bank], preserved);
@@ -16254,12 +16250,25 @@ public:
     }
 
 private:
+    // The storage that a call under the ABI changes.
+    const std::unordered_set<std::string_view>& clobbered(const AbiEntry& abi) const {
+        auto [found, inserted] = clobbered_.try_emplace(&abi);
+        if (inserted) {
+            for (const auto& name : abi.call_clobbers) {
+                const auto* reg = find_register(target_, name);
+                found->second.insert(reg ? reg->storage : std::string_view(name));
+            }
+        }
+        return found->second;
+    }
+
     const ManagedFunction& function_;
     const hir::Module& module_;
     const TargetInfo& target_;
     bool modeled_{};
     std::array<RegisterPressureBank, 2> banks_{};
     std::array<std::vector<std::string_view>, 2> storage_{};
+    mutable std::unordered_map<const AbiEntry*, std::unordered_set<std::string_view>> clobbered_;
 };
 
 // Whole-function SSA liveness: the values live into and out of each block,
@@ -16700,7 +16709,7 @@ bool move_loop_invariants(ManagedFunction& function,
     std::optional<AccessAnalysis> analysis;
     std::optional<UseLists> uses;
     std::optional<BlockLiveness> liveness;
-    const RegisterBudget budget(function, hir_module, subtarget, options);
+    std::optional<RegisterBudget> budget;
     // A guard costs a test where its loop is entered.
     const bool guards = options.optimize_for == OptimizationGoal::Speed;
     bool cfg_changed = false;
@@ -16810,18 +16819,21 @@ bool move_loop_invariants(ManagedFunction& function,
                                   return loads.contains(id.value) ||
                                          !rematerializable_invariant(function, id);
                               });
-        const auto calls = loop_call_abis(function, hir_module, target, loop.blocks);
+        if (!budget && !optional_roots.empty()) {
+            budget.emplace(function, hir_module, subtarget, options);
+        }
         auto required = close(roots);
-        if (!budget.modeled()) {
+        if (!budget || !budget->modeled()) {
             roots.insert(roots.end(), optional_roots.begin(), optional_roots.end());
             required = close(roots);
         } else if (!optional_roots.empty()) {
             if (!uses) uses.emplace(function);
             if (!liveness) liveness = block_liveness(function);
+            const auto calls = loop_call_abis(function, hir_module, target, loop.blocks);
             // Toward CISC a spilled value is a memory operand, about as
             // cheap to use as a register: tolerate up to twice the colors.
-            auto capacity = budget.capacity();
-            auto preserved = budget.capacity(calls);
+            auto capacity = budget->capacity();
+            auto preserved = budget->capacity(calls);
             for (unsigned bank = 0; bank < capacity.size(); ++bank) {
                 const auto balance = std::min(options.risc_cisc_balance, 100U);
                 capacity[bank] += capacity[bank] * balance / 100U;
@@ -16836,7 +16848,7 @@ bool move_loop_invariants(ManagedFunction& function,
                                    std::array<unsigned, 2>& most) {
                 std::array<unsigned, 2> pressure{};
                 for (const auto id : live) {
-                    const auto units = budget.weight(ValueId{id});
+                    const auto units = budget->weight(ValueId{id});
                     for (unsigned bank = 0; bank < pressure.size(); ++bank) {
                         if (units[bank] == 1) ++pressure[bank];
                     }
@@ -16876,7 +16888,7 @@ bool move_loop_invariants(ManagedFunction& function,
                         })) {
                         continue;
                     }
-                    const auto units = budget.weight(ValueId{id});
+                    const auto units = budget->weight(ValueId{id});
                     for (unsigned bank = 0; bank < added.size(); ++bank) {
                         if (units[bank] == 1) ++added[bank];
                     }
