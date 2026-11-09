@@ -14763,7 +14763,21 @@ private:
                             return label.block == block;
                         });
                 };
-                policy.duplicate_test = [&](const machine::Instruction& branch) {
+                policy.duplicate_test = [&](const machine::Block& source,
+                                            const machine::Instruction& branch) {
+                    // One-operation arms can leave the layout by filling a
+                    // predecessor's slot. Copying a test would prevent it.
+                    if (options_.schedule_insns2 &&
+                        subtarget_.has_feature(Feature::BranchLikely) &&
+                        std::count_if(
+                            source.instructions.begin(), source.instructions.end() - 1,
+                            [&](const machine::Instruction& value) {
+                                return !phi_instruction(value) &&
+                                    !policy.emits_nothing(value) &&
+                                    !emits_nothing(function, value);
+                            }) <= 1) {
+                        return false;
+                    }
                     return std::all_of(
                         branch.uses.begin(), branch.uses.end(),
                         [&](machine::Register value) {

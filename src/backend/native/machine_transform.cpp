@@ -279,7 +279,10 @@ bool duplicate_branch_blocks(machine::Function& function,
     };
 
     bool changed = false;
-    for (std::size_t round = 0; round < count; ++round) {
+    // Rotate the original loops before shortcuts change their entry edges
+    // and hence their natural headers.
+    bool shortcuts = false;
+    for (std::size_t round = 0; round < count * 2; ++round) {
         bool duplicated = false;
         for (std::uint32_t tested = 0; tested < count && !duplicated;
              ++tested) {
@@ -305,12 +308,12 @@ bool duplicate_branch_blocks(machine::Function& function,
                 // path; one laid out after its loop already branches back
                 // with a useful slot.
                 const auto after_tested = next(tested);
-                const bool rotation = next(source) == tested &&
+                const bool rotation = !shortcuts && next(source) == tested &&
                     target(after_tested) &&
                     looping(tested, source, *after_tested);
-                const bool shortcut = next(source) != tested &&
+                const bool shortcut = shortcuts && next(source) != tested &&
                     target(next(source)) && policy.duplicate_test &&
-                    policy.duplicate_test(branch);
+                    policy.duplicate_test(function.blocks[source], branch);
                 if (!rotation && !shortcut) {
                     continue;
                 }
@@ -436,7 +439,10 @@ bool duplicate_branch_blocks(machine::Function& function,
                 break;
             }
         }
-        if (!duplicated) break;
+        if (!duplicated) {
+            if (shortcuts || !policy.duplicate_test) break;
+            shortcuts = true;
+        }
     }
     return changed;
 }

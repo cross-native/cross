@@ -43,7 +43,8 @@ struct BranchDuplicationPolicy {
     MachineBlockPredicate is_addressable;
     // Permit a copy of a non-fallthrough test when one of its successors
     // follows the predecessor. Targets account for the test's encoded size.
-    MachineInstructionPredicate duplicate_test;
+    std::function<bool(const machine::Block&, const machine::Instruction&)>
+        duplicate_test;
 };
 
 // Loop rotation by tail duplication after register allocation: a latch
