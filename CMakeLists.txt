@@ -3535,6 +3535,53 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/target/mips/call_pressure.cmake")
     set_tests_properties(cross_mips_call_pressure_codegen PROPERTIES
         LABELS "check.compile;arch.mips;backend.native;feature.register_allocation;feature.calls;feature.frame;feature.debug;profile.o32;profile.n64;profile.x32;profile.x64;profile.eabi32;isa.vr4300;isa.r3000;isa.mips32r2;isa.mips64;isa.allegrex;endian.big;endian.little;opt.O2;opt.O3;opt.Oz")
+    # Locals of a function with direct goto labels live in registers, and
+    # those of one whose labels a computed goto enters keep their slots: on
+    # the host, AArch64, and R3000 and VR4300 o32 in both byte orders, and
+    # which of them access stack slots.
+    foreach(goto_level O0 O2)
+        add_test(NAME cross_runtime_goto_promotion_${goto_level}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/goto_promotion.x
+                -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-goto-promotion-${goto_level}
+                -DENTRY=test_entry -DEXPECTED=0 "-DCC_FLAGS=-${goto_level}"
+                -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+        set_tests_properties(cross_runtime_goto_promotion_${goto_level} PROPERTIES
+            LABELS "check.runtime;arch.x86_64;backend.native;middle;feature.labels;feature.optimization;opt.${goto_level}")
+        add_test(NAME cross_runtime_goto_promotion_aarch64_${goto_level}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DAS=$<TARGET_FILE:cross_as>
+                -DLD=$<TARGET_FILE:cross_ld>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/goto_promotion.x
+                -DOPT_LEVEL=-${goto_level}
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-goto-promotion-aarch64-${goto_level}
+                -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+        set_tests_properties(cross_runtime_goto_promotion_aarch64_${goto_level} PROPERTIES
+            LABELS "check.runtime;arch.aarch64;backend.native;middle;feature.labels;feature.optimization;endian.little;opt.${goto_level}")
+        add_test(NAME cross_runtime_goto_promotion_mips_${goto_level}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/goto_promotion.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-goto-promotion-mips-${goto_level}
+                -DEXPECTED=P "-DCC_FLAGS=-${goto_level}"
+                "-DMIPS_CPUS=vr4300;r3000"
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_runtime_goto_promotion_mips_${goto_level} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;middle;feature.labels;feature.optimization;profile.o32;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${goto_level}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
+    add_test(NAME cross_goto_promotion_codegen
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/goto_promotion.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/goto-promotion
+                -P "${CMAKE_SOURCE_DIR}/test/middle/goto_promotion.cmake")
+    set_tests_properties(cross_goto_promotion_codegen PROPERTIES
+        LABELS "check.compile;arch.x86_64;arch.aarch64;arch.mips;backend.native;middle;feature.labels;feature.optimization;profile.o32;isa.vr4300;endian.big;opt.O0;opt.O2")
     # Floating values in FPRs on every hard-float CPU, and floating
     # comparisons that branch into phis.
     add_test(NAME cross_mips_fpr_allocation

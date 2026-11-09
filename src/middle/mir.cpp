@@ -11188,8 +11188,15 @@ public:
             if (const auto slot = function.debug_variables[index].slot)
                 variables_[slot->value] = DebugVariableId{index};
         }
+        // Where a computed goto or code outside the function enters a block,
+        // no edge of its own carries phi copies; the block of a direct label
+        // is an ordinary one.
+        const bool entered_by_address = std::any_of(
+            function.labels.begin(), function.labels.end(), [&](const ManagedLabel& label) {
+                return computed_goto_target(hir_module.labels[label.label.value]);
+            });
         for (std::uint32_t index = 0; index < function.slots.size(); ++index) {
-            candidates_[index] =
+            candidates_[index] = !entered_by_address &&
                 promotable_scalar_slot(function.slots[index], hir_module) &&
                 !function.slots[index].live_on_return;
         }
@@ -11219,7 +11226,6 @@ public:
     // Returns the promoted slots.
     std::vector<bool> run() {
         std::vector<bool> promoted(function_.slots.size());
-        if (!function_.labels.empty()) return promoted;
         for (std::uint32_t index = 0; index < function_.slots.size(); ++index)
             promoted[index] = candidates_[index] && promote(SlotId{index});
         // Each promotion put its phi first in the block, so the last slot's
