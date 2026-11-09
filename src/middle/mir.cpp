@@ -25219,8 +25219,8 @@ namespace {
 // address up once, and every access goes through that address, so the frame
 // keeps the stack's alignment. A slot that a call's result fills or that a
 // parameter or a cell argument passes keeps its alignment.
-void round_overaligned_slots(ManagedFunction& function, hir::Module& hir_module,
-                             const TargetInfo& target, unsigned stack) {
+void round_function_slots(ManagedFunction& function, hir::Module& hir_module,
+                          const TargetInfo& target, unsigned stack) {
     std::vector<unsigned> rounding(function.slots.size());
     bool any = false;
     for (const auto& slot : function.slots) {
@@ -25229,29 +25229,44 @@ void round_overaligned_slots(ManagedFunction& function, hir::Module& hir_module,
              static_cast<unsigned>(
                  hir::natural_alignment(hir_module, slot.type, target).value_or(1)),
              slot.minimum_alignment});
-        if (alignment > stack && !slot.physical_location && !slot.result &&
-            !slot.is_volatile && !slot.live_on_return) {
+        if (alignment > stack && !slot.rounded_alignment && !slot.physical_location &&
+            !slot.result && !slot.is_volatile && !slot.live_on_return) {
             rounding[slot.id.value] = alignment;
             any = true;
         }
     }
     if (!any) return;
+    // A slot that a call's result fills, that a cell argument passes, that
+    // holds an incoming value, or whose value a return passes stays for the
+    // target to place at that interface, where it keeps the frame
+    // realigned; the other slots of such a function then need no rounding.
+    bool interface = false;
+    const auto keep = [&](SlotId slot) { interface |= rounding[slot.value] != 0; };
     for (const auto& block : function.blocks) {
         for (const auto id : block.values) {
             const auto& value = function.values[id.value];
             for (const auto& argument : value.call_arguments)
-                if (argument.cell) rounding[argument.cell->value] = 0;
+                if (argument.cell) keep(*argument.cell);
             if (!value.slot) continue;
             switch (value.kind) {
             case ValueKind::SlotAddress:
             case ValueKind::LifetimeStart:
             case ValueKind::LifetimeEnd:
-            case ValueKind::Load:
-            case ValueKind::Store: break;
-            default: rounding[value.slot->value] = 0;
+            case ValueKind::Load: break;
+            case ValueKind::Store:
+                if (function.values[value.operands.front().value].kind == ValueKind::Parameter)
+                    keep(*value.slot);
+                break;
+            default: keep(*value.slot);
             }
         }
+        const auto& terminator = block.terminator;
+        if (terminator.kind != TerminatorKind::Return || !terminator.value) continue;
+        const auto& value = function.values[terminator.value->value];
+        if ((value.kind == ValueKind::SlotAddress || value.kind == ValueKind::Load) && value.slot)
+            keep(*value.slot);
     }
+    if (interface) return;
     const auto uptr = *hir_module.builtin(BuiltinType::Uptr);
     const auto width_mask = hir_module.address_bits >= 64
         ? ~std::uint64_t{0}
@@ -25407,6 +25422,15 @@ void round_overaligned_slots(ManagedFunction& function, hir::Module& hir_module,
 }
 
 } // namespace
+
+void round_overaligned_slots(ManagedModule& module, hir::Module& hir_module,
+                             const Subtarget& subtarget) {
+    const auto stack = std::max(1U, subtarget.abi_info().stack_alignment);
+    for (auto& function : module.functions) {
+        if (!hir_module.function(function.source).naked)
+            round_function_slots(function, hir_module, subtarget.target(), stack);
+    }
+}
 
 void optimize(ManagedModule& module, hir::Module& hir_module,
               const Subtarget& subtarget, const CompilerOptions& options,
@@ -26197,13 +26221,6 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
     }
 
     (void)pipeline.run(module);
-    if (subtarget.target().round_overaligned_locals) {
-        const auto stack = std::max(1U, subtarget.abi_info().stack_alignment);
-        for (auto& function : module.functions) {
-            if (!hir_module.function(function.source).naked)
-                round_overaligned_slots(function, hir_module, subtarget.target(), stack);
-        }
-    }
 }
 
 bool specialize_surviving_calls(ManagedModule& module,

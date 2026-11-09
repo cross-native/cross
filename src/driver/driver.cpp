@@ -1585,6 +1585,8 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
                 managed_mir, hir_module, *subtarget, group_options, diagnostics)) {
             return false;
         }
+        if (subtarget->target().round_overaligned_locals)
+            mir::round_overaligned_slots(managed_mir, hir_module, *subtarget);
         mir::discard_unreferenced_functions(managed_mir, hir_module, data_module);
         // A discarded initializer may have named the only references to
         // functions, and a discarded function to objects.

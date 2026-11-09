@@ -453,6 +453,13 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
               Diagnostics& diagnostics,
               const data::Module* data_module = nullptr);
 
+// After the target has prepared its interfaces: gives each local whose
+// alignment the stack does not provide, and whose address the body takes,
+// an address of its own that the body rounds up within a larger slot
+// (ManagedSlot::rounded_alignment). Slots at an interface stay.
+void round_overaligned_slots(ManagedModule& module, hir::Module& hir_module,
+                             const Subtarget& subtarget);
+
 // Materialize native-register-width views of proven non-wrapping unsigned
 // loop inductions. Targets whose integer registers are wider than their
 // pointer-sized source mode can call this bridge after the target-independent
