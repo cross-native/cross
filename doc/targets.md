@@ -1096,7 +1096,7 @@ frame home there. With `-fno-omit-frame-pointer` (`-O0` and
 none and saves `x30` with the other registers where it makes a call other
 than a tail call. `-funwind-tables`
 and `-g` describe its frame with CFI, and `-g` also gives line rows and the
-frame slots of local objects. `-ffunction-sections`, `-fdata-sections`,
+places of variables. `-ffunction-sections`, `-fdata-sections`,
 `[[section]]`, `[[weak]]`, and `[[visibility]]` apply as on the other ELF
 targets.
 
@@ -1229,16 +1229,17 @@ and `clo` are SPECIAL functions 0x16 and 0x17, not the MIPS32 encodings.
 
 - `-fbounds-trap` checks only subscripts of arrays with a known bound; it
   does not check subscripts of pointers or `out` and `inout` channels.
-- `-g` gives variables locations only where one home holds them for the
-  whole function: frame slots (on Mach-O only in functions whose frame is
-  set up at entry), a returned record that is built in the caller's memory
-  (through the home of the hidden result pointer), parameters that the
-  register allocator does not assign, register-bound objects, and global
-  objects. Values kept in registers by
-  the optimizer, the parameters and locals of inlined calls, the pointer
-  through which an `out` or `inout` parameter is copied back, typedef names,
+- `-g` describes a scalar variable that the optimizer keeps in registers
+  where its value is (in a register, a frame home, or as a constant), and
+  frame slots (on Mach-O only in functions whose frame is set up at entry),
+  a returned record that is built in the caller's memory (through the home
+  of the hidden result pointer), register-bound objects, and global
+  objects with one location. A record or wider integer split into register
+  parts, the parameters and locals of inlined calls, the pointer through
+  which an `out` or `inout` parameter is copied back, typedef names,
   lexical scopes, thread-local objects, and big-endian bit-fields are not
-  described, and naked functions have no call-frame information.
+  described, and naked functions have no call-frame information. On
+  AArch64 a value that the allocator spills has no location.
 - A function is wrapped for another ABI or other register locations only
   when it is named directly; an explicit cast of a function-pointer value
   reinterprets it without a wrapper; see

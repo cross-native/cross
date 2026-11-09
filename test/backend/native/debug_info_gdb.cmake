@@ -5,9 +5,12 @@
 # -S`, the pipe form of `-s -S`), gdb-multiarch stops at a file:line
 # breakpoint, and the backtrace names the callers at their lines, an inlined
 # caller among them; at -O0 a record built in its caller's memory reads
-# through the hidden result pointer.
-foreach(required CC SOURCE START LINKER TRIPLE ABI QEMU_NAME QEMU_CPU MC_CPU
-                 EMULATION OUTPUT)
+# through the hidden result pointer. At -O2 the variables of the
+# callers are where their values are: in registers, in the frame homes of
+# the values a call splits, and nowhere once a value is dead or before it is
+# computed.
+foreach(required CC SOURCE VALUES START LINKER TRIPLE ABI QEMU_NAME QEMU_CPU
+                 MC_CPU EMULATION OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
         message(FATAL_ERROR "${required} must be set")
     endif()
@@ -81,3 +84,52 @@ foreach(level -O0 -O2)
         expect("gdb ${level}" "${session}" "\n#2 +entry [(]")
     endif()
 endforeach()
+
+# Stopped in `bump`, the callers' variables read: the loop's counter and sum
+# in sum_to, twelve values live across the call in crowd, and in entry the
+# values that are dead or not yet computed.
+find_program(LLVM_DWARFDUMP NAMES llvm-dwarfdump)
+foreach(level -O2)
+    set(image "${OUTPUT}/values${level}.elf")
+    run("cc values ${level}" "${CC}" -c -g ${level} -target ${TRIPLE} -mabi=${ABI}
+        "${VALUES}" -o "${OUTPUT}/values${level}.o")
+    run("link values ${level}" "${LLD}" -m ${EMULATION} -T "${LINKER}"
+        "${OUTPUT}/start.o" "${OUTPUT}/values${level}.o" -o "${image}")
+    execute_process(COMMAND "${GDB}" -batch -nx -ex "set confirm off"
+        -ex "set pagination off" -ex "file '${image}'"
+        -ex "target remote | exec '${QEMU}' -M malta -cpu ${QEMU_CPU} -m 64M -bios none -kernel '${image}' -display none -serial none -monitor none -no-reboot -S -gdb stdio"
+        -ex "break debug_info_gdb_values.x:5 if v == 20" -ex "continue"
+        -ex "up" -ex "print i" -ex "print total" -ex "print count" -ex "delete"
+        -ex "break debug_info_gdb_values.x:5 if v == 1304" -ex "continue"
+        -ex "up" -ex "info locals" -ex "up" -ex "info locals" -ex "kill"
+        RESULT_VARIABLE status OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr
+        TIMEOUT 60)
+    set(session "${stdout}\n${stderr}")
+    expect("gdb values ${level}" "${session}"
+        "Breakpoint 1, bump [(]v=20[)]"
+        "\n[$]1 = 2\n[$]2 = 16\n[$]3 = 8\n"
+        "Breakpoint 2, bump [(]v=1304[)]"
+        "\nt = <optimized out>\n"
+        "\nfirst = <optimized out>\nsecond = 304\nthird = <optimized out>\n")
+    # -O2 may compute some of crowd's values later, but never shows another
+    # value.
+    set(values a=912 b=1520 c=2128 d=3344 e=3952 f=5168 g=5776 h=6992 j=8816
+        k=9424 m=11248 n=12464)
+    foreach(pair IN LISTS values)
+        string(REPLACE "=" ";" pair "${pair}")
+        list(GET pair 0 name)
+        list(GET pair 1 value)
+        expect("gdb values ${level}" "${session}"
+            "\n${name} = (${value}|<optimized out>)\n")
+    endforeach()
+    if(LLVM_DWARFDUMP)
+        run("verify values ${level}" "${LLVM_DWARFDUMP}" --verify "${OUTPUT}/values${level}.o")
+        expect("verify values ${level}" "${stdout}" "No errors[.]")
+    endif()
+endforeach()
+# At -O2 crowd's variables are in registers.
+if(LLVM_DWARFDUMP)
+    run("values locations" "${LLVM_DWARFDUMP}" --debug-info "${OUTPUT}/values-O2.o")
+    string(REGEX MATCH "DW_AT_name\t[(]\"crowd\"[)].*DW_AT_name\t[(]\"entry\"[)]" crowd "${stdout}")
+    expect("values locations" "${crowd}" "DW_OP_reg[0-9]+ ")
+endif()

@@ -9,8 +9,10 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <unordered_set>
 #include <vector>
 
@@ -52,6 +54,34 @@ struct InlineSite {
     hir::FunctionId callee;
     SourceLocation location;
     std::optional<InlineSiteId> parent;
+};
+
+struct DebugVariableId {
+    std::uint32_t value{};
+    friend bool operator==(DebugVariableId, DebugVariableId) = default;
+};
+
+// A named local or a parameter that -g describes.
+struct DebugVariable {
+    std::string name;
+    hir::TypeId type;
+    SourceLocation location;
+    std::optional<std::uint32_t> parameter;
+    // The cell that holds the variable while MIR still accesses one.
+    std::optional<SlotId> slot;
+};
+
+// From its position on, `variable` holds `value`, or no value that remains.
+// The position follows the nearest values before it in `block` (`after`,
+// nearest first; empty at the block's start, after its phis) and precedes
+// the nearest after it (`before`). Only -g creates bindings, and no pass
+// reads them.
+struct DebugBinding {
+    DebugVariableId variable;
+    std::optional<ValueId> value;
+    BlockId block;
+    std::vector<ValueId> after;
+    std::vector<ValueId> before;
 };
 
 enum class ValueKind {
@@ -369,6 +399,8 @@ struct ManagedFunction {
     std::vector<ManagedBlock> blocks;
     std::vector<ManagedLabel> labels;
     std::vector<InlineSite> inline_sites;
+    std::vector<DebugVariable> debug_variables;
+    std::vector<DebugBinding> debug_bindings;
 };
 
 struct ManagedModule {
@@ -391,6 +423,24 @@ ManagedModule lower_managed(hir::Module& hir_module,
                             Diagnostics& diagnostics);
 bool verify(const ManagedModule& module, const hir::Module& hir_module,
             Diagnostics& diagnostics);
+// Lists the variables of a lowered function for -g and binds the `in`
+// parameters that have no cell to their values.
+void describe_debug_variables(ManagedFunction& function, const hir::Module& module);
+// Moves each debug binding after the nearest value before it that its block
+// still holds; a pass that changes a function's values calls it after.
+void refresh_debug_bindings(ManagedFunction& function);
+// How many values of the function share the position, inlined call, kind,
+// and type of each value a debug binding names; after a pass, a variable
+// bound to a value of which the pass made copies loses its values.
+using DebugCopyCounts =
+    std::map<std::tuple<const SourceFile*, std::size_t, std::uint32_t, ValueKind, std::uint32_t,
+                        unsigned, std::uint64_t>,
+             std::size_t>;
+[[nodiscard]] DebugCopyCounts count_debug_copies(const ManagedFunction& function);
+void lose_copied_variables(ManagedFunction& function, const DebugCopyCounts& before);
+// After a pass copies code without the bindings in it, no variable of the
+// function has a known value.
+void lose_debug_values(ManagedFunction& function);
 // `data_module` supplies const initializers and the complete data-reference
 // graph for called-once inlining. Without it, cleanup keeps the function set.
 void optimize(ManagedModule& module, hir::Module& hir_module,

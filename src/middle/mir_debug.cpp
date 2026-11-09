@@ -1,0 +1,253 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include "middle/mir.hpp"
+#include "middle/mir_transform.hpp"
+
+#include <limits>
+#include <map>
+#include <tuple>
+
+namespace cross::mir {
+namespace {
+
+// How many values before its position a binding remembers, so that it keeps
+// its place when a pass removes some of them.
+constexpr std::size_t anchor_count = 4;
+
+bool scalar_variable(const hir::Module& module, hir::TypeId id) {
+    const auto& type = module.type(id);
+    return (type.kind == hir::Type::Kind::Builtin || type.kind == hir::Type::Kind::Pointer) &&
+           !type.is_atomic && !type.is_volatile;
+}
+
+} // namespace
+
+void describe_debug_variables(ManagedFunction& function, const hir::Module& module) {
+    const auto& entity = module.function(function.source);
+    if (entity.naked) return;
+    for (std::uint32_t index = 0; index < entity.parameters.size(); ++index) {
+        const auto& parameter = entity.parameters[index];
+        const DebugVariableId id{static_cast<std::uint32_t>(function.debug_variables.size())};
+        DebugVariable variable{parameter.name, parameter.type, parameter.location, index, {}};
+        for (const auto& slot : function.slots) {
+            if (slot.source_parameter == index) {
+                variable.slot = slot.id;
+                break;
+            }
+        }
+        // An `in` value without a cell holds the parameter from the entry on.
+        if (!variable.slot && parameter.mode == ParameterMode::In &&
+            scalar_variable(module, parameter.type)) {
+            for (const auto value : function.parameters) {
+                const auto& source = function.values[value.value];
+                if (source.kind == ValueKind::Parameter && source.parameter_index == index &&
+                    !source.parameter_byte_offset && !source.parameter_address &&
+                    !source.parameter_unused && !source.parameter_fields) {
+                    function.debug_bindings.push_back({id, value, function.entry, {}, {}});
+                    break;
+                }
+            }
+        }
+        function.debug_variables.push_back(std::move(variable));
+    }
+    for (const auto& slot : function.slots) {
+        if (slot.source_parameter || slot.name.empty() || slot.name.front() == '$') continue;
+        function.debug_variables.push_back({slot.name, slot.type, slot.location, {}, slot.id});
+    }
+}
+
+void refresh_debug_bindings(ManagedFunction& function) {
+    if (function.debug_bindings.empty()) return;
+    constexpr auto none = std::numeric_limits<std::uint32_t>::max();
+    // The block that holds each value, and its position there.
+    std::vector<std::uint32_t> blocks(function.values.size(), none);
+    std::vector<std::uint32_t> positions(function.values.size());
+    for (const auto& block : function.blocks) {
+        for (std::uint32_t index = 0; index < block.values.size(); ++index) {
+            const auto id = block.values[index].value;
+            if (id >= blocks.size()) continue;
+            blocks[id] = block.id.value;
+            positions[id] = index;
+        }
+    }
+    std::vector<bool> labeled(function.blocks.size());
+    for (const auto& label : function.labels) {
+        if (label.block.value < labeled.size()) labeled[label.block.value] = true;
+    }
+    const auto held = [&](ValueId id) { return id.value < blocks.size() && blocks[id.value] != none; };
+    const auto alive = [&](BlockId id) {
+        return id.value < function.blocks.size() &&
+               (id == function.entry || labeled[id.value] ||
+                !function.blocks[id.value].predecessors.empty());
+    };
+    // A variable whose binding loses its place, as when a pass copies or
+    // removes the code around it, has no known value anywhere.
+    std::vector<bool> lost(function.debug_variables.size());
+    std::vector<DebugBinding> kept;
+    kept.reserve(function.debug_bindings.size());
+    for (auto& binding : function.debug_bindings) {
+        if (binding.value && !held(*binding.value)) binding.value.reset();
+        const auto first = std::find_if(binding.after.begin(), binding.after.end(), held);
+        std::optional<ValueId> anchor;
+        bool at_start = false;
+        if (alive(binding.block)) {
+            const auto in_block = [&](ValueId id) {
+                return held(id) && blocks[id.value] == binding.block.value;
+            };
+            const auto next = std::find_if(binding.before.begin(), binding.before.end(), in_block);
+            if (!binding.after.empty() && in_block(binding.after.front())) {
+                anchor = binding.after.front();
+            } else if (next != binding.before.end()) {
+                // What replaced the values before it runs before it.
+                if (positions[next->value] == 0) at_start = true;
+                else anchor = function.blocks[binding.block.value].values[positions[next->value] - 1];
+            } else {
+                const auto earlier = std::find_if(binding.after.begin(), binding.after.end(), in_block);
+                if (earlier != binding.after.end()) anchor = *earlier;
+                else if (!binding.after.empty()) lost[binding.variable.value] = true;
+            }
+        } else {
+            const bool unreachable = binding.block.value < function.blocks.size() &&
+                (first != binding.after.end()
+                     ? blocks[first->value] == binding.block.value
+                     : !function.blocks[binding.block.value].values.empty());
+            // Code that no path reaches binds nothing.
+            if (unreachable) continue;
+            if (first == binding.after.end()) {
+                lost[binding.variable.value] = true;
+                continue;
+            }
+            // The block's code now runs where its values went, where what
+            // it bound need not hold (an arm that became a select).
+            anchor = *first;
+            binding.block = BlockId{blocks[anchor->value]};
+            binding.value.reset();
+        }
+        binding.after.clear();
+        binding.before.clear();
+        const auto& values = function.blocks[binding.block.value].values;
+        std::size_t next = 0;
+        if (anchor) {
+            for (auto index = positions[anchor->value] + 1;
+                 index-- > 0 && binding.after.size() < anchor_count;)
+                binding.after.push_back(values[index]);
+            next = positions[anchor->value] + 1;
+        } else if (!at_start) {
+            // At the block's start, after its phis.
+            while (next < values.size() && function.values[values[next].value].kind == ValueKind::Phi)
+                ++next;
+        }
+        for (auto index = next; index < values.size() && binding.before.size() < anchor_count; ++index)
+            binding.before.push_back(values[index]);
+        kept.push_back(std::move(binding));
+    }
+    for (auto& binding : kept) {
+        if (binding.variable.value < lost.size() && lost[binding.variable.value]) binding.value.reset();
+    }
+    function.debug_bindings = std::move(kept);
+}
+
+namespace {
+
+// What a copy of a value shares with it: its source position, inlined call,
+// kind, type, operation, and constant.
+using CopyKey = DebugCopyCounts::key_type;
+
+CopyKey copy_key(const ManagedValue& value) {
+    const auto operation = value.kind == ValueKind::Binary ? static_cast<unsigned>(value.binary)
+                         : value.kind == ValueKind::Unary  ? static_cast<unsigned>(value.unary)
+                         : value.kind == ValueKind::Cast   ? static_cast<unsigned>(value.cast)
+                                                           : 0U;
+    return {value.location.file, value.location.offset,
+            value.inline_site ? value.inline_site->value + 1U : 0U, value.kind, value.type.value,
+            operation, value.integer};
+}
+
+} // namespace
+
+DebugCopyCounts count_debug_copies(const ManagedFunction& function) {
+    DebugCopyCounts counts;
+    for (const auto& binding : function.debug_bindings) {
+        if (!binding.value || binding.value->value >= function.values.size()) continue;
+        const auto& value = function.values[binding.value->value];
+        if (value.kind != ValueKind::Phi) counts.emplace(copy_key(value), 0);
+    }
+    if (counts.empty()) return counts;
+    for (const auto& block : function.blocks) {
+        for (const auto id : block.values) {
+            const auto found = counts.find(copy_key(function.values[id.value]));
+            if (found != counts.end()) ++found->second;
+        }
+    }
+    return counts;
+}
+
+void lose_copied_variables(ManagedFunction& function, const DebugCopyCounts& before) {
+    if (before.empty()) return;
+    const auto after = count_debug_copies(function);
+    // A pass that copies code, as unrolling copies a loop's body, leaves
+    // the copies of a variable's assignments without bindings, so the
+    // variable has no known value anywhere.
+    std::vector<bool> lost(function.debug_variables.size());
+    for (const auto& binding : function.debug_bindings) {
+        if (!binding.value || binding.value->value >= function.values.size()) continue;
+        const auto key = copy_key(function.values[binding.value->value]);
+        // A value that replaced the bound one is no copy of it.
+        const auto old = before.find(key);
+        const auto now = after.find(key);
+        if (old != before.end() && now != after.end() && now->second > old->second)
+            lost[binding.variable.value] = true;
+    }
+    for (auto& binding : function.debug_bindings) {
+        if (lost[binding.variable.value]) binding.value.reset();
+    }
+}
+
+void lose_debug_values(ManagedFunction& function) {
+    for (auto& binding : function.debug_bindings) binding.value.reset();
+}
+
+void remap_debug_values(ManagedFunction& function,
+                        const std::vector<std::optional<ValueId>>& remap) {
+    for (auto& binding : function.debug_bindings) {
+        if (binding.value) {
+            binding.value = binding.value->value < remap.size() ? remap[binding.value->value]
+                                                                : std::nullopt;
+        }
+        for (auto* chain : {&binding.after, &binding.before}) {
+            std::vector<ValueId> mapped;
+            for (const auto id : *chain) {
+                if (id.value < remap.size() && remap[id.value]) mapped.push_back(*remap[id.value]);
+            }
+            *chain = std::move(mapped);
+        }
+    }
+}
+
+void replace_debug_value(ManagedFunction& function, ValueId from, ValueId to) {
+    for (auto& binding : function.debug_bindings) {
+        if (binding.value == from) binding.value = to;
+    }
+}
+
+void remap_debug_blocks(ManagedFunction& function,
+                        const std::vector<std::optional<BlockId>>& remap) {
+    // A block that goes away is one that no path reaches.
+    std::erase_if(function.debug_bindings, [&](const DebugBinding& binding) {
+        return binding.block.value >= remap.size() || !remap[binding.block.value];
+    });
+    for (auto& binding : function.debug_bindings) binding.block = *remap[binding.block.value];
+}
+
+void remap_debug_slots(ManagedFunction& function,
+                       const std::vector<std::optional<SlotId>>& remap) {
+    for (auto& variable : function.debug_variables) {
+        if (variable.slot) {
+            variable.slot = variable.slot->value < remap.size() ? remap[variable.slot->value]
+                                                                : std::nullopt;
+        }
+    }
+}
+
+} // namespace cross::mir

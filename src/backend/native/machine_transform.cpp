@@ -50,6 +50,11 @@ void apply_replacements(machine::Function& function,
             }
         }
     }
+    for (auto& state : function.debug_states) {
+        for (auto& value : state) {
+            if (value.value) value.value = resolve_replacement(*value.value, replacements);
+        }
+    }
 }
 
 bool erase_replaced_definitions(
@@ -461,6 +466,7 @@ bool merge_linear_blocks(machine::Function& function,
                 break;
             }
             head.instructions.pop_back();
+            head.origins.insert(head.origins.end(), next.origins.begin(), next.origins.end());
             head.instructions.insert(head.instructions.end(),
                                      std::make_move_iterator(next.instructions.begin()),
                                      std::make_move_iterator(next.instructions.end()));

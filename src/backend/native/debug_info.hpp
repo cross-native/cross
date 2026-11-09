@@ -24,6 +24,19 @@ namespace cross::native {
 // names.
 [[nodiscard]] SourceLocation written_location(SourceLocation location);
 
+// Where a variable's value is at a point of the code.
+struct DebugLocation {
+    enum class Kind : std::uint8_t { None, Register, Memory, Constant };
+    Kind kind{Kind::None};
+    // The DWARF register that holds the value or addresses its memory.
+    unsigned reg{};
+    // The memory's displacement, or the constant.
+    std::int64_t offset{};
+    // The constant is a signed number.
+    bool is_signed{};
+    friend bool operator==(const DebugLocation&, const DebugLocation&) = default;
+};
+
 // The file table of an object's line table, which the compilation groups of
 // the object fill in turn: whether `.file 0` is printed, the paths after
 // -ffile-prefix-map (index N is `.file N + 1`), and how many are printed.
@@ -79,6 +92,14 @@ public:
     // every instruction, and in its body the CFA is DWARF register `reg`
     // plus `offset`: homes based on `reg` are described from the CFA.
     void frame_base(unsigned reg, std::int64_t offset) { base_ = {reg, offset}; }
+    using LocationState = std::vector<std::pair<std::uint32_t, DebugLocation>>;
+    // From here on, the variables of the function being emitted that
+    // `state` names (by their index in its MIR debug table, in increasing
+    // order) are where it says, and the others nowhere; with `writing`,
+    // only until the instruction that follows has emitted its first
+    // instruction, and then where `writing` says.
+    void variable_locations(std::ostream& output, const LocationState& state,
+                            const LocationState* writing = nullptr);
     // Records a function emitted from `symbol` (its assembler spelling) up to
     // the returned label, which the emitter defines after the function, and
     // whether .cfi directives describe its frame.
@@ -108,6 +129,11 @@ private:
         std::string begin;
         std::string end;
     };
+    // Where a variable is in a range of code.
+    struct Placement {
+        Range range;
+        DebugLocation location;
+    };
     struct Function {
         hir::FunctionId source;
         std::string symbol;
@@ -118,6 +144,8 @@ private:
         std::optional<std::pair<unsigned, std::int64_t>> base;
         // The code of each inline site of the MIR function.
         std::vector<std::vector<Range>> sites;
+        // Where each tracked variable is, by its index in the debug table.
+        std::unordered_map<std::uint32_t, std::vector<Placement>> placements;
     };
 
     [[nodiscard]] std::optional<Position> position(SourceLocation location);
@@ -153,6 +181,19 @@ private:
     std::vector<Position> parameters_;
     bool prologue_end_{};
     bool rows_{};
+    // The variable locations in force, the label where each variable's
+    // current one starts, those that ended, the last location label, and
+    // whether an instruction follows it.
+    std::vector<std::pair<std::uint32_t, DebugLocation>> located_;
+    std::unordered_map<std::uint32_t, std::pair<std::string, DebugLocation>> open_;
+    std::unordered_map<std::uint32_t, std::vector<Placement>> placements_;
+    std::string location_label_;
+    bool instruction_since_label_{true};
+    // The state after the first instruction of the code being emitted.
+    std::optional<LocationState> writing_;
+    bool writing_armed_{};
+
+    void apply_locations(std::ostream& output, const LocationState& state);
 };
 
 } // namespace cross::native

@@ -1,0 +1,143 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+#include "backend/native/debug_info.hpp"
+#include "backend/native/machine_liveness.hpp"
+#include "middle/machine_ir.hpp"
+#include "middle/mir.hpp"
+
+#include <functional>
+#include <optional>
+#include <unordered_map>
+#include <vector>
+
+namespace cross::native {
+
+// Selection's half of -g's variable tracking: what the MIR debug bindings
+// leave each variable holding before each MIR value, which the instructions
+// selected for the value carry.
+class DebugBindingSelection {
+public:
+    DebugBindingSelection(const mir::ManagedFunction& source, machine::Function& target);
+
+    [[nodiscard]] bool active() const { return active_; }
+    // Starts the selection of MIR block `block` into `target`.
+    void begin_block(const mir::ManagedBlock& block, machine::Block& target);
+    // The instructions from `first` on hold what the variables hold before
+    // the MIR value or terminator they were selected for.
+    void mark(std::vector<machine::Instruction>& instructions, std::size_t first);
+    // The instructions of MIR value `value` are selected and marked.
+    void after_value(mir::ValueId value);
+    // Gives the states the machine registers of their MIR values, or their
+    // constants, once every block is selected.
+    void finish(const hir::Module& module, const TargetInfo& target,
+                const std::function<std::optional<machine::Register>(mir::ValueId)>& reg);
+
+private:
+    // The value a variable holds; Unknown before a block is reached.
+    struct Held {
+        enum class Kind : std::uint8_t { Unknown, None, Value };
+        Kind kind{Kind::Unknown};
+        mir::ValueId value{};
+        friend bool operator==(const Held&, const Held&) = default;
+    };
+    using State = std::vector<Held>;
+
+    void apply(const std::vector<std::size_t>& bindings, State& state) const;
+
+    const mir::ManagedFunction& source_;
+    machine::Function& target_;
+    bool active_{};
+    // Per MIR value, the bindings that follow it; per block, those at its
+    // start; and the state on entry to each block.
+    std::unordered_map<std::uint32_t, std::vector<std::size_t>> after_;
+    std::unordered_map<std::uint32_t, std::vector<std::size_t>> starts_;
+    std::vector<State> entries_;
+    State current_;
+    mir::BlockId block_{};
+    // The states instructions carry, and the block of each.
+    std::vector<State> states_;
+    std::vector<mir::BlockId> origins_;
+};
+
+// Where the variables of a function are before each instruction, from its
+// final Machine IR. A variable is where its value is while that place holds
+// it: the value's register while the value lives and the instruction does
+// not write the register, its home once every path has stored it there, or
+// a constant.
+class VariableLocations {
+public:
+    struct Target {
+        InstructionPredicate is_phi;
+        // The DWARF register that holds a virtual register, or a physical
+        // register.
+        std::function<std::optional<unsigned>(machine::Register)> reg;
+        // The home of a virtual register, and whether other values share it
+        // where the register is dead.
+        std::function<std::optional<DebugLocation>(machine::Register)> home;
+        std::function<bool(machine::Register)> shared_home;
+        // Whether an unassigned virtual register is stored to its home where
+        // it is defined; otherwise only the values a call splits are.
+        bool homes_at_definition{true};
+        // The values a call stores to their homes before it runs.
+        std::function<std::vector<machine::Register>(const machine::Instruction&)> splits;
+        // The debug states already say where the variables are: in the
+        // registers of the values and the constants they hold (resolve).
+        bool resolved{};
+    };
+
+    using State = std::vector<std::pair<std::uint32_t, DebugLocation>>;
+
+    VariableLocations(const machine::Function& function, Target target);
+
+    [[nodiscard]] bool active() const { return active_; }
+    // The locations before instruction `index` of block `block`, and once
+    // its code has begun to write its registers.
+    [[nodiscard]] const State& before(machine::BlockId block, std::size_t index) const;
+    [[nodiscard]] const State& writing(machine::BlockId block, std::size_t index) const;
+    // The locations while a call at `index` runs, after it has stored the
+    // values it splits to their homes.
+    [[nodiscard]] State during_call(machine::BlockId block, std::size_t index) const;
+    // The places an instruction writes: its registers, and the homes of
+    // the unassigned values it defines.
+    [[nodiscard]] std::vector<DebugLocation> written(const machine::Instruction& instruction) const;
+    // What the variables hold before instruction `index` of block `block`.
+    [[nodiscard]] const std::vector<machine::DebugValue>* bindings(machine::BlockId block,
+                                                                   std::size_t index) const;
+    // The locations before instruction `index` of block `block` that a
+    // frame teardown keeping only the registers `kept` names leaves.
+    [[nodiscard]] State leaving(machine::BlockId block, std::size_t index,
+                                const std::function<bool(unsigned)>& kept) const;
+    // The locations every return leaves the same before a teardown shared
+    // by the returns.
+    [[nodiscard]] State at_exit(const std::function<bool(unsigned)>& kept) const;
+    // Rewrites the function's debug states into what holds the variables
+    // before each instruction, the values in their registers and constants,
+    // for a target whose later passes remove phis and rename registers.
+    void resolve(machine::Function& function) const;
+
+private:
+    const machine::Function& function_;
+    Target target_;
+    bool active_{};
+    std::unordered_map<std::uint32_t, std::size_t> blocks_;
+    std::vector<std::vector<State>> states_;
+    std::vector<std::unordered_map<std::size_t, State>> writing_;
+    // The index in debug_states of what each instruction holds, plus one.
+    std::vector<std::vector<std::uint32_t>> held_;
+    std::vector<std::unordered_map<std::size_t, State>> calls_;
+    State empty_;
+};
+
+// What each instruction of `block` holds: one more than the index of a
+// state in debug_states, or zero for nothing.
+[[nodiscard]] std::vector<std::uint32_t> held_states(const machine::Function& function,
+                                                     const machine::Block& block);
+
+// After passes move or add instructions of a function with resolved debug
+// states: a variable leaves a register that an instruction of its block
+// writes after its location there began.
+void settle_resolved_locations(machine::Function& function);
+
+} // namespace cross::native

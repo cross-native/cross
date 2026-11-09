@@ -242,7 +242,7 @@ compile(shrunk.o -g -O2 -target ${linux} "${FRAMES}")
 verify(shrunk.o)
 run("shrink-wrapped homes" "${LLVM_DWARFDUMP}" --debug-info "${OUTPUT}/shrunk.o")
 expect("shrink-wrapped homes" "${stdout}"
-    "DW_AT_name\t[(]\"shrunk\"[)]\n[^\n]*\n[^\n]*\n[^\n]*\n[^\n]*\n\n[^\n]*DW_TAG_formal_parameter\n[^\n]*\n[^\n]*\n[^\n]*\n[^\n]*\n\n[^\n]*DW_TAG_variable\n[^\n]*DW_AT_name\t[(]\"cell\"[)]\n[^\n]*\n[^\n]*\n[^\n]*\n[^\n]*DW_AT_location\t[(]DW_OP_fbreg -[0-9]+[)]")
+    "DW_AT_name\t[(]\"shrunk\"[)]\n[^\n]*\n[^\n]*\n[^\n]*\n[^\n]*\n\n[^\n]*DW_TAG_formal_parameter\n([^\n]+\n)+\n[^\n]*DW_TAG_variable\n[^\n]*DW_AT_name\t[(]\"cell\"[)]\n[^\n]*\n[^\n]*\n[^\n]*\n[^\n]*DW_AT_location\t[(]DW_OP_fbreg -[0-9]+[)]")
 
 # COFF describes frames in .debug_frame beside the SEH records; Mach-O
 # emits lines and the compile unit.

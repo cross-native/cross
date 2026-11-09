@@ -15,6 +15,7 @@
 #include "target/aarch64/relaxation.hpp"
 #include "backend/native/register_allocation.hpp"
 #include "backend/native/register_verifier.hpp"
+#include "backend/native/variable_locations.hpp"
 #include "target/backend.hpp"
 #include "target/subtarget.hpp"
 
@@ -526,6 +527,23 @@ public:
             const auto file = allocation_register_file(subtarget, options, *abi_model(function.abi));
             const auto own = function_preservation(file, subtarget, options, hir_module.function(function.source));
             if (!native::verify_allocation(function, file, own, is_phi, diagnostics)) return false;
+            // -g: where the variables are, from the liveness of the values
+            // before their phis become copies, in the registers they take.
+            if (!function.debug_states.empty()) {
+                native::VariableLocations::Target target;
+                target.is_phi = is_phi;
+                target.reg = [&function](machine::Register value) -> std::optional<unsigned> {
+                    if (value.kind == machine::RegisterKind::Physical) return dwarf_register(value.id);
+                    if (value.id >= function.virtual_register_assignments.size() ||
+                        !function.virtual_register_assignments[value.id])
+                        return std::nullopt;
+                    return dwarf_register(function.virtual_register_assignments[value.id]->value);
+                };
+                target.home = [](machine::Register) -> std::optional<native::DebugLocation> {
+                    return std::nullopt;
+                };
+                native::VariableLocations(function, std::move(target)).resolve(function);
+            }
             // Three eor exchange general registers; a cycle of floating ones
             // goes through a free register.
             if (!native::materialize_phi_copies(function, file, own, is_phi,
@@ -546,6 +564,7 @@ public:
                     }, diagnostics)) return false;
             (void)mark_frame_accesses(function, *abi_model(function.abi), options, diagnostics);
             optimize_allocated(function, options);
+            native::settle_resolved_locations(function);
             native::physicalize_registers(function);
             relax_branches(function);
         }

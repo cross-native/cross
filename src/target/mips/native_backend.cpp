@@ -12,6 +12,7 @@
 #include "backend/native/machine_transform.hpp"
 #include "backend/native/register_allocation.hpp"
 #include "backend/native/register_verifier.hpp"
+#include "backend/native/variable_locations.hpp"
 #include "common/control_flow.hpp"
 #include "model/model.hpp"
 #include "middle/mir_analysis.hpp"
@@ -4081,7 +4082,20 @@ private:
             for (const auto successor : block.terminator.successors) {
                 target.successors.push_back({successor.value});
             }
+            if (debug_selection_) debug_selection_->begin_block(block, target);
+            // The instructions selected for a value, which the next value
+            // or the terminator follows.
+            std::size_t first = 0;
+            std::optional<mir::ValueId> previous;
+            const auto selected = [&] {
+                if (!debug_selection_) return;
+                debug_selection_->mark(target.instructions, first);
+                if (previous) debug_selection_->after_value(*previous);
+                first = target.instructions.size();
+            };
             for (const auto value : block.values) {
+                selected();
+                previous = value;
                 const auto& managed_value = source.values[value.value];
                 if (managed_value.parameter_unused || managed_value.kind == mir::ValueKind::VoidValue ||
                     returned_in_place(managed_value))
@@ -4136,6 +4150,7 @@ private:
                 }
                 postlude_.clear();
             }
+            selected();
             auto terminator = lower_terminator(block.terminator);
             for (auto& before : prelude_) {
                 before.inline_site = block.terminator.inline_site;
@@ -4143,6 +4158,7 @@ private:
             }
             prelude_.clear();
             target.instructions.push_back(std::move(terminator));
+            if (debug_selection_) debug_selection_->mark(target.instructions, first);
             target.instructions.back().inline_site = block.terminator.inline_site;
             current_.blocks.push_back(std::move(target));
             current_.layout.push_back({block.id.value});
@@ -14362,7 +14378,17 @@ private:
         create_registers(source);
         create_stack_slots(source);
         prepare_returned_cells(source);
+        native::DebugBindingSelection debug(source, current_);
+        debug_selection_ = debug.active() ? &debug : nullptr;
         lower_blocks(source);
+        debug_selection_ = nullptr;
+        debug.finish(hir_, subtarget_.target(),
+                     [&](mir::ValueId value) -> std::optional<machine::Register> {
+                         if (value.value >= value_registers_.size() ||
+                             !value_registers_[value.value])
+                             return std::nullopt;
+                         return reg(value);
+                     });
         for (const auto& label : source.labels) {
             current_.labels.push_back({label.label, {label.block.value}});
         }
@@ -14453,6 +14479,8 @@ private:
     machine::Module result_;
     machine::Function current_;
     const mir::ManagedFunction* source_{};
+    // Numbers the selected instructions for -g's variable bindings.
+    native::DebugBindingSelection* debug_selection_{};
     std::vector<std::optional<machine::VirtualRegisterId>> value_registers_;
     // The low and high halves of each 128-bit value, and the halves that
     // selection defined as zero.
@@ -19953,6 +19981,134 @@ private:
         }
     }
 
+    // -g: where the variables are before each instruction, from the
+    // registers allocation assigned and the homes of the values without one.
+    void prepare_variable_locations(const machine::Function& function) {
+        locations_.reset();
+        deferred_locations_.clear();
+        if (!debug_ || !debug_->variables() || function.debug_states.empty() ||
+            hir_.function(function.source).naked)
+            return;
+        // Homes are given from the CFA where it is exact, and otherwise from
+        // the frame register, which a shrink-wrapped frame moves.
+        const unsigned base = frame_pointer_active_ ? 30 : 29;
+        std::vector<std::optional<native::DebugLocation>> homes(function.virtual_registers.size());
+        std::vector<bool> shared(function.virtual_registers.size());
+        if ((cfi_ && !realignment_) || !function.frame.prologue_block) {
+            for (const auto& slot : function.stack_slots) {
+                if (!slot.spill_for || slot.spill_for->value >= homes.size() || slot.elided ||
+                    !slot.frame_offset)
+                    continue;
+                homes[slot.spill_for->value] = native::DebugLocation{
+                    native::DebugLocation::Kind::Memory, base, *slot.frame_offset, false};
+                shared[slot.spill_for->value] = slot.frame_color.has_value();
+            }
+        }
+        native::VariableLocations::Target target;
+        target.is_phi = phi_instruction;
+        target.reg = [&function](machine::Register value) -> std::optional<unsigned> {
+            if (value.kind == machine::RegisterKind::Physical) {
+                if (value.id < fpr_physical_base + 32) return value.id;
+                return std::nullopt;
+            }
+            if (value.id < function.virtual_register_assignments.size() &&
+                function.virtual_register_assignments[value.id])
+                return function.virtual_register_assignments[value.id]->value;
+            return std::nullopt;
+        };
+        target.home = [homes = std::move(homes)](machine::Register value)
+            -> std::optional<native::DebugLocation> {
+            if (value.kind != machine::RegisterKind::Virtual || value.id >= homes.size())
+                return std::nullopt;
+            return homes[value.id];
+        };
+        target.shared_home = [shared = std::move(shared)](machine::Register value) {
+            return value.kind == machine::RegisterKind::Virtual && value.id < shared.size() &&
+                   shared[value.id];
+        };
+        target.splits = [](const machine::Instruction& call) { return call.live_across_call; };
+        locations_.emplace(function, std::move(target));
+    }
+
+    static native::VariableLocations::State common_locations(
+        const native::VariableLocations::State& left,
+        const native::VariableLocations::State& right) {
+        native::VariableLocations::State result;
+        std::set_intersection(left.begin(), left.end(), right.begin(), right.end(),
+                              std::back_inserter(result),
+                              [](const auto& a, const auto& b) {
+                                  return a.first != b.first ? a.first < b.first
+                                       : std::tie(a.second.kind, a.second.reg, a.second.offset,
+                                                  a.second.is_signed) <
+                                             std::tie(b.second.kind, b.second.reg, b.second.offset,
+                                                      b.second.is_signed);
+                              });
+        return result;
+    }
+
+    // The locations before instruction `index` of `block` are `state` as
+    // if each deferred instruction had run; until its slot runs it, what it
+    // writes is stale, and a variable whose value it leaves in place is
+    // still where it was before it.
+    void show_locations(const machine::Function& function, native::VariableLocations::State state,
+                        machine::BlockId block, std::size_t index,
+                        std::optional<native::VariableLocations::State> writing = std::nullopt) {
+        defer_locations(function, state, block, index);
+        if (writing) defer_locations(function, *writing, block, index);
+        debug_->variable_locations(output_, state, writing ? &*writing : nullptr);
+    }
+
+    void defer_locations(const machine::Function& function, native::VariableLocations::State& state,
+                         machine::BlockId block, std::size_t index) {
+        using Kind = native::DebugLocation::Kind;
+        for (const auto& deferred : deferred_locations_) {
+            const auto stale = [&](const native::DebugLocation& location) {
+                return location.kind != Kind::Constant &&
+                       std::find(deferred.written.begin(), deferred.written.end(), location) !=
+                           deferred.written.end();
+            };
+            std::erase_if(state, [&](const auto& entry) { return stale(entry.second); });
+            // What the instructions between the deferred one and this one
+            // write.
+            std::vector<native::DebugLocation> between;
+            const auto collect = [&](machine::BlockId owner, std::size_t first, std::size_t last) {
+                const auto* source = find_block(function, owner);
+                for (auto at = first; source && at < last && at < source->instructions.size(); ++at) {
+                    const auto written = locations_->written(source->instructions[at]);
+                    between.insert(between.end(), written.begin(), written.end());
+                }
+            };
+            if (deferred.source_block == block.value) {
+                collect(block, deferred.source + 1, index);
+            } else {
+                collect({deferred.source_block}, deferred.source + 1, std::numeric_limits<std::size_t>::max());
+                collect(block, 0, index);
+            }
+            const auto* earlier = locations_->bindings({deferred.source_block}, deferred.source);
+            const auto* now = locations_->bindings(block, index);
+            const auto bound = [](const std::vector<machine::DebugValue>* values, std::uint32_t variable)
+                -> const machine::DebugValue* {
+                if (!values) return nullptr;
+                const auto found = std::find_if(values->begin(), values->end(),
+                    [&](const machine::DebugValue& value) { return value.variable == variable; });
+                return found == values->end() ? nullptr : &*found;
+            };
+            for (const auto& entry : locations_->before({deferred.source_block}, deferred.source)) {
+                const auto* was = bound(earlier, entry.first);
+                const auto* is = bound(now, entry.first);
+                if (!was || !is || was->value != is->value || was->constant != is->constant ||
+                    stale(entry.second) ||
+                    std::find(between.begin(), between.end(), entry.second) != between.end() ||
+                    std::any_of(state.begin(), state.end(),
+                                [&](const auto& held) { return held.first == entry.first; }))
+                    continue;
+                state.insert(std::lower_bound(state.begin(), state.end(), entry,
+                                              [](const auto& a, const auto& b) { return a.first < b.first; }),
+                             entry);
+            }
+        }
+    }
+
     // A value split around a call stores to its home once per block: its
     // register and its home hold the same bits until the value's last use.
     void spill_call_live_registers(
@@ -20411,7 +20567,13 @@ private:
                                "MIPS call operands disagree with ABI layout");
             return;
         }
-        if (!tail) spill_call_live_registers(function, call);
+        if (!tail) {
+            spill_call_live_registers(function, call);
+            if (locations_) {
+                show_locations(function, locations_->during_call({emitting_block_}, emitting_index_),
+                               {emitting_block_}, emitting_index_);
+            }
+        }
         const machine::StackSlot* dynamic_mark = nullptr;
         if (has_dynamic_stack(function)) {
             for (const auto& slot : function.stack_slots) {
@@ -20627,6 +20789,7 @@ private:
             if (cfi_) output_ << ".cfi_remember_state\n";
             const auto remembered = cfi_state_;
             const machine::Instruction* frame_delay = nullptr;
+            if (locations_) debug_->variable_locations(output_, {});
             if (function.frame.program) {
                 frame_delay = emit_prepared_epilogue(function);
             } else {
@@ -23684,6 +23847,21 @@ private:
     std::uint32_t emitting_block_{};
     std::optional<std::uint32_t> short_loop_branch_;
     std::unordered_set<std::uint32_t> short_loop_blocks_;
+    // -g: where the variables of the function being emitted are; the
+    // instruction being emitted; and the places that each instruction a
+    // later delay slot runs writes, which hold stale values until the
+    // instruction whose slot runs it.
+    std::optional<native::VariableLocations> locations_;
+    std::size_t emitting_index_{};
+    struct DeferredLocations {
+        std::uint32_t block{};
+        std::size_t consumer{};
+        std::vector<native::DebugLocation> written;
+        // Where the deferred instruction stood.
+        std::uint32_t source_block{};
+        std::size_t source{};
+    };
+    std::vector<DeferredLocations> deferred_locations_;
 };
 
 void AssemblyEmitter::emit_integer_binary(
@@ -26938,6 +27116,7 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
     }
     plan_elided_returns(function);
     settle_fallthrough_delays(function);
+    prepare_variable_locations(function);
 
     for (const auto block_id : function.layout) {
         const auto found = std::find_if(
@@ -27019,14 +27198,59 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
         machine::Instruction moved_delay;
         for (std::size_t index = 0;
              index < found->instructions.size(); ++index) {
+            std::erase_if(deferred_locations_, [&](const DeferredLocations& deferred) {
+                return deferred.block == found->id.value && deferred.consumer < index;
+            });
             if ((delay_plan && index == delay_plan->candidate) ||
                 (given && index == *given) || (lent && index == *lent) ||
                 call_slot_sources.contains(index)) {
+                // An operation a later delay slot runs leaves the variables
+                // where they were before it until that slot.
+                if (locations_ && !(lent && index == *lent)) {
+                    std::optional<std::pair<std::uint32_t, std::size_t>> consumer;
+                    if (delay_plan && index == delay_plan->candidate) {
+                        consumer = {found->id.value, delay_plan->terminator};
+                    } else if (given && index == *given) {
+                        for (const auto& [target, delay] : cross_block_delays_) {
+                            if (delay.source != found->id) continue;
+                            const auto* block = find_block(function, {target});
+                            if (block && !block->instructions.empty())
+                                consumer = {target, block->instructions.size() - 1};
+                        }
+                    } else {
+                        for (const auto& [call, source] : call_slots) {
+                            if (source == index) consumer = {found->id.value, call};
+                        }
+                    }
+                    if (consumer) {
+                        deferred_locations_.push_back(
+                            {consumer->first, consumer->second,
+                             locations_->written(found->instructions[index]),
+                             found->id.value, index});
+                    }
+                }
                 continue;
             }
             const auto& value = found->instructions[index];
             pending_location_ = value.location;
             pending_site_ = value.inline_site;
+            emitting_index_ = index;
+            if (locations_) {
+                auto state = locations_->before(found->id, index);
+                auto writing = locations_->writing(found->id, index);
+                // A group of selects is emitted together.
+                if (options_.compare_select_fusion && value.kind == machine::InstructionKind::Target &&
+                    decode_opcode(value.opcode) == Opcode::Select) {
+                    for (auto next = index + 1; next < found->instructions.size() &&
+                         found->instructions[next].kind == machine::InstructionKind::Target &&
+                         decode_opcode(found->instructions[next].opcode) == Opcode::Select;
+                         ++next) {
+                        state = common_locations(state, locations_->before(found->id, next));
+                        writing = common_locations(writing, locations_->writing(found->id, next));
+                    }
+                }
+                show_locations(function, std::move(state), found->id, index, std::move(writing));
+            }
             if (value.kind == machine::InstructionKind::Return &&
                 !direct_return()) {
                 epilogue_location_ = value.location;
@@ -27138,9 +27362,24 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
                                 resume_after_compare);
             }
         }
+        std::erase_if(deferred_locations_, [&](const DeferredLocations& deferred) {
+            return deferred.block == found->id.value;
+        });
     }
 
     frame_active_ = true;
+    // The epilogue keeps what the return leaves in registers it does not
+    // restore.
+    if (locations_) {
+        debug_->variable_locations(output_, locations_->at_exit([&](unsigned reg) {
+            return reg != 29 && reg != 30 && reg != 31 &&
+                   std::none_of(function.callee_saved_registers.begin(),
+                                function.callee_saved_registers.end(),
+                                [&](machine::PhysicalRegisterId saved) { return saved.value == reg; });
+        }));
+    }
+    locations_.reset();
+    deferred_locations_.clear();
     if (shared_epilogue) {
         output_ << epilogue_label_ << ":\n";
         pending_location_ = epilogue_location_;

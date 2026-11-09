@@ -9559,6 +9559,9 @@ ManagedModule lower_managed(hir::Module& hir_module,
         hir_module, subtarget, options, diagnostics).run();
     for (auto& function : module.functions)
         narrow_indirect_branches(function, hir_module);
+    if (options.debug_info && options.debug_info->variables) {
+        for (auto& function : module.functions) describe_debug_variables(function, hir_module);
+    }
     (void)verify(module, hir_module, diagnostics);
     for (const auto& function : module.functions) {
         check_out_assignment(function, hir_module, subtarget.target(),
@@ -9810,6 +9813,7 @@ void replace_value_uses(ManagedFunction& function, ValueId from, ValueId to) {
     for (auto& block : function.blocks) {
         if (block.terminator.value == from) block.terminator.value = to;
     }
+    replace_debug_value(function, from, to);
 }
 
 // Replaces the call at `position` of block `site` with a copy of the callee.
@@ -10146,6 +10150,7 @@ void reorder_blocks(ManagedFunction& function, const std::vector<BlockId>& order
     function.entry = remap[function.entry.value];
     for (auto& label : function.labels) label.block = remap[label.block.value];
     function.blocks = std::move(blocks);
+    remap_debug_blocks(function, std::vector<std::optional<BlockId>>(remap.begin(), remap.end()));
 }
 
 void compact_effects(ManagedFunction& function) {
@@ -10621,6 +10626,7 @@ void eliminate_dead_values(ManagedFunction& function,
             if (argument.cell) argument.cell = renumbered[argument.cell->value];
         }
     }
+    remap_debug_slots(function, renumbered);
 }
 
 } // namespace
@@ -10679,7 +10685,11 @@ public:
     ScalarSlotPromotion(ManagedFunction& function, const hir::Module& hir_module)
         : function_(function), reachable_(mir_reachable_blocks(function)),
           occurrences_(function.slots.size()), candidates_(function.slots.size()),
-          inserted_phis_(function.blocks.size()) {
+          inserted_phis_(function.blocks.size()), variables_(function.slots.size()) {
+        for (std::uint32_t index = 0; index < function.debug_variables.size(); ++index) {
+            if (const auto slot = function.debug_variables[index].slot)
+                variables_[slot->value] = DebugVariableId{index};
+        }
         for (std::uint32_t index = 0; index < function.slots.size(); ++index) {
             candidates_[index] =
                 promotable_scalar_slot(function.slots[index], hir_module) &&
@@ -10721,6 +10731,7 @@ public:
             if (phis.empty()) continue;
             block.values.insert(block.values.begin(), phis.rbegin(), phis.rend());
         }
+        bind_variables();
         replacements_.apply(function_);
         remove_effectful_values(function_, removed_);
         return promoted;
@@ -10728,6 +10739,47 @@ public:
 
 private:
     using Group = std::pair<std::uint32_t, std::vector<ValueId>>;
+
+    // A promoted variable's value from the access at `at` on, or from the
+    // start of `block` without one.
+    struct PendingBinding {
+        DebugVariableId variable;
+        std::optional<ValueId> value;
+        BlockId block;
+        std::optional<ValueId> at;
+    };
+
+    // Each binding follows the values before its access that remain.
+    void bind_variables() {
+        if (bindings_.empty()) return;
+        std::unordered_map<std::uint32_t, std::uint32_t> positions;
+        for (const auto& block : function_.blocks) {
+            for (std::uint32_t index = 0; index < block.values.size(); ++index)
+                positions.emplace(block.values[index].value, index);
+        }
+        for (const auto& pending : bindings_) {
+            DebugBinding binding{pending.variable,
+                                 pending.value ? std::optional{replacements_.resolve(*pending.value)}
+                                               : std::nullopt,
+                                 pending.block, {}, {}};
+            const auto& values = function_.blocks[pending.block.value].values;
+            std::size_t next = 0;
+            if (pending.at) {
+                const auto at = positions.at(pending.at->value);
+                for (auto index = at; index-- > 0 && binding.after.size() < 4;) {
+                    if (!removed_.contains(values[index].value))
+                        binding.after.push_back(values[index]);
+                }
+                next = at + 1;
+            }
+            for (auto index = next; index < values.size() && binding.before.size() < 4; ++index) {
+                const auto id = values[index];
+                if (!removed_.contains(id.value) && function_.values[id.value].kind != ValueKind::Phi)
+                    binding.before.push_back(id);
+            }
+            function_.debug_bindings.push_back(std::move(binding));
+        }
+    }
 
     // Definite assignment is a forward intersection problem. Reachable
     // non-entry blocks start at the lattice top so initialized loop-carried
@@ -10886,6 +10938,12 @@ private:
             inserted_phis_[block.value].push_back(*phis[block.value]);
 
         std::vector<std::uint32_t> removed;
+        std::vector<PendingBinding> bindings;
+        const auto variable = variables_[slot.value];
+        if (variable) {
+            for (const auto block : phi_blocks)
+                bindings.push_back({*variable, *phis[block.value], block, {}});
+        }
         for (const auto& [block, values] : groups) {
             auto current = entry[block].value;
             for (const auto id : values) {
@@ -10895,13 +10953,19 @@ private:
                     replacements_.add(id, *current);
                 } else if (value.kind == ValueKind::Store) {
                     current = replacements_.resolve(value.operands.front());
+                    if (variable) bindings.push_back({*variable, current, {block}, id});
                 } else {
                     current.reset();
+                    // A variable starts without a value; after its lifetime
+                    // it keeps its last one.
+                    if (variable && value.kind == ValueKind::LifetimeStart)
+                        bindings.push_back({*variable, {}, {block}, id});
                 }
                 removed.push_back(id.value);
             }
         }
         removed_.insert(removed.begin(), removed.end());
+        bindings_.insert(bindings_.end(), bindings.begin(), bindings.end());
         return true;
     }
 
@@ -10912,6 +10976,10 @@ private:
     std::vector<std::vector<ValueId>> inserted_phis_;
     ValueReplacements replacements_;
     std::unordered_set<std::uint32_t> removed_;
+    // The variable of each slot that -g describes, and the bindings of the
+    // promoted ones.
+    std::vector<std::optional<DebugVariableId>> variables_;
+    std::vector<PendingBinding> bindings_;
 };
 
 void compact_promoted_slots(ManagedFunction& function,
@@ -10947,6 +11015,7 @@ void compact_promoted_slots(ManagedFunction& function,
         }
     }
     function.slots = std::move(slots);
+    remap_debug_slots(function, remap);
 }
 
 void promote_scalar_slots(ManagedFunction& function,
@@ -14115,6 +14184,7 @@ void eliminate_unreachable_blocks(ManagedFunction& function) {
     }
     for (auto& label : function.labels) label.block = map(label.block);
     function.blocks = std::move(blocks);
+    remap_debug_blocks(function, remap);
     compact_effects(function);
     compact_managed_values(function);
 }
@@ -25140,10 +25210,16 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
     if (options.tree_sra) {
         for (auto& function : module.functions) {
             const bool copies = copy_records_by_units(function, hir_module, subtarget, options);
-            if (copies && options.tree_fre)
+            refresh_debug_bindings(function);
+            if (copies && options.tree_fre) {
                 (void)forward_memory_values(function, hir_module, subtarget.target());
-            if (scalarize_local_records(function, hir_module, subtarget))
+                refresh_debug_bindings(function);
+            }
+            if (scalarize_local_records(function, hir_module, subtarget)) {
+                refresh_debug_bindings(function);
                 promote_scalar_slots(function, hir_module);
+                refresh_debug_bindings(function);
+            }
         }
     }
     // Integers wider than the target selects become pairs of halves at
@@ -25151,10 +25227,13 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
     for (auto& function : module.functions) {
         // Preserve reciprocal multiplication before word expansion hides
         // doubleword divisions from scalar strength reduction.
-        if (subtarget.selected_integer_bits() < 64 && options.div_by_constant)
+        if (subtarget.selected_integer_bits() < 64 && options.div_by_constant) {
             (void)reduce_constant_divisions(function, hir_module, subtarget, options,
                                              subtarget.selected_integer_bits() + 1);
+            refresh_debug_bindings(function);
+        }
         (void)expand_wide_integers(function, hir_module, subtarget, diagnostics, options);
+        refresh_debug_bindings(function);
     }
 
     // A naked function has no frame: the scalar cells of its inlined
@@ -25186,6 +25265,7 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
             module, hir_module, options.floating_environment);
         for (auto& function : module.functions) {
             eliminate_dead_removable_calls(function, removable);
+            refresh_debug_bindings(function);
         }
     }
 

@@ -5,6 +5,7 @@
 #include "backend/native/debug_info.hpp"
 #include "backend/native/function_code.hpp"
 #include "backend/native/frame_cfi.hpp"
+#include "backend/native/variable_locations.hpp"
 #include "target/aarch64/frame.hpp"
 #include "target/aarch64/abi.hpp"
 #include "target/aarch64/instructions.hpp"
@@ -1040,6 +1041,18 @@ private:
 
     void emit_epilogue() {
         if (!function_->frame.program) return;
+        // The epilogue keeps what is in registers it does not restore.
+        if (locations_) {
+            debug_->variable_locations(out_, locations_->leaving(emitting_block_, emitting_index_,
+                [&](unsigned reg) {
+                    return reg != 29 && reg != 30 && reg != 31 &&
+                           std::none_of(function_->callee_saved_registers.begin(),
+                                        function_->callee_saved_registers.end(),
+                                        [&](machine::PhysicalRegisterId saved) {
+                                            return dwarf_register(saved.value) == reg;
+                                        });
+                }));
+        }
         for (const auto& instruction : function_->frame.program->epilogue) emit_frame(instruction);
     }
 
@@ -1226,6 +1239,19 @@ private:
             }
         }
         if (debug_) debug_->end_prologue();
+        locations_.reset();
+        if (debug_ && debug_->variables() && !function.debug_states.empty()) {
+            native::VariableLocations::Target target;
+            target.resolved = true;
+            target.reg = [&function](machine::Register value) -> std::optional<unsigned> {
+                if (value.kind == machine::RegisterKind::Physical) return dwarf_register(value.id);
+                if (value.id >= function.virtual_register_assignments.size() ||
+                    !function.virtual_register_assignments[value.id])
+                    return std::nullopt;
+                return dwarf_register(function.virtual_register_assignments[value.id]->value);
+            };
+            locations_.emplace(function, std::move(target));
+        }
         for (std::size_t index = 0; index < function.layout.size(); ++index) {
             const auto id = function.layout[index];
             const auto found = std::find_if(function.blocks.begin(), function.blocks.end(),
@@ -1247,11 +1273,19 @@ private:
             }
             if (cfi_) cfi_frame_.transition(out_, cfi_state_, cfi_body_);
             tail_transfer_ = false;
-            for (const auto& instruction : found->instructions) {
+            for (std::size_t at = 0; at < found->instructions.size(); ++at) {
+                const auto& instruction = found->instructions[at];
+                emitting_block_ = id;
+                emitting_index_ = at;
+                if (locations_) {
+                    debug_->variable_locations(out_, locations_->before(id, at),
+                                               &locations_->writing(id, at));
+                }
                 row(instruction);
                 emit_control(instruction, next);
             }
         }
+        locations_.reset();
         native::finish_function_code(emitted_instructions_ != 0, [&](const auto& trap) {
             emit_control(trap, std::nullopt);
         });
@@ -1337,6 +1371,11 @@ private:
     native::CfiState cfi_state_;
     native::CfiState cfi_body_;
     bool cfi_{};
+    // -g: where the variables of the function being emitted are, and the
+    // instruction being emitted.
+    std::optional<native::VariableLocations> locations_;
+    machine::BlockId emitting_block_{};
+    std::size_t emitting_index_{};
     const machine::Function* function_{};
     const Instruction* emitted_{};
     bool audit_writes_{resolved_bool(options_, "f.check-machine-writes")};

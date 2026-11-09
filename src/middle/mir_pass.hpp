@@ -51,6 +51,10 @@ enum class PassId : std::uint8_t {
 };
 
 [[nodiscard]] std::string_view pass_name(PassId pass);
+// Whether a run of the pass that changed a function of `blocks_before`
+// blocks into one of `blocks_after` copied blocks or loop bodies, whose
+// copies carry no debug bindings.
+[[nodiscard]] bool copies_code(PassId pass, std::size_t blocks_before, std::size_t blocks_after);
 
 struct PassResult {
     bool changed{};

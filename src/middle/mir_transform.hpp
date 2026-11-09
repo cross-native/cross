@@ -195,6 +195,16 @@ private:
     std::unordered_map<std::uint32_t, ValueId> targets_;
 };
 
+// Keep debug bindings on the values, blocks, and slots that a transformation
+// renumbers, replaces, or removes.
+void remap_debug_values(ManagedFunction& function,
+                        const std::vector<std::optional<ValueId>>& remap);
+void replace_debug_value(ManagedFunction& function, ValueId from, ValueId to);
+void remap_debug_blocks(ManagedFunction& function,
+                        const std::vector<std::optional<BlockId>>& remap);
+void remap_debug_slots(ManagedFunction& function,
+                       const std::vector<std::optional<SlotId>>& remap);
+
 // Keep canonical dense value IDs after a transformation removes definitions.
 // The helper rewrites every value-bearing MIR edge, including effect owners,
 // parameter lists, phi inputs, and terminators.

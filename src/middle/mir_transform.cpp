@@ -70,6 +70,7 @@ void replace_value_uses(ManagedFunction& function, ValueId from,
     for (auto& block : function.blocks) {
         if (block.terminator.value == from) block.terminator.value = to;
     }
+    replace_debug_value(function, from, to);
 }
 
 void remove_values(ManagedFunction& function,
@@ -1911,6 +1912,8 @@ void ValueReplacements::apply(ManagedFunction& function) {
     for (auto& value : function.values) rewrite(value);
     for (auto& block : function.blocks)
         if (block.terminator.value) block.terminator.value = resolve(*block.terminator.value);
+    for (auto& binding : function.debug_bindings)
+        if (binding.value) binding.value = resolve(*binding.value);
 }
 
 void compact_managed_values(ManagedFunction& function) {
@@ -1952,6 +1955,7 @@ void compact_managed_values(ManagedFunction& function) {
     }
     for (auto& parameter : function.parameters) parameter = map(parameter);
     function.values = std::move(values);
+    remap_debug_values(function, remap);
 }
 
 bool factor_common_phi_tails(ManagedFunction& function,
@@ -2026,6 +2030,14 @@ bool merge_block_chains(ManagedFunction& function) {
             if (next_id == head.id || next_id == function.entry ||
                 labeled[next_id.value] || next.predecessors.size() != 1) {
                 break;
+            }
+            // What the merged block bound follows its values; what it bound
+            // at its start follows the head's last value.
+            for (auto& binding : function.debug_bindings) {
+                if (binding.block != next_id) continue;
+                binding.block = head.id;
+                if (binding.after.empty() && !head.values.empty())
+                    binding.after.push_back(head.values.back());
             }
             for (const auto id : next.values) {
                 const auto& value = function.values[id.value];

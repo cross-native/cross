@@ -121,6 +121,12 @@ bool propagate_copies(machine::Function& function) {
             return virtual_register(to) && replacements.contains(to.id) && !read[to.id];
         }) != 0 || changed;
     }
+    // A variable held in a copy is in its source, which has its width.
+    for (auto& state : function.debug_states) {
+        for (auto& value : state) {
+            if (value.value) value.value = resolve(*value.value, true);
+        }
+    }
     return changed;
 }
 

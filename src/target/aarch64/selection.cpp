@@ -3,6 +3,7 @@
 #include "target/aarch64/selection.hpp"
 
 #include "backend/native/machine_transform.hpp"
+#include "backend/native/variable_locations.hpp"
 #include "middle/mir_analysis.hpp"
 #include "target/aarch64/abi.hpp"
 #include "target/aarch64/atomic.hpp"
@@ -275,7 +276,14 @@ public:
         find_compare_chains();
         find_vector_reductions();
         find_lane_accesses();
+        native::DebugBindingSelection debug(source, function);
+        debug_selection_ = debug.active() ? &debug : nullptr;
         for (const auto& block : source.blocks) lower_block(block);
+        debug_selection_ = nullptr;
+        debug.finish(hir_, subtarget_.target(), [&](mir::ValueId id) -> std::optional<Register> {
+            if (id.value >= registers_.size() || !registers_[id.value]) return std::nullopt;
+            return *registers_[id.value];
+        });
         for (const auto& label : source.labels) {
             function.labels.push_back({label.label, {label.block.value}});
         }
@@ -1753,7 +1761,20 @@ private:
         block_ = &function.blocks.back();
         tail_call_ = false;
         block_cells_.clear();
+        if (debug_selection_) debug_selection_->begin_block(block, *block_);
+        // The instructions selected for a value, which the next value or
+        // the terminator follows.
+        std::size_t marked = 0;
+        std::optional<mir::ValueId> previous;
+        const auto selected = [&] {
+            if (!debug_selection_) return;
+            debug_selection_->mark(block_->instructions, marked);
+            if (previous) debug_selection_->after_value(*previous);
+            marked = block_->instructions.size();
+        };
         for (const auto id : block.values) {
+            selected();
+            previous = id;
             const auto& item = value(id);
             location_ = item.location;
             site_ = item.inline_site;
@@ -1793,10 +1814,12 @@ private:
                 }
             }
         }
+        selected();
         location_ = block.terminator.location;
         site_ = block.terminator.inline_site;
         if (!pending_phi_copies_.empty()) flush_phi_copies();
         lower_terminator(block.terminator);
+        if (debug_selection_) debug_selection_->mark(block_->instructions, marked);
     }
 
     // --- Values ---
@@ -5400,6 +5423,8 @@ private:
     std::optional<SignatureLayout> layout_;
     std::optional<machine::StackSlotId> variadic_save_;
     std::vector<std::optional<Register>> registers_;
+    // Gives the selected instructions what the variables hold, for -g.
+    native::DebugBindingSelection* debug_selection_{};
     std::vector<std::uint32_t> uses_;
     std::vector<std::uint32_t> value_blocks_;
     std::unordered_set<std::uint32_t> fused_;

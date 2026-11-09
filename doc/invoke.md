@@ -239,6 +239,17 @@ types. `dwarf-lines` emits only the line tables, the inlined calls, and the
 call-frame information, and [models.md](models.md#debug-entries) describes
 entries of your own.
 
+A variable is described where its current value is. An object in memory,
+which every local is at `-O0` and an object whose address is taken is at any
+level, has one frame location. A variable whose value the optimizer keeps in
+registers is, at each instruction, in the register that holds its value
+while that value is live, in the frame home of a value without a register or
+of one that a call saves around itself, or a known constant; such a variable
+has a location list in `.debug_loclists`. Where no place holds its value,
+because the value is dead, not computed yet, or computed elsewhere, the
+variable has no location there, and debuggers report it as optimized out.
+A variable's last value stays visible after its scope ends.
+
 From `-O1`, a function that never returns does not save the preserved
 registers it changes (`-fno-elide-noreturn-saves` keeps the saves); its
 call-frame information marks them undefined, so a debugger reports their

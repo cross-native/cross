@@ -11,6 +11,7 @@
 #include "backend/native/jump_tables.hpp"
 #include "backend/native/machine_pass.hpp"
 #include "backend/native/machine_transform.hpp"
+#include "backend/native/variable_locations.hpp"
 #include "common/control_flow.hpp"
 #include "target/abi_lowering.hpp"
 #include "target/assembly_format.hpp"
@@ -3072,7 +3073,20 @@ private:
             for (const auto successor : block.terminator.successors) {
                 target.successors.push_back({successor.value});
             }
+            if (debug_selection_) debug_selection_->begin_block(block, target);
+            // The instructions selected for a value, which the next value
+            // or the terminator follows.
+            std::size_t first = 0;
+            std::optional<mir::ValueId> previous;
+            const auto selected = [&] {
+                if (!debug_selection_) return;
+                debug_selection_->mark(target.instructions, first);
+                if (previous) debug_selection_->after_value(*previous);
+                first = target.instructions.size();
+            };
             for (const auto value : block.values) {
+                selected();
+                previous = value;
                 const auto& managed_value = source.values[value.value];
                 if (managed_value.parameter_unused || managed_value.kind == mir::ValueKind::VoidValue ||
                     returned_in_place(managed_value))
@@ -3100,11 +3114,13 @@ private:
                 target.instructions.push_back(std::move(instruction));
                 if (narrow) target.instructions.push_back(std::move(*narrow));
             }
+            selected();
             auto terminator = lower_terminator(block.terminator);
             terminator.inline_site = block.terminator.inline_site;
             promote_result(block.terminator, terminator, target.instructions);
             place_result(block.terminator, terminator, target.instructions);
             target.instructions.push_back(std::move(terminator));
+            if (debug_selection_) debug_selection_->mark(target.instructions, first);
             current_.blocks.push_back(std::move(target));
             current_.layout.push_back({block.id.value});
         }
@@ -12097,7 +12113,17 @@ private:
             ? std::nullopt : stable_function_layout(hir_, entity, subtarget_);
         create_registers(source);
         create_stack_slots(source);
+        native::DebugBindingSelection debug(source, current_);
+        debug_selection_ = debug.active() ? &debug : nullptr;
         lower_blocks(source);
+        debug_selection_ = nullptr;
+        debug.finish(hir_, subtarget_.target(),
+                     [&](mir::ValueId value) -> std::optional<machine::Register> {
+                         if (value.value >= value_registers_.size() ||
+                             !value_registers_[value.value])
+                             return std::nullopt;
+                         return reg(value);
+                     });
         for (const auto& label : source.labels) {
             current_.labels.push_back(
                 {label.label, {label.block.value}});
@@ -12266,6 +12292,8 @@ private:
     machine::Module result_;
     machine::Function current_;
     const mir::ManagedFunction* source_{};
+    // Gives the selected instructions what the variables hold, for -g.
+    native::DebugBindingSelection* debug_selection_{};
     std::vector<std::optional<machine::VirtualRegisterId>> value_registers_;
     // The home of the hidden pointer to the function's result object.
     std::optional<machine::StackSlotId> result_pointer_home_;
@@ -18363,6 +18391,67 @@ private:
                                 "(%rax)");
             }
         }
+    }
+
+    // -g: where the variables are before each instruction, from the
+    // registers allocation assigned and the homes of the values without one.
+    void prepare_variable_locations(const machine::Function& function) {
+        locations_.reset();
+        if (!debug_ || !debug_->variables() || function.debug_states.empty() ||
+            hir_.function(function.source).naked ||
+            (function.frame.prologue_block && !cfi_))
+            return;
+        // A value fused into the instruction that reads it is never in its
+        // register; a home that another value shares does not keep it.
+        std::vector<bool> fused(function.virtual_registers.size());
+        for (const auto* skipped : {&fused_multiplications_, &fused_integer_add_outputs_,
+                                    &speculative_vector_advance_adds_}) {
+            for (const auto* instruction : *skipped) {
+                for (const auto& def : instruction->defs) {
+                    if (def.kind == machine::RegisterKind::Virtual && def.id < fused.size())
+                        fused[def.id] = true;
+                }
+            }
+        }
+        std::vector<std::optional<native::DebugLocation>> homes(function.virtual_registers.size());
+        std::vector<bool> shared(function.virtual_registers.size());
+        for (std::size_t value = 0; value < spill_homes_.size() && value < homes.size(); ++value) {
+            if (spill_homes_[value] == std::numeric_limits<std::size_t>::max()) continue;
+            const auto& home = function.stack_slots[spill_homes_[value]];
+            if (home.elided || !home.frame_offset) continue;
+            const auto [reg, offset] = frame_home(*home.frame_offset);
+            homes[value] = native::DebugLocation{native::DebugLocation::Kind::Memory, reg, offset, false};
+            shared[value] = home.frame_color.has_value();
+        }
+        native::VariableLocations::Target target;
+        target.is_phi = [](const machine::Instruction& instruction) {
+            return instruction.opcode == Opcode::Phi || instruction.opcode == Opcode::Fphi ||
+                   instruction.opcode == Opcode::Vphi;
+        };
+        target.reg = [&function, fused](machine::Register value) -> std::optional<unsigned> {
+            machine::PhysicalRegisterId physical{value.id};
+            if (value.kind == machine::RegisterKind::Virtual) {
+                if (value.id >= function.virtual_register_assignments.size() ||
+                    !function.virtual_register_assignments[value.id] || fused[value.id])
+                    return std::nullopt;
+                physical = *function.virtual_register_assignments[value.id];
+            }
+            const auto* view = canonical_storage_view(physical);
+            return view ? dwarf_register(view->storage_name) : std::nullopt;
+        };
+        target.home = [homes = std::move(homes), fused](machine::Register value)
+            -> std::optional<native::DebugLocation> {
+            if (value.kind != machine::RegisterKind::Virtual || value.id >= homes.size() ||
+                fused[value.id])
+                return std::nullopt;
+            return homes[value.id];
+        };
+        target.shared_home = [shared = std::move(shared)](machine::Register value) {
+            return value.kind == machine::RegisterKind::Virtual && value.id < shared.size() &&
+                   shared[value.id];
+        };
+        target.splits = [](const machine::Instruction& call) { return call.live_across_call; };
+        locations_.emplace(function, std::move(target));
     }
 
     void spill_call_live_registers(
@@ -26413,6 +26502,10 @@ private:
             }
         }
         spill_call_live_registers(function, value);
+        if (locations_) {
+            debug_->variable_locations(output_, locations_->during_call({emitting_block_},
+                                                                        emitting_index_));
+        }
         if (dynamic_stack_) {
             if (saved_dynamic_rsp) {
                 instruction("movq", "%rsp, " + memory(*saved_dynamic_rsp));
@@ -27217,6 +27310,20 @@ private:
                           ? frame_pointer_save_size_ != 0
                           : frame_size_ + fixed_cfa_storage_ != 0));
         if (cfi_exit_) output_ << ".cfi_remember_state\n";
+        // The teardown keeps what is in registers the function does not
+        // restore.
+        if (locations_) {
+            debug_->variable_locations(output_, locations_->leaving({emitting_block_}, emitting_index_,
+                [&](unsigned reg) {
+                    return reg != 6 && reg != 7 &&
+                           std::none_of(function.callee_saved_registers.begin(),
+                                        function.callee_saved_registers.end(),
+                                        [&](machine::PhysicalRegisterId saved) {
+                                            const auto* view = canonical_storage_view(saved);
+                                            return view && dwarf_register(view->storage_name) == reg;
+                                        });
+                }));
+        }
         restore_allocated_preserved_registers(function);
         emit_frame_teardown(function);
     }
@@ -28591,6 +28698,12 @@ private:
                     &instruction_value)) {
                 continue;
             }
+            emitting_block_ = value.id.value;
+            emitting_index_ = index;
+            if (locations_) {
+                debug_->variable_locations(output_, locations_->before(value.id, index),
+                                           &locations_->writing(value.id, index));
+            }
             current_operation_ = instruction_value.opcode.empty()
                 ? std::string("machine control")
                 : std::string(opcode_name(instruction_value.opcode));
@@ -29161,12 +29274,15 @@ private:
         edge_temporaries_ = edge_offsets(function);
         deferred_edge_stubs_.clear();
         hoisted_edge_copies_.clear();
+        prepare_variable_locations(function);
         for (std::size_t index = 0; index < function.layout.size(); ++index) {
             const auto next = index + 1 < function.layout.size()
                 ? std::optional<machine::BlockId>(function.layout[index + 1])
                 : std::nullopt;
             emit_block(function, block(function, function.layout[index]), next);
         }
+        if (locations_) debug_->variable_locations(output_, {});
+        locations_.reset();
         for (const auto& stub : deferred_edge_stubs_) {
             frame_active_ = framed_[stub.predecessor.value];
             output_ << stub.label << ":\n";
@@ -29318,6 +29434,11 @@ private:
     std::size_t emitted_instructions_{};
     // Index of each virtual register's first spill home in the active function.
     std::vector<std::size_t> spill_homes_;
+    // -g: where the variables of the function being emitted are, and the
+    // instruction being emitted.
+    std::optional<native::VariableLocations> locations_;
+    std::uint32_t emitting_block_{};
+    std::size_t emitting_index_{};
     // Blocks by id, storage locations, and parallel-copy temporaries of the
     // active function.
     std::vector<const machine::Block*> blocks_by_id_;

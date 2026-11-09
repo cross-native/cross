@@ -91,10 +91,18 @@ constexpr unsigned inl_inlined = 0x01;
 constexpr unsigned lang_c_plus_plus_14 = 0x21;
 constexpr unsigned op_addr = 0x03;
 constexpr unsigned op_deref = 0x06;
+constexpr unsigned op_constu = 0x10;
+constexpr unsigned op_consts = 0x11;
 constexpr unsigned op_reg0 = 0x50;
 constexpr unsigned op_breg0 = 0x70;
+constexpr unsigned op_regx = 0x90;
 constexpr unsigned op_fbreg = 0x91;
+constexpr unsigned op_bregx = 0x92;
 constexpr unsigned op_call_frame_cfa = 0x9c;
+constexpr unsigned op_stack_value = 0x9f;
+constexpr unsigned lle_end_of_list = 0x00;
+constexpr unsigned lle_start_end = 0x07;
+constexpr unsigned lle_start_length = 0x08;
 constexpr unsigned rle_end_of_list = 0x00;
 constexpr unsigned rle_start_end = 0x06;
 constexpr unsigned rle_start_length = 0x07;
@@ -194,6 +202,14 @@ std::string source_name(const hir::Function& function) {
 
 std::string udata(std::uint64_t value) {
     return "\t.uleb128 " + std::to_string(value) + '\n';
+}
+
+void append_uleb(std::vector<std::uint8_t>& bytes, std::uint64_t value) {
+    do {
+        const auto byte = static_cast<std::uint8_t>(value & 0x7f);
+        value >>= 7;
+        bytes.push_back(value != 0 ? static_cast<std::uint8_t>(byte | 0x80) : byte);
+    } while (value != 0);
 }
 
 void append_sleb(std::vector<std::uint8_t>& bytes, std::int64_t value) {
@@ -687,6 +703,12 @@ void DebugInfo::begin_function(hir::FunctionId function) {
     homes_.clear();
     parameter_homes_.clear();
     base_.reset();
+    located_.clear();
+    open_.clear();
+    placements_.clear();
+    location_label_.clear();
+    instruction_since_label_ = true;
+    writing_.reset();
     stem_ = hir::label_stem(module_.function(function));
     next_label_ = 0;
     body_ = managed_.find(function);
@@ -723,6 +745,16 @@ std::string DebugInfo::place_label(std::ostream& output) {
 
 void DebugInfo::row(std::ostream& output, SourceLocation location,
                     std::optional<mir::InlineSiteId> site) {
+    if (writing_) {
+        if (writing_armed_) {
+            const auto state = std::move(*writing_);
+            writing_.reset();
+            apply_locations(output, state);
+        } else {
+            writing_armed_ = true;
+        }
+    }
+    instruction_since_label_ = true;
     if (!lines()) return;
     // A label ends the code of the inlined calls the instruction is outside
     // of and starts that of those it is inside of.
@@ -755,6 +787,58 @@ void DebugInfo::row(std::ostream& output, SourceLocation location,
     rows_ = true;
 }
 
+void DebugInfo::variable_locations(std::ostream& output, const LocationState& state,
+                                   const LocationState* writing) {
+    if (!variables()) return;
+    writing_.reset();
+    if (writing && *writing != state) {
+        writing_ = *writing;
+        writing_armed_ = false;
+    }
+    apply_locations(output, state);
+}
+
+void DebugInfo::apply_locations(std::ostream& output, const LocationState& state) {
+    if (state == located_) return;
+    // Changes with no instruction between them share a label.
+    if (instruction_since_label_ || location_label_.empty()) {
+        location_label_ = place_label(output);
+        instruction_since_label_ = false;
+    }
+    const auto close = [&](std::uint32_t variable) {
+        const auto found = open_.find(variable);
+        if (found == open_.end()) return;
+        if (found->second.first != location_label_) {
+            placements_[variable].push_back(
+                {{found->second.first, location_label_}, found->second.second});
+        }
+        open_.erase(found);
+    };
+    std::size_t old_index = 0;
+    std::size_t new_index = 0;
+    while (old_index < located_.size() || new_index < state.size()) {
+        const auto* old_entry = old_index < located_.size() ? &located_[old_index] : nullptr;
+        const auto* new_entry = new_index < state.size() ? &state[new_index] : nullptr;
+        if (new_entry && (!old_entry || new_entry->first < old_entry->first)) {
+            if (new_entry->second.kind != DebugLocation::Kind::None)
+                open_[new_entry->first] = {location_label_, new_entry->second};
+            ++new_index;
+        } else if (old_entry && (!new_entry || old_entry->first < new_entry->first)) {
+            close(old_entry->first);
+            ++old_index;
+        } else {
+            if (old_entry->second != new_entry->second) {
+                close(old_entry->first);
+                if (new_entry->second.kind != DebugLocation::Kind::None)
+                    open_[new_entry->first] = {location_label_, new_entry->second};
+            }
+            ++old_index;
+            ++new_index;
+        }
+    }
+    located_ = state;
+}
+
 void DebugInfo::slot_home(std::uint32_t slot, std::string name, unsigned reg,
                           std::int64_t offset, bool in_register, bool indirect) {
     homes_[slot] = {std::move(name), reg, offset, in_register, indirect};
@@ -771,12 +855,19 @@ std::string DebugInfo::end_function(hir::FunctionId function, std::string symbol
                std::string("cross.debug.end.") + hir::label_stem(module_.function(function));
     for (const auto site : open_sites_) site_ranges_[site].back().end = end;
     open_sites_.clear();
+    for (auto& [variable, open] : open_)
+        placements_[variable].push_back({{open.first, end}, open.second});
+    open_.clear();
+    located_.clear();
+    writing_.reset();
     functions_.push_back({function, std::move(symbol), end, frame,
                           std::move(homes_), std::move(parameter_homes_),
-                          frame ? base_ : std::nullopt, std::move(site_ranges_)});
+                          frame ? base_ : std::nullopt, std::move(site_ranges_),
+                          std::move(placements_)});
     homes_.clear();
     parameter_homes_.clear();
     site_ranges_.clear();
+    placements_.clear();
     return end;
 }
 
@@ -841,6 +932,63 @@ std::string DebugInfo::finish(std::string assembly) {
         const auto found = function.homes.find(slot.id.value);
         if (found != function.homes.end() && found->second.name == slot.name)
             add_location(die, function, found->second);
+    };
+    const auto location_bytes = [&](const Function& function, const DebugLocation& location) {
+        std::vector<std::uint8_t> bytes;
+        switch (location.kind) {
+        case DebugLocation::Kind::None:
+            break;
+        case DebugLocation::Kind::Register:
+            if (location.reg < 32) {
+                bytes.push_back(static_cast<std::uint8_t>(dw::op_reg0 + location.reg));
+            } else {
+                bytes.push_back(static_cast<std::uint8_t>(dw::op_regx));
+                append_uleb(bytes, location.reg);
+            }
+            break;
+        case DebugLocation::Kind::Memory:
+            if (function.base && function.base->first == location.reg) {
+                bytes.push_back(static_cast<std::uint8_t>(dw::op_fbreg));
+                append_sleb(bytes, location.offset - function.base->second);
+            } else if (location.reg < 32) {
+                bytes.push_back(static_cast<std::uint8_t>(dw::op_breg0 + location.reg));
+                append_sleb(bytes, location.offset);
+            } else {
+                bytes.push_back(static_cast<std::uint8_t>(dw::op_bregx));
+                append_uleb(bytes, location.reg);
+                append_sleb(bytes, location.offset);
+            }
+            break;
+        case DebugLocation::Kind::Constant:
+            if (location.is_signed) {
+                bytes.push_back(static_cast<std::uint8_t>(dw::op_consts));
+                append_sleb(bytes, location.offset);
+            } else {
+                bytes.push_back(static_cast<std::uint8_t>(dw::op_constu));
+                append_uleb(bytes, static_cast<std::uint64_t>(location.offset));
+            }
+            bytes.push_back(static_cast<std::uint8_t>(dw::op_stack_value));
+            break;
+        }
+        return bytes;
+    };
+    // A variable whose place changes has a list in .debug_loclists.
+    std::vector<std::pair<std::string, std::vector<std::pair<Range, std::vector<std::uint8_t>>>>>
+        location_lists;
+    const auto add_placements = [&](Die& die, const Function& function, std::uint32_t variable) {
+        const auto found = function.placements.find(variable);
+        if (found == function.placements.end()) return false;
+        std::vector<std::pair<Range, std::vector<std::uint8_t>>> entries;
+        for (const auto& placement : found->second) {
+            auto bytes = location_bytes(function, placement.location);
+            if (!bytes.empty()) entries.emplace_back(placement.range, std::move(bytes));
+        }
+        if (entries.empty()) return false;
+        auto label = writer.label("loc." + std::to_string(location_lists.size()));
+        die.attributes.push_back({dw::at_location, dw::form_sec_offset,
+                                  writer.offset(label, writer.label("loclists"))});
+        location_lists.emplace_back(std::move(label), std::move(entries));
+        return true;
     };
     const auto add_identity = [&](Die& die, const hir::Function& entity,
                                   const std::string& name) {
@@ -952,8 +1100,21 @@ std::string DebugInfo::finish(std::string assembly) {
         if (entry.variables) {
             // Parameters, then the locals with source names. A variable whose
             // slot MIR no longer accesses, or that has no home, has no
-            // location.
+            // location; one whose cell was promoted is where its values are.
             const auto used = body ? used_slots(*body) : std::vector<bool>{};
+            const auto* variables = body ? &body->debug_variables : nullptr;
+            std::vector<std::optional<std::uint32_t>> parameter_variables(entity.parameters.size());
+            for (std::uint32_t index = 0; variables && index < variables->size(); ++index) {
+                const auto parameter = (*variables)[index].parameter;
+                if (parameter && *parameter < parameter_variables.size())
+                    parameter_variables[*parameter] = index;
+            }
+            const auto held_slot = [&](const mir::DebugVariable& variable) -> const mir::ManagedSlot* {
+                if (!variable.slot || variable.slot->value >= body->slots.size() ||
+                    !used[variable.slot->value])
+                    return nullptr;
+                return &body->slots[variable.slot->value];
+            };
             for (std::size_t index = 0; index < entity.parameters.size(); ++index) {
                 const auto& parameter = entity.parameters[index];
                 Die item{dw::tag_formal_parameter, {}, {}};
@@ -964,9 +1125,14 @@ std::string DebugInfo::finish(std::string assembly) {
                 // A parameter cell holds the current value; an `in` value
                 // without one keeps the value's own home.
                 const mir::ManagedSlot* cell{};
-                for (std::size_t slot = 0; body && !cell && slot < body->slots.size(); ++slot) {
-                    if (body->slots[slot].source_parameter == index && used[slot])
-                        cell = &body->slots[slot];
+                const auto variable = parameter_variables[index];
+                if (variable) {
+                    cell = held_slot((*variables)[*variable]);
+                } else {
+                    for (std::size_t slot = 0; body && !cell && slot < body->slots.size(); ++slot) {
+                        if (body->slots[slot].source_parameter == index && used[slot])
+                            cell = &body->slots[slot];
+                    }
                 }
                 const bool captured = body && index < body->parameters.size() &&
                     body->values[body->parameters[index].value].parameter_fields;
@@ -978,21 +1144,38 @@ std::string DebugInfo::finish(std::string assembly) {
                            parameter.mode == ParameterMode::In &&
                            found != function.parameter_homes.end()) {
                     add_location(item, function, found->second);
+                } else if (variable) {
+                    (void)add_placements(item, function, *variable);
                 }
                 die.children.push_back(std::move(item));
             }
-            for (std::uint32_t slot = 0; body && slot < body->slots.size(); ++slot) {
-                const auto& local = body->slots[slot];
-                if (local.source_parameter || local.name.empty() ||
-                    local.name.front() == '$')
-                    continue;
-                Die item{dw::tag_variable, {}, {}};
-                item.attributes.push_back({dw::at_name, dw::form_strp,
-                                           writer.string(local.name)});
-                add_declaration(item, local.location);
-                add_type(item, local.type);
-                if (used[slot]) add_home(item, function, local);
-                die.children.push_back(std::move(item));
+            if (variables && !variables->empty()) {
+                for (std::uint32_t index = 0; index < variables->size(); ++index) {
+                    const auto& local = (*variables)[index];
+                    if (local.parameter) continue;
+                    Die item{dw::tag_variable, {}, {}};
+                    item.attributes.push_back({dw::at_name, dw::form_strp,
+                                               writer.string(local.name)});
+                    add_declaration(item, local.location);
+                    add_type(item, local.type);
+                    if (const auto* slot = held_slot(local)) add_home(item, function, *slot);
+                    else (void)add_placements(item, function, index);
+                    die.children.push_back(std::move(item));
+                }
+            } else {
+                for (std::uint32_t slot = 0; body && slot < body->slots.size(); ++slot) {
+                    const auto& local = body->slots[slot];
+                    if (local.source_parameter || local.name.empty() ||
+                        local.name.front() == '$')
+                        continue;
+                    Die item{dw::tag_variable, {}, {}};
+                    item.attributes.push_back({dw::at_name, dw::form_strp,
+                                               writer.string(local.name)});
+                    add_declaration(item, local.location);
+                    add_type(item, local.type);
+                    if (used[slot]) add_home(item, function, local);
+                    die.children.push_back(std::move(item));
+                }
             }
         }
         if (body) add_inlined(die, function, *body);
@@ -1074,6 +1257,31 @@ std::string DebugInfo::finish(std::string assembly) {
         for (const auto& [label, ranges] : range_lists) {
             sections << label << ":\n";
             list(ranges);
+        }
+        sections << end << ":\n";
+    }
+    if (!location_lists.empty()) {
+        const auto start = writer.label("loclists");
+        const auto begin = writer.label("loclists.begin");
+        const auto end = writer.label("loclists.end");
+        sections << writer.section("debug_loclists") << start << ":\n"
+                 << "\t.4byte " << end << '-' << begin << '\n' << begin
+                 << ":\n\t.2byte 5\n\t.byte " << writer.address_bytes()
+                 << "\n\t.byte 0\n\t.4byte 0\n";
+        for (const auto& [label, entries] : location_lists) {
+            sections << label << ":\n";
+            for (const auto& [range, bytes] : entries) {
+                if (writer.label_distances()) {
+                    sections << "\t.byte " << dw::lle_start_length << '\n'
+                             << writer.address(range.begin) << "\t.uleb128 "
+                             << range.end << '-' << range.begin << '\n';
+                } else {
+                    sections << "\t.byte " << dw::lle_start_end << '\n'
+                             << writer.address(range.begin) << writer.address(range.end);
+                }
+                sections << expression(bytes);
+            }
+            sections << "\t.byte " << dw::lle_end_of_list << '\n';
         }
         sections << end << ":\n";
     }

@@ -129,6 +129,7 @@ void expand_atomics(machine::Function& function, const Subtarget& subtarget,
                                  std::make_move_iterator(before.instructions.end()));
         before.instructions.erase(found, before.instructions.end());
         done.successors = std::move(before.successors);
+        done.origins = before.origins;
         for (auto& block : function.blocks) for (auto& value : block.instructions) {
             if (value.opcode != Opcode::Phi) continue;
             for (auto& operand : value.operands) {

@@ -362,6 +362,10 @@ struct Instruction {
     std::optional<mir::MemoryAccess> memory;
     ExtensionKind result_extension{ExtensionKind::None};
     ResultComposition result_composition{ResultComposition::None};
+    // With -g, one more than the index in Function::debug_states of what
+    // the variables hold before the instruction; zero for an instruction
+    // that a pass adds. Nothing else reads it.
+    std::uint32_t debug_state{};
     bool may_load{};
     bool may_store{};
     bool has_side_effects{};
@@ -414,7 +418,17 @@ struct Block {
     std::vector<Instruction> instructions;
     std::vector<BlockId> predecessors;
     std::vector<BlockId> successors;
+    // With -g, the MIR blocks whose selected code the block holds.
+    std::vector<mir::BlockId> origins;
     bool reachable{};
+};
+
+// A variable of the function's MIR debug table and the register or constant
+// that holds its value.
+struct DebugValue {
+    std::uint32_t variable{};
+    std::optional<Register> value;
+    std::optional<ImmediateOperand> constant;
 };
 
 // A table of blocks that an indirect branch dispatches through, which the
@@ -465,6 +479,12 @@ struct Function {
         BlockId block;
     };
     std::vector<LocalLabel> labels;
+    // With -g, what the variables with a known value hold at points of the
+    // code, by variable, and the MIR block of each, which an instruction that
+    // a pass moved to a block not holding that block's code does not hold;
+    // without origins every state holds anywhere.
+    std::vector<std::vector<DebugValue>> debug_states;
+    std::vector<mir::BlockId> debug_origins;
 };
 
 struct Module {
