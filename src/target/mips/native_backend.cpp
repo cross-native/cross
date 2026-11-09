@@ -23487,7 +23487,7 @@ private:
                     function.blocks[target->target.value].instructions;
                 std::size_t first = 0;
                 while (first + 1 < instructions.size() &&
-                       no_output_prefix(instructions[first])) {
+                       no_output_prefix(function, instructions[first])) {
                     ++first;
                 }
                 if (first + 2 >= instructions.size() ||
@@ -23798,7 +23798,7 @@ private:
             std::size_t first = 0;
             const auto& instructions = fallthrough->instructions;
             while (first < instructions.size() &&
-                   no_output_prefix(instructions[first])) {
+                   no_output_prefix(function, instructions[first])) {
                 ++first;
             }
             const auto own = delay_slot_plan(function, *fallthrough);
@@ -24049,12 +24049,33 @@ private:
                            });
     }
 
-    // Instructions that emit no code.
-    static bool no_output_prefix(const machine::Instruction& value) {
-        if (value.kind != machine::InstructionKind::Target) return false;
+    // Instructions that emit no code, including copies allocation coalesced.
+    bool no_output_prefix(const machine::Function& function,
+                          const machine::Instruction& value) const {
         const auto opcode = decode_opcode(value.opcode);
-        return opcode == Opcode::Phi || opcode == Opcode::LifetimeStart ||
-            opcode == Opcode::LifetimeEnd || opcode == Opcode::IntrinsicNoop;
+        if (value.kind == machine::InstructionKind::Target &&
+            (opcode == Opcode::Phi || opcode == Opcode::LifetimeStart ||
+             opcode == Opcode::LifetimeEnd || opcode == Opcode::IntrinsicNoop)) {
+            return true;
+        }
+        if ((value.kind != machine::InstructionKind::Copy &&
+             (value.kind != machine::InstructionKind::Target ||
+              opcode != Opcode::Reinterpret)) ||
+            value.defs.size() != 1 || value.uses.size() != 1 ||
+            value.defs.front().mode != value.uses.front().mode ||
+            value.has_side_effects || value.patch || value.may_load ||
+            value.may_store || !value.clobbers.empty()) {
+            return false;
+        }
+        const auto destination = value.defs.front();
+        const auto source = value.uses.front();
+        return (assigned_gpr(function, destination) &&
+                assigned_gpr(function, source) &&
+                same_physical_assignment(function, destination, source)) ||
+            (value.kind == machine::InstructionKind::Copy &&
+             assigned_fpr(function, destination) &&
+             assigned_fpr(function, source) &&
+             same_physical_assignment(function, destination, source));
     }
 
     // The target of `block`'s unconditional branch when the instructions
@@ -24083,7 +24104,7 @@ private:
         }
         for (std::size_t index = first; index + 1 < block.instructions.size();
              ++index) {
-            if (!no_output_prefix(block.instructions[index])) {
+            if (!no_output_prefix(function, block.instructions[index])) {
                 return std::nullopt;
             }
         }
@@ -24154,7 +24175,7 @@ private:
         if (!block) return std::nullopt;
         std::size_t index = 0;
         while (index < block->instructions.size() &&
-               no_output_prefix(block->instructions[index])) {
+               no_output_prefix(function, block->instructions[index])) {
             ++index;
         }
         if (index + 1 >= block->instructions.size() ||
@@ -24270,7 +24291,7 @@ private:
             }
             while (end != 0) {
                 const auto& value = block->instructions[--end];
-                if (no_output_prefix(value)) continue;
+                if (no_output_prefix(function, value)) continue;
                 if (value.kind != machine::InstructionKind::Target) {
                     return true;
                 }
@@ -24345,7 +24366,7 @@ private:
             for (std::size_t index = 0;
                  index < successor->instructions.size(); ++index) {
                 const auto& candidate = successor->instructions[index];
-                if (no_output_prefix(candidate)) continue;
+                if (no_output_prefix(function, candidate)) continue;
                 // The resume label follows a target operation. A slot that
                 // runs only on this edge runs a store where it would run; one
                 // that runs on both, an operation whose result the other
