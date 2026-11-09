@@ -3,6 +3,7 @@
 """Runtime oracles use the label after each call and the caller's actual SP."""
 import argparse
 from pathlib import Path
+import platform
 import shutil
 import subprocess
 
@@ -29,6 +30,12 @@ exact_stack = a.level != '-O0' and not any(x in a.extra for x in ['-fno-omit-fra
 
 names = ['address_leaf', 'address_nonleaf', 'address_inline', 'address_stack_leaf', 'address_stack', 'address_vla']
 if a.arch == 'x86_64':
+    if platform.system() != 'Linux' or platform.machine().lower() not in ('x86_64', 'amd64'):
+        print('SKIP: x86-64 Linux native execution unavailable')
+        raise SystemExit(0)
+    if not shutil.which('ld.lld'):
+        print('SKIP: ld.lld unavailable')
+        raise SystemExit(0)
     flags = ['-target', 'x86_64-unknown-linux-gnu', '-mabi=sysv_abi']
     startup = '.text\n.globl _start\n_start:\n'
     for i, name in enumerate(names):
@@ -113,7 +120,7 @@ if a.arch not in ('x86_64', 'aarch64') and not wide:
         raise RuntimeError('llvm-objcopy is required for the o32 QEMU image')
     run([objcopy, '-O', 'binary', a.output / 'test.elf', a.output / 'image.bin'])
     wrapper = a.output / 'wrapper.s'
-    wrapper.write_text('.section .text.boot,"ax",@progbits\n.globl _start\n_start:\n.incbin "' + str((a.output / 'image.bin').resolve()) + '"\n')
+    wrapper.write_text('.section .text.boot,"ax",@progbits\n.globl _start\n_start:\n.incbin "' + (a.output / 'image.bin').resolve().as_posix() + '"\n')
     wide_target = 'mips64el-unknown-elf' if endian == 'little' else 'mips64-unknown-elf'
     run([a.assembler, '-target', wide_target, '-march=vr4300', '-mabi=n64', wrapper, '-o', a.output / 'wrapper.o'])
     run([a.ld, '-T', root / 'test/target/mips/bare-n64.ld', a.output / 'wrapper.o', '-o', a.output / 'wrapped.elf'])
