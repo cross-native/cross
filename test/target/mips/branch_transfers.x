@@ -52,8 +52,27 @@ static u32 transfer_join(in u32 x, in u32 n) {
     return result;
 }
 
+// A shared floating test can lend its compare to an incoming jump. Both
+// the ordinary entry and the resume after that compare need the FCC gap.
+[[noinline]]
+static u32 transfer_compare(in f32 left, in f32 right, in u32 which) {
+    if (which & 1u32) {
+        transfer_observed = which;
+        goto compare;
+    }
+    transfer_observed = which + 1u32;
+compare:
+    if (left < right) return 7u32;
+    if (left == right) return 9u32;
+    return 11u32;
+}
+
 global u32 test_entry() {
     for (u32 x = 0u32; x < 32u32; x = x + 1u32) {
+        f32 f = (f32)x;
+        if (transfer_compare(f, f + 1.0f32, x) != 7u32) return 5u32;
+        if (transfer_compare(f, f, x) != 9u32) return 6u32;
+        if (transfer_compare(f + 1.0f32, f, x) != 11u32) return 7u32;
         u32 offset = (x & 1u32) ? 1u32 : ((x & 2u32) ? 2u32 : 4u32);
         u32 stored = (x & 1u32) ? 11u32 : ((x & 2u32) ? 13u32 : 17u32);
         if (transfer_exits(x) != x * 3u32 + offset) return 1u32;
@@ -74,5 +93,9 @@ global u32 test_entry() {
             if (transfer_join(x, n) != total) return 4u32;
         }
     }
+    union { u32 bits; f32 value; } nan;
+    nan.bits = 0x7fc00000u32;
+    if (transfer_compare(nan.value, 1.0f32, 0u32) != 11u32) return 8u32;
+    if (transfer_compare(1.0f32, nan.value, 1u32) != 11u32) return 9u32;
     return 0u32;
 }

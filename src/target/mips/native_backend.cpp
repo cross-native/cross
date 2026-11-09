@@ -23043,6 +23043,14 @@ private:
         }
         const auto predicate = decode_opcode(
             candidate.condition_predicate);
+        if (!release6(subtarget_) &&
+            predicate >= Opcode::FcmpEq && predicate <= Opcode::FcmpGe) {
+            return std::all_of(
+                candidate.uses.begin(), candidate.uses.end(),
+                [&](machine::Register use) {
+                    return assigned_fpr(function, use).has_value();
+                });
+        }
         if (predicate < Opcode::CmpSlt ||
             predicate > Opcode::CmpUge) {
             return false;
@@ -27060,7 +27068,12 @@ void AssemblyEmitter::emit_successor_delay_branch(
             const auto location = std::exchange(pending_location_, candidate.location);
             const auto site = std::exchange(pending_site_, candidate.inline_site);
             if (planned->second.fused_compare) {
-                if (!emit_fused_order_compare(function, candidate)) {
+                const auto predicate = decode_opcode(candidate.condition_predicate);
+                const auto truth = predicate >= Opcode::FcmpEq &&
+                        predicate <= Opcode::FcmpGe
+                    ? emit_branch_compare(function, candidate)
+                    : emit_fused_order_compare(function, candidate);
+                if (!truth) {
                     instruction("nop");
                 }
             } else {
@@ -27333,6 +27346,12 @@ void AssemblyEmitter::emit_terminator(
                         ? std::exchange(early_compare_truth_, std::nullopt)
                         : emit_branch_compare(function, value);
                     if (!truth_on_condition) return false;
+                    // The successor may have lent its compare to an
+                    // unconditional jump's slot. Keep the resume before the
+                    // condition's hazard padding, which both entries need.
+                    if (!resume_after_compare.empty()) {
+                        place_label(std::string(resume_after_compare));
+                    }
                     floating_branch(branch_on_truth == *truth_on_condition,
                                     destination,
                                     (copy && annul_copy) ||
