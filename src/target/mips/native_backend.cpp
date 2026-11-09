@@ -119,6 +119,7 @@ enum class LoweringPass : std::uint16_t {
     FormJumpTables,
     SinkPastCalls,
     MergeBranchTails,
+    ScheduleAllocatedInstructions,
 };
 
 // Physical GPR identities use the architectural register numbers.  Machine
@@ -465,6 +466,69 @@ bool trap_only(const machine::Instruction& value) {
     default: return opcode >= Opcode::FcmpEq && opcode <= Opcode::FcmpGe;
     }
 }
+
+// The order that the memory accesses and the operations that may trap of a
+// scheduling region keep. Operations that may fault run in their original
+// order: one that may trap follows the previous one and every load since,
+// and a load follows the previous operation that may trap; earlier ones
+// precede those transitively. A store follows the previous store, every
+// earlier load whose bytes it may overlap, and the previous operation that
+// may trap; a load follows the last store whose bytes it may overlap, and an
+// operation that may trap follows the last store. Accesses overlap unless
+// their MIR access facts keep them apart; other operations move past
+// stores.
+class AccessOrder {
+public:
+    explicit AccessOrder(std::span<const machine::Instruction> region)
+        : region_(region) {}
+
+    // Passes each earlier instruction of the region that the one at `index`
+    // follows to `follows`; call it for each index in turn.
+    template <typename Follows>
+    void add(std::size_t index, Follows follows) {
+        const auto& current = region_[index];
+        const bool trapping = trap_only(current);
+        const bool store = current.may_store;
+        if ((trapping || current.may_load || store) && last_trapping_) {
+            follows(*last_trapping_);
+        }
+        if (store) {
+            if (!stores_.empty()) follows(stores_.back());
+            for (const auto load : loads_) {
+                if (overlap(load, index)) follows(load);
+            }
+            stores_.push_back(index);
+        } else if (current.may_load) {
+            const auto last = std::find_if(
+                stores_.rbegin(), stores_.rend(),
+                [&](std::size_t earlier) { return overlap(earlier, index); });
+            if (last != stores_.rend()) follows(*last);
+            loads_.push_back(index);
+        } else if (trapping && !stores_.empty()) {
+            follows(stores_.back());
+        }
+        if (trapping) {
+            for (const auto load : loads_since_) follows(load);
+            loads_since_.clear();
+            last_trapping_ = index;
+        } else if (current.may_load) {
+            loads_since_.push_back(index);
+        }
+    }
+
+private:
+    bool overlap(std::size_t left, std::size_t right) const {
+        const auto& first = region_[left].memory;
+        const auto& second = region_[right].memory;
+        return !first || !second || mir::may_alias(*first, *second);
+    }
+
+    std::span<const machine::Instruction> region_;
+    std::optional<std::size_t> last_trapping_;
+    std::vector<std::size_t> loads_since_;
+    std::vector<std::size_t> stores_;
+    std::vector<std::size_t> loads_;
+};
 
 bool returns_twice_or_interrupt(const hir::Function& entity) {
     const auto special = [](const cross::FunctionDecl* declaration) {
@@ -10487,18 +10551,10 @@ private:
         return changed;
     }
 
-    // A store of one register to memory, which the scheduler keeps in order
-    // with the region's loads, stores, and operations that may trap.
-    static bool ordered_store(const machine::Instruction& instruction) {
+    // A store of one register to memory.
+    static bool register_store(const machine::Instruction& instruction) {
         if (instruction.kind != machine::InstructionKind::Target ||
-            instruction.patch || !instruction.defs.empty() ||
-            !instruction.clobbers.empty() ||
-            std::any_of(instruction.uses.begin(), instruction.uses.end(),
-                        [](machine::Register value) {
-                            return value.kind ==
-                                       machine::RegisterKind::Physical &&
-                                   value.id != 0;
-                        })) {
+            instruction.patch || !instruction.defs.empty()) {
             return false;
         }
         switch (decode_opcode(instruction.opcode)) {
@@ -10510,6 +10566,18 @@ private:
         case Opcode::FglobalStore: return true;
         default: return false;
         }
+    }
+
+    // A store of one register to memory, which the scheduler keeps in order
+    // with the region's loads, stores, and operations that may trap.
+    static bool ordered_store(const machine::Instruction& instruction) {
+        return register_store(instruction) && instruction.clobbers.empty() &&
+            std::none_of(instruction.uses.begin(), instruction.uses.end(),
+                         [](machine::Register value) {
+                             return value.kind ==
+                                        machine::RegisterKind::Physical &&
+                                    value.id != 0;
+                         });
     }
 
     bool scheduling_barrier(const machine::Instruction& instruction) const {
@@ -10536,7 +10604,13 @@ private:
                         })) {
             return true;
         }
-        switch (decode_opcode(instruction.opcode)) {
+        return fixed_operation(decode_opcode(instruction.opcode));
+    }
+
+    // Operations that keep their places in their blocks: scheduling moves
+    // nothing past them.
+    static bool fixed_operation(Opcode opcode) {
+        switch (opcode) {
         case Opcode::UnalignedLoadSigned:
         case Opcode::UnalignedLoadUnsigned:
         case Opcode::UnalignedStore:
@@ -11062,24 +11136,8 @@ private:
         std::vector<std::size_t> remaining_uses(
             current_.virtual_registers.size());
         std::vector<bool> region_use(remaining_uses.size());
-        // Operations that may fault run in their original order: one that
-        // may trap follows the previous one and every load since, and a
-        // load follows the previous operation that may trap; earlier ones
-        // precede those transitively. A store follows the previous store,
-        // every earlier load whose bytes it may overlap, and the previous
-        // operation that may trap; a load follows the last store whose
-        // bytes it may overlap, and an operation that may trap follows the
-        // last store. Accesses overlap unless their MIR access facts keep
-        // them apart; other operations move past stores.
-        std::optional<std::size_t> last_trapping;
-        std::vector<std::size_t> loads_since;
-        std::vector<std::size_t> stores;
-        std::vector<std::size_t> loads;
-        const auto overlap = [&](std::size_t left, std::size_t right) {
-            const auto& first = instructions[begin + left].memory;
-            const auto& second = instructions[begin + right].memory;
-            return !first || !second || mir::may_alias(*first, *second);
-        };
+        AccessOrder accesses{std::span<const machine::Instruction>(
+            instructions.data() + begin, count)};
         for (std::size_t index = 0; index < count; ++index) {
             std::unordered_set<std::size_t> dependencies;
             for (const auto& value : instructions[begin + index].uses) {
@@ -11093,36 +11151,9 @@ private:
                     dependencies.insert(found->second);
                 }
             }
-            const auto& current = instructions[begin + index];
-            const bool trapping = trap_only(current);
-            const bool store = current.may_store;
-            if ((trapping || current.may_load || store) && last_trapping) {
-                dependencies.insert(*last_trapping);
-            }
-            if (store) {
-                if (!stores.empty()) dependencies.insert(stores.back());
-                for (const auto load : loads) {
-                    if (overlap(load, index)) dependencies.insert(load);
-                }
-                stores.push_back(index);
-            } else if (current.may_load) {
-                const auto last = std::find_if(
-                    stores.rbegin(), stores.rend(),
-                    [&](std::size_t earlier) {
-                        return overlap(earlier, index);
-                    });
-                if (last != stores.rend()) dependencies.insert(*last);
-                loads.push_back(index);
-            } else if (trapping && !stores.empty()) {
-                dependencies.insert(stores.back());
-            }
-            if (trapping) {
-                dependencies.insert(loads_since.begin(), loads_since.end());
-                loads_since.clear();
-                last_trapping = index;
-            } else if (current.may_load) {
-                loads_since.push_back(index);
-            }
+            accesses.add(index, [&](std::size_t earlier) {
+                dependencies.insert(earlier);
+            });
             indegree[index] = dependencies.size();
             for (const auto dependency : dependencies) {
                 successors[dependency].push_back(index);
@@ -12148,9 +12179,24 @@ private:
             }
             return changed || split;
         }
-        // A store's pending data-cache write is a registry form's hazard
-        // event, which the hazard model times from the store's position.
-        ordered_stores_ = std::none_of(
+        ordered_stores_ = !has_hazard_forms(function);
+        latency_schedules_ = true;
+        latency_gain_ = 0;
+        const auto waiting = unfuse_waiting_compares(function);
+        const bool latency = schedule_regions(function) || !waiting.empty();
+        refuse_compares(function, waiting);
+        ordered_stores_ = false;
+        latency_schedules_ = false;
+        if (latency || split) schedule_fallback_ = std::move(fallback);
+        return changed || latency || split;
+    }
+
+    // Whether a function has registry forms with hazard facts. A store's
+    // pending data-cache write is such a form's hazard event, which the
+    // hazard model times from the store's position, so the function's
+    // stores keep their places.
+    bool has_hazard_forms(const machine::Function& function) const {
+        return std::any_of(
             function.blocks.begin(), function.blocks.end(),
             [&](const machine::Block& block) {
                 return std::any_of(
@@ -12166,15 +12212,6 @@ private:
                                !form.hazard_writes.empty();
                     });
             });
-        latency_schedules_ = true;
-        latency_gain_ = 0;
-        const auto waiting = unfuse_waiting_compares(function);
-        const bool latency = schedule_regions(function) || !waiting.empty();
-        refuse_compares(function, waiting);
-        ordered_stores_ = false;
-        latency_schedules_ = false;
-        if (latency || split) schedule_fallback_ = std::move(fallback);
-        return changed || latency || split;
     }
 
     // The reads from their homes, beyond one per use, of the uses of
@@ -12530,6 +12567,588 @@ private:
             }
         }
         return changed;
+    }
+
+    // Keys of what allocated instructions read and write: physical
+    // registers by number, HI and LO as one resource after them, and the
+    // tokens that order HI/LO operations by their numbers after that.
+    static constexpr std::uint32_t hilo_unit = fpr_physical_base + 32;
+    static constexpr std::uint32_t token_units = hilo_unit + 1;
+
+    // Whether an allocated instruction keeps its place in its block: where
+    // the scheduler before allocation keeps it, except for a store of one
+    // register outside functions with registry forms with hazard facts, for
+    // an operation that may trap, and for reading $zero; and also a
+    // registry form, a read of $ra or $sp, which no operand names, a select
+    // with branches, and an instruction with another physical operand,
+    // which a call or the function's boundary fixes, or with a value that
+    // has no color or is a record, whose home the emitter reads and writes.
+    bool allocated_barrier(const machine::Function& function,
+                           const machine::Instruction& instruction,
+                           bool ordered_stores) const {
+        const auto opcode = decode_opcode(instruction.opcode);
+        if (!(ordered_stores && register_store(instruction)) &&
+            ((instruction.kind != machine::InstructionKind::Target &&
+              instruction.kind != machine::InstructionKind::Copy) ||
+             instruction.may_store || instruction.patch ||
+             (instruction.has_side_effects && !trap_only(instruction)))) {
+            return true;
+        }
+        if (fixed_operation(opcode) || opcode == Opcode::Machine ||
+            opcode == Opcode::ReturnAddress ||
+            opcode == Opcode::ReadStackPointer) {
+            return true;
+        }
+        // The emitter expands a select with branches together with the
+        // selects of its condition that follow it.
+        if (opcode == Opcode::Select && !instruction.defs.empty() &&
+            !mips::selects_integer_without_branch(
+                subtarget_, instruction.defs.front().mode.bits)) {
+            return true;
+        }
+        const auto fixed = [&](machine::Register value) {
+            if (value.kind == machine::RegisterKind::Physical) {
+                return value.id != 0;
+            }
+            if (value.id >= function.virtual_register_assignments.size()) {
+                return true;
+            }
+            if (function.virtual_register_classes[value.id] ==
+                machine::VirtualRegisterClass::Memory) {
+                return value.mode != machine::i1;
+            }
+            return !function.virtual_register_assignments[value.id];
+        };
+        return std::any_of(instruction.defs.begin(), instruction.defs.end(),
+                           fixed) ||
+            std::any_of(instruction.uses.begin(), instruction.uses.end(),
+                        fixed);
+    }
+
+    // The keys that an allocated instruction reads, those of its uses,
+    // writes, those of its definitions, and clobbers; an operation on HI or
+    // LO writes them.
+    void allocated_effects(const machine::Function& function,
+                           const machine::Instruction& instruction,
+                           std::vector<std::uint32_t>& reads,
+                           std::vector<std::uint32_t>& writes,
+                           std::vector<std::uint32_t>& clobbers) const {
+        reads.clear();
+        writes.clear();
+        clobbers.clear();
+        const auto add = [&](std::vector<std::uint32_t>& keys,
+                             machine::Register value) {
+            if (value.kind == machine::RegisterKind::Virtual) {
+                if (value.id >= function.virtual_register_assignments.size()) {
+                    return;
+                }
+                if (function.virtual_register_classes[value.id] ==
+                    machine::VirtualRegisterClass::Memory) {
+                    keys.push_back(token_units + value.id);
+                    return;
+                }
+                const auto color =
+                    function.virtual_register_assignments[value.id];
+                if (!color) return;
+                value = machine::Register::physical_register(*color,
+                                                             value.mode);
+            }
+            if (value.id == 0) return;
+            keys.push_back(value.id);
+            if (value.id >= fpr_physical_base &&
+                occupies_fpr_pair(subtarget_, value.mode.bits)) {
+                keys.push_back(value.id + 1);
+            }
+        };
+        for (const auto value : instruction.uses) add(reads, value);
+        for (const auto value : instruction.defs) add(writes, value);
+        for (const auto value : instruction.clobbers) add(clobbers, value);
+        const auto opcode = decode_opcode(instruction.opcode);
+        if (atomic_hilo_operation(instruction) || split_hilo_start(opcode) ||
+            split_hilo_read(opcode)) {
+            writes.push_back(hilo_unit);
+        }
+    }
+
+    // The MFLO and MFHI that end the expansion of a multiply or divide on
+    // HI and LO, which take an instruction each.
+    unsigned hilo_reads(const machine::Instruction& instruction) const {
+        const auto opcode = decode_opcode(instruction.opcode);
+        if (release6(subtarget_) || !atomic_hilo_operation(instruction) ||
+            opcode == Opcode::Machine || opcode == Opcode::StackAllocate ||
+            (opcode == Opcode::Mul && !instruction.defs.empty() &&
+             instruction.defs.front().mode.bits <= 32 &&
+             selects_three_operand_multiply(subtarget_))) {
+            return 0;
+        }
+        return opcode == Opcode::Sdivrem || opcode == Opcode::Udivrem ? 2U
+                                                                      : 1U;
+    }
+
+    // Whether the result of `instruction` is usable one instruction late,
+    // which the -march CPU does not interlock: that of a load on MIPS I,
+    // and that of an operation that ends in a transfer between a GPR and
+    // the FPU on CPUs without transfer interlocks.
+    bool delayed_result(const machine::Instruction& instruction) const {
+        if (instruction.defs.empty()) return false;
+        if (instruction.may_load) {
+            return !subtarget_.has_feature(Feature::LoadInterlocks);
+        }
+        if (subtarget_.has_feature(Feature::FpuTransferInterlocks)) {
+            return false;
+        }
+        switch (decode_opcode(instruction.opcode)) {
+        case Opcode::Fconstant:
+        case Opcode::Freinterpret:
+        case Opcode::Fabs:
+        case Opcode::Fcopysign:
+        case Opcode::FnegSign:
+        case Opcode::Fptosi:
+        case Opcode::Fptoui: return true;
+        default: return false;
+        }
+    }
+
+    // A copy into the register that holds its source, which emits nothing.
+    static bool emits_nothing(const machine::Function& function,
+                              const machine::Instruction& instruction) {
+        const auto opcode = decode_opcode(instruction.opcode);
+        if ((instruction.kind != machine::InstructionKind::Copy &&
+             (instruction.kind != machine::InstructionKind::Target ||
+              (opcode != Opcode::Reinterpret && opcode != Opcode::Expect))) ||
+            instruction.defs.size() != 1 || instruction.uses.size() != 1) {
+            return false;
+        }
+        const auto color = [&](machine::Register value)
+            -> std::optional<machine::PhysicalRegisterId> {
+            if (value.kind != machine::RegisterKind::Virtual ||
+                value.id >= function.virtual_register_assignments.size() ||
+                function.virtual_register_classes[value.id] !=
+                    machine::VirtualRegisterClass::Integer) {
+                return std::nullopt;
+            }
+            return function.virtual_register_assignments[value.id];
+        };
+        const auto target = color(instruction.defs.front());
+        return target && target == color(instruction.uses.front());
+    }
+
+    // An integer operation that the emitter moves to a delay slot as one
+    // instruction when its registers have colors: a register copy or a
+    // simple arithmetic, logical, shift, or address operation.
+    static bool slot_operation(const machine::Instruction& instruction) {
+        if (instruction.kind == machine::InstructionKind::Copy) return true;
+        if (instruction.kind != machine::InstructionKind::Target ||
+            instruction.defs.size() != 1) {
+            return false;
+        }
+        const auto* immediate = instruction.operands.empty()
+            ? nullptr
+            : std::get_if<machine::ImmediateOperand>(
+                  &instruction.operands.front());
+        switch (decode_opcode(instruction.opcode)) {
+        case Opcode::Constant:
+            return immediate &&
+                single_instruction_constant(immediate->value, immediate->high,
+                                            instruction.defs.front().mode.bits);
+        case Opcode::GlobalHigh:
+        case Opcode::StackAddress:
+        case Opcode::PointerOffset:
+        case Opcode::Reinterpret:
+        case Opcode::Neg:
+        case Opcode::Not:
+        case Opcode::Add:
+        case Opcode::Sub:
+        case Opcode::And:
+        case Opcode::Or:
+        case Opcode::Xor:
+        case Opcode::Shl:
+        case Opcode::ShrS:
+        case Opcode::ShrU: return true;
+        default: return false;
+        }
+    }
+
+    // A conditional branch that compares two floating values itself.
+    static bool fused_floating_branch(const machine::Instruction& branch) {
+        if (branch.kind != machine::InstructionKind::ConditionalBranch ||
+            branch.condition_predicate.empty() || branch.uses.size() != 2) {
+            return false;
+        }
+        const auto predicate = decode_opcode(branch.condition_predicate);
+        return predicate >= Opcode::FcmpEq && predicate <= Opcode::FcmpGe;
+    }
+
+    // After allocation, each block's instructions between those that keep
+    // their places are reordered where that lowers the estimated cost of
+    // their results reaching their readers (schedule_allocated_region).
+    bool schedule_allocated_instructions(machine::Function& function) const {
+        if (!options_.schedule_insns2 || !options_.register_allocation ||
+            naked_) {
+            return false;
+        }
+        const bool ordered_stores = !has_hazard_forms(function);
+        bool changed = false;
+        for (auto& block : function.blocks) {
+            auto& code = block.instructions;
+            std::size_t begin = 0;
+            while (begin < code.size()) {
+                if (allocated_barrier(function, code[begin], ordered_stores)) {
+                    ++begin;
+                    continue;
+                }
+                auto end = begin + 1;
+                while (end < code.size() &&
+                       !allocated_barrier(function, code[end],
+                                          ordered_stores)) {
+                    ++end;
+                }
+                changed =
+                    schedule_allocated_region(function, code, begin, end) ||
+                    changed;
+                begin = end;
+            }
+        }
+        return changed;
+    }
+
+    // Reorders the instructions [begin, end) of a block's code, which only
+    // their registers, memory accesses and traps (AccessOrder), and HI and
+    // LO order, when an in-order estimate costs less: the cycles from the
+    // -mtune latencies and issue costs, and the NOPs that the emitter pads
+    // for what the -march CPU does not interlock, a HI/LO write right after
+    // MFHI or MFLO, and -mfix4300 multiplies in a row; a speed goal counts
+    // a NOP as two cycles, a size goal NOPs first. A copy into its own
+    // register emits nothing. A branch that ends the block reads before the
+    // instructions that the emitter moves to its slots. The schedule places
+    // the last instruction first: the cheapest whose readers are placed,
+    // then the one that loses least by standing there, then the latest.
+    bool schedule_allocated_region(const machine::Function& function,
+                                   std::vector<machine::Instruction>& code,
+                                   std::size_t begin, std::size_t end) const {
+        const auto count = end - begin;
+        if (count < 2) return false;
+        const auto at = [&](std::size_t node) -> const machine::Instruction& {
+            return code[begin + node];
+        };
+        std::vector<bool> silent(count);
+        for (std::size_t node = 0; node < count; ++node) {
+            silent[node] = emits_nothing(function, at(node));
+        }
+        // Node `count` is the instruction after the region, which only reads,
+        // except a call, whose callee reads later. `earlier` orders the
+        // nodes; `producers` and `readers` relate the results that take time
+        // to reach their readers.
+        const bool follower = end < code.size() &&
+            code[end].kind != machine::InstructionKind::Call;
+        std::vector<std::vector<std::size_t>> earlier(count);
+        std::vector<std::vector<std::size_t>> producers(count + 1);
+        std::vector<std::vector<std::size_t>> readers(count);
+        std::vector<std::size_t> later(count);
+        {
+            // Per key, the last instruction that defined it, those that
+            // read that value, and those that clobbered it since. A clobber
+            // follows the value's reads and precedes the next definition;
+            // clobbers need no order among themselves.
+            std::unordered_map<std::uint32_t, std::size_t> writer;
+            std::unordered_map<std::uint32_t, std::vector<std::size_t>> reading;
+            std::unordered_map<std::uint32_t, std::vector<std::size_t>>
+                clobbering;
+            AccessOrder accesses{std::span<const machine::Instruction>(
+                code.data() + begin, count)};
+            std::vector<std::uint32_t> reads;
+            std::vector<std::uint32_t> writes;
+            std::vector<std::uint32_t> clobbers;
+            for (std::size_t node = 0; node < count + (follower ? 1 : 0);
+                 ++node) {
+                allocated_effects(function, node < count ? at(node) : code[end],
+                                  reads, writes, clobbers);
+                for (const auto key : reads) {
+                    const auto found = writer.find(key);
+                    if (found == writer.end()) continue;
+                    const auto source = found->second;
+                    if (node < count) earlier[node].push_back(source);
+                    if (!silent[source]) {
+                        producers[node].push_back(source);
+                    } else {
+                        producers[node].insert(producers[node].end(),
+                                               producers[source].begin(),
+                                               producers[source].end());
+                    }
+                }
+                if (node == count) break;
+                const auto follow = [&](const std::vector<std::size_t>& list) {
+                    for (const auto before : list) {
+                        if (before != node) earlier[node].push_back(before);
+                    }
+                };
+                for (const auto key : reads) {
+                    follow(clobbering[key]);
+                    reading[key].push_back(node);
+                }
+                for (const auto key : writes) {
+                    if (const auto found = writer.find(key);
+                        found != writer.end()) {
+                        earlier[node].push_back(found->second);
+                    }
+                    follow(reading[key]);
+                    follow(clobbering[key]);
+                    reading[key].clear();
+                    clobbering[key].clear();
+                    writer[key] = node;
+                }
+                for (const auto key : clobbers) {
+                    if (std::find(writes.begin(), writes.end(), key) !=
+                        writes.end()) {
+                        continue;
+                    }
+                    follow(reading[key]);
+                    clobbering[key].push_back(node);
+                }
+                accesses.add(node, [&](std::size_t before) {
+                    earlier[node].push_back(before);
+                });
+                auto& list = earlier[node];
+                std::sort(list.begin(), list.end());
+                list.erase(std::unique(list.begin(), list.end()), list.end());
+                for (const auto before : list) ++later[before];
+            }
+        }
+        for (std::size_t node = 0; node <= count; ++node) {
+            auto& list = producers[node];
+            std::sort(list.begin(), list.end());
+            list.erase(std::unique(list.begin(), list.end()), list.end());
+            if (node < count && silent[node]) continue;
+            for (const auto producer : list) readers[producer].push_back(node);
+        }
+        std::vector<unsigned> issue(count);
+        std::vector<unsigned> need(count);
+        std::vector<bool> late(count);
+        for (std::size_t node = 0; node < count; ++node) {
+            if (silent[node]) continue;
+            issue[node] = estimated_issue(at(node)) + hilo_reads(at(node));
+            late[node] = delayed_result(at(node));
+            need[node] = std::max(estimated_latency(at(node)),
+                                  late[node] ? issue[node] + 1 : 1U);
+        }
+        unsigned slots = 0;
+        bool compare_slot = false;
+        if (follower && end + 1 == code.size()) {
+            const auto kind = code[end].kind;
+            slots = kind == machine::InstructionKind::Branch ||
+                    kind == machine::InstructionKind::ConditionalBranch ||
+                    kind == machine::InstructionKind::IndirectBranch ||
+                    kind == machine::InstructionKind::Return
+                ? 1U : 0U;
+            compare_slot = fused_floating_branch(code[end]) &&
+                !subtarget_.has_feature(Feature::FpuCompareInterlocks);
+            if (compare_slot) ++slots;
+        }
+        // What the emitter may move after the branch: an integer operation
+        // of one instruction (slot_operation) that nothing in the region
+        // follows and the branch does not read, from after the last store
+        // and, where the branch's compare may trap, the last operation that
+        // may trap, which it does not pass.
+        const bool trapping_branch = slots != 0 &&
+            options_.floating_environment.traps != 0 &&
+            !code[end].condition_predicate.empty() &&
+            (decode_opcode(code[end].condition_predicate) == Opcode::Fiszero ||
+             fused_floating_branch(code[end]));
+        std::vector<bool> movable(count);
+        std::vector<bool> blocks(count);
+        for (std::size_t node = 0; node < count && slots != 0; ++node) {
+            const auto& value = at(node);
+            movable[node] = !silent[node] && later[node] == 0 &&
+                slot_operation(value) &&
+                (readers[node].empty() || readers[node].back() != count);
+            blocks[node] = value.may_store ||
+                (trapping_branch && trap_only(value));
+        }
+        const bool hilo_window =
+            !subtarget_.has_feature(Feature::HiloInterlocks) &&
+            !release6(subtarget_);
+        const bool separate_multiplies =
+            subtarget_.has_feature(Feature::Fix4300);
+        const bool size = options_.optimize_for == OptimizationGoal::Size ||
+            options_.optimize_for == OptimizationGoal::MinimumSize;
+        // The NOPs that the emitter pads before `next` when it follows `node`
+        // after `gap` other instructions, apart from a result's delay.
+        const auto pads = [&](std::size_t node, std::size_t next,
+                              std::size_t gap) {
+            const auto first = decode_opcode(at(node).opcode);
+            const auto second = decode_opcode(at(next).opcode);
+            unsigned nops = 0;
+            if (hilo_window && gap < 2 &&
+                (split_hilo_read(first) || atomic_hilo_operation(at(node))) &&
+                (split_hilo_start(second) || atomic_hilo_operation(at(next)))) {
+                nops = static_cast<unsigned>(2 - gap);
+            }
+            if (separate_multiplies && gap == 0 && first == Opcode::Fmul &&
+                second == Opcode::Fmul) {
+                nops = std::max(nops, 1U);
+            }
+            return nops;
+        };
+        // The cycles and NOPs of `order`. The instructions that leave for
+        // the branch's slots run after it reads; the compare slot takes a
+        // cycle, and a NOP when it stays empty, and an instruction in the
+        // delay slot takes its cycle there, since a branch often fills that
+        // slot from elsewhere.
+        const auto simulate = [&](const std::vector<std::size_t>& order) {
+            std::vector<bool> leaves(count);
+            unsigned left = slots;
+            for (auto index = count; index-- > 0 && left != 0;) {
+                if (blocks[order[index]]) break;
+                if (movable[order[index]]) {
+                    leaves[order[index]] = true;
+                    --left;
+                }
+            }
+            const unsigned empty = compare_slot && left == slots ? 1U : 0U;
+            // The compare slot's cycle and those of the delay slot's
+            // instruction, the first to leave in a compare slot's absence.
+            unsigned slot_cycles = compare_slot ? 1U : 0U;
+            bool compare_taken = !compare_slot;
+            for (auto index = count; index-- > 0;) {
+                if (!leaves[order[index]]) continue;
+                if (compare_taken) slot_cycles += issue[order[index]];
+                compare_taken = true;
+            }
+            std::vector<unsigned> start(count);
+            std::vector<std::size_t> emitted;
+            unsigned time = 0;
+            unsigned finish = 0;
+            unsigned nops = empty;
+            const auto wait = [&](const std::vector<std::size_t>& from) {
+                unsigned ready = time;
+                for (const auto producer : from) {
+                    ready = std::max(ready, start[producer] + need[producer]);
+                    if (!emitted.empty() && emitted.back() == producer &&
+                        late[producer]) {
+                        ++nops;
+                    }
+                }
+                return ready;
+            };
+            for (const auto node : order) {
+                if (leaves[node] || silent[node]) continue;
+                unsigned pad = 0;
+                for (std::size_t gap = 0; gap < 2 && gap < emitted.size();
+                     ++gap) {
+                    pad = std::max(pad, pads(emitted[emitted.size() - 1 - gap],
+                                             node, gap));
+                }
+                nops += pad;
+                time += pad;
+                start[node] = wait(producers[node]);
+                time = start[node] + issue[node];
+                finish = std::max(finish, start[node] + need[node]);
+                emitted.push_back(node);
+            }
+            const auto cycles = std::max(
+                finish, follower ? wait(producers[count]) : time) +
+                slot_cycles;
+            return size ? std::pair{nops, cycles}
+                        : std::pair{cycles + 2 * nops, nops};
+        };
+        // Placing the last instructions first: what `node` costs a reader
+        // that `between` instructions taking `cycles` separate from it.
+        const auto reach = [&](std::size_t node, std::size_t between,
+                               unsigned cycles) {
+            const auto ready = issue[node] + cycles;
+            const unsigned stall = need[node] > ready ? need[node] - ready : 0U;
+            const unsigned nop = late[node] && between == 0 ? 1U : 0U;
+            return size ? stall + nop * 64U : stall + 2 * nop;
+        };
+        // The nodes placed, the last first; the instructions and cycles
+        // that the placed nodes before each take; and those that emit.
+        std::vector<std::size_t> placed;
+        std::vector<std::size_t> rank(count, count);
+        std::vector<unsigned> placed_instructions{0};
+        std::vector<unsigned> placed_cycles{0};
+        std::vector<std::size_t> emitted;
+        // The instructions placed so far that leave for the branch's slots,
+        // their cycles, whether more may leave, and those that could but
+        // are not placed.
+        unsigned moved = 0;
+        unsigned moved_cycles = 0;
+        bool moving = slots != 0;
+        auto unplaced_movable = static_cast<unsigned>(
+            std::count(movable.begin(), movable.end(), true));
+        // What `node` costs placed before the instructions placed so far and
+        // `extra` more that take a cycle each.
+        const auto cost = [&](std::size_t node, unsigned extra) {
+            unsigned total = 0;
+            if (silent[node]) return total;
+            for (const auto reader : readers[node]) {
+                total += reader == count
+                    ? reach(node, placed_instructions.back() + extra - moved,
+                            placed_cycles.back() + extra - moved_cycles)
+                    : reach(node,
+                            placed_instructions.back() + extra -
+                                placed_instructions[rank[reader] + 1],
+                            placed_cycles.back() + extra -
+                                placed_cycles[rank[reader] + 1]);
+            }
+            for (std::size_t gap = extra;
+                 gap < 2 && gap - extra < emitted.size(); ++gap) {
+                total += (size ? 64U : 2U) *
+                    pads(node, emitted[emitted.size() - 1 - (gap - extra)],
+                         gap);
+            }
+            // An instruction that the emitter's scan does not pass closes an
+            // empty compare slot that one still to place could fill.
+            if (compare_slot && moved == 0 && moving && extra == 0 &&
+                blocks[node] && unplaced_movable != 0) {
+                total += size ? 64U : 3U;
+            }
+            return total;
+        };
+        auto pending = later;
+        while (placed.size() < count) {
+            std::optional<std::size_t> best;
+            std::pair<unsigned, unsigned> best_cost;
+            for (auto node = count; node-- > 0;) {
+                if (rank[node] != count || pending[node] != 0) continue;
+                const auto here = cost(node, 0);
+                const auto sooner = cost(node, 1);
+                const std::pair candidate{here, here - std::min(here, sooner)};
+                if (!best || candidate < best_cost) {
+                    best = node;
+                    best_cost = candidate;
+                }
+            }
+            if (!best) return false;
+            rank[*best] = placed.size();
+            placed.push_back(*best);
+            placed_instructions.push_back(placed_instructions.back() +
+                                          (silent[*best] ? 0U : 1U));
+            placed_cycles.push_back(placed_cycles.back() + issue[*best]);
+            if (!silent[*best]) emitted.push_back(*best);
+            if (movable[*best]) {
+                --unplaced_movable;
+                if (moving) {
+                    ++moved;
+                    moved_cycles += issue[*best];
+                }
+            }
+            moving = moving && !blocks[*best] && moved < slots;
+            for (const auto before : earlier[*best]) --pending[before];
+        }
+        const std::vector<std::size_t> order(placed.rbegin(), placed.rend());
+        std::vector<std::size_t> original(count);
+        for (std::size_t node = 0; node < count; ++node) original[node] = node;
+        if (order == original || !(simulate(order) < simulate(original))) {
+            return false;
+        }
+        std::vector<machine::Instruction> scheduled;
+        scheduled.reserve(count);
+        for (const auto node : order) {
+            scheduled.push_back(std::move(code[begin + node]));
+        }
+        std::move(scheduled.begin(), scheduled.end(),
+                  code.begin() + static_cast<std::ptrdiff_t>(begin));
+        return true;
     }
 
     // A floating select whose boolean is the only use of a comparison of
@@ -14083,6 +14702,12 @@ private:
                         });
                 };
                 return native::duplicate_branch_blocks(function, policy);
+            });
+        passes.add(
+            {{LoweringPass::ScheduleAllocatedInstructions},
+             Stage::Scheduling, "schedule-allocated-instructions"},
+            [this](machine::Function& function) {
+                return schedule_allocated_instructions(function);
             });
         passes.add(
             {{LoweringPass::ElideUnusedSpillSlots},
@@ -17994,42 +18619,57 @@ private:
         return truth_on_condition;
     }
 
+    // Whether `branch`, which ends a block, is a fused floating branch that
+    // runs an instruction of its block between its compare and the branch,
+    // which MIPS I-III must separate when the branch reads the compare's
+    // condition.
+    bool compare_slot_branch(const machine::Function& function,
+                             const machine::Instruction& branch) const {
+        if (subtarget_.has_feature(Feature::FpuCompareInterlocks) ||
+            !options_.schedule_insns2 ||
+            branch.kind != machine::InstructionKind::ConditionalBranch ||
+            branch.condition_predicate.empty() || branch.uses.size() != 2) {
+            return false;
+        }
+        const auto predicate = decode_opcode(branch.condition_predicate);
+        return predicate >= Opcode::FcmpEq && predicate <= Opcode::FcmpGe &&
+            assigned_fpr(function, branch.uses[0]) &&
+            assigned_fpr(function, branch.uses[1]);
+    }
+
     // The instruction of `block` that moves between the compare of its
-    // fused floating branch and the branch, which MIPS I-III must separate
-    // when the branch reads the compare's condition, and the displacement a
-    // moved load adds: the last one that can move past the rest of the
-    // block and the compare, scanned as for a delay slot. `moved(index)`
-    // tells whether an instruction goes to a slot elsewhere.
+    // fused floating branch and the branch (compare_slot_branch), and the
+    // displacement a moved load adds: the last one that can move past the
+    // rest of the block and the compare, scanned as for a delay slot, which
+    // takes another. `moved(index)` tells whether an instruction goes to a
+    // slot elsewhere. An instruction that a predecessor's slot runs before
+    // resuming after it stays, and so does a compare that it runs.
     template <typename Moved>
     std::optional<std::pair<std::size_t, std::int64_t>> compare_slot_plan(
         const machine::Function& function, const machine::Block& block,
         Moved moved) const {
-        if (subtarget_.has_feature(Feature::FpuCompareInterlocks) ||
-            !options_.schedule_insns2 || block.instructions.size() < 2) {
-            return std::nullopt;
-        }
-        const auto& branch = block.instructions.back();
-        if (branch.kind != machine::InstructionKind::ConditionalBranch ||
-            branch.condition_predicate.empty() || branch.uses.size() != 2) {
-            return std::nullopt;
-        }
-        const auto predicate = decode_opcode(branch.condition_predicate);
-        if (predicate < Opcode::FcmpEq || predicate > Opcode::FcmpGe ||
-            !assigned_fpr(function, branch.uses[0]) ||
-            !assigned_fpr(function, branch.uses[1]) ||
-            successor_delay_entries_.contains(block.id.value)) {
+        const auto entry = successor_delay_entries_.find(block.id.value);
+        const bool lends = entry != successor_delay_entries_.end();
+        if (block.instructions.size() < 2 ||
+            !compare_slot_branch(function, block.instructions.back()) ||
+            (lends && (entry->second.fused_compare || entry->second.forward))) {
             return std::nullopt;
         }
         std::vector<const machine::Instruction*> sequence;
         std::vector<std::size_t> indices;
+        std::optional<std::size_t> lent;
         for (std::size_t index = 0; index + 1 < block.instructions.size();
              ++index) {
             if (moved(index)) continue;
+            if (lends && index == entry->second.instruction) {
+                lent = sequence.size();
+            }
             sequence.push_back(&block.instructions[index]);
             indices.push_back(index);
         }
         const auto found = scan_delay_candidates(
-            function, sequence, sequence.size(), branch, block.id);
+            function, sequence, sequence.size(), block.instructions.back(),
+            block.id, lent);
         if (!found) return std::nullopt;
         return std::pair{indices[found->first], found->second};
     }
@@ -22334,20 +22974,33 @@ private:
         for (std::size_t index = 0; index < terminator_index; ++index) {
             sequence.push_back(&block.instructions[index]);
         }
+        // The compare slot, which only its block fills, takes the last
+        // instruction that may move first.
+        std::optional<std::size_t> reserved;
+        if (compare_slot_branch(function, terminator)) {
+            if (const auto compare = scan_delay_candidates(
+                    function, sequence, sequence.size(), terminator,
+                    block.id)) {
+                reserved = compare->first;
+            }
+        }
         const auto found = scan_delay_candidates(
-            function, sequence, sequence.size(), terminator, block.id);
+            function, sequence, sequence.size(), terminator, block.id,
+            reserved);
         if (!found) return std::nullopt;
         return DelayPlan{found->first, terminator_index, found->second};
     }
 
     // The last of `sequence[0, limit)` that can move past the rest of
     // `sequence` into the delay slot of `terminator`, which ends `block`,
-    // with the displacement a moved load adds.
+    // with the displacement a moved load adds; `reserved` goes elsewhere,
+    // and a candidate passes it as the rest.
     std::optional<std::pair<std::size_t, std::int64_t>> scan_delay_candidates(
         const machine::Function& function,
         const std::vector<const machine::Instruction*>& sequence,
         std::size_t limit, const machine::Instruction& terminator,
-        machine::BlockId block) const {
+        machine::BlockId block,
+        std::optional<std::size_t> reserved = std::nullopt) const {
         // Instructions the scan cannot move a candidate across. Loads pass
         // loads.
         const auto barrier = [](const machine::Instruction& value) {
@@ -22423,7 +23076,8 @@ private:
                 break;
             }
             // A load keeps its order with a comparison that may trap.
-            if (!can_fill_delay_slot(function, candidate, terminator,
+            if (candidate_index == reserved ||
+                !can_fill_delay_slot(function, candidate, terminator,
                                      block) ||
                 (candidate.may_load && trapping_branch(terminator))) {
                 if (trapping || store) break;

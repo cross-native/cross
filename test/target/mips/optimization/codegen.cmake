@@ -87,7 +87,7 @@ compile_variant(no_licm -fno-move-loop-invariants)
 compile_variant(no_ipa_ra -fno-ipa-ra)
 compile_variant(cisc -mrisc-cisc-balance=100)
 compile_variant(fix4300 -mfix4300)
-compile_variant(fix4300_no_schedule -mfix4300 -fno-schedule-insns)
+compile_variant(fix4300_no_schedule -mfix4300 -fno-schedule-insns -fno-schedule-insns2)
 compile_variant(r4000 -march=r4000 -mtune=r4000)
 compile_variant(r3000 -march=r3000 -mtune=r3000)
 compile_variant(no_cprop -fno-cprop-registers)
@@ -1227,12 +1227,16 @@ if(NOT ring_step MATCHES "[\t ]bnel[\t ][^\n]*\n[\t ]+addiu[\t ]" OR
         "enabled:\n${ring_step}\nwithout delay slots:\n${ring_step_no_delay}")
 endif()
 # A loop's register constants, including floating zero, are materialized
-# before it under -fmove-loop-invariants.
+# before it under -fmove-loop-invariants, and inside it, after the test
+# that skips it, without.
 function_body("${OUTPUT}.enabled.s" mips_constant_loop constant_loop)
 function_body("${OUTPUT}.no_licm.s" mips_constant_loop constant_loop_inside)
+string(FIND "${constant_loop_inside}" "\tbeq\t" constant_loop_guard)
+string(FIND "${constant_loop_inside}" "\tmtc1\t$zero," constant_loop_zero)
 if(constant_loop MATCHES "[\t ]mtc1[^\n]*\n[\t ]+nop\n" OR
    constant_loop MATCHES "[\t ]li[\t ][^\n]*,200\n[\t ]+beql" OR
-   NOT constant_loop_inside MATCHES "[\t ]mtc1[\t ]+\\$zero[^\n]*\n[\t ]+nop\n" OR
+   constant_loop_guard LESS 0 OR
+   NOT constant_loop_zero GREATER constant_loop_guard OR
    NOT constant_loop_inside MATCHES "[\t ]li[\t ][^\n]*,200\n[\t ]+beql")
     message(FATAL_ERROR
         "MIPS loop constants were not hoisted, or "
@@ -1643,9 +1647,9 @@ if(headroom_constant_speed EQUAL -1 OR
         "Oz:\n${headroom_size}")
 endif()
 # Under -mfix4300, other ready work separates consecutive floating
-# multiplies, which -fno-schedule-insns leaves to a NOP; the loop branch of
-# a multiply chain runs the load that leads its target in its branch-likely
-# slot, which -fno-schedule-insns2 leaves empty.
+# multiplies, which turning off both schedulers leaves to a NOP; the loop
+# branch of a multiply chain runs the load that leads its target in its
+# branch-likely slot, which -fno-schedule-insns2 leaves empty.
 compile_variant(fix4300_no_delay -mfix4300 -fno-schedule-insns2)
 function_body("${OUTPUT}.fix4300.s" fix4300_pair fix_pair)
 function_body("${OUTPUT}.fix4300_no_schedule.s" fix4300_pair fix_pair_plain)

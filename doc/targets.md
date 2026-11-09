@@ -530,6 +530,18 @@ options adjust them:
 | `-mabicalls` | SVR4 abicalls code, described below; `-fpic`, `-fPIC`, `-fpie`, and `-fPIE` imply it. |
 | `-mno-shared` | With `-mabicalls` and 32-bit addresses, code for an executable, which reaches the symbols the group defines without the GOT. |
 
+What the CPU entry does not interlock is separated by NOPs, which useful
+work replaces where it can: the result of a load (MIPS I), of a transfer
+between the general registers and the FPU, and the condition of a floating
+comparison (most MIPS I to III CPUs), MFHI and MFLO from a following HI/LO
+write, and consecutive floating multiplies under `-mfix4300`. From `-O2`
+(`-fschedule-insns2`), the instructions of each block are also reordered
+after register allocation, by the `-mtune` costs, to separate results from
+their readers, and a branch on a floating comparison runs an instruction of
+its block between the comparison and the branch. Under a profile that traps
+floating exceptions, an operation that may trap keeps its order with the
+other such operations and with loads.
+
 Code with 64-bit addresses (`n64`, and `x64` on `mips64` triples) produces
 ELF64 objects that assume a 64-bit FPU; the other ABIs produce ELF32, even on
 a 64-bit CPU.
