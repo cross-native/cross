@@ -20534,7 +20534,9 @@ bool decided_constant_read(const ManagedFunction& function,
 // whose condition the header recurrences decide reaches one successor, and
 // what they decide costs nothing: integer operations, addresses at indices
 // they decide, and loads through such addresses from the constant
-// `objects`, with the views and conversions of what those read.
+// `objects`, with the views and conversions of what those read. Nor does an
+// operation whose operands the loop does not change, which is the same in
+// every copy and which value numbering keeps once.
 std::size_t kept_operations(const ManagedFunction& function,
                             const hir::Module& hir_module,
                             const TargetInfo& target,
@@ -20582,6 +20584,27 @@ std::size_t kept_operations(const ManagedFunction& function,
                (objects && decided_constant_read(function, hir_module, target,
                                                  *objects, evaluate, value));
     };
+    std::unordered_set<std::uint32_t> inside;
+    for (const auto block : loop.blocks) {
+        for (const auto id : function.blocks[block].values) inside.insert(id.value);
+    }
+    std::unordered_map<std::uint32_t, bool> invariants;
+    const auto invariant = [&](auto&& self, ValueId id, unsigned depth) -> bool {
+        if (!inside.contains(id.value)) return true;
+        const auto& value = function.values[id.value];
+        if (value.kind == ValueKind::Phi || is_effectful_value(value) || depth >= 64) {
+            return false;
+        }
+        if (const auto found = invariants.find(id.value); found != invariants.end()) {
+            return found->second;
+        }
+        const bool result = std::all_of(value.operands.begin(), value.operands.end(),
+                                        [&](ValueId operand) {
+                                            return self(self, operand, depth + 1);
+                                        });
+        invariants.emplace(id.value, result);
+        return result;
+    };
     std::size_t kept = 0;
     std::vector<BlockId> pending{loop.header};
     std::unordered_set<std::uint32_t> reached{loop.header.value};
@@ -20594,7 +20617,7 @@ std::size_t kept_operations(const ManagedFunction& function,
                 kind == ValueKind::ConstantFloating) {
                 continue;
             }
-            if (!folds || !folded(folded, id, 0)) ++kept;
+            if (!folds || (!folded(folded, id, 0) && !invariant(invariant, id, 0))) ++kept;
         }
         if (block.id == exiting && leaves) continue;
         const auto& terminator = block.terminator;
