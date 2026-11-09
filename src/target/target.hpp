@@ -672,8 +672,6 @@ struct AddressSpaceEntry {
 
 enum class ByteOrder { Little, Big };
 enum class BitFieldOrder { LeastSignificantFirst, MostSignificantFirst };
-enum class BitFieldUnitSharing { SameUnqualifiedBase, SameStorageSize };
-enum class BitFieldPlacement { AlignedUnits, NextAvailableBit };
 
 // Target storage facts used before instruction selection. Pointer width comes
 // from the selected ABI because architectures such as MIPS may expose more
@@ -684,9 +682,6 @@ struct TargetDataLayout {
     unsigned f80_storage_bytes{10};
     unsigned f80_alignment{1};
     BitFieldOrder bit_field_order{BitFieldOrder::LeastSignificantFirst};
-    BitFieldUnitSharing bit_field_unit_sharing{
-        BitFieldUnitSharing::SameUnqualifiedBase};
-    BitFieldPlacement bit_field_placement{BitFieldPlacement::AlignedUnits};
     CodeAddressRepresentation code_addresses{CodeAddressRepresentation::Opaque};
     // The NaN encoding and propagation, unless the resolved subtarget has
     // `nan2008_feature`, which selects `nan2008_encoding`.

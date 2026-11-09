@@ -679,8 +679,7 @@ TargetInfo make_target(ByteOrder order, std::vector<TriplePrefix> prefixes) {
          order == ByteOrder::Big
              ? BitFieldOrder::MostSignificantFirst
              : BitFieldOrder::LeastSignificantFirst,
-         BitFieldUnitSharing::SameUnqualifiedBase,
-         BitFieldPlacement::AlignedUnits, CodeAddressRepresentation::Flat,
+         CodeAddressRepresentation::Flat,
          // R4000-class FPUs, the VR4300 among them, trap on a quiet NaN
          // operand, and other legacy FPUs choose their own result; FPUs with
          // the 2008 encoding propagate a NaN operand.

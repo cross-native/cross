@@ -204,7 +204,6 @@ TargetInfo make_target() {
     // positive.
     result.data_layout = {
         ByteOrder::Little, 16, 16, 16, BitFieldOrder::LeastSignificantFirst,
-        BitFieldUnitSharing::SameStorageSize, BitFieldPlacement::NextAvailableBit,
         CodeAddressRepresentation::Flat,
         floating::NanEncoding{
             .propagation = {floating::NanPropagation::FirstSignaling,

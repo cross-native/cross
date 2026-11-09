@@ -1225,18 +1225,15 @@ private:
         unsigned record_alignment = 1;
         bool valid = diagnostics_.errors() == errors;
         struct ActiveBitFieldUnit {
-            TypeId type;
             std::uint64_t offset{};
             unsigned bits{};
             unsigned used{};
             unsigned alignment{1};
         };
         std::optional<ActiveBitFieldUnit> active_bit_field;
-        // GNU x86-64 layout tracks the first unallocated bit separately from
-        // the containing integer unit used for access and ABI transport.
-        const bool next_bit_placement =
-            target_.data_layout.bit_field_placement ==
-            BitFieldPlacement::NextAvailableBit;
+        // A bit-field takes the first unallocated bit that keeps it within a
+        // naturally aligned unit of its type, the unit used for access and
+        // ABI transport; packed bit-fields share units of one size.
         std::uint64_t next_bit{};
         const auto current_namespace = source_namespace(record.source_name);
         for (auto& member : record.members) {
@@ -1283,16 +1280,14 @@ private:
                                    align_up(extent, placement_alignment)) {
                         member.offset = *offset;
                         extent = *offset;
-                        if (next_bit_placement) {
-                            if (extent >
-                                std::numeric_limits<std::uint64_t>::max() / 8U) {
-                                diagnostics_.error(
-                                    member.location,
-                                    "record layout overflows target storage");
-                                valid = false;
-                            } else {
-                                next_bit = extent * 8U;
-                            }
+                        if (extent >
+                            std::numeric_limits<std::uint64_t>::max() / 8U) {
+                            diagnostics_.error(
+                                member.location,
+                                "record layout overflows target storage");
+                            valid = false;
+                        } else {
+                            next_bit = extent * 8U;
                         }
                     } else {
                         diagnostics_.error(
@@ -1316,7 +1311,7 @@ private:
                     extent = std::max(extent, size);
                     continue;
                 }
-                if (next_bit_placement && !record.packed && !member.packed) {
+                if (!record.packed && !member.packed) {
                     active_bit_field.reset();
                     auto start = next_bit;
                     if (requested_alignment > 1) {
@@ -1376,14 +1371,10 @@ private:
                              static_cast<std::uint64_t>(next_bit % 8U != 0);
                     continue;
                 }
-                const auto unqualified = module_.unqualified(member.type);
                 const bool shares =
                     active_bit_field &&
                     active_bit_field->alignment == placement_alignment &&
-                    (target_.data_layout.bit_field_unit_sharing ==
-                             BitFieldUnitSharing::SameStorageSize
-                         ? active_bit_field->bits == unit_bits
-                         : active_bit_field->type == unqualified) &&
+                    active_bit_field->bits == unit_bits &&
                     width <= active_bit_field->bits -
                                  active_bit_field->used;
                 if (!shares) {
@@ -1399,19 +1390,16 @@ private:
                         continue;
                     }
                     active_bit_field = ActiveBitFieldUnit{
-                        unqualified, *offset, unit_bits, 0,
-                        placement_alignment};
+                        *offset, unit_bits, 0, placement_alignment};
                     extent = *offset + size;
-                    if (next_bit_placement) {
-                        if (extent >
-                            std::numeric_limits<std::uint64_t>::max() / 8U) {
-                            diagnostics_.error(
-                                member.location,
-                                "record layout overflows target storage");
-                            valid = false;
-                        } else {
-                            next_bit = extent * 8U;
-                        }
+                    if (extent >
+                        std::numeric_limits<std::uint64_t>::max() / 8U) {
+                        diagnostics_.error(
+                            member.location,
+                            "record layout overflows target storage");
+                        valid = false;
+                    } else {
+                        next_bit = extent * 8U;
                     }
                 }
                 member.offset = active_bit_field->offset;
@@ -1444,16 +1432,14 @@ private:
             }
             member.offset = *offset;
             extent = *offset + size;
-            if (next_bit_placement) {
-                if (extent >
-                    std::numeric_limits<std::uint64_t>::max() / 8U) {
-                    diagnostics_.error(
-                        member.location,
-                        "record layout overflows target storage");
-                    valid = false;
-                } else {
-                    next_bit = extent * 8U;
-                }
+            if (extent >
+                std::numeric_limits<std::uint64_t>::max() / 8U) {
+                diagnostics_.error(
+                    member.location,
+                    "record layout overflows target storage");
+                valid = false;
+            } else {
+                next_bit = extent * 8U;
             }
         }
         record_alignment = std::max(record_alignment,

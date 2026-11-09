@@ -1027,9 +1027,7 @@ const TargetInfo target = with_instruction_costs({
     "x86-64",
     {{"x86_64", 64}, {"amd64", 64}},
     {ByteOrder::Little, 16, 16, 16,
-     BitFieldOrder::LeastSignificantFirst,
-     BitFieldUnitSharing::SameStorageSize,
-     BitFieldPlacement::NextAvailableBit, CodeAddressRepresentation::Flat,
+     BitFieldOrder::LeastSignificantFirst, CodeAddressRepresentation::Flat,
      // SSE and the x87 unit produce a negative default NaN. SSE and the
      // binary128 sequences propagate the first NaN operand; the x87 unit
      // prefers a quiet one, then the larger significand.
