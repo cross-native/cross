@@ -256,6 +256,6 @@ endif()
 compile(unfused "${BRANCH_SOURCE}" -mprofile=vr4300-o32
         -fno-compare-branch-fusion)
 function_body("${assembly}" ge32 body)
-if(NOT body MATCHES "bc1[tf]\t[^\n]*tmp")
+if(NOT body MATCHES "bc1[tf]l?\t[^\n]*tmp")
     message(FATAL_ERROR "-fno-compare-branch-fusion fused a comparison\n${body}")
 endif()

@@ -18730,14 +18730,19 @@ private:
                         reg_name(gpr) + ",$zero,$fcc0");
             return;
         }
-        const auto yes = local_label(function);
+        // A likely branch taken for 0 clears the 1 in its slot, and the LI
+        // separates it from the compare; otherwise a branch taken for 1 sets
+        // it in its slot, and the fallthrough clears it.
         const auto done = local_label(function);
-        floating_branch(true_on_condition, yes);
-        instruction("move", reg_name(gpr) + ",$zero");
-        instruction("b", done);
-        instruction("nop");
-        output_ << yes << ":\n";
-        instruction("li", reg_name(gpr) + ",1");
+        if (selects_branch_likely()) {
+            instruction("li", reg_name(gpr) + ",1");
+            floating_branch(!true_on_condition, done, true);
+            instruction("move", reg_name(gpr) + ",$zero");
+        } else {
+            floating_branch(true_on_condition, done);
+            instruction("li", reg_name(gpr) + ",1");
+            instruction("move", reg_name(gpr) + ",$zero");
+        }
         output_ << done << ":\n";
     }
 

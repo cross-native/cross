@@ -145,6 +145,16 @@ static u32 bits_of(in f32 value) {
     return r + x;
 }
 
+// Comparisons as integers, which set a register to 0 or 1 by a branch on
+// the compare's condition before MIPS IV.
+[[noinline]] global u32 compare_bits(in f32 a, in f32 b, in f64 c, in f64 d) {
+    const u32 lt = (u32)(a < b);
+    const u32 ne = (u32)(a != b);
+    const u32 ge = (u32)(c >= d);
+    const u32 eq = (u32)(c == d);
+    return lt | ne << 1u32 | ge << 2u32 | eq << 3u32;
+}
+
 global u32 test_entry() {
     if (classify(&samples[0], 16u32, 5.0f32) != 5040u32) return 1u32;
     if (classify(&samples[0], 7u32, 0.0f32) != 2047u32) return 2u32;
@@ -207,5 +217,9 @@ global u32 test_entry() {
     if (k != 7u32) return 26u32;
     if (bits_of(pick(&samples[0], 1.0f32, 2.0f32)) != 0x41600000u32) return 27u32;
     if (bits_of(pick(&samples[5], 2.0f32, -1.0f32)) != 0x3e000000u32) return 28u32;
+    if (compare_bits(1.5f32, -2.25f32, 0.5f64, 0.5f64) != 14u32) return 29u32;
+    if (compare_bits(-2.25f32, 1.5f32, -1.25f64, 3.0f64) != 3u32) return 30u32;
+    if (compare_bits(7.0f32, 7.0f32, 10.5f64, -7.75f64) != 4u32) return 31u32;
+    if (compare_bits(0.0f32, -0.0f32, -0.125f64, -0.125f64) != 12u32) return 32u32;
     return 0u32;
 }

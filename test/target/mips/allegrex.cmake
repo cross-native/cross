@@ -168,7 +168,7 @@ if(baseline MATCHES "# rotrv|# movn" OR
     message(FATAL_ERROR
         "Allegrex extension disable switches did not affect selection\n${baseline}")
 endif()
-if(NOT assembly MATCHES "c\\.[a-z]+\\.s[^\r\n]*[\r\n]+[\t ]nop[\r\n]+[\t ]bc1")
+if(NOT assembly MATCHES "c\\.[a-z]+\\.s[^\r\n]*[\r\n]+[\t ][a-z][^\r\n]*[\r\n]+[\t ]bc1")
     message(FATAL_ERROR
         "Allegrex floating compare hazard was not separated\n${assembly}")
 endif()

@@ -5,7 +5,9 @@
 # integer update runs between a fused floating compare and its branch, also
 # past products that may trap, and a sign flip ends away from the compare
 # that reads it; under -mfix4300, a load separates two floating multiplies.
-# -fno-schedule-insns2 leaves the NOPs.
+# -fno-schedule-insns2 leaves the NOPs. A comparison's 0 or 1 takes no jump:
+# a likely branch clears a 1 that separates it from the compare, and without
+# branch-likely forms (R3000) the branch's slot sets the 1.
 
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
@@ -66,4 +68,19 @@ if(cross MATCHES "\tmul\\.s\t[^\n]*\n\tnop\n\tmul\\.s\t" OR
     message(FATAL_ERROR
         "the multiplies of cross_z were next to each other, or "
         "-fno-schedule-insns2 was ignored\n${cross}\nwithout:\n${cross_off}")
+endif()
+
+compile_function(bits "${n64}" compare_bits bits)
+if(bits MATCHES "\tb\t" OR bits MATCHES "\tc\\.[a-z]+\\.[sd]\t[^\n]*\n\tnop\n" OR
+   NOT bits MATCHES "\tc\\.[a-z]+\\.[sd]\t[^\n]*\n\tli\t\\$[a-z0-9]+,1\n\tbc1[tf]l\t")
+    message(FATAL_ERROR
+        "a comparison's value in compare_bits jumped or waited for its "
+        "compare under the n64 profile\n${bits}")
+endif()
+compile_function(bits-r3000 "-mprofile=r3000-o32" compare_bits bits_r3000)
+if(bits_r3000 MATCHES "\tb\t" OR
+   NOT bits_r3000 MATCHES "\tbc1[tf]\t[^\n]*\n\tli\t\\$[a-z0-9]+,1\n\tmove\t")
+    message(FATAL_ERROR
+        "a comparison's value in compare_bits jumped or did not set its 1 "
+        "in the branch's slot on the R3000\n${bits_r3000}")
 endif()
