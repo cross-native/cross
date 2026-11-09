@@ -1364,7 +1364,10 @@ private:
     }
 
     bool global_object(const hir::Object& object) const {
-        return managed_object_type(hir_, object.type);
+        const auto& type = hir_.type(object.type);
+        return managed_object_type(hir_, object.type) ||
+            (type.kind == hir::Type::Kind::Record && type.record &&
+             !hir_.record(*type.record).complete);
     }
 
     const hir::Function* exact_function(std::string_view name,
@@ -2818,9 +2821,11 @@ private:
     // Copies the regions of an aggregate value that initializes a part of
     // the object at `base`, before the entries that replace its other parts.
     bool copy_initializer_value(ValueId base, bool object_volatile,
-                                const initializer::Item& item) {
+                                const initializer::Item& item,
+                                std::optional<DesignatorAddress> prepared = {}) {
         const auto location = item.expression->location;
-        const auto source = lower_designator_address(*item.expression, ObjectAccess::Value);
+        const auto source = prepared ? prepared
+            : lower_designator_address(*item.expression, ObjectAccess::Value);
         if (!source) {
             diagnostics_.error(location, "an aggregate initializer entry requires an object or value of its type");
             return false;
@@ -3331,6 +3336,10 @@ private:
     bool initialize_aggregate_items(
         ValueId base, hir::TypeId byte, bool object_volatile,
         const initializer::Plan& plan, const std::vector<bool>& folded = {}) {
+        std::unordered_map<const Expr*, unsigned> uses;
+        for (const auto& item : plan.items) ++uses[item.expression];
+        std::unordered_map<const Expr*, ValueId> values;
+        std::unordered_map<const Expr*, DesignatorAddress> aggregates;
         for (std::size_t index = 0; index < plan.items.size(); ++index) {
             const auto& item = plan.items[index];
             if (!item.expression) {
@@ -3339,7 +3348,33 @@ private:
             }
             if (index < folded.size() && folded[index]) continue;
             if (item.whole) {
-                (void)copy_initializer_value(base, object_volatile, item);
+                if (uses[item.expression] == 1) {
+                    (void)copy_initializer_value(base, object_volatile, item);
+                    continue;
+                }
+                auto found = aggregates.find(item.expression);
+                if (found == aggregates.end()) {
+                    const auto location = item.expression->location;
+                    const auto type = hir_.unqualified(item.type);
+                    const auto alignment = storage_alignment(hir_, type, target_);
+                    const SlotId slot{static_cast<std::uint32_t>(current_.slots.size())};
+                    current_.slots.push_back({slot, location, type,
+                        "$initializer.value." + std::to_string(slot.value), std::nullopt,
+                        false, true, false, alignment, std::nullopt});
+                    scopes_.back().slots.push_back(slot);
+                    (void)lifetime(ValueKind::LifetimeStart, slot, location);
+                    const LocalBinding temporary{slot, type, std::nullopt, std::nullopt};
+                    const auto address = slot_address(temporary, location);
+                    auto snapshot = item;
+                    snapshot.offset = 0;
+                    snapshot.alignment = alignment;
+                    snapshot.regions = {{0, hir::layout_size(hir_, type, target_).value_or(0),
+                                         std::nullopt, 1, 0}};
+                    if (!copy_initializer_value(address, false, snapshot)) continue;
+                    found = aggregates.emplace(item.expression,
+                        DesignatorAddress{address, type, alignment}).first;
+                }
+                (void)copy_initializer_value(base, object_volatile, item, found->second);
                 continue;
             }
             if (string_entry(item)) {
@@ -3353,8 +3388,13 @@ private:
             // alias in native lowering.
             const auto destination = entry_destination(base, byte, object_volatile, item);
             if (!destination) continue;
-            const auto value = entry_value(item, *destination);
-            if (value) store_entry(item, *destination, *value);
+            auto found = values.find(item.expression);
+            if (found == values.end()) {
+                const auto value = entry_value(item, *destination);
+                if (!value) continue;
+                found = values.emplace(item.expression, *value).first;
+            }
+            store_entry(item, *destination, found->second);
         }
         return !failed_;
     }
@@ -3377,11 +3417,17 @@ private:
             if (const auto destination = entry_destination(base, byte, false, item))
                 entries[index] = std::pair{*destination, ValueId{}};
         }
+        std::unordered_map<const Expr*, ValueId> values;
         for (std::size_t index = 0; index < plan.items.size(); ++index) {
             if (!entries[index]) continue;
-            const auto value = entry_value(plan.items[index], entries[index]->first);
-            if (value) entries[index]->second = *value;
-            else entries[index].reset();
+            const auto& item = plan.items[index];
+            auto found = values.find(item.expression);
+            if (found == values.end()) {
+                const auto value = entry_value(item, entries[index]->first);
+                if (!value) { entries[index].reset(); continue; }
+                found = values.emplace(item.expression, *value).first;
+            }
+            entries[index]->second = found->second;
         }
         const auto folded = store_initializer_image(base, size, alignment, plan, location);
         for (std::size_t index = 0; index < plan.items.size(); ++index) {

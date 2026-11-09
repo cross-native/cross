@@ -264,6 +264,7 @@ keeps that setting whatever groups it also enables, wherever they appear, so
 | Warning | Enabled by | Reports |
 | --- | --- | --- |
 | `-Waddress-of-packed-member` | default | Taking the address of a packed member that may be under-aligned. |
+| `-Waligned-typedef-size` | default | A typedef's requested alignment increases its size beyond its record's size; put `[[aligned(...)]]` after the record's tag to align the record itself. |
 | `-Wcpp` | default | `#warning` directives. |
 | `-Wformat` | `-Wall` | Calls whose arguments do not match their format string, as checked by `$::format::printf` and `$::format::scanf` ([language.md](language.md#abis-and-interoperability)) or by any call checker declared for this warning ([metaprogramming.md](metaprogramming.md#call-checkers)). |
 | `-Wuninitialized` | `-Wall`, `-Wextra` | A read of a scalar of a local object that no path to the read assigns. |

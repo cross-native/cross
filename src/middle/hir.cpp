@@ -637,10 +637,8 @@ private:
         }
         for (auto& entry : expression.initializer_entries) {
             for (auto& designator : entry.designators) {
-                if (designator.index) {
-                    co_await finish_patch_sink_expression_async(*designator.index,
-                                                 source_namespace);
-                }
+                for (const auto* bound : designator.bounds())
+                    if (*bound) co_await finish_patch_sink_expression_async(**bound, source_namespace);
             }
             if (entry.value) {
                 co_await finish_patch_sink_expression_async(*entry.value,
@@ -2453,14 +2451,26 @@ private:
             (allow_inferred_bounds || !declaration.initializer) &&
             (declaration.initializer || declaration.linkage == Linkage::Group);
         validate_atomic_type(object.type, declaration.location, pending_bound);
-        (void)complete_object_type(object.type, declaration.location);
         return object;
     }
 
     void collect_objects(bool allow_inferred_bounds = false) {
         for (const auto& source : program_.objects) {
             if (resource_failed()) return;
-            const auto key = entity_key(source->linkage, source->source_unit, source->name);
+            const ObjectDecl* entity = source.get();
+            if (source->linkage == Linkage::Group && !source->initializer) {
+                for (const auto& candidate : program_.objects) {
+                    if (candidate->name != source->name || candidate->fresh != source->fresh) continue;
+                    if (candidate->linkage == Linkage::Static) {
+                        if (candidate->source_unit == source->source_unit) {
+                            entity = candidate.get();
+                            break;
+                        }
+                    } else if (candidate->initializer || candidate->linkage == Linkage::Global)
+                        entity = candidate.get();
+                }
+            }
+            const auto key = entity_key(entity->linkage, entity->source_unit, entity->name);
             const auto found = object_keys_.find(key);
             ObjectId id;
             if (found == object_keys_.end()) {
@@ -2506,6 +2516,8 @@ private:
             const auto* representative = object.definition
                                              ? object.definition
                                              : object.declarations.back();
+            if (object.definition)
+                (void)complete_object_type(object.type, representative->location);
             object.location = representative->location;
             object.source_unit = representative->source_unit;
             object.linkage = representative->linkage;

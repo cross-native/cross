@@ -14,6 +14,7 @@
 #include "frontend/name.hpp"
 #include "frontend/nominal.hpp"
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -299,6 +300,10 @@ struct Expr {
         SourceLocation location;
         std::string member;
         std::unique_ptr<Expr> index;
+        std::unique_ptr<Expr> last_index;
+        auto bounds() { return std::array{&index, &last_index}; }
+        auto bounds() const { return std::array{&index, &last_index}; }
+        const Expr* final_index() const { return last_index ? last_index.get() : index.get(); }
         std::shared_ptr<const FreshIdentifier> member_fresh;
         [[nodiscard]] MemberName member_name() const { return {member, member_fresh}; }
     };
@@ -538,7 +543,7 @@ struct TypeRequirement {
     SourceLocation location;
     std::string source_namespace;
     std::string name;
-    enum class Kind { Alias, GenericInterface } kind{Kind::Alias};
+    enum class Kind { Alias, AlignedAlias, GenericInterface } kind{Kind::Alias};
 };
 
 struct FunctionDecl {

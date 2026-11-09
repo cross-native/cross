@@ -62,6 +62,24 @@ private:
                                        std::string_view name, bool quoted) const;
     void install_predefined_macros();
     void define_command_line_macros();
+    struct Token {
+        std::string text;
+        bool space{};
+        bool identifier{};
+        ExpandedOrigin origin;
+        std::vector<std::string> hidden;
+        bool paste{};
+    };
+    static std::vector<Token> tokenize(std::string_view text);
+    std::vector<Token> expand_tokens(std::vector<Token> tokens, unsigned depth,
+                            std::optional<SourceLocation> condition,
+                            std::optional<SourceLocation> origin,
+                            std::optional<OpenInvocation>* open = nullptr) const;
+    std::vector<Token> substitute(const Macro& macro,
+                           const std::vector<std::vector<Token>>& arguments,
+                           unsigned depth,
+                           std::optional<SourceLocation> condition,
+                           std::optional<SourceLocation> origin) const;
     std::string expand_text(std::string_view text,
                             std::unordered_set<std::string>& disabled,
                             unsigned depth,
@@ -69,11 +87,6 @@ private:
                             std::optional<SourceLocation> origin = {},
                             std::optional<OpenInvocation>* open = nullptr,
                             std::vector<ExpandedOrigin>* origins = nullptr) const;
-    std::string substitute(const Macro& macro, const std::vector<std::string>& arguments,
-                           std::unordered_set<std::string>& disabled,
-                           unsigned depth,
-                           std::optional<SourceLocation> condition = {},
-                           std::optional<SourceLocation> origin = {}) const;
     std::string evaluate_query(std::string_view name,
                                const std::vector<std::string>& arguments,
                                std::optional<SourceLocation> origin) const;

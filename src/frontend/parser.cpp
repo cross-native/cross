@@ -103,7 +103,8 @@ bool visit_captured_type_errors(const TypePtr& type, SyntaxExecution* execution,
             }
             for (const auto& entry : expression->initializer_entries) {
                 expressions.push_back(entry.value.get());
-                for (const auto& designator : entry.designators) expressions.push_back(designator.index.get());
+                for (const auto& designator : entry.designators)
+                    for (const auto* bound : designator.bounds()) expressions.push_back(bound->get());
             }
             continue;
         }
@@ -5113,6 +5114,9 @@ AliasDefinitionPtr Parser::register_typedef(SourceLocation location, std::string
         aliases[name] = definition;
     }
     TypeRequirement requirement{type, compatible_with, location, active_namespace_, name};
+    if (std::any_of(attributes.begin(), attributes.end(),
+            [](const Attribute& attribute) { return attribute.name == "aligned"; }))
+        requirement.kind = TypeRequirement::Kind::AlignedAlias;
     if (active_function_ && !binds_at_file_scope()) active_function_->required_types.push_back(std::move(requirement));
     else required_types_.push_back(std::move(requirement));
     if (replacement_)
@@ -7277,7 +7281,8 @@ Parser::parse_local_declaration_async(std::vector<Attribute> attributes,
             std::make_move_iterator(trailing.begin()), std::make_move_iterator(trailing.end()));
         for (const auto& attribute : declaration.attributes) {
             if (!parsing_public_fragment_ && attribute.name != "aligned" &&
-                attribute.name != "maybe_unused") {
+                attribute.name != "maybe_unused" &&
+                !(storage_static && attribute.name == "section")) {
                 diagnostics_.error(attribute.location,
                     "attribute '" + attribute.name + "' is not valid on a local object");
             } else if (!parsing_public_fragment_ && attribute.name == "maybe_unused" &&
@@ -8178,6 +8183,8 @@ Parser::ExpressionTask Parser::parse_initializer_list_async() {
                     (co_await consume_async("["));
                     designator.kind = Expr::InitializerDesignator::Kind::Index;
                     designator.index = co_await parse_constant_expression_async();
+                    if (co_await consume_async("..."))
+                        designator.last_index = co_await parse_constant_expression_async();
                     (co_await expect_async("]", "after initializer designator"));
                 }
                 entry.designators.push_back(std::move(designator));

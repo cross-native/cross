@@ -166,8 +166,12 @@ const Attribute* function_entity_attribute(const Program& program,
 }
 
 bool same_object_entity(const ObjectDecl& left, const ObjectDecl& right) {
-    return left.name == right.name && left.fresh == right.fresh && left.linkage == right.linkage &&
-        (left.linkage != Linkage::Static || left.source_unit == right.source_unit);
+    const bool left_forward = left.linkage == Linkage::Group && !left.initializer;
+    const bool right_forward = right.linkage == Linkage::Group && !right.initializer;
+    return left.name == right.name && left.fresh == right.fresh &&
+        (left.linkage == right.linkage || left_forward || right_forward) &&
+        ((left.linkage != Linkage::Static && right.linkage != Linkage::Static) ||
+         left.source_unit == right.source_unit);
 }
 
 const Attribute* object_entity_attribute(const Program& program, const ObjectDecl& object,
@@ -188,7 +192,7 @@ template <typename Visitor>
 void visit_initializer_children(Expr& expression, Visitor&& visitor) {
     for (auto& entry : expression.initializer_entries) {
         for (auto& designator : entry.designators) {
-            if (designator.index) visitor(designator.index);
+            for (auto* bound : designator.bounds()) if (*bound) visitor(*bound);
         }
         if (entry.value) visitor(entry.value);
     }
@@ -198,7 +202,7 @@ template <typename Visitor>
 void visit_initializer_children(const Expr& expression, Visitor&& visitor) {
     for (const auto& entry : expression.initializer_entries) {
         for (const auto& designator : entry.designators) {
-            if (designator.index) visitor(*designator.index);
+            for (const auto* bound : designator.bounds()) if (*bound) visitor(**bound);
         }
         if (entry.value) visitor(*entry.value);
     }
@@ -694,7 +698,9 @@ ContinuationTask<std::unique_ptr<Expr>> clone_expr_async(const Expr& source,
                 copied.location = designator.location;
                 copied.member = designator.member;
                 copied.member_fresh = designator.member_fresh;
-                if (designator.index) co_await enter(*designator.index, *frame.values, copied.index);
+                const auto* frame_values = frame.values;
+                if (designator.index) co_await enter(*designator.index, *frame_values, copied.index);
+                if (designator.last_index) co_await enter(*designator.last_index, *frame_values, copied.last_index);
             }
             break;
         }
@@ -1319,7 +1325,8 @@ bool same_written_expression(const Expr* left, const Expr* right) {
         for (std::size_t at = 0; at < a.designators.size(); ++at)
             if (a.designators[at].kind != b.designators[at].kind ||
                 !(a.designators[at].member_name() == b.designators[at].member_name()) ||
-                !same_written_expression(a.designators[at].index.get(), b.designators[at].index.get()))
+                !same_written_expression(a.designators[at].index.get(), b.designators[at].index.get()) ||
+                !same_written_expression(a.designators[at].last_index.get(), b.designators[at].last_index.get()))
                 return false;
     }
     return true;
@@ -2239,8 +2246,10 @@ EvaluationTask<void> prepare_generic_local_types_async(FunctionDecl& function, P
         for (auto& entry : source.initializer_entries) {
             if (state.resource_failed(program)) co_return;
             for (auto& designator : entry.designators) {
-                if (rewrite) co_await rewrite_generic_expr_async(designator.index, &function, program, diagnostics, state, mangling);
-                else co_await expression(designator.index.get());
+                for (auto* bound : designator.bounds()) {
+                    if (rewrite) co_await rewrite_generic_expr_async(*bound, &function, program, diagnostics, state, mangling);
+                    else co_await expression(bound->get());
+                }
             }
             if (entry.value && entry.value->kind == Expr::Kind::AggregateInitializer)
                 co_await indices(*entry.value, rewrite);
@@ -2600,6 +2609,21 @@ EvaluationTask<void> rewrite_required_type_async(const TypeRequirement& requirem
     if (state.resource_failed(program)) co_return;
     co_await rewrite_generic_type_bounds_async(requirement.type, caller, program, diagnostics, state, mangling, requirement.location);
     if (state.resource_failed(program)) co_return;
+    const auto& type = requirement.type;
+    if (requirement.kind == TypeRequirement::Kind::AlignedAlias && type &&
+        diagnostics.enabled(Warning::AlignedTypedefSize) &&
+        type->kind == Type::Kind::Record && type->alignment &&
+        program.record_definition(type->nominal_key()) && program.evaluation_size_of) {
+        auto record_type = clone_type(type);
+        record_type->alignment = 0;
+        record_type->alignment_requests.clear();
+        const auto record_size = co_await program.evaluation_size_of.async(record_type);
+        const auto alias_size = co_await program.evaluation_size_of.async(type);
+        if (record_size && alias_size && *alias_size > *record_size)
+            diagnostics.warning(Warning::AlignedTypedefSize, requirement.location,
+                "alignment of typedef '" + requirement.name + "' increases its size beyond the record's size; "
+                "put [[aligned(...)]] after the record's tag to align the record");
+    }
     if (requirement.compatible_with) {
         co_await rewrite_generic_type_bounds_async(requirement.compatible_with, caller, program, diagnostics, state, mangling, requirement.location);
         const bool compatible = caller && evaluation_only(*caller)
@@ -3021,8 +3045,8 @@ EvaluationTask<void> rewrite_generic_expr_async(std::unique_ptr<Expr>& expressio
     }
     for (auto& entry : expression->initializer_entries) {
         for (auto& designator : entry.designators)
-            if (designator.index)
-                co_await rewrite_generic_expr_async(designator.index, caller, program, diagnostics, state, mangling);
+            for (auto* bound : designator.bounds())
+                if (*bound) co_await rewrite_generic_expr_async(*bound, caller, program, diagnostics, state, mangling);
         if (entry.value)
             co_await rewrite_generic_expr_async(entry.value, caller, program, diagnostics, state, mangling);
     }
@@ -4130,7 +4154,8 @@ private:
         };
         std::optional<std::size_t> position = 0;
         for (auto& entry : initializer.initializer_entries) {
-            for (auto& designator : entry.designators) rewrite(designator.index);
+            for (auto& designator : entry.designators)
+                for (auto* bound : designator.bounds()) rewrite(*bound);
             TypePtr target;
             if (!entry.designators.empty()) {
                 target = designated_type(destination, entry.designators);
@@ -5291,9 +5316,9 @@ void visit_initializer_lists(Expr& initializer, const TypePtr& destination, cons
         if (!entry.value || entry.base) continue;
         const auto* first = entry.designators.empty() ? nullptr : &entry.designators.front();
         std::size_t selected = cursor;
-        if (first && first->kind == Expr::InitializerDesignator::Kind::Index && first->index &&
-            first->index->evaluated_integer && first->index->evaluated_integer->value.high == 0)
-            selected = static_cast<std::size_t>(first->index->evaluated_integer->value.low);
+        if (first && first->kind == Expr::InitializerDesignator::Kind::Index && first->final_index() &&
+            first->final_index()->evaluated_integer && first->final_index()->evaluated_integer->value.high == 0)
+            selected = static_cast<std::size_t>(first->final_index()->evaluated_integer->value.low);
         else if (first && first->kind == Expr::InitializerDesignator::Kind::Member &&
                  destination->kind == Type::Kind::Record)
             if (const auto record = program.record_definition(destination->nominal_key()))
@@ -6142,23 +6167,25 @@ EvaluationTask<bool> normalize_initializer_indices_async(Expr& source,
     const SourceConstantQuery& constant, const SourceReport& report) {
     for (auto& entry : source.initializer_entries) {
         for (auto& designator : entry.designators) {
-            if (!designator.index) continue;
-            const auto probe = co_await constant(*designator.index, types, builtin_type(BuiltinType::Uptr));
-            if (probe.needs_invocation_context) {
-                deferred.push_back(designator.index.get());
-                continue;
+            for (auto* bound : designator.bounds()) {
+                if (!*bound) continue;
+                const auto probe = co_await constant(**bound, types, builtin_type(BuiltinType::Uptr));
+                if (probe.needs_invocation_context) {
+                    deferred.push_back(bound->get());
+                    continue;
+                }
+                if (!probe.value) {
+                    report(designator.location, "array initializer designator requires a nonnegative integer constant");
+                    co_return false;
+                }
+                auto value = std::make_unique<Expr>();
+                value->kind = Expr::Kind::Integer;
+                value->location = (*bound)->location;
+                value->type = builtin_type(probe.value->type);
+                value->text = to_decimal(probe.value->value) + literal_suffix(value->type);
+                value->evaluated_integer = probe.value;
+                *bound = std::move(value);
             }
-            if (!probe.value) {
-                report(designator.location, "array initializer designator requires a nonnegative integer constant");
-                co_return false;
-            }
-            auto value = std::make_unique<Expr>();
-            value->kind = Expr::Kind::Integer;
-            value->location = designator.index->location;
-            value->type = builtin_type(probe.value->type);
-            value->text = to_decimal(probe.value->value) + literal_suffix(value->type);
-            value->evaluated_integer = probe.value;
-            designator.index = std::move(value);
         }
         if (entry.value && entry.value->kind == Expr::Kind::AggregateInitializer &&
             !(co_await normalize_initializer_indices_async(*entry.value, deferred, types, constant, report)))
@@ -6475,14 +6502,16 @@ EvaluationTask<std::optional<SourceExpressionIssue>> source_patch_sink_error_asy
         pending.pop_back();
         for (auto& entry : list->initializer_entries) {
             for (auto& designator : entry.designators) {
-                if (!designator.index) continue;
-                const auto proof = co_await constant(*designator.index);
-                if (proof.needs_invocation_context) { deferred = true; continue; }
-                if (!proof.value || integer_negative(proof.value->value,
-                        evaluation_integer_type(builtin_type(proof.value->type), program.address_bits)))
-                    co_return SourceExpressionIssue{designator.location,
-                        "array initializer designator requires a nonnegative integer constant"};
-                designator.index->evaluated_integer = proof.value;
+                for (auto* bound : designator.bounds()) {
+                    if (!*bound) continue;
+                    const auto proof = co_await constant(**bound);
+                    if (proof.needs_invocation_context) { deferred = true; continue; }
+                    if (!proof.value || integer_negative(proof.value->value,
+                            evaluation_integer_type(builtin_type(proof.value->type), program.address_bits)))
+                        co_return SourceExpressionIssue{designator.location,
+                            "array initializer designator requires a nonnegative integer constant"};
+                    (*bound)->evaluated_integer = proof.value;
+                }
             }
             if (entry.value && entry.value->kind == Expr::Kind::AggregateInitializer)
                 pending.push_back(entry.value.get());
@@ -8196,7 +8225,8 @@ public:
                 for (const auto& argument : node->generic_arguments) pending.push_back(argument.value.get());
                 for (const auto& entry : node->initializer_entries) {
                     pending.push_back(entry.value.get());
-                    for (const auto& designator : entry.designators) pending.push_back(designator.index.get());
+                    for (const auto& designator : entry.designators)
+                        for (const auto* bound : designator.bounds()) pending.push_back(bound->get());
                 }
             }
             if (deferred) {
@@ -8566,7 +8596,10 @@ public:
         }
         const bool integer = is_integer(destination) && (explicit_cast || is_integer(value.type)) &&
             address_size && destination_size && *address_size == *destination_size;
-        if (!same_label && !pointer && !integer) {
+        const bool integer_pointer = explicit_cast && is_integer(value.type) &&
+            destination->kind == Type::Kind::Pointer && address_size && destination_size &&
+            *address_size == *destination_size;
+        if (!same_label && !pointer && !integer && !integer_pointer) {
             fail(location, "static address initializer requires a compatible pointer, label, or address-width integer type");
             co_return std::nullopt;
         }
@@ -8752,7 +8785,7 @@ public:
                 pending.pop_back();
                 for (const auto& entry : node->initializer_entries) {
                     for (const auto& designator : entry.designators)
-                        if (designator.index) indices.push_back(designator.index.get());
+                        for (const auto* bound : designator.bounds()) if (*bound) indices.push_back(bound->get());
                     if (entry.value && entry.value->kind == Expr::Kind::AggregateInitializer)
                         pending.push_back(entry.value.get());
                 }
@@ -9053,7 +9086,7 @@ public:
                 if (!entry.designators.empty() && entry.designators.front().index &&
                     entry.designators.front().kind == Expr::InitializerDesignator::Kind::Index) {
                     const auto index = (co_await evaluate_target_integer_requirement_async(program_,
-                        *entry.designators.front().index, diagnostics_, size_of, align_of, source_namespace,
+                        *entry.designators.front().final_index(), diagnostics_, size_of, align_of, source_namespace,
                         owner, {}, EvaluationIntegerContext::ProbeDefinition)).value;
                     if (!index || index->value.high || integer_negative(index->value,
                             evaluation_integer_type(builtin_type(index->type), program_.address_bits)))
@@ -9385,7 +9418,8 @@ public:
                 }
                 for (const auto& entry : source.initializer_entries) {
                     expression(entry.value.get());
-                    for (const auto& designator : entry.designators) expression(designator.index.get());
+                    for (const auto& designator : entry.designators)
+                        for (const auto* bound : designator.bounds()) expression(bound->get());
                 }
             } else if (next.type) {
                 const auto& source = next.type;
@@ -11215,8 +11249,8 @@ private:
                 co_return false;
             }
             for (const auto& designator : node.initializer_entries.front().designators)
-                if (designator.index && !(co_await validate_required_tree_async(*designator.index)))
-                    co_return false;
+                for (const auto* bound : designator.bounds())
+                        if (*bound && !(co_await validate_required_tree_async(**bound))) co_return false;
             co_return true;
         }
         if (node.kind == Expr::Kind::Name && is_label_type(expression_type(node)) &&
@@ -11564,8 +11598,8 @@ private:
             const auto entries = [&](const auto& self, const Expr& list) -> EvaluationTask<bool> {
                 for (const auto& entry : list.initializer_entries) {
                     for (const auto& designator : entry.designators)
-                        if (designator.index && !(co_await validate_required_tree_async(*designator.index)))
-                            co_return false;
+                        for (const auto* bound : designator.bounds())
+                                if (*bound && !(co_await validate_required_tree_async(**bound))) co_return false;
                     if (!entry.value) continue;
                     if (entry.value->kind == Expr::Kind::AggregateInitializer) {
                         if (!(co_await self(self, *entry.value))) co_return false;
@@ -12281,15 +12315,17 @@ private:
         const auto normalize = [&](const auto& self, Expr& list) -> EvaluationTask<bool> {
             for (auto& entry : list.initializer_entries) {
                 for (auto& designator : entry.designators) {
-                    if (!designator.index) continue;
-                    auto index = (co_await required_integer_with_types_async(*designator.index, local_types,
-                        builtin_type(BuiltinType::Uptr)));
-                    if (!index) {
-                        fail(designator.location, "array initializer designator requires a nonnegative integer constant");
-                        co_return false;
+                    for (auto* bound : designator.bounds()) {
+                        if (!*bound) continue;
+                        auto index = (co_await required_integer_with_types_async(**bound, local_types,
+                            builtin_type(BuiltinType::Uptr)));
+                        if (!index) {
+                            fail(designator.location, "array initializer designator requires a nonnegative integer constant");
+                            co_return false;
+                        }
+                        (*bound)->kind = Expr::Kind::Integer;
+                        (*bound)->evaluated_integer = Expr::IntegerConstant{index->integer, BuiltinType::Uptr};
                     }
-                    designator.index->kind = Expr::Kind::Integer;
-                    designator.index->evaluated_integer = Expr::IntegerConstant{index->integer, BuiltinType::Uptr};
                 }
                 if (entry.value && entry.value->kind == Expr::Kind::AggregateInitializer &&
                     !(co_await self(self, *entry.value))) co_return false;
@@ -12353,10 +12389,24 @@ private:
             fail(source.location, "array initializer designator is out of range");
             co_return std::nullopt;
         }
+        std::unordered_map<const Expr*, unsigned> uses;
+        for (const auto& item : plan->items) ++uses[item.expression];
+        std::unordered_map<const Expr*, EvalValue> values;
         for (const auto& item : plan->items) {
             if (!step(item.expression->location)) co_return std::nullopt;
             if (item.whole) {
-                if (!(co_await copy_initializer_value_async(*value, item))) co_return std::nullopt;
+                if (uses[item.expression] == 1) {
+                    if (!(co_await copy_initializer_value_async(*value, item))) co_return std::nullopt;
+                    continue;
+                }
+                auto found = values.find(item.expression);
+                if (found == values.end()) {
+                    auto snapshot = co_await required_object_async(*item.expression, item.type);
+                    if (!snapshot) co_return std::nullopt;
+                    found = values.emplace(item.expression, std::move(*snapshot)).first;
+                }
+                if (!(co_await copy_initializer_value_async(*value, item, object_pointer(found->second))))
+                    co_return std::nullopt;
                 continue;
             }
             auto pointer = object_pointer(*value);
@@ -12374,17 +12424,26 @@ private:
                 if (!nested) co_return std::nullopt;
                 std::copy(nested->object->data.begin(), nested->object->data.end(),
                           value->object->data.begin() + static_cast<std::ptrdiff_t>(item.layout.offset));
-            } else if (!(co_await store_meta_pointer_async(pointer, (co_await this->expression_async(*item.expression)),
-                                           item.expression->location))) co_return std::nullopt;
+            } else {
+                auto found = values.find(item.expression);
+                if (found == values.end()) {
+                    auto evaluated = co_await this->expression_async(*item.expression);
+                    if (!evaluated) co_return std::nullopt;
+                    found = values.emplace(item.expression, std::move(*evaluated)).first;
+                }
+                if (!(co_await store_meta_pointer_async(pointer, found->second,
+                        item.expression->location))) co_return std::nullopt;
+            }
         }
         co_return value;
     }
 
     // Copies the regions of an aggregate value that initializes a part of
     // `object`, before the entries that replace its other parts.
-    EvaluationTask<bool> copy_initializer_value_async(EvalValue& object, const EvaluationInitializerItem& item) {
+    EvaluationTask<bool> copy_initializer_value_async(EvalValue& object, const EvaluationInitializerItem& item,
+                                                      std::optional<EvalValue> prepared = {}) {
         const auto location = item.expression->location;
-        auto source = co_await meta_designator_pointer_async(*item.expression);
+        auto source = prepared ? prepared : co_await meta_designator_pointer_async(*item.expression);
         if (source && !source->meta_pointer) source = co_await constant_pointer_async(*source, location);
         if (!source || !source->meta_pointer || !source->type || source->type->kind != Type::Kind::Pointer) {
             fail(location, "aggregate initializer value is not a translation-time object");
@@ -13154,7 +13213,7 @@ private:
                     pending.push_back(entry.value.get());
                     for (const auto& designator : entry.designators)
                         if (designator.kind != Expr::InitializerDesignator::Kind::Index) return false;
-                        else pending.push_back(designator.index.get());
+                        else for (const auto* bound : designator.bounds()) pending.push_back(bound->get());
                 }
                 break;
             default:
@@ -17474,7 +17533,7 @@ bool source_constant_candidate(const Expr& expression) {
                 work.push_back(entry->value.get());
                 for (auto designator = entry->designators.rbegin(); designator != entry->designators.rend(); ++designator)
                     if (designator->kind == Expr::InitializerDesignator::Kind::Index)
-                        work.push_back(designator->index.get());
+                        { work.push_back(designator->last_index.get()); work.push_back(designator->index.get()); }
             }
             break;
         default: return false;
@@ -17804,7 +17863,7 @@ bool contains_layout_query(const Expr& expression) {
         for (auto entry = node->initializer_entries.rbegin(); entry != node->initializer_entries.rend(); ++entry) {
             pending.push_back(entry->value.get());
             for (auto designator = entry->designators.rbegin(); designator != entry->designators.rend(); ++designator)
-                pending.push_back(designator->index.get());
+                { pending.push_back(designator->last_index.get()); pending.push_back(designator->index.get()); }
         }
         for (auto argument = node->generic_arguments.rbegin(); argument != node->generic_arguments.rend(); ++argument)
             pending.push_back(argument->value.get());
@@ -18051,7 +18110,10 @@ EvaluationTask<bool> rewrite_required_integer_async(std::unique_ptr<Expr>& expre
                               Diagnostics& diagnostics,
                               const TypePtr& destination = {}) {
     Evaluator evaluator(program, diagnostics, caller);
-    const auto value = co_await evaluator.required_integer_async(*expression, destination);
+    GenericExpansionState lexical;
+    if (caller) collect_function_types(*caller, lexical);
+    const auto value = co_await evaluator.required_integer_with_types_async(
+        *expression, lexical.local_types, destination);
     if (!value) {
         evaluator.diagnose(expression->location);
         co_return false;
@@ -18616,11 +18678,13 @@ EvaluationTask<void> rewrite_eval_expr_async(std::unique_ptr<Expr>& expression,
     if (expression->kind == Expr::Kind::AggregateInitializer) {
         for (auto& entry : expression->initializer_entries) {
             for (auto& designator : entry.designators) {
-                if (designator.index) {
-                    (void)(co_await rewrite_required_integer_async(
-                        designator.index, caller, program, diagnostics,
-                        builtin_type(BuiltinType::Uptr)));
-                    if (stopped()) co_return;
+                for (auto* bound : designator.bounds()) {
+                    if (*bound) {
+                        (void)(co_await rewrite_required_integer_async(
+                            *bound, caller, program, diagnostics,
+                            builtin_type(BuiltinType::Uptr)));
+                        if (stopped()) co_return;
+                    }
                 }
             }
             co_await rewrite_eval_expr_async(entry.value, caller, program, diagnostics,
@@ -18830,7 +18894,7 @@ void infer_initializer_array_bound(TypePtr& type, const Expr* initializer,
             entry.designators.front().kind ==
                 Expr::InitializerDesignator::Kind::Index &&
             entry.designators.front().index) {
-            const Expr* index = entry.designators.front().index.get();
+            const Expr* index = entry.designators.front().final_index();
             while (index->kind == Expr::Kind::Parenthesized && index->left) {
                 index = index->left.get();
             }
@@ -18941,10 +19005,11 @@ EvaluationTask<void> fold_static_initializer_async(Expr& initializer, TypePtr ty
         std::size_t selected = cursor;
         if (first && first->kind ==
                          Expr::InitializerDesignator::Kind::Index &&
-            first->index && first->index->evaluated_integer &&
-            first->index->evaluated_integer->value.high == 0) {
+            first->final_index() &&
+            first->final_index()->evaluated_integer &&
+            first->final_index()->evaluated_integer->value.high == 0) {
             selected = static_cast<std::size_t>(
-                first->index->evaluated_integer->value.low);
+                first->final_index()->evaluated_integer->value.low);
         } else if (first && first->kind ==
                                 Expr::InitializerDesignator::Kind::Member &&
                    type->kind == Type::Kind::Record) {
@@ -19139,7 +19204,8 @@ void visit_source_expressions(const Expr* root, Visitor&& visitor) {
         }
         for (const auto& entry : expression->initializer_entries) {
             pending.push_back(entry.value.get());
-            for (const auto& designator : entry.designators) pending.push_back(designator.index.get());
+            for (const auto& designator : entry.designators)
+                for (const auto* bound : designator.bounds()) pending.push_back(bound->get());
         }
         for (const auto& argument : expression->arguments) pending.push_back(argument.get());
         pending.push_back(expression->third.get());
@@ -20336,7 +20402,7 @@ EvaluationTask<bool> expand_evaluation_impl_async(Program& program, Diagnostics&
                     pending.push_back({entry->value.get(), false});
                     for (auto designator = entry->designators.rbegin();
                          designator != entry->designators.rend(); ++designator)
-                        pending.push_back({designator->index.get(), false});
+                        { pending.push_back({designator->last_index.get(), false}); pending.push_back({designator->index.get(), false}); }
                 }
                 for (auto argument = expression->arguments.rbegin();
                      argument != expression->arguments.rend(); ++argument)
@@ -20917,7 +20983,7 @@ private:
             std::size_t cursor{};
             for (auto& entry : expression->initializer_entries) {
                 for (auto& designator : entry.designators) {
-                    rewrite(designator.index);
+                    for (auto* bound : designator.bounds()) rewrite(*bound);
                 }
                 // A base has the list's own type, as a u8 array's leading string does.
                 if (entry.base || (&entry == &expression->initializer_entries.front() &&
@@ -20931,10 +20997,10 @@ private:
                 std::size_t selected = cursor;
                 if (first && first->kind ==
                                  Expr::InitializerDesignator::Kind::Index &&
-                    first->index && first->index->evaluated_integer &&
-                    first->index->evaluated_integer->value.high == 0) {
+                    first->final_index() && first->final_index()->evaluated_integer &&
+                    first->final_index()->evaluated_integer->value.high == 0) {
                     selected = static_cast<std::size_t>(
-                        first->index->evaluated_integer->value.low);
+                        first->final_index()->evaluated_integer->value.low);
                 } else if (first && first->kind ==
                                         Expr::InitializerDesignator::Kind::Member &&
                            destination &&
@@ -21155,9 +21221,9 @@ private:
                 auto& entry = expression->initializer_entries[at];
                 const auto* first = entry.designators.empty() ? nullptr : &entry.designators.front();
                 std::size_t selected = cursor;
-                if (first && first->kind == Expr::InitializerDesignator::Kind::Index && first->index &&
-                    first->index->evaluated_integer && first->index->evaluated_integer->value.high == 0)
-                    selected = static_cast<std::size_t>(first->index->evaluated_integer->value.low);
+                if (first && first->kind == Expr::InitializerDesignator::Kind::Index && first->final_index() &&
+                    first->final_index()->evaluated_integer && first->final_index()->evaluated_integer->value.high == 0)
+                    selected = static_cast<std::size_t>(first->final_index()->evaluated_integer->value.low);
                 else if (first && first->kind == Expr::InitializerDesignator::Kind::Member &&
                          destination && destination->kind == Type::Kind::Record)
                     if (const auto record = program_.record_definition(destination->nominal_key()))
@@ -21167,7 +21233,8 @@ private:
                 cursor = selected + 1;
                 for (std::size_t index = first ? 1 : 0; child && index < entry.designators.size(); ++index)
                     child = initializer_child_type(program_, child, &entry.designators[index], 0);
-                for (auto& designator : entry.designators) rewrite(designator.index);
+                for (auto& designator : entry.designators)
+                    for (auto* bound : designator.bounds()) rewrite(*bound);
                 // A literal whose part a later entry replaces stays a value.
                 const auto* literal = entry.value.get();
                 while (literal && literal->kind == Expr::Kind::Parenthesized) literal = literal->left.get();
@@ -21639,7 +21706,8 @@ void discard_unreferenced_invocation_specializations(Program& program) {
             for (const auto& argument : expression->arguments) pending.push_back(argument.get());
             for (const auto& entry : expression->initializer_entries) {
                 pending.push_back(entry.value.get());
-                for (const auto& designator : entry.designators) pending.push_back(designator.index.get());
+                for (const auto& designator : entry.designators)
+                    for (const auto* bound : designator.bounds()) pending.push_back(bound->get());
             }
         }
     };

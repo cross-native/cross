@@ -18,6 +18,7 @@ struct TargetInfo;
 namespace initializer {
 
 struct Item {
+    // Repeated expression identities denote one evaluation, shared by ranges.
     const Expr* expression{};
     hir::TypeId type;
     std::uint64_t offset{};

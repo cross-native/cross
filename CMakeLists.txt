@@ -1182,6 +1182,53 @@ if(BUILD_TESTING)
     add_test(NAME cross_procedural_tokens COMMAND $<TARGET_FILE:cross_procedural_tokens_test>)
     set_tests_properties(cross_procedural_tokens PROPERTIES
         LABELS "check.unit;arch.independent;feature.procedural;feature.tokens")
+    foreach(config x86_64 mips_big mips_little aarch64)
+        set(gap_flags)
+        set(gap_endian little)
+        if(config STREQUAL "x86_64")
+            set(gap_arch x86_64)
+            set(gap_target x86_64-unknown-linux-gnu)
+        elseif(config STREQUAL "aarch64")
+            set(gap_arch aarch64)
+            set(gap_target aarch64-none-elf)
+        else()
+            set(gap_arch mips)
+            set(gap_flags -mabi=o32 -march=vr4300)
+            if(config STREQUAL "mips_big")
+                set(gap_target mips-unknown-elf)
+                set(gap_endian big)
+            else()
+                set(gap_target mipsel-unknown-elf)
+            endif()
+        endif()
+        foreach(feature declaration_gaps range_designators)
+            add_test(NAME cross_${feature}_${config} COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DTARGET=${gap_target} "-DFLAGS=${gap_flags}"
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${feature}-${config}
+                -P "${CMAKE_SOURCE_DIR}/test/frontend/${feature}.cmake")
+            set_tests_properties(cross_${feature}_${config} PROPERTIES
+                LABELS "check.compile;frontend;diagnostics;arch.${gap_arch};endian.${gap_endian};feature.initializer;feature.declarations")
+        endforeach()
+        foreach(level O0 O2 Os)
+            add_test(NAME cross_range_initializers_${config}_${level} COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>
+                -DHOST_CXX=${CMAKE_CXX_COMPILER} -DARCH=${gap_arch} -DENDIAN=${gap_endian} -DLEVEL=${level}
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/range-initializers-${config}-${level}
+                -P "${CMAKE_SOURCE_DIR}/test/backend/native/range_designators/runtime.cmake")
+            set_tests_properties(cross_range_initializers_${config}_${level} PROPERTIES
+                LABELS "check.runtime;backend.native;arch.${gap_arch};endian.${gap_endian};opt.${level};feature.initializer;feature.function-address"
+                SKIP_REGULAR_EXPRESSION "skipping")
+        endforeach()
+    endforeach()
+    add_test(NAME cross_preprocessor_rescan
+        COMMAND "${CMAKE_COMMAND}"
+                -DCPP=$<TARGET_FILE:cross_cpp>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/frontend/preprocessor_rescan.x
+                -DEXPECTED=${CMAKE_SOURCE_DIR}/test/frontend/preprocessor_rescan.expected
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/preprocessor-rescan.x
+                -P "${CMAKE_SOURCE_DIR}/test/frontend/preprocessor_rescan.cmake")
+    set_tests_properties(cross_preprocessor_rescan PROPERTIES
+        LABELS "check.unit;arch.independent;feature.preprocessor")
     add_executable(cross_embed_identity_test test/frontend/embed_identity_test.cpp)
     target_link_libraries(cross_embed_identity_test PRIVATE cross_frontend)
     cross_component(cross_embed_identity_test)

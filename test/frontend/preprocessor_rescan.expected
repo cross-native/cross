@@ -1,0 +1,22 @@
+argument_recursion: (((((1) << (3)) | ((1) << (0)))) << (6))
+nested_argument: 7
+bare_function: PASS(4)
+nested_bare: PASS(5)
+bare_pair: MIRROR MIRROR(2)
+self_reference: CYCLE(CYCLE(3))
+indirect_reference: NORTH
+replacement_boundary: 11
+raw_suffix: 23
+raw_prefix: 29
+paste_rescan: 17
+empty_left: 17
+empty_right: 17
+empty_both:
+empty_middle: 17
+boundary_tokens: a bc d
+stringify_raw: "TOKEN"
+stringify_spaces: "a + \"b\\\\c\""
+mixed_uses: "TOKEN", 17, 23
+unused_argument: 31
+literal_parameter: "v TOKEN"
+separate_tokens: + +

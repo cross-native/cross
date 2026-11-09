@@ -793,7 +793,8 @@ ContinuationTask<std::optional<AddressValue>> address_value_async(
                 : value->cast_pointee ? value->cast_pointee->kind == Type::Kind::Function
                 : value->address.kind == AddressKind::Function;
             if (!expression.type->pointee ||
-                from_function != (expression.type->pointee->kind == Type::Kind::Function))
+                (!value->integer &&
+                 from_function != (expression.type->pointee->kind == Type::Kind::Function)))
                 co_return std::nullopt;
             value->integer = false;
             value->pointee.reset();
@@ -917,8 +918,7 @@ bool lower_scalar_initializer(Object& result, const hir::Module& module,
         while (written->kind == Expr::Kind::Parenthesized && written->left) written = written->left.get();
         const bool reinterpreted = expected_function && written->kind == Expr::Kind::Cast &&
             result.address->kind == AddressKind::Function;
-        if (!reinterpreted && (expected_function ||
-            result.address->kind == AddressKind::Function)) {
+        if (!reinterpreted && expected_function) {
             const auto actual =
                 hir::call_signature(module, result.address->function, {});
             if (!expected_function ||

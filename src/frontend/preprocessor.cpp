@@ -354,72 +354,152 @@ std::string Preprocessor::expand_includes(const std::filesystem::path& path,
     return output.str();
 }
 
-std::string Preprocessor::substitute(const Macro& macro,
-                                     const std::vector<std::string>& arguments,
-                                     std::unordered_set<std::string>& disabled,
-                                     unsigned depth,
-                                     std::optional<SourceLocation> condition,
-                                     std::optional<SourceLocation> origin) const {
-    std::unordered_map<std::string, std::string> replacements;
-    for (std::size_t i = 0; i < macro.parameters.size(); ++i) {
-        replacements[macro.parameters[i]] = i < arguments.size() ? arguments[i] : std::string{};
-    }
-    if (macro.variadic) {
-        std::string variadic;
-        for (std::size_t i = macro.parameters.size(); i < arguments.size(); ++i) {
-            if (!variadic.empty()) variadic += ", ";
-            variadic += arguments[i];
-        }
-        replacements["$::macro::args"] = std::move(variadic);
-    }
-
-    std::string output;
-    for (std::size_t i = 0; i < macro.replacement.size();) {
-        if (macro.replacement[i] == '#' &&
-            (i + 1 >= macro.replacement.size() || macro.replacement[i + 1] != '#')) {
+std::vector<Preprocessor::Token> Preprocessor::tokenize(std::string_view text) {
+    std::vector<Token> tokens;
+    for (std::size_t i = 0; i < text.size();) {
+        const auto begin = i;
+        const bool space = std::isspace(static_cast<unsigned char>(text[i])) != 0;
+        const bool identifier = identifier_start(text[i]);
+        if (space) {
+            while (i < text.size() && std::isspace(static_cast<unsigned char>(text[i]))) ++i;
+        } else if (text[i] == '"' || text[i] == '\'') {
+            const auto quote = text[i++];
+            while (i < text.size()) {
+                const auto ch = text[i++];
+                if (ch == '\\' && i < text.size()) ++i;
+                else if (ch == quote) break;
+            }
+        } else if (std::isdigit(static_cast<unsigned char>(text[i])) ||
+                   (text[i] == '.' && i + 1 < text.size() &&
+                    std::isdigit(static_cast<unsigned char>(text[i + 1])))) {
             ++i;
-            while (i < macro.replacement.size() &&
-                   std::isspace(static_cast<unsigned char>(macro.replacement[i])) != 0) ++i;
-            const auto begin = i;
-            i = name_end(macro.replacement, i);
-            const auto found = replacements.find(macro.replacement.substr(begin, i - begin));
-            if (found == replacements.end()) {
-                output.push_back('#');
-                output.append(macro.replacement, begin, i - begin);
+            while (i < text.size()) {
+                const auto ch = text[i];
+                if (identifier_continue(ch) || ch == '.' || ch == '\'') ++i;
+                else if ((ch == '+' || ch == '-') &&
+                         (text[i - 1] == 'e' || text[i - 1] == 'E' ||
+                          text[i - 1] == 'p' || text[i - 1] == 'P')) ++i;
+                else break;
+            }
+        } else if (identifier) {
+            i = name_end(text, i);
+        } else {
+            static constexpr std::string_view punctuation[] = {
+                "<<=", ">>=", "...", "##", "++", "--", "->", "&&", "||", "<=", ">=",
+                "==", "!=", "<<", ">>", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "::"
+            };
+            ++i;
+            for (const auto spelling : punctuation)
+                if (text.substr(begin).starts_with(spelling)) {
+                    i = begin + spelling.size();
+                    break;
+                }
+        }
+        tokens.push_back({std::string(text.substr(begin, i - begin)), space, identifier,
+                          {begin, false}, {}});
+    }
+    return tokens;
+}
+
+std::vector<Preprocessor::Token> Preprocessor::substitute(
+    const Macro& macro, const std::vector<std::vector<Token>>& arguments,
+    unsigned depth, std::optional<SourceLocation> condition,
+    std::optional<SourceLocation> origin) const {
+    std::unordered_map<std::string, std::vector<Token>> raw;
+    for (std::size_t i = 0; i < macro.parameters.size(); ++i)
+        raw[macro.parameters[i]] = i < arguments.size() ? arguments[i] : std::vector<Token>{};
+    if (macro.variadic) {
+        auto& variadic = raw["$::macro::args"];
+        for (std::size_t i = macro.parameters.size(); i < arguments.size(); ++i) {
+            if (i != macro.parameters.size()) variadic.push_back({",", false, false, {}, {}});
+            variadic.insert(variadic.end(), arguments[i].begin(), arguments[i].end());
+        }
+    }
+    std::unordered_map<std::string, std::vector<Token>> expanded;
+    const auto replacement = tokenize(macro.replacement);
+    const auto next = [&](std::size_t i) {
+        while (i < replacement.size() && replacement[i].space) ++i;
+        return i;
+    };
+    std::vector<Token> output;
+    for (std::size_t i = 0; i < replacement.size(); ++i) {
+        const auto& token = replacement[i];
+        if (token.text == "#") {
+            const auto parameter = next(i + 1);
+            if (parameter < replacement.size() && raw.contains(replacement[parameter].text)) {
+                std::string spelling = "\"";
+                bool space = false;
+                for (const auto& part : raw.at(replacement[parameter].text)) {
+                    if (part.space) { space = spelling.size() > 1; continue; }
+                    if (space) spelling += ' ';
+                    space = false;
+                    for (const char ch : part.text) {
+                        if (ch == '\\' || ch == '"') spelling += '\\';
+                        spelling += ch;
+                    }
+                }
+                spelling += '"';
+                output.push_back({std::move(spelling), false, false, {}, {}});
+                i = parameter;
                 continue;
             }
-            output.push_back('"');
-            for (const char ch : trim(found->second)) {
-                if (ch == '\\' || ch == '"') output.push_back('\\');
-                output.push_back(ch);
-            }
-            output.push_back('"');
+        }
+        const auto argument = token.identifier ? raw.find(token.text) : raw.end();
+        if (argument == raw.end()) {
+            output.push_back(token);
+            output.back().paste = token.text == "##";
             continue;
         }
-        if (identifier_start(macro.replacement[i])) {
-            const auto begin = i;
-            i = name_end(macro.replacement, i);
-            const auto name = macro.replacement.substr(begin, i - begin);
-            const auto found = replacements.find(name);
-            if (found != replacements.end()) {
-                output += expand_text(found->second, disabled, depth + 1,
-                                      condition, origin);
-            } else {
-                output += name;
-            }
-            continue;
+        auto before = i;
+        while (before && replacement[before - 1].space) --before;
+        const auto after = next(i + 1);
+        const bool paste = (before && replacement[before - 1].text == "##") ||
+                           (after < replacement.size() && replacement[after].text == "##");
+        const auto* value = &argument->second;
+        if (!paste) {
+            auto [cached, inserted] = expanded.try_emplace(token.text);
+            if (inserted)
+                cached->second = expand_tokens(*value, depth + 1, condition, origin);
+            value = &cached->second;
         }
-        if (macro.replacement[i] == '#' && i + 1 < macro.replacement.size() &&
-            macro.replacement[i + 1] == '#') {
-            while (!output.empty() && std::isspace(static_cast<unsigned char>(output.back())) != 0) output.pop_back();
-            i += 2;
-            while (i < macro.replacement.size() &&
-                   std::isspace(static_cast<unsigned char>(macro.replacement[i])) != 0) ++i;
-            continue;
-        }
-        output.push_back(macro.replacement[i++]);
+        if (paste && value->empty()) output.push_back({{}, false, false, {}, {}});
+        else output.insert(output.end(), value->begin(), value->end());
     }
-    return expand_text(output, disabled, depth + 1, condition, origin);
+    // Empty operands are placemarkers; a paste joins only the boundary tokens.
+    for (std::size_t i = 0; i < output.size();) {
+        if (!output[i].paste) { ++i; continue; }
+        auto left = i;
+        while (left && output[left - 1].space) --left;
+        auto right = i + 1;
+        while (right < output.size() && output[right].space) ++right;
+        if (!left || right == output.size()) {
+            if (origin) diagnostics_.error(*origin, "## requires two operands");
+            output.erase(output.begin() + static_cast<std::ptrdiff_t>(i));
+            continue;
+        }
+        --left;
+        Token pasted = output[left];
+        if (pasted.text.empty()) pasted = output[right];
+        else if (!output[right].text.empty()) {
+            const auto spelling = pasted.text + output[right].text;
+            auto joined = tokenize(spelling);
+            if (joined.size() != 1) {
+                if (origin) diagnostics_.error(*origin, "## does not form one preprocessing token");
+            }
+            pasted.text = spelling;
+            pasted.identifier = !joined.empty() && joined.front().identifier;
+            std::erase_if(pasted.hidden, [&](const auto& name) {
+                return std::find(output[right].hidden.begin(), output[right].hidden.end(), name) ==
+                       output[right].hidden.end();
+            });
+        }
+        output[left] = std::move(pasted);
+        output.erase(output.begin() + static_cast<std::ptrdiff_t>(left + 1),
+                     output.begin() + static_cast<std::ptrdiff_t>(right + 1));
+        i = left + 1;
+    }
+    std::erase_if(output, [](const auto& token) { return token.text.empty(); });
+    return output;
 }
 
 std::string Preprocessor::evaluate_query(
@@ -586,6 +666,109 @@ std::string Preprocessor::evaluate_query(
     return "0";
 }
 
+std::vector<Preprocessor::Token> Preprocessor::expand_tokens(
+    std::vector<Token> tokens, unsigned depth,
+    std::optional<SourceLocation> condition, std::optional<SourceLocation> origin,
+    std::optional<OpenInvocation>* open_invocation) const {
+    if (depth > 100) return tokens;
+    const auto next = [&](std::size_t i) {
+        while (i < tokens.size() && tokens[i].space) ++i;
+        return i;
+    };
+    for (std::size_t i = 0; i < tokens.size();) {
+        const auto token = tokens[i];
+        if (!token.identifier) { ++i; continue; }
+        const auto& name = token.text;
+        auto end = i + 1;
+        std::vector<Token> replacement;
+        std::vector<std::string> hidden = token.hidden;
+        if (condition && name == "defined") {
+            auto operand = next(end);
+            const bool parenthesized = operand < tokens.size() && tokens[operand].text == "(";
+            if (parenthesized) operand = next(operand + 1);
+            end = next(operand + 1);
+            if (operand >= tokens.size() || !valid_macro_name(tokens[operand].text) ||
+                (parenthesized && (end == tokens.size() || tokens[end].text != ")"))) {
+                diagnostics_.error(*condition, "defined requires a macro name, optionally parenthesized");
+                return tokenize("0");
+            }
+            if (parenthesized) ++end;
+            replacement = tokenize(macros_.contains(tokens[operand].text) ? "1 " : "0 ");
+        } else if (origin && origin->valid() && name == "$::source::file") {
+            std::ostringstream spelling;
+            spelling << std::quoted(mapped_source_path(options_, origin->file->path));
+            replacement = tokenize(spelling.str());
+        } else if (origin && origin->valid() && name == "$::source::line") {
+            replacement = tokenize(std::to_string(origin->line));
+        } else {
+            const auto found = macros_.find(name);
+            if (found == macros_.end() ||
+                std::find(hidden.begin(), hidden.end(), name) != hidden.end()) { ++i; continue; }
+            const auto& macro = found->second;
+            if (!macro.function_like) replacement = tokenize(macro.replacement);
+            else {
+                auto open = next(end);
+                if (open == tokens.size() || tokens[open].text != "(") {
+                    if (open_invocation && open == tokens.size())
+                        *open_invocation = OpenInvocation{name, false};
+                    ++i;
+                    continue;
+                }
+                std::vector<std::vector<Token>> arguments(1);
+                unsigned nesting = 1;
+                for (end = open + 1; end < tokens.size(); ++end) {
+                    const auto& part = tokens[end];
+                    if (part.text == "(") ++nesting;
+                    else if (part.text == ")" && --nesting == 0) break;
+                    if (part.text == "," && nesting == 1) arguments.emplace_back();
+                    else arguments.back().push_back(part);
+                }
+                if (end == tokens.size()) {
+                    if (open_invocation) *open_invocation = OpenInvocation{name, true};
+                    break;
+                }
+                for (auto& argument : arguments) {
+                    while (!argument.empty() && argument.back().space) argument.pop_back();
+                    const auto first = std::find_if(argument.begin(), argument.end(),
+                                                   [](const auto& part) { return !part.space; });
+                    argument.erase(argument.begin(), first);
+                }
+                // Only names suppressed at both ends of an invocation remain
+                // suppressed after substitution. Argument pre-expansion adds no
+                // suppression for the macro being invoked.
+                std::erase_if(hidden, [&](const auto& item) {
+                    return std::find(tokens[end].hidden.begin(), tokens[end].hidden.end(), item) ==
+                           tokens[end].hidden.end();
+                });
+                ++end;
+                if (name.starts_with("$::has_")) {
+                    std::vector<std::string> spellings;
+                    for (auto& argument : arguments) {
+                        std::string spelling;
+                        for (const auto& part : expand_tokens(std::move(argument), depth + 1, condition, origin))
+                            spelling += part.text;
+                        spellings.push_back(std::move(spelling));
+                    }
+                    replacement = tokenize(evaluate_query(name, spellings, origin));
+                } else replacement = substitute(macro, arguments, depth + 1, condition, origin);
+            }
+            hidden.push_back(name);
+        }
+        for (auto& part : replacement) {
+            part.origin = {token.origin.input, true};
+            for (const auto& item : hidden)
+                if (std::find(part.hidden.begin(), part.hidden.end(), item) == part.hidden.end())
+                    part.hidden.push_back(item);
+        }
+        tokens.erase(tokens.begin() + static_cast<std::ptrdiff_t>(i),
+                     tokens.begin() + static_cast<std::ptrdiff_t>(end));
+        tokens.insert(tokens.begin() + static_cast<std::ptrdiff_t>(i),
+                      std::make_move_iterator(replacement.begin()),
+                      std::make_move_iterator(replacement.end()));
+    }
+    return tokens;
+}
+
 std::string Preprocessor::expand_text(std::string_view text,
                                       std::unordered_set<std::string>& disabled,
                                       unsigned depth,
@@ -593,149 +776,26 @@ std::string Preprocessor::expand_text(std::string_view text,
                                       std::optional<SourceLocation> origin,
                                       std::optional<OpenInvocation>* open_invocation,
                                       std::vector<ExpandedOrigin>* origins) const {
-    if (depth > 100) return std::string(text);
+    auto input = tokenize(text);
+    for (auto& token : input) token.hidden.assign(disabled.begin(), disabled.end());
+    const auto tokens = expand_tokens(std::move(input), depth, condition, origin, open_invocation);
     std::string output;
-    // Each iteration appends text copied from `start` or, when `expanded`,
-    // the expansion of the invocation at `start`.
-    std::size_t mark = 0, start = 0;
-    bool expanded = false;
-    const auto track = [&] {
-        if (!origins) return;
-        for (auto at = mark; at < output.size(); ++at)
-            origins->push_back({expanded ? start : start + (at - mark), expanded});
-        mark = output.size();
-    };
-    for (std::size_t i = 0; i < text.size();) {
-        track();
-        start = i;
-        expanded = false;
-        if (text[i] == '"' || text[i] == '\'') {
-            const char quote = text[i];
-            do {
-                const char ch = text[i++];
-                output.push_back(ch);
-                if (ch == '\\' && i < text.size()) output.push_back(text[i++]);
-            } while (i < text.size() && text[i] != quote);
-            if (i < text.size()) output.push_back(text[i++]);
-            continue;
+    const Token* previous{};
+    for (const auto& token : tokens) {
+        // Preserve token boundaries even when expansion removes whitespace.
+        if (previous && !previous->space && !token.space &&
+            (tokenize(previous->text + token.text).size() != 2 ||
+             (previous->text == "/" && (token.text == "*" || token.text == "/")))) {
+            output += ' ';
+            if (origins) origins->push_back(token.origin);
         }
-        if (!identifier_start(text[i])) {
-            output.push_back(text[i++]);
-            continue;
-        }
-        const auto begin = i;
-        i = name_end(text, i);
-        const std::string name(text.substr(begin, i - begin));
-        if (condition && name == "defined") {
-            const auto skip_space = [&] {
-                while (i < text.size() && std::isspace(static_cast<unsigned char>(text[i]))) ++i;
-            };
-            skip_space();
-            const bool parenthesized = i < text.size() && text[i] == '(';
-            if (parenthesized) { ++i; skip_space(); }
-            const auto operand_begin = i;
-            i = name_end(text, i);
-            const auto operand = text.substr(operand_begin, i - operand_begin);
-            skip_space();
-            if (!valid_macro_name(operand) ||
-                (parenthesized && (i == text.size() || text[i] != ')'))) {
-                diagnostics_.error(*condition, "defined requires a macro name, optionally parenthesized");
-                return "0";
-            }
-            if (parenthesized) ++i;
-            output += macros_.contains(std::string(operand)) ? "1 " : "0 ";
-            expanded = true;
-            continue;
-        }
-        if (origin && origin->valid() && name == "$::source::file") {
-            std::ostringstream spelling;
-            spelling << std::quoted(mapped_source_path(options_, origin->file->path));
-            output += spelling.str();
-            expanded = true;
-            continue;
-        }
-        if (origin && origin->valid() && name == "$::source::line") {
-            output += std::to_string(origin->line);
-            expanded = true;
-            continue;
-        }
-        const auto found = macros_.find(name);
-        if (found == macros_.end() || disabled.contains(name)) {
-            output += name;
-            continue;
-        }
-        const auto& macro = found->second;
-        disabled.insert(name);
-        expanded = true;
-        if (!macro.function_like) {
-            output += expand_text(macro.replacement, disabled, depth + 1,
-                                  condition, origin);
-            disabled.erase(name);
-            continue;
-        }
-        auto open = i;
-        while (open < text.size() && std::isspace(static_cast<unsigned char>(text[open])) != 0) ++open;
-        if (open >= text.size() || text[open] != '(') {
-            if (open_invocation && open >= text.size()) *open_invocation = OpenInvocation{name, false};
-            disabled.erase(name);
-            output += name;
-            expanded = false;
-            continue;
-        }
-        std::vector<std::string> arguments;
-        std::string argument;
-        unsigned nesting = 1;
-        char quote = '\0';
-        i = open + 1;
-        while (i < text.size() && nesting != 0) {
-            const char ch = text[i++];
-            if (quote != '\0') {
-                argument.push_back(ch);
-                if (ch == '\\' && i < text.size()) argument.push_back(text[i++]);
-                else if (ch == quote) quote = '\0';
-                continue;
-            }
-            if (ch == '"' || ch == '\'') { quote = ch; argument.push_back(ch); continue; }
-            if (ch == '(') { ++nesting; argument.push_back(ch); continue; }
-            if (ch == ')') {
-                if (--nesting == 0) {
-                    if (!argument.empty() || !arguments.empty() || !macro.parameters.empty()) {
-                        arguments.push_back(trim(argument));
-                    }
-                    break;
-                }
-                argument.push_back(ch);
-                continue;
-            }
-            if (ch == ',' && nesting == 1) {
-                arguments.push_back(trim(argument));
-                argument.clear();
-                continue;
-            }
-            argument.push_back(ch);
-        }
-        if (nesting != 0) {
-            if (open_invocation) *open_invocation = OpenInvocation{name, true};
-            expanded = false;
-            output += name;
-            track();
-            start = open;
-            output.append(text.substr(open, i - open));
-            disabled.erase(name);
-            continue;
-        }
-        if (name.starts_with("$::has_")) {
-            for (auto& query_argument : arguments)
-                query_argument = expand_text(query_argument, disabled,
-                                             depth + 1, condition, origin);
-            output += evaluate_query(name, arguments, origin);
-        } else {
-            output += substitute(macro, arguments, disabled, depth + 1,
-                                 condition, origin);
-        }
-        disabled.erase(name);
+        output += token.text;
+        if (origins)
+            for (std::size_t at = 0; at < token.text.size(); ++at)
+                origins->push_back({token.origin.input + (token.origin.expansion ? 0 : at),
+                                    token.origin.expansion});
+        previous = &token;
     }
-    track();
     return output;
 }
 

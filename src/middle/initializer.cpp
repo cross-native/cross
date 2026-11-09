@@ -645,43 +645,75 @@ private:
                 result_.valid = false;
                 continue;
             }
-            std::optional<Selection> selection;
+            std::vector<Selection> selections;
             if (entry.designators.empty()) {
-                selection = child(type, offset, path, cursor,
-                                  entry.location);
+                if (auto selected = child(type, offset, path, cursor, entry.location))
+                    selections.push_back(std::move(*selected));
             } else {
-                selection = designate(type, offset, path,
-                                      entry.designators.front());
+                selections.push_back({type, offset, path, cursor, std::nullopt, 0});
+                for (const auto& designator : entry.designators) {
+                    std::vector<Selection> next;
+                    for (const auto& parent : selections) {
+                        if (!designator.last_index) {
+                            if (auto selected = designate(parent.type, parent.offset, parent.path, designator))
+                                next.push_back(std::move(*selected));
+                            continue;
+                        }
+                        const auto& array = module_.type(parent.type);
+                        if (array.kind != hir::Type::Kind::Array || !designator.index) {
+                            error(designator.location, "array range designator requires an array destination");
+                            continue;
+                        }
+                        const auto first = index_value(*designator.index);
+                        const auto last = index_value(*designator.last_index);
+                        if (!first || !last) continue;
+                        const auto low = concrete(*first), high = concrete(*last);
+                        if (low && high && *low > *high) {
+                            error(designator.location, "array range designator has reversed bounds");
+                            continue;
+                        }
+                        // Validate both endpoints before expanding the range.
+                        auto begin = child(parent.type, parent.offset, parent.path, *first, designator.location);
+                        auto end = child(parent.type, parent.offset, parent.path, *last, designator.location);
+                        if (!begin || !end) continue;
+                        if (!low || !high) {
+                            // Deferred source validation can still check the selected type.
+                            next.push_back(std::move(*end));
+                            continue;
+                        }
+                        for (auto at = *low; at <= *high; ++at)
+                            if (auto selected = child(parent.type, parent.offset, parent.path,
+                                                      Position{at}, designator.location))
+                                next.push_back(std::move(*selected));
+                    }
+                    selections = std::move(next);
+                }
             }
-            if (!selection) continue;
-            if (exhaustive)
-                if (const auto index = concrete(selection->path[path.size()])) named[*index] = true;
-            cursor = is_union ? Position{std::uint64_t{1}} : next_position(selection->direct_index);
+            if (selections.empty()) continue;
+            const auto direct = selections.back().path[path.size()];
+            cursor = is_union ? Position{std::uint64_t{1}} : next_position(direct);
             const bool first_union_entry = !union_entry;
             union_entry = true;
-            for (std::size_t index = 1;
-                 index < entry.designators.size() && selection; ++index) {
-                selection = designate(selection->type, selection->offset,
-                                      std::move(selection->path),
-                                      entry.designators[index]);
+            for (const auto& selection : selections) {
+                if (exhaustive)
+                    if (const auto index = concrete(selection.path[path.size()])) named[*index] = true;
+                const auto* value = entry.value.get();
+                if (value->kind == Expr::Kind::AggregateInitializer) {
+                    value = unbraced(*value, selection.type);
+                    if (!value) continue;
+                }
+                const bool nested = value == entry.value.get() && value->kind == Expr::Kind::AggregateInitializer;
+                const bool aggregate_value = !nested && aggregate(module_, selection.type);
+                if (first_union_entry) union_whole = aggregate_value;
+                std::uint32_t node{};
+                if (overlaps(destinations, path.size(), selection.path, entry.location, aggregate_value, node))
+                    continue;
+                // A nested list initializes its whole destination, so its own
+                // entries need only be distinct from each other.
+                if (nested) list(*value, selection.type, selection.offset, selection.path);
+                else if (aggregate_value) whole(*value, selection, node, wholes);
+                else item(*value, selection);
             }
-            if (!selection) continue;
-            const auto* value = entry.value.get();
-            if (value->kind == Expr::Kind::AggregateInitializer) {
-                value = unbraced(*value, selection->type);
-                if (!value) continue;
-            }
-            const bool nested = value == entry.value.get() && value->kind == Expr::Kind::AggregateInitializer;
-            const bool aggregate_value = !nested && aggregate(module_, selection->type);
-            if (first_union_entry) union_whole = aggregate_value;
-            std::uint32_t node{};
-            if (overlaps(destinations, path.size(), selection->path, entry.location, aggregate_value, node))
-                continue;
-            // A nested list initializes its whole destination, so its own
-            // entries need only be distinct from each other.
-            if (nested) list(*value, selection->type, selection->offset, selection->path);
-            else if (aggregate_value) whole(*value, *selection, node, wholes);
-            else item(*value, *selection);
         }
         if (!types_only_ && deferred_indices_.empty())
             for (const auto& [index, node] : wholes) {

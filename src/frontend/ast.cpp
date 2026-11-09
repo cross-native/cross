@@ -52,7 +52,7 @@ private:
         }
         for (auto& relocation : node.object_relocations) release.take(relocation.type);
         for (auto& entry : node.initializer_entries) {
-            for (auto& designator : entry.designators) release.take(designator.index);
+            for (auto& designator : entry.designators) { release.take(designator.index); release.take(designator.last_index); }
             release.take(entry.value);
         }
     }

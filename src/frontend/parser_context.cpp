@@ -55,7 +55,8 @@ void type_storage(const TypePtr& root, Add&& add, Name&& name, const bool& over_
             for (const auto& entry : expression->initializer_entries) {
                 add(48); expressions.push_back(entry.value.get());
                 for (const auto& designator : entry.designators) {
-                    add(64); name(designator.member); expressions.push_back(designator.index.get());
+                    add(64); name(designator.member);
+                    for (const auto* bound : designator.bounds()) expressions.push_back(bound->get());
                     if (designator.member_fresh) {
                         add(64); name(designator.member_fresh->prefix); name(designator.member_fresh->source_unit);
                     }
@@ -948,7 +949,8 @@ void Parser::bind_label_references(Statement& root, bool complete_function) {
         for (auto& argument : expression->generic_arguments) expressions.push_back(argument.value.get());
         for (auto& entry : expression->initializer_entries) {
             expressions.push_back(entry.value.get());
-            for (auto& designator : entry.designators) expressions.push_back(designator.index.get());
+            for (auto& designator : entry.designators)
+                for (const auto* bound : designator.bounds()) expressions.push_back(bound->get());
         }
     }
 }

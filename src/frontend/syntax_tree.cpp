@@ -668,7 +668,8 @@ const auto& public_tree_rules() {
         set(P::CompoundLiteral, sequence({terminal("("), reference(P::TypeName), terminal(")"), braced}));
         set(P::InitializerEntry, sequence({repeated(reference(P::Designator)), optional(terminal("=")), reference(P::Initializer)}));
         set(P::Designator, choice({sequence({terminal("."), id}),
-            sequence({terminal("["), reference(P::ConstantExpression), terminal("]")})}));
+            sequence({terminal("["), reference(P::ConstantExpression),
+                optional(sequence({terminal("..."), reference(P::ConstantExpression)})), terminal("]")})}));
         set(P::Expression, reference(P::AssignmentExpression));
         set(P::ConstantExpression, reference(P::ConditionalExpression));
         set(P::AssignmentExpression, sequence({reference(P::ConditionalExpression),

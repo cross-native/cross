@@ -340,8 +340,9 @@ structure stores
 members in declaration order; a union overlays all members at offset zero.
 Members may be objects, arrays, records, or bit-fields, but not functions,
 incomplete objects, or variable-length arrays. A record is complete after its
-closing `}`. A pointer may refer to an incomplete type; an object cannot have
-incomplete type.
+closing `}`. A pointer may refer to an incomplete type. Defining an object or
+accessing its value requires a complete type; a file-scope object forward
+declaration need not have one.
 
 ```x
 struct point {
@@ -383,6 +384,23 @@ initializer of a structure declared `exhaustive` must initialize each member
 other than an unnamed bit-field, by position, by designator, or through a
 base; an embedded member is initialized by an entry for it or for a member
 promoted from it.
+
+An array designator `[first ... last]` selects every element in the inclusive
+range. Both bounds shall be nonnegative translation-time integer constants,
+`first <= last`, and within the array's bound; an omitted outer bound is
+inferred through `last`. A range may occur at any array step of a designator
+chain and combines with member and other array designators. The next
+positional entry follows the last selected outer element. The initializer
+value is evaluated once, including its effects in an automatic initializer,
+and copied to every selected destination. For a brace-list value, each
+explicit value within that list is evaluated once. Overlapping ranges follow
+the same duplicate and overlap rules as other designators.
+
+```x
+u32 weights[8] = { [1 ... 3] = 5, [6] = 9 };
+struct cell { i32 value; };
+struct cell grid[4] = { [0 ... 2].value = 7, [3] = { 11 } };
+```
 
 The first entry of a brace list, without a designator, whose value is not a
 brace list and has the list's own record, union, or array type, qualifiers
@@ -443,7 +461,9 @@ omitted bound is inferred.
 Static-duration initializers must be translation-time values or
 target/object-format relocatable address expressions; a pointer derived from
 an integer translation-time value initializes static storage with its address
-bits, without a relocation. No initializer invokes a hidden initialization
+bits, without a relocation. Conversions of a relocatable address constant
+between a pointer and `uptr`, and back to a pointer, preserve the address
+constant and its relocation. No initializer invokes a hidden initialization
 routine. A static-duration object whose value is all
 zero bits may be placed in storage the loader zeroes; `-fzero-init-in-data`
 places every such object, including a thread-local one, with the initialized
@@ -1645,6 +1665,19 @@ stringification with `#`; token pasting with `##`; `#define`, `#undef`,
 `#if`, `#elif`, `#else`, `#endif`, `#ifdef`, `#ifndef`, `defined`, `#error`,
 `#warning`, `#require`, and active pragmas. The special replacement token
 `$::macro::args` denotes the variadic arguments of a variadic macro.
+
+Argument expansion and replacement-list rescanning follow the C rules. Each
+parameter uses its fully expanded argument except under `#` or beside `##`,
+where it uses the argument's original preprocessing tokens. Stringification
+trims surrounding whitespace and replaces each internal whitespace run with
+one space. Empty paste operands are placemarkers; pasting one with a token
+produces that token, and pasting two produces no token. A pasted token is
+rescanned for macro expansion.
+
+The invoked macro remains enabled during argument expansion and is suppressed
+during rescanning of its substituted replacement list. A name suppressed by
+that rescan remains unexpanded if its token is substituted or rescanned later.
+A function-like name without a following `(` is not an invocation.
 
 Compiler-provided file and line macros are `$::source::file` and
 `$::source::line`. No date, time, hosted-environment, or vendor-identity macro
@@ -2935,7 +2968,13 @@ nonlocal transfer performs no automatic copy-out.
 
 Cross separates declaration, definition, and linker visibility. At file or
 namespace scope, an undecorated declaration without an initializer or function
-body is a forward declaration, not a C tentative definition.
+body is a forward declaration, not a C tentative definition. An object forward
+declaration allocates no storage and may name an incomplete record type; taking
+its address does not require completeness, but reading or copying it does.
+Object forwards are linkage-neutral: a definition supplies the linkage, and a
+`static` definition can satisfy forwards in its own source unit. Writing
+`T object;` before `static T object = value;` is therefore valid; writing two
+`static` object declarations defines the object twice.
 
 ```x
 namespace mod {
@@ -4305,7 +4344,8 @@ and call its own resolver explicitly.
 
 ### Named sections
 
-`[[section("name")]]` places a `static`, compilation-group, or `global`
+`[[section("name")]]` places a `static` (including a function-local static),
+compilation-group, or `global`
 object/function definition in the exact object-file section named by the
 nonempty string. Declarations and definitions of one entity must agree.
 
@@ -5052,7 +5092,7 @@ initializer
 initializer_entry
     = { designator } [ "=" ] initializer ;
 designator
-    = "." identifier | "[" constant_expression "]" ;
+    = "." identifier | "[" constant_expression [ "..." constant_expression ] "]" ;
 
 attribute_specifier
     = "[[" attribute { "," attribute } "]]" ;

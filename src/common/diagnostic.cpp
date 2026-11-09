@@ -12,6 +12,8 @@ std::span<const WarningInfo, warning_count> warning_table() {
     static constexpr WarningInfo table[] = {
         {"address-of-packed-member", true,
          "taking the address of a packed member that may be under-aligned"},
+        {"aligned-typedef-size", true,
+         "typedef alignment adds padding beyond its record's size"},
         {"conversion", false,
          "implicit integer conversions that may change a value"},
         {"cpp", true, "#warning directives"},
