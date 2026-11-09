@@ -63,8 +63,8 @@ abi "soft_o32" {
     function_selectable = true;
     argument_register_failure = "partial";
     result_register_failure = "error";
-    stack_layout = "packed";
-    argument_stack_base = 0;
+    stack_layout = "slots";
+    argument_stack_base = 16;
     stack_alignment = 8;
     stack_slot_bytes = 4;
     return_address_bytes = 0;
@@ -80,7 +80,7 @@ abi "soft_o32" {
     bank "integer" {
         class = "integer";
         register_bits = 32;
-        arguments = ["a0", "a1", "a2", "a3", "t4", "t5"];
+        arguments = ["a0", "a1", "a2", "a3"];
         results = ["v0", "v1"];
     }
     rule "scalars" {
