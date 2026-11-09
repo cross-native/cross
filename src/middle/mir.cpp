@@ -16777,11 +16777,9 @@ bool move_loop_invariants(ManagedFunction& function,
                                   return loads.contains(id.value) ||
                                          !rematerializable_invariant(function, id);
                               });
-        // Every register is free for a loop without calls, where a value
-        // that does not fit costs a reload about as dear as what it saves.
         const auto calls = loop_call_abis(function, hir_module, target, loop.blocks);
         auto required = close(roots);
-        if (!budget.modeled() || calls.empty()) {
+        if (!budget.modeled()) {
             roots.insert(roots.end(), optional_roots.begin(), optional_roots.end());
             required = close(roots);
         } else if (!optional_roots.empty()) {
