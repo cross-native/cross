@@ -452,6 +452,13 @@ global u32 weigh(in u32 scale) {
 
 - `$::assume(condition)` and `$::unreachable()` state facts the optimizer may
   use; neither adds a check.
+- `$::return_address()` returns the caller's return address as `uptr`, for
+  the containing machine frame after inlining. `$::stack_address()` returns
+  the current stack pointer as `uptr`, ordered with variable-length array
+  allocation and scope cleanup. Neither forces a frame or frame pointer, and
+  neither executes at translation time. A `naked` function cannot use
+  `return_address`; it can use `stack_address` where its declared registers
+  suffice without managed storage.
 - `$::sqrt`, `$::fabs`, `$::copysign`, `$::fmin`, and `$::fmax` take operands
   of one floating type and return that type: the correctly rounded square
   root, the absolute value and sign transfer, which change only the sign bit,

@@ -1,0 +1,52 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+[[abi("aapcs64"), runtime_only, noinline]]
+static u32 sum_ten(in u32 a, in u32 b, in u32 c, in u32 d, in u32 e,
+                  in u32 f, in u32 g, in u32 h, in u32 i, in u32 j) {
+    return a + b + c + d + e + f + g + h + i + j;
+}
+
+[[always_inline]]
+static u32 fill(in u32 n) {
+    volatile u32 cells[n];
+    cells[0] = 5u32;
+    cells[n - 1u32] = 7u32;
+    return cells[0] + cells[n - 1u32];
+}
+
+[[abi("aapcs64"), runtime_only, noinline]]
+static u32 arrays(in u32 a, in u32 b, in u32 c, in u32 d, in u32 e,
+                  in u32 f, in u32 g, in u32 h, in u32 i, in u32 n) {
+    stack volatile u32 fixed[32];
+    fixed[0] = a;
+    fixed[31] = i;
+    uptr initial = $::stack_address();
+    u32 total = 0u32;
+    for (u32 index = 0u32; index < 3u32; index += 1u32) {
+        [[aligned(64)]] stack volatile u8 bytes[n];
+        if (((uptr)bytes & 63uptr) != 0uptr) return 0u32;
+        uptr outer = $::stack_address();
+        if (outer >= initial) return 0u32;
+        bytes[0] = 11u8;
+        bytes[n - 1u32] = 13u8;
+        {
+            stack volatile u32 words[n];
+            words[0] = 17u32;
+            words[n - 1u32] = 19u32;
+            if ($::stack_address() >= outer) return 0u32;
+            // Outgoing stack arguments remain below both live arrays.
+            if (sum_ten(a, b, c, d, e, f, g, h, i, n) != 45u32 + n) return 0u32;
+            if (fill(n) != 12u32) return 0u32;
+            total += words[0] + words[n - 1u32];
+        }
+        if ($::stack_address() != outer) return 0u32;
+        total += bytes[0] + bytes[n - 1u32];
+    }
+    if ($::stack_address() != initial || fixed[0] != a || fixed[31] != i) return 0u32;
+    return total;
+}
+
+global u32 test_main() {
+    return arrays(1u32, 2u32, 3u32, 4u32, 5u32, 6u32, 7u32, 8u32, 9u32, 267u32) != 180u32;
+}

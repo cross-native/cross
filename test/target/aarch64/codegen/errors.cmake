@@ -81,12 +81,6 @@ unsupported(nofp 1 25 "${prefix} floating-point values without the fp extension"
 }
 ")
 set(FLAGS "")
-unsupported(vla 2 9 "${prefix} variable-length arrays" "global u32 sum(in u32 n) {
-    u32 values[n];
-    values[0] = n;
-    return values[0];
-}
-")
 unsupported(tls 3 12 "${prefix} thread-local objects" "[[thread_local]] static u32 slot = 1u32;
 global u32 read() {
     return slot;

@@ -1116,13 +1116,18 @@ execution with the MMU off. With `-mno-strict-align` (the default), scalar
 and vector accesses may use unaligned loads and stores and require memory
 that permits them.
 
+Variable-length arrays use a stable frame base while their storage adjusts
+`sp`; leaving their scope restores `sp`. The address intrinsics read `x30`
+captured at entry and the current `sp`, respectively. A variable-length
+allocation checks its bound and size and traps on an invalid bound or overflow.
+
 `cc` reports the following with an error at their source location instead:
 `f80` and `f128` values, floating-point values without the `fp` extension
 (`-mno-fp`), vectors without the `simd` extension and vectors other than
 64- and 128-bit ones of two or more integer, `f32`, or `f64` lanes (binary
 operators promote more than four 8- or 16-bit lanes to such vectors),
 `[[naked]]` functions, manual register locations of parameters and results,
-variable-length arrays, atomics wider than 64 bits, thread-local objects, `$::patch`
+atomics wider than 64 bits, thread-local objects, `$::patch`
 values, machine instruction built-ins (`$::_name`), and a `[[musttail]]` call
 that needs stack arguments, passes an argument in a register that the
 caller's ABI preserves, passes or returns a record in memory, or leaves a

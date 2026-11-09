@@ -2383,6 +2383,17 @@ private:
                 "raw-compatible scalar lowering currently requires an integer or pointer value of at most 64 bits in a matching GPR");
             return false;
         }
+        if (source.kind == Expr::Kind::Call && source.left && source.left->kind == Expr::Kind::Name &&
+            (source.left->text == "$::stack_address" || source.left->text == "$::return_address")) {
+            if (!source.arguments.empty() || source.left->text == "$::return_address") {
+                diagnostics_.error(source.location, source.left->text == "$::return_address"
+                    ? "$::return_address requires managed entry state and is not permitted in a naked function"
+                    : "$::stack_address takes no arguments");
+                return false;
+            }
+            const auto* sp = find_register(target_, "rsp");
+            return sp && emit_binary_register("$::_mov", destination, *sp, source.location);
+        }
         if (const auto immediate = integer_literal(source)) {
             return emit_integer_constant(destination, *immediate,
                                          source.location);

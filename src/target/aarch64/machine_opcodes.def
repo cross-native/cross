@@ -11,6 +11,10 @@ X(Phi, "aarch64.phi")
 X(MovImmediate, "aarch64.mov.immediate")
 // The address of a frame slot plus an offset: add from sp.
 X(StackAddress, "aarch64.stack.address")
+X(ReadStackPointer, "aarch64.stack.pointer")
+X(StackSave, "aarch64.stack.save")
+X(StackAllocate, "aarch64.stack.allocate")
+X(StackRestore, "aarch64.stack.restore")
 // Symbol addresses: the page, the low 12 bits added to a page, the GOT
 // page, and the GOT entry; a block address.
 X(Adrp, "aarch64.adrp")

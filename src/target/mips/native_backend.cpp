@@ -3028,6 +3028,15 @@ private:
             }
             return result;
         }
+        if (value.kind == ValueKind::ReturnAddress || value.kind == ValueKind::StackAddress) {
+            auto result = target_instruction(value.kind == ValueKind::ReturnAddress
+                ? Opcode::ReturnAddress : Opcode::ReadStackPointer, value.location);
+            result.defs = {reg(value.id)};
+            result.uses = {machine::Register::physical_register(
+                {value.kind == ValueKind::ReturnAddress ? 31U : 29U}, reg(value.id).mode)};
+            result.has_side_effects = true;
+            return result;
+        }
         if (value.kind == ValueKind::DynamicStackSave ||
             value.kind == ValueKind::DynamicAlloca ||
             value.kind == ValueKind::DynamicStackRestore) {
@@ -13580,7 +13589,8 @@ private:
                                const auto opcode = decode_opcode(value.opcode);
                                return value.kind ==
                                           machine::InstructionKind::Target && !value.parameter_memory &&
-                                      (opcode == Opcode::Parameter ||
+                                      (opcode == Opcode::ReturnAddress ||
+                                       opcode == Opcode::Parameter ||
                                        opcode == Opcode::Fparameter);
                            }) != 0;
             });
@@ -25719,6 +25729,10 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
     if (opcode >= Opcode::AtomicLoad &&
         opcode <= Opcode::AtomicSignalFence) {
         emit_atomic(function, value);
+        return;
+    }
+    if (opcode == Opcode::ReturnAddress || opcode == Opcode::ReadStackPointer) {
+        store_vreg(function, value.defs.front(), opcode == Opcode::ReturnAddress ? "ra" : "sp", value.location);
         return;
     }
     if (opcode == Opcode::StackSave || opcode == Opcode::StackAllocate ||

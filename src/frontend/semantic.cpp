@@ -1617,6 +1617,8 @@ TypePtr translation_intrinsic_type(const Expr& expression, bool procedural, Type
         return expression.arguments.empty() ? TypePtr{} : type_of(*expression.arguments.front());
     case ControlIntrinsic::Assume: case ControlIntrinsic::Unreachable: case ControlIntrinsic::Trap:
         return builtin_type(BuiltinType::Void);
+    case ControlIntrinsic::ReturnAddress: case ControlIntrinsic::StackAddress:
+        return builtin_type(BuiltinType::Uptr);
     case ControlIntrinsic::None: break;
     }
     if (floating_intrinsic(expression) != FloatingIntrinsic::None)
@@ -15882,6 +15884,12 @@ private:
         // Keep recursive tree transforms off the much larger scalar/byte
         // intrinsic frame. The token overload of is_kind has its own handler.
         const auto& name = expression.left->text;
+        if (control_intrinsic(expression) == ControlIntrinsic::ReturnAddress ||
+            control_intrinsic(expression) == ControlIntrinsic::StackAddress) {
+            if (!(co_await validate_control_intrinsic_async(expression))) co_return std::nullopt;
+            fail(expression.location, name + " is not permitted during translation-time evaluation");
+            co_return std::nullopt;
+        }
         if (control_intrinsic(expression) == ControlIntrinsic::Expect) {
             // The expectation is only a frequency hint.
             if (!(co_await validate_control_intrinsic_async(expression))) co_return std::nullopt;

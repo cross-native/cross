@@ -2133,6 +2133,14 @@ private:
             declare_home_staging(instruction, {"rax", "rcx"});
             return instruction;
         }
+        if (value.kind == ValueKind::ReturnAddress || value.kind == ValueKind::StackAddress) {
+            auto instruction = target_instruction(value.kind == ValueKind::ReturnAddress
+                ? Opcode::ReturnAddress : Opcode::ReadStackPointer, value.location);
+            instruction.defs = {reg(value.id)};
+            instruction.has_side_effects = true;
+            append_fixed_clobber(instruction, "rax", machine::i64);
+            return instruction;
+        }
         if (value.kind == ValueKind::DynamicStackSave) {
             auto instruction =
                 target_instruction(Opcode::StackSave, value.location);
@@ -28236,6 +28244,19 @@ private:
             emit_global_address(function, value);
         } else if (value.opcode == Opcode::IndexedAddress) {
             emit_indexed_address(function, value);
+        } else if (value.opcode == Opcode::ReturnAddress || value.opcode == Opcode::ReadStackPointer) {
+            const auto* assigned = assigned_integer_register(function, value.defs.front());
+            const auto destination = assigned ? std::string(assigned->storage_name) : std::string("rax");
+            std::string source = "%rsp";
+            if (value.opcode == Opcode::ReturnAddress) {
+                source = !frame_active_ ? "0(%rsp)" : realigned_dynamic_frame_
+                    ? std::to_string(16) + "(%" + dynamic_frame_anchor_register_ + ")"
+                    : frame_pointer_active_
+                        ? std::to_string(frame_pointer_save_size_) + "(%rbp)"
+                        : std::to_string(entry_delta_) + "(%rsp)";
+            }
+            instruction("movq", source + ", %" + destination);
+            store(function, value.defs.front(), destination);
         } else if (value.opcode == Opcode::StackSave ||
                    value.opcode == Opcode::StackAllocate ||
                    value.opcode == Opcode::StackRestore) {

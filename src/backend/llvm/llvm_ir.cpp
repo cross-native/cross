@@ -560,11 +560,14 @@ private:
         bool trap = false;
         bool va_start = false;
         bool dynamic_stack = false;
+        bool return_address = false;
         for (const auto& function : managed_.functions) {
             for (const auto& value : function.values) {
                 if (value.kind == mir::ValueKind::VariadicState) {
                     va_start = true;
                 }
+                if (value.kind == mir::ValueKind::ReturnAddress) return_address = true;
+                if (value.kind == mir::ValueKind::StackAddress) dynamic_stack = true;
                 if (value.kind == mir::ValueKind::DynamicStackSave ||
                     value.kind == mir::ValueKind::DynamicAlloca ||
                     value.kind == mir::ValueKind::DynamicStackRestore) {
@@ -650,6 +653,7 @@ private:
             module << "declare " << type << " @" << name << '(' << type
                    << (zero_flag ? ", i1" : "") << ")\n";
         }
+        if (return_address) module << "declare ptr @llvm.returnaddress(i32 immarg)\n";
         if (trap) module << "declare void @llvm.trap()\n";
         if (va_start) module << "declare void @llvm.va_start(ptr)\n";
         if (dynamic_stack) {

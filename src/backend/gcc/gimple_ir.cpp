@@ -659,6 +659,8 @@ private:
         case mir::ValueKind::IndexedAddress:
             if (size_index(value.operands.at(1))) return {};
             return {"cross_gimple_size"};
+        case mir::ValueKind::ReturnAddress:
+        case mir::ValueKind::StackAddress:
         case mir::ValueKind::DynamicStackSave:
         case mir::ValueKind::DynamicStackRestore: return {"void *"};
         case mir::ValueKind::DynamicAlloca:
@@ -1111,6 +1113,13 @@ private:
                 value.location,
                 "GCC GIMPLE serialization does not yet model a Cross "
                 "variadic ABI cursor");
+            return;
+        }
+        if (value.kind == ValueKind::ReturnAddress || value.kind == ValueKind::StackAddress) {
+            const auto pointer = temporary(value.id, 0);
+            out_ << "  " << pointer << " = "
+                 << (value.kind == ValueKind::ReturnAddress ? "__builtin_return_address (0)" : "__builtin_stack_save ()")
+                 << ";\n  " << reference(value.id) << " = (" << types_.name(value.type) << ") " << pointer << ";\n";
             return;
         }
         if (value.kind == ValueKind::DynamicStackSave) {

@@ -65,6 +65,8 @@ native::CallPreservation preservation(const native::RegisterFile& file,
 native::CallPreservation function_preservation(const native::RegisterFile& file,
     const Subtarget& subtarget, const CompilerOptions& options, const hir::Function& entity) {
     auto own = preservation(file, subtarget, options, *abi_model(entity.abi));
+    // Frame lowering restores sp; it has no ordinary callee-save home.
+    own.preserved_bits[stack_pointer] = 0;
     for (const auto& name : entity.clobbers) {
         if (auto unit = physical_register(name)) own.preserved_bits[*unit] = 0;
     }

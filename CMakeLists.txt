@@ -4340,7 +4340,7 @@ if(BUILD_TESTING)
     # frames, and call sequences in the assembly; and the diagnostics of
     # what it does not support.
     set(aarch64_codegen ${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen)
-    foreach(runtime_case calls memory control bits noreturn records)
+    foreach(runtime_case calls memory control bits noreturn records vla)
         foreach(runtime_level O0 O2)
             add_test(NAME cross_aarch64_codegen_${runtime_case}_${runtime_level}
                 COMMAND "${CMAKE_COMMAND}"
@@ -5674,6 +5674,44 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/middle/managed_mir.cmake")
     set_tests_properties(cross_managed_mir PROPERTIES
         LABELS "check.compile;arch.x86_64;middle;feature.ir")
+    add_test(NAME cross_frame_addresses_errors
+        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/frame-addresses/errors
+            -P "${CMAKE_SOURCE_DIR}/test/middle/frame_addresses_errors.cmake")
+    set_tests_properties(cross_frame_addresses_errors PROPERTIES
+        LABELS "check.compile;arch.x86_64;arch.mips;feature.intrinsics")
+    foreach(address_arch x86_64 aarch64 o32-be o32-le n64-be x32-be x64-be eabi32-be)
+        if(address_arch STREQUAL "x86_64" OR address_arch STREQUAL "aarch64")
+            set(address_label "arch.${address_arch}")
+        else()
+            set(address_label "arch.mips")
+        endif()
+        foreach(address_level O0 O2 Oz)
+            add_test(NAME cross_frame_addresses_${address_arch}_${address_level}
+                COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/middle/frame_addresses.py"
+                    --cc $<TARGET_FILE:cross_cc> --as $<TARGET_FILE:cross_as> --ld $<TARGET_FILE:cross_ld>
+                    --arch ${address_arch} --level=-${address_level}
+                    --output ${CMAKE_CURRENT_BINARY_DIR}/frame-addresses/${address_arch}-${address_level})
+            set_tests_properties(cross_frame_addresses_${address_arch}_${address_level} PROPERTIES
+                LABELS "check.runtime;${address_label};feature.intrinsics;feature.stack;backend.native")
+        endforeach()
+    endforeach()
+    foreach(address_variant fp spills realigned)
+        if(address_variant STREQUAL "fp")
+            set(address_extra --extra=-fno-omit-frame-pointer)
+        elseif(address_variant STREQUAL "spills")
+            set(address_extra --extra=-fno-register-allocation)
+        else()
+            set(address_extra --extra=-DREALIGNED)
+        endif()
+        add_test(NAME cross_frame_addresses_x86_64_${address_variant}
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/middle/frame_addresses.py"
+                --cc $<TARGET_FILE:cross_cc> --as $<TARGET_FILE:cross_as> --ld $<TARGET_FILE:cross_ld>
+                --arch x86_64 --level=-O2 ${address_extra}
+                --output ${CMAKE_CURRENT_BINARY_DIR}/frame-addresses/x86_64-${address_variant})
+        set_tests_properties(cross_frame_addresses_x86_64_${address_variant} PROPERTIES
+            LABELS "check.runtime;arch.x86_64;feature.intrinsics;feature.stack;backend.native")
+    endforeach()
     add_test(NAME cross_control_intrinsics
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>

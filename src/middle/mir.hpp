@@ -74,6 +74,8 @@ enum class ValueKind {
     Phi,
     LifetimeStart,
     LifetimeEnd,
+    ReturnAddress,
+    StackAddress,
     DynamicStackSave,
     DynamicAlloca,
     DynamicStackRestore,

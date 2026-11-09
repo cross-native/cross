@@ -522,6 +522,10 @@ bool eligible_expression(const Expr& expression) {
             return expression.arguments.size() == 1 &&
                    expression.arguments.front()->kind == Expr::Kind::Name;
         }
+        if (expression.left->text == "$::return_address" ||
+            expression.left->text == "$::stack_address") {
+            return true;
+        }
         if (expression.left->text == "$::expect") {
             return true;
         }
@@ -3881,6 +3885,10 @@ private:
             if (expression.left->text == "$::alignof") {
                 return hir_.builtin(BuiltinType::Uptr);
             }
+            if (expression.left->text == "$::return_address" ||
+                expression.left->text == "$::stack_address") {
+                return hir_.builtin(BuiltinType::Uptr);
+            }
             if (expression.left->text == "$::expect") {
                 return expression.arguments.size() == 2
                            ? infer_type(*expression.arguments.front())
@@ -6564,6 +6572,21 @@ private:
             co_return constant(alignment, *hir_.builtin(BuiltinType::Uptr),
                             expression.location);
         }
+        if (expression.left->text == "$::return_address" ||
+            expression.left->text == "$::stack_address") {
+            if (const auto* reason = control_intrinsic_arity_error(expression)) {
+                diagnostics_.error(expression.location, reason);
+                co_return std::nullopt;
+            }
+            const bool returns = expression.left->text == "$::return_address";
+            if (naked_ && returns) {
+                diagnostics_.error(expression.location,
+                    "$::return_address requires managed entry state and is not permitted in a naked function");
+                co_return std::nullopt;
+            }
+            co_return add_effectful(returns ? ValueKind::ReturnAddress : ValueKind::StackAddress,
+                *hir_.builtin(BuiltinType::Uptr), expression.location);
+        }
         if (expression.left->text == "$::expect") {
             if (expression.arguments.size() != 2) {
                 diagnostics_.error(expression.location,
@@ -8357,6 +8380,8 @@ bool verify_function(const ManagedFunction& function, const hir::Module& hir_mod
             const auto& value = function.values[id.value];
             const bool effectful = value.kind == ValueKind::LifetimeStart ||
                                    value.kind == ValueKind::LifetimeEnd ||
+                                   value.kind == ValueKind::ReturnAddress ||
+                                   value.kind == ValueKind::StackAddress ||
                                    value.kind == ValueKind::DynamicStackSave ||
                                    value.kind == ValueKind::DynamicAlloca ||
                                    value.kind == ValueKind::DynamicStackRestore ||
@@ -8638,6 +8663,10 @@ bool verify_function(const ManagedFunction& function, const hir::Module& hir_mod
                         fail(value.location, "indexed address type mismatch");
                     }
                 }
+            }
+            if (value.kind == ValueKind::ReturnAddress || value.kind == ValueKind::StackAddress) {
+                if (value.type != *hir_module.builtin(BuiltinType::Uptr) || !value.operands.empty())
+                    fail(value.location, "invalid frame-address query");
             }
             if (value.kind == ValueKind::DynamicStackSave ||
                 value.kind == ValueKind::DynamicAlloca ||
@@ -8931,6 +8960,8 @@ bool verify_function(const ManagedFunction& function, const hir::Module& hir_mod
                  value.kind == ValueKind::LabelAddress ||
                  value.kind == ValueKind::SlotAddress ||
                  value.kind == ValueKind::GlobalAddress ||
+                 value.kind == ValueKind::ReturnAddress ||
+                 value.kind == ValueKind::StackAddress ||
                  value.kind == ValueKind::DynamicStackSave ||
                  value.kind == ValueKind::VariadicState ||
                  value.kind == ValueKind::PatchValue) &&

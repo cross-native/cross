@@ -402,6 +402,7 @@ struct FrameInfo {
     // of at function entry; only exits reachable from it run the epilogue.
     std::optional<BlockId> prologue_block;
     bool has_frame_pointer{};
+    bool dynamic_stack{};
     bool elide_incoming_saves{};
     bool finalized{};
 };

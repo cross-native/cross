@@ -67,7 +67,7 @@ public:
                                                   slot.kind != machine::StackSlotKind::IncomingArgument;
                                        });
         function_.frame.elide_incoming_saves =
-            options_.elide_noreturn_saves && options_.unwind_model == UnwindModel::None &&
+            !function_.frame.dynamic_stack && options_.elide_noreturn_saves && options_.unwind_model == UnwindModel::None &&
             !options_.unwind_tables && !options_.asynchronous_unwind_tables &&
             !returns_twice_or_interrupt(entity_) && !selected_.returns;
         if (function_.frame.elide_incoming_saves) {
@@ -80,9 +80,10 @@ public:
         }
         // Without a frame record (-fomit-frame-pointer), a function that
         // calls saves the link register with the registers it preserves.
-        const bool record = !options_.omit_frame_pointer && !function_.frame.elide_incoming_saves &&
-                            (calls || slots || !saves.empty());
-        if (options_.omit_frame_pointer && !function_.frame.elide_incoming_saves && makes_calls(false)) {
+        const bool record = function_.frame.dynamic_stack ||
+            (!options_.omit_frame_pointer && !function_.frame.elide_incoming_saves &&
+             (calls || slots || !saves.empty()));
+        if (!record && !function_.frame.elide_incoming_saves && makes_calls(false)) {
             saves.insert(std::find_if(saves.begin(), saves.end(), [](auto reg) { return reg.id > link_register; }),
                          gpr(link_register, 64));
         }
@@ -134,7 +135,8 @@ public:
                 program.prologue.push_back(transfer(FrameOperation::Save, 0, FrameUpdate::None, group));
             }
             adjust(program.prologue, -static_cast<std::int64_t>(locals));
-            adjust(program.epilogue, locals);
+            if (function_.frame.dynamic_stack) program.epilogue.push_back(copy(sp, fp));
+            else adjust(program.epilogue, locals);
             for (const auto& group : pairs(pieces)) {
                 program.epilogue.push_back(
                     transfer(FrameOperation::Restore, 0, FrameUpdate::None, group));
@@ -206,7 +208,8 @@ private:
     // among them only without a frame record, which saves it otherwise.
     std::vector<Register> saved_registers() const {
         std::vector<Register> result;
-        const auto last = options_.omit_frame_pointer ? frame_pointer : frame_pointer - 1U;
+        const auto last = options_.omit_frame_pointer && !function_.frame.dynamic_stack
+            ? frame_pointer : frame_pointer - 1U;
         for (const auto& slot : function_.stack_slots) {
             if (slot.kind == machine::StackSlotKind::CalleeSave && slot.saved_register &&
                 (slot.saved_register->id <= last ||
@@ -371,7 +374,10 @@ bool mark_frame_accesses(machine::Function& function, const AbiEntry& abi,
     bool far = false;
     for (auto& block : function.blocks) for (auto& instruction : block.instructions) {
         const auto check = [&](const machine::StackSlotOperand& stack, unsigned bytes, bool predicted = false) {
-            const auto offset = static_cast<std::int64_t>(*function.stack_slots[stack.slot.value].frame_offset) + stack.offset;
+            const auto& slot = function.stack_slots[stack.slot.value];
+            const auto offset = static_cast<std::int64_t>(*slot.frame_offset) + stack.offset -
+                (function.frame.dynamic_stack && slot.kind != machine::StackSlotKind::OutgoingArgument
+                    ? function.frame.local_size : 0U);
             const bool near = (offset >= -256 && offset <= 255) ||
                 (offset >= 0 && offset % bytes == 0 && offset / bytes <= 4095);
             if (near) return;

@@ -912,6 +912,14 @@ private:
                  << reference(index) << '\n';
             return;
         }
+        if (value.kind == ValueKind::ReturnAddress || value.kind == ValueKind::StackAddress) {
+            const auto pointer = "%mir.frame.pointer." + std::to_string(value.id.value);
+            out_ << "  " << pointer << " = call ptr @"
+                 << (value.kind == ValueKind::ReturnAddress ? "llvm.returnaddress(i32 0)" : "llvm.stacksave.p0()")
+                 << "\n  " << reference(value.id) << " = ptrtoint ptr " << pointer << " to "
+                 << ir_type(hir_, value.type) << "\n";
+            return;
+        }
         if (value.kind == ValueKind::DynamicStackSave) {
             const auto pointer = "%mir.stack.mark." +
                                  std::to_string(value.id.value);

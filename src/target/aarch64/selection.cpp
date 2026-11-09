@@ -1963,11 +1963,41 @@ private:
         case ValueKind::Splat:
         case ValueKind::ExtractElement:
         case ValueKind::InsertElement: lower_vector(item); return;
+        case ValueKind::ReturnAddress:
+            capture_into(reg(item.id), link_register);
+            return;
+        case ValueKind::StackAddress: {
+            auto read = target(Opcode::ReadStackPointer);
+            read.defs = {reg(item.id)};
+            read.uses = {gpr(stack_pointer, 64)};
+            read.has_side_effects = true;
+            emit(std::move(read));
+            return;
+        }
         case ValueKind::DynamicStackSave:
         case ValueKind::DynamicAlloca:
-        case ValueKind::DynamicStackRestore:
-            unsupported(item.location, "variable-length arrays");
+        case ValueKind::DynamicStackRestore: {
+            auto instruction = target(item.kind == ValueKind::DynamicStackSave ? Opcode::StackSave
+                : item.kind == ValueKind::DynamicAlloca ? Opcode::StackAllocate : Opcode::StackRestore);
+            if (item.kind != ValueKind::DynamicStackRestore) instruction.defs = {reg(item.id)};
+            for (const auto operand : item.operands) {
+                instruction.uses.push_back(reg(operand));
+                instruction.operands.push_back(register_operand(reg(operand)));
+            }
+            instruction.has_side_effects = true;
+            result_.function.frame.dynamic_stack = true;
+            if (item.kind != ValueKind::DynamicStackSave) instruction.clobbers.push_back(gpr(stack_pointer, 64));
+            if (item.kind == ValueKind::DynamicAlloca) {
+                instruction.operands.push_back(immediate_operand(item.integer));
+                instruction.operands.push_back(immediate_operand(item.integer_high));
+                instruction.operands.push_back(immediate_operand(is_signed_integer(hir_, value(item.operands.front()).type)));
+                instruction.clobbers.push_back(gpr(16, 64));
+                instruction.clobbers.push_back(gpr(17, 64));
+                instruction.clobbers.push_back(flags_register());
+            }
+            emit(std::move(instruction));
             return;
+        }
         case ValueKind::Atomic: lower_atomic(item); return;
         case ValueKind::PatchValue: unsupported(item.location, "$::patch values"); return;
         case ValueKind::MachineInstruction:

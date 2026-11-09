@@ -4125,6 +4125,8 @@ Required intrinsics are:
 
 | Intrinsic | Contract |
 | --- | --- |
+| `$::return_address()` | Runtime-only `uptr` address to which the current machine frame returns; the frame is the containing function after inlining, including in leaves, with no frame or frame pointer required. Only level zero exists; there is no frame walk. |
+| `$::stack_address()` | Runtime-only `uptr` value of the stack pointer at this expression, sequenced with variable-length allocations and stack restoration; no frame or frame pointer is required. |
 | `$::expect(value, constant)` | Evaluate `value` once; return its unchanged boolean/integer/enumeration type; use the converted integer constant only as a frequency hint. |
 | `$::assume(condition)` | Type-check but do not evaluate a side-effect-free, non-volatile scalar condition; reaching it false is undefined. |
 | `$::unreachable()` | Emit no required instruction; terminate the block; execution is undefined. |
@@ -4143,6 +4145,15 @@ constraints in untaken branches and unevaluated expressions. In particular,
 `expect`'s integer expectation is checked by required translation-time
 evaluation, independently of optional ordinary-call folding. Context-dependent
 checks in translation-only bodies follow the definition/invocation rule above.
+
+The address intrinsics cannot execute during translation-time evaluation,
+including within `$::eval`. `return_address` yields the address that the
+frame's return goes to as the frame was entered, whatever calls or stack
+adjustments precede the read. A `naked` body has no managed entry state, so
+`return_address` is invalid there. `stack_address` is valid in a `naked` body
+when its result can be read into the body's declared registers without a
+managed temporary, spill, or frame; otherwise it is diagnosed. The existing
+target restrictions on `naked` functions still apply.
 
 An assumption condition may use non-volatile object projections, dereferences,
 address formation and layout queries. Address formation does not read the

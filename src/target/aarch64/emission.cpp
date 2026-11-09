@@ -123,7 +123,7 @@ public:
             if (!emit_function(function)) continue;
             result.functions.push_back(
                 {function.source, out_.str(),
-                 {function.frame.program ? function.frame.program->stack_size : 0U, false}});
+                 {function.frame.program ? function.frame.program->stack_size : 0U, function.frame.dynamic_stack}});
         }
         return result;
     }
@@ -189,7 +189,15 @@ private:
 
     std::int64_t frame_offset(const machine::StackSlotOperand& operand) const {
         const auto& slot = function_->stack_slots[operand.slot.value];
-        return static_cast<std::int64_t>(slot.frame_offset.value_or(0)) + operand.offset;
+        return static_cast<std::int64_t>(slot.frame_offset.value_or(0)) + operand.offset -
+            (function_->frame.dynamic_stack && slot.kind != machine::StackSlotKind::OutgoingArgument
+                ? function_->frame.local_size : 0U);
+    }
+
+    std::string frame_base(const machine::StackSlotOperand& operand) const {
+        return function_->frame.dynamic_stack &&
+            function_->stack_slots[operand.slot.value].kind != machine::StackSlotKind::OutgoingArgument
+                ? "x29" : "sp";
     }
 
     // --- Output ---
@@ -308,7 +316,7 @@ private:
         };
         if (const auto* stack = std::get_if<machine::StackSlotOperand>(&address)) {
             const auto offset = frame_offset(*stack);
-            if (immediate("sp", offset)) return;
+            if (immediate(frame_base(*stack), offset)) return;
             // A far slot: its address in the frame scratch register, which
             // the instruction clobbers.
             const auto scratch = gpr(frame_scratch, 64);
@@ -320,7 +328,7 @@ private:
             }
             const auto base = register_name(frame_scratch, 64);
             const auto low = offset & 0xfff;
-            add_offset(base, "sp", offset - low);
+            add_offset(base, frame_base(*stack), offset - low);
             if (!immediate(base, low)) {
                 add_offset(base, base, low);
                 (void)immediate(base, 0);
@@ -375,7 +383,7 @@ private:
         std::string text;
         if (const auto* stack = std::get_if<machine::StackSlotOperand>(&address)) {
             const auto offset = frame_offset(*stack);
-            text = "[sp" + (offset != 0 ? ", #" + std::to_string(offset) : std::string{}) + "]";
+            text = "[" + frame_base(*stack) + (offset != 0 ? ", #" + std::to_string(offset) : std::string{}) + "]";
         } else if (instruction.operands.size() > first + 2) {
             text = writeback(instruction, wide(register_at(instruction, first)), first);
         } else {
@@ -460,9 +468,50 @@ private:
             }
             return;
         case Opcode::StackAddress:
-            add_offset(def(64), "sp",
+            add_offset(def(64), frame_base(std::get<machine::StackSlotOperand>(instruction.operands[0])),
                        frame_offset(std::get<machine::StackSlotOperand>(instruction.operands[0])));
             return;
+        case Opcode::ReadStackPointer:
+        case Opcode::StackSave:
+            line("mov " + def(64) + ", sp");
+            return;
+        case Opcode::StackRestore:
+            line("mov sp, " + operand(0, 64));
+            return;
+        case Opcode::StackAllocate: {
+            const auto trap = ".Lcross.a64." + stem_ + ".vla.trap." + std::to_string(emitted_instructions_);
+            const auto done = trap + ".done";
+            const auto bound = register_at(instruction, 0);
+            const bool sign = immediate_at(instruction, 3) != 0;
+            if (bound.mode.bits <= 32) line(std::string(sign ? "sxtw x16, " : "mov w16, ") + narrow(bound));
+            else line("mov x16, " + wide(bound));
+            line("cmp x16, #0");
+            line(std::string(sign ? "b.le " : "b.eq ") + trap);
+            for (const auto& text : materialize("x17", immediate_at(instruction, 1), 64)) line(text);
+            line("umulh " + def(64) + ", x16, x17");
+            line("cbnz " + def(64) + ", " + trap);
+            line("mul x16, x16, x17");
+            line("mov x17, sp");
+            line("cmp x17, x16");
+            line("b.lo " + trap);
+            line("sub x16, x17, x16");
+            const auto alignment = std::max<std::uint64_t>(16, immediate_at(instruction, 2));
+            line("and x16, x16, #" + hex(~(alignment - 1U)));
+            const auto outgoing = function_->frame.outgoing_argument_size;
+            if (outgoing != 0) {
+                for (const auto& text : materialize("x17", (outgoing + 15U) & ~15U, 64)) line(text);
+                line("cmp x16, x17");
+                line("b.lo " + trap);
+                line("sub x17, x16, x17");
+                line("mov sp, x17");
+            } else line("mov sp, x16");
+            line("mov " + def(64) + ", x16");
+            line("b " + done);
+            out_ << trap << ":\n";
+            line("brk #0");
+            out_ << done << ":\n";
+            return;
+        }
         case Opcode::Adrp:
             line("adrp " + def(64) + ", " +
                  symbol(std::get<machine::SymbolOperand>(instruction.operands[0])));
@@ -1266,12 +1315,13 @@ private:
     // Frame slots that hold source objects for all of the body.
     void describe_homes(const machine::Function& function) {
         if (!debug_->variables() || !function.frame.program) return;
-        const auto base = dwarf_register(stack_pointer);
-        if (cfi_) debug_->frame_base(base, function.frame.program->stack_size);
+        const auto base = dwarf_register(function.frame.dynamic_stack ? frame_pointer : stack_pointer);
+        const auto offset = function.frame.dynamic_stack ? function.frame.local_size : 0U;
+        if (cfi_) debug_->frame_base(base, function.frame.program->stack_size - offset);
         for (std::uint32_t index = 0; index < function.stack_slots.size(); ++index) {
             const auto& slot = function.stack_slots[index];
             if (slot.kind == machine::StackSlotKind::Local && !slot.elided && slot.frame_offset) {
-                debug_->slot_home(index, slot.name, base, *slot.frame_offset);
+                debug_->slot_home(index, slot.name, base, *slot.frame_offset - static_cast<std::int64_t>(offset));
             }
         }
     }

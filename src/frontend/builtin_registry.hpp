@@ -21,6 +21,8 @@ struct CoreBuiltinEntry {
 inline std::span<const CoreBuiltinEntry> core_expression_builtins() {
     using K = CoreBuiltinKind;
     static constexpr CoreBuiltinEntry entries[] = {
+        {"$::return_address", K::Intrinsic, "runtime frame query"},
+        {"$::stack_address", K::Intrinsic, "runtime stack query"},
         {"$::expect", K::Intrinsic, "intrinsic"},
         {"$::assume", K::Intrinsic, "intrinsic"},
         {"$::unreachable", K::Intrinsic, "intrinsic"},

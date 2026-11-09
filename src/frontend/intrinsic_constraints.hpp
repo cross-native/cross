@@ -86,12 +86,14 @@ inline TypePtr atomic_value_type(const TypePtr& type) {
     return value;
 }
 
-enum class ControlIntrinsic { None, Expect, Assume, Unreachable, Trap };
+enum class ControlIntrinsic { None, Expect, Assume, Unreachable, Trap, ReturnAddress, StackAddress };
 
 inline ControlIntrinsic control_intrinsic(const Expr& expression) {
     if (expression.kind != Expr::Kind::Call || !expression.left ||
         expression.left->kind != Expr::Kind::Name) return ControlIntrinsic::None;
     const auto& name = expression.left->text;
+    if (name == "$::return_address") return ControlIntrinsic::ReturnAddress;
+    if (name == "$::stack_address") return ControlIntrinsic::StackAddress;
     if (name == "$::expect") return ControlIntrinsic::Expect;
     if (name == "$::assume") return ControlIntrinsic::Assume;
     if (name == "$::unreachable") return ControlIntrinsic::Unreachable;
@@ -109,6 +111,10 @@ inline const char* control_intrinsic_arity_error(const Expr& expression) {
         return expression.arguments.empty() ? nullptr : "$::unreachable takes no arguments";
     case ControlIntrinsic::Trap:
         return expression.arguments.empty() ? nullptr : "$::trap takes no arguments";
+    case ControlIntrinsic::ReturnAddress:
+        return expression.arguments.empty() ? nullptr : "$::return_address takes no arguments";
+    case ControlIntrinsic::StackAddress:
+        return expression.arguments.empty() ? nullptr : "$::stack_address takes no arguments";
     case ControlIntrinsic::None: return nullptr;
     }
     return nullptr;
