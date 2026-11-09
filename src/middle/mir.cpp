@@ -9726,43 +9726,424 @@ bool has_function_attribute(const hir::Function& function,
     return function.definition && function.definition->attribute(name);
 }
 
-// The callee's size in emitted operations. A conditional branch or a trap
-// counts like any operation, and a call also counts one per argument it
-// passes; parameters, phis, lifetime markers, and void values emit nothing.
-std::size_t inline_cost(const ManagedFunction& function) {
-    std::size_t cost = 0;
-    for (const auto& value : function.values) {
-        if (value.kind != ValueKind::Parameter && value.kind != ValueKind::Phi &&
-            value.kind != ValueKind::VoidValue &&
-            value.kind != ValueKind::LifetimeStart &&
-            value.kind != ValueKind::LifetimeEnd) {
-            ++cost;
-            if (value.kind == ValueKind::Call) cost += value.call_arguments.size();
-        }
+// A constant that a call passes for a parameter, and its value when it is
+// an integer.
+struct KnownArgument {
+    bool constant{};
+    std::optional<UInt128> integer;
+};
+
+// The integers that constants, and the constants a call passes for the
+// parameters, decide through casts and unary and binary operations.
+class IntegerFolder {
+public:
+    IntegerFolder(const ManagedFunction& function, const hir::Module& hir_module,
+                  std::span<const KnownArgument> arguments = {})
+        : function_(function), hir_module_(hir_module), arguments_(arguments) {}
+
+    // The constant a parameter receives, if any.
+    [[nodiscard]] const KnownArgument* argument(const ManagedValue& value) const {
+        return value.kind == ValueKind::Parameter && value.parameter_index < arguments_.size()
+                   ? &arguments_[value.parameter_index] : nullptr;
     }
-    for (const auto& block : function.blocks) {
-        if (block.terminator.kind == TerminatorKind::ConditionalBranch ||
-            block.terminator.kind == TerminatorKind::Trap) {
-            ++cost;
+
+    std::optional<UInt128> operator()(ValueId id) {
+        if (const auto found = folded_.find(id.value); found != folded_.end())
+            return found->second;
+        const auto& value = function_.values[id.value];
+        const auto bits = type_bits(hir_module_, value.type);
+        std::optional<UInt128> result;
+        if (value.kind == ValueKind::ConstantInteger && bits) {
+            result = mask_to(UInt128{value.integer, value.integer_high}, bits);
+        } else if (const auto* passed = argument(value)) {
+            result = passed->integer;
+        } else if (value.kind == ValueKind::Cast || value.kind == ValueKind::Unary) {
+            const auto source = value.operands.front();
+            if (const auto operand = (*this)(source)) {
+                if (value.kind == ValueKind::Cast)
+                    result = fold_integer_cast(
+                        value.cast, *operand,
+                        type_bits(hir_module_, function_.values[source.value].type), bits);
+                else if (value.unary == UnaryOperation::Negate)
+                    result = mask_to(negate(*operand), bits);
+                else if (value.unary == UnaryOperation::BitNot)
+                    result = mask_to(bit_not(*operand), bits);
+                else
+                    result = UInt128{*operand == UInt128{} ? 1U : 0U};
+            }
+        } else if (value.kind == ValueKind::Binary) {
+            const auto left = (*this)(value.operands[0]);
+            const auto right = left ? (*this)(value.operands[1]) : std::nullopt;
+            if (right)
+                result = fold_integer_binary(
+                    value.binary, *left, *right,
+                    type_bits(hir_module_, function_.values[value.operands[0].value].type));
         }
+        folded_.emplace(id.value, result);
+        return result;
     }
-    return cost;
+
+private:
+    const ManagedFunction& function_;
+    const hir::Module& hir_module_;
+    std::span<const KnownArgument> arguments_;
+    std::unordered_map<std::uint32_t, std::optional<UInt128>> folded_;
+};
+
+std::vector<KnownArgument> known_arguments(const ManagedFunction& caller,
+                                           const ManagedValue& call,
+                                           const hir::Module& hir_module) {
+    IntegerFolder fold(caller, hir_module);
+    std::vector<KnownArgument> known(call.call_arguments.size());
+    for (std::size_t index = 0; index < known.size(); ++index) {
+        const auto& argument = call.call_arguments[index];
+        if (!argument.value) continue;
+        known[index].integer = fold(*argument.value);
+        known[index].constant = known[index].integer.has_value() ||
+            caller.values[argument.value->value].kind == ValueKind::ConstantFloating;
+    }
+    return known;
 }
 
-// The operations that inlining `callee` adds at `call`: its cost without the
-// loads and stores of scalar cells whose address it does not take, which
-// become values, less the call's own cost.
-std::ptrdiff_t inline_growth(const ManagedFunction& callee, const ManagedValue& call,
-                             const hir::Module& hir_module) {
-    auto size = static_cast<std::ptrdiff_t>(inline_cost(callee));
-    for (const auto& value : callee.values) {
-        if ((value.kind != ValueKind::Load && value.kind != ValueKind::Store) || !value.slot)
-            continue;
-        const auto& slot = callee.slots[value.slot->value];
-        if (!slot.address_taken && !slot.is_volatile && scalar_type(hir_module, slot.type))
-            --size;
+// The instructions that the target emits for `function` once it is inlined
+// with the constant `arguments` and cleaned up. What promotion, folding, and
+// value numbering remove costs nothing: the blocks that branches on
+// constants skip, the loads and stores of promotable cells, operations on
+// constants, reinterpretations within a register bank, truncations,
+// extensions of loaded values, a boolean compared with zero, and frame
+// addresses and constant offsets that every use folds into an access. An
+// integer constant costs the instructions of its materialization beyond the
+// one that an immediate operand absorbs, a floating constant all of them,
+// and each distinct constant or symbol address counts once. Memory
+// accesses, multiplications, divisions, and indexed addresses cost what the
+// target's cost model gives them, a call one more per argument it passes,
+// and a conditional branch or a trap one.
+std::size_t inline_cost(const ManagedFunction& function, const hir::Module& hir_module,
+                        const Subtarget& subtarget, const CompilerOptions& options,
+                        std::span<const KnownArgument> arguments = {}) {
+    const auto& target = subtarget.target();
+    const auto& values = function.values;
+    const UseLists uses(function);
+    IntegerFolder known(function, hir_module, arguments);
+    // Whether a value folds to a constant.
+    std::vector<std::int8_t> folds(values.size(), -1);
+    const std::function<bool(ValueId)> constant = [&](ValueId id) {
+        if (folds[id.value] < 0) {
+            const auto& value = values[id.value];
+            const auto* passed = known.argument(value);
+            folds[id.value] =
+                value.kind == ValueKind::ConstantInteger ||
+                value.kind == ValueKind::ConstantFloating || (passed && passed->constant) ||
+                ((value.kind == ValueKind::Cast || value.kind == ValueKind::Unary ||
+                  value.kind == ValueKind::Binary) &&
+                 !is_effectful_value(value) &&
+                 std::all_of(value.operands.begin(), value.operands.end(), constant));
+        }
+        return folds[id.value] != 0;
+    };
+    // Whether every use of an address folds it into the address of an
+    // access: a load or store through it, or a reinterpretation or constant
+    // offset of it that does.
+    std::vector<std::int8_t> folded_addresses(values.size(), -1);
+    const std::function<bool(ValueId)> address_only = [&](ValueId id) {
+        if (folded_addresses[id.value] < 0) {
+            const auto& list = uses.uses(id);
+            folded_addresses[id.value] =
+                !list.empty() &&
+                std::all_of(list.begin(), list.end(), [&](const ValueUse& use) {
+                    if (use.kind != UseKind::Operand || !use.user) return false;
+                    const auto& user = values[use.user->value];
+                    switch (user.kind) {
+                    case ValueKind::PointerLoad:
+                    case ValueKind::PointerStore: return use.index == 0;
+                    case ValueKind::Cast:
+                        return user.cast == CastOperation::Reinterpret &&
+                               pointer_type(hir_module, user.type) &&
+                               address_only(*use.user);
+                    case ValueKind::IndexedAddress:
+                        return use.index == 0 && constant(user.operands[1]) &&
+                               address_only(*use.user);
+                    default: return false;
+                    }
+                });
+        }
+        return folded_addresses[id.value] != 0;
+    };
+    const auto loaded = [&](ValueId id) {
+        const auto& value = values[id.value];
+        return value.kind == ValueKind::PointerLoad || value.kind == ValueKind::GlobalLoad ||
+               value.kind == ValueKind::IndexedLoad ||
+               (value.kind == ValueKind::Load &&
+                !promotable_scalar_slot(function.slots[value.slot->value], hir_module));
+    };
+    const auto boolean = [&](ValueId id) {
+        const auto& type = hir_module.type(values[id.value].type);
+        return type.kind == hir::Type::Kind::Builtin && type.builtin == BuiltinType::Bool;
+    };
+    const auto register_bits = std::max(8U, subtarget.integer_register_bits());
+    // Values that move in register-wide units, such as records, cost a load
+    // or store per unit.
+    const auto memory = [&](hir::TypeId type, unsigned alignment, bool store) -> std::size_t {
+        const auto bytes = storage_size(hir_module, type, target);
+        if (bytes == 0) return 0;
+        if (bytes <= register_bits / 8U || vector_type(hir_module, type)) {
+            const auto count = subtarget.memory_access_instructions(
+                options, {static_cast<unsigned>(bytes),
+                          alignment ? alignment : access_alignment(hir_module, type, target),
+                          store, vector_type(hir_module, type)});
+            if (count) return count;
+        }
+        return (bytes * 8U + register_bits - 1U) / register_bits;
+    };
+    const auto risc_weight = 100U - std::min(options.risc_cisc_balance, 100U);
+    std::set<std::tuple<ValueKind, unsigned, std::uint64_t, std::uint64_t>> materialized;
+    std::set<std::pair<ValueKind, std::uint32_t>> symbols;
+    const auto cost = [&](ValueId id) -> std::size_t {
+        const auto& value = values[id.value];
+        switch (value.kind) {
+        case ValueKind::Parameter:
+        case ValueKind::Phi:
+        case ValueKind::VoidValue:
+        case ValueKind::VariadicState:
+        case ValueKind::LifetimeStart:
+        case ValueKind::LifetimeEnd: return 0;
+        case ValueKind::ConstantInteger:
+        case ValueKind::ConstantFloating: {
+            const auto bits = type_bits(hir_module, value.type);
+            const bool floating = value.kind == ValueKind::ConstantFloating;
+            const auto instructions = subtarget.integer_constant_materialization_cost(
+                {bits, value.integer, value.integer_high,
+                 !floating && signed_type(hir_module, value.type)});
+            const auto beyond = floating ? instructions : instructions - std::min(instructions, 1U);
+            return beyond && materialized.insert({value.kind, bits, value.integer,
+                                                  value.integer_high}).second
+                       ? beyond : 0;
+        }
+        case ValueKind::GlobalAddress:
+        case ValueKind::FunctionAddress:
+        case ValueKind::LabelAddress: {
+            const auto symbol = value.object ? value.object->value
+                                : value.callee ? value.callee->value
+                                : value.label ? value.label->value : 0U;
+            return symbols.insert({value.kind, symbol}).second ? 1 : 0;
+        }
+        case ValueKind::SlotAddress: return address_only(id) ? 0 : 1;
+        case ValueKind::IndexedAddress: {
+            if (constant(value.operands[1])) return address_only(id) ? 0 : 1;
+            const auto& pointer = hir_module.type(value.type);
+            const auto scale = pointer.pointee
+                ? storage_size(hir_module, *pointer.pointee, target) : 1U;
+            const bool power = std::has_single_bit(scale);
+            // A scaled index adds a shift, or a multiply, and an add, unless
+            // the target's addressing absorbs them.
+            if (!address_only(id)) return scale == 1 ? 1 : 2;
+            const auto extra = target.cost_model.indexed_address
+                ? target.cost_model.indexed_address(subtarget, power ? scale : 1U,
+                                                    static_cast<unsigned>(scale))
+                : ((scale != 1 && power ? 2U : 1U) * risc_weight + 99U) / 100U;
+            return extra + (power ? 0U : 1U);
+        }
+        case ValueKind::Cast: {
+            if (constant(id)) return 0;
+            const auto source = value.operands.front();
+            switch (value.cast) {
+            case CastOperation::Reinterpret:
+                return floating_type(hir_module, value.type) !=
+                       floating_type(hir_module, values[source.value].type);
+            case CastOperation::Truncate: return 0;
+            case CastOperation::SignExtend:
+            case CastOperation::ZeroExtend: return loaded(source) || boolean(source) ? 0 : 1;
+            default: return 1;
+            }
+        }
+        case ValueKind::Unary:
+        case ValueKind::Binary: {
+            if (constant(id)) return 0;
+            const auto operand = value.operands.front();
+            if (value.kind == ValueKind::Binary &&
+                (value.binary == BinaryOperation::Equal ||
+                 value.binary == BinaryOperation::NotEqual) &&
+                ((boolean(operand) && constant(value.operands[1])) ||
+                 (boolean(value.operands[1]) && constant(operand))))
+                return 0;
+            const auto type = values[operand.value].type;
+            const auto bits = type_bits(hir_module, type);
+            std::optional<CostedIntegerOperation> costed;
+            if (value.kind == ValueKind::Binary) {
+                switch (value.binary) {
+                case BinaryOperation::Multiply: costed = CostedIntegerOperation::Multiply; break;
+                case BinaryOperation::UnsignedMultiplyHigh:
+                case BinaryOperation::SignedMultiplyHigh:
+                    costed = CostedIntegerOperation::MultiplyHigh;
+                    break;
+                case BinaryOperation::SignedDivide:
+                case BinaryOperation::UnsignedDivide:
+                case BinaryOperation::SignedRemainder:
+                case BinaryOperation::UnsignedRemainder:
+                    costed = CostedIntegerOperation::Divide;
+                    break;
+                default: break;
+                }
+            }
+            if (!integer_type(hir_module, type) && !pointer_type(hir_module, type)) return 1;
+            if (costed) {
+                return subtarget.integer_operation_instructions(
+                    *costed, {bits, signed_type(hir_module, type)}).value_or(1);
+            }
+            // An integer wider than a register takes one operation per part.
+            return (bits + register_bits - 1U) / register_bits;
+        }
+        case ValueKind::Select:
+        case ValueKind::Splat:
+        case ValueKind::ExtractElement:
+        case ValueKind::InsertElement:
+            return std::all_of(value.operands.begin(), value.operands.end(), constant) ? 0 : 1;
+        case ValueKind::Load:
+            return promotable_scalar_slot(function.slots[value.slot->value], hir_module)
+                       ? 0 : memory(value.type, 0, false);
+        case ValueKind::Store:
+            return promotable_scalar_slot(function.slots[value.slot->value], hir_module)
+                       ? 0 : memory(values[value.operands.back().value].type, 0, true);
+        case ValueKind::PointerLoad:
+        case ValueKind::GlobalLoad:
+        case ValueKind::IndexedLoad:
+            return memory(value.type, value.memory_alignment, false);
+        case ValueKind::PointerStore:
+        case ValueKind::GlobalStore:
+            return memory(values[value.operands.back().value].type, value.memory_alignment,
+                          true);
+        case ValueKind::Call: return 1 + value.call_arguments.size();
+        case ValueKind::Intrinsic:
+            return value.intrinsic == IntrinsicOperation::Expect ||
+                           value.intrinsic == IntrinsicOperation::Assume ||
+                           value.intrinsic == IntrinsicOperation::Unreachable
+                       ? 0 : 1;
+        default: return 1;
+        }
+    };
+    // Scalar replacement keeps a local record in registers when no pointer
+    // holds its address, no access indexes it, and nothing but its loads and
+    // stores names it.
+    const AccessAnalysis accesses(function, hir_module, target);
+    std::vector<bool> replaced(function.slots.size());
+    if (options.tree_sra) {
+        for (const auto& slot : function.slots) {
+            replaced[slot.id.value] =
+                hir_module.type(slot.type).kind == hir::Type::Kind::Record &&
+                !slot.is_volatile && !slot.physical_location && !slot.live_on_return &&
+                !slot.source_parameter && !slot.result && !accesses.addressed(slot.id);
+        }
+        for (const auto& value : values) {
+            if (value.slot && value.kind != ValueKind::SlotAddress &&
+                value.kind != ValueKind::Load && value.kind != ValueKind::Store &&
+                value.kind != ValueKind::LifetimeStart && value.kind != ValueKind::LifetimeEnd)
+                replaced[value.slot->value] = false;
+            const auto access = accesses.access(value);
+            if (access && access->address.base == MemoryAddress::Base::Slot &&
+                access->address.index)
+                replaced[access->address.id] = false;
+        }
     }
-    return size - 1 - static_cast<std::ptrdiff_t>(call.call_arguments.size());
+    // The blocks that remain once branches on constants fold.
+    std::vector<bool> live(function.blocks.size());
+    std::vector<BlockId> pending{function.entry};
+    live[function.entry.value] = true;
+    while (!pending.empty()) {
+        const auto& terminator = function.blocks[pending.back().value].terminator;
+        pending.pop_back();
+        auto successors = std::span<const BlockId>(terminator.successors);
+        if (terminator.kind == TerminatorKind::ConditionalBranch && successors.size() == 2)
+            if (const auto truth = known(*terminator.value))
+                successors = successors.subspan(*truth == UInt128{} ? 1U : 0U, 1);
+        for (const auto successor : successors) {
+            if (live[successor.value]) continue;
+            live[successor.value] = true;
+            pending.push_back(successor);
+        }
+    }
+    std::size_t total = 0;
+    for (const auto& block : function.blocks) {
+        if (!live[block.id.value]) continue;
+        // A load of what an earlier access of its block accessed is
+        // forwarded unless a store that may alias it, or a call or another
+        // effect, comes between. A promotable cell holds one pointer between
+        // two of its stores.
+        std::vector<MemoryAccess> available;
+        std::unordered_map<std::uint32_t, std::uint32_t> cells;
+        std::unordered_map<std::uint32_t, std::uint32_t> same;
+        const auto canonical = [&](std::uint32_t id) {
+            const auto found = same.find(id);
+            return found == same.end() ? id : found->second;
+        };
+        for (const auto id : block.values) {
+            const auto& value = values[id.value];
+            const bool load = value.kind == ValueKind::Load ||
+                              value.kind == ValueKind::PointerLoad ||
+                              value.kind == ValueKind::GlobalLoad ||
+                              value.kind == ValueKind::IndexedLoad;
+            if (value.slot && (value.kind == ValueKind::Load || value.kind == ValueKind::Store) &&
+                promotable_scalar_slot(function.slots[value.slot->value], hir_module)) {
+                const auto cell = value.slot->value;
+                if (value.kind == ValueKind::Store)
+                    cells[cell] = canonical(value.operands.back().value);
+                else
+                    same[id.value] = cells.emplace(cell, id.value).first->second;
+                continue;
+            }
+            auto access = accesses.access(value);
+            if (access && access->address.base == MemoryAddress::Base::Value)
+                access->address.id = canonical(access->address.id);
+            if (access && access->address.base == MemoryAddress::Base::Slot &&
+                replaced[access->address.id])
+                continue;
+            if (load && access) {
+                if (std::find(available.begin(), available.end(), *access) != available.end())
+                    continue;
+                available.push_back(*access);
+            } else if (!load && is_effectful_value(value) &&
+                       value.kind != ValueKind::LifetimeStart &&
+                       value.kind != ValueKind::LifetimeEnd) {
+                if (access) {
+                    std::erase_if(available, [&](const MemoryAccess& earlier) {
+                        return may_alias(earlier, *access);
+                    });
+                    available.push_back(*access);
+                } else {
+                    available.clear();
+                }
+            }
+            total += cost(id);
+        }
+        const auto& terminator = block.terminator;
+        if ((terminator.kind == TerminatorKind::ConditionalBranch && !constant(*terminator.value)) ||
+            terminator.kind == TerminatorKind::Trap ||
+            terminator.kind == TerminatorKind::IndirectBranch)
+            ++total;
+    }
+    return total;
+}
+
+// The instructions that inlining `callee` with cost `cost` adds at `call`
+// in `caller`: its cost less the call's own, one and one per argument, and
+// less the loads and stores through an `out` or `inout` transport that
+// become accesses of a cell of the caller that promotion removes.
+std::ptrdiff_t inline_growth(const ManagedFunction& caller, const ManagedFunction& callee,
+                             const ManagedValue& call, std::size_t cost,
+                             const hir::Module& hir_module) {
+    auto growth = static_cast<std::ptrdiff_t>(cost) - 1 -
+                  static_cast<std::ptrdiff_t>(call.call_arguments.size());
+    for (const auto& block : callee.blocks) {
+        for (const auto id : block.values) {
+            const auto& value = callee.values[id.value];
+            if (value.kind != ValueKind::PointerLoad && value.kind != ValueKind::PointerStore)
+                continue;
+            const auto& address = callee.values[value.operands.front().value];
+            if (address.kind != ValueKind::Parameter) continue;
+            const auto& cell = call.call_arguments[address.parameter_index].cell;
+            if (cell && promotable_scalar_slot(caller.slots[cell->value], hir_module)) --growth;
+        }
+    }
+    return growth;
 }
 
 bool allocates_dynamic_stack(const ManagedFunction& function) {
@@ -10286,6 +10667,7 @@ void compact_effects(ManagedFunction& function) {
 
 void inline_managed_calls(ManagedModule& module,
                           const hir::Module& hir_module,
+                          const Subtarget& subtarget,
                           const CompilerOptions& options,
                           Diagnostics& diagnostics) {
     const auto ordinary_limit =
@@ -10297,7 +10679,7 @@ void inline_managed_calls(ManagedModule& module,
             ? 8U
             : options.optimize_for == OptimizationGoal::Size ? 4U : 2U;
     const auto expansion_limit =
-        std::max<std::size_t>(32, ordinary_limit * expansion_multiplier);
+        std::max<std::size_t>(12, ordinary_limit * expansion_multiplier);
     // Inlined copies of a failing call share its source position.
     std::set<std::pair<std::pair<const SourceFile*, std::size_t>, std::string>>
         reported;
@@ -10374,7 +10756,8 @@ void inline_managed_calls(ManagedModule& module,
                     ++position;
                     continue;
                 }
-                const auto cost = inline_cost(*callee);
+                const auto cost = inline_cost(*callee, hir_module, subtarget, options,
+                                              known_arguments(caller, call, hir_module));
                 const std::size_t hint =
                     entity.definition && entity.definition->inline_hint ? 2 : 1;
                 // Like a frame of its own, an inlined variable-length array
@@ -10386,7 +10769,7 @@ void inline_managed_calls(ManagedModule& module,
                     (cost > ordinary_limit * hint ||
                      expanded_units + cost > expansion_limit ||
                      allocates_dynamic_stack(*callee) ||
-                     (inline_growth(*callee, call, hir_module) >
+                     (inline_growth(caller, *callee, call, cost, hir_module) >
                           outside_limit * static_cast<std::ptrdiff_t>(hint) &&
                       !in_loop(block_index)))) {
                     ++position;
@@ -10402,7 +10785,10 @@ void inline_managed_calls(ManagedModule& module,
                               added.begin(), added.end());
                 changed = true;
                 looped.clear();
-                expanded_units += cost;
+                // Required inlining makes the body that ordinary inlining
+                // starts from, as GCC's early inlining of always_inline
+                // functions does.
+                if (!mandatory) expanded_units += cost;
                 // The inserted body can itself contain profitable calls.
             }
         }
@@ -10449,10 +10835,13 @@ struct InlineSize {
     std::uint64_t stack{};
 };
 
-InlineSize inline_size(const ManagedFunction& function,
-                       const hir::Module& hir_module, const TargetInfo& target) {
-    InlineSize size{inline_cost(function)};
+// A promotable cell takes no frame storage.
+InlineSize inline_size(const ManagedFunction& function, const hir::Module& hir_module,
+                       const Subtarget& subtarget, const CompilerOptions& options) {
+    const auto& target = subtarget.target();
+    InlineSize size{inline_cost(function, hir_module, subtarget, options)};
     for (const auto& slot : function.slots) {
+        if (promotable_scalar_slot(slot, hir_module)) continue;
         const auto alignment = std::max<std::uint64_t>(
             slot.minimum_alignment, storage_alignment(hir_module, slot.type, target));
         size.stack = (size.stack + alignment - 1) / alignment * alignment;
@@ -10463,11 +10852,12 @@ InlineSize inline_size(const ManagedFunction& function,
 
 // GCC's caller_growth_limits: size grows from the largest original body,
 // including the callee; stack grows from the original caller frame chain.
-// MIR slots conservatively include scalar cells and sibling inline frames.
+// MIR slots conservatively include sibling inline frames.
 bool inline_once_growth(const ManagedFunction& caller, const ManagedValue& call,
                         const InlineSize& callee, hir::FunctionId callee_id,
                         const std::vector<InlineSize>& original,
-                        const hir::Module& hir_module, const TargetInfo& target) {
+                        const hir::Module& hir_module, const Subtarget& subtarget,
+                        const CompilerOptions& options) {
     auto largest = original[caller.source.value];
     for (auto site = call.inline_site; site; site = caller.inline_sites[site->value].parent) {
         const auto& frame = original[caller.inline_sites[site->value].callee.value];
@@ -10475,7 +10865,7 @@ bool inline_once_growth(const ManagedFunction& caller, const ManagedValue& call,
         largest.stack = std::max(largest.stack, frame.stack);
     }
     largest.operations = std::max(largest.operations, original[callee_id.value].operations);
-    const auto current = inline_size(caller, hir_module, target);
+    const auto current = inline_size(caller, hir_module, subtarget, options);
     const auto operations = current.operations + callee.operations - 1;
     if (operations >= callee.operations && operations > 2700 &&
         operations > largest.operations * 2) return false;
@@ -10486,7 +10876,7 @@ bool inline_once_growth(const ManagedFunction& caller, const ManagedValue& call,
 
 void inline_single_call_functions(ManagedModule& module, hir::Module& hir_module,
                                   const data::Module& data_module,
-                                  const TargetInfo& target,
+                                  const Subtarget& subtarget, const CompilerOptions& options,
                                   const std::vector<InlineSize>& original) {
     // Remove obsolete ordinary-inline copies before counting sites. Repeat
     // after every substitution: copying a body also copies its outgoing calls.
@@ -10568,8 +10958,8 @@ void inline_single_call_functions(ManagedModule& module, hir::Module& hir_module
                     for (auto site = call.inline_site; site; site = caller.inline_sites[site->value].parent)
                         in_frame |= caller.inline_sites[site->value].callee == *call.callee;
                     if (in_frame || !inline_once_growth(caller, call,
-                            inline_size(*callee, hir_module, target), *call.callee,
-                            original, hir_module, target)) continue;
+                            inline_size(*callee, hir_module, subtarget, options), *call.callee,
+                            original, hir_module, subtarget, options)) continue;
                     std::vector<BlockId> layout;
                     for (const auto& current : caller.blocks) layout.push_back(current.id);
                     const auto site = block.id;
@@ -26253,7 +26643,7 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
     const bool size_goal =
         options.optimize_for == OptimizationGoal::Size ||
         options.optimize_for == OptimizationGoal::MinimumSize;
-    inline_managed_calls(module, hir_module, options, diagnostics);
+    inline_managed_calls(module, hir_module, subtarget, options, diagnostics);
     // Called-once inlining limits a caller's growth by the bodies that
     // ordinary and required inlining left, as GCC measures its growth from
     // the bodies that early inlining leaves.
@@ -26261,13 +26651,13 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
     if (options.inline_functions_called_once && data_module) {
         original.resize(hir_module.functions.size());
         for (const auto& function : module.functions)
-            original[function.source.value] = inline_size(function, hir_module, subtarget.target());
+            original[function.source.value] = inline_size(function, hir_module, subtarget, options);
     }
     // Specialization cleanup has no complete data-reference graph and must
     // leave the function set intact until its ABI plans have been rebuilt.
     if (options.inline_functions_called_once && data_module)
-        inline_single_call_functions(module, hir_module, *data_module,
-                                     subtarget.target(), original);
+        inline_single_call_functions(module, hir_module, *data_module, subtarget, options,
+                                     original);
 
     // Scalar cells are a source-language ownership device, not a mandate for
     // machine stack traffic. Promote eligible cells before the remaining SSA

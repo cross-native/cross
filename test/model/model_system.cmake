@@ -195,7 +195,7 @@ if(NOT option_profile_status EQUAL 0 OR
    NOT option_profile_output MATCHES
        "f.tree-ccp  type: boolean  value: off  origin: profile" OR
    NOT option_profile_output MATCHES
-       "f.inline-limit  type: unsigned\\[0\\.\\.1048576\\]  value: 256  origin: preset" OR
+       "f.inline-limit  type: unsigned\\[0\\.\\.1048576\\]  value: 80  origin: preset" OR
    NOT option_profile_output MATCHES
        "m.arch  type: text  value: haswell  origin: profile" OR
    NOT option_profile_output MATCHES

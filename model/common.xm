@@ -57,7 +57,7 @@ optimization "O0" {
     f.peephole2 = false;
     f.inline-functions = false;
     f.inline-functions-called-once = false;
-    f.inline-limit = 96;
+    f.inline-limit = 36;
     f.omit-frame-pointer = false;
     f.elide-noreturn-saves = false;
     f.shrink-wrap = false;
@@ -100,7 +100,7 @@ optimization "O1" {
     f.tree-dse = true;
     f.inline-functions = true;
     f.inline-functions-called-once = true;
-    f.inline-limit = 32;
+    f.inline-limit = 14;
     f.elide-noreturn-saves = true;
     f.shrink-wrap = true;
     f.align-loops = true;
@@ -120,8 +120,8 @@ optimization "O2" {
     f.peel-times = 16;
     f.thread-jumps-limit = 6;
     f.vector-interleave = 2;
-    f.inline-limit = 96;
-    f.inline-growth-outside-loops = 0;
+    f.inline-limit = 36;
+    f.inline-growth-outside-loops = 8;
     f.ipa-ra = true;
     f.ipa-pure-const = true;
     f.private-abi = true;
@@ -156,8 +156,8 @@ optimization "O3" {
     f.unroll-factor = 4;
     f.peel-limit = 192;
     f.vector-interleave = 4;
-    f.inline-limit = 256;
-    f.inline-growth-outside-loops = 256;
+    f.inline-limit = 80;
+    f.inline-growth-outside-loops = 80;
     f.ipa-cp-clone = true;
     f.tree-early-exit-vectorize = true;
     f.unroll-loops = true;
@@ -169,8 +169,8 @@ optimization "Os" {
     f.thread-jumps-limit = 0;
     f.size-loop-growth = 2;
     f.if-conversion-limit = 5;
-    f.inline-limit = 24;
-    f.inline-growth-outside-loops = 24;
+    f.inline-limit = 10;
+    f.inline-growth-outside-loops = 10;
     f.unroll-loops = false;
     f.peel-loops = false;
     f.if-conversion = false;
@@ -182,7 +182,7 @@ optimization "Oz" {
     f.optimize-for = "minimum-size";
     f.size-loop-growth = 0;
     f.if-conversion-limit = 3;
-    f.inline-limit = 8;
+    f.inline-limit = 4;
 }
 
 # Debugging information that -g emits; profiles name one with `debug`.

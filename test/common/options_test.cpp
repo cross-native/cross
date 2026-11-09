@@ -97,7 +97,7 @@ int main() {
                     !o0->div_by_constant &&
                     !o0->expensive_optimizations &&
                     !o0->register_allocation &&
-                    o0->inline_unit_limit == 96,
+                    o0->inline_unit_limit == 36,
                 "O0 does not match its model-defined baseline") &&
          ok;
 
@@ -129,7 +129,8 @@ int main() {
                     o2->ipa_pure_const &&
                     o2->ipa_reference_addressable &&
                     o2->private_abi && !o2->ipa_cp_clone &&
-                    o2->inline_unit_limit == 96 &&
+                    o2->inline_unit_limit == 36 &&
+                    o2->inline_growth_outside_loops == 8 &&
                     o2->ccp_rounds == 2 &&
                     o2->machine_combine && o2->machine_cse &&
                     o2->machine_load_cse && o2->machine_dce &&

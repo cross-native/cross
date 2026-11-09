@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 # A call outside every loop of its caller is inlined only within
-# -finline-growth-outside-loops (0 from -O2, 256 at -O3), and a call in a
-# loop within -finline-limit.
+# -finline-growth-outside-loops (8 at -O2, 80 at -O3), and a call in a loop
+# within -finline-limit.
 
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")

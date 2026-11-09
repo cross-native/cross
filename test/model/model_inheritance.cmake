@@ -166,7 +166,7 @@ run(speedy "--model=${model}" -target mips-unknown-elf -O=speedy
 expect(speedy "${stdout}"
     "\nf[.]unroll-factor  type: [^\n]*  value: 8  origin: preset  "
     "\nf[.]unroll-loops  type: boolean  value: on  origin: preset  "
-    "\nf[.]inline-limit  type: [^\n]*  value: 32  origin: preset  ")
+    "\nf[.]inline-limit  type: [^\n]*  value: 14  origin: preset  ")
 run(agreed "--model=${model}" -target mips-unknown-elf -O=agreed
     --print-options=optimization)
 expect(agreed "${stdout}" "\nf[.]peel-limit  type: [^\n]*  value: 40  origin: preset  ")
@@ -174,7 +174,7 @@ run(tuned "--model=${model}" -target x86_64-unknown-linux-gnu -O=tuned
     --print-options=all)
 expect(tuned "${stdout}"
     "\nm[.]tune  type: text  value: znver3  origin: preset  "
-    "\nf[.]inline-limit  type: [^\n]*  value: 96  origin: preset  ")
+    "\nf[.]inline-limit  type: [^\n]*  value: 36  origin: preset  ")
 run(print-optimizations "--model=${model}" --print-optimizations)
 expect(print-optimizations "${stdout}" "\ntuned  inherits: O2, tuning  targets: x86-64\n")
 execute_process(COMMAND "${CC}" "--model=${model}"

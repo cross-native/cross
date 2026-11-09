@@ -739,13 +739,13 @@ std::span<const OptionDefinition> common_option_definitions() {
         {"f.inline-functions", {}, OptionValueKind::Boolean, false,
          {}, 0, 0, OptionCategory::Optimization, true,
          OptionImplementation::Implemented, "managed-function inlining"},
-        {"f.inline-limit", {}, OptionValueKind::Unsigned, std::uint64_t{96},
+        {"f.inline-limit", {}, OptionValueKind::Unsigned, std::uint64_t{36},
          {}, 0, 1048576, OptionCategory::Optimization, true,
-         OptionImplementation::Implemented, "MIR inline-size budget"},
+         OptionImplementation::Implemented, "estimated instructions of an inlined callee"},
         {"f.inline-growth-outside-loops", {}, OptionValueKind::Unsigned,
          std::uint64_t{1048576}, {}, 0, 1048576, OptionCategory::Optimization, true,
          OptionImplementation::Implemented,
-         "MIR operations inlining may add at a call outside every loop"},
+         "estimated instructions inlining may add at a call outside every loop"},
         {"f.omit-frame-pointer", {}, OptionValueKind::Boolean, false, {}, 0,
          0, OptionCategory::Optimization, true,
          OptionImplementation::Implemented,
@@ -1218,7 +1218,7 @@ bool resolve_registered_options(
         resolved_bool(options, "f.inline") &&
         resolved_bool(options, "f.inline-functions-called-once");
     options.inline_unit_limit = static_cast<unsigned>(
-        resolved_unsigned(options, "f.inline-limit", 96));
+        resolved_unsigned(options, "f.inline-limit", 36));
     options.inline_growth_outside_loops = static_cast<unsigned>(
         resolved_unsigned(options, "f.inline-growth-outside-loops", 1048576));
     options.omit_frame_pointer =

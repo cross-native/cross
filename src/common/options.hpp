@@ -284,7 +284,7 @@ struct CompilerOptions {
     bool ipa_reference_addressable{};
     bool private_abi{};
     bool ipa_cp_clone{};
-    unsigned inline_unit_limit{96};
+    unsigned inline_unit_limit{36};
     unsigned inline_growth_outside_loops{1048576};
     std::optional<DebugInfoOptions> debug_info;
     // In -mdata-bases order.

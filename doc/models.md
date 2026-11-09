@@ -1105,7 +1105,7 @@ and tunes for Zen 3; `-O=O2-tuned` selects it on x86-64:
 optimization "O2-tuned" {
     inherits = "O2";
     targets = ["x86-64"];
-    f.inline-limit = 160;
+    f.inline-limit = 60;
     f.unroll-factor = 4;
     m.tune = "znver3";
 }
