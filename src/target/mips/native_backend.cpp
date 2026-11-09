@@ -1179,6 +1179,22 @@ std::pair<const ValuePiece*, const ValuePiece*> doubleword_words(
     return {low, high};
 }
 
+// A scalarized record may have just one carrier while its layout also has
+// padding that the ABI does not carry. Its operand is already that carrier.
+bool register_record_argument(const hir::Module& module, const machine::Function& function,
+                               const machine::Instruction& call, std::size_t index,
+                               const ArgumentAssignment& assignment) {
+    if (call.call_argument_pieces.empty() || assignment.indirect ||
+        assignment.value.transport != ValueTransport::Direct ||
+        !is_aggregate(module, call.call_argument_types[index]) ||
+        (!call.call_memory_alignments.empty() && call.call_memory_alignments[index] != 0)) return false;
+    const auto operands = machine::call_argument_operands(call, index);
+    const auto* source = std::get_if<machine::RegisterOperand>(&call.operands[operands.first]);
+    return source && (source->value.kind == machine::RegisterKind::Physical
+        ? source->value.id < 32
+        : function.virtual_register_classes[source->value.id] == machine::VirtualRegisterClass::Integer);
+}
+
 // Whether an argument travels in one register that receives the source
 // value unshifted and unconverted, so that one move places it. A word-sized
 // integer is sign-canonical in a 64-bit register, as a sign-extending ABI
@@ -5262,7 +5278,8 @@ private:
                         const auto& assignment = layout.call.arguments[index];
                         const auto operands =
                             machine::call_argument_operands(instruction, index);
-                        if (operands.count > 1) {
+                        if (operands.count > 1 || register_record_argument(
+                                hir_, function, instruction, index, assignment)) {
                             // Each word piece is its own operand: register
                             // pieces join the parallel copy, and stack
                             // pieces store their words.
@@ -5725,7 +5742,8 @@ private:
                                     &instruction.operands[operands.first +
                                                           piece]);
                             if (!operand ||
-                                (operands.count == 1 &&
+                                (operands.count == 1 && !register_record_argument(
+                                     hir_, function, instruction, index, assignment) &&
                                  (is_aggregate(hir_, type) ||
                                   !single_register_argument(
                                       assignment, is_floating(hir_, type),
@@ -21447,7 +21465,7 @@ private:
                 signature->layout.call.arguments[index];
             const auto operands = machine::call_argument_operands(call, index);
             const auto& operand = call.operands[operands.first];
-            if (operands.count > 1) {
+            if (operands.count > 1 || register_record_argument(hir_, function, call, index, assignment)) {
                 // One word per piece: a register piece joins the parallel
                 // copy, a stack piece stores its word.
                 for (std::size_t piece = 0; piece < operands.count; ++piece) {
@@ -21982,7 +22000,7 @@ private:
             if (memory_argument(call, index)) continue;
             const auto& assignment = layout.call.arguments[index];
             const auto operands = machine::call_argument_operands(call, index);
-            if (operands.count > 1) {
+            if (operands.count > 1 || register_record_argument(hir_, function, call, index, assignment)) {
                 for (std::size_t piece = 0; piece < operands.count &&
                                             piece < assignment.pieces.size();
                      ++piece) {

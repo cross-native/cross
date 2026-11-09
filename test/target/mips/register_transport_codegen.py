@@ -52,6 +52,10 @@ for endian, arch in [('big', 'mips'), ('little', 'mipsel')]:
         assert '\tsw\t' in function(fallback, 'send_words')
         custom = compile_source(cpu + '-' + endian + '-model', model_source,
                                 flags + ['--model=' + model])
+        padded = compile_source(cpu + '-' + endian + '-padded', model_source,
+                                 flags + ['-mabi=x32', '--model=' + model])
+        no_memory(function(padded, 'send_padded'))
+        assert '\tdsrl\t' not in function(padded, 'send_padded')
         if cpu == 'vr4300':
             body = function(custom, 'send_packed')
             assert '\tdsrl32\t' in body, body
