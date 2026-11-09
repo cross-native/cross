@@ -19287,6 +19287,15 @@ private:
         pending_site_ = site;
     }
 
+    void emit_successor_delay_instruction(
+        const machine::Function& function, const machine::Instruction& value) {
+        emit_target(function, value);
+        // The target retains its transfer and the padding after its resume
+        // label. The textual fallthrough of an unconditional or annulled
+        // edge does not execute the copied transfer.
+        if (successor_zero_transfer(function, value)) delayed_register_.reset();
+    }
+
     void emit_copy(const machine::Function& function,
                    const machine::Instruction& value) {
         const auto target = value.defs.front();
@@ -22880,6 +22889,28 @@ private:
         }
     }
 
+    // A floating zero is one transfer. Only successor plans may use it:
+    // their resume keeps the target's transfer-to-use hazard padding.
+    bool successor_zero_transfer(const machine::Function& function,
+                                 const machine::Instruction& value) const {
+        if (!options_.schedule_insns2 ||
+            subtarget_.has_feature(Feature::FixR5900) ||
+            value.kind != machine::InstructionKind::Target ||
+            decode_opcode(value.opcode) != Opcode::Fconstant ||
+            value.defs.size() != 1 || !value.uses.empty() ||
+            value.operands.size() != 1 || value.has_side_effects ||
+            value.patch || value.may_load || value.may_store ||
+            !value.clobbers.empty() ||
+            !assigned_fpr(function, value.defs.front()) ||
+            (value.defs.front().mode.bits != 32 &&
+             !subtarget_.has_feature(Feature::Mips3))) {
+            return false;
+        }
+        const auto* immediate =
+            std::get_if<machine::ImmediateOperand>(&value.operands.front());
+        return immediate && immediate->value == 0 && immediate->high == 0;
+    }
+
     // A store that is one instruction: a pointer store, or a global store
     // off a data base's register, of an assigned register that needs no
     // word pair. A delay slot may run it where nothing it would pass reads
@@ -24387,7 +24418,8 @@ private:
                 }
                 if (candidate.kind == machine::InstructionKind::Target &&
                     (single_delay_slot_instruction(function, candidate) ||
-                     slot_store(function, candidate))) {
+                     slot_store(function, candidate) ||
+                     successor_zero_transfer(function, candidate))) {
                     if (split_hilo_start(decode_opcode(candidate.opcode)) &&
                         !prior_branch_clears_hilo &&
                         !hilo_delay_safe(source.id)) {
@@ -24522,6 +24554,8 @@ private:
         // Remove that copy rather than trading one NOP for duplicated code.
         for (auto& [target, entry] : successor_delay_entries_) {
             if (entry.fused_compare || entry.successor.value != target ||
+                successor_zero_transfer(
+                    function, function.blocks[target].instructions[entry.instruction]) ||
                 entry.successor == function.entry ||
                 std::any_of(
                     function.labels.begin(), function.labels.end(),
@@ -27098,7 +27132,7 @@ void AssemblyEmitter::emit_successor_delay_branch(
                     instruction("nop");
                 }
             } else {
-                emit_target(function, candidate);
+                emit_successor_delay_instruction(function, candidate);
             }
             pending_location_ = location;
             pending_site_ = site;
@@ -27289,7 +27323,7 @@ void AssemblyEmitter::emit_terminator(
                         instruction("move", reg_name(copy->target) + "," +
                                                 reg_name(copy->source));
                     } else if (use_taken_delay && taken_candidate) {
-                        emit_target(function, *taken_candidate);
+                        emit_successor_delay_instruction(function, *taken_candidate);
                     } else {
                         emit_delay();
                     }
@@ -27522,7 +27556,7 @@ void AssemblyEmitter::emit_terminator(
             if (likely_slot) branch += 'l';
             instruction(branch, reg_name(condition_gpr) + "," +
                                     taken_delay->resume_label);
-            emit_target(function, *taken_candidate);
+            emit_successor_delay_instruction(function, *taken_candidate);
             if (neither_next) {
                 emit_successor_delay_branch(function, predecessor, no);
             }
@@ -27605,7 +27639,7 @@ void AssemblyEmitter::emit_terminator(
             if (taken_delay && taken_candidate) {
                 instruction("bnezl", reg_name(condition_gpr) + "," +
                                          taken_delay->resume_label);
-                emit_target(function, *taken_candidate);
+                emit_successor_delay_instruction(function, *taken_candidate);
             } else {
                 instruction("bne", reg_name(condition_gpr) + ",$zero," +
                                        branch_label(yes));
@@ -27620,7 +27654,7 @@ void AssemblyEmitter::emit_terminator(
             if (taken_delay && taken_candidate) {
                 instruction("beqzl", reg_name(condition_gpr) + "," +
                                          taken_delay->resume_label);
-                emit_target(function, *taken_candidate);
+                emit_successor_delay_instruction(function, *taken_candidate);
             } else {
                 instruction("beq", reg_name(condition_gpr) + ",$zero," +
                                        branch_label(no));
@@ -27635,7 +27669,7 @@ void AssemblyEmitter::emit_terminator(
             if (taken_delay && taken_candidate) {
                 instruction("bnezl", reg_name(condition_gpr) + "," +
                                          taken_delay->resume_label);
-                emit_target(function, *taken_candidate);
+                emit_successor_delay_instruction(function, *taken_candidate);
             } else {
                 instruction("bne", reg_name(condition_gpr) + ",$zero," +
                                        branch_label(yes));
@@ -27651,7 +27685,7 @@ void AssemblyEmitter::emit_terminator(
             if (taken_delay && taken_candidate) {
                 instruction("beqzl", reg_name(condition_gpr) + "," +
                                          taken_delay->resume_label);
-                emit_target(function, *taken_candidate);
+                emit_successor_delay_instruction(function, *taken_candidate);
             } else {
                 instruction("beq", reg_name(condition_gpr) + ",$zero," +
                                       branch_label(no));
