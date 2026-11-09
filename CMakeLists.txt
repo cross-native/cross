@@ -6811,6 +6811,73 @@ if(BUILD_TESTING)
         set_tests_properties(cross_runtime_load_motion_aarch64_${motion_level} PROPERTIES
             LABELS "check.runtime;arch.aarch64;backend.native;middle;feature.optimization;feature.memory;endian.little;opt.${motion_level}")
     endforeach()
+    # Calls write only what their callees may write (-fipa-modref).
+    foreach(effects_mode O1 O2 O3 Os O2-no-ipa-modref)
+        string(REGEX MATCH "^O[0-9s]" effects_level "${effects_mode}")
+        if(effects_mode MATCHES "^O[0-9s]-no-(.*)$")
+            set(effects_flags "-${effects_level};-fno-${CMAKE_MATCH_1}")
+        else()
+            set(effects_flags "-${effects_mode}")
+        endif()
+        add_test(NAME cross_runtime_call_effects_${effects_mode}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/call_effects.x
+                -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-call-effects-${effects_mode}
+                -DENTRY=test_entry -DEXPECTED=0 "-DCC_FLAGS=${effects_flags};-fno-eval-calls"
+                -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+        set_tests_properties(cross_runtime_call_effects_${effects_mode} PROPERTIES
+            LABELS "check.runtime;arch.x86_64;backend.native;middle;feature.optimization;feature.memory;opt.${effects_level}")
+        add_test(NAME cross_runtime_call_effects_mips_${effects_mode}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/call_effects.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-call-effects-mips-${effects_mode}
+                -DEXPECTED=P "-DCC_FLAGS=${effects_flags};-fno-eval-calls"
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_runtime_call_effects_mips_${effects_mode} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;middle;feature.optimization;feature.memory;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${effects_level}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
+    foreach(effects_endian big little)
+        set(name cross_runtime_call_effects_mips_n64_${effects_endian}_O2)
+        add_test(NAME ${name}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/call_effects.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_n64_entry_start.s
+                -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-call-effects-mips-n64-${effects_endian}
+                -DN64_ENDIAN=${effects_endian}
+                "-DEXTRA_FLAGS=-O2 -fno-eval-calls"
+                -P "${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake")
+        set_tests_properties(${name} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;middle;feature.optimization;feature.memory;isa.mips64;profile.n64;endian.${effects_endian};opt.O2"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
+    foreach(effects_level O2 Os)
+        add_test(NAME cross_runtime_call_effects_aarch64_${effects_level}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DAS=$<TARGET_FILE:cross_as>
+                -DLD=$<TARGET_FILE:cross_ld>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/call_effects.x
+                -DOPT_LEVEL=-${effects_level} "-DFLAGS=-fno-eval-calls -mstrict-align"
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-call-effects-aarch64-${effects_level}
+                -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+        set_tests_properties(cross_runtime_call_effects_aarch64_${effects_level} PROPERTIES
+            LABELS "check.runtime;arch.aarch64;backend.native;middle;feature.optimization;feature.memory;endian.little;opt.${effects_level}")
+    endforeach()
+    add_test(NAME cross_call_effects_codegen
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/call_effects.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/call-effects-codegen
+                -P "${CMAKE_SOURCE_DIR}/test/middle/call_effects_codegen.cmake")
+    set_tests_properties(cross_call_effects_codegen PROPERTIES
+        LABELS "check.compile;arch.x86_64;arch.mips;arch.aarch64;middle;backend.native;feature.optimization;feature.memory;isa.vr4300;profile.n64;opt.O2")
     add_test(NAME cross_load_motion_codegen
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>

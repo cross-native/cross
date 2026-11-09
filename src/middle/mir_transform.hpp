@@ -244,10 +244,12 @@ void remove_effectful_values(ManagedFunction& function,
 
 // Replaces a non-volatile load of a location whose contents are known on
 // every path, from a dominating store or load and no intervening effect
-// that may change it, with that value.
+// that may change it, with that value. With the group's effects, a call
+// changes only what its callee may write.
 [[nodiscard]] bool forward_memory_values(ManagedFunction& function,
                                          const hir::Module& hir_module,
-                                         const TargetInfo& target);
+                                         const TargetInfo& target,
+                                         const GroupEffects* effects = nullptr);
 
 // Removes the non-volatile stores whose bytes later stores of their block
 // write before any operation may read them.
@@ -278,8 +280,9 @@ enum class LoadPlacement : std::uint8_t {
 
 // The non-volatile scalar loads of LOOP whose bytes no operation of the loop
 // may write: no store that may overlap them, lifetime marker of their slot,
-// call, atomic, volatile access, machine instruction, or other effect
-// (calls and the others reach no slot whose address is not taken). A load
+// call that may write them (AccessAnalysis::call_may_write), atomic,
+// volatile access, machine instruction, or other effect (which reach no slot
+// whose address is not taken). A load
 // that may fault qualifies when it runs in the first pass, before a latch
 // or an exit is reached and after no inner loop, call or other effect that
 // may not return, or floating operation that may raise a trap `environment`

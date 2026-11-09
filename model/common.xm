@@ -64,6 +64,7 @@ optimization "O0" {
     f.align-loops = false;
     f.ipa-ra = false;
     f.ipa-pure-const = false;
+    f.ipa-modref = false;
     f.ipa-reference-addressable = false;
     f.private-abi = false;
     f.ipa-cp-clone = false;
@@ -105,6 +106,7 @@ optimization "O1" {
     f.shrink-wrap = true;
     f.align-loops = true;
     f.move-loop-invariants = true;
+    f.ipa-modref = true;
     f.ipa-reference-addressable = true;
     f.optimize-sibling-calls = true;
     f.peephole2 = true;

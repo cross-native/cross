@@ -23,8 +23,9 @@ bool may_alias(const MemoryAccess& left, const MemoryAccess& right) {
         if (x.base != y.base || x.id != y.id) return false;
     } else if (x_identified || y_identified) {
         const auto& identified = x_identified ? x : y;
-        return identified.base != MemoryAddress::Base::Slot ||
-               identified.addressed;
+        const auto& other = x_identified ? y : x;
+        if (identified.base != MemoryAddress::Base::Slot) return true;
+        return identified.escaped && !(identified.own && other.incoming);
     } else if (x.id != y.id) {
         return true;
     }
@@ -35,11 +36,201 @@ bool may_alias(const MemoryAccess& left, const MemoryAccess& right) {
            y_begin < x_begin + static_cast<__int128>(left.size);
 }
 
+namespace {
+
+void set(std::vector<bool>& bits, std::size_t index) {
+    if (index >= bits.size()) bits.resize(index + 1);
+    bits[index] = true;
+}
+
+// Adds to `effects` what the body of `function` does to its caller's memory,
+// given what the group knows of its callees.
+void summarize_body(const ManagedFunction& function, const hir::Module& hir_module,
+                    const GroupEffects& group, FunctionEffects& effects) {
+    const auto count = function.values.size();
+    // The argument position or own slot each pointer derives from by
+    // address arithmetic and pointer reinterpretation.
+    std::vector<std::optional<std::uint32_t>> argument(count);
+    std::vector<bool> own(count);
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (const auto& value : function.values) {
+            const auto id = value.id.value;
+            if (argument[id] || own[id]) continue;
+            // An owned incoming record's address points into the caller's
+            // argument as well.
+            if (value.kind == ValueKind::Parameter && !value.parameter_memory &&
+                !value.parameter_byte_offset &&
+                hir_module.type(value.type).kind == hir::Type::Kind::Pointer) {
+                argument[id] = value.parameter_index;
+            } else if (value.kind == ValueKind::SlotAddress) {
+                own[id] = true;
+            } else if ((value.kind == ValueKind::IndexedAddress ||
+                        (value.kind == ValueKind::Cast &&
+                         value.cast == CastOperation::Reinterpret &&
+                         hir_module.type(value.type).kind == hir::Type::Kind::Pointer)) &&
+                       !value.operands.empty()) {
+                argument[id] = argument[value.operands[0].value];
+                own[id] = own[value.operands[0].value];
+            }
+            changed = changed || argument[id] || own[id];
+        }
+    }
+    const auto keep = [&](ValueId id) {
+        if (argument[id.value]) set(effects.captures, *argument[id.value]);
+    };
+    const auto write = [&](ValueId address) {
+        if (argument[address.value]) set(effects.writes_through, *argument[address.value]);
+        else if (!own[address.value]) effects.writes_other = true;
+    };
+    for (const auto& block : function.blocks) {
+        if (block.terminator.value) keep(*block.terminator.value);
+        for (const auto id : block.values) {
+            const auto& value = function.values[id.value];
+            if (value.is_volatile_access) effects.writes_other = true;
+            switch (value.kind) {
+            case ValueKind::Load:
+            case ValueKind::GlobalLoad:
+            case ValueKind::LifetimeStart:
+            case ValueKind::LifetimeEnd:
+                break;
+            case ValueKind::PointerLoad:
+            case ValueKind::IndexedLoad:
+                for (std::size_t index = 1; index < value.operands.size(); ++index)
+                    keep(value.operands[index]);
+                break;
+            case ValueKind::PointerStore:
+                write(value.operands[0]);
+                keep(value.operands[1]);
+                break;
+            case ValueKind::Store:
+                keep(value.operands[0]);
+                break;
+            case ValueKind::GlobalStore:
+                effects.writes_other = true;
+                keep(value.operands[0]);
+                break;
+            case ValueKind::Call: {
+                const auto* callee = value.callee && value.callee->value < group.size() &&
+                                             group[value.callee->value].known
+                                         ? &group[value.callee->value]
+                                         : nullptr;
+                if (!callee || callee->writes_other) effects.writes_other = true;
+                for (std::size_t index = 0; index < value.call_arguments.size(); ++index) {
+                    const auto& passed = value.call_arguments[index];
+                    if (!passed.value) continue;
+                    if (!callee || index >= callee->writes_through.size() ||
+                        callee->writes_through[index]) {
+                        write(*passed.value);
+                    }
+                    if (!callee || index >= callee->captures.size() ||
+                        callee->captures[index]) {
+                        keep(*passed.value);
+                    }
+                }
+                // The operands repeat the argument values after an indirect
+                // call's target.
+                for (const auto operand : value.operands) {
+                    if (std::none_of(value.call_arguments.begin(),
+                                     value.call_arguments.end(),
+                                     [&](const CallArgument& passed) {
+                                         return passed.value == operand;
+                                     })) {
+                        keep(operand);
+                    }
+                }
+                break;
+            }
+            case ValueKind::IndexedAddress:
+                for (std::size_t index = 1; index < value.operands.size(); ++index)
+                    keep(value.operands[index]);
+                break;
+            case ValueKind::Intrinsic:
+                if (value.intrinsic == IntrinsicOperation::Memcpy ||
+                    value.intrinsic == IntrinsicOperation::Memmove ||
+                    value.intrinsic == IntrinsicOperation::Memset) {
+                    effects.writes_other = true;
+                    for (const auto operand : value.operands) write(operand);
+                }
+                for (const auto operand : value.operands) keep(operand);
+                break;
+            case ValueKind::Cast:
+                if (value.cast != CastOperation::Reinterpret ||
+                    hir_module.type(value.type).kind != hir::Type::Kind::Pointer) {
+                    keep(value.operands[0]);
+                }
+                break;
+            case ValueKind::Binary:
+                // A comparison reads the address without keeping it.
+                if (value.binary < BinaryOperation::Equal) {
+                    for (const auto operand : value.operands) keep(operand);
+                }
+                break;
+            default:
+                // Any other effect, atomics and machine instructions among
+                // them, may write anything and keep any pointer it is given.
+                if (value.effect_input || value.effect_output) {
+                    effects.writes_other = true;
+                    for (const auto operand : value.operands) write(operand);
+                }
+                for (const auto operand : value.operands) keep(operand);
+                for (const auto& incoming : value.incoming) keep(incoming.value);
+                break;
+            }
+        }
+    }
+}
+
+} // namespace
+
+GroupEffects infer_group_effects(const ManagedModule& module,
+                                 const hir::Module& hir_module,
+                                 const CompilerOptions& options) {
+    GroupEffects group(hir_module.functions.size());
+    for (const auto& function : module.functions) {
+        const auto& entity = hir_module.function(function.source);
+        // A definition that the link or loader can replace is unknown.
+        const bool preemptible =
+            entity.linkage == Linkage::Global &&
+            entity.visibility == hir::SymbolVisibility::Default &&
+            options.position_independent && !options.pie &&
+            options.semantic_interposition;
+        auto& effects = group[function.source.value];
+        effects.known = !entity.weak && !entity.alias_target && !entity.weakref_target &&
+                        !preemptible;
+        // An argument beyond the named parameters stays unknown.
+        std::size_t arity = entity.parameters.size();
+        for (const auto parameter : function.parameters) {
+            arity = std::max<std::size_t>(
+                arity, function.values[parameter.value].parameter_index + 1U);
+        }
+        effects.writes_through.assign(arity, false);
+        effects.captures.assign(arity, false);
+    }
+    // Effects only grow, from none, until every body agrees with its
+    // callees' summaries.
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (const auto& function : module.functions) {
+            auto& effects = group[function.source.value];
+            if (!effects.known) continue;
+            auto next = effects;
+            summarize_body(function, hir_module, group, next);
+            if (next != effects) {
+                effects = std::move(next);
+                changed = true;
+            }
+        }
+    }
+    return group;
+}
+
 AccessAnalysis::AccessAnalysis(const ManagedFunction& function,
                                const hir::Module& module,
-                               const TargetInfo& target)
-    : function_(function), module_(module), target_(target),
-      addressed_(function.slots.size()) {
+                               const TargetInfo& target,
+                               const GroupEffects* effects)
+    : function_(function), module_(module), target_(target), effects_(effects),
+      addressed_(function.slots.size()), escaped_(function.slots.size()) {
     for (const auto& slot : function.slots) {
         addressed_[slot.id.value] = slot.address_taken;
     }
@@ -71,20 +262,35 @@ AccessAnalysis::AccessAnalysis(const ManagedFunction& function,
             }
         }
     }
+    // With the group's effects, comparing an address or passing it to a
+    // call that does not keep it reaches the slot without letting it escape.
     std::vector<bool> reached(function.slots.size());
-    const auto escape = [&](ValueId id) {
-        if (const auto slot = pointee[id.value]) reached[*slot] = true;
+    std::vector<bool> escapes(function.slots.size());
+    const auto escape = [&](ValueId id, bool kept) {
+        if (const auto slot = pointee[id.value]) {
+            reached[*slot] = true;
+            if (kept || !effects_) escapes[*slot] = true;
+        }
     };
     for (const auto& value : function.values) {
         const bool access = value.kind == ValueKind::PointerLoad ||
                             value.kind == ValueKind::IndexedLoad ||
                             value.kind == ValueKind::PointerStore;
+        const bool compared = value.kind == ValueKind::Binary &&
+                              value.binary >= BinaryOperation::Equal;
         for (std::size_t index = 0; index < value.operands.size(); ++index) {
             const bool address = index == 0 &&
                 (access || value.kind == ValueKind::IndexedAddress ||
                  (value.kind == ValueKind::Cast &&
                   value.cast == CastOperation::Reinterpret));
-            if (!address) escape(value.operands[index]);
+            // A call's operands repeat its argument values, which the
+            // arguments below account for.
+            const bool argument = value.kind == ValueKind::Call &&
+                std::any_of(value.call_arguments.begin(), value.call_arguments.end(),
+                            [&](const CallArgument& passed) {
+                                return passed.value == value.operands[index];
+                            });
+            if (!address && !argument) escape(value.operands[index], !compared);
         }
         if (access && !value.operands.empty()) {
             if (const auto slot = pointee[value.operands[0].value]) {
@@ -93,24 +299,101 @@ AccessAnalysis::AccessAnalysis(const ManagedFunction& function,
                     !displace(at, value.operands[1],
                               stride(function.values[value.operands[0].value].type)))
                     at.base = MemoryAddress::Base::Value;
-                if (at.base != MemoryAddress::Base::Slot) reached[*slot] = true;
+                if (at.base != MemoryAddress::Base::Slot) {
+                    reached[*slot] = true;
+                    escapes[*slot] = true;
+                }
             }
         }
-        for (const auto& argument : value.call_arguments) {
-            if (argument.value) escape(*argument.value);
-            if (argument.cell && argument.cell->value < reached.size())
+        const auto* callee = callee_effects(value);
+        for (std::size_t index = 0; index < value.call_arguments.size(); ++index) {
+            const auto& argument = value.call_arguments[index];
+            if (argument.value) {
+                escape(*argument.value, !callee || index >= callee->captures.size() ||
+                                            callee->captures[index]);
+            }
+            if (argument.cell && argument.cell->value < reached.size()) {
                 reached[argument.cell->value] = true;
+                escapes[argument.cell->value] = true;
+            }
         }
-        for (const auto& incoming : value.incoming) escape(incoming.value);
+        for (const auto& incoming : value.incoming) escape(incoming.value, true);
     }
     for (const auto& block : function.blocks)
-        if (block.terminator.value) escape(*block.terminator.value);
+        if (block.terminator.value) escape(*block.terminator.value, true);
     for (const auto& slot : function.slots) {
-        if (!reached[slot.id.value] && !slot.is_volatile && !slot.physical_location &&
-            !slot.live_on_return) {
-            addressed_[slot.id.value] = false;
+        const bool pinned = slot.is_volatile || slot.physical_location || slot.live_on_return;
+        if (!reached[slot.id.value] && !pinned) addressed_[slot.id.value] = false;
+        escaped_[slot.id.value] =
+            addressed_[slot.id.value] && (escapes[slot.id.value] || pinned);
+    }
+    slot_of_ = std::move(pointee);
+}
+
+const FunctionEffects* AccessAnalysis::callee_effects(const ManagedValue& call) const {
+    if (!effects_ || call.kind != ValueKind::Call || !call.callee ||
+        call.callee->value >= effects_->size()) {
+        return nullptr;
+    }
+    const auto& effects = (*effects_)[call.callee->value];
+    return effects.known ? &effects : nullptr;
+}
+
+bool AccessAnalysis::call_may_write(const ManagedValue& call,
+                                    const MemoryAccess& access) const {
+    const auto& at = access.address;
+    const auto* effects = callee_effects(call);
+    const auto writes = [&](std::size_t index) {
+        return !effects || index >= effects->writes_through.size() ||
+               effects->writes_through[index];
+    };
+    if (at.base == MemoryAddress::Base::Slot) {
+        // The call stores its record result and its out and inout cells.
+        if (call.slot && call.slot->value == at.id) return true;
+        for (const auto& argument : call.call_arguments) {
+            if (argument.cell && argument.cell->value == at.id) return true;
+        }
+        // Only a call it is passed to reaches a slot whose address does not
+        // escape.
+        if (!at.escaped) {
+            for (std::size_t index = 0; index < call.call_arguments.size(); ++index) {
+                const auto& argument = call.call_arguments[index];
+                if (argument.value && slot_of_[argument.value->value] == at.id &&
+                    writes(index)) {
+                    return true;
+                }
+            }
+            return false;
         }
     }
+    if (!effects || effects->writes_other) return true;
+    for (std::size_t index = 0; index < call.call_arguments.size(); ++index) {
+        const auto& argument = call.call_arguments[index];
+        if (!argument.value || !writes(index)) continue;
+        // The call may write anywhere in the object the argument points into.
+        if (const auto slot = slot_of_[argument.value->value]) {
+            if (at.base == MemoryAddress::Base::Slot ? *slot == at.id
+                : at.base == MemoryAddress::Base::Value
+                    ? escaped_[*slot] && !(!function_.slots[*slot].result && at.incoming)
+                    : false) {
+                return true;
+            }
+            continue;
+        }
+        const auto target = decompose(*argument.value);
+        if (target.base == MemoryAddress::Base::Object) {
+            if (at.base == MemoryAddress::Base::Value ||
+                (at.base == MemoryAddress::Base::Object && at.id == target.id)) {
+                return true;
+            }
+            continue;
+        }
+        if (at.base != MemoryAddress::Base::Slot ||
+            (at.escaped && !(at.own && target.incoming))) {
+            return true;
+        }
+    }
+    return false;
 }
 
 std::optional<MemoryAccess> AccessAnalysis::access(
@@ -147,6 +430,7 @@ std::optional<MemoryAccess> AccessAnalysis::access(
                        value.operands[1],
                        stride(function_.values[value.operands[0].value]
                                   .type)};
+            address.incoming = decompose(value.operands[0]).incoming;
         }
         return sized(address, value.type);
     }
@@ -165,6 +449,8 @@ std::optional<MemoryAccess> AccessAnalysis::sized(MemoryAddress address,
     if (!size || *size == 0) return std::nullopt;
     if (address.base == MemoryAddress::Base::Slot) {
         address.addressed = addressed_[address.id];
+        address.escaped = escaped_[address.id];
+        address.own = !function_.slots[address.id].result;
     }
     return MemoryAccess{address, *size};
 }
@@ -250,7 +536,17 @@ MemoryAddress AccessAnalysis::decompose(ValueId id) const {
         }
         break;
     }
-    return {MemoryAddress::Base::Value, id.value, index, scale, offset};
+    MemoryAddress address{MemoryAddress::Base::Value, id.value, index, scale,
+                          offset};
+    // The caller computed a pointer argument before this call's slots
+    // existed. A record argument the call owns in its incoming area is
+    // excluded.
+    const auto& root = function_.values[id.value];
+    address.incoming = root.kind == ValueKind::Parameter &&
+                       !root.parameter_address && !root.parameter_memory &&
+                       !root.parameter_byte_offset &&
+                       module_.type(root.type).kind == hir::Type::Kind::Pointer;
+    return address;
 }
 
 namespace {
@@ -497,8 +793,9 @@ bool sink_stores(ManagedFunction& function, const hir::Module& hir_module,
 
 bool forward_memory_values(ManagedFunction& function,
                            const hir::Module& hir_module,
-                           const TargetInfo& target) {
-    const AccessAnalysis analysis(function, hir_module, target);
+                           const TargetInfo& target,
+                           const GroupEffects* effects) {
+    const AccessAnalysis analysis(function, hir_module, target, effects);
     std::vector<std::optional<Access>> accesses(function.values.size());
     for (const auto& value : function.values) {
         if (load_kind(value.kind) || store_kind(value.kind)) {
@@ -595,9 +892,19 @@ bool forward_memory_values(ManagedFunction& function,
                     return entry.access.address.base == Address::Base::Slot &&
                            entry.access.address.id == value.slot->value;
                 });
+            } else if (value.kind == ValueKind::Call) {
+                // A record value stays with the call it may be passed to:
+                // the call may own the copy that carries it.
+                std::erase_if(state, [&](const Available& entry) {
+                    const auto kind =
+                        hir_module.type(function.values[entry.value.value].type).kind;
+                    return kind == hir::Type::Kind::Record ||
+                           kind == hir::Type::Kind::Array ||
+                           analysis.call_may_write(value, entry.access);
+                });
             } else {
-                // Calls, atomics, volatile accesses, machine instructions,
-                // and other effects may change any memory.
+                // Atomics, volatile accesses, machine instructions, and the
+                // other effects may change any memory.
                 state.clear();
             }
             if (state.size() > maximum_available) state.erase(state.begin());
@@ -838,6 +1145,7 @@ std::unordered_map<std::uint32_t, LoadPlacement> invariant_loop_loads(
     std::vector<Access> written;
     std::vector<std::uint32_t> lifetimes;
     std::vector<LoopAccess> loads;
+    std::vector<ValueId> calls;
     bool unknown = false;
     for (const auto member : members) {
         // A labeled block may be entered other than through the header.
@@ -858,9 +1166,12 @@ std::unordered_map<std::uint32_t, LoadPlacement> invariant_loop_loads(
             const auto access = load_kind(value.kind) || store_kind(value.kind)
                                     ? analysis.access(value)
                                     : std::nullopt;
-            // Calls, atomics, volatile accesses, machine instructions, and
-            // the other effects may write any memory a pointer reaches.
-            if (!access) {
+            // Atomics, volatile accesses, machine instructions, and the
+            // other effects may write any memory a pointer reaches; a call
+            // what its callee's effects allow.
+            if (!access && value.kind == ValueKind::Call) {
+                calls.push_back(id);
+            } else if (!access) {
                 unknown = true;
             } else if (store_kind(value.kind)) {
                 written.push_back(*access);
@@ -922,6 +1233,9 @@ std::unordered_map<std::uint32_t, LoadPlacement> invariant_loop_loads(
                  lifetimes.end()) ||
             std::any_of(written.begin(), written.end(), [&](const Access& store) {
                 return analysis.may_alias(store, access);
+            }) ||
+            std::any_of(calls.begin(), calls.end(), [&](ValueId call) {
+                return analysis.call_may_write(function.values[call.value], access);
             })) {
             continue;
         }

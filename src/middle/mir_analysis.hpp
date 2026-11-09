@@ -40,10 +40,37 @@ bool copies_cell_only(const ManagedFunction& function, std::uint32_t index,
 bool copies_channels_only(const ManagedFunction& function, hir::FunctionId callee,
                           std::size_t index, bool inout, hir::TypeId type);
 
+// What a call of a function defined in the compilation group may do to the
+// memory its caller sees, summarized from the body over the call graph.
+struct FunctionEffects {
+    // The group's definition is the body that runs: not weak, aliased, or
+    // replaceable by the loader.
+    bool known{};
+    // It may write memory that no pointer argument points into: objects,
+    // memory reached through loaded pointers, and anything an unknown
+    // callee or a volatile, atomic, or machine operation may reach.
+    bool writes_other{};
+    // By argument position: it may write the object the pointer points
+    // into, and the pointer may outlive the call (stored, returned, or
+    // passed where it may be).
+    std::vector<bool> writes_through;
+    std::vector<bool> captures;
+    friend bool operator==(const FunctionEffects&, const FunctionEffects&) = default;
+};
+// Indexed by function; a function without a known body has `known` false.
+using GroupEffects = std::vector<FunctionEffects>;
+[[nodiscard]] GroupEffects infer_group_effects(const ManagedModule& module,
+                                               const hir::Module& hir_module,
+                                               const CompilerOptions& options);
+
 // The bytes an ordinary load or store accesses: a base, a constant byte
 // displacement, at most one scaled variable index, and a size. Slot and
 // object bases are distinct storage; a value base is any other pointer.
-// `addressed` marks a slot whose address a pointer may hold.
+// `addressed` marks a slot whose address a pointer may hold, `escaped` one
+// whose address a pointer other than the function's own address arithmetic
+// and the arguments of calls that do not keep them may hold, `own` a slot
+// that is storage of the call itself (not the caller's result memory), and
+// `incoming` a value base derived from a pointer argument of the call.
 struct MemoryAddress {
     enum class Base : std::uint8_t { Slot, Object, Value };
     Base base{Base::Value};
@@ -52,6 +79,9 @@ struct MemoryAddress {
     std::uint64_t scale{};
     std::int64_t offset{};
     bool addressed{};
+    bool escaped{};
+    bool own{};
+    bool incoming{};
     friend bool operator==(const MemoryAddress&, const MemoryAddress&) = default;
 };
 
@@ -63,17 +93,22 @@ struct MemoryAccess {
 
 // Whether two accesses of one function can touch a common byte. Distinct
 // slots and objects never overlap, and no pointer reaches a slot whose
-// address is never taken. Equal bases with equal variable parts compare
+// address does not escape. A pointer argument predates the call's own slots,
+// so it reaches none of them. Equal bases with equal variable parts compare
 // their constant displacements; a value is the same value only within one
 // execution of a block.
 [[nodiscard]] bool may_alias(const MemoryAccess& left,
                              const MemoryAccess& right);
 
 // What the ordinary, non-volatile loads and stores of a function access.
+// With the group's effects, a slot whose address only reaches calls that do
+// not keep it is out of reach of other pointers, and a call writes only what
+// its callee's summary allows.
 class AccessAnalysis {
 public:
     AccessAnalysis(const ManagedFunction& function, const hir::Module& module,
-                   const TargetInfo& target);
+                   const TargetInfo& target,
+                   const GroupEffects* effects = nullptr);
     [[nodiscard]] std::optional<MemoryAccess> access(
         const ManagedValue& value) const;
     [[nodiscard]] MemoryAddress decompose(ValueId id) const;
@@ -84,6 +119,9 @@ public:
     // Whether the slot's address may reach more than the loads and stores
     // that address it through address arithmetic.
     [[nodiscard]] bool addressed(SlotId slot) const { return addressed_[slot.value]; }
+    // Whether `call` may write a byte of `access`.
+    [[nodiscard]] bool call_may_write(const ManagedValue& call,
+                                      const MemoryAccess& access) const;
 
 private:
     // An object that no other declared object shares storage with.
@@ -100,10 +138,17 @@ private:
     bool displace(MemoryAddress& address, ValueId index,
                   std::uint64_t scale) const;
 
+    // The effects of a direct call's callee, when the group knows them.
+    const FunctionEffects* callee_effects(const ManagedValue& call) const;
+
     const ManagedFunction& function_;
     const hir::Module& module_;
     const TargetInfo& target_;
+    const GroupEffects* effects_;
     std::vector<bool> addressed_;
+    std::vector<bool> escaped_;
+    // The slot each value points into, through address arithmetic.
+    std::vector<std::optional<std::uint32_t>> slot_of_;
 };
 
 struct LocalAddress {

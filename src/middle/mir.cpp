@@ -17108,7 +17108,8 @@ bool move_loop_invariants(ManagedFunction& function,
                           const hir::Module& hir_module,
                           const Subtarget& subtarget,
                           const CompilerOptions& options,
-                          std::span<const CanonicalLoop> input_loops) {
+                          std::span<const CanonicalLoop> input_loops,
+                          const GroupEffects* group_effects = nullptr) {
     if (function.blocks.size() < 2) return false;
     const auto& environment = options.floating_environment;
     const auto& target = subtarget.target();
@@ -17131,7 +17132,7 @@ bool move_loop_invariants(ManagedFunction& function,
     bool cfg_changed = false;
     for (auto& loop : loops) {
         if (!dominators) dominators.emplace(function);
-        if (!analysis) analysis.emplace(function, hir_module, target);
+        if (!analysis) analysis.emplace(function, hir_module, target, group_effects);
         const auto loads = invariant_loop_loads(function, hir_module, target, environment,
                                                 loop, *dominators, *analysis);
         const auto& terminator = function.blocks[loop.header.value].terminator;
@@ -26763,6 +26764,13 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
         }
     }
 
+    // What the calls of the group's functions may write and which pointers
+    // they keep, for the memory passes of the pipeline.
+    const auto group_effects_table = options.ipa_modref
+        ? infer_group_effects(module, hir_module, options)
+        : GroupEffects{};
+    const GroupEffects* group_effects = options.ipa_modref ? &group_effects_table : nullptr;
+
     FunctionPassManager pipeline;
     if (options.tree_dse) {
         pipeline.add(
@@ -26857,7 +26865,7 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
             PassId::MemoryValueForwarding,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
                 return forward_memory_values(function, hir_module,
-                                             subtarget.target())
+                                             subtarget.target(), group_effects)
                     ? PassResult::changed_values()
                     : PassResult::unchanged();
             });
@@ -26952,7 +26960,7 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
             PassId::MemoryValueForwarding,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
                 return forward_memory_values(function, hir_module,
-                                             subtarget.target())
+                                             subtarget.target(), group_effects)
                     ? PassResult::changed_values()
                     : PassResult::unchanged();
             });
@@ -26988,7 +26996,7 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
                 FunctionAnalysisManager& analyses) {
                 return move_loop_invariants(
                            function, hir_module, subtarget, options,
-                           analyses.loops().canonical_loops())
+                           analyses.loops().canonical_loops(), group_effects)
                     ? PassResult::changed_cfg()
                     : PassResult::changed_values();
             });
@@ -27142,7 +27150,7 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
                 FunctionAnalysisManager& analyses) {
                 return move_loop_invariants(
                            function, hir_module, subtarget, options,
-                           analyses.loops().canonical_loops())
+                           analyses.loops().canonical_loops(), group_effects)
                     ? PassResult::changed_cfg()
                     : PassResult::changed_values();
             });
@@ -27167,7 +27175,7 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
             PassId::MemoryValueForwarding,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
                 if (!forward_memory_values(function, hir_module,
-                                           subtarget.target())) {
+                                           subtarget.target(), group_effects)) {
                     return PassResult::unchanged();
                 }
                 eliminate_fully_redundant_expressions(
@@ -27187,7 +27195,8 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
                 }
                 if (options.move_loop_invariants &&
                     move_loop_invariants(function, hir_module, subtarget, options,
-                                         analyses.loops().canonical_loops())) {
+                                         analyses.loops().canonical_loops(),
+                                         group_effects)) {
                     return PassResult::changed_cfg();
                 }
                 return PassResult::changed_values();

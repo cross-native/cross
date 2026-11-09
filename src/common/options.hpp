@@ -281,6 +281,7 @@ struct CompilerOptions {
     bool inline_functions_called_once{};
     bool ipa_ra{};
     bool ipa_pure_const{};
+    bool ipa_modref{};
     bool ipa_reference_addressable{};
     bool private_abi{};
     bool ipa_cp_clone{};
