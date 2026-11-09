@@ -2473,6 +2473,39 @@ if(BUILD_TESTING)
                 SKIP_REGULAR_EXPRESSION "skipping MIPS")
         endforeach()
     endforeach()
+    # Pointer differences divide exactly by element sizes of every shape.
+    foreach(level O0 O2)
+        add_test(NAME cross_runtime_pointer_difference_${level}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/pointer_difference.x
+                -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-pointer-difference-${level}
+                -DENTRY=test_entry -DEXPECTED=0 "-DCC_FLAGS=-${level};-fno-eval-calls"
+                -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+        set_tests_properties(cross_runtime_pointer_difference_${level} PROPERTIES
+            LABELS "check.runtime;arch.x86_64;backend.native;middle;feature.pointer;opt.${level}")
+        add_test(NAME cross_runtime_pointer_difference_aarch64_${level}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/pointer_difference.x
+                -DOPT_LEVEL=-${level} "-DFLAGS=-fno-eval-calls -mstrict-align"
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-pointer-difference-aarch64-${level}
+                -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+        set_tests_properties(cross_runtime_pointer_difference_aarch64_${level} PROPERTIES
+            LABELS "check.runtime;arch.aarch64;backend.native;middle;feature.pointer;endian.little;opt.${level}")
+        add_test(NAME cross_runtime_pointer_difference_mips_${level}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/pointer_difference.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-pointer-difference-mips-${level}
+                -DEXPECTED=P "-DCC_FLAGS=-${level};-fno-eval-calls"
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_runtime_pointer_difference_mips_${level} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;middle;feature.pointer;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${level}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
     # Records with bit-fields have GCC's layout: their sizes, alignments, and
     # member offsets agree, and each side reads the fields the other writes.
     foreach(level O0 O2)

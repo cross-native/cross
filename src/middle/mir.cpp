@@ -5097,17 +5097,33 @@ private:
                 auto& difference = current_.values[bytes.value];
                 difference.binary = BinaryOperation::Subtract;
                 difference.operands = {*left, *right};
+                // Both pointers address one array, so their byte difference
+                // is an exact multiple of the element size: an arithmetic
+                // shift divides by its power of two, and a multiplication by
+                // the inverse of its odd part modulo the address width
+                // divides by the rest.
                 const auto element_size =
                     storage_size(hir_, *pointer.pointee, target_);
-                if (element_size == 1) co_return bytes;
-                const auto divisor = constant(UInt128{element_size}, iptr,
-                                              expression.location);
-                const auto result = add_value(ValueKind::Binary, iptr,
-                                              expression.location);
-                auto& quotient = current_.values[result.value];
-                quotient.binary = BinaryOperation::SignedDivide;
-                quotient.operands = {bytes, divisor};
-                co_return result;
+                const auto shift =
+                    static_cast<unsigned>(std::countr_zero(element_size));
+                const auto odd = element_size >> shift;
+                auto quotient = bytes;
+                if (shift != 0) {
+                    quotient = integer_binary(
+                        BinaryOperation::ShiftRightArithmetic, iptr, quotient,
+                        constant(UInt128{shift}, iptr, expression.location),
+                        expression.location);
+                }
+                if (odd != 1) {
+                    std::uint64_t inverse = odd;
+                    for (int step = 0; step < 6; ++step) inverse *= 2U - odd * inverse;
+                    quotient = integer_binary(
+                        BinaryOperation::Multiply, iptr, quotient,
+                        constant(mask_to(UInt128{inverse}, hir_.address_bits), iptr,
+                                 expression.location),
+                        expression.location);
+                }
+                co_return quotient;
             }
 
             const bool pointer_on_left = left_pointer;
