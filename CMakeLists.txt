@@ -2699,6 +2699,19 @@ if(BUILD_TESTING)
         set_tests_properties(${name} PROPERTIES
             LABELS "check.runtime;arch.mips;backend.native;feature.abi;feature.records;feature.floating;profile.custom;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${level}"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        set(name cross_mips_soft_transport_${level})
+        add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/soft_transport.x
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/target/mips/register_transport_start.s
+            -DGCC_SOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/soft_transport.c
+            "-DGCC_FLAGS=-G0;-msoft-float" -DEXPECTED=P
+            "-DCC_FLAGS=-${level};--model=${CMAKE_SOURCE_DIR}/test/model/mips_register_transport.xm"
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-soft-transport-${level}
+            -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(${name} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.abi;feature.floating;profile.o32;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${level}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
         foreach(endian big little)
             set(name cross_mips_register_transport_n64_${endian}_${level})
             add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
