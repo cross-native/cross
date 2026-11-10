@@ -22174,10 +22174,13 @@ private:
             has_dynamic_stack(function)) {
             return false;
         }
-        // A body store can follow register-only argument placement. Keep it
-        // before placements that access memory, including call-split homes.
+        // A body store can follow register-only argument placement at a
+        // near direct call. Callee-address loads and memory placements,
+        // including call-split homes, must still follow the store.
         if (candidate.may_store &&
-            (!call.live_across_call.empty() ||
+            (!std::holds_alternative<machine::SymbolOperand>(
+                 call.operands.front()) || got_call(call) || far_calls() ||
+             !call.live_across_call.empty() ||
              !call.call_memory_alignments.empty() || call.result_slot ||
              std::any_of(layout.results.begin(), layout.results.end(),
                          [](const auto& result) { return result.indirect; }) ||

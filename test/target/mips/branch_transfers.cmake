@@ -66,3 +66,21 @@ foreach(mode O2 Os Oz no-slots)
         message(FATAL_ERROR "${mode} did not fill the call slot with a store")
     endif()
 endforeach()
+
+# A GOT load is a memory access even though call placement emits it.
+# The body store must precede that load, rather than wait in the call slot.
+foreach(mode O2 Os Oz)
+    execute_process(
+        COMMAND "${CC}" -S -mprofile=vr4300-o32 -${mode} -fpic
+                "${CMAKE_CURRENT_LIST_DIR}/call_store_order.x"
+                -o "${OUTPUT}-pic-${mode}.s"
+        RESULT_VARIABLE status ERROR_VARIABLE errors)
+    if(NOT status EQUAL 0)
+        message(FATAL_ERROR "${mode} PIC compilation failed\n${errors}")
+    endif()
+    file(READ "${OUTPUT}-pic-${mode}.s" assembly)
+    if(NOT assembly MATCHES
+       "\n\tsw\t[^\n]+\n\tlw\t[^\n]*%call16[(]slot_order_read[)]")
+        message(FATAL_ERROR "${mode} reordered a body store past a GOT load\n${assembly}")
+    endif()
+endforeach()
