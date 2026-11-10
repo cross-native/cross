@@ -15148,7 +15148,8 @@ private:
                 // A lower bound suffices: never trade a shorter shared tail
                 // for a longer transfer, including an unfilled delay slot.
                 policy.instruction_cost = [](const machine::Instruction&) { return 1U; };
-                policy.jump_cost = release6(subtarget_) ? 1U : 2U;
+                // Release 6 still uses the emitter's legacy jump and slot.
+                policy.jump_cost = 2U;
                 policy.condition_is_pure = [](const machine::Instruction& branch) {
                     const auto predicate = decode_opcode(branch.condition_predicate);
                     return predicate == Opcode::Iszero ||
