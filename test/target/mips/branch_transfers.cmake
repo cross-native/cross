@@ -35,6 +35,18 @@ foreach(mode O2 Os Oz no-slots)
     elseif(NOT transfer_slot STREQUAL "")
         message(FATAL_ERROR "${mode} copied a floating-zero transfer\n${body}")
     endif()
+    if(mode STREQUAL "O2")
+        string(REGEX MATCH "[.]ent ([^\r\n]*_transfer_edge_homes)\n"
+            home_declaration "${assembly}")
+        set(home_symbol "${CMAKE_MATCH_1}")
+        string(FIND "${assembly}" "\n${home_symbol}:\n" home_first)
+        string(FIND "${assembly}" "\n.end ${home_symbol}" home_last)
+        math(EXPR home_length "${home_last} - ${home_first}")
+        string(SUBSTRING "${assembly}" ${home_first} ${home_length} home_body)
+        if(NOT home_body MATCHES "\n\tb\t[^\n]+\n\tlw\t[^\n]*[(][$]sp[)]")
+            message(FATAL_ERROR "missing edge frame-home load in a jump slot")
+        endif()
+    endif()
     string(REGEX MATCH
         "\n\tjal\t[^\n]*_transfer_store_sink\n\tsw\t"
         store_slot "${assembly}")

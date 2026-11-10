@@ -25936,17 +25936,31 @@ void AssemblyEmitter::emit_phi_edge_copies(
         framed_[predecessor.value] == framed_[successor.value]) {
         forwarded = forwarded_operation(function, successor);
     }
-    // A move between assigned registers is one instruction.
+    // A register move or an interlocked frame-home load is one instruction.
+    const auto slot_source = [&](const Action& action) {
+        const auto& copy = action.copy;
+        if (copy.source_temporary ||
+            (action.floating ? assigned_fpr(function, copy.source).has_value()
+                             : assigned_gpr(function, copy.source).has_value())) {
+            return true;
+        }
+        if (!subtarget_.has_feature(Feature::LoadInterlocks) ||
+            (action.floating ? copy.source.mode.bits > 32 &&
+                                   !single_doubleword_fpr_access(true)
+                             : doubleword_transfer(copy.source))) {
+            return false;
+        }
+        const auto offset = vreg_offset(function, copy.source, copy.location);
+        return offset >= std::numeric_limits<std::int16_t>::min() &&
+            offset <= std::numeric_limits<std::int16_t>::max();
+    };
     const bool delay_last = !forwarded && !jump.empty() &&
         options_.schedule_insns2 && fallback_copies.empty() &&
         !actions.empty() && !actions.back().save &&
         (actions.back().floating
-             ? assigned_fpr(function, actions.back().copy.target) &&
-                   (actions.back().copy.source_temporary ||
-                    assigned_fpr(function, actions.back().copy.source))
-             : assigned_gpr(function, actions.back().copy.target) &&
-                   (actions.back().copy.source_temporary ||
-                    assigned_gpr(function, actions.back().copy.source)));
+             ? assigned_fpr(function, actions.back().copy.target).has_value()
+             : assigned_gpr(function, actions.back().copy.target).has_value()) &&
+        slot_source(actions.back());
     for (std::size_t index = 0;
          index + (delay_last ? 1U : 0U) < actions.size(); ++index) {
         run(actions[index]);

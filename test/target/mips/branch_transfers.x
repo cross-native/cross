@@ -94,8 +94,133 @@ static u32 transfer_call_store(in u32 x, in u32 y) {
     return result + 1u32;
 }
 
+// Rotating PHIs under pressure require parallel edge copies between
+// registers and frame homes, including reloads in jump delay slots.
+global u32 transfer_inputs[28];
+
+[[noinline]]
+static u32 transfer_edge_homes(in u32 x) {
+    u32 v0 = transfer_inputs[0u32];
+    u32 v1 = transfer_inputs[1u32];
+    u32 v2 = transfer_inputs[2u32];
+    u32 v3 = transfer_inputs[3u32];
+    u32 v4 = transfer_inputs[4u32];
+    u32 v5 = transfer_inputs[5u32];
+    u32 v6 = transfer_inputs[6u32];
+    u32 v7 = transfer_inputs[7u32];
+    u32 v8 = transfer_inputs[8u32];
+    u32 v9 = transfer_inputs[9u32];
+    u32 v10 = transfer_inputs[10u32];
+    u32 v11 = transfer_inputs[11u32];
+    u32 v12 = transfer_inputs[12u32];
+    u32 v13 = transfer_inputs[13u32];
+    u32 v14 = transfer_inputs[14u32];
+    u32 v15 = transfer_inputs[15u32];
+    u32 v16 = transfer_inputs[16u32];
+    u32 v17 = transfer_inputs[17u32];
+    u32 v18 = transfer_inputs[18u32];
+    u32 v19 = transfer_inputs[19u32];
+    u32 v20 = transfer_inputs[20u32];
+    u32 v21 = transfer_inputs[21u32];
+    u32 v22 = transfer_inputs[22u32];
+    u32 v23 = transfer_inputs[23u32];
+    u32 v24 = transfer_inputs[24u32];
+    u32 v25 = transfer_inputs[25u32];
+    u32 v26 = transfer_inputs[26u32];
+    u32 v27 = transfer_inputs[27u32];
+    for (u32 step = 0u32; step < 4u32; step = step + 1u32) {
+        u32 first = v0;
+        if ((x >> step) & 1u32) {
+            v0 = v1;
+            v1 = v2;
+            v2 = v3;
+            v3 = v4;
+            v4 = v5;
+            v5 = v6;
+            v6 = v7;
+            v7 = v8;
+            v8 = v9;
+            v9 = v10;
+            v10 = v11;
+            v11 = v12;
+            v12 = v13;
+            v13 = v14;
+            v14 = v15;
+            v15 = v16;
+            v16 = v17;
+            v17 = v18;
+            v18 = v19;
+            v19 = v20;
+            v20 = v21;
+            v21 = v22;
+            v22 = v23;
+            v23 = v24;
+            v24 = v25;
+            v25 = v26;
+            v26 = v27;
+            v27 = first + step;
+        } else {
+            u32 last = v27;
+            v27 = v26;
+            v26 = v25;
+            v25 = v24;
+            v24 = v23;
+            v23 = v22;
+            v22 = v21;
+            v21 = v20;
+            v20 = v19;
+            v19 = v18;
+            v18 = v17;
+            v17 = v16;
+            v16 = v15;
+            v15 = v14;
+            v14 = v13;
+            v13 = v12;
+            v12 = v11;
+            v11 = v10;
+            v10 = v9;
+            v9 = v8;
+            v8 = v7;
+            v7 = v6;
+            v6 = v5;
+            v5 = v4;
+            v4 = v3;
+            v3 = v2;
+            v2 = v1;
+            v1 = v0;
+            v0 = last ^ step;
+        }
+    }
+    return v0 * 1u32 + v1 * 2u32 + v2 * 3u32 + v3 * 4u32 + v4 * 5u32 + v5 * 6u32 + v6 * 7u32 + v7 * 8u32 + v8 * 9u32 + v9 * 10u32 + v10 * 11u32 + v11 * 12u32 + v12 * 13u32 + v13 * 14u32 + v14 * 15u32 + v15 * 16u32 + v16 * 17u32 + v17 * 18u32 + v18 * 19u32 + v19 * 20u32 + v20 * 21u32 + v21 * 22u32 + v22 * 23u32 + v23 * 24u32 + v24 * 25u32 + v25 * 26u32 + v26 * 27u32 + v27 * 28u32;
+}
+
 global u32 test_entry() {
     for (u32 x = 0u32; x < 32u32; x = x + 1u32) {
+        u32 reference[28];
+        for (u32 j = 0u32; j < 28u32; j = j + 1u32) {
+            transfer_inputs[j] = x * (j + 1u32) + j;
+            reference[j] = transfer_inputs[j];
+        }
+        for (u32 step = 0u32; step < 4u32; step = step + 1u32) {
+            if ((x >> step) & 1u32) {
+                u32 first = reference[0u32];
+                for (u32 j = 0u32; j < 27u32; j = j + 1u32) {
+                    reference[j] = reference[j + 1u32];
+                }
+                reference[27u32] = first + step;
+            } else {
+                u32 last = reference[27u32];
+                for (u32 j = 27u32; j > 0u32; j = j - 1u32) {
+                    reference[j] = reference[j - 1u32];
+                }
+                reference[0u32] = last ^ step;
+            }
+        }
+        u32 checksum = 0u32;
+        for (u32 j = 0u32; j < 28u32; j = j + 1u32) {
+            checksum = checksum + reference[j] * (j + 1u32);
+        }
+        if (transfer_edge_homes(x) != checksum) return 15u32;
         if (transfer_call_store(x, x ^ 9u32) !=
             (x ^ 19u32) + x * 3u32 + (x ^ 9u32) + 1u32) {
             return 14u32;
