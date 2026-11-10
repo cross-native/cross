@@ -764,6 +764,10 @@ std::span<const OptionDefinition> common_option_definitions() {
         {"f.ipa-pure-const", {}, OptionValueKind::Boolean, false, {}, 0, 0,
          OptionCategory::Optimization, true, OptionImplementation::Partial,
          "managed-function purity and removability inference"},
+        {"f.code-hoisting", {}, OptionValueKind::Boolean, false, {}, 0, 0,
+         OptionCategory::Optimization, true, OptionImplementation::Implemented,
+         "move pure expressions that every successor of a branch computes "
+         "into the branch"},
         {"f.ipa-modref", {}, OptionValueKind::Boolean, false, {}, 0, 0,
          OptionCategory::Optimization, true, OptionImplementation::Implemented,
          "what calls of group functions may write and which pointer arguments "
@@ -1231,6 +1235,7 @@ bool resolve_registered_options(
     options.ipa_pure_const =
         resolved_bool(options, "f.ipa-pure-const");
     options.ipa_modref = resolved_bool(options, "f.ipa-modref");
+    options.code_hoisting = resolved_bool(options, "f.code-hoisting");
     options.ipa_reference_addressable =
         resolved_bool(options, "f.ipa-reference-addressable");
     options.private_abi = resolved_bool(options, "f.private-abi");

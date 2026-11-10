@@ -12140,28 +12140,35 @@ std::optional<std::string> redundant_expression_key(
 
 bool floating_zero(const ManagedValue& value, unsigned bits);
 
+// A constant that the target materializes in one operation, and an address
+// a constant displacement from its base, are shared only within their
+// block: each use absorbs them for free, while a shared value would occupy a
+// register.
+bool shared_across_blocks(const ManagedFunction& function, const hir::Module& hir_module,
+                          const Subtarget& subtarget, const ManagedValue& value) {
+    const auto bits = type_bits(hir_module, value.type);
+    if (value.kind == ValueKind::ConstantInteger) {
+        return subtarget.integer_constant_materialization_cost(
+                   {bits, value.integer, value.integer_high,
+                    signed_type(hir_module, value.type)}) > 1;
+    }
+    if (value.kind == ValueKind::ConstantFloating) {
+        return (bits == 32 || bits == 64) && !floating_zero(value, bits);
+    }
+    return value.kind != ValueKind::IndexedAddress ||
+           function.values[value.operands[1].value].kind !=
+               ValueKind::ConstantInteger;
+}
+
 // Value numbering over the dominator tree: an expression is replaced by an
-// equal one that dominates it. A constant that the target materializes in
-// one operation, and an address a constant displacement from its base, are
-// shared only within their block: each use absorbs them for free, while a
-// shared value would occupy a register. An operation that may raise a
-// trapped floating exception runs wherever the source runs it.
+// equal one that dominates it, across blocks when shared_across_blocks
+// allows. An operation that may raise a trapped floating exception runs
+// wherever the source runs it.
 void eliminate_fully_redundant_expressions(
     ManagedFunction& function, const hir::Module& hir_module,
     const Subtarget& subtarget, const floating::Environment& environment) {
-    const auto shared_across_blocks = [&](const ManagedValue& value) {
-        const auto bits = type_bits(hir_module, value.type);
-        if (value.kind == ValueKind::ConstantInteger) {
-            return subtarget.integer_constant_materialization_cost(
-                       {bits, value.integer, value.integer_high,
-                        signed_type(hir_module, value.type)}) > 1;
-        }
-        if (value.kind == ValueKind::ConstantFloating) {
-            return (bits == 32 || bits == 64) && !floating_zero(value, bits);
-        }
-        return value.kind != ValueKind::IndexedAddress ||
-               function.values[value.operands[1].value].kind !=
-                   ValueKind::ConstantInteger;
+    const auto shared = [&](const ManagedValue& value) {
+        return shared_across_blocks(function, hir_module, subtarget, value);
     };
     const DominatorTree dominators(function);
     std::unordered_set<std::uint32_t> removed;
@@ -12194,7 +12201,7 @@ void eliminate_fully_redundant_expressions(
                 removed.insert(id.value);
                 continue;
             }
-            if (!shared_across_blocks(value)) {
+            if (!shared(value)) {
                 const auto [found, inserted] = local.emplace(*key, id);
                 if (!inserted) {
                     replacements.add(id, found->second);
@@ -12211,6 +12218,113 @@ void eliminate_fully_redundant_expressions(
     }
     replacements.apply(function);
     remove_replaced_values(function, removed);
+}
+
+// GCC's code hoisting: a pure expression that every successor of a branch
+// computes, from values the branch already has, moves into the branch
+// block, where value numbering then shares it with the successors' copies
+// and with the expressions they dominate. It already ran on every path
+// through the branch, so nothing runs where the source did not run it.
+// Divisions, operations that may raise a trapped floating exception, and
+// what each use absorbs (shared_across_blocks) keep their place. Constant
+// operands are copied with the expression. Returns whether it moved any.
+bool hoist_successor_expressions(ManagedFunction& function, const hir::Module& hir_module,
+                                 const Subtarget& subtarget,
+                                 const floating::Environment& environment) {
+    std::vector<std::optional<BlockId>> defined(function.values.size());
+    for (const auto& block : function.blocks) {
+        for (const auto id : block.values) defined[id.value] = block.id;
+    }
+    std::vector<bool> labeled(function.blocks.size());
+    for (const auto& label : function.labels) labeled[label.block.value] = true;
+    const auto constant = [&](ValueId id) {
+        const auto kind = function.values[id.value].kind;
+        return kind == ValueKind::ConstantInteger || kind == ValueKind::ConstantFloating;
+    };
+    const auto hoistable = [&](const ManagedValue& value) {
+        switch (value.kind) {
+        case ValueKind::Unary:
+        case ValueKind::Cast:
+        case ValueKind::Select:
+        case ValueKind::IndexedAddress:
+        case ValueKind::GlobalAddress:
+        case ValueKind::Splat:
+        case ValueKind::ExtractElement:
+        case ValueKind::InsertElement:
+        case ValueKind::Intrinsic:
+        case ValueKind::MachineInstruction:
+            break;
+        case ValueKind::Binary:
+            if (value.binary == BinaryOperation::SignedDivide ||
+                value.binary == BinaryOperation::UnsignedDivide ||
+                value.binary == BinaryOperation::SignedRemainder ||
+                value.binary == BinaryOperation::UnsignedRemainder) {
+                return false;
+            }
+            break;
+        default: return false;
+        }
+        return !is_effectful_value(value) &&
+               !may_trap_floating(value, function, hir_module, environment) &&
+               shared_across_blocks(function, hir_module, subtarget, value);
+    };
+    // Whether `value` of block `at` reads only values the branch has.
+    const auto ready = [&](const ManagedValue& value, BlockId at) {
+        return std::all_of(value.operands.begin(), value.operands.end(), [&](ValueId operand) {
+            return defined[operand.value] &&
+                   (*defined[operand.value] != at || constant(operand));
+        });
+    };
+    bool changed = false;
+    for (std::size_t index = 0; index < function.blocks.size(); ++index) {
+        const auto successors = function.blocks[index].terminator.successors;
+        if (successors.size() < 2 || function.blocks[index].terminator.kind ==
+                                         TerminatorKind::IndirectBranch) {
+            continue;
+        }
+        const BlockId branch{static_cast<std::uint32_t>(index)};
+        if (std::any_of(successors.begin(), successors.end(), [&](BlockId successor) {
+                const auto& block = function.blocks[successor.value];
+                return successor == branch || labeled[successor.value] ||
+                       block.predecessors.size() != 1 ||
+                       std::count(successors.begin(), successors.end(), successor) != 1;
+            })) {
+            continue;
+        }
+        const auto first = successors.front();
+        const auto candidates = function.blocks[first.value].values;
+        for (const auto id : candidates) {
+            const auto value = function.values[id.value];
+            if (!hoistable(value) || !ready(value, first)) continue;
+            const auto key = redundant_expression_key(function, value);
+            if (!key) continue;
+            const bool everywhere = std::all_of(
+                successors.begin() + 1, successors.end(), [&](BlockId successor) {
+                    const auto& others = function.blocks[successor.value].values;
+                    return std::any_of(others.begin(), others.end(), [&](ValueId other) {
+                        const auto& candidate = function.values[other.value];
+                        return hoistable(candidate) && ready(candidate, successor) &&
+                               redundant_expression_key(function, candidate) == key;
+                    });
+                });
+            if (!everywhere) continue;
+            const auto append = [&](ManagedValue copy) {
+                copy.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
+                const auto copied = copy.id;
+                function.values.push_back(std::move(copy));
+                function.blocks[index].values.push_back(copied);
+                defined.push_back(branch);
+                return copied;
+            };
+            auto copy = value;
+            for (auto& operand : copy.operands) {
+                if (*defined[operand.value] == first) operand = append(function.values[operand.value]);
+            }
+            append(std::move(copy));
+            changed = true;
+        }
+    }
+    return changed;
 }
 
 bool constant_integer(const ManagedValue& value, UInt128 expected) {
@@ -27365,6 +27479,25 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
                         options.floating_environment);
                 }
                 return PassResult::changed_values();
+            });
+    }
+    // Then the branches' common expressions, the address expansions among
+    // them, move up one level per round, value numbering sharing each.
+    if (options.code_hoisting && options.tree_fre) {
+        pipeline.add(
+            PassId::CodeHoisting,
+            [&](ManagedFunction& function, FunctionAnalysisManager&) {
+                bool changed = false;
+                for (unsigned round = 0; round < 8; ++round) {
+                    if (!hoist_successor_expressions(function, hir_module, subtarget,
+                                                     options.floating_environment)) {
+                        break;
+                    }
+                    eliminate_fully_redundant_expressions(
+                        function, hir_module, subtarget, options.floating_environment);
+                    changed = true;
+                }
+                return changed ? PassResult::changed_values() : PassResult::unchanged();
             });
     }
     // Keep canonical top-tested loops available to vectorization, unrolling,

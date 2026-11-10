@@ -65,6 +65,7 @@ optimization "O0" {
     f.ipa-ra = false;
     f.ipa-pure-const = false;
     f.ipa-modref = false;
+    f.code-hoisting = false;
     f.ipa-reference-addressable = false;
     f.private-abi = false;
     f.ipa-cp-clone = false;
@@ -128,6 +129,7 @@ optimization "O2" {
     f.ipa-pure-const = true;
     f.private-abi = true;
     f.tree-sra = true;
+    f.code-hoisting = true;
     f.tree-tail-merge = true;
     f.thread-jumps = true;
     f.ivopts = true;

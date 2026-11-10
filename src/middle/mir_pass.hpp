@@ -42,6 +42,7 @@ enum class PassId : std::uint8_t {
     RecurrenceRebalancing,
     AddressIndexSplitting,
     StraightLineStrengthReduction,
+    CodeHoisting,
     DivisionByConstant,
     BitOperationLowering,
     LoopRotation,

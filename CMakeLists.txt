@@ -6878,6 +6878,72 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/middle/call_effects_codegen.cmake")
     set_tests_properties(cross_call_effects_codegen PROPERTIES
         LABELS "check.compile;arch.x86_64;arch.mips;arch.aarch64;middle;backend.native;feature.optimization;feature.memory;isa.vr4300;profile.n64;opt.O2")
+    # Expressions that every successor of a branch computes run once
+    # before it (-fcode-hoisting).
+    foreach(hoist_mode O2 O3 Os O2-no-code-hoisting)
+        string(REGEX MATCH "^O[0-9s]" hoist_level "${hoist_mode}")
+        if(hoist_mode MATCHES "^O[0-9s]-no-(.*)$")
+            set(hoist_flags "-${hoist_level};-fno-${CMAKE_MATCH_1}")
+        else()
+            set(hoist_flags "-${hoist_mode}")
+        endif()
+        add_test(NAME cross_runtime_code_hoisting_${hoist_mode}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/code_hoisting.x
+                -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-code-hoisting-${hoist_mode}
+                -DENTRY=test_entry -DEXPECTED=0 "-DCC_FLAGS=${hoist_flags};-fno-eval-calls"
+                -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+        set_tests_properties(cross_runtime_code_hoisting_${hoist_mode} PROPERTIES
+            LABELS "check.runtime;arch.x86_64;backend.native;middle;feature.optimization;opt.${hoist_level}")
+        add_test(NAME cross_runtime_code_hoisting_mips_${hoist_mode}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/code_hoisting.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-code-hoisting-mips-${hoist_mode}
+                -DEXPECTED=P "-DCC_FLAGS=${hoist_flags};-fno-eval-calls"
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_runtime_code_hoisting_mips_${hoist_mode} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;middle;feature.optimization;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${hoist_level}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
+    foreach(hoist_endian big little)
+        set(name cross_runtime_code_hoisting_mips_n64_${hoist_endian}_O2)
+        add_test(NAME ${name}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/code_hoisting.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_n64_entry_start.s
+                -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-code-hoisting-mips-n64-${hoist_endian}
+                -DN64_ENDIAN=${hoist_endian}
+                "-DEXTRA_FLAGS=-O2 -fno-eval-calls"
+                -P "${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake")
+        set_tests_properties(${name} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;middle;feature.optimization;feature.floating;isa.mips64;profile.n64;endian.${hoist_endian};opt.O2"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
+    add_test(NAME cross_runtime_code_hoisting_aarch64_O2
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DAS=$<TARGET_FILE:cross_as>
+            -DLD=$<TARGET_FILE:cross_ld>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/code_hoisting.x
+            -DOPT_LEVEL=-O2 "-DFLAGS=-fno-eval-calls -mstrict-align"
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-code-hoisting-aarch64-O2
+            -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+    set_tests_properties(cross_runtime_code_hoisting_aarch64_O2 PROPERTIES
+        LABELS "check.runtime;arch.aarch64;backend.native;middle;feature.optimization;endian.little;opt.O2")
+    add_test(NAME cross_code_hoisting_codegen
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/code_hoisting.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/code-hoisting-codegen
+                -P "${CMAKE_SOURCE_DIR}/test/middle/code_hoisting_codegen.cmake")
+    set_tests_properties(cross_code_hoisting_codegen PROPERTIES
+        LABELS "check.compile;arch.mips;middle;backend.native;feature.optimization;isa.vr4300;profile.n64;opt.O2")
     add_test(NAME cross_load_motion_codegen
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>
