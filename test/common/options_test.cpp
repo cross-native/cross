@@ -130,7 +130,8 @@ int main() {
                     o2->ipa_reference_addressable &&
                     o2->private_abi && !o2->ipa_cp_clone &&
                     o2->inline_unit_limit == 36 &&
-                    o2->inline_growth_outside_loops == 16 &&
+                    o2->inline_growth_outside_loops == 8 &&
+                    o2->inline_callee_growth == 14 &&
                     o2->inline_large_function == 1024 &&
                     o2->ccp_rounds == 2 &&
                     o2->machine_combine && o2->machine_cse &&

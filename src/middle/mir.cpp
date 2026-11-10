@@ -10782,6 +10782,7 @@ void inline_managed_calls(ManagedModule& module,
         static_cast<std::size_t>(options.inline_unit_limit);
     const auto outside_limit =
         static_cast<std::size_t>(options.inline_growth_outside_loops);
+    const auto callee_limit = static_cast<std::size_t>(options.inline_callee_growth);
     const auto large = std::max<std::size_t>(1, options.inline_large_function);
     // A call's own instructions: the call, and the transport of its
     // arguments and result through the callee's interface.
@@ -10937,15 +10938,19 @@ void inline_managed_calls(ManagedModule& module,
                 // is released at the call's end; only a mandatory call pays
                 // for the dynamic frame this gives the caller. A call outside
                 // every loop runs at most once per call of its caller, so
-                // inlining it saves no more than the call itself.
+                // inlining it saves no more than the call itself: it is
+                // inlined when it adds little at its call, or when its callee
+                // adds little at all of its calls.
                 if (!mandatory &&
                     (deferred ||
                      leaves_recursive_requirement(*call.callee, frame_of[call_id.value]) ||
                      weighted(cost) > ordinary_limit * hint ||
                      expanded_units + cost > expansion_limit ||
                      allocates_dynamic_stack(*callee) ||
-                     (overall > 0 &&
-                      weighted(static_cast<std::size_t>(overall)) > outside_limit * hint &&
+                     (growth > 0 &&
+                      weighted(static_cast<std::size_t>(growth)) > outside_limit * hint &&
+                      overall > 0 &&
+                      weighted(static_cast<std::size_t>(overall)) > callee_limit * hint &&
                       !in_loop(block_index)))) {
                     ++position;
                     continue;

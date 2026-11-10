@@ -126,7 +126,8 @@ optimization "O2" {
     f.thread-jumps-limit = 6;
     f.vector-interleave = 2;
     f.inline-limit = 36;
-    f.inline-growth-outside-loops = 16;
+    f.inline-growth-outside-loops = 8;
+    f.inline-callee-growth = 14;
     f.crossjumping = true;
     f.ipa-ra = true;
     f.ipa-pure-const = true;
@@ -164,7 +165,8 @@ optimization "O3" {
     f.peel-limit = 192;
     f.vector-interleave = 4;
     f.inline-limit = 80;
-    f.inline-growth-outside-loops = 160;
+    f.inline-growth-outside-loops = 80;
+    f.inline-callee-growth = 160;
     f.inline-large-function = 2048;
     f.ipa-cp-clone = true;
     f.tree-early-exit-vectorize = true;

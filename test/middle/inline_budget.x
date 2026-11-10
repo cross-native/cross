@@ -5,8 +5,8 @@
 // calls is inlined into a small caller but stays a call in a caller already
 // larger than -finline-large-function, also when the loop comes from a
 // function that the caller must inline. A helper called outside loops is
-// inlined when inlining it at all of its calls adds little to the group,
-// counting off its body, and stays a call when many functions call it.
+// inlined when it adds little at its call, or when inlining it at all of its
+// calls adds little to the group, counting off its body.
 // test_entry returns zero when every result matches its [[noinline]] twin.
 
 global u32 budget_words[16];

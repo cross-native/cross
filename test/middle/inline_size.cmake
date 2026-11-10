@@ -5,10 +5,11 @@
 # that adds three loaded fields is no larger than its call, so it is inlined
 # outside loops, and a helper with output parameters and a loop is inlined
 # in a loop. -O3 inlines all of them, -Os keeps the field helper, and
-# -finline-growth-outside-loops=0 keeps every call that would grow the
-# group, where a constant mode still leaves one arm of a helper and helpers
-# that are no larger than their calls together with their bodies are
-# inlined. Recursive calls stay. A count of - is not checked.
+# -finline-growth-outside-loops=0 with -finline-callee-growth=0 keeps every
+# call that would grow the group, where a constant mode still leaves one arm
+# of a helper and helpers that are no larger than their calls together with
+# their bodies are inlined. Recursive calls stay. A count of - is not
+# checked.
 
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
@@ -38,7 +39,7 @@ foreach(target "-target;x86_64-unknown-linux-gnu" "-mprofile=vr4300-o32"
     foreach(level O2 O3 Os O2-growth0)
         set(flags -${level})
         if(level STREQUAL "O2-growth0")
-            set(flags -O2 -finline-growth-outside-loops=0)
+            set(flags -O2 -finline-growth-outside-loops=0 -finline-callee-growth=0)
         endif()
         set(label "${name}${level}")
         execute_process(COMMAND "${CC}" ${target} ${flags} -emit-llvm -fno-eval-calls

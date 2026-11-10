@@ -4,11 +4,13 @@
 # What inlining adds to its caller and to the group, on x86-64, MIPS, and
 # AArch64 at -O2: a loop's helper is inlined into a small caller and stays a
 # call in a caller larger than -finline-large-function, also when the loop
-# comes from an always_inline function; a helper that two functions call is
-# inlined, counting off its body, and the same helper called from three
-# functions, or a smaller one called from six, stays a call. Raising
-# -finline-large-function inlines the loop's helper everywhere, and an
-# allowance of 8 keeps the helper of two calls.
+# comes from an always_inline function. Outside loops, a small helper that
+# six functions call is inlined for its small growth at each call, a larger
+# helper that two functions call for its small growth over both, counting off
+# its body, and the larger helper called from three functions stays a call.
+# Raising -finline-large-function inlines the loop's helper everywhere;
+# without the allowance per call the small helper stays a call, and without
+# the allowance per callee the helper of two calls does.
 
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
@@ -32,12 +34,14 @@ endfunction()
 foreach(target "-target;x86_64-unknown-linux-gnu" "-mprofile=vr4300-o32"
                "-target;aarch64-none-elf")
     string(REGEX REPLACE "[^a-z0-9]+" "-" name "${target}")
-    foreach(variant O2 unlimited allowance8)
+    foreach(variant O2 unlimited per-call0 per-callee0)
         set(flags -O2)
         if(variant STREQUAL "unlimited")
             list(APPEND flags -finline-large-function=1048576)
-        elseif(variant STREQUAL "allowance8")
-            list(APPEND flags -finline-growth-outside-loops=8)
+        elseif(variant STREQUAL "per-call0")
+            list(APPEND flags -finline-growth-outside-loops=0)
+        elseif(variant STREQUAL "per-callee0")
+            list(APPEND flags -finline-callee-growth=0)
         endif()
         set(label "${name}${variant}")
         execute_process(COMMAND "${CC}" ${target} ${flags} -emit-llvm -fno-eval-calls
@@ -49,9 +53,12 @@ foreach(target "-target;x86_64-unknown-linux-gnu" "-mprofile=vr4300-o32"
         file(READ "${OUTPUT}.${label}.ll" ir)
         set(large 1)
         set(paired 0)
+        set(small 0)
         if(variant STREQUAL "unlimited")
             set(large 0)
-        elseif(variant STREQUAL "allowance8")
+        elseif(variant STREQUAL "per-call0")
+            set(small 1)
+        elseif(variant STREQUAL "per-callee0")
             set(paired 1)
         endif()
         expect_calls(${label} "${ir}" small_loop churn 0)
@@ -64,7 +71,7 @@ foreach(target "-target;x86_64-unknown-linux-gnu" "-mprofile=vr4300-o32"
             expect_calls(${label} "${ir}" ${caller} blend3 1)
         endforeach()
         foreach(caller pair_one pair_two pair_three nudge_four nudge_five nudge_six)
-            expect_calls(${label} "${ir}" ${caller} nudge 1)
+            expect_calls(${label} "${ir}" ${caller} nudge ${small})
         endforeach()
     endforeach()
 endforeach()

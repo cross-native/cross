@@ -749,6 +749,10 @@ std::span<const OptionDefinition> common_option_definitions() {
          std::uint64_t{1048576}, {}, 0, 1048576, OptionCategory::Optimization, true,
          OptionImplementation::Implemented,
          "estimated instructions inlining may add at a call outside every loop"},
+        {"f.inline-callee-growth", {}, OptionValueKind::Unsigned,
+         std::uint64_t{0}, {}, 0, 1048576, OptionCategory::Optimization, true,
+         OptionImplementation::Implemented,
+         "estimated instructions inlining a callee at all its calls outside loops may add"},
         {"f.inline-large-function", {}, OptionValueKind::Unsigned,
          std::uint64_t{1048576}, {}, 1, 1048576, OptionCategory::Optimization, true,
          OptionImplementation::Implemented,
@@ -1237,6 +1241,8 @@ bool resolve_registered_options(
         resolved_unsigned(options, "f.inline-limit", 36));
     options.inline_growth_outside_loops = static_cast<unsigned>(
         resolved_unsigned(options, "f.inline-growth-outside-loops", 1048576));
+    options.inline_callee_growth = static_cast<unsigned>(
+        resolved_unsigned(options, "f.inline-callee-growth", 0));
     options.inline_large_function = static_cast<unsigned>(
         resolved_unsigned(options, "f.inline-large-function", 1048576));
     options.omit_frame_pointer =
