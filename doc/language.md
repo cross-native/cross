@@ -315,6 +315,10 @@ static const struct pad pads[4] = { [0 ... 3] = { 1, 5 }, [2].level = 7 };
 $::static_assert(weights[5] == 4 && pads[2].mode == 1 && pads[2].level == 7, "defaults");
 ```
 
+Each record, union, or array member or element takes its own brace list or a
+value of its type: C's brace elision, which spreads one flat list over nested
+aggregates, is not supported.
+
 Local storage can be constrained: `register T x;` has no address and never
 spills, `stack T x;` always gets an addressable frame slot, and
 `register T x "rax";` binds a register by name; the function still restores a

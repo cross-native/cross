@@ -110,3 +110,27 @@ list(LENGTH adapter_uses adapter_count)
 if(NOT status EQUAL 0 OR NOT adapter MATCHES "\\.quad[ \t]+[^ \t\n]*add_one_ms_abi" OR adapter_count LESS 1)
     message(FATAL_ERROR "adapter: braced function pointers bypass the adapter\n${diagnostics}\n${adapter}")
 endif()
+
+# A record, union, or array member or element takes its own brace list: C's
+# brace elision is not supported. One diagnostic names it per initializer.
+set(quad "struct quad { i32 left, top, width, height; };\n")
+set(elided "'struct quad' needs its own brace list, not a value of type 'i32' (C brace elision is not supported)")
+reject(elided_file 2:29 "${elided}" "${quad}global struct quad q[2] = { 1, 2, 3, 4, 5, 6, 7, 8 };")
+reject(elided_automatic 2:39 "${elided}"
+    "${quad}global i32 f() { struct quad q[2] = { 1, 2, 3, 4, 5, 6, 7, 8 }; return q[1].left; }")
+reject(elided_block_static 2:46 "${elided}"
+    "${quad}global i32 f() { static struct quad q[2] = { 1, 2, 3, 4 }; return q[0].left; }")
+reject(elided_member 3:36 "${elided}" "${quad}struct frame { struct quad view; i32 depth; };
+global struct frame fr = { .view = 1, .depth = 2 };")
+reject(elided_literal 2:44 "${elided}" "${quad}global i32 f() { return ((struct quad[1]){ 1, 2, 3, 4 })[0].width; }")
+reject(elided_nested_list 2:34 "${elided}"
+    "${quad}global struct quad q[2][2] = { { 1, 2, 3, 4 }, { { 5, 6, 7, 8 } } };")
+reject(elided_rows 1:27 "'i32[2]' needs its own brace list, not a value of type 'i32' (C brace elision is not supported)"
+    "global i32 grid[2][2] = { 1, 2, 3, 4 };")
+reject(elided_string 2:34 "'struct named' needs its own brace list, not a value of type 'const u8[3]'"
+    "struct named { u8 text[4]; };\nglobal struct named names[2] = { \"ab\", \"cd\" };")
+reject(elided_mips 2:29 "${elided}" "${quad}global struct quad q[2] = { 1, 2, 3, 4 };" -target mips-unknown-elf)
+compile(strings_for_rows "global u8 names[2][4] = { \"ab\", \"cd\" };")
+if(NOT status EQUAL 0)
+    message(FATAL_ERROR "strings_for_rows: unexpected rejection\n${diagnostics}")
+endif()

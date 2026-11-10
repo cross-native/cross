@@ -5307,6 +5307,27 @@ TypePtr initializer_child_type(const Program& program, const TypePtr& parent,
                                const Expr::InitializerDesignator* designator,
                                std::size_t position);
 
+// The type that an entry of a brace list for a `destination` initializes,
+// or null; `cursor` holds the position of the next positional entry.
+TypePtr initializer_entry_type(const Program& program, const TypePtr& destination,
+                               const Expr::InitializerEntry& entry, std::size_t& cursor) {
+    const auto* first = entry.designators.empty() ? nullptr : &entry.designators.front();
+    std::size_t selected = cursor;
+    if (first && first->kind == Expr::InitializerDesignator::Kind::Index && first->final_index() &&
+        first->final_index()->evaluated_integer && first->final_index()->evaluated_integer->value.high == 0)
+        selected = static_cast<std::size_t>(first->final_index()->evaluated_integer->value.low);
+    else if (first && first->kind == Expr::InitializerDesignator::Kind::Member &&
+             destination->kind == Type::Kind::Record)
+        if (const auto record = program.record_definition(destination->nominal_key()))
+            if (const auto position = designated_position(program, *record, first->member_name()))
+                selected = *position;
+    auto child = initializer_child_type(program, destination, first, selected);
+    cursor = selected + 1;
+    for (std::size_t index = first ? 1 : 0; child && index < entry.designators.size(); ++index)
+        child = initializer_child_type(program, child, &entry.designators[index], 0);
+    return child;
+}
+
 // Calls `visit(list, destination)` for a brace list that initializes a
 // `destination` and for each brace list nested in it, outer lists first.
 template<class Visit>
@@ -5318,23 +5339,40 @@ void visit_initializer_lists(Expr& initializer, const TypePtr& destination, cons
     std::size_t cursor{};
     for (auto& entry : initializer.initializer_entries) {
         if (!entry.value || entry.base) continue;
-        const auto* first = entry.designators.empty() ? nullptr : &entry.designators.front();
-        std::size_t selected = cursor;
-        if (first && first->kind == Expr::InitializerDesignator::Kind::Index && first->final_index() &&
-            first->final_index()->evaluated_integer && first->final_index()->evaluated_integer->value.high == 0)
-            selected = static_cast<std::size_t>(first->final_index()->evaluated_integer->value.low);
-        else if (first && first->kind == Expr::InitializerDesignator::Kind::Member &&
-                 destination->kind == Type::Kind::Record)
-            if (const auto record = program.record_definition(destination->nominal_key()))
-                if (const auto position = designated_position(program, *record, first->member_name()))
-                    selected = *position;
-        auto child = initializer_child_type(program, destination, first, selected);
-        cursor = selected + 1;
-        for (std::size_t index = first ? 1 : 0; child && index < entry.designators.size(); ++index)
-            child = initializer_child_type(program, child, &entry.designators[index], 0);
+        const auto child = initializer_entry_type(program, destination, entry, cursor);
         if (entry.value->kind == Expr::Kind::AggregateInitializer)
             visit_initializer_lists(*entry.value, child, program, visit);
     }
+}
+
+// The error of the first brace list with an entry that gives a record,
+// union, or array a scalar, or a string unless it is a u8 array: C would
+// elide that aggregate's braces.
+template<class TypeOf>
+std::optional<std::pair<SourceLocation, std::string>> initializer_elision_error(const Expr& initializer,
+    const TypePtr& destination, const Program& program, const TypeOf& type_of) {
+    std::optional<std::pair<SourceLocation, std::string>> issue;
+    visit_initializer_lists(const_cast<Expr&>(initializer), destination, program,
+        [&](const Expr& list, const TypePtr& type) {
+        if (issue || (type->kind != Type::Kind::Record && type->kind != Type::Kind::Array)) return;
+        std::size_t cursor{};
+        for (const auto& entry : list.initializer_entries) {
+            if (!entry.value || entry.base) continue;
+            const auto child = initializer_entry_type(program, type, entry, cursor);
+            if (!child || (child->kind != Type::Kind::Record && child->kind != Type::Kind::Array) ||
+                entry.value->kind == Expr::Kind::AggregateInitializer) continue;
+            const auto value = type_of(*entry.value);
+            const bool byte_array = child->kind == Type::Kind::Array && child->element &&
+                child->element->kind == Type::Kind::Builtin && child->element->builtin == BuiltinType::U8;
+            if (!value || !(is_scalar(value) || value->kind == Type::Kind::Function ||
+                            (entry.value->kind == Expr::Kind::String && !byte_array))) continue;
+            issue.emplace(entry.value->location, "'" + type_name(child) +
+                "' needs its own brace list, not a value of type '" + type_name(value) +
+                "' (C brace elision is not supported)");
+            return;
+        }
+    });
+    return issue;
 }
 
 // Marks the base of each brace list in an initializer of a `destination`:
@@ -7332,6 +7370,10 @@ private:
             error(issue->first, issue->second);
             co_return;
         }
+        if (const auto issue = initializer_elision_error(*normalized, destination, program_, type_of)) {
+            error(issue->first, issue->second);
+            co_return;
+        }
         // The base gives an omitted bound.
         bool infer = inferred;
         if (const auto extent = inferred ? initializer_base_extent(*normalized, destination, type_of) : std::nullopt) {
@@ -8819,8 +8861,12 @@ public:
             co_return co_await static_conversions_async(*unbraced.value, destination);
         if (source.kind == Expr::Kind::AggregateInitializer) {
             if (!program_.evaluation_initializer_types) co_return true;
-            if (const auto issue = initializer_base_error(source, destination, program_,
-                    [&](const Expr& value) { return expression_type(value, false); })) {
+            const auto type_of = [&](const Expr& value) { return expression_type(value, false); };
+            if (const auto issue = initializer_base_error(source, destination, program_, type_of)) {
+                fail(issue->first, issue->second);
+                co_return false;
+            }
+            if (const auto issue = initializer_elision_error(source, destination, program_, type_of)) {
                 fail(issue->first, issue->second);
                 co_return false;
             }

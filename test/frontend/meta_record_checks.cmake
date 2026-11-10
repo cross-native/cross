@@ -57,7 +57,7 @@ reject_body(brace_runtime_index "constant|uninitialized|runtime" "uptr index = 0
 reject_body(brace_string "string initializer does not fit" "struct Text { u8 bytes[2]; } value = {\"ab\"};")
 reject_body(array_scalar "aggregate initializer requires a brace list" "u32 values[2] = 3u32;")
 reject_body(array_string_type "aggregate initializer requires a brace list" "u32 values[2] = \"a\";")
-reject_body(nested_array_scalar "aggregate initializer requires a brace list" "u32 values[1][2] = {3u32};")
+reject_body(nested_array_scalar "'u32\\[2\\]' needs its own brace list" "u32 values[1][2] = {3u32};")
 reject_body(brace_designator_type "integer|constant" "u32 values[2] = {[1.5f64] = 1u32};")
 foreach(operator "+" "==" "&&")
     string(MD5 key "${operator}")
