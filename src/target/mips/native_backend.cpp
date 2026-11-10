@@ -120,6 +120,7 @@ enum class LoweringPass : std::uint16_t {
     SinkPastCalls,
     MergeBranchTails,
     ScheduleAllocatedInstructions,
+    MaterializeSlotOperands,
 };
 
 // Physical GPR identities use the architectural register numbers.  Machine
@@ -14987,6 +14988,14 @@ private:
                 return allocated || preserved;
             });
         passes.add(
+            {{LoweringPass::MaterializeSlotOperands}, Stage::RegisterAllocation,
+             "materialize-slot-operands"},
+            [this](machine::Function& function) {
+                const bool changed = materialize_slot_operands(function);
+                if (changed) verify_registers(function);
+                return changed;
+            });
+        passes.add(
             {{LoweringPass::EliminateIdentityCopies},
              Stage::RegisterAllocation, "eliminate-identity-copies"},
             [](machine::Function& function) {
@@ -15121,6 +15130,179 @@ private:
             });
         (void)passes.run(current_, native::MachinePrinter(
                                        options_, machine_names(), hir_, diagnostics_));
+    }
+
+    // Give formed reads short allocated ranges so ordinary scheduling can
+    // move the formation or its consumer. Available recipes live only until
+    // their physical register is overwritten; no value crosses a block edge.
+    bool materialize_slot_operands(machine::Function& function) const {
+        if (!options_.schedule_insns2 || !options_.rematerialize || naked_)
+            return false;
+        std::unordered_map<std::uint32_t, machine::Instruction> recipes;
+        for (const auto& block : function.blocks) {
+            for (const auto& value : block.instructions) {
+                if (value.defs.size() == 1 && formed_value(function, value.defs[0]))
+                    recipes.emplace(value.defs[0].id, value);
+            }
+        }
+        if (recipes.empty()) return false;
+        const native::LivenessIdentity storage = [&](machine::Register reg)
+            -> std::optional<std::size_t> {
+            if (reg.kind == machine::RegisterKind::Physical) return reg.id;
+            if (reg.id < function.virtual_register_assignments.size()) {
+                if (const auto color = function.virtual_register_assignments[reg.id])
+                    return color->value;
+            }
+            return std::nullopt;
+        };
+        const auto liveness = native::compute_liveness(function, 64, storage,
+                                                       phi_instruction);
+        // A call's clobbers kill physical liveness, but a split value must
+        // still reach the store that precedes that call.
+        const auto virtual_live = native::virtual_liveness(function, phi_instruction);
+        auto colors = allocatable_gprs(function);
+        const auto file = register_file(function);
+        auto own = native::call_preservation(file, subtarget_.target(),
+            *abi_model(function.abi), pic_ != PicModel::None, physical_register_id);
+        unpreserve_planned(hir_.function(function.source), file, function, own,
+                          hir_.address_bits == 32);
+        std::erase_if(colors, [&](auto color) {
+            return own.preserved_bits[color.value] != 0 &&
+                std::find(function.callee_saved_registers.begin(),
+                          function.callee_saved_registers.end(), color) ==
+                    function.callee_saved_registers.end();
+        });
+        bool changed = false;
+        for (auto& block : function.blocks) {
+            std::vector<native::LiveSet> occupied(block.instructions.size());
+            native::walk_liveness(block, liveness.blocks[liveness.index(block.id)],
+                storage, phi_instruction,
+                [&](std::size_t index, const auto& before, const auto& after) {
+                    occupied[index] = before;
+                    occupied[index].unite(after);
+                    for (const auto* list : {&block.instructions[index].defs,
+                                            &block.instructions[index].clobbers}) {
+                        for (const auto reg : *list)
+                            if (const auto id = storage(reg)) occupied[index].insert(*id);
+                    }
+                });
+            native::walk_liveness(block, virtual_live.blocks[virtual_live.index(block.id)],
+                [](machine::Register reg) -> std::optional<std::size_t> {
+                    if (reg.kind == machine::RegisterKind::Virtual) return reg.id;
+                    return std::nullopt;
+                }, phi_instruction,
+                [&](std::size_t index, const auto& before, const auto& after) {
+                    for (const auto* live : {&before, &after}) {
+                        live->each([&](std::size_t id) {
+                            if (const auto assigned = function.virtual_register_assignments[id])
+                                occupied[index].insert(assigned->value);
+                        });
+                    }
+                });
+            struct Available {
+                machine::Instruction recipe;
+                machine::Register value;
+            };
+            std::vector<Available> available;
+            std::vector<machine::Instruction> instructions;
+            for (std::size_t index = 0; index < block.instructions.size(); ++index) {
+                auto value = block.instructions[index];
+                // Boundary placement may use registers not expressed as body
+                // operands. Keep its direct rematerialization path.
+                if ((value.kind == machine::InstructionKind::Target &&
+                     !phi_instruction(value) && value.opcode != Opcode::Machine &&
+                     !value.patch)) {
+                    for (auto& use : value.uses) {
+                        const auto found = recipes.find(use.id);
+                        if (use.kind != machine::RegisterKind::Virtual ||
+                            found == recipes.end()) continue;
+                        auto recipe = found->second;
+                        const auto old = use;
+                        if (recipe.opcode == Opcode::Constant) {
+                            const auto& immediate = std::get<machine::ImmediateOperand>(recipe.operands[0]);
+                            const auto word = static_cast<std::int32_t>(immediate.value);
+                            if (immediate.high != 0 ||
+                                word_instructions(static_cast<std::uint32_t>(word)) != 1 ||
+                                (old.mode.bits > 32 && static_cast<std::int64_t>(immediate.value) != word))
+                                continue;
+                        }
+                        std::optional<machine::SymbolOperand> folded;
+                        // Preserve the folded absolute addressing form.
+                        if (recipe.opcode == Opcode::GlobalAddress &&
+                            use == value.uses.front() && displacement_access(value, subtarget_)) {
+                            auto symbol = std::get<machine::SymbolOperand>(recipe.operands[0]);
+                            if (!object_data_base(hir_, options_, symbol)) {
+                                if (value.operands.size() > 1) {
+                                    const auto* offset = std::get_if<machine::ImmediateOperand>(&value.operands.back());
+                                    if (!offset) continue;
+                                    symbol.addend += static_cast<std::int64_t>(offset->value);
+                                }
+                                recipe.opcode = Opcode::GlobalHigh;
+                                recipe.operands = {symbol};
+                                folded = symbol;
+                            }
+                        }
+                        if (recipe.opcode == Opcode::GlobalAddress) continue;
+                        const auto cached = std::find_if(available.begin(), available.end(),
+                            [&](const Available& entry) {
+                                return entry.recipe.opcode == recipe.opcode &&
+                                    entry.recipe.operands == recipe.operands &&
+                                    entry.value.mode == old.mode;
+                            });
+                        if (cached != available.end()) {
+                            use = cached->value;
+                        } else {
+                            auto color = colors.end();
+                            std::size_t longest = 0;
+                            for (auto candidate = colors.begin(); candidate != colors.end(); ++candidate) {
+                                if (occupied[index].contains(candidate->value)) continue;
+                                auto end = index + 1;
+                                while (end < occupied.size() &&
+                                       !occupied[end].contains(candidate->value)) ++end;
+                                if (color == colors.end() || end > longest) {
+                                    color = candidate;
+                                    longest = end;
+                                }
+                            }
+                            if (color == colors.end()) continue;
+                            std::erase_if(available, [&](const auto& entry) {
+                                return storage(entry.value) == color->value;
+                            });
+                            const auto id = static_cast<std::uint32_t>(function.virtual_registers.size());
+                            use = machine::Register::virtual_register({id}, old.mode);
+                            function.virtual_registers.push_back(old.mode);
+                            function.virtual_register_classes.push_back(machine::VirtualRegisterClass::Integer);
+                            function.virtual_register_assignments.push_back(*color);
+                            function.rematerialized_immediates.push_back(std::nullopt);
+                            recipe.defs = {use};
+                            recipe.clobbers.clear();
+                            recipe.debug_state = 0;
+                            instructions.push_back(recipe);
+                            available.push_back({recipe, use});
+                        }
+                        occupied[index].insert(*storage(use));
+                        if (folded) {
+                            if (value.operands.size() == 1) value.operands.push_back(*folded);
+                            else value.operands.back() = *folded;
+                        }
+                        for (auto& operand : value.operands) {
+                            if (auto* reg = std::get_if<machine::RegisterOperand>(&operand);
+                                reg && reg->value == old) reg->value = use;
+                        }
+                        changed = true;
+                    }
+                }
+                std::erase_if(available, [&](const Available& entry) {
+                    for (const auto* list : {&value.defs, &value.clobbers})
+                        for (const auto reg : *list)
+                            if (storage(reg) == storage(entry.value)) return true;
+                    return false;
+                });
+                instructions.push_back(std::move(value));
+            }
+            block.instructions = std::move(instructions);
+        }
+        return changed;
     }
 
     // A parameter that crosses calls only below one branch of the entry
@@ -22550,6 +22732,20 @@ private:
     // Whether the last step of a call's argument copy waits in its delay
     // slot. A far or indirect call may materialize its target in $at, the
     // cycle scratch, so only a move between registers waits.
+    bool single_formed_argument(const machine::Function& function,
+                                 machine::Register value) const {
+        if (!formed_value(function, value) || doubleword_transfer(value)) return false;
+        if (const auto& immediate = function.rematerialized_immediates[value.id]) {
+            const auto word = static_cast<std::int32_t>(immediate->value);
+            return immediate->high == 0 && word_instructions(static_cast<std::uint32_t>(word)) == 1 &&
+                (value.mode.bits <= 32 || static_cast<std::int64_t>(immediate->value) == word);
+        }
+        const auto& recipe = formed_definitions_.at(value.id);
+        return recipe.opcode == Opcode::GlobalHigh ||
+            (recipe.opcode == Opcode::GlobalAddress &&
+             object_data_base(hir_, options_, std::get<machine::SymbolOperand>(recipe.operands[0])));
+    }
+
     bool delays_argument(const machine::Function& function,
                          const std::vector<ArgumentStep>& steps,
                          const SignatureLayout& layout, bool tail) const {
@@ -22559,7 +22755,8 @@ private:
             (!steps.back().move.copy.empty() ||
              (steps.back().move.floating
                   ? assigned_fpr(function, steps.back().move.source)
-                  : assigned_gpr(function, steps.back().move.source)));
+                  : assigned_gpr(function, steps.back().move.source)) ||
+             single_formed_argument(function, steps.back().move.source));
     }
 
     // Whether `candidate` may run in a call's delay slot rather than before

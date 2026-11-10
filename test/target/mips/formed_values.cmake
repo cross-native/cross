@@ -77,3 +77,15 @@ if(body MATCHES "%hi\\(game\\+" OR
    NOT body MATCHES "\n\tdaddiu\t\\$4,\\$28,%gp_rel\\(options\\)\n")
     message(FATAL_ERROR "-Os settled forms more than one instruction again\n${body}")
 endif()
+
+get_filename_component(source_dir "${SOURCE}" DIRECTORY)
+execute_process(COMMAND "${CC}" -S -mprofile=n64 -O2 -fno-eval-calls
+    "${source_dir}/formed_slots.x" -o "${OUTPUT}.slots.s"
+    RESULT_VARIABLE status ERROR_VARIABLE stderr)
+if(NOT status EQUAL 0)
+    message(FATAL_ERROR "formed slot compilation failed: ${stderr}")
+endif()
+function_body(slots repeated_slots body)
+if(body MATCHES "\n\tnop" OR NOT body MATCHES "jal\tsample_call\n\tlw\t")
+    message(FATAL_ERROR "formed reads do not fill the call slots\n${body}")
+endif()
