@@ -22109,9 +22109,30 @@ private:
                          const SignatureLayout& layout) const {
         if ((candidate.kind != machine::InstructionKind::Target &&
              candidate.kind != machine::InstructionKind::Copy) ||
-            candidate.has_side_effects ||
-            !single_delay_slot_instruction(function, candidate) ||
+            (candidate.has_side_effects && !slot_store(function, candidate)) ||
+            (!single_delay_slot_instruction(function, candidate) &&
+             !slot_store(function, candidate)) ||
             has_dynamic_stack(function)) {
+            return false;
+        }
+        // A body store can follow register-only argument placement. Keep it
+        // before placements that access memory, including call-split homes.
+        if (candidate.may_store &&
+            (!call.live_across_call.empty() ||
+             !call.call_memory_alignments.empty() || call.result_slot ||
+             std::any_of(layout.results.begin(), layout.results.end(),
+                         [](const auto& result) { return result.indirect; }) ||
+             std::any_of(layout.call.arguments.begin(),
+                         layout.call.arguments.end(), [](const auto& argument) {
+                             const auto stack = [](const auto& piece) {
+                                 return piece.location.kind !=
+                                     LocationKind::Register;
+                             };
+                             return std::any_of(argument.pieces.begin(),
+                                                argument.pieces.end(), stack) ||
+                                 std::any_of(argument.shadows.begin(),
+                                             argument.shadows.end(), stack);
+                         }))) {
             return false;
         }
         const auto color = [&](machine::Register value)
@@ -22123,6 +22144,12 @@ private:
             }
             return std::nullopt;
         };
+        if (std::any_of(candidate.uses.begin(), candidate.uses.end(),
+                        [&](machine::Register use) { return color(use) == 31U; }) ||
+            std::any_of(candidate.defs.begin(), candidate.defs.end(),
+                        [&](machine::Register def) { return color(def) == 31U; })) {
+            return false;
+        }
         // The placement stores each value the call splits from its register.
         // A no-op reinterpret that the candidate passes leaves its result in
         // such a value under another name, so registers are compared.

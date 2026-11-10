@@ -80,8 +80,26 @@ compare_zero:
     return 7u32;
 }
 
+// A store immediately before register-only argument placement keeps its
+// memory order when it runs in the call's architectural delay slot.
+[[noinline]]
+static u32 transfer_store_sink(in u32 x, in u32 y) {
+    return transfer_observed + x * 3u32 + y;
+}
+
+[[noinline]]
+static u32 transfer_call_store(in u32 x, in u32 y) {
+    transfer_observed = x ^ 19u32;
+    u32 result = transfer_store_sink(x, y);
+    return result + 1u32;
+}
+
 global u32 test_entry() {
     for (u32 x = 0u32; x < 32u32; x = x + 1u32) {
+        if (transfer_call_store(x, x ^ 9u32) !=
+            (x ^ 19u32) + x * 3u32 + (x ^ 9u32) + 1u32) {
+            return 14u32;
+        }
         f32 f = (f32)x;
         if (transfer_compare(f, f + 1.0f32, x) != 7u32) return 5u32;
         if (transfer_compare(f, f, x) != 9u32) return 6u32;
