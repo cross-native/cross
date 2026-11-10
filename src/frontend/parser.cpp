@@ -5993,7 +5993,8 @@ EvaluationTask<void> Parser::parse_external_impl_async(Program& program, std::st
         co_await parse_typedef_async(name_space, std::move(attributes), std::move(base_type), location);
         co_return;
     }
-    if ((co_await current_async()).is(";") && base_type && !base_type->nominal_key().empty() &&
+    const bool declares_nothing = (co_await current_async()).is(";");
+    if (declares_nothing && base_type && !base_type->nominal_key().empty() &&
         !linkage_seen && !inline_hint) {
         resolve_specifier_attributes(specifier_attributes, false);
         (co_await consume_async(";"));
@@ -7223,7 +7224,8 @@ Parser::parse_local_declaration_async(std::vector<Attribute> attributes,
         statement->location = location;
         co_return statement;
     }
-    if ((co_await current_async()).is(";") && base_type && !base_type->nominal_key().empty() &&
+    const bool declares_nothing = (co_await current_async()).is(";");
+    if (declares_nothing && base_type && !base_type->nominal_key().empty() &&
         !storage_register && !storage_stack && !storage_static) {
         resolve_specifier_attributes(specifier_attributes, false);
         if (consume_semicolon) (co_await consume_async(";"));

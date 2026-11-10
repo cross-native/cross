@@ -87,3 +87,16 @@ check(direct_pointer_kind [=[
 global void signal_point() {}
 global void *signal_address = (void *)signal_point;
 ]=] "function.*object.*pointer|object.*function.*pointer|not an address constant")
+# A qualifier without a type is an error, not a crash, at block and file scope.
+function(reject_qualifier name source)
+    check(${name} "${source}" "expected Cross type")
+    if(NOT result EQUAL 1)
+        message(FATAL_ERROR "${name}: expected exit status 1, got ${result}\n${diagnostics}")
+    endif()
+endfunction()
+reject_qualifier(lone_volatile [=[global void lone() { volatile; }]=])
+reject_qualifier(lone_const [=[global void lone() { const; }]=])
+reject_qualifier(named_volatile [=[global void lone() { volatile x; }]=])
+reject_qualifier(grouped_volatile [=[global void lone() { volatile(t); }]=])
+reject_qualifier(file_volatile [=[volatile;]=])
+reject_qualifier(file_const [=[const x;]=])

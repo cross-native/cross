@@ -58,7 +58,10 @@ inline void release(void* frame, std::size_t size) noexcept {
 // the whole initializer of a declaration, or is itself an operand of such a
 // `&&` or `?:` or the right operand of such a `||`. Elsewhere, such as in a
 // loop condition, a co_return operand, or a call argument, GCC 16.1 runs the
-// skipped task anyway and drops its result and exception. Likewise, a
+// skipped task anyway and drops its result and exception. In a full-expression
+// that contains a co_await, even an if condition, an operand that `&&` or `||`
+// may skip must not create a temporary of class type, such as a call's class
+// result: GCC 15.2 evaluates it anyway. Await into a variable first. Likewise, a
 // structured binding whose object needs destruction must not stay in scope
 // across co_await: GCC 16.1 keeps its cleanup guard outside the frame and skips
 // the destructor. These are host implementation constraints, not Cross
