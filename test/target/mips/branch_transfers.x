@@ -94,6 +94,19 @@ static u32 transfer_call_store(in u32 x, in u32 y) {
     return result + 1u32;
 }
 
+// The copy-free exit follows a loop test whose other edge rotates two
+// PHIs. The emitted branch skips the inline copies to reach that exit.
+[[noinline]]
+static u32 transfer_inline_copy_exit(in u32 a, in u32 b, in f32 count) {
+    do {
+        u32 previous = a;
+        a = b;
+        b = previous;
+        count = count - 1.0f32;
+    } while (count > 0.0f32);
+    return (a ^ 17u32) + b;
+}
+
 // Rotating PHIs under pressure require parallel edge copies between
 // registers and frame homes, including reloads in jump delay slots.
 global u32 transfer_inputs[28];
@@ -196,6 +209,12 @@ static u32 transfer_edge_homes(in u32 x) {
 
 global u32 test_entry() {
     for (u32 x = 0u32; x < 32u32; x = x + 1u32) {
+        for (u32 rounds = 1u32; rounds < 6u32; rounds = rounds + 1u32) {
+            u32 a = (rounds & 1u32) ? x + 7u32 : x;
+            u32 b = (rounds & 1u32) ? x : x + 7u32;
+            if (transfer_inline_copy_exit(x, x + 7u32, (f32)rounds) !=
+                (a ^ 17u32) + b) return 16u32;
+        }
         u32 reference[28];
         for (u32 j = 0u32; j < 28u32; j = j + 1u32) {
             transfer_inputs[j] = x * (j + 1u32) + j;

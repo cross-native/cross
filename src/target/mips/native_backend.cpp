@@ -24418,18 +24418,21 @@ private:
                                    bool allow_fused_compare,
                                    bool prior_branch_clears_hilo = false,
                                    std::optional<machine::BlockId>
-                                       speculative_against = {}) {
+                                       speculative_against = {},
+                                   bool inline_copies = false) {
             // A successor's first operation cannot run before its prologue.
             // A loop of one block may run its own first operation in its
             // branch's slot and resume after it.
             if (function.frame.prologue_block == target ||
-                layout_successor(function, source.id) == target ||
+                (!inline_copies &&
+                 layout_successor(function, source.id) == target) ||
                 edge_has_phi_copies(function, source.id, target)) {
                 return;
             }
             const auto edge_target = target;
             target = threaded_target(function, target);
-            if (function.frame.prologue_block == target) {
+            if ((inline_copies && target != edge_target) ||
+                function.frame.prologue_block == target) {
                 return;
             }
             const auto successor = std::find_if(
@@ -24481,7 +24484,11 @@ private:
                 }
                 break;
             }
-            if (!candidate_index) return;
+            if (!candidate_index ||
+                (inline_copies && successor_zero_transfer(
+                    function, successor->instructions[*candidate_index]))) {
+                return;
+            }
             // When the operation is all the successor does before branching
             // on, the edge branches straight to that branch's target. The
             // operation may also stay in the successor's own delay slot,
@@ -24555,6 +24562,27 @@ private:
             const bool no_copies =
                 edge_has_phi_copies(function, source.id, no->target);
             const auto next = layout_successor(function, source.id);
+            // With copies on only the other edge, the emitter branches past
+            // those inline copies even when the copy-free target is next.
+            // Its sole incoming edge can move the target's first operation
+            // into that slot without retaining or duplicating the original.
+            if (yes_copies != no_copies &&
+                next == (yes_copies ? no->target : yes->target)) {
+                const auto target = *next;
+                const auto copied = yes_copies ? yes->target : no->target;
+                if (!unfilled && selects_branch_likely() &&
+                    !single_assigned_gpr_phi_copy(function, source.id, copied) &&
+                    target != function.entry && !labeled_block(function, target) &&
+                    std::count_if(function.blocks.begin(), function.blocks.end(),
+                                  [&](const auto& block) {
+                                      return std::find(block.successors.begin(),
+                                                       block.successors.end(),
+                                                       target) != block.successors.end();
+                                  }) == 1) {
+                    plan_edge(source, target, false, false, {}, true);
+                }
+                continue;
+            }
             if (next != yes->target && next != no->target) {
                 // Both conditional encodings emit the false edge as a
                 // secondary unconditional branch when neither destination
@@ -27340,13 +27368,11 @@ void AssemblyEmitter::emit_terminator(
         // edge pair that needs a copy stub.
         const bool neither_next = next != yes && next != no;
         std::optional<machine::BlockId> taken_edge;
-        if (next == yes) taken_edge = no;
-        else if (next == no) taken_edge = yes;
-        else if (yes_copies == no_copies) {
-            if (!yes_copies) taken_edge = yes;
-        } else {
+        if (yes_copies != no_copies) {
             taken_edge = yes_copies ? no : yes;
-        }
+        } else if (next == yes) taken_edge = no;
+        else if (next == no) taken_edge = yes;
+        else if (!yes_copies) taken_edge = yes;
         const auto planned = taken_edge
             ? edge_delay_entries_.find(edge_key(predecessor, *taken_edge))
             : edge_delay_entries_.end();

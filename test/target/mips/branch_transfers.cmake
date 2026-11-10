@@ -36,6 +36,10 @@ foreach(mode O2 Os Oz no-slots)
         message(FATAL_ERROR "${mode} copied a floating-zero transfer\n${body}")
     endif()
     if(mode STREQUAL "O2")
+        if(NOT assembly MATCHES
+           "\n\tbc1[ft]l\t[^\n]+\n\txori\t[^\n]*,17\n")
+            message(FATAL_ERROR "missing copy-free exit operation in its slot")
+        endif()
         string(REGEX MATCH "[.]ent ([^\r\n]*_transfer_edge_homes)\n"
             home_declaration "${assembly}")
         set(home_symbol "${CMAKE_MATCH_1}")
