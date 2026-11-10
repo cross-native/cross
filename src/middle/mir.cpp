@@ -12220,113 +12220,6 @@ void eliminate_fully_redundant_expressions(
     remove_replaced_values(function, removed);
 }
 
-// GCC's code hoisting: a pure expression that every successor of a branch
-// computes, from values the branch already has, moves into the branch
-// block, where value numbering then shares it with the successors' copies
-// and with the expressions they dominate. It already ran on every path
-// through the branch, so nothing runs where the source did not run it.
-// Divisions, operations that may raise a trapped floating exception, and
-// what each use absorbs (shared_across_blocks) keep their place. Constant
-// operands are copied with the expression. Returns whether it moved any.
-bool hoist_successor_expressions(ManagedFunction& function, const hir::Module& hir_module,
-                                 const Subtarget& subtarget,
-                                 const floating::Environment& environment) {
-    std::vector<std::optional<BlockId>> defined(function.values.size());
-    for (const auto& block : function.blocks) {
-        for (const auto id : block.values) defined[id.value] = block.id;
-    }
-    std::vector<bool> labeled(function.blocks.size());
-    for (const auto& label : function.labels) labeled[label.block.value] = true;
-    const auto constant = [&](ValueId id) {
-        const auto kind = function.values[id.value].kind;
-        return kind == ValueKind::ConstantInteger || kind == ValueKind::ConstantFloating;
-    };
-    const auto hoistable = [&](const ManagedValue& value) {
-        switch (value.kind) {
-        case ValueKind::Unary:
-        case ValueKind::Cast:
-        case ValueKind::Select:
-        case ValueKind::IndexedAddress:
-        case ValueKind::GlobalAddress:
-        case ValueKind::Splat:
-        case ValueKind::ExtractElement:
-        case ValueKind::InsertElement:
-        case ValueKind::Intrinsic:
-        case ValueKind::MachineInstruction:
-            break;
-        case ValueKind::Binary:
-            if (value.binary == BinaryOperation::SignedDivide ||
-                value.binary == BinaryOperation::UnsignedDivide ||
-                value.binary == BinaryOperation::SignedRemainder ||
-                value.binary == BinaryOperation::UnsignedRemainder) {
-                return false;
-            }
-            break;
-        default: return false;
-        }
-        return !is_effectful_value(value) &&
-               !may_trap_floating(value, function, hir_module, environment) &&
-               shared_across_blocks(function, hir_module, subtarget, value);
-    };
-    // Whether `value` of block `at` reads only values the branch has.
-    const auto ready = [&](const ManagedValue& value, BlockId at) {
-        return std::all_of(value.operands.begin(), value.operands.end(), [&](ValueId operand) {
-            return defined[operand.value] &&
-                   (*defined[operand.value] != at || constant(operand));
-        });
-    };
-    bool changed = false;
-    for (std::size_t index = 0; index < function.blocks.size(); ++index) {
-        const auto successors = function.blocks[index].terminator.successors;
-        if (successors.size() < 2 || function.blocks[index].terminator.kind ==
-                                         TerminatorKind::IndirectBranch) {
-            continue;
-        }
-        const BlockId branch{static_cast<std::uint32_t>(index)};
-        if (std::any_of(successors.begin(), successors.end(), [&](BlockId successor) {
-                const auto& block = function.blocks[successor.value];
-                return successor == branch || labeled[successor.value] ||
-                       block.predecessors.size() != 1 ||
-                       std::count(successors.begin(), successors.end(), successor) != 1;
-            })) {
-            continue;
-        }
-        const auto first = successors.front();
-        const auto candidates = function.blocks[first.value].values;
-        for (const auto id : candidates) {
-            const auto value = function.values[id.value];
-            if (!hoistable(value) || !ready(value, first)) continue;
-            const auto key = redundant_expression_key(function, value);
-            if (!key) continue;
-            const bool everywhere = std::all_of(
-                successors.begin() + 1, successors.end(), [&](BlockId successor) {
-                    const auto& others = function.blocks[successor.value].values;
-                    return std::any_of(others.begin(), others.end(), [&](ValueId other) {
-                        const auto& candidate = function.values[other.value];
-                        return hoistable(candidate) && ready(candidate, successor) &&
-                               redundant_expression_key(function, candidate) == key;
-                    });
-                });
-            if (!everywhere) continue;
-            const auto append = [&](ManagedValue copy) {
-                copy.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
-                const auto copied = copy.id;
-                function.values.push_back(std::move(copy));
-                function.blocks[index].values.push_back(copied);
-                defined.push_back(branch);
-                return copied;
-            };
-            auto copy = value;
-            for (auto& operand : copy.operands) {
-                if (*defined[operand.value] == first) operand = append(function.values[operand.value]);
-            }
-            append(std::move(copy));
-            changed = true;
-        }
-    }
-    return changed;
-}
-
 bool constant_integer(const ManagedValue& value, UInt128 expected) {
     return value.kind == ValueKind::ConstantInteger &&
            UInt128{value.integer, value.integer_high} == expected;
@@ -16927,6 +16820,159 @@ CallRegisterRoom call_register_room(const ManagedFunction& function, const hir::
     }
     result.weight = [budget](ValueId id) { return budget->weight(id); };
     return result;
+}
+
+// GCC's code hoisting: a pure expression that every successor of a branch
+// computes, from values the branch already has, moves into the branch
+// block, where value numbering then shares it with the successors' copies
+// and with the expressions they dominate. It already ran on every path
+// through the branch, so nothing runs where the source did not run it.
+// Divisions, operations that may raise a trapped floating exception, and
+// what each use absorbs (shared_across_blocks) keep their place. Constant
+// operands are copied with the expression. A moved value lives from the
+// branch to its uses, so expressions move only while the values live into
+// the successors fit the target's registers (the budget loop-invariant
+// motion uses). Returns whether it moved any.
+bool hoist_successor_expressions(ManagedFunction& function, const hir::Module& hir_module,
+                                 const Subtarget& subtarget, const CompilerOptions& options) {
+    const auto& environment = options.floating_environment;
+    const RegisterBudget budget(function, hir_module, subtarget, options);
+    const auto liveness = budget.modeled() ? block_liveness(function) : BlockLiveness{};
+    const auto capacity = budget.capacity();
+    std::vector<std::optional<BlockId>> defined(function.values.size());
+    for (const auto& block : function.blocks) {
+        for (const auto id : block.values) defined[id.value] = block.id;
+    }
+    std::vector<bool> labeled(function.blocks.size());
+    for (const auto& label : function.labels) labeled[label.block.value] = true;
+    const auto constant = [&](ValueId id) {
+        const auto kind = function.values[id.value].kind;
+        return kind == ValueKind::ConstantInteger || kind == ValueKind::ConstantFloating;
+    };
+    const auto hoistable = [&](const ManagedValue& value) {
+        switch (value.kind) {
+        case ValueKind::Unary:
+        case ValueKind::Cast:
+        case ValueKind::Select:
+        case ValueKind::IndexedAddress:
+        case ValueKind::GlobalAddress:
+        case ValueKind::Splat:
+        case ValueKind::ExtractElement:
+        case ValueKind::InsertElement:
+        case ValueKind::Intrinsic:
+        case ValueKind::MachineInstruction:
+            break;
+        case ValueKind::Binary:
+            if (value.binary == BinaryOperation::SignedDivide ||
+                value.binary == BinaryOperation::UnsignedDivide ||
+                value.binary == BinaryOperation::SignedRemainder ||
+                value.binary == BinaryOperation::UnsignedRemainder) {
+                return false;
+            }
+            break;
+        default: return false;
+        }
+        return !is_effectful_value(value) &&
+               !may_trap_floating(value, function, hir_module, environment) &&
+               shared_across_blocks(function, hir_module, subtarget, value);
+    };
+    // Whether `value` of block `at` reads only values the branch has.
+    const auto ready = [&](const ManagedValue& value, BlockId at) {
+        return std::all_of(value.operands.begin(), value.operands.end(), [&](ValueId operand) {
+            return defined[operand.value] &&
+                   (*defined[operand.value] != at || constant(operand));
+        });
+    };
+    bool changed = false;
+    for (std::size_t index = 0; index < function.blocks.size(); ++index) {
+        const auto successors = function.blocks[index].terminator.successors;
+        if (successors.size() < 2 || function.blocks[index].terminator.kind ==
+                                         TerminatorKind::IndirectBranch) {
+            continue;
+        }
+        const BlockId branch{static_cast<std::uint32_t>(index)};
+        if (std::any_of(successors.begin(), successors.end(), [&](BlockId successor) {
+                const auto& block = function.blocks[successor.value];
+                return successor == branch || labeled[successor.value] ||
+                       block.predecessors.size() != 1 ||
+                       std::count(successors.begin(), successors.end(), successor) != 1;
+            })) {
+            continue;
+        }
+        // The most values of each bank live at once into and in the
+        // successors, where a moved value adds to them.
+        std::array<unsigned, 2> pressure{};
+        if (budget.modeled()) {
+            const auto count = [&](const std::unordered_set<std::uint32_t>& live) {
+                std::array<unsigned, 2> held{};
+                for (const auto id : live) {
+                    const auto units = budget.weight(ValueId{id});
+                    for (unsigned bank = 0; bank < held.size(); ++bank) held[bank] += units[bank];
+                }
+                for (unsigned bank = 0; bank < held.size(); ++bank)
+                    pressure[bank] = std::max(pressure[bank], held[bank]);
+            };
+            count(liveness.live_out[index]);
+            for (const auto successor : successors) {
+                const auto& block = function.blocks[successor.value];
+                auto live = liveness.live_out[successor.value];
+                if (block.terminator.value) live.insert(block.terminator.value->value);
+                count(live);
+                for (auto id = block.values.rbegin(); id != block.values.rend(); ++id) {
+                    const auto& value = function.values[id->value];
+                    live.erase(id->value);
+                    if (value.kind == ValueKind::Phi) continue;
+                    for (const auto operand : value.operands) live.insert(operand.value);
+                    for (const auto& argument : value.call_arguments) {
+                        if (argument.value) live.insert(argument.value->value);
+                    }
+                    count(live);
+                }
+            }
+        }
+        const auto first = successors.front();
+        const auto candidates = function.blocks[first.value].values;
+        for (const auto id : candidates) {
+            const auto value = function.values[id.value];
+            if (!hoistable(value) || !ready(value, first)) continue;
+            const auto key = redundant_expression_key(function, value);
+            if (!key) continue;
+            const bool everywhere = std::all_of(
+                successors.begin() + 1, successors.end(), [&](BlockId successor) {
+                    const auto& others = function.blocks[successor.value].values;
+                    return std::any_of(others.begin(), others.end(), [&](ValueId other) {
+                        const auto& candidate = function.values[other.value];
+                        return hoistable(candidate) && ready(candidate, successor) &&
+                               redundant_expression_key(function, candidate) == key;
+                    });
+                });
+            if (!everywhere) continue;
+            if (budget.modeled()) {
+                const auto units = budget.weight(id);
+                bool fits = true;
+                for (unsigned bank = 0; bank < pressure.size(); ++bank) {
+                    fits = fits && pressure[bank] + units[bank] <= capacity[bank];
+                }
+                if (!fits) continue;
+                for (unsigned bank = 0; bank < pressure.size(); ++bank) pressure[bank] += units[bank];
+            }
+            const auto append = [&](ManagedValue copy) {
+                copy.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
+                const auto copied = copy.id;
+                function.values.push_back(std::move(copy));
+                function.blocks[index].values.push_back(copied);
+                defined.push_back(branch);
+                return copied;
+            };
+            auto copy = value;
+            for (auto& operand : copy.operands) {
+                if (*defined[operand.value] == first) operand = append(function.values[operand.value]);
+            }
+            append(std::move(copy));
+            changed = true;
+        }
+    }
+    return changed;
 }
 
 // The ABIs of the calls in `blocks`, null where unknown.
@@ -27539,7 +27585,7 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
                 bool changed = false;
                 for (unsigned round = 0; round < 8; ++round) {
                     if (!hoist_successor_expressions(function, hir_module, subtarget,
-                                                     options.floating_environment)) {
+                                                     options)) {
                         break;
                     }
                     eliminate_fully_redundant_expressions(
