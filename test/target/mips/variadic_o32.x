@@ -66,7 +66,8 @@ global u32 o32_even(in const u8 *format, in i32 extra, ...) {
     return o32_walk(format, arguments);
 }
 
-// A leading f64 travels in f12 and still owns slots 0 and 1.
+// As in C, a leading f64 of a variadic function travels in a0 and a1, slots
+// 0 and 1.
 [[runtime_only, noinline, variadic(void *arguments "arg_area")]]
 global u32 o32_after_double(in f64 first, in const u8 *format, ...) {
     if (first != 2.25) return 500u32;

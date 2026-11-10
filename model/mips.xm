@@ -488,6 +488,7 @@ abi "o32" {
         requires_unused_banks = ["integer"];
         requires_features = ["hard-float"];
         applies_to = ["fixed_arguments"];
+        variadic_functions = false;
     }
 
     rule "leading-f32" {
@@ -500,6 +501,7 @@ abi "o32" {
         requires_unused_banks = ["integer"];
         requires_features = ["hard-float"];
         applies_to = ["fixed_arguments"];
+        variadic_functions = false;
     }
 
     rule "floating64-result" {

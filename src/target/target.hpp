@@ -231,8 +231,11 @@ struct AbiRule {
     std::vector<std::string> required_features;
     std::vector<std::string> forbidden_features;
     bool arguments{true};
+    // Named arguments, those of variadic functions too.
     bool fixed_arguments{true};
     bool variadic_arguments{true};
+    // False: no argument of a variadic function, named or not.
+    bool variadic_functions{true};
     bool results{true};
     bool failure_override{};
     AbiRegisterFailure failure{AbiRegisterFailure::Stack};

@@ -1,8 +1,8 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// The C reference for variadic_o32_c.x, compiled by Clang for o32: a variadic
-// C function that Cross calls, a C function that walks the va_list a Cross
+// The C reference for variadic_o32_c.x, compiled by Clang for o32: variadic
+// C functions that Cross calls, a C function that walks the va_list a Cross
 // definition forwards, and C calls of the Cross definitions in
 // variadic_o32.x. Argument k of each format (1-based) has the value that
 // variadic_o32.x gives it.
@@ -44,6 +44,21 @@ unsigned c_check(const char *format, ...) {
     return status;
 }
 
+// A leading double of a variadic function travels in a0 and a1.
+unsigned c_after_double(double first, const char *format, ...) {
+    if (first != 2.25) return 500;
+    va_list arguments;
+    va_start(arguments, format);
+    unsigned status = c_vcheck(format, arguments);
+    va_end(arguments);
+    return status;
+}
+
+// Leaves -1 in f12, where the leading double of a function without ...
+// travels.
+volatile double c_sink;
+__attribute__((noinline)) void c_fixed_double(double value) { c_sink = value; }
+
 unsigned o32_odd(const char *format, ...);
 unsigned o32_even(const char *format, int extra, ...);
 unsigned o32_after_double(double first, const char *format, ...);
@@ -68,6 +83,7 @@ unsigned c_calls_cross(void) {
     if ((status = o32_even("ldi", -5, long_value(1), double_value(2),
                            int_value(3))) != 0)
         return 5000 + status;
+    c_fixed_double(-1.0);
     if ((status = o32_after_double(2.25, "did", double_value(1), int_value(2),
                                    double_value(3))) != 0)
         return 6000 + status;

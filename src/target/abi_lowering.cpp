@@ -43,7 +43,9 @@ struct AllocationState {
     std::size_t high_water{};
 };
 
-enum class RuleUse { FixedArgument, VariadicArgument, Result };
+// NamedArgument: a named argument of a variadic function, which
+// fixed_arguments rules place unless they exclude variadic functions.
+enum class RuleUse { FixedArgument, NamedArgument, VariadicArgument, Result };
 
 constexpr AbiValueKind model_kind(ScalarKind kind) {
     switch (kind) {
@@ -134,8 +136,10 @@ bool rule_matches(const AbiEntry& abi, const AbiRule& rule,
             : value.mode.bits;
     if (!feature_match(rule, features)) return false;
     if ((use == RuleUse::FixedArgument && !rule.fixed_arguments) ||
+        (use == RuleUse::NamedArgument &&
+         (!rule.fixed_arguments || !rule.variadic_functions)) ||
         (use == RuleUse::VariadicArgument &&
-         !rule.variadic_arguments) ||
+         (!rule.variadic_arguments || !rule.variadic_functions)) ||
         (use == RuleUse::Result && !rule.results)) {
         return false;
     }
@@ -879,9 +883,9 @@ SignatureClassificationResult classify_signature_values(
     for (std::size_t index = 0; index < arguments.size(); ++index) {
         const auto& value = arguments[index];
         const auto use =
-            fixed_argument_count && index >= *fixed_argument_count
-                ? RuleUse::VariadicArgument
-                : RuleUse::FixedArgument;
+            !fixed_argument_count ? RuleUse::FixedArgument
+            : index < *fixed_argument_count ? RuleUse::NamedArgument
+                                            : RuleUse::VariadicArgument;
         auto lowered = lower_value(
             abi, value, use, features, &argument_registers, index);
         if (!lowered) {

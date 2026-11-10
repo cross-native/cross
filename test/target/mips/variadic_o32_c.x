@@ -1,11 +1,12 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// o32 variadic interoperation with C (variadic_o32.c): Cross calls a C
-// variadic function, forwards its bound arg_area to C as a va_list, and C
+// o32 variadic interoperation with C (variadic_o32.c): Cross calls C
+// variadic functions, forwards its bound arg_area to C as a va_list, and C
 // calls the Cross definitions of variadic_o32.x.
 
 global u32 c_check(in const u8 *format, ...);
+global u32 c_after_double(in f64 first, in const u8 *format, ...);
 global u32 c_vcheck(in const u8 *format, in void *arguments);
 global u32 c_calls_cross();
 
@@ -52,5 +53,6 @@ global u32 variadic_c_entry() {
     EXPECT(49u32, o32_to_c("dbb", (f32)d[1], (i8)b[2], (i16)b[3]));
     EXPECT(50u32, o32_even_to_c("dli", -5i32, d[1], l[2], w[3]));
     EXPECT(51u32, c_calls_cross());
+    EXPECT(52u32, c_after_double(2.25, "did", d[1], w[2], d[3]));
     return 0u32;
 }

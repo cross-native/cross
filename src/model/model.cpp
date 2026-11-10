@@ -2035,7 +2035,7 @@ private:
                      "forbids_features", "merge_banks", "member_banks",
                      "members", "padding_bank",
                      "require_natural_alignment", "uniform_members",
-                     "max_members", "copy"})) {
+                     "max_members", "copy", "variadic_functions"})) {
                 return std::nullopt;
             }
             AbiRule rule;
@@ -2168,6 +2168,10 @@ private:
             if (const auto value = bool_property(
                     block.properties, "uniform_members")) {
                 rule.uniform_members = *value;
+            }
+            if (const auto value = bool_property(
+                    block.properties, "variadic_functions")) {
+                rule.variadic_functions = *value;
             }
             if (const auto value =
                     unsigned_property(block.properties, "max_members")) {

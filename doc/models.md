@@ -514,6 +514,7 @@ A `rule` block places values:
 | `action` | text | | yes |
 | `bank` | text | none | see below |
 | `applies_to` | list | all | no |
+| `variadic_functions` | boolean | `true` | no |
 | `min_bits` | integer | `0` | no |
 | `max_bits` | integer | `0` (no limit) | no |
 | `max_elements` | integer | no limit | no |
@@ -552,8 +553,10 @@ The filters are:
 - `match`: a nonempty list of [value kinds](#value-kinds);
 - `applies_to`: a nonempty subset of `"arguments"`, `"fixed_arguments"`,
   `"variadic_arguments"`, and `"results"`. `"arguments"` stands for both
-  kinds of argument; the arguments of a function without `...` are fixed,
-  and the unnamed arguments of a variadic call are variadic;
+  kinds of argument; the named arguments of a function are fixed, and the
+  unnamed arguments of a variadic call are variadic;
+- `variadic_functions`: when `false`, only the arguments of functions
+  without `...`; it does not filter results;
 - `min_bits` and `max_bits`: inclusive limits on the value's width, where a
   `max_bits` of `0` sets no limit;
 - `max_elements`: the largest element count of an `"array"` value, and the
@@ -566,8 +569,9 @@ The filters are:
   in the parameter list is below it;
 - `requires_unused_banks`: banks that no earlier argument and no hidden
   result pointer may have used. The shipped `o32` entry combines it with
-  `argument_limit = 2`, so floating-point registers carry only the first two
-  arguments, and only when no integer argument precedes them; and
+  `argument_limit = 2` and `variadic_functions = false`, so floating-point
+  registers carry only the first two arguments of a function without
+  `...`, and only when no integer argument precedes them; and
 - `requires_features` and `forbids_features`: target features that must be
   enabled or disabled. Feature names are the target extensions that
   `cc --print-features` lists, without the `$::feature::` prefix, such as
