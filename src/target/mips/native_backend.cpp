@@ -6639,6 +6639,7 @@ private:
         }
 
         changed = share_index_scales(function) || changed;
+        changed = displace_indexed_offsets(function) || changed;
 
         std::vector<const machine::Instruction*> definitions(
             function.virtual_registers.size());
@@ -6743,6 +6744,114 @@ private:
                 instruction.operands.front() =
                     machine::RegisterOperand{base};
                 instruction.operands.push_back(displacement);
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
+    // An access through an indexed address that nothing else reads, whose
+    // base adds constant offsets, adds the index to what the offsets add to
+    // and takes their sum as its displacement, under the same conditions as
+    // the offsets that fold_pointer_offsets folds directly.
+    bool displace_indexed_offsets(machine::Function& function) {
+        const auto count = function.virtual_registers.size();
+        std::vector<machine::Instruction*> definitions(count);
+        std::vector<unsigned> readers(count);
+        std::vector<unsigned> definition_depths(count);
+        const auto depths = native::loop_depths(function);
+        for (auto& block : function.blocks) {
+            for (auto& instruction : block.instructions) {
+                for (const auto definition : instruction.defs) {
+                    if (definition.kind == machine::RegisterKind::Virtual &&
+                        definition.id < count) {
+                        definitions[definition.id] = &instruction;
+                        definition_depths[definition.id] =
+                            block.id.value < depths.size()
+                                ? depths[block.id.value] : 0U;
+                    }
+                }
+                for (std::size_t index = 0; index < instruction.uses.size();
+                     ++index) {
+                    const auto use = instruction.uses[index];
+                    if (use.kind == machine::RegisterKind::Virtual &&
+                        use.id < count &&
+                        std::find(instruction.uses.begin(),
+                                  instruction.uses.begin() +
+                                      static_cast<std::ptrdiff_t>(index),
+                                  use) == instruction.uses.begin() +
+                                              static_cast<std::ptrdiff_t>(index)) {
+                        ++readers[use.id];
+                    }
+                }
+            }
+        }
+        const auto defined_by = [&](machine::Register value, Opcode opcode)
+            -> machine::Instruction* {
+            if (value.kind != machine::RegisterKind::Virtual ||
+                value.id >= count || !definitions[value.id] ||
+                decode_opcode(definitions[value.id]->opcode) != opcode) {
+                return nullptr;
+            }
+            return definitions[value.id];
+        };
+        bool changed = false;
+        for (auto& block : function.blocks) {
+            for (auto& instruction : block.instructions) {
+                const auto opcode = decode_opcode(instruction.opcode);
+                const bool store = opcode == Opcode::PointerStore ||
+                    opcode == Opcode::FpointerStore;
+                if ((!store && opcode != Opcode::PointerLoadSigned &&
+                     opcode != Opcode::PointerLoadUnsigned &&
+                     opcode != Opcode::FpointerLoad) ||
+                    instruction.uses.empty() ||
+                    instruction.operands.size() != (store ? 2U : 1U)) {
+                    continue;
+                }
+                const auto address = instruction.uses.front();
+                auto* indexed = defined_by(address, Opcode::IndexedAddress);
+                if (!indexed || readers[address.id] != 1 ||
+                    std::count(instruction.uses.begin(),
+                               instruction.uses.end(), address) != 1 ||
+                    indexed->uses.size() != 2 ||
+                    indexed->operands.size() != 3) {
+                    continue;
+                }
+                auto base = indexed->uses.front();
+                std::optional<machine::ImmediateOperand> displacement;
+                while (const auto* offset =
+                           defined_by(base, Opcode::PointerOffset)) {
+                    const auto* constant = offset->operands.size() == 2
+                        ? std::get_if<machine::ImmediateOperand>(
+                              &offset->operands.back())
+                        : nullptr;
+                    if (!constant || offset->uses.size() != 1 ||
+                        (readers[base.id] > 1 &&
+                         definition_depths[base.id] == 0)) {
+                        break;
+                    }
+                    const auto sum =
+                        (displacement ? static_cast<std::int64_t>(
+                                            displacement->value)
+                                      : 0) +
+                        static_cast<std::int64_t>(constant->value);
+                    if (sum < std::numeric_limits<std::int16_t>::min() ||
+                        sum > std::numeric_limits<std::int16_t>::max() - 7) {
+                        break;
+                    }
+                    displacement = *constant;
+                    displacement->value = static_cast<std::uint64_t>(sum);
+                    base = offset->uses.front();
+                }
+                if (!displacement) continue;
+                const auto result = create_integer_temporary(
+                    function, address.mode, indexed->location, "indexed");
+                indexed->defs = {result};
+                indexed->uses.front() = base;
+                indexed->operands.front() = machine::RegisterOperand{base};
+                instruction.uses.front() = result;
+                instruction.operands.front() = machine::RegisterOperand{result};
+                instruction.operands.push_back(*displacement);
                 changed = true;
             }
         }
@@ -12094,6 +12203,8 @@ private:
 
     static Opcode negated_comparison(Opcode predicate) {
         switch (predicate) {
+        case Opcode::CmpEq: return Opcode::CmpNe;
+        case Opcode::CmpNe: return Opcode::CmpEq;
         case Opcode::CmpSlt: return Opcode::CmpSge;
         case Opcode::CmpSge: return Opcode::CmpSlt;
         case Opcode::CmpSle: return Opcode::CmpSgt;
@@ -13805,22 +13916,26 @@ private:
                 }
             }
         }
-        bool changed = false;
-        for (auto& block : function.blocks) {
-            if (block.instructions.empty()) continue;
+        const auto fuse = [&](machine::Block& block) {
+            if (block.instructions.empty()) return false;
             const auto terminator_index = block.instructions.size() - 1;
             auto& terminator = block.instructions[terminator_index];
+            // A branch on a comparison's falsity, as fused below, branches
+            // on the opposite integer comparison.
+            const bool negated = !terminator.condition_predicate.empty();
             if (terminator.kind !=
                     machine::InstructionKind::ConditionalBranch ||
-                !terminator.condition_predicate.empty() ||
+                (negated && (decode_opcode(terminator.condition_predicate) !=
+                                 Opcode::Iszero ||
+                             terminator.operands.size() != 3)) ||
                 terminator.uses.size() != 1 ||
                 terminator.operands.size() < 3) {
-                continue;
+                return false;
             }
             const auto condition = terminator.uses.front();
             if (condition.kind != machine::RegisterKind::Virtual ||
                 condition.id >= uses.size() || uses[condition.id] != 1) {
-                continue;
+                return false;
             }
             const auto found = std::find_if(
                 block.instructions.begin(),
@@ -13835,16 +13950,22 @@ private:
                 found->kind != machine::InstructionKind::Target ||
                 found->uses.empty() || found->patch || found->may_load ||
                 found->may_store) {
-                continue;
+                return false;
             }
-            const auto opcode = decode_opcode(found->opcode);
+            auto opcode = decode_opcode(found->opcode);
+            if (negated) {
+                if (opcode < Opcode::CmpEq || opcode > Opcode::CmpUge) {
+                    return false;
+                }
+                opcode = negated_comparison(opcode);
+            }
             const bool integer = opcode == Opcode::Iszero ||
                 (opcode >= Opcode::CmpEq && opcode <= Opcode::CmpUge);
             const bool floating = opcode == Opcode::Fiszero ||
                 (opcode >= Opcode::FcmpEq && opcode <= Opcode::FcmpGe);
             // A comparison that may raise a trapped exception has a side
             // effect, but the branch runs it in its own place.
-            if (found->has_side_effects && !floating) continue;
+            if (found->has_side_effects && !floating) return false;
             // Other ordered comparisons branch on $at, which a naked body
             // may not write.
             const auto* immediate = found->operands.size() == 2
@@ -13853,16 +13974,27 @@ private:
             const bool needs_at = opcode >= Opcode::CmpSlt &&
                 opcode <= Opcode::CmpUge &&
                 !(immediate && immediate->value == 0 && zero_branches(opcode));
-            if ((!integer && !floating) || (naked_ && needs_at) ||
+            // A branch tests equality with zero or a register, and order
+            // with a register or an immediate that a zero branch or SLTI
+            // and SLTIU take.
+            const bool testable = !immediate ||
+                (opcode == Opcode::CmpEq || opcode == Opcode::CmpNe
+                     ? immediate->value == 0 && immediate->high == 0
+                     : opcode < Opcode::CmpSlt || opcode > Opcode::CmpUge ||
+                           (immediate->value == 0 && zero_branches(opcode)) ||
+                           compare_immediate(opcode, immediate->value,
+                                             found->uses.front().mode.bits));
+            if ((!integer && !floating) || !testable || (naked_ && needs_at) ||
                 (!subtarget_.has_feature(Feature::Mips3) &&
                  found->uses.front().mode.bits > 32) ||
                 (floating && std::next(found) !=
                                  block.instructions.begin() +
                                      static_cast<std::ptrdiff_t>(
                                          terminator_index))) {
-                continue;
+                return false;
             }
-            terminator.condition_predicate = found->opcode;
+            terminator.condition_predicate = negated
+                ? machine::TargetOpcodeId{opcode} : found->opcode;
             terminator.uses = found->uses;
             // An immediate right operand follows the two targets.
             if (found->operands.size() == 2 &&
@@ -13871,7 +14003,11 @@ private:
                 terminator.operands.push_back(found->operands[1]);
             }
             block.instructions.erase(found);
-            changed = true;
+            return true;
+        };
+        bool changed = false;
+        for (auto& block : function.blocks) {
+            while (fuse(block)) changed = true;
         }
         return changed;
     }
@@ -15784,6 +15920,7 @@ private:
                          std::optional<std::uint32_t> word = {},
                          bool registry_form = false) {
         ++emitted_instructions_;
+        ++code_marks_;
         count_hazard_separation(opcode);
         if (!registry_form) {
             audit_naked_write(opcode, operands);
@@ -16445,10 +16582,17 @@ private:
                opcode != "bltzal";
     }
 
+    // Defines a label that code may reach other than from the instruction
+    // before it.
+    void code_label(std::string_view name) {
+        output_ << name << ":\n";
+        ++code_marks_;
+    }
+
     // Defines a label that a branch may target, where -mfix-r5900 measures
     // the loops that end in a branch back to it.
     void place_label(const std::string& name) {
-        output_ << name << ":\n";
+        code_label(name);
         if (subtarget_.has_feature(Feature::FixR5900)) {
             label_words_[name] = emitted_words_;
         }
@@ -16889,6 +17033,7 @@ private:
         }
         count_hazard_separation({});
         watch_short_loops({}, {});
+        ++code_marks_;
         if (debug_) debug_->row(output_, pending_location_, pending_site_);
         output_ << "\t.word\t0x" << std::hex << std::setw(8)
                 << std::setfill('0') << word << std::dec << std::setfill(' ');
@@ -18840,7 +18985,7 @@ private:
             instruction("li", reg_name(gpr) + ",1");
             instruction("move", reg_name(gpr) + ",$zero");
         }
-        output_ << done << ":\n";
+        code_label(done);
     }
 
     // +0.0 in the f64 register pair of `fpr`, without 64-bit GPRs.
@@ -19146,6 +19291,27 @@ private:
         store_pair_memory(low, high, vreg_offset(function, value, location));
     }
 
+    // The register that the last line of output, a store into a value's
+    // home, leaves holding that value (load_vreg, load_fvreg).
+    struct StoredHome {
+        std::uint32_t value{};
+        std::string source;
+        bool floating{};
+        std::uint64_t mark{};
+    };
+
+    // Whether the last line of output stored `value` into its home from a
+    // register that therefore still holds it.
+    const StoredHome* just_stored(machine::Register value,
+                                  bool floating) {
+        if (!stored_home_ || stored_home_->value != value.id ||
+            stored_home_->floating != floating ||
+            stored_home_->mark != code_marks_) {
+            return nullptr;
+        }
+        return &*stored_home_;
+    }
+
     void load_vreg(const machine::Function& function,
                    machine::Register value, std::string_view target,
                    SourceLocation location) {
@@ -19153,6 +19319,13 @@ private:
             if (*assigned != target) {
                 instruction("move", reg_name(target) + "," +
                                         reg_name(*assigned));
+            }
+            return;
+        }
+        if (const auto* stored = just_stored(value, false)) {
+            if (stored->source != target) {
+                instruction("move", reg_name(target) + "," +
+                                        reg_name(stored->source));
             }
             return;
         }
@@ -19174,6 +19347,8 @@ private:
         const auto offset = vreg_offset(function, value, location);
         store_integer_memory(source, memory(offset),
                              value.mode.bits > 32 ? 64U : 32U);
+        stored_home_ = StoredHome{value.id, std::string{source}, false,
+                                  code_marks_};
     }
 
     void load_fvreg(const machine::Function& function,
@@ -19183,6 +19358,14 @@ private:
             if (*assigned != target) {
                 instruction(value.mode.bits == 32 ? "mov.s" : "mov.d",
                             reg_name(target) + "," + reg_name(*assigned));
+            }
+            return;
+        }
+        if (const auto* stored = just_stored(value, true)) {
+            if (stored->source != target) {
+                instruction(value.mode.bits == 32 ? "mov.s" : "mov.d",
+                            reg_name(target) + "," +
+                                reg_name(stored->source));
             }
             return;
         }
@@ -19204,6 +19387,8 @@ private:
         const auto offset = vreg_offset(function, value, location);
         instruction(value.mode.bits == 32 ? "swc1" : "sdc1",
                     reg_name(source) + "," + memory(offset));
+        stored_home_ = StoredHome{value.id, std::string{source}, true,
+                                  code_marks_};
     }
 
     std::string_view input_fpr(const machine::Function& function,
@@ -19333,6 +19518,17 @@ private:
             const auto from = form_register(function, source, floating, false,
                                             floating ? "f0" : "t0",
                                             value.location);
+            // A home stores the fixed register itself.
+            if (target.kind == machine::RegisterKind::Virtual &&
+                !(floating ? assigned_fpr(function, target)
+                           : assigned_gpr(function, target))) {
+                if (floating) {
+                    commit_fpr(function, target, from, value.location);
+                } else {
+                    commit_gpr(function, target, from, value.location);
+                }
+                return;
+            }
             const auto to = form_register(function, target, floating, true,
                                           floating ? "f2" : "t1",
                                           value.location);
@@ -19356,6 +19552,10 @@ private:
             load_vreg(function, source, *assigned, value.location);
         } else if (const auto floating = assigned_fpr(function, target)) {
             load_fvreg(function, source, *floating, value.location);
+        } else if (const auto from = assigned_gpr(function, source)) {
+            store_vreg(function, target, *from, value.location);
+        } else if (const auto from_floating = assigned_fpr(function, source)) {
+            store_fvreg(function, target, *from_floating, value.location);
         } else {
             copy_vreg(function, target, source, value.location);
         }
@@ -20786,17 +20986,24 @@ private:
                 assignment.pieces.front(), bits,
                 subtarget_.target().data_layout.byte_order) == 0 &&
             assignment.pieces.front().value_bits >= bits) {
+            const auto source = assignment.pieces.front().location.reg;
+            const bool sign = is_signed_integer(hir_, callee.result_type) ||
+                is_address_value(hir_, callee.result_type);
+            const bool canonical =
+                abi_supplies_canonical(assignment.pieces.front(), bits, sign);
             if (const auto destination = assigned_gpr(function, target)) {
-                const auto source = assignment.pieces.front().location.reg;
                 if (*destination != source) {
                     instruction("move", reg_name(*destination) + "," +
                                             reg_name(source));
                 }
-                const bool sign = is_signed_integer(hir_, callee.result_type) ||
-                    is_address_value(hir_, callee.result_type);
-                if (!abi_supplies_canonical(assignment.pieces.front(), bits, sign)) {
+                if (!canonical) {
                     canonicalize_integer_value(*destination, bits, sign);
                 }
+                return;
+            }
+            // A home stores a canonical result from its register.
+            if (canonical) {
+                store_vreg(function, target, source, call.location);
                 return;
             }
         }
@@ -21806,7 +22013,7 @@ private:
         const auto done = local_label(function);
         instruction("beq", "$sp,$t0," + done);
         instruction("nop");
-        output_ << loop << ":\n";
+        code_label(loop);
         instruction(wide_addresses_ ? "dsubu" : "subu", "$t1,$sp,$t0");
         instruction("sltiu", "$at,$t1,4096");
         instruction("bne", "$at,$zero," + finish);
@@ -21815,10 +22022,10 @@ private:
         instruction("sw", "$zero,0($sp)");
         instruction("b", loop);
         instruction("nop");
-        output_ << finish << ":\n";
+        code_label(finish);
         instruction("move", "$sp,$t0");
         instruction("sw", "$zero,0($sp)");
-        output_ << done << ":\n";
+        code_label(done);
     }
 
     void emit_dynamic_stack(const machine::Function& function,
@@ -21875,9 +22082,9 @@ private:
         store_vreg(function, value.defs.front(), "sp", value.location);
         instruction("b", done);
         instruction("nop");
-        output_ << invalid << ":\n";
+        code_label(invalid);
         instruction("break");
-        output_ << done << ":\n";
+        code_label(done);
     }
 
     // The registers of a scalar result that one move places in its ABI
@@ -24816,6 +25023,10 @@ private:
     std::unordered_set<std::string_view> unavailable_;
     std::unordered_set<std::string> reported_unavailable_;
     std::ostringstream output_;
+    // Counts the instructions and the labels that code reaches, so that
+    // what -g adds between them leaves the code alone.
+    std::uint64_t code_marks_{};
+    std::optional<StoredHome> stored_home_;
     std::unordered_set<std::uint32_t> emitted_patch_cells_;
     std::optional<ActiveSignature> active_signature_;
     std::uint32_t frame_size_{};
@@ -25428,6 +25639,10 @@ void AssemblyEmitter::emit_cast(const machine::Function& function,
         } else if (opcode == Opcode::Trunc) {
             canonicalize_integer_value(output, input, target.mode.bits,
                                        false);
+        } else if (!assigned_gpr(function, target)) {
+            // A home stores the bits from where they are.
+            commit_gpr(function, target, input, value.location);
+            return;
         } else if (output != input) {
             instruction("move", reg_name(output) + "," + reg_name(input));
         }
@@ -25520,10 +25735,10 @@ void AssemblyEmitter::emit_cast(const machine::Function& function,
             }
             instruction("b", done);
             instruction("nop");
-            output_ << ordinary << ":\n";
+            code_label(ordinary);
             move_gpr_to_fpr("t0", "f0", 32);
             instruction(destination + "w", "$f2,$f0");
-            output_ << done << ":\n";
+            code_label(done);
             store_fvreg(function, target, "f2", value.location);
             return;
         }
@@ -25608,11 +25823,11 @@ void AssemblyEmitter::emit_cast(const machine::Function& function,
                 instruction("xor", "$t0,$t0,$t1");
                 instruction("b", done);
                 instruction("nop");
-                output_ << ordinary << ":\n";
+                code_label(ordinary);
                 instruction(std::string("trunc.w") + source_suffix,
                             "$f2," + input);
                 move_fpr_to_gpr("f2", "t0", 32);
-                output_ << done << ":\n";
+                code_label(done);
                 canonicalize_integer_value(output, "t0", target.mode.bits,
                                            false);
                 commit_gpr(function, target, output, value.location);
@@ -25717,9 +25932,9 @@ void AssemblyEmitter::emit_atomic(const machine::Function& function,
     const auto retry_branch =
         subtarget_.has_feature(Feature::FixR10000) ? "beql" : "beq";
     const auto start_attempts = [&](const std::string& retry) {
-        if (sync_each_attempt) output_ << retry << ":\n";
+        if (sync_each_attempt) code_label(retry);
         instruction("sync");
-        if (!sync_each_attempt) output_ << retry << ":\n";
+        if (!sync_each_attempt) code_label(retry);
     };
     if (opcode == Opcode::AtomicCompareExchange) {
         if (value.uses.size() < 3 || value.defs.empty()) return;
@@ -25739,13 +25954,13 @@ void AssemblyEmitter::emit_atomic(const machine::Function& function,
         instruction("li", "$t2,1");
         instruction("b", done);
         instruction("nop");
-        output_ << failed << ":\n";
+        code_label(failed);
         // A branch that leaves the sequence between LL and SC reaches a
         // SYNC before any other memory access.
         if (sync_each_attempt) instruction("sync");
         instruction("sw", "$t1,0($t3)");
         instruction("move", "$t2,$zero");
-        output_ << done << ":\n";
+        code_label(done);
         instruction("sync");
         store_vreg(function, value.defs.front(), "t2", value.location);
         return;
@@ -26259,7 +26474,9 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
                 else output_ << "\t.dword " << immediate.value << '\n';
                 // Keep end at the exact cell boundary, but branch only to an
                 // instruction-aligned continuation after subword cells.
-                output_ << end << ":\n.p2align 2\n" << after << ":\n";
+                code_label(end);
+                output_ << ".p2align 2\n";
+                code_label(after);
             }
             const auto field = end + "-" + std::to_string(bytes);
             if (value.defs.size() == 2) {
@@ -26487,6 +26704,11 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
                                     value.location);
         const auto target = value.defs.front();
         const auto destination = output_gpr(function, target, "t1");
+        if (bytes == 0 && !assigned_gpr(function, target)) {
+            // A home stores the address from where it is.
+            commit_gpr(function, target, base, value.location);
+            return;
+        }
         if (bytes == 0) {
             if (destination != base) {
                 instruction("move", reg_name(destination) + "," +
@@ -26674,23 +26896,23 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
                              : reg_name(left) + "," + reg_name(right));
         floating_branch(false, take_left);
         instruction("nop");
-        output_ << take_right << ":\n";
+        code_label(take_right);
         if (destination != right) {
             instruction("mov" + suffix,
                         reg_name(destination) + "," + reg_name(right));
         }
         instruction("b", done);
         instruction("nop");
-        output_ << left_nan << ":\n";
+        code_label(left_nan);
         floating_compare("un", suffix, reg_name(right) + "," + reg_name(right));
         instruction("b", take_right);
         instruction("nop");
-        output_ << take_left << ":\n";
+        code_label(take_left);
         if (destination != left) {
             instruction("mov" + suffix,
                         reg_name(destination) + "," + reg_name(left));
         }
-        output_ << done << ":\n";
+        code_label(done);
         commit_fpr(function, target, destination, value.location);
         return;
     }
@@ -27074,9 +27296,9 @@ void AssemblyEmitter::emit_float_select(const machine::Function& function,
         copy_vreg(function, target, truth, value.location);
         instruction("b", done);
         instruction("nop");
-        output_ << otherwise << ":\n";
+        code_label(otherwise);
         copy_vreg(function, target, falsity, value.location);
-        output_ << done << ":\n";
+        code_label(done);
         return;
     }
     // Whether the move happens when the condition holds, and its operands.
@@ -27209,9 +27431,9 @@ void AssemblyEmitter::emit_select_group(
     for (const auto& value : values) move(value, value.uses[1]);
     instruction("b", done);
     instruction("nop");
-    output_ << otherwise << ":\n";
+    code_label(otherwise);
     for (const auto& value : values) move(value, value.uses[2]);
-    output_ << done << ":\n";
+    code_label(done);
 }
 
 // Emits the `$at` comparison of a fused ordered branch and returns whether
@@ -27691,7 +27913,7 @@ void AssemblyEmitter::emit_terminator(
             }
             emit_phi_edge_copies(function, predecessor, no,
                                  branch_label(no));
-            output_ << yes_edge << ":\n";
+            code_label(yes_edge);
             emit_phi_edge_copies(function, predecessor, yes,
                                  stub_jump(yes));
             return;
@@ -27851,7 +28073,7 @@ void AssemblyEmitter::emit_terminator(
         instruction("nop");
         emit_phi_edge_copies(function, predecessor, no,
                              branch_label(no));
-        output_ << yes_edge << ":\n";
+        code_label(yes_edge);
         emit_phi_edge_copies(function, predecessor, yes, stub_jump(yes));
         return;
     }
@@ -28087,6 +28309,7 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
             cfi_body_ = frame_cfi().after(cfi_body_, *instruction.frame_effect);
     }
     return_address_lost_ = false;
+    stored_home_.reset();
     if (debug_) debug_->begin_function(function.source);
     pending_location_ = function.location;
     pending_site_.reset();
@@ -28224,7 +28447,7 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
             if (label.block == found->id) {
                 const auto& label_entity =
                     hir_.labels.at(label.label.value);
-                output_ << hir::local_label_symbol(hir_, label_entity) << ":\n";
+                code_label(hir::local_label_symbol(hir_, label_entity));
                 if (!label_entity.is_global) continue;
                 const auto label_symbol =
                     assembly_symbol(label_entity.link_symbol);
@@ -28492,7 +28715,7 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
     locations_.reset();
     deferred_locations_.clear();
     if (shared_epilogue) {
-        output_ << epilogue_label_ << ":\n";
+        code_label(epilogue_label_);
         pending_location_ = epilogue_location_;
         pending_site_ = epilogue_site_;
         if (function.frame.program) {
