@@ -851,6 +851,9 @@ struct TargetCostModel {
     unsigned (*indexed_address)(const Subtarget&, std::uint64_t scale,
                                  unsigned bytes){};
     MemoryAccessInstructions memory_access{};
+    // The -mtune cycles from reloading an integer of that many bits from
+    // the frame until it can be used: the latency of its load.
+    unsigned (*integer_reload_latency)(const Subtarget&, unsigned bits){};
 };
 
 // Direct typed instruction-memory addressing. These are encoding constraints,

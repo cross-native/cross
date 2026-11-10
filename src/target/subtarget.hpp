@@ -127,6 +127,9 @@ public:
     // general register.
     [[nodiscard]] unsigned memory_access_instructions(
         const CompilerOptions& options, const MemoryAccessCostQuery& query) const;
+    // The -mtune latency of reloading an integer of that width from the
+    // frame, or no value when the target does not describe it.
+    [[nodiscard]] std::optional<unsigned> integer_reload_latency(unsigned bits) const;
     [[nodiscard]] floating::NanEncoding nan_encoding() const;
     [[nodiscard]] const std::vector<std::string>& enabled_features() const {
         return enabled_features_;

@@ -17079,7 +17079,8 @@ bool rematerializable_invariant(const ManagedFunction& function, ValueId id) {
 // Whether computing an invariant again in each pass costs more than
 // reloading it from the frame: a multiply, a select, a bit operation, a
 // floating literal, which a general register forms and transfers, or an
-// integer literal the target forms in more than one instruction.
+// integer literal whose instructions, one cycle each, take longer than the
+// target's reload (more than one instruction where it does not say).
 bool costlier_than_reload(const ManagedValue& value, const hir::Module& hir_module,
                           const Subtarget& subtarget) {
     switch (value.kind) {
@@ -17095,10 +17096,13 @@ bool costlier_than_reload(const ManagedValue& value, const hir::Module& hir_modu
     case ValueKind::Splat:
     case ValueKind::InsertElement:
         return true;
-    case ValueKind::ConstantInteger:
+    case ValueKind::ConstantInteger: {
+        const auto bits = type_bits(hir_module, value.type);
         return subtarget.integer_constant_materialization_cost(
-                   {type_bits(hir_module, value.type), value.integer, value.integer_high,
-                    signed_type(hir_module, value.type)}) > 1;
+                   {bits, value.integer, value.integer_high,
+                    signed_type(hir_module, value.type)}) >
+               subtarget.integer_reload_latency(bits).value_or(1U);
+    }
     default: return false;
     }
 }

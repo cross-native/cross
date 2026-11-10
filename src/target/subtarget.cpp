@@ -158,6 +158,11 @@ std::optional<unsigned> Subtarget::path_latency(
     return cost;
 }
 
+std::optional<unsigned> Subtarget::integer_reload_latency(unsigned bits) const {
+    if (!target_ || !target_->cost_model.integer_reload_latency) return std::nullopt;
+    return target_->cost_model.integer_reload_latency(*this, bits);
+}
+
 unsigned Subtarget::integer_register_bits() const {
     return target_ && target_->cost_model.integer_register_bits
         ? target_->cost_model.integer_register_bits(*this) : 64U;
