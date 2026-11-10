@@ -293,6 +293,47 @@ bool loop_depth_test() {
                   "nested loop depths should count enclosing natural loops");
 }
 
+// entry 0 either traps in 6 or enters the loop 1 -> 2 -> 4 -> 1, whose
+// body 2 calls in 3 on one side; the loop leaves for 5.
+bool block_frequency_test() {
+    machine::Function function;
+    function.entry = {0};
+    function.blocks.resize(7);
+    for (std::uint32_t index = 0; index < 7; ++index) {
+        function.blocks[index].id = {index};
+        function.blocks[index].reachable = true;
+        function.layout.push_back({index});
+    }
+    const auto edge = [&](std::uint32_t from, std::uint32_t to) {
+        function.blocks[from].successors.push_back({to});
+        function.blocks[to].predecessors.push_back({from});
+    };
+    edge(0, 1);
+    edge(0, 6);
+    edge(1, 2);
+    edge(1, 5);
+    edge(2, 3);
+    edge(2, 4);
+    edge(3, 4);
+    edge(4, 1);
+    machine::Instruction call;
+    call.kind = machine::InstructionKind::Call;
+    function.blocks[3].instructions.push_back(call);
+    machine::Instruction trap;
+    trap.kind = machine::InstructionKind::Trap;
+    function.blocks[6].instructions.push_back(trap);
+    const auto frequency = native::estimated_block_frequencies(function, 64, 8);
+    const auto near = [&](std::size_t block, std::uint64_t wanted) {
+        return frequency[block] + 2 >= wanted && frequency[block] <= wanted + 2;
+    };
+    return expect(frequency.size() == 7 && frequency[0] == 64 &&
+                      frequency[6] == 1 && near(1, 512) && near(5, 64) &&
+                      near(2, 448) && near(3, 149) && frequency[4] == frequency[2],
+                  "estimated frequencies should run a loop eight times per "
+                  "entry, leave it one time in eight, call one time in "
+                  "three, and almost never trap");
+}
+
 // An operation whose result nothing reads before a call ends, and whose
 // operands live after the call anyway, moves past that call and past the
 // block's later calls it may also pass; the others stay.
@@ -538,6 +579,7 @@ int main() {
     ok &= entry_capture_test();
     ok &= block_layout_test();
     ok &= loop_depth_test();
+    ok &= block_frequency_test();
     ok &= call_sinking_test();
     ok &= linear_merge_test();
     ok &= allocated_crossjump_test();

@@ -3,10 +3,10 @@
 
 # In home_copies.x, the scan loads each byte key at the record's constant
 # offset after adding the index to the record's address, and branches on a
-# level that is not positive with BLEZ, under o32 on the VR4300 and R3000
-# and under n64; and at -O0, where every value has a home, a value stored
-# into its home is not loaded back right after the store, with or without
-# -g.
+# level that is not positive with BLEZ, or on one that is with BGTZ, under
+# o32 on the VR4300 and R3000 and under n64; and at -O0, where every value
+# has a home, a value stored into its home is not loaded back right after
+# the store, with or without -g.
 
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
@@ -58,8 +58,8 @@ foreach(config
     if(NOT body MATCHES "\n\tlbu\t\\$[a-z0-9]+,36\\(\\$[a-z0-9]+\\)\n")
         message(FATAL_ERROR "${name} scanned does not load its keys at offset 36\n${body}")
     endif()
-    if(NOT body MATCHES "\n\tblezl?\t" OR body MATCHES "\n\txori\t")
-        message(FATAL_ERROR "${name} scanned does not branch on its level with BLEZ\n${body}")
+    if(NOT body MATCHES "\n\t(blez|bgtz)l?\t" OR body MATCHES "\n\txori\t")
+        message(FATAL_ERROR "${name} scanned does not branch on its level with BLEZ or BGTZ\n${body}")
     endif()
 endforeach()
 

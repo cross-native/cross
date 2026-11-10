@@ -1379,7 +1379,8 @@ machine::TargetOpcodeId atomic_opcode(mir::AtomicOperation operation) {
 // The values a call splits that the block's next call splits again and
 // that nothing reads in between, the next call included.
 std::unordered_set<std::uint32_t> kept_in_home(
-    const machine::Block& block, std::size_t call_index) {
+    const machine::Function& function, const machine::Block& block,
+    std::size_t call_index) {
     std::unordered_set<std::uint32_t> kept;
     const auto& call = block.instructions[call_index];
     std::size_t next = call_index + 1;
@@ -1397,13 +1398,26 @@ std::unordered_set<std::uint32_t> kept_in_home(
             kept.insert(value.id);
         }
     }
+    // A read of the value, or of its color, which a copy into that
+    // register that emits nothing may have left it in, as for an argument.
+    const auto read = [&](machine::Register value) {
+        if (value.kind == machine::RegisterKind::Virtual) {
+            kept.erase(value.id);
+            return;
+        }
+        std::erase_if(kept, [&](std::uint32_t id) {
+            return id < function.virtual_register_assignments.size() &&
+                function.virtual_register_assignments[id] &&
+                function.virtual_register_assignments[id]->value == value.id;
+        });
+    };
     for (std::size_t index = call_index + 1; index <= next; ++index) {
         const auto& between = block.instructions[index];
-        for (const auto use : between.uses) kept.erase(use.id);
+        for (const auto use : between.uses) read(use);
         for (const auto& operand : between.operands) {
             if (const auto* reg =
                     std::get_if<machine::RegisterOperand>(&operand)) {
-                kept.erase(reg->value.id);
+                read(reg->value);
             }
         }
     }
@@ -6001,9 +6015,12 @@ private:
         return true;
     }
 
-    bool preserve_call_registers(machine::Function& function) {
-        if (naked_ || function.frame.elide_incoming_saves) return false;
-        const auto file = register_file(function);
+    // The registers of the function's own contract that one of its calls
+    // changes, which it saves whatever its values hold.
+    native::DenseSet call_required_saves(const machine::Function& function,
+                                         const native::RegisterFile& file) const {
+        native::DenseSet saves(file.units.size());
+        if (naked_ || function.frame.elide_incoming_saves) return saves;
         auto own = native::call_preservation(file, subtarget_.target(),
             *abi_model(function.abi), pic_ != PicModel::None, physical_register_id);
         unpreserve_planned(hir_.function(function.source), file, function, own,
@@ -6015,14 +6032,17 @@ private:
         for (const auto& name : hir_.function(function.source).clobbers) {
             if (auto id = physical_register_id(name)) own.preserved_bits[id->value] = 0;
         }
-        native::DenseSet saves(file.units.size());
         for (const auto& block : function.blocks) for (const auto& instruction : block.instructions) {
             if (instruction.kind == machine::InstructionKind::Call) {
                 saves.unite(own.required_saves(native::instruction_preservation(file, instruction)));
             }
         }
+        return saves;
+    }
+
+    bool preserve_call_registers(machine::Function& function) {
         bool changed = false;
-        saves.each([&](std::size_t unit) {
+        call_required_saves(function, register_file(function)).each([&](std::size_t unit) {
             changed |= save_register(function, {static_cast<std::uint32_t>(unit)});
         });
         return changed;
@@ -6147,9 +6167,21 @@ private:
         // split would cost more takes its preserved color from neighbors
         // whose splits together cost less, weighing the frame accesses by how
         // often their blocks run, and that coloring too stays when it costs
-        // less.
-        if (!naked_ && (!fully_colored() || splits_values())) {
+        // less. It runs too where a value that crosses calls holds a color
+        // that the function's ABI preserves, whose save and restore a split
+        // may undercut.
+        const auto preserves_values = [&] {
+            for (std::uint32_t id = 0; id < count; ++id) {
+                const auto color = function.virtual_register_assignments[id];
+                if (!problem.values[id].active || !color || problem.values[id].calls.empty()) continue;
+                const auto name = color->value >= fpr_physical_base ? fpr_name(*color) : gpr_name(*color);
+                if (!name.empty() && !function_clobbers(name)) return true;
+            }
+            return false;
+        };
+        if (!naked_ && (!fully_colored() || splits_values() || preserves_values())) {
             const auto weights = allocation_weights(function);
+            const auto unit = allocation_unit();
             // `splits` counts what splitting a value around the calls it
             // crosses costs, as the emitter splits: a load after each call
             // unless the block's next call splits it again before anything
@@ -6195,7 +6227,7 @@ private:
                             piece.location.reg == "t1";
                     }
                 }
-                if (scratch_argument) capture_homes = 2 * register_pieces;
+                if (scratch_argument) capture_homes = 2 * register_pieces * unit;
             }
             for (const auto& block : function.blocks) {
                 if (block.id.value >= block_count) continue;
@@ -6302,6 +6334,15 @@ private:
                     ? fpr_name(color) : gpr_name(color);
                 return !name.empty() && !function_clobbers(name);
             };
+            // A preserved color that a call changes costs its save anyway.
+            std::unordered_set<std::uint32_t> saved_anyway;
+            call_required_saves(function, file).each([&](std::size_t unit) {
+                saved_anyway.insert(save_register_identity({static_cast<std::uint32_t>(unit)}).value);
+            });
+            const auto costs_save = [&](machine::PhysicalRegisterId color) {
+                return preserved(color) &&
+                    !saved_anyway.contains(save_register_identity(color).value);
+            };
             const bool size =
                 options_.optimize_for == OptimizationGoal::Size ||
                 options_.optimize_for == OptimizationGoal::MinimumSize;
@@ -6329,12 +6370,12 @@ private:
                     if (problem.needs_call_split(id, *candidate, function.virtual_registers[id].bits)) {
                         frame += splits[id];
                     }
-                    if (preserved(*color)) saved.insert(color->value);
+                    if (costs_save(*color)) saved.insert(save_register_identity(*color).value);
                 }
                 if (homed) frame += capture_homes;
                 return access_cycles * frame +
                        weighted_moves(function, weights) +
-                       preserved_register_cycles * saved.size();
+                       preserved_register_cycles * unit * saved.size();
             };
             auto best = function.virtual_register_assignments;
             auto best_cost = coloring_cost();
@@ -6379,6 +6420,118 @@ private:
                 if (frame == 0 || formed[id] > access_cycles * frame) continue;
                 function.virtual_register_assignments[id].reset();
                 formed_values[id] = true;
+            }
+            // A preserved color costs a save and a restore on each run of
+            // the function. The values in it take a volatile color that no
+            // neighbor holds instead when the frame accesses that split
+            // them around the calls that change it cost less, as a caller
+            // saves registers around the calls of a cold path (GCC's IRA
+            // weighs caller saves against callee saves alike). Only values
+            // whose calls lie outside loops, no two on one path, qualify:
+            // a run then stores and reloads one at most once, so a wrong
+            // estimate of how often the calls run costs at most the save.
+            const auto depths = native::loop_depths(function);
+            std::unordered_map<std::uint32_t, std::size_t> block_index;
+            for (std::size_t index = 0; index < function.blocks.size(); ++index) {
+                block_index.emplace(function.blocks[index].id.value, index);
+            }
+            const auto reaches = [&](std::size_t from, std::size_t to) {
+                std::vector<bool> seen(function.blocks.size());
+                std::vector<std::size_t> pending{from};
+                while (!pending.empty()) {
+                    const auto next = pending.back();
+                    pending.pop_back();
+                    for (const auto successor : function.blocks[next].successors) {
+                        const auto found = block_index.find(successor.value);
+                        if (found == block_index.end() || seen[found->second]) continue;
+                        if (found->second == to) return true;
+                        seen[found->second] = true;
+                        pending.push_back(found->second);
+                    }
+                }
+                return false;
+            };
+            const auto bounded_splits = [&](std::uint32_t id) {
+                const auto& crossed = problem.values[id].calls;
+                for (const auto call : crossed) {
+                    const auto block = problem.calls[call].block;
+                    if (block >= depths.size() || depths[block] != 0) return false;
+                    for (const auto other : crossed) {
+                        if (other != call && (problem.calls[other].block == block ||
+                                              reaches(block, problem.calls[other].block))) {
+                            return false;
+                        }
+                    }
+                }
+                return true;
+            };
+            for (const auto& order : file.classes) {
+                for (const auto held : order.order) {
+                    if (!costs_save({held.first})) continue;
+                    // The save goes only when no value keeps a register it
+                    // covers, such as the other half of an FPR pair.
+                    const auto saved_as = save_register_identity({held.first}).value;
+                    std::vector<std::uint32_t> members;
+                    bool shared = false;
+                    for (std::uint32_t id = 0; id < count; ++id) {
+                        const auto color = function.virtual_register_assignments[id];
+                        if (!problem.values[id].active || !color ||
+                            save_register_identity(*color).value != saved_as) {
+                            continue;
+                        }
+                        if (color->value == held.first) {
+                            members.push_back(id);
+                        } else {
+                            shared = true;
+                        }
+                    }
+                    if (members.empty() || shared ||
+                        std::any_of(members.begin(), members.end(), [&](std::uint32_t id) {
+                            const auto& endpoints = problem.values[id].endpoints;
+                            return problem.values[id].unspillable || problem.values[id].calls.empty() ||
+                                !bounded_splits(id) ||
+                                std::find(endpoints.begin(), endpoints.end(), held.first) != endpoints.end();
+                        })) {
+                        continue;
+                    }
+                    std::optional<std::uint16_t> target;
+                    auto target_cost = preserved_register_cycles * unit;
+                    for (const auto other : order.order) {
+                        if (preserved({other.first})) continue;
+                        std::uint64_t cost = 0;
+                        bool fits = true;
+                        for (const auto id : members) {
+                            const auto& value = problem.values[id];
+                            const auto candidate = std::find_if(value.candidates.begin(), value.candidates.end(),
+                                [&](auto entry) { return entry.first == other.first; });
+                            if (candidate == value.candidates.end() || file.intersects(value.forbidden, *candidate) ||
+                                std::any_of(value.neighbors.begin(), value.neighbors.end(), [&](std::uint32_t neighbor) {
+                                    const auto color = function.virtual_register_assignments[neighbor];
+                                    if (!color) return false;
+                                    const auto& theirs = problem.values[neighbor].candidates;
+                                    const auto found = std::find_if(theirs.begin(), theirs.end(),
+                                        [&](auto entry) { return entry.first == color->value; });
+                                    return file.overlaps(found == theirs.end()
+                                        ? native::RegisterCandidate{static_cast<std::uint16_t>(color->value)} : *found,
+                                        *candidate);
+                                })) {
+                                fits = false;
+                                break;
+                            }
+                            if (problem.needs_call_split(id, *candidate, function.virtual_registers[id].bits)) {
+                                cost += splits[id];
+                            }
+                        }
+                        if (fits && cost < target_cost) {
+                            target = other.first;
+                            target_cost = cost;
+                        }
+                    }
+                    if (!target) continue;
+                    for (const auto id : members) {
+                        function.virtual_register_assignments[id] = machine::PhysicalRegisterId{*target};
+                    }
+                }
             }
         }
 
@@ -10391,13 +10544,18 @@ private:
         };
         auto widened = function;
         if (!native::hoist_loop_constants(widened, headroom)) return changed;
-        // Constants in loops, weighted by how often their blocks run.
+        // Constants in loops, weighted by how often their blocks run (by
+        // loop depth under a size goal, whose allocation weights are flat).
+        const bool size_goal =
+            options_.optimize_for == OptimizationGoal::Size ||
+            options_.optimize_for == OptimizationGoal::MinimumSize;
         const auto loop_constants = [&](const machine::Function& value) {
-            const auto weights = block_weights(value);
+            const auto weights =
+                size_goal ? block_weights(value) : allocation_weights(value);
             std::uint64_t total{};
             for (const auto& block : value.blocks) {
                 if (block.id.value >= weights.size() ||
-                    weights[block.id.value] <= 1) {
+                    weights[block.id.value] <= allocation_unit()) {
                     continue;
                 }
                 for (const auto& instruction : block.instructions) {
@@ -11392,17 +11550,25 @@ private:
         return weights;
     }
 
-    // The block weights that allocations are compared by: one everywhere
-    // under a size goal, where a frame access or a move costs its bytes
-    // wherever it runs.
+    // The block weights that allocations are compared by: estimated
+    // frequencies, the entry's allocation_unit(), with loops running eight
+    // times as often as the blocks that enter them; one everywhere under a
+    // size goal, where a frame access or a move costs its bytes wherever it
+    // runs.
     std::vector<std::uint64_t> allocation_weights(
         const machine::Function& function) const {
-        auto weights = block_weights(function);
         if (options_.optimize_for == OptimizationGoal::Size ||
             options_.optimize_for == OptimizationGoal::MinimumSize) {
-            std::fill(weights.begin(), weights.end(), 1U);
+            return std::vector<std::uint64_t>(function.blocks.size(), 1U);
         }
-        return weights;
+        return native::estimated_block_frequencies(function, allocation_unit(), 8U);
+    }
+
+    // The weight of a function's entry in allocation_weights(): what a run
+    // of the function, as its saves of preserved registers, counts.
+    std::uint64_t allocation_unit() const {
+        return options_.optimize_for == OptimizationGoal::Size ||
+                options_.optimize_for == OptimizationGoal::MinimumSize ? 1U : 64U;
     }
 
     bool schedule_region(std::vector<machine::Instruction>& instructions,
@@ -12655,7 +12821,7 @@ private:
                         if (uncolored(value)) accesses += weight * reads;
                     }
                     if (!instruction.live_across_call.empty()) {
-                        const auto kept = kept_in_home(block, index);
+                        const auto kept = kept_in_home(function, block, index);
                         for (const auto value : instruction.live_across_call) {
                             accesses += weight *
                                 ((split.insert(value.id).second ? 1U : 0U) +
@@ -12775,9 +12941,9 @@ private:
             return frame_accesses(value, allocation_weights(value));
         };
         const auto cost = [&](const machine::Function& value) {
-            return preserved_register_cycles *
+            return preserved_register_cycles * allocation_unit() *
                        value.callee_saved_registers.size() +
-                   weighted_moves(value) +
+                   weighted_moves(value, allocation_weights(value)) +
                    frame_access_cycles * accesses(value);
         };
         const bool keep = size
@@ -29118,7 +29284,7 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
                               slot == call_slots.end()
                                   ? nullptr
                                   : &found->instructions[slot->second],
-                              kept_in_home(*found, index));
+                              kept_in_home(function, *found, index));
                 }
             } else if (value.kind == machine::InstructionKind::Copy) {
                 emit_copy(function, value);

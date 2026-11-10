@@ -83,6 +83,18 @@ struct CrossjumpPolicy {
 [[nodiscard]] std::vector<unsigned>
 loop_depths(const machine::Function& function);
 
+// Static block frequencies by block id, the entry's being `entry`: a loop
+// header runs `iterations` times for each entry of its loop, and a
+// conditional branch leaves its innermost loop one time in `iterations`,
+// almost never takes an edge to a block that only traps, takes one in
+// three to a block that calls, that it dominates and that the function
+// can leave without (Ball and Larus's loop and call heuristics, as GCC
+// guesses a profile), and its other edges evenly. A loop nest counts six
+// loops at most.
+[[nodiscard]] std::vector<std::uint64_t> estimated_block_frequencies(
+    const machine::Function& function, std::uint64_t entry,
+    unsigned iterations);
+
 // Merges a block into its only predecessor when that predecessor ends with
 // an unconditional branch to it: the block's instructions replace the
 // branch, and its successors, whose PHIs then name the predecessor, become
