@@ -12,6 +12,7 @@
 #include "target/subtarget.hpp"
 
 #include <cstdint>
+#include <optional>
 #include <string>
 
 namespace cross::native {
@@ -57,6 +58,13 @@ bool lower_register_record_arguments(mir::ManagedFunction& function, hir::Module
 // whose calls need t9.
 bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& module,
                              const Subtarget& subtarget, const CompilerOptions& options);
+
+// The instructions that a call spends passing the arguments and result of
+// `callee` through the interface that selection gives it.
+[[nodiscard]] std::optional<unsigned> call_transport(const hir::Module& module,
+                                                     const hir::Function& callee,
+                                                     const Subtarget& subtarget,
+                                                     const CompilerOptions& options);
 
 [[nodiscard]] machine::Module lower_managed_machine(
     const mir::ManagedModule& managed, const hir::Module& hir_module,

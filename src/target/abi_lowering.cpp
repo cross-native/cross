@@ -1391,4 +1391,35 @@ unsigned preserved_integer_bits(const AbiEntry& abi, unsigned register_bits) {
     return register_bits;
 }
 
+unsigned transport_instructions(const AbiEntry& abi, const SignatureLayout& layout) {
+    const auto integer_register = [&](std::string_view name) {
+        for (const auto& bank : abi.banks) {
+            if (std::find(bank.arguments.begin(), bank.arguments.end(), name) !=
+                    bank.arguments.end() ||
+                std::find(bank.results.begin(), bank.results.end(), name) != bank.results.end())
+                return bank.register_class == "integer";
+        }
+        return true;
+    };
+    const auto pieces = [&](const AbiValue& value, const std::vector<ValuePiece>& placed) {
+        const bool floating = value.mode.kind == ScalarKind::Floating;
+        const bool integer = value.mode.kind == ScalarKind::Integer ||
+                             value.mode.kind == ScalarKind::Pointer ||
+                             value.mode.kind == ScalarKind::Pair;
+        unsigned count = 0;
+        for (const auto& piece : placed) {
+            const bool stack = piece.location.kind == LocationKind::Stack;
+            const bool general = !stack && integer_register(piece.location.reg);
+            count += stack || (floating && general) || (integer && !general) ? 2U : 1U;
+        }
+        return count;
+    };
+    unsigned total = 0;
+    for (const auto& argument : layout.call.arguments)
+        total += pieces(argument.value, argument.pieces);
+    for (const auto& result : layout.results)
+        total += pieces(result.value, result.pieces) + (result.indirect ? 1U : 0U);
+    return total;
+}
+
 } // namespace cross

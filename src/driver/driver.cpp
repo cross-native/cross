@@ -1576,7 +1576,9 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         if (diagnostics.errors() != 0) return false;
         mir::optimize(
             managed_mir, hir_module, *subtarget, group_options, diagnostics,
-            &data_module);
+            &data_module, [&](const hir::Function& callee) {
+                return backend->call_transport(hir_module, *subtarget, group_options, callee);
+            });
         if (!mir::verify(managed_mir, hir_module, diagnostics)) return false;
         if (options.verbose) {
             std::cerr << "cc: validating target ABI plans and managed legality\n";

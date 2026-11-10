@@ -29468,6 +29468,14 @@ private:
 
 } // namespace
 
+std::optional<unsigned> call_transport(const hir::Module& module, const hir::Function& callee,
+                                       const Subtarget& subtarget) {
+    const auto* abi = abi_model(callee.abi);
+    const auto layout = abi ? stable_function_layout(module, callee, subtarget) : std::nullopt;
+    if (!layout) return std::nullopt;
+    return transport_instructions(*abi, *layout);
+}
+
 bool lower_record_parameter_storage(mir::ManagedFunction& function, hir::Module& module,
                                      const Subtarget& subtarget, const CompilerOptions& options) {
     const auto layout = stable_function_layout(module, module.function(function.source), subtarget);

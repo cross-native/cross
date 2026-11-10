@@ -13,6 +13,7 @@
 #include "target/x86_64/dynamic_abi_plan.hpp"
 #include "target/x86_64/manual_abi_plan.hpp"
 
+#include <optional>
 #include <string>
 
 namespace cross::native {
@@ -22,6 +23,12 @@ class DebugInfo;
 namespace cross::x86_64 {
 
 // Resolve record parameter storage with the same ABI plan as selection.
+// The instructions that a call spends passing the arguments and result of
+// `callee` through its ABI's stable interface.
+[[nodiscard]] std::optional<unsigned> call_transport(const hir::Module& module,
+                                                     const hir::Function& callee,
+                                                     const Subtarget& subtarget);
+
 bool lower_record_parameter_storage(mir::ManagedFunction& function, hir::Module& module,
                                      const Subtarget& subtarget, const CompilerOptions& options);
 

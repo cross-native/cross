@@ -7,6 +7,7 @@
 #include "middle/mir.hpp"
 #include "middle/raw_mir.hpp"
 
+#include <optional>
 #include <string_view>
 #include <vector>
 
@@ -45,6 +46,16 @@ public:
     [[nodiscard]] virtual mir::RawModule lower_raw(
         const hir::Module& hir_module, const Subtarget& subtarget,
         Diagnostics& diagnostics) const = 0;
+
+    // The instructions that a call of `callee` spends passing its arguments
+    // and result through the interface the target gives the callee, counted
+    // as transport_instructions counts them; none when the target does not
+    // classify that interface.
+    [[nodiscard]] virtual std::optional<unsigned> call_transport(
+        const hir::Module&, const Subtarget&, const CompilerOptions&,
+        const hir::Function&) const {
+        return std::nullopt;
+    }
 
     [[nodiscard]] virtual mir::AssemblyBundle emit_raw_assembly(
         const mir::RawModule& raw_module,

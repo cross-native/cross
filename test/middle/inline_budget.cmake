@@ -1,0 +1,70 @@
+# Copyright (C) 2026 Cross contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# What inlining adds to its caller and to the group, on x86-64, MIPS, and
+# AArch64 at -O2: a loop's helper is inlined into a small caller and stays a
+# call in a caller larger than -finline-large-function, also when the loop
+# comes from an always_inline function; a helper that two functions call is
+# inlined, counting off its body, and the same helper called from three
+# functions, or a smaller one called from six, stays a call. Raising
+# -finline-large-function inlines the loop's helper everywhere, and an
+# allowance of 8 keeps the helper of two calls.
+
+foreach(required CC SOURCE OUTPUT)
+    if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
+        message(FATAL_ERROR "${required} must name a path")
+    endif()
+endforeach()
+
+# Expects CALLER to call the helper NAME (a static function) COUNT times.
+function(expect_calls label ir caller name count)
+    string(REGEX MATCH "define [^@]*@\"${caller}\"\\([^}]*}" body "${ir}")
+    if(body STREQUAL "")
+        message(FATAL_ERROR "${label}: no ${caller}\n${ir}")
+    endif()
+    string(REGEX MATCHALL "call [^\n]*_${name}\"" calls "${body}")
+    list(LENGTH calls found)
+    if(NOT found EQUAL count)
+        message(FATAL_ERROR "${label}: ${caller} calls ${name} ${found} times, not ${count}\n${body}")
+    endif()
+endfunction()
+
+foreach(target "-target;x86_64-unknown-linux-gnu" "-mprofile=vr4300-o32"
+               "-target;aarch64-none-elf")
+    string(REGEX REPLACE "[^a-z0-9]+" "-" name "${target}")
+    foreach(variant O2 unlimited allowance8)
+        set(flags -O2)
+        if(variant STREQUAL "unlimited")
+            list(APPEND flags -finline-large-function=1048576)
+        elseif(variant STREQUAL "allowance8")
+            list(APPEND flags -finline-growth-outside-loops=8)
+        endif()
+        set(label "${name}${variant}")
+        execute_process(COMMAND "${CC}" ${target} ${flags} -emit-llvm -fno-eval-calls
+                                "${SOURCE}" -o "${OUTPUT}.${label}.ll"
+            RESULT_VARIABLE status OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr)
+        if(NOT status EQUAL 0)
+            message(FATAL_ERROR "${label} failed\n${stdout}\n${stderr}")
+        endif()
+        file(READ "${OUTPUT}.${label}.ll" ir)
+        set(large 1)
+        set(paired 0)
+        if(variant STREQUAL "unlimited")
+            set(large 0)
+        elseif(variant STREQUAL "allowance8")
+            set(paired 1)
+        endif()
+        expect_calls(${label} "${ir}" small_loop churn 0)
+        expect_calls(${label} "${ir}" small_rounds churn 0)
+        expect_calls(${label} "${ir}" large_loop churn ${large})
+        expect_calls(${label} "${ir}" large_rounds churn ${large})
+        expect_calls(${label} "${ir}" pair_one blend ${paired})
+        expect_calls(${label} "${ir}" pair_two blend ${paired})
+        foreach(caller pair_one pair_two pair_three)
+            expect_calls(${label} "${ir}" ${caller} blend3 1)
+        endforeach()
+        foreach(caller pair_one pair_two pair_three nudge_four nudge_five nudge_six)
+            expect_calls(${label} "${ir}" ${caller} nudge 1)
+        endforeach()
+    endforeach()
+endforeach()

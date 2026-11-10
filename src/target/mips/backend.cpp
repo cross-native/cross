@@ -346,6 +346,12 @@ public:
         return {};
     }
 
+    std::optional<unsigned> call_transport(const hir::Module& module, const Subtarget& subtarget,
+                                           const CompilerOptions& options,
+                                           const hir::Function& callee) const override {
+        return mips::call_transport(module, callee, subtarget, options);
+    }
+
     mir::AssemblyBundle emit_raw_assembly(
         const mir::RawModule&, const mir::ManagedModule& managed,
         const hir::Module& hir_module, const Subtarget&,

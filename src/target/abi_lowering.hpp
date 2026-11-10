@@ -310,6 +310,13 @@ VariadicStateValue variadic_state_value(
 // "integer" bank carries, on a CPU whose registers have `register_bits`.
 unsigned preserved_integer_bits(const AbiEntry& abi, unsigned register_bits);
 
+// The instructions that pass the arguments and results of a call as
+// `layout` places them under `abi`: one for a piece in a register of its
+// value's class, two for a piece on the stack or a scalar in a register of
+// another class (a store and a load, or a transfer at each end), and one
+// more for the address of a result returned in memory.
+unsigned transport_instructions(const AbiEntry& abi, const SignatureLayout& layout);
+
 constexpr std::size_t callee_stack_offset(const ValuePiece& piece,
                                           const AbiEntry& abi) {
     return piece.location.stack_offset + abi.return_address_bytes;

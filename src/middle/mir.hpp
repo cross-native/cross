@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <optional>
 #include <string>
@@ -454,12 +455,20 @@ void lose_copied_variables(ManagedFunction& function, const DebugCopyCounts& bef
 // After a pass copies code without the bindings in it, no variable of the
 // function has a known value.
 void lose_debug_values(ManagedFunction& function);
+// The instructions that a call of a function spends passing its arguments
+// and result through the interface the target gives it, if the target
+// classifies that interface.
+using CallTransport = std::function<std::optional<unsigned>(const hir::Function&)>;
+
 // `data_module` supplies const initializers and the complete data-reference
 // graph for called-once inlining. Without it, cleanup keeps the function set.
+// Without `call_transport`, inlining prices a call's transport at one
+// instruction per argument.
 void optimize(ManagedModule& module, hir::Module& hir_module,
               const Subtarget& subtarget, const CompilerOptions& options,
               Diagnostics& diagnostics,
-              const data::Module* data_module = nullptr);
+              const data::Module* data_module = nullptr,
+              const CallTransport& call_transport = {});
 
 // After the target has prepared its interfaces: gives each local whose
 // alignment the stack does not provide, and whose address the body takes,

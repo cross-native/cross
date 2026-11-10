@@ -749,6 +749,10 @@ std::span<const OptionDefinition> common_option_definitions() {
          std::uint64_t{1048576}, {}, 0, 1048576, OptionCategory::Optimization, true,
          OptionImplementation::Implemented,
          "estimated instructions inlining may add at a call outside every loop"},
+        {"f.inline-large-function", {}, OptionValueKind::Unsigned,
+         std::uint64_t{1048576}, {}, 1, 1048576, OptionCategory::Optimization, true,
+         OptionImplementation::Implemented,
+         "estimated instructions above which a caller pays more for inlining"},
         {"f.omit-frame-pointer", {}, OptionValueKind::Boolean, false, {}, 0,
          0, OptionCategory::Optimization, true,
          OptionImplementation::Implemented,
@@ -1233,6 +1237,8 @@ bool resolve_registered_options(
         resolved_unsigned(options, "f.inline-limit", 36));
     options.inline_growth_outside_loops = static_cast<unsigned>(
         resolved_unsigned(options, "f.inline-growth-outside-loops", 1048576));
+    options.inline_large_function = static_cast<unsigned>(
+        resolved_unsigned(options, "f.inline-large-function", 1048576));
     options.omit_frame_pointer =
         resolved_bool(options, "f.omit-frame-pointer");
     options.ipa_ra = resolved_bool(options, "f.ipa-ra");

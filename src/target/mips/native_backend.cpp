@@ -15972,6 +15972,16 @@ private:
 
 } // namespace
 
+std::optional<unsigned> call_transport(const hir::Module& module, const hir::Function& callee,
+                                       const Subtarget& subtarget,
+                                       const CompilerOptions& options) {
+    const auto* abi = managed_abi_model(module, callee, subtarget, options);
+    const auto layout = abi ? classify_managed_interface(module, callee, subtarget, *abi)
+                            : std::nullopt;
+    if (!layout) return std::nullopt;
+    return transport_instructions(*abi, *layout);
+}
+
 namespace {
 
 bool safe_assembly_text(std::string_view text) {

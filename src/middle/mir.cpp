@@ -10169,14 +10169,13 @@ std::size_t inline_cost(const ManagedFunction& function, const hir::Module& hir_
 }
 
 // The instructions that inlining `callee` with cost `cost` adds at `call`
-// in `caller`: its cost less the call's own, one and one per argument, and
-// less the loads and stores through an `out` or `inout` transport that
-// become accesses of a cell of the caller that promotion removes.
+// in `caller`: its cost less the call's own instructions, and less the loads
+// and stores through an `out` or `inout` transport that become accesses of a
+// cell of the caller that promotion removes.
 std::ptrdiff_t inline_growth(const ManagedFunction& caller, const ManagedFunction& callee,
-                             const ManagedValue& call, std::size_t cost,
+                             const ManagedValue& call, std::size_t cost, std::size_t call_cost,
                              const hir::Module& hir_module) {
-    auto growth = static_cast<std::ptrdiff_t>(cost) - 1 -
-                  static_cast<std::ptrdiff_t>(call.call_arguments.size());
+    auto growth = static_cast<std::ptrdiff_t>(cost) - static_cast<std::ptrdiff_t>(call_cost);
     for (const auto& block : callee.blocks) {
         for (const auto id : block.values) {
             const auto& value = callee.values[id.value];
@@ -10710,21 +10709,102 @@ void compact_effects(ManagedFunction& function) {
     function.effects = std::move(effects);
 }
 
+// The direct calls of each function of the group, the functions that each
+// one calls, and whether anything but those calls keeps a function's body:
+// its linkage or attributes, an alias, a label that others can reach, a
+// patch, or its address in code or data.
+struct CallSites {
+    std::vector<unsigned> calls;
+    std::vector<bool> kept;
+    std::vector<std::vector<hir::FunctionId>> edges;
+};
+
+CallSites count_call_sites(const ManagedModule& module, const hir::Module& hir_module,
+                           const data::Module& data_module) {
+    CallSites sites{std::vector<unsigned>(hir_module.functions.size()),
+                    std::vector<bool>(hir_module.functions.size()),
+                    std::vector<std::vector<hir::FunctionId>>(hir_module.functions.size())};
+    auto& calls = sites.calls;
+    auto& kept = sites.kept;
+    auto& edges = sites.edges;
+    std::unordered_set<std::string_view> aliases;
+    for (const auto& function : hir_module.functions) {
+        if (function.alias_target) aliases.insert(*function.alias_target);
+        if (function.weakref_target) aliases.insert(*function.weakref_target);
+    }
+    for (const auto& object : hir_module.objects) {
+        if (object.alias_target) aliases.insert(*object.alias_target);
+        if (object.weakref_target) aliases.insert(*object.weakref_target);
+    }
+    const auto keep_address = [&](const data::AddressConstant& address) {
+        if (address.function) kept[address.function->value] = true;
+        if (address.label) kept[hir_module.labels[address.label->value].owner.value] = true;
+    };
+    for (const auto& object : data_module.objects) {
+        if (object.address) keep_address(*object.address);
+        for (const auto& relocation : object.relocations) keep_address(relocation.address);
+    }
+    for (const auto& label : hir_module.labels)
+        if (label.is_global) kept[label.owner.value] = true;
+    for (const auto& function : module.functions) {
+        const auto& entity = hir_module.function(function.source);
+        kept[function.source.value] = kept[function.source.value] ||
+            entity.linkage == Linkage::Global || entity.used || entity.retain ||
+            entity.weak || entity.fixed_address || aliases.contains(entity.link_symbol);
+        for (const auto& block : function.blocks) {
+            for (const auto id : block.values) {
+                const auto& value = function.values[id.value];
+                if (value.callee) {
+                    if (value.kind == ValueKind::Call) {
+                        ++calls[value.callee->value];
+                        edges[function.source.value].push_back(*value.callee);
+                    } else {
+                        kept[value.callee->value] = true;
+                    }
+                }
+                if (value.label) kept[hir_module.labels[value.label->value].owner.value] = true;
+                if (value.patch_sink) kept[function.source.value] = true;
+                if (value.patch_initial_address) keep_address(*value.patch_initial_address);
+            }
+        }
+    }
+    return sites;
+}
+
 void inline_managed_calls(ManagedModule& module,
                           const hir::Module& hir_module,
                           const Subtarget& subtarget,
                           const CompilerOptions& options,
-                          Diagnostics& diagnostics) {
+                          Diagnostics& diagnostics,
+                          const data::Module* data_module,
+                          const CallTransport& call_transport) {
     const auto ordinary_limit =
         static_cast<std::size_t>(options.inline_unit_limit);
     const auto outside_limit =
-        static_cast<std::ptrdiff_t>(options.inline_growth_outside_loops);
+        static_cast<std::size_t>(options.inline_growth_outside_loops);
+    const auto large = std::max<std::size_t>(1, options.inline_large_function);
+    // A call's own instructions: the call, and the transport of its
+    // arguments and result through the callee's interface.
+    std::unordered_map<std::uint32_t, std::size_t> call_costs;
+    const auto call_cost = [&](const ManagedValue& call) {
+        const auto [found, added] = call_costs.try_emplace(call.callee->value);
+        if (added) {
+            const auto transport = call_transport
+                ? call_transport(hir_module.function(*call.callee)) : std::nullopt;
+            found->second = 1 + transport.value_or(call.call_arguments.size());
+        }
+        return found->second;
+    };
     const std::size_t expansion_multiplier =
         options.optimize_for == OptimizationGoal::Speed
             ? 8U
             : options.optimize_for == OptimizationGoal::Size ? 4U : 2U;
     const auto expansion_limit =
         std::max<std::size_t>(12, ordinary_limit * expansion_multiplier);
+    // The calls that remain to each function, and whether its body would
+    // stay once all of them are inlined.
+    std::optional<CallSites> sites;
+    if (data_module) sites = count_call_sites(module, hir_module, *data_module);
     // Inlined copies of a failing call share its source position.
     std::set<std::pair<std::pair<const SourceFile*, std::size_t>, std::string>>
         reported;
@@ -10734,7 +10814,19 @@ void inline_managed_calls(ManagedModule& module,
     };
 
     for (auto& caller : module.functions) {
-        const bool naked = hir_module.function(caller.source).naked;
+        const auto& caller_entity = hir_module.function(caller.source);
+        const bool naked = caller_entity.naked;
+        // The callers of a function that they must inline decide what its
+        // body inlines, where its loops and their size are known.
+        const bool deferred = has_function_attribute(caller_entity, "always_inline");
+        // The caller's estimated size, which grows with what it inlines. A
+        // caller larger than -finline-large-function pays for a callee in
+        // proportion to its size.
+        auto size = static_cast<std::ptrdiff_t>(inline_cost(caller, hir_module, subtarget, options));
+        const auto weighted = [&](std::size_t value) {
+            const auto current = static_cast<std::size_t>(std::max<std::ptrdiff_t>(size, 0));
+            return current > large ? value * current / large : value;
+        };
         // Each inlined body is a frame naming its callee and the frame that
         // called it; frame 0 is the caller's own body. A call never inlines a
         // function of its own frame chain, which also ends call cycles.
@@ -10828,6 +10920,17 @@ void inline_managed_calls(ManagedModule& module,
                 }
                 const auto cost = inline_cost(*callee, hir_module, subtarget, options,
                                               known_arguments(caller, call, hir_module));
+                const auto own = call_cost(call);
+                const auto growth = inline_growth(caller, *callee, call, cost, own, hir_module);
+                // What inlining the callee at each of its calls adds to the
+                // group, less its body when nothing else keeps it.
+                auto overall = growth;
+                if (sites) {
+                    overall = growth * static_cast<std::ptrdiff_t>(
+                                           std::max(1U, sites->calls[call.callee->value])) -
+                              (sites->kept[call.callee->value] ? 0
+                                                               : static_cast<std::ptrdiff_t>(cost));
+                }
                 const std::size_t hint =
                     entity.definition && entity.definition->inline_hint ? 2 : 1;
                 // Like a frame of its own, an inlined variable-length array
@@ -10836,12 +10939,13 @@ void inline_managed_calls(ManagedModule& module,
                 // every loop runs at most once per call of its caller, so
                 // inlining it saves no more than the call itself.
                 if (!mandatory &&
-                    (leaves_recursive_requirement(*call.callee, frame_of[call_id.value]) ||
-                     cost > ordinary_limit * hint ||
+                    (deferred ||
+                     leaves_recursive_requirement(*call.callee, frame_of[call_id.value]) ||
+                     weighted(cost) > ordinary_limit * hint ||
                      expanded_units + cost > expansion_limit ||
                      allocates_dynamic_stack(*callee) ||
-                     (inline_growth(caller, *callee, call, cost, hir_module) >
-                          outside_limit * static_cast<std::ptrdiff_t>(hint) &&
+                     (overall > 0 &&
+                      weighted(static_cast<std::size_t>(overall)) > outside_limit * hint &&
                       !in_loop(block_index)))) {
                     ++position;
                     continue;
@@ -10856,6 +10960,15 @@ void inline_managed_calls(ManagedModule& module,
                               added.begin(), added.end());
                 changed = true;
                 looped.clear();
+                size += static_cast<std::ptrdiff_t>(cost) - static_cast<std::ptrdiff_t>(own);
+                if (sites) {
+                    --sites->calls[callee->source.value];
+                    for (const auto& block : callee->blocks)
+                        for (const auto id : block.values)
+                            if (const auto& value = callee->values[id.value];
+                                value.kind == ValueKind::Call && value.callee)
+                                ++sites->calls[value.callee->value];
+                }
                 // Required inlining makes the body that ordinary inlining
                 // starts from, as GCC's early inlining of always_inline
                 // functions does.
@@ -10953,50 +11066,10 @@ void inline_single_call_functions(ManagedModule& module, hir::Module& hir_module
     // after every substitution: copying a body also copies its outgoing calls.
     for (;;) {
         discard_unreferenced_functions(module, hir_module, data_module);
-        std::vector<unsigned> calls(hir_module.functions.size());
-        std::vector<bool> kept(hir_module.functions.size());
-        std::vector<std::vector<hir::FunctionId>> edges(hir_module.functions.size());
-        std::unordered_set<std::string_view> aliases;
-        for (const auto& function : hir_module.functions) {
-            if (function.alias_target) aliases.insert(*function.alias_target);
-            if (function.weakref_target) aliases.insert(*function.weakref_target);
-        }
-        for (const auto& object : hir_module.objects) {
-            if (object.alias_target) aliases.insert(*object.alias_target);
-            if (object.weakref_target) aliases.insert(*object.weakref_target);
-        }
-        const auto keep_address = [&](const data::AddressConstant& address) {
-            if (address.function) kept[address.function->value] = true;
-            if (address.label) kept[hir_module.labels[address.label->value].owner.value] = true;
-        };
-        for (const auto& object : data_module.objects) {
-            if (object.address) keep_address(*object.address);
-            for (const auto& relocation : object.relocations) keep_address(relocation.address);
-        }
-        for (const auto& label : hir_module.labels)
-            if (label.is_global) kept[label.owner.value] = true;
-        for (const auto& function : module.functions) {
-            const auto& entity = hir_module.function(function.source);
-            kept[function.source.value] = kept[function.source.value] ||
-                entity.linkage == Linkage::Global || entity.used || entity.retain ||
-                entity.weak || entity.fixed_address || aliases.contains(entity.link_symbol);
-            for (const auto& block : function.blocks) {
-                for (const auto id : block.values) {
-                    const auto& value = function.values[id.value];
-                    if (value.callee) {
-                        if (value.kind == ValueKind::Call) {
-                            ++calls[value.callee->value];
-                            edges[function.source.value].push_back(*value.callee);
-                        } else {
-                            kept[value.callee->value] = true;
-                        }
-                    }
-                    if (value.label) kept[hir_module.labels[value.label->value].owner.value] = true;
-                    if (value.patch_sink) kept[function.source.value] = true;
-                    if (value.patch_initial_address) keep_address(*value.patch_initial_address);
-                }
-            }
-        }
+        const auto sites = count_call_sites(module, hir_module, data_module);
+        const auto& calls = sites.calls;
+        const auto& kept = sites.kept;
+        const auto& edges = sites.edges;
         const auto recursive = [&](hir::FunctionId start) {
             std::vector<bool> seen(edges.size());
             std::vector<hir::FunctionId> pending{start};
@@ -26925,11 +26998,13 @@ void optimize_record_arguments(ManagedFunction& function, hir::Module& module,
 
 void optimize(ManagedModule& module, hir::Module& hir_module,
               const Subtarget& subtarget, const CompilerOptions& options,
-              Diagnostics& diagnostics, const data::Module* data_module) {
+              Diagnostics& diagnostics, const data::Module* data_module,
+              const CallTransport& call_transport) {
     const bool size_goal =
         options.optimize_for == OptimizationGoal::Size ||
         options.optimize_for == OptimizationGoal::MinimumSize;
-    inline_managed_calls(module, hir_module, subtarget, options, diagnostics);
+    inline_managed_calls(module, hir_module, subtarget, options, diagnostics, data_module,
+                         call_transport);
     // Called-once inlining limits a caller's growth by the bodies that
     // ordinary and required inlining left, as GCC measures its growth from
     // the bodies that early inlining leaves.

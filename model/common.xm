@@ -104,6 +104,7 @@ optimization "O1" {
     f.inline-functions = true;
     f.inline-functions-called-once = true;
     f.inline-limit = 14;
+    f.inline-large-function = 1024;
     f.elide-noreturn-saves = true;
     f.shrink-wrap = true;
     f.align-loops = true;
@@ -125,7 +126,7 @@ optimization "O2" {
     f.thread-jumps-limit = 6;
     f.vector-interleave = 2;
     f.inline-limit = 36;
-    f.inline-growth-outside-loops = 8;
+    f.inline-growth-outside-loops = 16;
     f.crossjumping = true;
     f.ipa-ra = true;
     f.ipa-pure-const = true;
@@ -163,7 +164,8 @@ optimization "O3" {
     f.peel-limit = 192;
     f.vector-interleave = 4;
     f.inline-limit = 80;
-    f.inline-growth-outside-loops = 80;
+    f.inline-growth-outside-loops = 160;
+    f.inline-large-function = 2048;
     f.ipa-cp-clone = true;
     f.tree-early-exit-vectorize = true;
     f.unroll-loops = true;

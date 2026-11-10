@@ -87,6 +87,12 @@ public:
         return x86_64::lower_raw(hir_module, subtarget, diagnostics);
     }
 
+    std::optional<unsigned> call_transport(const hir::Module& module, const Subtarget& subtarget,
+                                           const CompilerOptions&,
+                                           const hir::Function& callee) const override {
+        return x86_64::call_transport(module, callee, subtarget);
+    }
+
     mir::AssemblyBundle emit_raw_assembly(
         const mir::RawModule& raw_module,
         const mir::ManagedModule& managed_module,

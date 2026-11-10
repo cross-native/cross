@@ -222,6 +222,17 @@ bool validate_shipped_abis() {
         return false;
     }
 
+    // A call's transport: o32 passes a float that follows an integer in a
+    // general register and a fifth argument on the stack, each a transfer or
+    // a store and a load; the f32 result arrives in f0.
+    const auto o32_transport = classify_signature(
+        *o32, std::array{o32_pointer, o32_pointer, o32_pointer, o32_f32, o32_f32},
+        std::array{o32_f32}, o32_hard);
+    if (!o32_transport || transport_instructions(*o32, o32_transport.layout) != 8) {
+        std::cerr << "o32 call transport count mismatch\n";
+        return false;
+    }
+
     const auto o32_leading_float = classify_call_arguments(
         *o32, std::array{o32_f32, o32_f32, o32_i32}, o32_hard);
     const auto o32_after_integer = classify_call_arguments(

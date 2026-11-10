@@ -241,6 +241,16 @@ public:
         return {};
     }
 
+    std::optional<unsigned> call_transport(const hir::Module& module, const Subtarget& subtarget,
+                                           const CompilerOptions&,
+                                           const hir::Function& callee) const override {
+        const auto* abi = abi_model(callee.abi);
+        const auto layout = abi ? classify_function(module, callee, subtarget, *abi)
+                                : std::optional<SignatureLayout>{};
+        if (!layout) return std::nullopt;
+        return transport_instructions(*abi, *layout);
+    }
+
     mir::AssemblyBundle emit_raw_assembly(const mir::RawModule&, const mir::ManagedModule&,
                                           const hir::Module&, const Subtarget&,
                                           const CompilerOptions&, Diagnostics&) const override {

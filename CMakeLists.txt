@@ -6763,56 +6763,61 @@ if(BUILD_TESTING)
     endforeach()
     # The inliner's size estimate decides which helpers each preset inlines
     # on x86-64, MIPS, and AArch64; every preset computes the same results.
-    add_test(NAME cross_inline_size_codegen
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/inline_size.x
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/inline-size
-                -P "${CMAKE_SOURCE_DIR}/test/middle/inline_size.cmake")
-    set_tests_properties(cross_inline_size_codegen PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;arch.aarch64;middle;feature.optimization;feature.calls;isa.vr4300;opt.O2;opt.O3;opt.Os")
-    foreach(level O0 Og O1 O2 O3 Os Oz)
-        add_test(NAME cross_inline_size_runtime_x86_64_${level}
+    # The inliner's size estimate and growth budgets decide which helpers
+    # each preset inlines on x86-64, MIPS, and AArch64; every preset
+    # computes the same results.
+    foreach(case size budget)
+        add_test(NAME cross_inline_${case}_codegen
             COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
-                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/inline_size.x
-                -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/inline-size-runtime-x86_64-${level}
-                -DENTRY=test_entry -DEXPECTED=0 "-DCC_FLAGS=-${level};-fno-eval-calls"
-                -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
-        set_tests_properties(cross_inline_size_runtime_x86_64_${level} PROPERTIES
-            LABELS "check.runtime;arch.x86_64;middle;backend.native;feature.optimization;feature.calls;opt.${level}")
-        foreach(endian b l)
-            if(endian STREQUAL b)
-                set(endian_label big)
-            else()
-                set(endian_label little)
-            endif()
-            add_test(NAME cross_inline_size_runtime_mips_${endian}_${level}
+                    -DCC=$<TARGET_FILE:cross_cc>
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/inline_${case}.x
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/inline-${case}
+                    -P "${CMAKE_SOURCE_DIR}/test/middle/inline_${case}.cmake")
+        set_tests_properties(cross_inline_${case}_codegen PROPERTIES
+            LABELS "check.compile;arch.x86_64;arch.mips;arch.aarch64;middle;feature.optimization;feature.calls;isa.vr4300;opt.O2;opt.O3;opt.Os")
+        foreach(level O0 Og O1 O2 O3 Os Oz)
+            add_test(NAME cross_inline_${case}_runtime_x86_64_${level}
+                COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/inline_${case}.x
+                    -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/inline-${case}-runtime-x86_64-${level}
+                    -DENTRY=test_entry -DEXPECTED=0 "-DCC_FLAGS=-${level};-fno-eval-calls"
+                    -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+            set_tests_properties(cross_inline_${case}_runtime_x86_64_${level} PROPERTIES
+                LABELS "check.runtime;arch.x86_64;middle;backend.native;feature.optimization;feature.calls;opt.${level}")
+            foreach(endian b l)
+                if(endian STREQUAL b)
+                    set(endian_label big)
+                else()
+                    set(endian_label little)
+                endif()
+                add_test(NAME cross_inline_${case}_runtime_mips_${endian}_${level}
+                    COMMAND "${CMAKE_COMMAND}"
+                        -DCC=$<TARGET_FILE:cross_cc>
+                        -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/inline_${case}.x
+                        -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/inline-${case}-runtime-mips-${endian}-${level}
+                        -DMIPS_CPUS=vr4300 -DMIPS_ENDIANS=${endian} -DMIPS_SINGLE_CASE=ON
+                        -DEXPECTED=P "-DCC_FLAGS=-${level};-fno-eval-calls"
+                        -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+                set_tests_properties(cross_inline_${case}_runtime_mips_${endian}_${level} PROPERTIES
+                    LABELS "check.runtime;arch.mips;middle;backend.native;feature.optimization;feature.calls;profile.o32;isa.vr4300;endian.${endian_label};opt.${level}"
+                    SKIP_REGULAR_EXPRESSION "skipping MIPS")
+            endforeach()
+            add_test(NAME cross_inline_${case}_runtime_aarch64_${level}
                 COMMAND "${CMAKE_COMMAND}"
                     -DCC=$<TARGET_FILE:cross_cc>
-                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/inline_size.x
-                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
-                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/inline-size-runtime-mips-${endian}-${level}
-                    -DMIPS_CPUS=vr4300 -DMIPS_ENDIANS=${endian} -DMIPS_SINGLE_CASE=ON
-                    -DEXPECTED=P "-DCC_FLAGS=-${level};-fno-eval-calls"
-                    -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
-            set_tests_properties(cross_inline_size_runtime_mips_${endian}_${level} PROPERTIES
-                LABELS "check.runtime;arch.mips;middle;backend.native;feature.optimization;feature.calls;profile.o32;isa.vr4300;endian.${endian_label};opt.${level}"
-                SKIP_REGULAR_EXPRESSION "skipping MIPS")
+                    -DAS=$<TARGET_FILE:cross_as>
+                    -DLD=$<TARGET_FILE:cross_ld>
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/inline_${case}.x
+                    -DOPT_LEVEL=-${level} -DFLAGS=-fno-eval-calls
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/inline-${case}-runtime-aarch64-${level}
+                    -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+            set_tests_properties(cross_inline_${case}_runtime_aarch64_${level} PROPERTIES
+                LABELS "check.runtime;arch.aarch64;middle;backend.native;feature.optimization;feature.calls;endian.little;opt.${level}"
+                SKIP_REGULAR_EXPRESSION "skipping")
         endforeach()
-        add_test(NAME cross_inline_size_runtime_aarch64_${level}
-            COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc>
-                -DAS=$<TARGET_FILE:cross_as>
-                -DLD=$<TARGET_FILE:cross_ld>
-                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/inline_size.x
-                -DOPT_LEVEL=-${level} -DFLAGS=-fno-eval-calls
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/inline-size-runtime-aarch64-${level}
-                -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
-        set_tests_properties(cross_inline_size_runtime_aarch64_${level} PROPERTIES
-            LABELS "check.runtime;arch.aarch64;middle;backend.native;feature.optimization;feature.calls;endian.little;opt.${level}"
-            SKIP_REGULAR_EXPRESSION "skipping")
     endforeach()
     add_test(NAME cross_call_cloning
         COMMAND "${CMAKE_COMMAND}"
