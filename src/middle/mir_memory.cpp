@@ -794,7 +794,8 @@ bool sink_stores(ManagedFunction& function, const hir::Module& hir_module,
 bool forward_memory_values(ManagedFunction& function,
                            const hir::Module& hir_module,
                            const TargetInfo& target,
-                           const GroupEffects* effects) {
+                           const GroupEffects* effects,
+                           const CallRegisterRoom* room) {
     const AccessAnalysis analysis(function, hir_module, target, effects);
     std::vector<std::optional<Access>> accesses(function.values.size());
     for (const auto& value : function.values) {
@@ -902,6 +903,25 @@ bool forward_memory_values(ManagedFunction& function,
                            kind == hir::Type::Kind::Array ||
                            analysis.call_may_write(value, entry.access);
                 });
+                // A value kept across the call that its preserved registers
+                // cannot hold would be spilled and reloaded: reloading the
+                // location costs no more. The newest entries stay.
+                const auto found = room ? room->room.find(id.value) : decltype(room->room.end()){};
+                if (room && found != room->room.end()) {
+                    auto left = found->second;
+                    std::vector<Available> kept;
+                    for (auto entry = state.rbegin(); entry != state.rend(); ++entry) {
+                        const auto units = room->weight(entry->value);
+                        bool fits = true;
+                        for (unsigned bank = 0; bank < left.size(); ++bank) {
+                            fits = fits && units[bank] <= left[bank];
+                        }
+                        if (!fits) continue;
+                        for (unsigned bank = 0; bank < left.size(); ++bank) left[bank] -= units[bank];
+                        kept.push_back(*entry);
+                    }
+                    state.assign(kept.rbegin(), kept.rend());
+                }
             } else {
                 // Atomics, volatile accesses, machine instructions, and the
                 // other effects may change any memory.

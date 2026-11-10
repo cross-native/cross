@@ -5,6 +5,7 @@
 #include "middle/mir_analysis.hpp"
 #include "target/abi_lowering.hpp"
 
+#include <array>
 #include <functional>
 #include <span>
 #include <unordered_map>
@@ -242,14 +243,25 @@ void compact_managed_values(ManagedFunction& function);
 void remove_effectful_values(ManagedFunction& function,
                              const std::unordered_set<std::uint32_t>& removed);
 
+// The registers that values a forwarded load would keep alive across a call
+// may take: by call, how many more of each bank, integer and floating, the
+// registers it preserves hold beside the values already live across it;
+// and the registers of each bank that a value takes.
+struct CallRegisterRoom {
+    std::unordered_map<std::uint32_t, std::array<unsigned, 2>> room;
+    std::function<std::array<unsigned, 2>(ValueId)> weight;
+};
+
 // Replaces a non-volatile load of a location whose contents are known on
 // every path, from a dominating store or load and no intervening effect
 // that may change it, with that value. With the group's effects, a call
-// changes only what its callee may write.
+// changes only what its callee may write; with `room`, the values of each
+// bank that stay known across a call fit what the call leaves room for.
 [[nodiscard]] bool forward_memory_values(ManagedFunction& function,
                                          const hir::Module& hir_module,
                                          const TargetInfo& target,
-                                         const GroupEffects* effects = nullptr);
+                                         const GroupEffects* effects = nullptr,
+                                         const CallRegisterRoom* room = nullptr);
 
 // Removes the non-volatile stores whose bytes later stores of their block
 // write before any operation may read them.

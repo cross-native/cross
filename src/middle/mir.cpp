@@ -16885,6 +16885,50 @@ BlockLiveness block_liveness(const ManagedFunction& function) {
     return result;
 }
 
+CallRegisterRoom call_register_room(const ManagedFunction& function, const hir::Module& module,
+                                    const Subtarget& subtarget, const CompilerOptions& options) {
+    CallRegisterRoom result;
+    const auto budget = std::make_shared<const RegisterBudget>(function, module, subtarget, options);
+    if (!budget->modeled()) return result;
+    const auto liveness = block_liveness(function);
+    // Toward CISC a spilled value is a memory operand, about as cheap to
+    // use as a register: tolerate up to twice the colors, as LICM does.
+    const auto balance = std::min(options.risc_cisc_balance, 100U);
+    for (const auto& block : function.blocks) {
+        auto live = liveness.live_out[block.id.value];
+        if (block.terminator.value) live.insert(block.terminator.value->value);
+        for (auto id = block.values.rbegin(); id != block.values.rend(); ++id) {
+            const auto& value = function.values[id->value];
+            live.erase(id->value);
+            if (value.kind == ValueKind::Call) {
+                const auto signature =
+                    hir::call_signature(module, value.callee, value.call_signature);
+                const std::array<const AbiEntry*, 1> abi{
+                    signature ? find_abi(subtarget.target(), signature->abi) : nullptr};
+                auto preserved = budget->capacity(abi);
+                std::array<unsigned, 2> across{};
+                for (const auto held : live) {
+                    const auto units = budget->weight(ValueId{held});
+                    for (unsigned bank = 0; bank < across.size(); ++bank) across[bank] += units[bank];
+                }
+                std::array<unsigned, 2> room{};
+                for (unsigned bank = 0; bank < room.size(); ++bank) {
+                    preserved[bank] += preserved[bank] * balance / 100U;
+                    room[bank] = preserved[bank] > across[bank] ? preserved[bank] - across[bank] : 0U;
+                }
+                result.room.emplace(id->value, room);
+            }
+            if (value.kind == ValueKind::Phi) continue;
+            for (const auto operand : value.operands) live.insert(operand.value);
+            for (const auto& argument : value.call_arguments) {
+                if (argument.value) live.insert(argument.value->value);
+            }
+        }
+    }
+    result.weight = [budget](ValueId id) { return budget->weight(id); };
+    return result;
+}
+
 // The ABIs of the calls in `blocks`, null where unknown.
 std::vector<const AbiEntry*> loop_call_abis(const ManagedFunction& function,
                                             const hir::Module& module,
@@ -26821,7 +26865,9 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
             const bool copies = copy_records_by_units(function, hir_module, subtarget, options);
             refresh_debug_bindings(function);
             if (copies && options.tree_fre) {
-                (void)forward_memory_values(function, hir_module, subtarget.target());
+                const auto room = call_register_room(function, hir_module, subtarget, options);
+                (void)forward_memory_values(function, hir_module, subtarget.target(), nullptr,
+                                            &room);
                 refresh_debug_bindings(function);
             }
             if (scalarize_local_records(function, hir_module, subtarget)) {
@@ -26978,8 +27024,9 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
         pipeline.add(
             PassId::MemoryValueForwarding,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
+                const auto room = call_register_room(function, hir_module, subtarget, options);
                 return forward_memory_values(function, hir_module,
-                                             subtarget.target(), group_effects)
+                                             subtarget.target(), group_effects, &room)
                     ? PassResult::changed_values()
                     : PassResult::unchanged();
             });
@@ -27073,8 +27120,9 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
         pipeline.add(
             PassId::MemoryValueForwarding,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
+                const auto room = call_register_room(function, hir_module, subtarget, options);
                 return forward_memory_values(function, hir_module,
-                                             subtarget.target(), group_effects)
+                                             subtarget.target(), group_effects, &room)
                     ? PassResult::changed_values()
                     : PassResult::unchanged();
             });
@@ -27288,8 +27336,9 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
         pipeline.add(
             PassId::MemoryValueForwarding,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
+                const auto room = call_register_room(function, hir_module, subtarget, options);
                 if (!forward_memory_values(function, hir_module,
-                                           subtarget.target(), group_effects)) {
+                                           subtarget.target(), group_effects, &room)) {
                     return PassResult::unchanged();
                 }
                 eliminate_fully_redundant_expressions(
