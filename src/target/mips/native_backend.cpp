@@ -6229,12 +6229,30 @@ private:
                 }
                 if (scratch_argument) capture_homes = 2 * register_pieces * unit;
             }
+            // The calls of the allocation problem by block and position.
+            std::unordered_map<std::uint64_t, std::size_t> call_at;
+            for (std::size_t call = 0; call < problem.calls.size(); ++call) {
+                call_at.emplace((std::uint64_t{problem.calls[call].block} << 32U) |
+                                    problem.calls[call].instruction, call);
+            }
+            // Each call a value crosses, for its splits in a color only
+            // some of them change: the weight of the call's block, whether
+            // the reload after it waits for the block's next call, which
+            // reads nothing of the value first, and that call.
+            struct CrossedCall {
+                std::size_t call{}, block{};
+                std::uint64_t weight{};
+                std::optional<std::size_t> next;
+            };
+            std::vector<std::vector<CrossedCall>> crossings(count);
             for (const auto& block : function.blocks) {
                 if (block.id.value >= block_count) continue;
                 const auto weight = weights[block.id.value];
+                const auto block_position = static_cast<std::size_t>(&block - function.blocks.data());
                 auto live = problem.live.blocks[problem.live.index(block.id)].out;
                 LiveSet read, crossed;
                 bool later_call = false;
+                std::optional<std::size_t> next_call;
                 for (auto item = block.instructions.rbegin();
                      item != block.instructions.rend(); ++item) {
                     live.each([&](std::size_t id) { ++length[id]; });
@@ -6245,12 +6263,23 @@ private:
                         }
                     }
                     if (item->kind == machine::InstructionKind::Call) {
+                        const auto position = static_cast<std::size_t>(
+                            block.instructions.rend() - item - 1);
+                        const auto found = call_at.find(
+                            (std::uint64_t{block_position} << 32U) | position);
                         live.each([&](std::size_t id) {
-                            if (!later_call || read.contains(static_cast<std::uint32_t>(id))) splits[id] += weight;
+                            const bool reloads = !later_call || read.contains(static_cast<std::uint32_t>(id));
+                            if (reloads) splits[id] += weight;
                             crossed.insert(static_cast<std::uint32_t>(id));
+                            if (found != call_at.end()) {
+                                crossings[id].push_back({found->second, block_position, weight,
+                                                         reloads ? std::nullopt : next_call});
+                            }
                         });
                         read.clear();
                         later_call = true;
+                        next_call = found != call_at.end()
+                            ? std::optional<std::size_t>{found->second} : std::nullopt;
                     }
                     if (item->opcode != Opcode::Phi) {
                         for (const auto& definition : item->defs) {
@@ -6322,6 +6351,28 @@ private:
                 problem.values[id].split_weight =
                     problem.values[id].calls.empty() ? 0U : splits[id];
             }
+            // What splitting a value costs in a color: a reload after each
+            // call that changes the color, unless the block's next call
+            // also changes it before anything reads the value, and a store
+            // in each block with such a call, or one where it is defined.
+            const auto split_cost = [&](std::uint32_t id, native::RegisterCandidate color) {
+                const auto bits = function.virtual_registers[id].bits;
+                const auto changes = [&](std::size_t call) {
+                    return !problem.calls[call].preservation.preserves(color, bits);
+                };
+                std::uint64_t reloads = 0, stored = 0;
+                std::optional<std::size_t> last_block;
+                for (const auto& crossing : crossings[id]) {
+                    if (!changes(crossing.call)) continue;
+                    if (!crossing.next || !changes(*crossing.next)) reloads += crossing.weight;
+                    if (last_block != crossing.block) {
+                        stored += crossing.weight;
+                        last_block = crossing.block;
+                    }
+                }
+                return reloads + std::min(stored, defined[id]);
+            };
+            policy.split_cost = split_cost;
             spill_weight.resize(count);
             for (std::uint32_t id = 0; id < count; ++id) {
                 spill_weight[id] =
@@ -6367,9 +6418,7 @@ private:
                     const auto& candidates = problem.values[id].candidates;
                     const auto candidate = std::find_if(candidates.begin(), candidates.end(),
                         [&](auto entry) { return entry.first == color->value; });
-                    if (problem.needs_call_split(id, *candidate, function.virtual_registers[id].bits)) {
-                        frame += splits[id];
-                    }
+                    frame += split_cost(id, *candidate);
                     if (costs_save(*color)) saved.insert(save_register_identity(*color).value);
                 }
                 if (homed) frame += capture_homes;
@@ -6414,9 +6463,7 @@ private:
                                    [&](auto entry) { return entry.first == color->value; })
                     : candidates.end();
                 const auto frame = !color ? accesses[id]
-                    : candidate != candidates.end() &&
-                            problem.needs_call_split(id, *candidate, function.virtual_registers[id].bits)
-                        ? splits[id] : 0U;
+                    : candidate != candidates.end() ? split_cost(id, *candidate) : 0U;
                 if (frame == 0 || formed[id] > access_cycles * frame) continue;
                 function.virtual_register_assignments[id].reset();
                 formed_values[id] = true;
@@ -6518,9 +6565,7 @@ private:
                                 fits = false;
                                 break;
                             }
-                            if (problem.needs_call_split(id, *candidate, function.virtual_registers[id].bits)) {
-                                cost += splits[id];
-                            }
+                            cost += split_cost(id, *candidate);
                         }
                         if (fits && cost < target_cost) {
                             target = other.first;
@@ -6533,6 +6578,7 @@ private:
                     }
                 }
             }
+            policy.split_cost = {};
         }
 
         // F0 is normally kept out of the palette because several complex

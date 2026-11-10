@@ -40,6 +40,12 @@ struct AllocationPolicy {
     std::function<unsigned(const DenseSet&, std::uint16_t)> save_cost;
     // Whether a value may cross its calls in a register they clobber.
     std::function<bool(const CallSplitCosts&)> call_split;
+    // With degree priority, what splitting a value around the calls that
+    // change a color costs, in the target's weighted frame accesses: the
+    // colors that split it are tried cheapest first, and evict_splits takes
+    // any color that costs less. Without it every split color costs the
+    // value's split_weight, that of a color all its calls change.
+    std::function<std::uint64_t(std::uint32_t, RegisterCandidate)> split_cost;
 };
 struct AllocationValue {
     std::vector<RegisterCandidate> candidates;

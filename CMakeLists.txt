@@ -3438,6 +3438,30 @@ if(BUILD_TESTING)
                 SKIP_REGULAR_EXPRESSION "skipping MIPS")
         endforeach()
     endforeach()
+    # Values that cross the calls of a loop and one call that changes every
+    # s-register keep preserved registers split around that call only:
+    # results at each level and the loop's reloads at -O2.
+    foreach(split_level O0 O2 O3 Os)
+        add_test(NAME cross_mips_split_colors_runtime_${split_level}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/split_colors.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-split-colors-${split_level}
+                -DEXPECTED=P "-DCC_FLAGS=-${split_level};-fno-eval-calls"
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_mips_split_colors_runtime_${split_level} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.register_allocation;feature.calls;profile.o32;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${split_level}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
+    add_test(NAME cross_mips_split_colors_codegen
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/split_colors.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-split-colors
+                -P "${CMAKE_SOURCE_DIR}/test/target/mips/split_colors.cmake")
+    set_tests_properties(cross_mips_split_colors_codegen PROPERTIES
+        LABELS "check.compile;arch.mips;backend.native;feature.register_allocation;feature.calls;profile.o32;profile.n64;isa.vr4300;isa.r3000;isa.mips64;endian.big;opt.O2")
     # Values that cross a call on a cold path take volatile registers stored
     # around it under a speed goal; those across a call in a loop or two
     # calls on one path keep preserved registers. Results at each level and

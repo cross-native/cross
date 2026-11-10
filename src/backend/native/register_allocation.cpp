@@ -262,6 +262,10 @@ std::size_t color_degree(machine::Function& function, const RegisterFile& file,
     const auto split = [&](std::uint32_t id, RegisterCandidate color) {
         return problem.needs_call_split(id, color, function.virtual_registers[id].bits);
     };
+    const auto split_cost = [&](std::uint32_t id, RegisterCandidate color) -> std::uint64_t {
+        if (!split(id, color)) return 0;
+        return policy.split_cost ? policy.split_cost(id, color) : problem.values[id].split_weight;
+    };
     const auto conflict = [&](std::uint32_t id, RegisterCandidate color) {
         return std::any_of(problem.values[id].neighbors.begin(), problem.values[id].neighbors.end(),
                            [&](auto neighbor) { return held(neighbor, color); });
@@ -337,7 +341,14 @@ std::size_t color_degree(machine::Function& function, const RegisterFile& file,
         }
         for (auto color : colors) if (!split(id, color)) append(color.first);
         append_affinity(true);
-        for (auto color : colors) if (split(id, color)) append(color.first);
+        std::vector<RegisterCandidate> split_colors;
+        for (auto color : colors) if (split(id, color)) split_colors.push_back(color);
+        if (policy.split_cost) {
+            std::stable_sort(split_colors.begin(), split_colors.end(), [&](auto x, auto y) {
+                return split_cost(id, x) < split_cost(id, y);
+            });
+        }
+        for (auto color : split_colors) append(color.first);
         const auto splits_partner = [&](RegisterCandidate color) {
             return std::any_of(value.backedges.begin(), value.backedges.end(), [&](auto other) {
                 return problem.values[other].active && !assignments[other] &&
@@ -371,16 +382,17 @@ std::size_t color_degree(machine::Function& function, const RegisterFile& file,
                 }
             }
         }
-        // A value that its color would split takes a color that crosses its
-        // calls from neighbors that also cross calls and whose splits weigh
-        // less in total; they take other colors.
+        // A value that its color would split takes a color that its calls
+        // split less, or not at all, from neighbors that also cross calls
+        // and whose splits weigh less in total; they take other colors.
         if (selected != preferred.end() && policy.evict_splits && value.split_weight &&
             split(id, *selected) && evictions < 4 * count + 64) {
-            auto lightest = value.split_weight;
+            auto lightest = split_cost(id, *selected);
             auto taken = preferred.end();
             for (auto at = preferred.begin(); at != preferred.end(); ++at) {
-                if (split(id, *at) || hard(id, *at)) continue;
-                std::uint64_t weight = 0;
+                const auto own = split_cost(id, *at);
+                if (own >= lightest || hard(id, *at)) continue;
+                std::uint64_t weight = own;
                 bool movable = true;
                 for (auto other : value.neighbors) if (held(other, *at)) {
                     const auto& holder = problem.values[other];
