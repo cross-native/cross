@@ -50,6 +50,7 @@ optimization "O0" {
     f.schedule-insns = false;
     f.schedule-insns2 = false;
     f.reorder-blocks = false;
+    f.crossjumping = false;
     f.register-allocation = false;
     f.rematerialize = false;
     f.optimize-sibling-calls = false;
@@ -125,6 +126,7 @@ optimization "O2" {
     f.vector-interleave = 2;
     f.inline-limit = 36;
     f.inline-growth-outside-loops = 8;
+    f.crossjumping = true;
     f.ipa-ra = true;
     f.ipa-pure-const = true;
     f.private-abi = true;

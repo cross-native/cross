@@ -4,6 +4,7 @@
 #include "backend/native/machine_transform.hpp"
 
 #include <iostream>
+#include <sstream>
 #include <string_view>
 
 namespace {
@@ -424,6 +425,107 @@ bool linear_merge_test() {
     return ok;
 }
 
+bool allocated_crossjump_test() {
+    native::CrossjumpPolicy policy;
+    policy.is_phi = [](const auto& value) { return value.opcode == machine::TargetOpcodeId{2}; };
+    policy.eligible = [](const auto&) { return true; };
+    policy.instruction_cost = [](const auto&) { return 1U; };
+    policy.jump_cost = 2;
+    const auto make = [] {
+        auto function = function_with_registers(7);
+        function.symbol = "crossjump_test";
+        function.abi = {0};
+        function.rematerialized_immediates.resize(7);
+        function.virtual_register_assignments = {{machine::PhysicalRegisterId{4}},
+            {machine::PhysicalRegisterId{5}}, {machine::PhysicalRegisterId{6}},
+            {machine::PhysicalRegisterId{5}}, {machine::PhysicalRegisterId{6}},
+            {machine::PhysicalRegisterId{7}}, {machine::PhysicalRegisterId{8}}};
+        for (std::uint32_t id = 1; id < 4; ++id) {
+            machine::Block block;
+            block.id = {id}; block.reachable = true;
+            function.blocks.push_back(block);
+            function.layout.push_back({id});
+        }
+        machine::Instruction test;
+        test.kind = machine::InstructionKind::ConditionalBranch;
+        test.uses = {reg(0)};
+        test.condition_predicate = 99;
+        test.operands = {machine::RegisterOperand{reg(0)}, machine::BlockOperand{{1}}, machine::BlockOperand{{2}}};
+        function.blocks[0].instructions = {target(10, {reg(0)}, {}), test};
+        function.blocks[0].successors = {{1}, {2}};
+        for (std::uint32_t id = 1; id <= 2; ++id) {
+            auto& block = function.blocks[id];
+            block.predecessors = {{0}}; block.successors = {{3}};
+            auto prefix = target(10 + id, {}, {});
+            auto first = target(20, {reg(id == 1 ? 1 : 3)}, {reg(0)});
+            auto second = target(21, {reg(id == 1 ? 2 : 4)}, {reg(id == 1 ? 1 : 3)});
+            machine::Instruction branch;
+            branch.kind = machine::InstructionKind::Branch;
+            branch.operands = {machine::BlockOperand{{3}}};
+            block.instructions = {prefix, first, second, branch};
+        }
+        auto phi = target(2, {reg(5)}, {reg(2), reg(4)});
+        phi.operands = {machine::BlockOperand{{1}}, machine::RegisterOperand{reg(2)},
+                        machine::BlockOperand{{2}}, machine::RegisterOperand{reg(4)}};
+        machine::Instruction ret;
+        ret.kind = machine::InstructionKind::Return;
+        ret.uses = {reg(5)};
+        function.blocks[3].instructions = {phi, ret};
+        function.blocks[3].predecessors = {{1}, {2}};
+        return function;
+    };
+    bool ok = true;
+    auto function = make();
+    ok &= expect(native::crossjump_allocated_tails(function, policy), "allocated equivalent tails should merge");
+    ok &= expect(function.blocks.size() == 5 && function.blocks[4].instructions.size() == 3,
+                 "a shared tail should contain the two operations and transfer");
+    ok &= expect(function.blocks[3].predecessors == std::vector<machine::BlockId>{{4}} &&
+                 function.blocks[3].instructions[0].operands.size() == 2 &&
+                 function.blocks[3].instructions[0].uses == std::vector{reg(2)},
+                 "the shared PHI edge should retain the surviving definition");
+    ok &= expect(function.layout == std::vector<machine::BlockId>{{0}, {1}, {4}, {2}, {3}},
+                 "the shared tail should follow its first prefix");
+    std::ostringstream errors;
+    Diagnostics diagnostics(errors);
+    ok &= expect(machine::verify(function, diagnostics), "the shared-tail CFG must verify");
+    auto expensive = make();
+    policy.jump_cost = 3;
+    ok &= expect(!native::crossjump_allocated_tails(expensive, policy), "the new jump must cost less than the removed tail");
+    policy.jump_cost = 2;
+    auto incompatible = make();
+    incompatible.virtual_register_assignments[4] = machine::PhysicalRegisterId{9};
+    ok &= expect(!native::crossjump_allocated_tails(incompatible, policy), "different PHI-edge storage must prevent sharing");
+    auto split_call = make();
+    split_call.blocks[1].instructions[2].live_across_call = {reg(0)};
+    ok &= expect(!native::crossjump_allocated_tails(split_call, policy), "implicit split homes must not merge");
+    auto identical = make();
+    identical.blocks[1].instructions.erase(identical.blocks[1].instructions.begin());
+    identical.blocks[2].instructions.erase(identical.blocks[2].instructions.begin());
+    ok &= expect(native::crossjump_allocated_tails(identical, policy) &&
+                 !identical.blocks[2].reachable &&
+                 identical.blocks[0].successors == std::vector<machine::BlockId>{{1}, {1}},
+                 "whole duplicate blocks should redirect their incoming edges");
+    ok &= expect(machine::verify(identical, diagnostics), "the redirected CFG must retain ordered targets and a full layout");
+    auto folded = make();
+    folded.blocks[1].instructions.erase(folded.blocks[1].instructions.begin());
+    folded.blocks[2].instructions.erase(folded.blocks[2].instructions.begin());
+    policy.condition_is_pure = [](const auto&) { return true; };
+    ok &= expect(native::crossjump_allocated_tails(folded, policy) &&
+                 folded.blocks[0].instructions.back().kind == machine::InstructionKind::Branch &&
+                 folded.blocks[0].successors.size() == 1,
+                 "a pure condition with identical destinations should become one jump");
+    policy.condition_is_pure = {};
+    auto pinned = make();
+    pinned.blocks[1].instructions.erase(pinned.blocks[1].instructions.begin());
+    pinned.blocks[2].instructions.erase(pinned.blocks[2].instructions.begin());
+    policy.is_addressable = [](auto id) { return id.value == 1 || id.value == 2; };
+    ok &= expect(native::crossjump_allocated_tails(pinned, policy) &&
+                 pinned.blocks[1].reachable && pinned.blocks[2].reachable,
+                 "addressable entries must retain their blocks when their tails split");
+    if (diagnostics.errors()) std::cerr << errors.str();
+    return ok;
+}
+
 } // namespace
 
 int main() {
@@ -438,5 +540,6 @@ int main() {
     ok &= loop_depth_test();
     ok &= call_sinking_test();
     ok &= linear_merge_test();
+    ok &= allocated_crossjump_test();
     return ok ? 0 : 1;
 }

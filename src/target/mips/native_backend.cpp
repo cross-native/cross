@@ -121,6 +121,7 @@ enum class LoweringPass : std::uint16_t {
     MergeBranchTails,
     ScheduleAllocatedInstructions,
     MaterializeSlotOperands,
+    CrossjumpAllocatedTails,
 };
 
 // Physical GPR identities use the architectural register numbers.  Machine
@@ -15117,6 +15118,45 @@ private:
                 return native::duplicate_branch_blocks(function, policy);
             });
         passes.add(
+            {{LoweringPass::CrossjumpAllocatedTails}, Stage::ControlFlow,
+             "crossjump-allocated-tails"},
+            [this](machine::Function& function) {
+                if (!options_.crossjumping || !options_.register_allocation ||
+                    naked_ || has_dynamic_stack(function)) return false;
+                native::CrossjumpPolicy policy;
+                policy.is_phi = phi_instruction;
+                policy.eligible = [&](const machine::Instruction& value) {
+                    if (emits_nothing(function, value)) return false;
+                    if (value.kind != machine::InstructionKind::Target) {
+                        return value.kind == machine::InstructionKind::Branch ||
+                            value.kind == machine::InstructionKind::ConditionalBranch ||
+                            value.kind == machine::InstructionKind::Return ||
+                            value.kind == machine::InstructionKind::Call ||
+                            value.kind == machine::InstructionKind::Copy;
+                    }
+                    switch (decode_opcode(value.opcode)) {
+                    case Opcode::Phi:
+                    case Opcode::Parameter:
+                    case Opcode::Fparameter:
+                    case Opcode::Machine:
+                    case Opcode::LifetimeStart:
+                    case Opcode::LifetimeEnd:
+                    case Opcode::IntrinsicNoop: return false;
+                    default: return true;
+                    }
+                };
+                // A lower bound suffices: never trade a shorter shared tail
+                // for a longer transfer, including an unfilled delay slot.
+                policy.instruction_cost = [](const machine::Instruction&) { return 1U; };
+                policy.jump_cost = release6(subtarget_) ? 1U : 2U;
+                policy.condition_is_pure = [](const machine::Instruction& branch) {
+                    const auto predicate = decode_opcode(branch.condition_predicate);
+                    return predicate == Opcode::Iszero ||
+                        (predicate >= Opcode::CmpEq && predicate <= Opcode::CmpUge);
+                };
+                return native::crossjump_allocated_tails(function, policy);
+            });
+        passes.add(
             {{LoweringPass::ScheduleAllocatedInstructions},
              Stage::Scheduling, "schedule-allocated-instructions"},
             [this](machine::Function& function) {
@@ -15296,6 +15336,13 @@ private:
                     for (const auto* list : {&value.defs, &value.clobbers})
                         for (const auto reg : *list)
                             if (storage(reg) == storage(entry.value)) return true;
+                    if (value.kind == machine::InstructionKind::Call) {
+                        return std::none_of(value.call_preserved_views.begin(),
+                            value.call_preserved_views.end(), [&](machine::Register view) {
+                                return storage(view) == storage(entry.value) &&
+                                    view.mode.bits >= entry.value.mode.bits;
+                            });
+                    }
                     return false;
                 });
                 instructions.push_back(std::move(value));
@@ -25213,7 +25260,8 @@ private:
                 &branch.operands[1]);
             const auto* no = std::get_if<machine::BlockOperand>(
                 &branch.operands[2]);
-            if (!yes || !no || delay_slot_plan(function, source) ||
+            if (!yes || !no || yes->target == no->target ||
+                delay_slot_plan(function, source) ||
                 cross_block_delays_.contains(source.id.value) ||
                 fallthrough_delays_.contains(source.id.value)) {
                 continue;

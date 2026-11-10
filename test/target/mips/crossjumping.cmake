@@ -1,0 +1,26 @@
+# Copyright (C) 2026 Cross contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+foreach(setting on off)
+    set(flags -O2 -mprofile=n64 -fno-eval-calls -fno-tree-tail-merge -fno-if-conversion)
+    if(setting STREQUAL off)
+        list(APPEND flags -fno-crossjumping)
+    endif()
+    execute_process(COMMAND "${CC}" -S ${flags} "${SOURCE}" -o "${OUTPUT}.${setting}.s"
+        RESULT_VARIABLE status ERROR_VARIABLE stderr)
+    if(NOT status EQUAL 0)
+        message(FATAL_ERROR "crossjumping ${setting}: ${stderr}")
+    endif()
+    file(READ "${OUTPUT}.${setting}.s" assembly)
+    foreach(symbol shared_tail shared_join)
+        string(REGEX MATCH "${symbol}:[^;]*\\.end ${symbol}" body "${assembly}")
+        string(REGEX MATCHALL "\n\t[a-z][a-z0-9.]*\t" instructions "${body}")
+        list(LENGTH instructions count)
+        set(${setting}_${symbol} ${count})
+    endforeach()
+endforeach()
+foreach(symbol shared_tail shared_join)
+    if(NOT on_${symbol} LESS off_${symbol})
+        message(FATAL_ERROR "${symbol} did not shrink: ${on_${symbol}} / ${off_${symbol}}")
+    endif()
+endforeach()

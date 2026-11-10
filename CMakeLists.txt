@@ -3862,6 +3862,100 @@ if(BUILD_TESTING)
             -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
     set_tests_properties(cross_runtime_formed_slots_aarch64_O2 PROPERTIES
         LABELS "check.runtime;arch.aarch64;backend.native;feature.register_allocation;feature.optimization;feature.calls;endian.little;opt.O2")
+    foreach(formed_config O2 Os
+            "O2-plain|-O2;-fno-crossjumping" "Os-plain|-Os;-fno-crossjumping")
+        string(REPLACE "|" ";" formed_fields "${formed_config}")
+        list(GET formed_fields 0 formed_name)
+        list(LENGTH formed_fields formed_count)
+        if(formed_count GREATER 1)
+            list(REMOVE_AT formed_fields 0)
+        else()
+            set(formed_fields -${formed_name})
+        endif()
+        string(REGEX REPLACE "-.*" "" formed_level "${formed_name}")
+        add_test(NAME cross_mips_crossjumping_o32_${formed_name}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/crossjumping.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/target/mips/call_pressure_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-crossjumping-o32-${formed_name}
+                -DEXPECTED=P "-DCC_FLAGS=${formed_fields};-fno-eval-calls;-fno-tree-tail-merge;-fno-if-conversion"
+                "-DMIPS_CPUS=vr4300;r3000"
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_mips_crossjumping_o32_${formed_name} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.register_allocation;feature.optimization;feature.calls;profile.o32;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${formed_level}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
+    add_test(NAME cross_mips_crossjumping_mips32r2_O2
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/crossjumping.x
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/target/mips/call_pressure_start.s
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-crossjumping-mips32r2-O2
+            -DEXPECTED=P "-DCC_FLAGS=-O2;-fno-eval-calls;-fno-tree-tail-merge;-fno-if-conversion;-mfp32"
+            -DMIPS_CPUS=mips32r2 -DQEMU_CPU=MIPS64R2-generic
+            -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+    set_tests_properties(cross_mips_crossjumping_mips32r2_O2 PROPERTIES
+        LABELS "check.runtime;arch.mips;backend.native;feature.register_allocation;feature.optimization;feature.calls;profile.o32;isa.mips32r2;endian.big;endian.little;opt.O2"
+        SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    add_test(NAME cross_mips_crossjumping_x64_O2
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/crossjumping.x
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/target/mips/call_pressure_x64_start.s
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-crossjumping-x64-O2
+            -DEXPECTED=P "-DCC_FLAGS=-O2;-mabi=x64;-fno-eval-calls;-fno-tree-tail-merge;-fno-if-conversion"
+            -DMIPS_CPUS=vr4300
+            -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+    set_tests_properties(cross_mips_crossjumping_x64_O2 PROPERTIES
+        LABELS "check.runtime;arch.mips;backend.native;feature.register_allocation;feature.optimization;feature.calls;profile.x64;isa.vr4300;endian.big;endian.little;opt.O2"
+        SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    foreach(formed_level O2 Os)
+    foreach(formed_endian big little)
+        add_test(NAME cross_mips_crossjumping_n64_${formed_endian}_${formed_level}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/crossjumping.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/target/mips/call_pressure_n64_start.s
+                -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld
+                -DN64_ENDIAN=${formed_endian}
+                "-DEXTRA_FLAGS=-${formed_level} -fno-eval-calls -fno-tree-tail-merge -fno-if-conversion"
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-crossjumping-n64-${formed_endian}-${formed_level}
+                -P "${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake")
+        set_tests_properties(cross_mips_crossjumping_n64_${formed_endian}_${formed_level} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.register_allocation;feature.optimization;feature.calls;profile.n64;isa.mips64;endian.${formed_endian};opt.${formed_level}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
+    endforeach()
+    add_test(NAME cross_runtime_crossjumping_O2
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/crossjumping.x
+            -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-crossjumping-O2
+            -DENTRY=test_entry -DEXPECTED=0
+            "-DCC_FLAGS=-O2;-fno-eval-calls;-fno-tree-tail-merge;-fno-if-conversion"
+            -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+    set_tests_properties(cross_runtime_crossjumping_O2 PROPERTIES
+        LABELS "check.runtime;arch.x86_64;backend.native;feature.register_allocation;feature.optimization;feature.calls;opt.O2")
+    add_test(NAME cross_runtime_crossjumping_aarch64_O2
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DAS=$<TARGET_FILE:cross_as>
+            -DLD=$<TARGET_FILE:cross_ld>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/crossjumping.x
+            -DOPT_LEVEL=-O2 -DFLAGS=-fno-eval-calls;-fno-tree-tail-merge;-fno-if-conversion
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-crossjumping-aarch64-O2
+            -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+    set_tests_properties(cross_runtime_crossjumping_aarch64_O2 PROPERTIES
+        LABELS "check.runtime;arch.aarch64;backend.native;feature.register_allocation;feature.optimization;feature.calls;endian.little;opt.O2")
+    add_test(NAME cross_mips_crossjumping_codegen
+        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/crossjumping.x
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-crossjumping
+            -P "${CMAKE_SOURCE_DIR}/test/target/mips/crossjumping.cmake")
+    set_tests_properties(cross_mips_crossjumping_codegen PROPERTIES
+        LABELS "check.compile;arch.mips;backend.native;feature.optimization;feature.calls;profile.o32;isa.vr4300;endian.big;opt.O2")
     # Floating values in FPRs on every hard-float CPU, and floating
     # comparisons that branch into phis.
     add_test(NAME cross_mips_fpr_allocation

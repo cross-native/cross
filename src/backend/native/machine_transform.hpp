@@ -62,6 +62,23 @@ struct BranchDuplicationPolicy {
 [[nodiscard]] bool duplicate_branch_blocks(
     machine::Function& function, const BranchDuplicationPolicy& policy);
 
+// Allocated tails share exact physical storage and target operands. Targets
+// exclude operations with hidden state and price the extra transfer before
+// delay slots are filled. PHIs remain edge operations; addressable blocks stay.
+struct CrossjumpPolicy {
+    MachineInstructionPredicate is_phi;
+    MachineInstructionPredicate eligible;
+    MachineBlockPredicate is_addressable;
+    std::function<unsigned(const machine::Instruction&)> instruction_cost;
+    unsigned jump_cost{1};
+    // A fused condition may be discarded when both edges now agree only
+    // if evaluating it has no observable effect (including traps).
+    MachineInstructionPredicate condition_is_pure;
+};
+
+[[nodiscard]] bool crossjump_allocated_tails(
+    machine::Function& function, const CrossjumpPolicy& policy);
+
 // The number of natural loops that contain each block, by block id.
 [[nodiscard]] std::vector<unsigned>
 loop_depths(const machine::Function& function);

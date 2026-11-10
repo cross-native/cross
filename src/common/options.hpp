@@ -272,6 +272,7 @@ struct CompilerOptions {
     bool schedule_insns{};
     bool schedule_insns2{};
     bool reorder_blocks{};
+    bool crossjumping{};
     bool register_allocation{};
     bool rematerialize{};
     bool optimize_sibling_calls{};
