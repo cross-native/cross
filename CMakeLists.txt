@@ -3582,6 +3582,96 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/middle/goto_promotion.cmake")
     set_tests_properties(cross_goto_promotion_codegen PROPERTIES
         LABELS "check.compile;arch.x86_64;arch.aarch64;arch.mips;backend.native;middle;feature.labels;feature.optimization;profile.o32;isa.vr4300;endian.big;opt.O0;opt.O2")
+    # Values in frame homes and the code around them: a scan of byte keys
+    # at a record's constant offset, loops with calls that a goto skips,
+    # and branches on comparisons' falsity, against an independent C
+    # reference with canaries in s1-s7 and fp on R3000 and VR4300 o32 in
+    # both byte orders, MIPS32r2, n64, and x64; the host and AArch64 run the
+    # same program; and the forms the scan takes and the homes that -O0
+    # does not reload right after storing them.
+    foreach(home_level O0 O2 O3 Os)
+        add_test(NAME cross_mips_home_copies_o32_${home_level}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/home_copies.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/target/mips/call_pressure_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-home-copies-o32-${home_level}
+                -DEXPECTED=P "-DCC_FLAGS=-${home_level};-fno-eval-calls"
+                "-DMIPS_CPUS=vr4300;r3000"
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_mips_home_copies_o32_${home_level} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.register_allocation;feature.calls;feature.labels;profile.o32;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${home_level}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
+    add_test(NAME cross_mips_home_copies_mips32r2_O2
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/home_copies.x
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/target/mips/call_pressure_start.s
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-home-copies-mips32r2-O2
+            -DEXPECTED=P "-DCC_FLAGS=-O2;-fno-eval-calls;-mfp32"
+            -DMIPS_CPUS=mips32r2 -DQEMU_CPU=MIPS64R2-generic
+            -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+    set_tests_properties(cross_mips_home_copies_mips32r2_O2 PROPERTIES
+        LABELS "check.runtime;arch.mips;backend.native;feature.register_allocation;feature.calls;feature.labels;profile.o32;isa.mips32r2;endian.big;endian.little;opt.O2"
+        SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    add_test(NAME cross_mips_home_copies_x64_O2
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/home_copies.x
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/target/mips/call_pressure_x64_start.s
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-home-copies-x64-O2
+            -DEXPECTED=P "-DCC_FLAGS=-O2;-mabi=x64;-fno-eval-calls"
+            -DMIPS_CPUS=vr4300
+            -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+    set_tests_properties(cross_mips_home_copies_x64_O2 PROPERTIES
+        LABELS "check.runtime;arch.mips;backend.native;feature.register_allocation;feature.calls;feature.labels;profile.x64;isa.vr4300;endian.big;endian.little;opt.O2"
+        SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    foreach(home_endian big little)
+        add_test(NAME cross_mips_home_copies_n64_${home_endian}_O2
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/home_copies.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/target/mips/call_pressure_n64_start.s
+                -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld
+                -DN64_ENDIAN=${home_endian}
+                "-DEXTRA_FLAGS=-O2 -fno-eval-calls"
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-home-copies-n64-${home_endian}-O2
+                -P "${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake")
+        set_tests_properties(cross_mips_home_copies_n64_${home_endian}_O2 PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.register_allocation;feature.calls;feature.labels;profile.n64;isa.mips64;endian.${home_endian};opt.O2"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
+    add_test(NAME cross_runtime_home_copies_O2
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/home_copies.x
+            -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-home-copies-O2
+            -DENTRY=test_entry -DEXPECTED=0
+            "-DCC_FLAGS=-O2;-fno-eval-calls"
+            -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+    set_tests_properties(cross_runtime_home_copies_O2 PROPERTIES
+        LABELS "check.runtime;arch.x86_64;backend.native;feature.register_allocation;feature.calls;feature.labels;opt.O2")
+    add_test(NAME cross_runtime_home_copies_aarch64_O2
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DAS=$<TARGET_FILE:cross_as>
+            -DLD=$<TARGET_FILE:cross_ld>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/home_copies.x
+            -DOPT_LEVEL=-O2 -DFLAGS=-fno-eval-calls
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-home-copies-aarch64-O2
+            -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+    set_tests_properties(cross_runtime_home_copies_aarch64_O2 PROPERTIES
+        LABELS "check.runtime;arch.aarch64;backend.native;feature.register_allocation;feature.calls;feature.labels;endian.little;opt.O2")
+    add_test(NAME cross_mips_home_copies_codegen
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/home_copies.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-home-copies
+                -P "${CMAKE_SOURCE_DIR}/test/target/mips/home_copies.cmake")
+    set_tests_properties(cross_mips_home_copies_codegen PROPERTIES
+        LABELS "check.compile;arch.mips;backend.native;feature.register_allocation;feature.calls;feature.debug;profile.o32;profile.n64;isa.vr4300;isa.r3000;isa.mips64;endian.big;opt.O0;opt.O2")
     # Floating values in FPRs on every hard-float CPU, and floating
     # comparisons that branch into phis.
     add_test(NAME cross_mips_fpr_allocation
