@@ -14478,9 +14478,20 @@ private:
                 value.meta_pointer = std::move(pointer);
                 co_return value;
             }
-            if (const auto* object = cell ? nullptr : resolve_object(program_, current_function_, *designator);
-                object && !constant_object_error(program_, *object))
-                co_return co_await constant_view_async(*object, 0, pointer_type(object->type), designator->location);
+            if (const auto* object = cell ? nullptr : resolve_object(program_, current_function_, *designator)) {
+                if (!constant_object_error(program_, *object))
+                    co_return co_await constant_view_async(*object, 0, pointer_type(object->type),
+                                                           designator->location);
+                if (object->compound_literal && object->initializer) {
+                    // A read-only view of the literal's initial value, which the
+                    // initializer that holds it may use, as a value read does.
+                    auto value = co_await compound_literal_async(object->type, *object->initializer);
+                    if (!value) co_return std::nullopt;
+                    auto pointer = object_pointer(*value);
+                    pointer.type->pointee->is_const = true;
+                    co_return pointer;
+                }
+            }
         }
         if (designator->kind == Expr::Kind::Unary &&
             designator->text == "*" && designator->left) {

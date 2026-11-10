@@ -125,6 +125,7 @@ accept(range_then_part "${types}global struct pair p[4] = { [0 ... 3] = { 1, 2 }
 global i32 f(in struct pair x) { struct pair q[4] = { [0 ... 3] = x, [1] = x, [1].k = 5 }; return q[1].k; }")
 accept(range_then_row "global i32 g[2][4] = { [0 ... 1][0 ... 3] = 1, [1] = { 2 }, [0][1 ... 2] = 3 };")
 accept(range_then_union_member "${types}global struct outer o[2] = { [0 ... 1].u.a = 1, [1].u.b = 2u32 };")
+accept(range_literal_base "global u8 a[8] = { (u8[8]){ [0 ... 7] = 6 }, [4] = 1 };")
 reject(range_after_entry 1:29 "${duplicate}" "global u8 a[8] = { [4] = 1, [0 ... 7] = 6 };")
 reject(range_override_twice 1:44 "${duplicate}" "global u8 a[8] = { [0 ... 7] = 6, [4] = 1, [4] = 2 };")
 reject(range_row_outside 1:42 "${overlap}" "global i32 g[2][4] = { [0][0 ... 3] = 1, [0] = { 2 } };")
@@ -142,3 +143,11 @@ reject(block_static_range_after_entry 1:45 "${duplicate}"
     "global u8 f() { static u8 a[4] = { [1] = 2, [0 ... 3] = 1 }; return a[1]; }")
 reject(mips_range_row_outside 1:42 "${overlap}" "global i32 g[2][4] = { [0][0 ... 3] = 1, [0] = { 2 } };"
     -target mips-unknown-elf)
+
+# A compound literal in a static initializer outside a function is a static
+# object whose initial value that initializer may use, const or not.
+accept(static_literal_values "global u8 a[8] = { (u8[8]){ 1, 2 }, [5] = 7 };
+struct quad { u8 b[4]; i32 k; };
+global struct quad q = { .b = (u8[4]){ 1, 2, 3, 4 }, .k = 5 };
+global u8 rows[2][4] = { [1] = (u8[4]){ 6, 7 } };
+global struct quad copies[2] = { (struct quad[2]){ { { 1 }, 2 } }, [1].k = 3 };")

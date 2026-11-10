@@ -48,6 +48,7 @@ static const u8 shelves[3][4] = { [0 ... 2] = "abc", [1][1] = 'X', [2] = "de" };
 union Slot { i32 count; u8 bytes[4]; };
 struct Bin { u8 tag; union Slot slot; };
 static const struct Bin bins[3] = { [0 ... 2].slot.count = 0x01020304, [1].slot.bytes[0] = 9 };
+static u8 seeded[8] = { (u8[8]){ [0 ... 7] = 6 }, [3] = 1 };
 static i32 range_overrides(i32 seed) {
     i32 count = 0;
     u8 local_defaults[8] = { [0 ... 7] = (u8)seed, [3] = 7, [5 ... 6] = 4 };
@@ -126,6 +127,7 @@ global i32 test_entry() {
         shelves[2][0] != 'd' || shelves[2][2] != 0) return 22;
     if (bins[0].slot.count != 0x01020304 || bins[1].slot.bytes[0] != 9 || bins[1].slot.bytes[1] != 0 ||
         bins[1].slot.bytes[3] != 0 || bins[2].slot.count != 0x01020304) return 23;
+    if (seeded[2] != 6 || seeded[3] != 1 || seeded[7] != 6) return 24;
     const i32 overridden = range_overrides(5);
     if (overridden != 0) return 30 + overridden;
     return evaluated_ranges() == 212 ? 0 : 11;
