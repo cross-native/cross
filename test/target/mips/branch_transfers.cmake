@@ -51,6 +51,10 @@ foreach(mode O2 Os Oz no-slots)
             message(FATAL_ERROR "missing edge frame-home load in a jump slot")
         endif()
     endif()
+    if(NOT mode STREQUAL "no-slots" AND NOT assembly MATCHES
+       "\n\tjal\ttransfer_stack_sink\n\tsw\t[^\n]*[(][$]sp[)]")
+        message(FATAL_ERROR "${mode} has no stack argument in its call slot")
+    endif()
     string(REGEX MATCH
         "\n\tjal\t[^\n]*_transfer_store_sink\n\tsw\t"
         store_slot "${assembly}")

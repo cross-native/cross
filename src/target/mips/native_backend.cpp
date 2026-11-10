@@ -21500,7 +21500,60 @@ private:
         // Multi-step placements run in order; the single-register arguments
         // then form one parallel copy, whose last move may fill the call's
         // delay slot.
-        auto moves = call_register_moves(function, call, signature->layout);
+        auto steps = argument_copy_steps(
+            function, call_register_moves(function, call, signature->layout));
+        // With no register placement left, a near direct call can store its
+        // last whole scalar stack argument in the slot. Earlier scalar stack
+        // placements use only the assembler scratch; keep its source assigned.
+        const ValuePiece* stack_slot_piece = nullptr;
+        std::string_view stack_slot_source;
+        if (!tail && !spare && options_.schedule_insns2 && !dynamic_mark &&
+            steps.empty() && !far_calls() && !got_call(call) &&
+            std::holds_alternative<machine::SymbolOperand>(call.operands.front()) &&
+            signature->layout.call.implicit_register_values.empty() &&
+            call.call_memory_alignments.empty() && !call.result_slot &&
+            std::none_of(signature->layout.results.begin(),
+                         signature->layout.results.end(),
+                         [](const auto& result) { return result.indirect; })) {
+            for (std::size_t index = 0; index < arguments.size(); ++index) {
+                const auto& assignment = arguments[index];
+                const auto operands = machine::call_argument_operands(call, index);
+                const auto* source = operands.count == 1
+                    ? std::get_if<machine::RegisterOperand>(
+                          &call.operands[operands.first])
+                    : nullptr;
+                const auto bits = type_bits(hir_, call.call_argument_types[index]);
+                if (!source || assignment.pieces.size() != 1 ||
+                    !assignment.shadows.empty() ||
+                    is_floating(hir_, call.call_argument_types[index]) ||
+                    aggregate_vreg(function, source->value) ||
+                    doubleword_transfer(source->value)) {
+                    break;
+                }
+                const auto& piece = assignment.pieces.front();
+                if (effective_piece_offset(
+                        piece, bits, subtarget_.target().data_layout.byte_order) != 0 ||
+                    piece.value_bits < bits ||
+                    (piece.location.kind == LocationKind::Register &&
+                     !single_register_argument(assignment, false, bits,
+                                               source->value.mode.bits,
+                                               subtarget_))) {
+                    break;
+                }
+                if (index + 1 != arguments.size() ||
+                    piece.location.kind != LocationKind::Stack ||
+                    piece.location.stack_offset > 32767 ||
+                    !internal_value_matches_extension(piece, bits)) {
+                    continue;
+                }
+                const auto assigned = assigned_gpr(function, source->value);
+                if (assigned && *assigned != "at" && *assigned != "ra" &&
+                    *assigned != "sp") {
+                    stack_slot_piece = &piece;
+                    stack_slot_source = *assigned;
+                }
+            }
+        }
         // Frame addresses in registers read only the frame base, so they
         // follow the copy, and the last may wait in the delay slot.
         std::vector<std::pair<const machine::StackSlotOperand*, const ValuePiece*>>
@@ -21572,6 +21625,7 @@ private:
                                             assignment.pieces,
                                             argument_bits)) {
                 for (const auto& piece : assignment.pieces) {
+                    if (&piece == stack_slot_piece) continue;
                     if (floating) {
                         place_floating_piece(function, source, piece,
                                              call.location);
@@ -21593,7 +21647,6 @@ private:
                 }
             }
         }
-        auto steps = argument_copy_steps(function, std::move(moves));
         // A move waits in the delay slot only if no frame address placed
         // after the copy overwrites its source.
         const bool delayed_argument =
@@ -21726,6 +21779,12 @@ private:
         } else if (delayed_address) {
             place_pointer_piece(function, *addresses.back().first,
                                 *addresses.back().second, call.location);
+        } else if (stack_slot_piece) {
+            store_integer_memory(
+                stack_slot_source,
+                memory(static_cast<std::int64_t>(
+                           stack_slot_piece->location.stack_offset), "sp"),
+                stack_slot_piece->carrier_bits);
         } else {
             instruction("nop");
         }

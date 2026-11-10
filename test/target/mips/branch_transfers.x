@@ -94,6 +94,20 @@ static u32 transfer_call_store(in u32 x, in u32 y) {
     return result + 1u32;
 }
 
+[[noinline]]
+global u32 transfer_stack_sink(in u32 a0, in u32 a1, in u32 a2, in u32 a3,
+                              in u32 a4, in u32 a5, in u32 a6, in u32 a7,
+                              in u32 a8, in u32 a9) {
+    return a0 * 1u32 + a1 * 2u32 + a2 * 3u32 + a3 * 4u32 + a4 * 5u32 + a5 * 6u32 + a6 * 7u32 + a7 * 8u32 + a8 * 9u32 + a9 * 10u32;
+}
+
+[[noinline]]
+global u32 transfer_stack_call(in u32 a0, in u32 a1, in u32 a2, in u32 a3,
+                              in u32 a4, in u32 a5, in u32 a6, in u32 a7,
+                              in u32 a8, in u32 a9) {
+    return transfer_stack_sink(a0, a1, a2, a3, a4, a5, a6, a7, a8, a9) + 1u32;
+}
+
 // The copy-free exit follows a loop test whose other edge rotates two
 // PHIs. The emitted branch skips the inline copies to reach that exit.
 [[noinline]]
@@ -209,6 +223,8 @@ static u32 transfer_edge_homes(in u32 x) {
 
 global u32 test_entry() {
     for (u32 x = 0u32; x < 32u32; x = x + 1u32) {
+        if (transfer_stack_call(x, x + 1u32, x + 2u32, x + 3u32, x + 4u32, x + 5u32, x + 6u32, x + 7u32, x + 8u32, x + 9u32) !=
+            x * 55u32 + 331u32) return 17u32;
         for (u32 rounds = 1u32; rounds < 6u32; rounds = rounds + 1u32) {
             u32 a = (rounds & 1u32) ? x + 7u32 : x;
             u32 b = (rounds & 1u32) ? x : x + 7u32;
