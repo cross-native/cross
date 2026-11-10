@@ -745,9 +745,12 @@ struct EvaluationInitializerItem {
     TypePtr type;
     EvaluationMemberLayout layout;
     // An aggregate initialized from a value, `expression`: the value supplies
-    // `regions` of the object at `layout.offset`.
+    // `regions` of the object at `layout.offset`. A u8 array's string with
+    // `regions` supplies only those.
     bool whole{};
     std::vector<InitializerValueRegion> regions{};
+    // A later entry replaces the whole destination; the value stores nothing.
+    bool replaced{};
 };
 
 struct EvaluationInitializerPlan {

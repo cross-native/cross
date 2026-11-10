@@ -12473,10 +12473,18 @@ private:
             if (item.layout.bit_width) pointer.meta_pointer->bit_field = EvalMetaPointer::BitField{
                 *item.layout.bit_width, item.layout.bit_offset, {}, 0};
             if (item.type->kind == Type::Kind::Array && item.expression->kind == Expr::Kind::String) {
+                if (item.replaced) continue;
                 auto nested = (co_await initialize_object_async(*item.expression, item.type));
                 if (!nested) co_return std::nullopt;
-                std::copy(nested->object->data.begin(), nested->object->data.end(),
-                          value->object->data.begin() + static_cast<std::ptrdiff_t>(item.layout.offset));
+                const auto& bytes = nested->object->data;
+                const auto at = value->object->data.begin() + static_cast<std::ptrdiff_t>(item.layout.offset);
+                if (item.regions.empty()) std::copy(bytes.begin(), bytes.end(), at);
+                // Only the bytes that no later entry replaces.
+                for (const auto& region : item.regions)
+                    for (std::uint64_t copy = 0; copy < region.count; ++copy) {
+                        const auto start = static_cast<std::ptrdiff_t>(region.offset + copy * region.stride);
+                        std::copy_n(bytes.begin() + start, region.size, at + start);
+                    }
             } else {
                 auto found = values.find(item.expression);
                 if (found == values.end()) {
@@ -12484,6 +12492,8 @@ private:
                     if (!evaluated) co_return std::nullopt;
                     found = values.emplace(item.expression, std::move(*evaluated)).first;
                 }
+                // A later entry stores a replaced item's destination.
+                if (item.replaced) continue;
                 if (!(co_await store_meta_pointer_async(pointer, found->second,
                         item.expression->location))) co_return std::nullopt;
             }

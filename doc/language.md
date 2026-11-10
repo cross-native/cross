@@ -302,6 +302,19 @@ global struct point with_y(const struct point *p, i32 y) {
 global u8 code[8] = { "abc", [1] = 'X' };   // "aXc"
 ```
 
+An array designator `[first ... last]`, as in GNU C, gives every element of
+the inclusive range the same value, evaluated once. Each element a range
+selects acts as a base: later entries may replace the element or a part of
+it, so a range sets a default and later entries list the exceptions:
+
+```x
+struct pad { u8 mode; u8 level; };
+
+static const u8 weights[8] = { [0 ... 7] = 1, [5] = 4 };  // 1, 1, 1, 1, 1, 4, 1, 1
+static const struct pad pads[4] = { [0 ... 3] = { 1, 5 }, [2].level = 7 };
+$::static_assert(weights[5] == 4 && pads[2].mode == 1 && pads[2].level == 7, "defaults");
+```
+
 Local storage can be constrained: `register T x;` has no address and never
 spills, `stack T x;` always gets an addressable frame slot, and
 `register T x "rax";` binds a register by name; the function still restores a

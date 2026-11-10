@@ -115,3 +115,30 @@ reject(mips_part_before_whole 5:34 "${overlap}" "${types}global i32 f(in struct 
     struct outer o = { .t.l = 1, .t = x }; return o.n; }" -target mips-unknown-elf)
 accept(mips_base "${types}static const struct outer o = { .t = { 1, 2 }, .n = 3 };
 global struct outer p = { o, .t.k = 4 };" -target mips-unknown-elf)
+
+# A range acts as a base for each element it selects: a later entry may
+# replace a selected element, or any part of one, also with another range.
+# Every other overlap with a range entry stays an error.
+accept(range_then_element "global u8 a[8] = { [0 ... 7] = 2, [3] = 7, [5 ... 6] = 4 };
+global i32 f(in i32 v) { u8 b[8] = { [0 ... 7] = (u8)v, [3] = 7 }; return b[3]; }")
+accept(range_then_part "${types}global struct pair p[4] = { [0 ... 3] = { 1, 2 }, [1].l = 3, [2] = { .l = 4 } };
+global i32 f(in struct pair x) { struct pair q[4] = { [0 ... 3] = x, [1] = x, [1].k = 5 }; return q[1].k; }")
+accept(range_then_row "global i32 g[2][4] = { [0 ... 1][0 ... 3] = 1, [1] = { 2 }, [0][1 ... 2] = 3 };")
+accept(range_then_union_member "${types}global struct outer o[2] = { [0 ... 1].u.a = 1, [1].u.b = 2u32 };")
+reject(range_after_entry 1:29 "${duplicate}" "global u8 a[8] = { [4] = 1, [0 ... 7] = 6 };")
+reject(range_override_twice 1:44 "${duplicate}" "global u8 a[8] = { [0 ... 7] = 6, [4] = 1, [4] = 2 };")
+reject(range_row_outside 1:42 "${overlap}" "global i32 g[2][4] = { [0][0 ... 3] = 1, [0] = { 2 } };")
+reject(range_member_outside 2:57 "${overlap}" "struct lanes { i32 lane[2]; i32 tail; };
+global i32 f() { struct lanes s = { .lane[0 ... 1] = 1, .lane = { 2, 3 } }; return s.tail; }")
+reject(range_union_outside 2:61 "${overlap}" "union bank { i32 lane[2]; i64 whole; };
+global i64 f() { union bank b[2] = { [1].lane[0 ... 1] = 1, [1].whole = 2 }; return b[1].whole; }")
+reject(range_part_then_element 5:59 "${overlap}" "${types}global i32 f() {
+    struct pair p[4] = { [0 ... 3] = { 1, 2 }, [2].l = 7, [2] = { 3 } }; return p[2].k; }")
+reject(range_list_duplicate 5:48 "${duplicate}" "${types}global i32 f() {
+    struct pair p[4] = { [0 ... 3] = { .k = 1, .k = 2 } }; return p[0].k; }")
+reject(literal_range_override_twice 1:58 "${duplicate}"
+    "global u8 f() { return ((u8[4]){ [0 ... 3] = 1, [1] = 2, [1] = 3 })[1]; }")
+reject(block_static_range_after_entry 1:45 "${duplicate}"
+    "global u8 f() { static u8 a[4] = { [1] = 2, [0 ... 3] = 1 }; return a[1]; }")
+reject(mips_range_row_outside 1:42 "${overlap}" "global i32 g[2][4] = { [0][0 ... 3] = 1, [0] = { 2 } };"
+    -target mips-unknown-elf)

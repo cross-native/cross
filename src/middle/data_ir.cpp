@@ -1298,6 +1298,7 @@ bool lower_initializer(Object& result, const hir::Module& module,
                 valid = false;
                 continue;
             }
+            if (item.replaced) continue;
             std::copy(item.expression->string_value.begin(), item.expression->string_value.end(),
                       result.bytes.begin() + static_cast<std::ptrdiff_t>(item.offset));
             valid &= append_image_relocations(result, *item.expression,
@@ -1316,10 +1317,20 @@ bool lower_initializer(Object& result, const hir::Module& module,
                 valid = false;
                 continue;
             }
-            std::copy(item.expression->string_value.begin(),
-                      item.expression->string_value.end(),
-                      result.bytes.begin() +
-                          static_cast<std::ptrdiff_t>(item.offset));
+            const auto& text = item.expression->string_value;
+            if (item.replaced) continue;
+            if (item.regions.empty()) {
+                std::copy(text.begin(), text.end(),
+                          result.bytes.begin() + static_cast<std::ptrdiff_t>(item.offset));
+                continue;
+            }
+            // Only the bytes that no later entry replaces.
+            for (const auto& region : item.regions)
+                for (std::uint64_t copy = 0; copy < region.count; ++copy) {
+                    const auto start = region.offset + copy * region.stride;
+                    for (auto at = start; at < std::min<std::uint64_t>(start + region.size, text.size()); ++at)
+                        result.bytes[item.offset + at] = static_cast<unsigned char>(text[at]);
+                }
             continue;
         }
         if (item_type.kind == hir::Type::Kind::Array ||
@@ -1344,6 +1355,7 @@ bool lower_initializer(Object& result, const hir::Module& module,
             valid = false;
             continue;
         }
+        if (item.replaced) continue;
         const auto offset = static_cast<unsigned>(item.offset);
         if (scalar.initializer == InitializerKind::Integer ||
             scalar.initializer == InitializerKind::Floating) {

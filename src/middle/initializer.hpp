@@ -26,10 +26,13 @@ struct Item {
     std::optional<unsigned> bit_width;
     unsigned bit_offset{};
     // An aggregate initialized from a value, `expression`: the value supplies
-    // `regions` of the object at `offset`, the parts that no later entry of
-    // its list replaces.
+    // `regions` of the object at `offset`, the parts that no later entry
+    // replaces. A u8 array's string with `regions` supplies only those.
     bool whole{};
     std::vector<InitializerValueRegion> regions{};
+    // A later entry replaces the whole destination: the expression is still
+    // evaluated, in order, but stores nothing.
+    bool replaced{};
 };
 
 struct Plan {

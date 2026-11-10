@@ -44,47 +44,87 @@ bool aggregate(const hir::Module& module, hir::TypeId type) {
            kind == hir::Type::Kind::Record;
 }
 
-// The destinations of one brace list's entries as a prefix tree of the path
-// steps below the list's own destination. An entry that initializes an
-// aggregate from a value initializes it as a whole, and a later entry may
-// replace a part of it. Any other overlap with an earlier entry is an error:
-// a repeated path, a part before its whole or after a brace list, and a
-// second member of one union.
+// The destinations of an initializer's entries as a prefix tree of path
+// steps, in which the node of a nested brace list's destination holds those
+// of the list's own entries. An entry that initializes an aggregate from a
+// value initializes it as a whole, and a later entry of its list may replace
+// a part of it. A range entry acts as a base for each element it selects: a
+// later entry of its list may replace any part of that element that the
+// range entry initialized, all of it included. Any other overlap with an
+// earlier entry of the same list is an error: a repeated path, a part before
+// its whole or after a brace list, and a second member of one union.
 class Destinations {
 public:
     enum class Result { Added, Duplicate, Overlap };
+    // The entry whose destination a node is.
+    struct Owner {
+        // The entry's brace list.
+        std::uint32_t list{};
+        // An aggregate value, whose parts later entries may replace.
+        bool whole{};
+        // For a range entry, the path length through its first range step,
+        // which selects the elements later entries may replace; otherwise 0.
+        std::uint32_t range{};
+    };
 
-    // Adds the steps of `path` from `depth` on; `unions[i]` tells whether
-    // step i selects a union member. `whole` marks an aggregate value whose
-    // parts later entries may replace. Sets `node` to the destination's node.
-    Result add(const Path& path, const std::vector<bool>& unions, std::size_t depth,
-               bool whole, std::uint32_t& node) {
-        node = 0;
-        for (auto index = depth; index < path.size(); ++index) {
-            if (nodes_[node].terminal && !nodes_[node].whole) return Result::Overlap;
-            const auto found = edges_.find(edge(node, path[index]));
-            const unsigned same = found != edges_.end() ? 1U : 0U;
-            if (unions[index] && nodes_[node].children > same) return Result::Overlap;
-            if (found == edges_.end()) {
-                for (; index < path.size(); ++index) {
-                    const auto child = static_cast<std::uint32_t>(nodes_.size());
-                    nodes_.push_back({});
-                    ++nodes_[node].children;
-                    edges_.emplace(edge(node, path[index]), child);
-                    node = child;
-                }
-                nodes_[node].terminal = true;
-                nodes_[node].whole = whole;
-                return Result::Added;
-            }
+    // Adds the steps of `path` from `depth` on below `start`, the node of the
+    // list's own destination; `unions[i]` tells whether step i selects a
+    // union member. Sets `node` to the destination's node, and removes what
+    // the entry replaces: all below that node and the other members of a
+    // union it enters.
+    Result add(std::uint32_t start, const Path& path, const std::vector<bool>& unions,
+               std::size_t depth, const Owner& owner, std::uint32_t& node) {
+        // Check the whole path before removing anything.
+        node = start;
+        auto index = depth;
+        for (; index < path.size(); ++index) {
+            const auto& current = nodes_[node];
+            if (node != start && current.terminal && !current.owner.whole &&
+                !replaceable(current.owner, owner.list, path.size())) return Result::Overlap;
+            const auto key = edge(node, path[index]);
+            if (unions[index])
+                for (auto child = current.first; child != none; child = nodes_[child].next)
+                    if (nodes_[child].edge != key && !replaceable_tree(child, owner.list, index))
+                        return Result::Overlap;
+            const auto found = edges_.find(key);
+            if (found == edges_.end()) break;
             node = found->second;
         }
-        return nodes_[node].terminal ? Result::Duplicate : Result::Overlap;
+        const bool exists = index == path.size();
+        if (exists && !replaceable_tree(node, owner.list, path.size()))
+            return nodes_[node].terminal && !replaceable(nodes_[node].owner, owner.list, path.size())
+                ? Result::Duplicate : Result::Overlap;
+        node = start;
+        for (index = depth; index < path.size(); ++index) {
+            const auto key = edge(node, path[index]);
+            if (unions[index]) remove_children(node, &key);
+            if (const auto found = edges_.find(key); found != edges_.end()) {
+                node = found->second;
+                continue;
+            }
+            const auto child = static_cast<std::uint32_t>(nodes_.size());
+            nodes_.push_back({});
+            nodes_[child].edge = key;
+            nodes_[child].next = nodes_[node].first;
+            nodes_[node].first = child;
+            edges_.emplace(key, child);
+            node = child;
+        }
+        if (exists) {
+            remove_children(node, nullptr);
+            ++nodes_[node].generation;
+        }
+        nodes_[node].terminal = true;
+        nodes_[node].owner = owner;
+        return Result::Added;
     }
 
-    // A base initializes the list's own destination as a whole.
-    void base() { nodes_[0].terminal = nodes_[0].whole = true; }
-
+    // Each replacement of the object of `node` starts a new generation.
+    std::uint32_t generation(std::uint32_t node) const { return nodes_[node].generation; }
+    // Whether no later entry replaced the object of `node` since `generation`.
+    bool current(std::uint32_t node, std::uint32_t generation) const {
+        return !nodes_[node].removed && nodes_[node].generation == generation;
+    }
     // The node an entry's path reaches from `node` through `position`.
     std::optional<std::uint32_t> child(std::uint32_t node, const Position& position) const {
         const auto found = edges_.find(edge(node, position));
@@ -94,28 +134,64 @@ public:
     // The children of `node` at concrete positions, in position order.
     std::vector<std::pair<std::uint64_t, std::uint32_t>> children(std::uint32_t node) const {
         std::vector<std::pair<std::uint64_t, std::uint32_t>> result;
-        for (const auto& [edge, child] : edges_)
-            if (edge.parent == node && !edge.origin) result.emplace_back(edge.value, child);
+        for (auto child = nodes_[node].first; child != none; child = nodes_[child].next)
+            if (!nodes_[child].edge.origin) result.emplace_back(nodes_[child].edge.value, child);
         std::sort(result.begin(), result.end());
         return result;
     }
     // Whether an entry initializes the whole object of `node`.
     bool terminal(std::uint32_t node) const { return nodes_[node].terminal; }
     // Whether no entry initializes a part of the object of `node`.
-    bool childless(std::uint32_t node) const { return nodes_[node].children == 0; }
+    bool childless(std::uint32_t node) const { return nodes_[node].first == none; }
 
 private:
-    struct Node {
-        bool terminal{};
-        bool whole{};
-        unsigned children{};
-    };
+    static constexpr std::uint32_t none = std::numeric_limits<std::uint32_t>::max();
     struct Edge {
         std::uint32_t parent{};
         std::uint64_t value{};
         const Expr* origin{};
         bool operator==(const Edge&) const = default;
     };
+    struct Node {
+        Edge edge;
+        std::uint32_t first{none};
+        std::uint32_t next{none};
+        std::uint32_t generation{};
+        Owner owner;
+        bool terminal{};
+        bool removed{};
+    };
+
+    // Whether an entry of `list` whose destination has `limit` path steps, or
+    // whose union step leaves an object with that many, may replace what
+    // `earlier` initialized: the part of an element that a range entry of
+    // `list` selected, or of an earlier entry's brace list.
+    static bool replaceable(const Owner& earlier, std::uint32_t list, std::size_t limit) {
+        return earlier.list != list || (earlier.range != 0 && earlier.range <= limit);
+    }
+    bool replaceable_tree(std::uint32_t node, std::uint32_t list, std::size_t limit) const {
+        if (nodes_[node].terminal && !replaceable(nodes_[node].owner, list, limit)) return false;
+        for (auto child = nodes_[node].first; child != none; child = nodes_[child].next)
+            if (!replaceable_tree(child, list, limit)) return false;
+        return true;
+    }
+    // Removes the children of `node`, except the one through `keep`.
+    void remove_children(std::uint32_t node, const Edge* keep) {
+        std::uint32_t kept = none;
+        for (auto child = nodes_[node].first; child != none;) {
+            const auto next = nodes_[child].next;
+            if (keep && nodes_[child].edge == *keep) {
+                kept = child;
+                nodes_[child].next = none;
+            } else {
+                remove_children(child, nullptr);
+                nodes_[child].removed = true;
+                edges_.erase(nodes_[child].edge);
+            }
+            child = next;
+        }
+        nodes_[node].first = kept;
+    }
     struct EdgeHash {
         std::size_t operator()(const Edge& edge) const {
             return std::hash<std::uint64_t>{}(
@@ -163,12 +239,13 @@ public:
         }
         const auto offset = types_only_ ? std::nullopt : std::optional<std::uint64_t>{0};
         const auto* value = unbraced(source, type);
-        if (value == &source) list(source, type, offset, {});
+        if (value == &source) list(source, type, offset, {}, 0);
         else if (value) {
             if (dynamic_outer_ && module_.type(type).lanes == 0 && value->kind == Expr::Kind::String)
                 result_.minimum_elements = value->string_value.size() + 1U;
-            item(*value, {type, offset, {}, Position{std::uint64_t{0}}, std::nullopt, 0});
+            item(*value, {type, offset, {}, Position{std::uint64_t{0}}, std::nullopt, 0}, 0);
         }
+        finish();
         return std::move(result_);
     }
 
@@ -202,7 +279,8 @@ private:
         return result.value;
     }
 
-    void item(const Expr& value, const Selection& selection) {
+    // An entry's value for the object of `node`.
+    void item(const Expr& value, const Selection& selection, std::uint32_t node) {
         if (types_only_ || !deferred_indices_.empty())
             result_.type_items.emplace_back(&value, selection.type);
         if (!selection.offset) return;
@@ -217,6 +295,7 @@ private:
             {&value, selection.type, *selection.offset,
              offset_alignment(natural, *selection.offset),
              selection.bit_width, selection.bit_offset});
+        item_nodes_.emplace_back(node, destinations_.generation(node));
     }
 
     std::optional<Position> index_value(const Expr& expression) {
@@ -402,12 +481,13 @@ private:
 
     // An entry may not initialize an object, or part of one, that an
     // earlier entry of its list initialized, except a part of an aggregate
-    // that an earlier entry initialized from a value: a destination covers
-    // its subobjects, and one member of a union covers the others. A list at
-    // `depth` path steps holds the destinations of its entries.
-    bool overlaps(Destinations& destinations, std::size_t depth, const Path& path,
-                  SourceLocation location, bool whole, std::uint32_t& node) {
-        const auto result = destinations.add(path, union_steps(path), depth, whole, node);
+    // that an earlier entry initialized from a value, or a part of an element
+    // that a range entry selected: a destination covers its subobjects, and
+    // one member of a union covers the others. A list at `depth` path steps,
+    // whose destination has `start`, holds the destinations of its entries.
+    bool overlaps(std::uint32_t start, std::size_t depth, const Path& path, SourceLocation location,
+                  const Destinations::Owner& owner, std::uint32_t& node) {
+        const auto result = destinations_.add(start, path, union_steps(path), depth, owner, node);
         if (result == Destinations::Result::Added) return false;
         error(location, result == Destinations::Result::Duplicate
             ? "duplicate destination in aggregate initializer"
@@ -579,10 +659,9 @@ private:
                module_.type(*current.element).builtin == BuiltinType::U8;
     }
 
-    // An entry that initializes an aggregate from a value. Unless it is a
-    // u8 array's string, its regions follow from the later entries of its list.
-    void whole(const Expr& value, const Selection& selection, std::uint32_t node,
-               std::vector<std::pair<std::size_t, std::uint32_t>>& wholes) {
+    // An entry that initializes the aggregate of `node` from a value, whose
+    // regions follow from the later entries.
+    void whole(const Expr& value, const Selection& selection, std::uint32_t node) {
         if (types_only_ || !deferred_indices_.empty())
             result_.type_items.emplace_back(&value, selection.type);
         if (!selection.offset) return;
@@ -591,11 +670,32 @@ private:
         result_.items.push_back({&value, selection.type, *selection.offset,
             offset_alignment(static_cast<unsigned>(natural), *selection.offset),
             std::nullopt, 0, !string, {}});
-        if (!string) wholes.emplace_back(result_.items.size() - 1, node);
+        item_nodes_.emplace_back(node, destinations_.generation(node));
+    }
+
+    // Marks the items whose destinations later entries replaced, and gives
+    // each aggregate value, and each string that later entries entered, the
+    // regions it supplies.
+    void finish() {
+        if (types_only_ || !deferred_indices_.empty()) return;
+        for (std::size_t index = 0; index < result_.items.size(); ++index) {
+            auto& item = result_.items[index];
+            const auto [node, generation] = item_nodes_[index];
+            if (!destinations_.current(node, generation)) {
+                item.replaced = true;
+                continue;
+            }
+            if (!item.whole && (item.expression->kind != Expr::Kind::String ||
+                                !aggregate(module_, item.type) || destinations_.childless(node)))
+                continue;
+            value_regions(destinations_, node, item.type, 0, item.regions);
+            merge_regions(item.regions);
+            if (!item.whole && item.regions.empty()) item.replaced = true;
+        }
     }
 
     void list(const Expr& source, hir::TypeId type, std::optional<std::uint64_t> offset,
-              Path path) {
+              Path path, std::uint32_t start) {
         if (!aggregate(module_, type)) {
             error(source.location,
                                "brace initializer requires an aggregate or scalar destination");
@@ -613,10 +713,9 @@ private:
             if (record.definition && record.definition->attribute("exhaustive")) exhaustive = &record;
         }
         std::vector<bool> named(exhaustive ? exhaustive->members.size() : 0);
-        Destinations destinations;
+        const auto list_id = lists_++;
         Position cursor{std::uint64_t{0}};
         bool union_entry{}, union_whole{}, based{};
-        std::vector<std::pair<std::size_t, std::uint32_t>> wholes;
         for (const auto& entry : source.initializer_entries) {
             if (!entry.value) {
                 result_.valid = false;
@@ -630,9 +729,8 @@ private:
                     error(entry.location, "a variable-length array cannot take its initial value from an expression");
                     continue;
                 }
-                destinations.base();
                 based = union_whole = union_entry = true;
-                whole(*entry.value, {type, offset, path, Position{std::uint64_t{0}}, std::nullopt, 0}, 0, wholes);
+                whole(*entry.value, {type, offset, path, Position{std::uint64_t{0}}, std::nullopt, 0}, start);
                 continue;
             }
             if (based && entry.designators.empty()) {
@@ -647,6 +745,8 @@ private:
             }
             std::vector<Selection> selections;
             Position direct = cursor;
+            // The path length through the entry's first range step.
+            std::uint32_t range{};
             if (entry.designators.empty()) {
                 if (auto selected = child(type, offset, path, cursor, entry.location)) {
                     direct = selected->direct_index;
@@ -691,6 +791,8 @@ private:
                     }
                     if (&designator == &entry.designators.front() && !next.empty())
                         direct = next.back().direct_index;
+                    if (designator.last_index && !range && !next.empty())
+                        range = static_cast<std::uint32_t>(next.front().path.size());
                     selections = std::move(next);
                 }
             }
@@ -710,21 +812,16 @@ private:
                 const bool aggregate_value = !nested && aggregate(module_, selection.type);
                 if (first_union_entry) union_whole = aggregate_value;
                 std::uint32_t node{};
-                if (overlaps(destinations, path.size(), selection.path, entry.location, aggregate_value, node))
+                if (overlaps(start, path.size(), selection.path, entry.location,
+                             {list_id, aggregate_value, range}, node))
                     continue;
                 // A nested list initializes its whole destination, so its own
                 // entries need only be distinct from each other.
-                if (nested) list(*value, selection.type, selection.offset, selection.path);
-                else if (aggregate_value) whole(*value, selection, node, wholes);
-                else item(*value, selection);
+                if (nested) list(*value, selection.type, selection.offset, selection.path, node);
+                else if (aggregate_value) whole(*value, selection, node);
+                else item(*value, selection, node);
             }
         }
-        if (!types_only_ && deferred_indices_.empty())
-            for (const auto& [index, node] : wholes) {
-                auto& copy = result_.items[index];
-                value_regions(destinations, node, copy.type, 0, copy.regions);
-                merge_regions(copy.regions);
-            }
         // A base gives every member a value.
         for (std::size_t index = 0; index < named.size() && !based; ++index) {
             const auto& member = exhaustive->members[index];
@@ -745,6 +842,10 @@ private:
     std::span<const Expr* const> deferred_indices_;
     bool types_only_{};
     std::span<const hir::TypeId> pending_extents_;
+    Destinations destinations_;
+    std::uint32_t lists_{};
+    // The node of each item's destination and its generation then.
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> item_nodes_;
 };
 
 struct TypeHash {
@@ -837,7 +938,8 @@ EvaluationInitializerPlan build_for_evaluation(
         const auto found = source_types.find(item.type);
         if (found == source_types.end()) { result.valid = false; break; }
         result.items.push_back({item.expression, found->second,
-            {item.offset, item.alignment, item.bit_width, item.bit_offset}, item.whole, item.regions});
+            {item.offset, item.alignment, item.bit_width, item.bit_offset}, item.whole, item.regions,
+            item.replaced});
     }
     return result;
 }

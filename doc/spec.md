@@ -394,7 +394,7 @@ positional entry follows the last selected outer element. The initializer
 value is evaluated once, including its effects in an automatic initializer,
 and copied to every selected destination. For a brace-list value, each
 explicit value within that list is evaluated once. Overlapping ranges follow
-the same duplicate and overlap rules as other designators.
+the duplicate and overlap rules below, as other designators do.
 
 ```x
 u32 weights[8] = { [1 ... 3] = 5, [6] = 9 };
@@ -415,12 +415,16 @@ A later entry may initialize a part of an object that an earlier entry of the
 same list initialized from a value, the base or an entry whose value is an
 expression: that part takes the later entry's value, the rest keeps the earlier
 value, and a union whose member the later entry initializes takes that member,
-its other bytes zero. Excess entries, invalid member names, and out-of-range
-indices are errors, as is any other entry that initializes an object, or part
-of one, that an earlier entry of the same initializer initialized: a repeated
-designator, a part of an object that an earlier nested brace list initialized
-(the list initializes its whole destination), an object a part of which an
-earlier entry initialized, and a second member of one union.
+its other bytes zero. An entry with a range designator likewise acts as a base
+for each element its ranges select: a later entry of the same list may
+initialize such an element or a part of it, and the rest of the element keeps
+the range entry's value, also when that value is a brace list. Excess entries,
+invalid member names, and out-of-range indices are errors, as is any other
+entry that initializes an object, or part of one, that an earlier entry of the
+same initializer initialized: a repeated designator, a part of an object that
+an earlier nested brace list initialized (the list initializes its whole
+destination), an object a part of which an earlier entry initialized, and a
+second member of one union.
 
 ```x
 struct point { i32 x; i32 y; };
@@ -431,6 +435,10 @@ static const struct segment moved = { base, .to.y = 8 };         // { 1, 2 }, { 
 static const struct segment reset = { base, .to = { .x = 9 } };  // { 1, 2 }, { 9, 0 }
 static const struct segment start = { .from = base.to, .from.x = 0 };
 u8 name[8] = { "abc", [1] = 'X' };                               // "aXc"
+u8 levels[8] = { [0 ... 7] = 1, [5] = 4 };                       // 1, 1, 1, 1, 1, 4, 1, 1
+// path[1] is { 1, 2 }, { 0, 5 }; route[1] is { 0, 7 }, { 6, 0 }.
+static const struct segment path[3] = { [0 ... 2] = base, [1].to = { .y = 5 } };
+static const struct segment route[2] = { [0 ... 1] = { .to.x = 6 }, [1].from.y = 7 };
 ```
 
 Braces may also enclose an initializer that is one expression, at the top

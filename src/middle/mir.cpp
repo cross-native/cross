@@ -3085,7 +3085,7 @@ private:
         };
         for (std::size_t index = 0; index < plan.items.size(); ++index) {
             const auto& item = plan.items[index];
-            if (!item.expression) continue;
+            if (!item.expression || item.replaced) continue;
             if (item.whole) {
                 for (const auto& region : item.regions) {
                     if (region.mask) continue;
@@ -3101,8 +3101,22 @@ private:
                                                 item.expression->string_value.end());
                 bytes.push_back(0);
                 if (item.offset + bytes.size() > size) continue;
-                mark(item.offset, bytes.size(), Kind::Constant);
-                constants.push_back({index, item.offset, std::move(bytes)});
+                if (item.regions.empty()) {
+                    mark(item.offset, bytes.size(), Kind::Constant);
+                    constants.push_back({index, item.offset, std::move(bytes)});
+                    continue;
+                }
+                // Only the bytes that no later entry replaces.
+                for (const auto& region : item.regions)
+                    for (std::uint64_t copy = 0; copy < region.count; ++copy) {
+                        const auto start = region.offset + copy * region.stride;
+                        const auto end = std::min<std::uint64_t>(start + region.size, bytes.size());
+                        if (start >= end) continue;
+                        mark(item.offset + start, end - start, Kind::Constant);
+                        constants.push_back({index, item.offset + start, std::vector<std::uint8_t>(
+                            bytes.begin() + static_cast<std::ptrdiff_t>(start),
+                            bytes.begin() + static_cast<std::ptrdiff_t>(end))});
+                    }
                 continue;
             }
             if (type.kind == hir::Type::Kind::Array || type.kind == hir::Type::Kind::Record) continue;
@@ -3150,7 +3164,8 @@ private:
                 inside += constant.offset >= begin && constant.offset + constant.bytes.size() <= end;
             stored[unit] = zero || (!runtime && inside >= 2);
         }
-        std::vector<bool> folded(plan.items.size());
+        // An entry folds when all of its bytes fit.
+        std::vector<bool> folded(plan.items.size()), unfit(plan.items.size());
         for (const auto& constant : constants) {
             const auto covering = overlapping(constant.offset, constant.bytes.size());
             const bool fits = std::all_of(covering.begin(), covering.end(), [&](std::size_t unit) {
@@ -3165,8 +3180,14 @@ private:
                 }
                 return true;
             });
-            if (!fits) continue;
-            folded[constant.item] = true;
+            if (fits) folded[constant.item] = true;
+            else unfit[constant.item] = true;
+        }
+        for (const auto& constant : constants) {
+            if (unfit[constant.item]) {
+                folded[constant.item] = false;
+                continue;
+            }
             for (std::uint64_t at = 0; at < constant.bytes.size(); ++at)
                 image[constant.offset + at] |= constant.bytes[at];
         }
@@ -3264,10 +3285,29 @@ private:
             failed_ = true;
             return;
         }
+        // Only the bytes that no later entry replaces.
+        const auto kept = [&](std::uint64_t at) {
+            return item.regions.empty() || std::any_of(item.regions.begin(), item.regions.end(),
+                [&](const InitializerValueRegion& region) {
+                    if (at < region.offset) return false;
+                    const auto copy = region.stride ? (at - region.offset) / region.stride : 0;
+                    return copy < region.count && at - region.offset - copy * region.stride < region.size;
+                });
+        };
         for (std::size_t at = 0; at < item.expression->string_value.size(); ++at)
-            store_byte(item.offset + at,
-                       static_cast<std::uint8_t>(item.expression->string_value[at]));
-        store_byte(item.offset + required - 1, 0);
+            if (kept(at))
+                store_byte(item.offset + at,
+                           static_cast<std::uint8_t>(item.expression->string_value[at]));
+        if (kept(required - 1)) store_byte(item.offset + required - 1, 0);
+    }
+
+    // The type a scalar entry's value converts to and its destination stores.
+    hir::TypeId entry_type(bool object_volatile, const initializer::Item& item) {
+        const auto& type = hir_.type(item.type);
+        return type.is_atomic
+            ? hir_.add_qualifiers(item.type, false, object_volatile)
+            : hir_.add_qualifiers(hir_.unqualified(item.type), false,
+                                  object_volatile || type.is_volatile);
     }
 
     // The destination of a scalar entry, before its value.
@@ -3284,10 +3324,7 @@ private:
             return std::nullopt;
         }
         const auto uptr = *hir_.builtin(BuiltinType::Uptr);
-        const auto initialization_type = type.is_atomic
-            ? hir_.add_qualifiers(item.type, false, object_volatile)
-            : hir_.add_qualifiers(hir_.unqualified(item.type), false,
-                                  object_volatile || type.is_volatile);
+        const auto initialization_type = entry_type(object_volatile, item);
         const auto address_type = item.bit_width
                                       ? bit_field_storage_type(
                                             initialization_type)
@@ -3386,7 +3423,15 @@ private:
                 continue;
             }
             if (string_entry(item)) {
-                store_string_entry(base, byte, item);
+                if (!item.replaced) store_string_entry(base, byte, item);
+                continue;
+            }
+            if (item.replaced) {
+                // A later entry stores its destination, but the value is still
+                // evaluated, in order.
+                if (!values.contains(item.expression))
+                    if (const auto value = entry_value(item, {ValueId{}, entry_type(object_volatile, item)}))
+                        values.emplace(item.expression, *value);
                 continue;
             }
             // Materialize the destination before evaluating the initializer.
@@ -3440,7 +3485,7 @@ private:
         const auto folded = store_initializer_image(base, size, alignment, plan, location);
         for (std::size_t index = 0; index < plan.items.size(); ++index) {
             const auto& item = plan.items[index];
-            if (!item.expression || (index < folded.size() && folded[index])) continue;
+            if (!item.expression || item.replaced || (index < folded.size() && folded[index])) continue;
             if (string_entry(item)) store_string_entry(base, byte, item);
             else if (entries[index]) store_entry(item, entries[index]->first, entries[index]->second);
         }
