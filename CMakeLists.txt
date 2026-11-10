@@ -3438,6 +3438,31 @@ if(BUILD_TESTING)
                 SKIP_REGULAR_EXPRESSION "skipping MIPS")
         endforeach()
     endforeach()
+    # Values that cross a call on a cold path take volatile registers stored
+    # around it under a speed goal; those across a call in a loop or two
+    # calls on one path keep preserved registers. Results at each level and
+    # the registers at -O2 and -Os.
+    foreach(cold_level O0 O2 O3 Os)
+        add_test(NAME cross_mips_cold_call_saves_runtime_${cold_level}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/cold_call_saves.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-cold-call-saves-${cold_level}
+                -DEXPECTED=P "-DCC_FLAGS=-${cold_level};-fno-eval-calls"
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_mips_cold_call_saves_runtime_${cold_level} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.register_allocation;feature.calls;profile.o32;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${cold_level}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
+    add_test(NAME cross_mips_cold_call_saves_codegen
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/cold_call_saves.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-cold-call-saves
+                -P "${CMAKE_SOURCE_DIR}/test/target/mips/cold_call_saves.cmake")
+    set_tests_properties(cross_mips_cold_call_saves_codegen PROPERTIES
+        LABELS "check.compile;arch.mips;backend.native;feature.register_allocation;feature.calls;profile.o32;profile.n64;isa.vr4300;isa.r3000;isa.mips64;endian.big;opt.O2;opt.Os")
     # Private functions receive their parameters where their bodies read
     # them, and words sign-extended, on the VR4300 (the R3000 keeps the Cross
     # convention).
