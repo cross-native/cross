@@ -465,6 +465,11 @@ struct Function {
     // Scalar immediates and the target-independent repeated-zero vector
     // recipe may be reconstructed at uses instead of owning a spill home.
     std::vector<std::optional<ImmediateOperand>> rematerialized_immediates;
+    // A target may also form a virtual register without a color again at
+    // each use from its defining instruction, a pure one that reads no
+    // register and then emits nothing, so that it needs no home either.
+    // Registers past the end of the table are not formed again.
+    std::vector<bool> rematerialized_definitions;
     // Physical storage this function must preserve: allocator colors from
     // its ABI-preserved set plus bridge saves required by stronger caller
     // contracts. The target frame lowerer owns the slots and unwind records.
@@ -501,6 +506,10 @@ void for_each_instruction(const Function& function, Visitor&& visitor) {
         for (const auto& instruction : function.frame.program->epilogue) visitor(instruction);
     }
 }
+
+// Whether the uses of a virtual register without a color form it again, from
+// an immediate or its definition, instead of reading a home.
+[[nodiscard]] bool rematerialized(const Function& function, std::uint32_t id);
 
 // Checks structural invariants only, so it can run before target-specific
 // register allocation or instruction-form verification. It returns false when

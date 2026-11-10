@@ -183,8 +183,8 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
                             std::any_of(function.stack_slots.begin(), function.stack_slots.end(), [&](const auto& slot) {
                                 return !slot.elided && slot.spill_for == machine::VirtualRegisterId{reg.id} && slot.size * 8U >= reg.mode.bits;
                             });
-                        const bool rematerialized = reg.id < function.rematerialized_immediates.size() && function.rematerialized_immediates[reg.id];
-                        if (!has_assignment && (homed_value || (policy.implicit_spills && (rematerialized || (policy.registerless && policy.registerless(reg)))))) continue;
+                        const bool formed = machine::rematerialized(function, reg.id);
+                        if (!has_assignment && (homed_value || (policy.implicit_spills && (formed || (policy.registerless && policy.registerless(reg)))))) continue;
                         if (!color || !file.available(*color)) {
                             fail(instruction.location, "operand has no legal, unreserved class candidate");
                         }

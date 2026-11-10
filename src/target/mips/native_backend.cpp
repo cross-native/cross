@@ -408,6 +408,34 @@ bool single_instruction_constant(std::uint64_t low, std::uint64_t high, unsigned
         (bits <= 32 || static_cast<std::int64_t>(low) == word);
 }
 
+// Whether a load or store adds an immediate displacement to its base in one
+// instruction, which an absolute address formed for it may replace by the
+// address's low part (doublewords on MIPS I and II, and doubleword FPR
+// accesses on MIPS I, take two).
+bool displacement_access(const machine::Instruction& value, const Subtarget& subtarget) {
+    const auto opcode = decode_opcode(value.opcode);
+    const bool store = opcode == Opcode::PointerStore || opcode == Opcode::FpointerStore;
+    const bool floating = opcode == Opcode::FpointerLoad || opcode == Opcode::FpointerStore;
+    if ((!store && !floating && opcode != Opcode::PointerLoadSigned &&
+         opcode != Opcode::PointerLoadUnsigned) ||
+        value.uses.size() != (store ? 2U : 1U) || value.defs.size() != (store ? 0U : 1U) ||
+        (value.operands.size() >= 2 &&
+         std::holds_alternative<machine::SymbolOperand>(value.operands.back()))) {
+        return false;
+    }
+    const auto bits = store ? value.uses[1].mode.bits : value.defs.front().mode.bits;
+    return bits <= 32 || subtarget.has_feature(floating ? Feature::Mips2 : Feature::Mips3);
+}
+
+// Whether the reads of a value without a color form it again, which then has
+// no home and whose definition emits nothing.
+bool formed_value(const machine::Function& function, machine::Register value) {
+    return value.kind == machine::RegisterKind::Virtual &&
+           value.id < function.virtual_register_assignments.size() &&
+           !function.virtual_register_assignments[value.id] &&
+           machine::rematerialized(function, value.id);
+}
+
 // The cycles a preserved register costs a call: its save and its restore.
 constexpr std::uint64_t preserved_register_cycles = 2;
 
@@ -4923,10 +4951,65 @@ private:
         }
     }
 
+    // The instructions that form a definition's value again where it is
+    // read, when that costs no more than reloading it from the frame (one
+    // instruction under a size goal): an integer constant, or an object's
+    // address or high part outside PIC and the large code model.
+    std::optional<unsigned> formation_instructions(
+        const machine::Function& function,
+        const machine::Instruction& definition) const {
+        if (!options_.rematerialize || naked_ ||
+            definition.kind != machine::InstructionKind::Target ||
+            definition.defs.size() != 1 || !definition.uses.empty() ||
+            definition.operands.size() != 1) {
+            return std::nullopt;
+        }
+        const auto target = definition.defs.front();
+        if (target.kind != machine::RegisterKind::Virtual ||
+            function.virtual_register_classes[target.id] !=
+                machine::VirtualRegisterClass::Integer ||
+            target.mode.bits > (subtarget_.has_feature(Feature::Mips3) ? 64U : 32U)) {
+            return std::nullopt;
+        }
+        std::optional<unsigned> instructions;
+        const auto* immediate =
+            std::get_if<machine::ImmediateOperand>(&definition.operands.front());
+        const auto* symbol =
+            std::get_if<machine::SymbolOperand>(&definition.operands.front());
+        const bool absolute = symbol && pic_ == PicModel::None &&
+            !(hir_.address_bits > 32 && options_.code_model == CodeModel::Large) &&
+            !absolute_unreachable(*symbol);
+        switch (decode_opcode(definition.opcode)) {
+        case Opcode::Constant:
+            if (immediate) {
+                instructions = subtarget_.integer_constant_materialization_cost(
+                    {target.mode.bits, immediate->value, immediate->high,
+                     immediate->is_signed});
+            }
+            break;
+        case Opcode::GlobalAddress:
+            if (absolute) {
+                instructions = object_data_base(hir_, options_, *symbol) ? 1U : 2U;
+            }
+            break;
+        case Opcode::GlobalHigh:
+            if (absolute) instructions = 1;
+            break;
+        default: break;
+        }
+        const bool size = options_.optimize_for == OptimizationGoal::Size ||
+                          options_.optimize_for == OptimizationGoal::MinimumSize;
+        const auto reload = size ? 1U : subtarget_.integer_reload_latency(target.mode.bits).value_or(1U);
+        if (!instructions || *instructions > reload) return std::nullopt;
+        return instructions;
+    }
+
     using LiveSet = std::unordered_set<std::uint32_t>;
     struct HomeAllocation {
         native::AllocationProblem problem;
         std::optional<SignatureLayout> layout;
+        // The values that reads may form again (formation_instructions).
+        std::vector<bool> formable;
     };
 
     HomeAllocation build_home_allocation(machine::Function& function, const native::RegisterFile& file) {
@@ -5808,6 +5891,29 @@ private:
                 add_copy(std::move(moves));
             }
         }
+        // A PHI's operands keep their homes.
+        std::vector<bool> merged(count);
+        for (const auto& block : function.blocks) {
+            for (const auto& instruction : block.instructions) {
+                if (instruction.opcode != Opcode::Phi) continue;
+                for (const auto& operand : instruction.operands) {
+                    const auto* incoming = std::get_if<machine::RegisterOperand>(&operand);
+                    if (const auto id = incoming ? virtual_id(incoming->value) : std::nullopt) {
+                        merged[*id] = true;
+                    }
+                }
+            }
+        }
+        for (const auto& block : function.blocks) {
+            for (const auto& instruction : block.instructions) {
+                const auto id = instruction.defs.size() == 1
+                    ? virtual_id(instruction.defs.front()) : std::nullopt;
+                if (id && !merged[*id] && formation_instructions(function, instruction)) {
+                    if (prepared.formable.empty()) prepared.formable.resize(count);
+                    prepared.formable[*id] = true;
+                }
+            }
+        }
         return prepared;
     }
 
@@ -6020,6 +6126,7 @@ private:
             return false;
         };
         const auto initial_assignments = function.virtual_register_assignments;
+        std::vector<bool> formed_values(count);
         color_values(false);
         // The order colors long ranges first, so the values it leaves
         // without a color are mostly short ones, although a long range
@@ -6054,6 +6161,23 @@ private:
             // incoming register through its home: a store and a load each.
             std::vector<bool> capture(count);
             std::uint64_t capture_homes = 0;
+            // What forming a constant or an address again at each read costs
+            // instead (formation_instructions), in cycles: an absolute
+            // address read as an access's base, only its high part.
+            std::vector<unsigned> formation(count);
+            std::vector<bool> high_part(count);
+            std::vector<std::uint64_t> formed(count);
+            for (const auto& block : function.blocks) {
+                for (const auto& instruction : block.instructions) {
+                    const auto id = instruction.defs.size() == 1
+                        ? virtual_id(instruction.defs.front()) : std::nullopt;
+                    if (id && *id < prepared->formable.size() && prepared->formable[*id]) {
+                        formation[*id] = formation_instructions(function, instruction).value_or(0U);
+                        high_part[*id] = formation[*id] == 2 &&
+                            decode_opcode(instruction.opcode) == Opcode::GlobalAddress;
+                    }
+                }
+            }
             if (function_layout) {
                 bool scratch_argument = false;
                 std::uint64_t register_pieces = 0;
@@ -6139,9 +6263,12 @@ private:
                             capture[*id] = capture[*id] || captures;
                         }
                     }
-                    for (const auto& use : item->uses) {
-                        if (const auto id = virtual_id(use)) {
+                    for (std::size_t index = 0; index < item->uses.size(); ++index) {
+                        if (const auto id = virtual_id(item->uses[index])) {
                             accesses[*id] += weight;
+                            formed[*id] += weight *
+                                (index == 0 && high_part[*id] &&
+                                 displacement_access(*item, subtarget_) ? 1U : formation[*id]);
                             live.insert(*id);
                             read.insert(*id);
                         }
@@ -6150,6 +6277,7 @@ private:
                          piece_reads(*item, function_layout)) {
                         if (const auto id = virtual_id(value)) {
                             accesses[*id] += weight * reads;
+                            formed[*id] += weight * reads * formation[*id];
                         }
                     }
                 }
@@ -6175,6 +6303,7 @@ private:
             const bool size =
                 options_.optimize_for == OptimizationGoal::Size ||
                 options_.optimize_for == OptimizationGoal::MinimumSize;
+            const std::uint64_t access_cycles = size ? 1U : frame_access_cycles;
             // The frame accesses of values without a color and of those
             // that calls which clobber their color split, the incoming
             // registers' homes, the weighted moves, and the saves of
@@ -6201,7 +6330,7 @@ private:
                     if (preserved(*color)) saved.insert(color->value);
                 }
                 if (homed) frame += capture_homes;
-                return (size ? 1U : frame_access_cycles) * frame +
+                return access_cycles * frame +
                        weighted_moves(function, weights) +
                        preserved_register_cycles * saved.size();
             };
@@ -6228,6 +6357,26 @@ private:
                 if ((full && !fully_colored()) || coloring_cost() >= best_cost) {
                     function.virtual_register_assignments = best;
                 }
+            }
+            // A constant or an address that the coloring leaves without a
+            // color, or in one that its calls split, is formed again where
+            // it is read when that costs no more than its frame accesses.
+            // Those reads need the scratches, which their trial colors.
+            for (std::uint32_t id = 0; id < count && !scratch_colors_; ++id) {
+                if (!formation[id] || !problem.values[id].active) continue;
+                const auto color = function.virtual_register_assignments[id];
+                const auto& candidates = problem.values[id].candidates;
+                const auto candidate = color
+                    ? std::find_if(candidates.begin(), candidates.end(),
+                                   [&](auto entry) { return entry.first == color->value; })
+                    : candidates.end();
+                const auto frame = !color ? accesses[id]
+                    : candidate != candidates.end() &&
+                            problem.needs_call_split(id, *candidate, function.virtual_registers[id].bits)
+                        ? splits[id] : 0U;
+                if (frame == 0 || formed[id] > access_cycles * frame) continue;
+                function.virtual_register_assignments[id].reset();
+                formed_values[id] = true;
             }
         }
 
@@ -6323,6 +6472,29 @@ private:
         // call. Stable colors need no traffic; volatile colors retain their
         // existing spill home for one store/reload pair around that call.
         const auto call_live_homes = native::mark_call_splits(function, problem);
+        // A value that its reads form again needs no home.
+        for (const auto& block : function.blocks) {
+            for (const auto& instruction : block.instructions) {
+                const auto id = instruction.defs.size() == 1
+                    ? virtual_id(instruction.defs.front()) : std::nullopt;
+                if (!id || !formed_values[*id]) continue;
+                if (decode_opcode(instruction.opcode) == Opcode::Constant) {
+                    auto immediate = std::get<machine::ImmediateOperand>(instruction.operands.front());
+                    immediate.mode = instruction.defs.front().mode;
+                    function.rematerialized_immediates[*id] = immediate;
+                } else {
+                    function.rematerialized_definitions.resize(count);
+                    function.rematerialized_definitions[*id] = true;
+                }
+                for (auto& slot : function.stack_slots) {
+                    if (slot.spill_for && slot.spill_for->value == *id) {
+                        slot.elided = true;
+                        slot.frame_offset.reset();
+                    }
+                }
+                changed = true;
+            }
+        }
 
         std::unordered_set<std::uint32_t> saved;
         const auto preserve_storage = [&](machine::PhysicalRegisterId physical) {
@@ -12882,9 +13054,14 @@ private:
         }
     }
 
-    // A copy into the register that holds its source, which emits nothing.
+    // A copy into the register that holds its source, or the definition of
+    // a value that its reads form again, which emit nothing.
     static bool emits_nothing(const machine::Function& function,
                               const machine::Instruction& instruction) {
+        if (instruction.defs.size() == 1 &&
+            formed_value(function, instruction.defs.front())) {
+            return true;
+        }
         const auto opcode = decode_opcode(instruction.opcode);
         if ((instruction.kind != machine::InstructionKind::Copy &&
              (instruction.kind != machine::InstructionKind::Target ||
@@ -19312,6 +19489,23 @@ private:
         return &*stored_home_;
     }
 
+    void form_vreg(const machine::Function& function, machine::Register value,
+                   std::string_view target) {
+        if (const auto& immediate = function.rematerialized_immediates[value.id]) {
+            load_immediate(target, immediate->value, value.mode.bits);
+            return;
+        }
+        const auto& definition = formed_definitions_.at(value.id);
+        const auto& symbol =
+            std::get<machine::SymbolOperand>(definition.operands.front());
+        if (decode_opcode(definition.opcode) == Opcode::GlobalHigh) {
+            instruction("lui", reg_name(target) + ",%hi(" +
+                                   symbol_expression(symbol) + ")");
+        } else {
+            materialize_object_address(target, symbol);
+        }
+    }
+
     void load_vreg(const machine::Function& function,
                    machine::Register value, std::string_view target,
                    SourceLocation location) {
@@ -19320,6 +19514,10 @@ private:
                 instruction("move", reg_name(target) + "," +
                                         reg_name(*assigned));
             }
+            return;
+        }
+        if (formed_value(function, value)) {
+            form_vreg(function, value, target);
             return;
         }
         if (const auto* stored = just_stored(value, false)) {
@@ -25061,6 +25259,9 @@ private:
     // The values whose homes a call split in the current block has written,
     // and those whose definitions write their homes.
     std::unordered_set<std::uint32_t> call_saved_homes_;
+    // The definitions of the values without a color that their reads form
+    // again from them (formed_value).
+    std::unordered_map<std::uint32_t, machine::Instruction> formed_definitions_;
     std::unordered_set<std::uint32_t> stored_homes_;
     // The layout of the call whose delay slot candidates are scanned.
     const SignatureLayout* call_slot_layout_ = nullptr;
@@ -26338,6 +26539,7 @@ void AssemblyEmitter::emit_phi_edge_copies(
 
 void AssemblyEmitter::emit_target(const machine::Function& function,
                                   const machine::Instruction& value) {
+    if (value.defs.size() == 1 && formed_value(function, value.defs.front())) return;
     const auto opcode = decode_opcode(value.opcode);
     if (opcode == Opcode::UnalignedLoadSigned ||
         opcode == Opcode::UnalignedLoadUnsigned ||
@@ -26784,8 +26986,27 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
                         : low_part) +
                    "(" + reg_name(address) + ")";
         };
-        const auto address = input_gpr(
-            function, value.uses.front(), "t0", value.location);
+        // Through an absolute object address formed again where it is read,
+        // the access forms only the high part of the address it accesses and
+        // adds the low part in place of the displacement.
+        const auto formed = displacement_access(value, subtarget_) &&
+                formed_value(function, value.uses.front())
+            ? formed_definitions_.find(value.uses.front().id)
+            : formed_definitions_.end();
+        bool folded = false;
+        if (formed != formed_definitions_.end() &&
+            decode_opcode(formed->second.opcode) == Opcode::GlobalAddress) {
+            auto symbol = std::get<machine::SymbolOperand>(formed->second.operands.front());
+            if (!object_data_base(hir_, options_, symbol)) {
+                symbol.addend += static_cast<std::int64_t>(displacement);
+                instruction("lui", "$t0,%hi(" + symbol_expression(symbol) + ")");
+                low_part = "%lo(" + symbol_expression(symbol) + ")";
+                folded = true;
+            }
+        }
+        const auto address = folded
+            ? std::string_view{"t0"}
+            : input_gpr(function, value.uses.front(), "t0", value.location);
         if (opcode == Opcode::PointerLoadSigned ||
             opcode == Opcode::PointerLoadUnsigned) {
             const auto target = value.defs.front();
@@ -28133,6 +28354,15 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
     pending_hazards_.clear();
     call_return_countdown_ = 0;
     split_conditional_moves(function);
+    formed_definitions_.clear();
+    for (const auto& block : function.blocks) {
+        for (const auto& instruction : block.instructions) {
+            if (instruction.defs.size() == 1 &&
+                formed_value(function, instruction.defs.front())) {
+                formed_definitions_.emplace(instruction.defs.front().id, instruction);
+            }
+        }
+    }
     hazard_forms_.clear();
     opaque_forms_ = false;
     for (const auto& block : function.blocks) {

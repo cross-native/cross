@@ -379,6 +379,13 @@ CallArgumentOperands call_argument_operands(const Instruction& call,
     return {first, call.call_argument_pieces[index]};
 }
 
+bool rematerialized(const Function& function, std::uint32_t id) {
+    return (id < function.rematerialized_immediates.size() &&
+            function.rematerialized_immediates[id]) ||
+           (id < function.rematerialized_definitions.size() &&
+            function.rematerialized_definitions[id]);
+}
+
 bool verify(const Function& function, Diagnostics& diagnostics) {
     bool ok = true;
     if (function.blocks.empty()) {
@@ -465,6 +472,12 @@ bool verify(const Function& function, Diagnostics& diagnostics) {
             }
         }
     }
+    if (function.rematerialized_definitions.size() >
+        function.virtual_registers.size()) {
+        ok = fail(diagnostics, function.location,
+                  "machine rematerialization table names an unknown virtual "
+                  "register");
+    }
     if (!is_power_of_two(function.frame.stack_alignment)) {
         ok = fail(diagnostics, function.location, "machine frame stack alignment must be a power of two");
     }
@@ -548,11 +561,7 @@ bool verify(const Function& function, Diagnostics& diagnostics) {
             function.virtual_register_assignments[slot.spill_for->value]
                 .has_value();
         const bool rematerialized_spill =
-            slot.spill_for &&
-            slot.spill_for->value <
-                function.rematerialized_immediates.size() &&
-            function.rematerialized_immediates[slot.spill_for->value]
-                .has_value();
+            slot.spill_for && rematerialized(function, slot.spill_for->value);
         const bool unused_spill =
             slot.spill_for &&
             slot.spill_for->value < referenced_virtuals.size() &&

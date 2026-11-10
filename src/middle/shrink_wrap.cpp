@@ -124,8 +124,7 @@ std::vector<bool> frame_blocks(const Function& function,
         if (const auto& color = function.virtual_register_assignments[reg.id]) {
             return framed.contains(color->value);
         }
-        return reg.id >= function.rematerialized_immediates.size() ||
-               !function.rematerialized_immediates[reg.id];
+        return !rematerialized(function, reg.id);
     };
     const auto any_in_frame = [&](const std::vector<Register>& registers) {
         return std::any_of(registers.begin(), registers.end(), in_frame);

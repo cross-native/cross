@@ -401,6 +401,10 @@ private:
                 immediate(*constant);
             }
         }
+        if (id < function_.rematerialized_definitions.size() &&
+            function_.rematerialized_definitions[id]) {
+            out_ << " remat";
+        }
         out_ << '\n';
     }
 
