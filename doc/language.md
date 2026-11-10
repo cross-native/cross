@@ -554,9 +554,9 @@ absolute `::name` spellings, or single-name imports.
 
 The preprocessor is C99's with these changes:
 
-- `$::macro::args` replaces `__VA_ARGS__`, and `$::source::file` and
-  `$::source::line` replace `__FILE__` and `__LINE__`. There are no date or
-  time macros.
+- `$::macro::args` names a variadic macro's arguments, as `__VA_ARGS__`
+  also does, and `$::source::file` and `$::source::line` replace `__FILE__`
+  and `__LINE__`. There are no date or time macros.
 - Includes search only the including file's directory and explicit `-I` and
   `-isystem` directories. `#pragma once` is supported.
 - `#require condition, "reason"` fails translation when the condition is

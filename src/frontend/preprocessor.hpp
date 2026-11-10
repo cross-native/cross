@@ -53,9 +53,15 @@ private:
         bool expansion{};
     };
 
-    std::string expand_includes(const std::filesystem::path& path,
-                                std::vector<std::filesystem::path>& stack);
-    std::string expand_macros(std::string_view source, const SourceFile* file);
+    // Appends the file's lines, with their positions, and records it as
+    // included.
+    bool load_file(const std::filesystem::path& path, std::vector<std::string>& lines,
+                   std::vector<SourceLocation>& locations,
+                   std::vector<std::vector<TextRun>>& runs);
+    // Evaluates conditionals, inserts the files that active #include
+    // directives name, and expands macros.
+    std::string expand_macros(std::vector<std::string> lines, const SourceFile* file);
+    static constexpr std::size_t max_include_depth = 200;
     void record_columns(const std::vector<ExpandedOrigin>& origins, SourceLocation location,
                         const std::vector<TextRun>& runs);
     std::filesystem::path find_include(const std::filesystem::path& including,

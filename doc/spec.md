@@ -1636,12 +1636,13 @@ this fixed order:
 
 1. `-D` and `-U` options and the predefined `$::` macros are applied, `-imacros`
    files are processed, and `-include` files are placed before the input;
-2. textual includes are expanded;
-3. namespace/`using` syntax is tracked for user-macro lookup while its tokens
-   and lexical scopes are preserved;
-4. conditional directives are evaluated and macros are expanded;
-5. active `$::embed` forms are recognized and their file dependencies recorded;
-6. line markers and preprocessed Cross tokens are emitted.
+2. lines are processed in order: conditional directives are evaluated, an
+   `#include` in an active group is replaced by the lines of the file it
+   names, which are processed in turn, namespace/`using` syntax is tracked for
+   user-macro lookup while its tokens and lexical scopes are preserved, and
+   macros are expanded;
+3. active `$::embed` forms are recognized and their file dependencies recorded;
+4. line markers and preprocessed Cross tokens are emitted.
 
 This order is normative. Macro output and token pasting become ordinary
 preprocessed Cross tokens and are parsed by `cc` together with written source.
@@ -1652,8 +1653,11 @@ translation-time Cross code. Preprocessing does not execute asset transforms.
 
 Quoted includes search the including directory, then explicit `-I`/`-isystem`;
 angle includes search only explicit directories. Inclusion is textual and
-tracked as a dependency. `#pragma once` is recognized; ordinary guards are
-evaluated later. An include cycle not cut by `#pragma once` is diagnosed.
+tracked as a dependency. As in C, the directives of a skipped group are
+examined only to track conditional nesting, so an `#include` there opens no
+file. A file whose `#pragma once` has been processed in an active group is
+not included again. Includes nest at most 200 files deep; a deeper nest, such
+as an include cycle that no guard ends, is diagnosed.
 There are no implicit include directories, macro-expanded include operands,
 or deferred unresolved includes.
 
@@ -1664,7 +1668,8 @@ argument prescan and rescanning; recursive-expansion prevention;
 stringification with `#`; token pasting with `##`; `#define`, `#undef`,
 `#if`, `#elif`, `#else`, `#endif`, `#ifdef`, `#ifndef`, `defined`, `#error`,
 `#warning`, `#require`, and active pragmas. The special replacement token
-`$::macro::args` denotes the variadic arguments of a variadic macro.
+`$::macro::args`, or C's `__VA_ARGS__`, denotes the variadic arguments of a
+variadic macro.
 
 Argument expansion and replacement-list rescanning follow the C rules. Each
 parameter uses its fully expanded argument except under `#` or beside `##`,
@@ -1756,8 +1761,8 @@ source-macro expansion produces is located at the macro's invocation, and every
 other token keeps its own position, unaffected by comments, line splices, and
 expansions earlier on its line.
 
-Dependencies come from the textual include graph and active, declared
-`$::embed` operations and never contain temporary paths. `-M` and `-MM`
+Dependencies come from the files that active `#include` directives open and
+from active, declared `$::embed` operations and never contain temporary paths. `-M` and `-MM`
 emit dependencies instead of source; `-MD` and
 `-MMD` emit source and a dependency file; `-MF`, `-MT`, and `-MQ` select the
 file and target spelling. Spaces and `#` are escaped and `$` is doubled for

@@ -42,3 +42,13 @@ unused_argument: UNUSED(CYCLE(9))
 literal_parameter: PASS("v TOKEN")
 #define PLUS +
 separate_tokens: PLUS+
+#define V_Q 7
+#define V_R 8
+#define V_PICK(a) V_##a
+#define V_PICK2(a, b) (V_##a + V_##b)
+#define V_FWD(...) V_PICK(__VA_ARGS__)
+#define V_FWD2(...) V_PICK2(__VA_ARGS__)
+#define V_ARGS(...) V_PICK2($::macro::args)
+forwarded_paste: V_FWD(Q) V_FWD2(Q, R) V_ARGS(R, Q)
+#define V_SPELL(first, ...) #first #__VA_ARGS__
+stringify_variadic: V_SPELL(x , y,  z)

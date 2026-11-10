@@ -20,3 +20,5 @@ mixed_uses: "TOKEN", 17, 23
 unused_argument: 31
 literal_parameter: "v TOKEN"
 separate_tokens: + +
+forwarded_paste: 7 (7 + 8) (8 + 7)
+stringify_variadic: "x" "y, z"

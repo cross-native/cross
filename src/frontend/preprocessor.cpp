@@ -304,54 +304,24 @@ std::filesystem::path Preprocessor::find_include(
     return {};
 }
 
-std::string Preprocessor::expand_includes(const std::filesystem::path& path,
-                                          std::vector<std::filesystem::path>& stack) {
-    const auto identity = normalized(path);
-    if (pragma_once_files_.contains(identity) && already_included_.contains(identity)) return {};
-    if (std::any_of(stack.begin(), stack.end(), [&](const auto& item) { return normalized(item) == identity; })) {
-        diagnostics_.command_error("include cycle involving '" + path.string() + "'");
-        return {};
-    }
+bool Preprocessor::load_file(const std::filesystem::path& path, std::vector<std::string>& lines,
+                             std::vector<SourceLocation>& locations,
+                             std::vector<std::vector<TextRun>>& runs) {
     std::string error;
     const auto* file = sources_.load(path, error);
     if (!file) {
         diagnostics_.command_error(error);
-        return {};
+        return false;
     }
-    stack.push_back(path);
+    const auto identity = normalized(path);
     already_included_.insert(identity);
     if (dependency_identities_.insert(identity).second) dependencies_.push_back(path);
-    std::ostringstream output;
     for (auto& line : preprocessing_lines(*file, diagnostics_)) {
-        const auto stripped = trim(line.text);
-        const auto command = stripped.starts_with('#') ? directive(stripped) : Directive{};
-        if (command.name == "pragma" && command.operand == "once") {
-            pragma_once_files_.insert(identity);
-            continue;
-        }
-        if (command.name == "include") {
-            auto operand = command.operand;
-            const bool quoted = operand.size() >= 2 && operand.front() == '"' && operand.back() == '"';
-            const bool angled = operand.size() >= 2 && operand.front() == '<' && operand.back() == '>';
-            if (!quoted && !angled) {
-                diagnostics_.error(line.location, "include operand must be a literal path");
-                continue;
-            }
-            operand = operand.substr(1, operand.size() - 2);
-            const auto included = find_include(path, operand, quoted);
-            if (included.empty()) {
-                diagnostics_.error(line.location, "include file not found: " + operand);
-                continue;
-            }
-            output << expand_includes(included, stack);
-            continue;
-        }
-        output << line.text << '\n';
-        line_locations_.push_back(line.location);
-        line_runs_.push_back(std::move(line.runs));
+        lines.push_back(std::move(line.text));
+        locations.push_back(line.location);
+        runs.push_back(std::move(line.runs));
     }
-    stack.pop_back();
-    return output.str();
+    return true;
 }
 
 std::vector<Preprocessor::Token> Preprocessor::tokenize(std::string_view text) {
@@ -414,6 +384,7 @@ std::vector<Preprocessor::Token> Preprocessor::substitute(
             if (i != macro.parameters.size()) variadic.push_back({",", false, false, {}, {}});
             variadic.insert(variadic.end(), arguments[i].begin(), arguments[i].end());
         }
+        raw["__VA_ARGS__"] = raw["$::macro::args"];
     }
     std::unordered_map<std::string, std::vector<Token>> expanded;
     const auto replacement = tokenize(macro.replacement);
@@ -727,11 +698,16 @@ std::vector<Preprocessor::Token> Preprocessor::expand_tokens(
                     if (open_invocation) *open_invocation = OpenInvocation{name, true};
                     break;
                 }
-                for (auto& argument : arguments) {
+                for (std::size_t index = 0; index < arguments.size(); ++index) {
+                    auto& argument = arguments[index];
                     while (!argument.empty() && argument.back().space) argument.pop_back();
                     const auto first = std::find_if(argument.begin(), argument.end(),
                                                    [](const auto& part) { return !part.space; });
-                    argument.erase(argument.begin(), first);
+                    // A variadic argument after the first keeps the space
+                    // that followed its comma, which stringification shows.
+                    const bool spaced = macro.variadic && index > macro.parameters.size() &&
+                                        first != argument.begin();
+                    argument.erase(argument.begin(), spaced ? first - 1 : first);
                 }
                 // Only names suppressed at both ends of an invocation remain
                 // suppressed after substitution. Argument pre-expansion adds no
@@ -826,11 +802,10 @@ void Preprocessor::record_columns(const std::vector<ExpandedOrigin>& origins,
     }
 }
 
-std::string Preprocessor::expand_macros(std::string_view source, const SourceFile* file) {
-    std::istringstream input{std::string(source)};
-    std::vector<std::string> lines;
-    for (std::string line; std::getline(input, line);) lines.push_back(std::move(line));
+std::string Preprocessor::expand_macros(std::vector<std::string> lines, const SourceFile* file) {
     std::ostringstream output;
+    // One past the last line of each file an active #include inserted.
+    std::vector<std::size_t> included_ends;
     struct ConditionalGroup {
         SourceLocation location;
         bool parent_active{};
@@ -850,12 +825,15 @@ std::string Preprocessor::expand_macros(std::string_view source, const SourceFil
         return diagnostics_.errors() == errors &&
             evaluate_preprocessing_condition(expanded, location, diagnostics_, address_bits);
     };
-    unsigned line_number = 0;
+    std::size_t line_number = 0;
     while (line_number < lines.size()) {
+        while (!included_ends.empty() && line_number >= included_ends.back())
+            included_ends.pop_back();
         auto line = std::move(lines[line_number++]);
         const auto stripped = trim(line);
         const auto location = line_number <= line_locations_.size()
-            ? line_locations_[line_number - 1] : SourceLocation{file, 0, line_number, 1};
+            ? line_locations_[line_number - 1]
+            : SourceLocation{file, 0, static_cast<unsigned>(line_number), 1};
         const bool active = conditions.empty() || conditions.back().active;
         if (!stripped.starts_with('#')) {
             if (active) {
@@ -939,6 +917,52 @@ std::string Preprocessor::expand_macros(std::string_view source, const SourceFil
             continue;
         }
         if (!active) continue;
+        if (command.name == "pragma" && command.operand == "once") {
+            if (location.file) pragma_once_files_.insert(normalized(location.file->path));
+            continue;
+        }
+        if (command.name == "include") {
+            auto operand = command.operand;
+            const bool quoted = operand.size() >= 2 && operand.front() == '"' && operand.back() == '"';
+            const bool angled = operand.size() >= 2 && operand.front() == '<' && operand.back() == '>';
+            if (!quoted && !angled) {
+                diagnostics_.error(location, "include operand must be a literal path");
+                continue;
+            }
+            operand = operand.substr(1, operand.size() - 2);
+            const auto included = find_include(
+                location.file ? location.file->path : std::filesystem::path{}, operand, quoted);
+            if (included.empty()) {
+                diagnostics_.error(location, "include file not found: " + operand);
+                continue;
+            }
+            const auto identity = normalized(included);
+            if (pragma_once_files_.contains(identity) && already_included_.contains(identity))
+                continue;
+            if (included_ends.size() >= max_include_depth) {
+                diagnostics_.error(location, "#include nested more than " +
+                                                 std::to_string(max_include_depth) +
+                                                 " files deep: " + operand);
+                continue;
+            }
+            std::vector<std::string> texts;
+            std::vector<SourceLocation> locations;
+            std::vector<std::vector<TextRun>> runs;
+            if (!load_file(included, texts, locations, runs)) continue;
+            const auto at = static_cast<std::ptrdiff_t>(line_number);
+            lines.insert(lines.begin() + at, std::make_move_iterator(texts.begin()),
+                         std::make_move_iterator(texts.end()));
+            line_locations_.insert(line_locations_.begin() + std::min<std::ptrdiff_t>(
+                                       at, static_cast<std::ptrdiff_t>(line_locations_.size())),
+                                   locations.begin(), locations.end());
+            line_runs_.insert(line_runs_.begin() + std::min<std::ptrdiff_t>(
+                                  at, static_cast<std::ptrdiff_t>(line_runs_.size())),
+                              std::make_move_iterator(runs.begin()),
+                              std::make_move_iterator(runs.end()));
+            for (auto& end : included_ends) end += locations.size();
+            included_ends.push_back(line_number + locations.size());
+            continue;
+        }
         if (command.name == "define") {
             const auto& definition = command.operand;
             auto cursor = name_end(definition, 0);
@@ -1027,32 +1051,33 @@ std::string Preprocessor::process(const std::filesystem::path& input) {
     output_column_origins_.clear();
     dependencies_.clear();
     dependency_identities_.clear();
-    std::vector<std::filesystem::path> stack;
-    const auto forced = [&](const std::filesystem::path& name) {
+    const auto forced = [&](const std::filesystem::path& name, std::vector<std::string>& lines) {
         const auto path = find_include({}, name.string(), true);
         if (path.empty()) {
             diagnostics_.command_error("forced include file not found: " + name.string());
-            return std::string{};
+            return;
         }
-        return expand_includes(path, stack);
+        load_file(path, lines, line_locations_, line_runs_);
     };
     for (const auto& name : options_.macro_includes) {
         line_locations_.clear();
         line_runs_.clear();
-        expand_macros(forced(name), nullptr);
+        std::vector<std::string> lines;
+        forced(name, lines);
+        expand_macros(std::move(lines), nullptr);
         output_line_locations_.clear();
         output_column_origins_.clear();
     }
     line_locations_.clear();
     line_runs_.clear();
-    std::string included;
-    for (const auto& name : options_.forced_includes) included += forced(name);
-    included += expand_includes(input, stack);
+    std::vector<std::string> lines;
+    for (const auto& name : options_.forced_includes) forced(name, lines);
+    load_file(input, lines, line_locations_, line_runs_);
     if (diagnostics_.errors() != 0) return {};
     // Namespace canonicalization is represented structurally by the parser in
     // this first implementation stage; macro expansion still observes the
-    // required include -> namespace -> macro phase boundary.
-    return expand_macros(included, nullptr);
+    // required namespace -> macro phase boundary.
+    return expand_macros(std::move(lines), nullptr);
 }
 
 } // namespace cross

@@ -33,13 +33,17 @@ foreach(tool CPP CC)
     if(NOT status EQUAL 0)
         message(FATAL_ERROR "${tool} -M failed\n${dep}\n${err}")
     endif()
-    foreach(fragment "main.x" "asset\\ \\#\\ $$.h" "inactive.h"
-                     "shared.h" "system.h")
+    foreach(fragment "main.x" "asset\\ \\#\\ $$.h" "shared.h" "system.h")
         string(FIND "${dep}" "${fragment}" found)
         if(found EQUAL -1)
             message(FATAL_ERROR "${tool} dependency output lacks '${fragment}'\n${dep}")
         endif()
     endforeach()
+    # An #include in a skipped group opens no file.
+    string(FIND "${dep}" "inactive.h" found)
+    if(NOT found EQUAL -1)
+        message(FATAL_ERROR "${tool} depends on a skipped include\n${dep}")
+    endif()
     execute_process(COMMAND "${${tool}}" -MM ${search} "${source}"
         RESULT_VARIABLE status OUTPUT_VARIABLE mm ERROR_VARIABLE err)
     if(NOT status EQUAL 0 OR NOT mm STREQUAL dep)
@@ -139,6 +143,36 @@ execute_process(COMMAND "${CC}" -S "${OUTPUT}.bad-unit.i"
     RESULT_VARIABLE status OUTPUT_VARIABLE out ERROR_VARIABLE err)
 if(status EQUAL 0 OR NOT err MATCHES "malformed preprocessed source-unit boundary")
     message(FATAL_ERROR "invalid source-unit boundary was accepted\n${out}\n${err}")
+endif()
+file(WRITE "${local_dir}/once.h" "#pragma once\nglobal i32 once_value = 3;\n")
+file(WRITE "${local_dir}/skipped.x"
+    "#if 0\n#include \"once.h\"\n#include \"absent.h\"\n#endif\n"
+    "#ifdef UNDEFINED\n#include \"once.h\"\n#else\n#endif\n"
+    "#include \"once.h\"\n#include \"once.h\"\n")
+execute_process(COMMAND "${CPP}" "${local_dir}/skipped.x" -o "${OUTPUT}.skipped.i"
+    RESULT_VARIABLE status OUTPUT_VARIABLE out ERROR_VARIABLE err)
+file(READ "${OUTPUT}.skipped.i" skipped)
+string(REGEX MATCHALL "once_value" copies "${skipped}")
+list(LENGTH copies copy_count)
+if(NOT status EQUAL 0 OR NOT copy_count EQUAL 1)
+    message(FATAL_ERROR "a skipped #include was opened\n${skipped}\n${err}")
+endif()
+file(WRITE "${local_dir}/mutual-a.h"
+    "#ifndef MUTUAL_A\n#define MUTUAL_A\n#include \"mutual-b.h\"\nglobal i32 from_a = 1;\n#endif\n")
+file(WRITE "${local_dir}/mutual-b.h"
+    "#ifndef MUTUAL_B\n#define MUTUAL_B\n#include \"mutual-a.h\"\nglobal i32 from_b = 2;\n#endif\n")
+file(WRITE "${local_dir}/mutual.x" "#include \"mutual-a.h\"\n#include \"mutual-b.h\"\n")
+execute_process(COMMAND "${CPP}" "${local_dir}/mutual.x" -o "${OUTPUT}.mutual.i"
+    RESULT_VARIABLE status OUTPUT_VARIABLE out ERROR_VARIABLE err)
+file(READ "${OUTPUT}.mutual.i" mutual)
+if(NOT status EQUAL 0 OR NOT mutual MATCHES "from_b = 2;.*from_a = 1;")
+    message(FATAL_ERROR "guarded mutual inclusion failed\n${mutual}\n${err}")
+endif()
+file(WRITE "${local_dir}/endless.h" "#include \"endless.h\"\n")
+execute_process(COMMAND "${CPP}" "${local_dir}/endless.h" -o "${OUTPUT}.endless.i"
+    RESULT_VARIABLE status OUTPUT_VARIABLE out ERROR_VARIABLE err)
+if(status EQUAL 0 OR NOT err MATCHES "#include nested more than 200 files deep")
+    message(FATAL_ERROR "an unguarded include cycle was not bounded\n${out}\n${err}")
 endif()
 file(READ "${OUTPUT}.d" depfile)
 if(NOT depfile STREQUAL dep)
@@ -278,7 +312,7 @@ endforeach()
 # -MP adds one phony target per prerequisite that is not a primary input.
 file(WRITE "${local_dir}/third.x" "#include <shared.h>\nglobal i32 third = SHARED_VALUE;\n")
 set(inputs "${source}" "${local_dir}/third.x")
-set(headers "asset\\ \\#\\ $$.h" "inactive.h" "shared.h" "system.h")
+set(headers "asset\\ \\#\\ $$.h" "shared.h" "system.h")
 function(check_dependencies text tool rules shared)
     foreach(header IN LISTS headers)
         string(FIND "${text}" "${header}:\n" first)
