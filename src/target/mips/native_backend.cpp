@@ -17875,7 +17875,7 @@ private:
         return label_prefix(function) + ".bb." + std::to_string(block.value);
     }
 
-    // Neighbors in the emitted layout, which omits skipped blocks.
+    // Neighbors in the emitted layout, which omits dead and skipped blocks.
     std::optional<machine::BlockId> layout_successor(
         const machine::Function& function,
         machine::BlockId block) const {
@@ -17883,7 +17883,9 @@ private:
                                function.layout.end(), block);
         if (found == function.layout.end()) return std::nullopt;
         while (++found != function.layout.end()) {
-            if (!skipped_layout_.contains(found->value)) return *found;
+            const auto* candidate = find_block(function, *found);
+            if (candidate && candidate->reachable &&
+                !skipped_layout_.contains(found->value)) return *found;
         }
         return std::nullopt;
     }
@@ -17896,7 +17898,9 @@ private:
         if (found == function.layout.end()) return std::nullopt;
         while (found != function.layout.begin()) {
             --found;
-            if (!skipped_layout_.contains(found->value)) return *found;
+            const auto* candidate = find_block(function, *found);
+            if (candidate && candidate->reachable &&
+                !skipped_layout_.contains(found->value)) return *found;
         }
         return std::nullopt;
     }

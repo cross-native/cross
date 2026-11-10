@@ -3952,6 +3952,7 @@ if(BUILD_TESTING)
     add_test(NAME cross_mips_crossjumping_codegen
         COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
             -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/crossjumping.x
+            -DFORMS_SOURCE=${CMAKE_SOURCE_DIR}/test/language/forms.x
             -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-crossjumping
             -P "${CMAKE_SOURCE_DIR}/test/target/mips/crossjumping.cmake")
     set_tests_properties(cross_mips_crossjumping_codegen PROPERTIES
