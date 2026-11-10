@@ -10705,6 +10705,31 @@ void inline_managed_calls(ManagedModule& module,
                 if (frame == 0) return false;
             }
         };
+        const auto required = [&](const ManagedValue& value) {
+            if (value.kind != ValueKind::Call || !value.callee) return false;
+            const auto& entity = hir_module.function(*value.callee);
+            return has_function_attribute(entity, "always_inline") ||
+                   (naked && has_function_attribute(entity, "raw_inline"));
+        };
+        // Whether inlining `inlined` at `frame` would bring in, directly or
+        // through required inlining, a required call to a function of the
+        // resulting frame chain, which could not be inlined there.
+        const auto leaves_recursive_requirement = [&](hir::FunctionId inlined,
+                                                      std::uint32_t frame) {
+            std::vector<hir::FunctionId> pending{inlined};
+            std::unordered_set<std::uint32_t> seen{inlined.value};
+            while (!pending.empty()) {
+                const auto* body = module.find(pending.back());
+                pending.pop_back();
+                if (!body) continue;
+                for (const auto& value : body->values) {
+                    if (!required(value)) continue;
+                    if (*value.callee == inlined || recursive(frame, *value.callee)) return true;
+                    if (seen.insert(value.callee->value).second) pending.push_back(*value.callee);
+                }
+            }
+            return false;
+        };
         // Inlined blocks follow their call site.
         std::vector<BlockId> layout;
         for (const auto& block : caller.blocks) layout.push_back(block.id);
@@ -10766,7 +10791,8 @@ void inline_managed_calls(ManagedModule& module,
                 // every loop runs at most once per call of its caller, so
                 // inlining it saves no more than the call itself.
                 if (!mandatory &&
-                    (cost > ordinary_limit * hint ||
+                    (leaves_recursive_requirement(*call.callee, frame_of[call_id.value]) ||
+                     cost > ordinary_limit * hint ||
                      expanded_units + cost > expansion_limit ||
                      allocates_dynamic_stack(*callee) ||
                      (inline_growth(caller, *callee, call, cost, hir_module) >

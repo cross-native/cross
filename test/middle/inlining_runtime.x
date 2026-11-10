@@ -179,6 +179,19 @@ PLAIN static u32 depth(in u32 level, inout u32 visits) {
     return below + 1u32;
 }
 
+// A required helper calls back into it through an ordinary function: the
+// helper inlines at the source's calls, and inlining the ordinary function
+// into the helper's own body, where its call of the helper could not be
+// inlined, is not chosen.
+HELPER static u32 hop(in u32 level, inout u32 visits) {
+    visits += 1u32;
+    return level == 0u32 ? 0u32 : relay(level - 1u32, visits) + 1u32;
+}
+
+PLAIN static u32 relay(in u32 level, inout u32 visits) {
+    return hop(level, visits) * 2u32;
+}
+
 global u32 inlining_runtime_entry() {
     const u32 seed = $::runtime(5u32);
     u32 selected;
@@ -272,5 +285,7 @@ global u32 inlining_runtime_entry() {
 
     u32 visits = 0u32;
     if (depth(seed - 2u32, visits) != 3u32 || visits != 7u32) return 25u32;
+    u32 hops = 0u32;
+    if (relay(seed - 2u32, hops) != 14u32 || hops != 4u32) return 26u32;
     return 77u32;
 }
