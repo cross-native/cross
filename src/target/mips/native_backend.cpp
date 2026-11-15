@@ -19217,6 +19217,32 @@ private:
             }
             return result;
         };
+        // A GPR is kept as far as the function's ABI preserves it, and a
+        // planned function keeps its s-registers only as far as its calls
+        // do (unpreserve_planned).
+        const auto& entity = hir_.function(function.source);
+        const auto register_bits =
+            static_cast<std::uint16_t>(subtarget_.integer_register_bits());
+        const auto promised = entity.dynamic_registers
+            ? register_bits
+            : static_cast<std::uint16_t>(preserved_integer_bits(
+                  *abi_model(function.abi), register_bits));
+        rules.kept_bits = [&](machine::PhysicalRegisterId reg) -> std::uint16_t {
+            if (reg.value >= fpr_physical_base) return 0;
+            if (!entity.dynamic_registers ||
+                keeps_whole(gpr_name(reg), hir_.address_bits == 32)) {
+                return promised;
+            }
+            auto kept = register_bits;
+            for (const auto& block : function.blocks) {
+                for (const auto& instruction : block.instructions) {
+                    for (const auto& view : instruction.call_preserved_views) {
+                        if (view.id == reg.value) kept = std::min(kept, view.mode.bits);
+                    }
+                }
+            }
+            return kept;
+        };
         rules.is_phi = phi_instruction;
         rules.size = size;
         (void)machine::wrap_components_separately(function, frequency, rules);

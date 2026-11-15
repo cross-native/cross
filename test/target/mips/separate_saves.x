@@ -3,8 +3,9 @@
 
 // Kernels whose values need preserved registers on some paths, in or
 // around loops, before several exits, a call that becomes a jump, a call
-// that never returns, in floating registers, and in a private function's
-// callers, which -fshrink-wrap-separate saves where they are needed. Each
+// that never returns, in floating registers, in a private function's
+// callers, and beside a call that keeps only part of them, which
+// -fshrink-wrap-separate saves where they are needed. Each
 // runs through separate_call, which the startup provides: it calls the
 // kernel with a canary in every register that the ABI preserves and counts
 // the canaries that come back changed in canary_failures. test_entry
@@ -165,6 +166,19 @@ global u32 dynamic_caller(in u32 count, in u32 seed, in u32 c) {
     return p ^ q ^ r ^ s ^ t ^ u ^ v;
 }
 
+// Every path calls opaque, which keeps only the low words of the preserved
+// registers under o32 on a 64-bit CPU; other values cross calls only where
+// the low bits of that call's result are 5.
+[[noinline, runtime_only]]
+global u32 word_kept(in u32 a, in u32 b, in u32 c) {
+    const u32 first = opaque(a);
+    if ((first & 7u32) != 5u32) return first + b;
+    const u32 x = opaque(first);
+    const u32 y = opaque(x ^ c);
+    const u32 z = opaque(y + x);
+    return x ^ y ^ z ^ b;
+}
+
 // Each check is one line: a macro invocation cannot span lines.
 #define EXPECT(site, call, expected) if ((call) != (expected)) return (site)
 
@@ -190,7 +204,10 @@ global i32 test_entry() {
     if (float_result != 4.0) return 19;
     EXPECT(20, separate_call(dynamic_caller, 40u32, 21u32, 4u32), 0xe0a46d7cu32);
     EXPECT(21, separate_call(dynamic_caller, 0u32, 21u32, 4u32), 0x0000007bu32);
-    if (canary_failures != 0u32) return 22;
-    if (opaque_calls != 35u32) return 23;
+    EXPECT(22, separate_call(word_kept, 4u32, 2u32, 3u32), 0x0460bc8fu32);
+    EXPECT(23, separate_call(word_kept, 12u32, 9u32, 7u32), 0x98b2b874u32);
+    EXPECT(24, separate_call(word_kept, 1u32, 2u32, 3u32), 0x9e3779b4u32);
+    if (canary_failures != 0u32) return 25;
+    if (opaque_calls != 44u32) return 26;
     return 0;
 }

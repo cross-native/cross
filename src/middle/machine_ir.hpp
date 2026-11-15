@@ -395,12 +395,15 @@ struct FrameProgram {
 
 // A preserved register that frame instructions inside blocks save and
 // restore instead of the frame program (separate shrink-wrapping): the
-// register as its save transfers it, and the references that reach what
-// that save keeps, each a register and the narrowest width that reaches
-// it, such as both halves of a pair under one doubleword save, or a
-// doubleword in an even register, which reaches an odd one saved alone.
+// register as its save transfers it; the low bits of it that the
+// function's contract keeps for its callers, which a call that keeps fewer
+// changes; and the references that reach what that save keeps, each a
+// register and the narrowest width that reaches it, such as both halves of
+// a pair under one doubleword save, or a doubleword in an even register,
+// which reaches an odd one saved alone.
 struct FrameComponent {
     Register saved;
+    std::uint16_t kept_bits{};
     std::vector<Register> covers;
     friend bool operator==(const FrameComponent&, const FrameComponent&) = default;
 };

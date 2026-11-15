@@ -1,10 +1,12 @@
 # Copyright (C) 2026 Cross contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# In separate_saves.x, one_path saves the preserved registers that only its
-# calling path uses on that path, after its branch, under o32 on the VR4300
-# and R3000 and under n64, and saves them all before the branch with
-# -fno-shrink-wrap-separate.
+# In separate_saves.x, one_path and word_kept save the preserved registers
+# that only their calling paths use on those paths, after their first
+# branch, under o32 on the VR4300 and R3000 and under n64, and save them all
+# before the branch with -fno-shrink-wrap-separate. Every path of word_kept
+# calls a function that keeps only the low words of the preserved registers
+# on the VR4300, which is all that word_kept keeps of them too.
 
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
@@ -36,6 +38,21 @@ endfunction()
 # Register names are symbolic except under n64, where they are numeric.
 set(saved "\n\t(sw|sd)\t\\$(s[0-7]|1[6-9]|2[0-3]),")
 
+# Whether `symbol` saves a preserved register after its first branch.
+function(saves_after name symbol result)
+    function_body(${name} ${symbol} body)
+    string(REGEX MATCH "\n\t(bne|beq)l?\t[^\n]*\n[^\n]*\n" branch "${body}")
+    string(FIND "${body}" "${branch}" at)
+    if(branch STREQUAL "" OR at EQUAL -1)
+        message(FATAL_ERROR "${name} ${symbol} has no branch\n${body}")
+    endif()
+    string(SUBSTRING "${body}" ${at} -1 tail)
+    set(${result} OFF PARENT_SCOPE)
+    if(tail MATCHES "${saved}")
+        set(${result} ON PARENT_SCOPE)
+    endif()
+endfunction()
+
 foreach(config
         "vr4300|-O2;-mprofile=vr4300-o32"
         "r3000|-O2;-mprofile=r3000-o32"
@@ -46,19 +63,15 @@ foreach(config
     compile(${name} ${fields})
     compile(${name}_whole ${fields} -fno-shrink-wrap-separate)
     foreach(variant ${name} ${name}_whole)
-        function_body(${variant} one_path body)
-        string(REGEX MATCH "\n\t(bne|beq)l?\t[^\n]*\n[^\n]*\n" branch "${body}")
-        string(FIND "${body}" "${branch}" at)
-        if(branch STREQUAL "" OR at EQUAL -1)
-            message(FATAL_ERROR "${variant} one_path has no branch\n${body}")
-        endif()
-        string(SUBSTRING "${body}" ${at} -1 after)
-        if(variant STREQUAL name AND NOT after MATCHES "${saved}")
-            message(FATAL_ERROR
-                "${variant} one_path saves nothing on its calling path\n${body}")
-        elseif(NOT variant STREQUAL name AND after MATCHES "${saved}")
-            message(FATAL_ERROR
-                "${variant} one_path saves a register after its branch\n${body}")
-        endif()
+        foreach(symbol one_path word_kept)
+            saves_after(${variant} ${symbol} after)
+            if(variant STREQUAL name AND NOT after)
+                message(FATAL_ERROR
+                    "${variant} ${symbol} saves nothing on its calling path")
+            elseif(NOT variant STREQUAL name AND after)
+                message(FATAL_ERROR
+                    "${variant} ${symbol} saves a register after its branch")
+            endif()
+        endforeach()
     endforeach()
 endforeach()

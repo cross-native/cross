@@ -58,18 +58,23 @@ using InstructionPredicate = std::function<bool(const Instruction&)>;
 // prologue's and its exits'. A block needs a component when an instruction
 // in it reads or writes what the component keeps, directly or through an
 // assignment, a call in it changes that (a clobber, or a preserved view
-// narrower than the save) or keeps a value there across it, or a value
-// lives there into or out of the block. A region has one head, which every edge into it enters,
-// lies in the framed blocks, and is left only through blocks whose
-// successors all lie outside it and whose return, branch, or conditional
-// branch reads no covered register; a block that traps or never returns may
-// end it, a tail call may not.
+// narrower than what the function keeps of the register) or keeps a value
+// there across it, or a value lives there into or out of the block. A
+// region has one head, which every edge into it enters, lies in the framed
+// blocks, and is left only through blocks whose successors all lie outside
+// it and whose return, branch, or conditional branch reads no covered
+// register; a block that traps or never returns may end it, a tail call
+// may not.
 struct ComponentRules {
     // Whether the frame program's save of a register may move into blocks.
     std::function<bool(PhysicalRegisterId)> separable;
     // The references that reach what the save of a register keeps
     // (FrameComponent::covers), the register itself included.
     std::function<std::vector<Register>(PhysicalRegisterId)> covers;
+    // The low bits of a register that the function keeps for its callers
+    // (FrameComponent::kept_bits); unset or zero, all that its save
+    // transfers.
+    std::function<std::uint16_t(PhysicalRegisterId)> kept_bits;
     // PHIs, which stay first in their blocks.
     InstructionPredicate is_phi;
     // The frequencies count instructions instead (a size goal), and the

@@ -182,7 +182,8 @@ bool transfers(const Instruction& instruction, FrameOperation operation) {
 
 // A component placement that verification rejects with `message`.
 bool invalid(Function function, std::string_view message) {
-    function.frame.components = {FrameComponent{preserved, rules().covers({preserved.id})}};
+    function.frame.components = {
+        FrameComponent{preserved, preserved.mode.bits, rules().covers({preserved.id})}};
     function.frame.program->prologue.clear();
     function.frame.program->epilogue.clear();
     return invalid_components(function).find(message) != std::string::npos;
@@ -409,6 +410,26 @@ int main() {
                         function.frame.program->prologue.size() == 1,
                     "a register needed in a hot loop left the prologue") && ok;
     }
+    // A call on the hot path keeps only the low word of the register: it
+    // changes the register when the function keeps all of it, and not when
+    // the function keeps only that word.
+    // 0 calls -> {1, 2}; 1 calls -> 2; 2 returns.
+    for (const std::uint16_t kept : {std::uint16_t{0}, std::uint16_t{32}}) {
+        auto function = graph({{1, 2}, {2}, {}});
+        call(function, 0);
+        function.blocks[0].instructions.back().call_preserved_views = {
+            Register::physical_register({preserved.id}, {32})};
+        clobbering_call(function, 1);
+        terminate(function);
+        save_preserved(function);
+        auto partial = rules();
+        partial.kept_bits = [&](PhysicalRegisterId) { return kept; };
+        const std::vector<std::uint64_t> frequency{64, 8, 64};
+        const bool wrapped = wrap_components_separately(function, frequency, partial);
+        ok = expect(wrapped == (kept == 32) && invalid_components(function).empty(),
+                    kept == 32 ? "a call that keeps the kept word needed the register"
+                               : "a call that keeps half the register missed it") && ok;
+    }
     // A value that lives from the cold path into the join keeps the whole
     // function as its region: 0 -> {1, 2}; 1 writes -> 2; 2 reads, returns.
     {
@@ -460,7 +481,8 @@ int main() {
         auto valid = base;
         insert(valid, 1, 0, FrameOperation::Save);
         insert(valid, 1, 2, FrameOperation::Restore);
-        valid.frame.components = {FrameComponent{preserved, rules().covers({preserved.id})}};
+        valid.frame.components = {
+            FrameComponent{preserved, preserved.mode.bits, rules().covers({preserved.id})}};
         valid.frame.program->prologue.clear();
         valid.frame.program->epilogue.clear();
         ok = expect(invalid_components(valid).empty(),

@@ -271,7 +271,7 @@ bool transfers(const Instruction& instruction, const FrameComponent& component,
 // How an instruction other than the component's own saves and restores
 // touches its registers: reads one, writes one (a definition or a
 // clobber), or changes one, a write or a call's preserved view narrower
-// than the save.
+// than what the function keeps.
 struct Touch {
     bool reads{};
     bool writes{};
@@ -303,7 +303,7 @@ Touch touch(const Function& function, const Instruction& instruction,
     }
     result.changes = result.writes;
     for (const auto& view : instruction.call_preserved_views) {
-        if (names(view) && view.mode.bits < component.saved.mode.bits) {
+        if (names(view) && view.mode.bits < component.kept_bits) {
             result.changes = true;
         }
     }
@@ -699,7 +699,10 @@ bool wrap_components_separately(Function& function,
     }
     bool changed = false;
     for (const auto& reg : candidates) {
-        FrameComponent component{reg, rules.covers({reg.id})};
+        const std::uint16_t kept = rules.kept_bits ? rules.kept_bits({reg.id}) : 0;
+        FrameComponent component{
+            reg, kept != 0 && kept < reg.mode.bits ? kept : reg.mode.bits,
+            rules.covers({reg.id})};
         ComponentPlacer placer(function, tree, framed, frame_head, component, rules.is_phi);
         const auto regions = placer.place();
         if (!regions) continue;
