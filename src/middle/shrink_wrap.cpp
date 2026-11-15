@@ -382,7 +382,7 @@ std::vector<std::uint32_t> reverse_postorder(const Function& function) {
 
 // The blocks of a component's region, the head that saves it, the blocks
 // that restore it before their terminators, and the estimated runs of
-// those saves and restores.
+// those saves and restores with the weight of their code.
 struct Region {
     std::uint32_t head{};
     std::vector<bool> member;
@@ -396,10 +396,11 @@ public:
                     const std::vector<bool>& framed, std::uint32_t frame_head,
                     const FrameComponent& component,
                     const InstructionPredicate& is_phi,
-                    const std::vector<std::uint64_t>& frequency)
+                    const std::vector<std::uint64_t>& frequency,
+                    std::uint64_t instruction_weight)
         : function_(function), tree_(tree), framed_(framed),
           frame_head_(frame_head), component_(component), is_phi_(is_phi),
-          frequency_(frequency) {}
+          frequency_(frequency), instruction_weight_(instruction_weight) {}
 
     // The regions that cover every block needing the component, or nullopt
     // when they cannot.
@@ -626,7 +627,7 @@ private:
                 return std::nullopt;
             }
         }
-        region.cost = weight(head);
+        region.cost = weight(head) + instruction_weight_;
         for (std::uint32_t block = 0; block < count; ++block) {
             if (!region.member[block]) continue;
             const auto& successors = function_.blocks[block].successors;
@@ -634,7 +635,7 @@ private:
                 [&](BlockId successor) { return region.member[successor.value]; });
             if (!stays && restorable(block)) {
                 region.exits.push_back(block);
-                region.cost += weight(block);
+                region.cost += weight(block) + instruction_weight_;
             }
         }
         return region;
@@ -647,6 +648,7 @@ private:
     const FrameComponent& component_;
     const InstructionPredicate& is_phi_;
     const std::vector<std::uint64_t>& frequency_;
+    std::uint64_t instruction_weight_;
 };
 
 bool has_transfer(const std::vector<Instruction>& program, const Register& reg,
@@ -702,8 +704,8 @@ bool wrap_components_separately(Function& function,
     const auto frame_head = function.frame.prologue_block
         ? function.frame.prologue_block->value : function.entry.value;
     // The program saves each component once per frame and restores it at
-    // every return the frame reaches.
-    std::uint64_t whole = weight(frame_head);
+    // every return the frame reaches, with one instruction each.
+    std::uint64_t whole = weight(frame_head) + 2U * rules.instruction_weight;
     for (std::uint32_t block = 0; block < count && !rules.size; ++block) {
         const auto& instructions = function.blocks[block].instructions;
         if (tree.reachable(block) && framed[block] && !instructions.empty() &&
@@ -733,7 +735,7 @@ bool wrap_components_separately(Function& function,
             reg, kept != 0 && kept < reg.mode.bits ? kept : reg.mode.bits,
             rules.covers({reg.id})};
         ComponentPlacer placer(function, tree, framed, frame_head, component,
-                               rules.is_phi, frequency);
+                               rules.is_phi, frequency, rules.instruction_weight);
         const auto regions = placer.place();
         if (!regions) continue;
         std::uint64_t cost = 0;

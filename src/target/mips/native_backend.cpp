@@ -19177,15 +19177,18 @@ private:
 
     // Saves of preserved registers that blocks need on some paths only move
     // into those blocks (separate shrink-wrapping), priced by the blocks'
-    // estimated frequencies or, under a size goal, by their instructions.
-    // The frame pointer's and return address's saves and $gp's stay in the
-    // program; one doubleword save of an even FPR covers its odd half.
+    // estimated frequencies, a run of the function counting 1024, with each
+    // save or restore instruction weighing a quarter of a run, or, under a
+    // size goal, by their instructions. The frame pointer's and return address's
+    // saves and $gp's stay in the program; one doubleword save of an even
+    // FPR covers its odd half.
     void wrap_components(machine::Function& function) {
         const bool size = options_.optimize_for == OptimizationGoal::Size ||
             options_.optimize_for == OptimizationGoal::MinimumSize;
+        constexpr std::uint64_t run = 1024;
         const auto frequency = size
             ? std::vector<std::uint64_t>(function.blocks.size(), 1U)
-            : native::estimated_block_frequencies(function, 64U, 8U);
+            : native::estimated_block_frequencies(function, run, 8U);
         const bool pairs = subtarget_.has_feature(Feature::Mips2) &&
             !subtarget_.has_feature(Feature::Fp64) &&
             !subtarget_.has_feature(Feature::SingleFloat);
@@ -19245,6 +19248,7 @@ private:
         };
         rules.is_phi = phi_instruction;
         rules.size = size;
+        rules.instruction_weight = size ? 0 : run / 4U;
         (void)machine::wrap_components_separately(function, frequency, rules);
     }
 

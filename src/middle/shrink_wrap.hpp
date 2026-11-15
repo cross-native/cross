@@ -54,10 +54,11 @@ using InstructionPredicate = std::function<bool(const Instruction&)>;
 // register that the frame program saves and restores (a component) is saved
 // instead on entry to the head of each region of blocks that needs it and
 // restored before the terminator of each block that leaves the region, when
-// the estimated frequencies of those blocks add up to less than the
-// prologue's and its exits'. Each region is headed by the nearest common
-// dominator of the connected blocks that it covers, or by a dominator of
-// that block, whichever head makes its saves and restores cheapest. A block
+// the estimated frequencies of those blocks, with a weight for each save
+// and restore instruction, add up to less than the prologue's and its
+// exits'. Each region is headed by the nearest common dominator of the
+// connected blocks that it covers, or by a dominator of that block,
+// whichever head makes its saves and restores cheapest. A block
 // needs a component when an instruction in it reads or writes what the
 // component keeps, directly or through an assignment, a call in it changes
 // that (a clobber, or a preserved view narrower than what the function
@@ -82,6 +83,10 @@ struct ComponentRules {
     // The frequencies count instructions instead (a size goal), and the
     // program's epilogue, which the returns share, restores once.
     bool size{};
+    // What each save or restore instruction costs besides its runs, in the
+    // frequencies' units, so that a placement that adds code must save at
+    // least that many runs per instruction it adds.
+    std::uint64_t instruction_weight{};
 };
 
 // Moves components out of the frame program into the blocks that need them

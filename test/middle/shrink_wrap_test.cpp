@@ -430,6 +430,26 @@ int main() {
                     "a register needed on some passes of a loop is not saved "
                     "around the loop") && ok;
     }
+    // Skipping the register on a rare path saves less than the restore
+    // that each of the two returns below its value then needs weighs:
+    // 0 -> {1, 4}; 1 writes -> {2, 3}; 2 and 3 read and return; 4 returns.
+    for (const std::uint64_t weight : {std::uint64_t{0}, std::uint64_t{8}}) {
+        auto function = graph({{1, 4}, {2, 3}, {}, {}, {}});
+        Instruction write;
+        write.opcode = add_opcode;
+        write.defs = {preserved};
+        function.blocks[1].instructions.push_back(write);
+        use(function, 2, preserved);
+        use(function, 3, preserved);
+        terminate(function);
+        save_preserved(function);
+        auto weighed = rules();
+        weighed.instruction_weight = weight;
+        const std::vector<std::uint64_t> frequency{64, 62, 31, 31, 2};
+        ok = expect(wrap_components_separately(function, frequency, weighed) == (weight == 0),
+                    weight == 0 ? "a cheaper placement stayed in the prologue"
+                                : "a placement that adds code saved less than it weighs") && ok;
+    }
     // A call on the hot path keeps only the low word of the register: it
     // changes the register when the function keeps all of it, and not when
     // the function keeps only that word.
