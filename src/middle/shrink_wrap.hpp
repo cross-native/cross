@@ -55,16 +55,18 @@ using InstructionPredicate = std::function<bool(const Instruction&)>;
 // instead on entry to the head of each region of blocks that needs it and
 // restored before the terminator of each block that leaves the region, when
 // the estimated frequencies of those blocks add up to less than the
-// prologue's and its exits'. A block needs a component when an instruction
-// in it reads or writes what the component keeps, directly or through an
-// assignment, a call in it changes that (a clobber, or a preserved view
-// narrower than what the function keeps of the register) or keeps a value
-// there across it, or a value lives there into or out of the block. A
-// region has one head, which every edge into it enters, lies in the framed
-// blocks, and is left only through blocks whose successors all lie outside
-// it and whose return, branch, or conditional branch reads no covered
-// register; a block that traps or never returns may end it, a tail call
-// may not.
+// prologue's and its exits'. Each region is headed by the nearest common
+// dominator of the connected blocks that it covers, or by a dominator of
+// that block, whichever head makes its saves and restores cheapest. A block
+// needs a component when an instruction in it reads or writes what the
+// component keeps, directly or through an assignment, a call in it changes
+// that (a clobber, or a preserved view narrower than what the function
+// keeps of the register) or keeps a value there across it, or a value
+// lives there into or out of the block. A region has one head, which every
+// edge into it enters, lies in the framed blocks, and is left only through
+// blocks whose successors all lie outside it and whose return, branch, or
+// conditional branch reads no covered register; a block that traps or
+// never returns may end it, a tail call may not.
 struct ComponentRules {
     // Whether the frame program's save of a register may move into blocks.
     std::function<bool(PhysicalRegisterId)> separable;

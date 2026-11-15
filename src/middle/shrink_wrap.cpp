@@ -380,10 +380,14 @@ std::vector<std::uint32_t> reverse_postorder(const Function& function) {
     return order;
 }
 
-// The blocks of a component's region and the head that saves it.
+// The blocks of a component's region, the head that saves it, the blocks
+// that restore it before their terminators, and the estimated runs of
+// those saves and restores.
 struct Region {
     std::uint32_t head{};
     std::vector<bool> member;
+    std::vector<std::uint32_t> exits;
+    std::uint64_t cost{};
 };
 
 class ComponentPlacer {
@@ -391,9 +395,11 @@ public:
     ComponentPlacer(const Function& function, const Dominance& tree,
                     const std::vector<bool>& framed, std::uint32_t frame_head,
                     const FrameComponent& component,
-                    const InstructionPredicate& is_phi)
+                    const InstructionPredicate& is_phi,
+                    const std::vector<std::uint64_t>& frequency)
         : function_(function), tree_(tree), framed_(framed),
-          frame_head_(frame_head), component_(component), is_phi_(is_phi) {}
+          frame_head_(frame_head), component_(component), is_phi_(is_phi),
+          frequency_(frequency) {}
 
     // The regions that cover every block needing the component, or nullopt
     // when they cannot.
@@ -511,17 +517,28 @@ public:
     }
 
 private:
+    // The cheapest region for `group`, headed by the nearest common
+    // dominator of its blocks or one of that block's dominators up to the
+    // frame's head; the lowest of equally cheap ones.
     std::optional<Region> region_for(const std::vector<std::uint32_t>& group) const {
         auto head = group.front();
         for (const auto block : group) {
             while (!tree_.dominates(head, block)) head = *tree_.immediate_dominator(head);
         }
+        std::optional<Region> best;
         for (;;) {
-            if (auto region = region_at(head, group)) return region;
+            if (auto region = region_at(head, group);
+                region && (!best || region->cost < best->cost)) {
+                best = std::move(region);
+            }
             const auto up = tree_.immediate_dominator(head);
-            if (head == frame_head_ || !up) return std::nullopt;
+            if (head == frame_head_ || !up) return best;
             head = *up;
         }
+    }
+
+    std::uint64_t weight(std::uint32_t block) const {
+        return block < frequency_.size() ? frequency_[block] : 1U;
     }
 
     std::optional<Region> region_at(std::uint32_t head,
@@ -545,7 +562,7 @@ private:
                 }
             }
         }
-        Region region{head, std::vector<bool>(count)};
+        Region region{head, std::vector<bool>(count), {}, 0};
         for (const auto block : group) {
             if (!forward[block]) return std::nullopt;
             if (!region.member[block]) {
@@ -609,6 +626,17 @@ private:
                 return std::nullopt;
             }
         }
+        region.cost = weight(head);
+        for (std::uint32_t block = 0; block < count; ++block) {
+            if (!region.member[block]) continue;
+            const auto& successors = function_.blocks[block].successors;
+            const bool stays = std::any_of(successors.begin(), successors.end(),
+                [&](BlockId successor) { return region.member[successor.value]; });
+            if (!stays && restorable(block)) {
+                region.exits.push_back(block);
+                region.cost += weight(block);
+            }
+        }
         return region;
     }
 
@@ -618,6 +646,7 @@ private:
     std::uint32_t frame_head_;
     const FrameComponent& component_;
     const InstructionPredicate& is_phi_;
+    const std::vector<std::uint64_t>& frequency_;
 };
 
 bool has_transfer(const std::vector<Instruction>& program, const Register& reg,
@@ -703,24 +732,12 @@ bool wrap_components_separately(Function& function,
         FrameComponent component{
             reg, kept != 0 && kept < reg.mode.bits ? kept : reg.mode.bits,
             rules.covers({reg.id})};
-        ComponentPlacer placer(function, tree, framed, frame_head, component, rules.is_phi);
+        ComponentPlacer placer(function, tree, framed, frame_head, component,
+                               rules.is_phi, frequency);
         const auto regions = placer.place();
         if (!regions) continue;
         std::uint64_t cost = 0;
-        std::vector<std::uint32_t> exits;
-        for (const auto& region : *regions) {
-            cost += weight(region.head);
-            for (std::uint32_t block = 0; block < count; ++block) {
-                if (!region.member[block]) continue;
-                const auto& successors = function.blocks[block].successors;
-                const bool stays = std::any_of(successors.begin(), successors.end(),
-                    [&](BlockId successor) { return region.member[successor.value]; });
-                if (!stays && placer.restorable(block)) {
-                    exits.push_back(block);
-                    cost += weight(block);
-                }
-            }
-        }
+        for (const auto& region : *regions) cost += region.cost;
         if (cost >= whole) continue;
         auto& program = *function.frame.program;
         const auto save = take_transfer(program.prologue, reg, FrameOperation::Save);
@@ -736,12 +753,14 @@ bool wrap_components_separately(Function& function,
             }
             instructions.insert(position, std::move(placed));
         }
-        for (const auto block : exits) {
-            auto& instructions = function.blocks[block].instructions;
-            auto placed = *restore;
-            placed.location = instructions.back().location;
-            placed.inline_site = instructions.back().inline_site;
-            instructions.insert(instructions.end() - 1, std::move(placed));
+        for (const auto& region : *regions) {
+            for (const auto block : region.exits) {
+                auto& instructions = function.blocks[block].instructions;
+                auto placed = *restore;
+                placed.location = instructions.back().location;
+                placed.inline_site = instructions.back().inline_site;
+                instructions.insert(instructions.end() - 1, std::move(placed));
+            }
         }
         function.frame.components.push_back(std::move(component));
         changed = true;

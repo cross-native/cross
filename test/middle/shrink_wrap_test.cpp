@@ -410,6 +410,26 @@ int main() {
                         function.frame.program->prologue.size() == 1,
                     "a register needed in a hot loop left the prologue") && ok;
     }
+    // A call on some passes of a loop on a cold path: saving around the
+    // loop costs less than saving on each of those passes, which costs less
+    // than the prologue. 0 -> {1, 6}; 1 -> 2; 2 -> {3, 5}; 3 -> {4, 2};
+    // 4 calls -> 2; 5 -> 6; 6 returns.
+    {
+        auto function = graph({{1, 6}, {2}, {3, 5}, {4, 2}, {2}, {6}, {}});
+        clobbering_call(function, 4);
+        terminate(function);
+        save_preserved(function);
+        const std::vector<std::uint64_t> frequency{64, 32, 256, 224, 40, 32, 64};
+        ok = expect(wrap_components_separately(function, frequency, rules()) &&
+                        transfers(function.blocks[1].instructions.front(),
+                                  FrameOperation::Save) &&
+                        transfers(function.blocks[5].instructions.front(),
+                                  FrameOperation::Restore) &&
+                        function.blocks[4].instructions.size() == 2 &&
+                        invalid_components(function).empty(),
+                    "a register needed on some passes of a loop is not saved "
+                    "around the loop") && ok;
+    }
     // A call on the hot path keeps only the low word of the register: it
     // changes the register when the function keeps all of it, and not when
     // the function keeps only that word.
