@@ -597,6 +597,10 @@ std::span<const OptionDefinition> common_option_definitions() {
         {"f.tree-tail-merge", {}, OptionValueKind::Boolean, false, {}, 0, 0,
          OptionCategory::Optimization, true, OptionImplementation::Partial,
          "factor profitable common SSA tails before machine selection"},
+        {"f.tree-sink", {}, OptionValueKind::Boolean, false, {}, 0, 0,
+         OptionCategory::Optimization, true, OptionImplementation::Implemented,
+         "move pure values and loads toward their uses, to blocks that run "
+         "on fewer paths"},
         {"f.thread-jumps", {}, OptionValueKind::Boolean, false, {}, 0, 0,
          OptionCategory::Optimization, true, OptionImplementation::Implemented,
          "thread branches through proven boolean SSA phis, fold branches "
@@ -1177,6 +1181,7 @@ bool resolve_registered_options(
     options.tree_sra = resolved_bool(options, "f.tree-sra");
     options.tree_tail_merge =
         resolved_bool(options, "f.tree-tail-merge");
+    options.tree_sink = resolved_bool(options, "f.tree-sink");
     options.thread_jumps = resolved_bool(options, "f.thread-jumps");
     options.tree_cfg_cleanup =
         resolved_bool(options, "f.tree-cfg-cleanup");

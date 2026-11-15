@@ -90,6 +90,18 @@ global f32 minimum(in f32 x, in f32 y) {
     return $::fmin(x, y);
 }
 
+global u32 noted;
+
+// The difference is used only when c is nonzero, but the source computes it
+// before the test.
+[[noinline]]
+global f32 unused_difference(in f32 a, in f32 b, in u32 c) {
+    f32 d = a - b;
+    if (c == 0u32) return 0.0f32;
+    noted = noted + 1u32;
+    return d;
+}
+
 global f32 tiny = 1.0e-30f32 * 1.0e-10f32;
 
 // A signaling NaN: in the legacy MIPS encoding, the most significant fraction
@@ -114,6 +126,11 @@ global u32 test_entry() {
     // Traps: the relational comparison of constant operands raises invalid,
     // so it is not folded.
     return constant_quiet_nan < 1.0f32 ? 1u32 : 0u32;
+#elif defined(UNUSED_DIFFERENCE)
+    // Traps: the subtraction of a signaling NaN runs before the test that
+    // leaves its result unused.
+    return bits_of($::runtime(unused_difference(from_bits(signaling_nan), 1.0f32, 0u32))) == 0u32
+        ? 0u32 : 1u32;
 #elif defined(FMIN_SIGNALING)
     // Traps: a signaling right operand is invalid even when the left one is
     // a quiet NaN.

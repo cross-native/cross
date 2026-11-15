@@ -7420,6 +7420,76 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/middle/code_hoisting_codegen.cmake")
     set_tests_properties(cross_code_hoisting_codegen PROPERTIES
         LABELS "check.compile;arch.mips;middle;backend.native;feature.optimization;isa.vr4300;profile.n64;opt.O2")
+    # Values and loads that only some paths use move to those paths
+    # (-ftree-sink).
+    foreach(sink_mode O1 O2 Os O2-no-tree-sink)
+        string(REGEX MATCH "^O[0-9s]" sink_level "${sink_mode}")
+        if(sink_mode MATCHES "^O[0-9s]-no-(.*)$")
+            set(sink_flags "-${sink_level};-fno-${CMAKE_MATCH_1}")
+            set(sink_aarch64_flags "-fno-${CMAKE_MATCH_1}")
+        else()
+            set(sink_flags "-${sink_mode}")
+            set(sink_aarch64_flags "")
+        endif()
+        add_test(NAME cross_runtime_code_sinking_${sink_mode}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/code_sinking.x
+                -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-code-sinking-${sink_mode}
+                -DENTRY=test_entry -DEXPECTED=0 "-DCC_FLAGS=${sink_flags};-fno-eval-calls"
+                -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+        set_tests_properties(cross_runtime_code_sinking_${sink_mode} PROPERTIES
+            LABELS "check.runtime;arch.x86_64;backend.native;middle;feature.optimization;feature.memory;feature.floating;opt.${sink_level}")
+        add_test(NAME cross_runtime_code_sinking_mips_${sink_mode}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/code_sinking.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-code-sinking-mips-${sink_mode}
+                -DEXPECTED=P "-DCC_FLAGS=${sink_flags};-fno-eval-calls"
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_runtime_code_sinking_mips_${sink_mode} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;middle;feature.optimization;feature.memory;feature.floating;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${sink_level}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        add_test(NAME cross_runtime_code_sinking_aarch64_${sink_mode}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DAS=$<TARGET_FILE:cross_as>
+                -DLD=$<TARGET_FILE:cross_ld>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/code_sinking.x
+                -DOPT_LEVEL=-${sink_level}
+                "-DFLAGS=-fno-eval-calls -mstrict-align ${sink_aarch64_flags}"
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-code-sinking-aarch64-${sink_mode}
+                -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+        set_tests_properties(cross_runtime_code_sinking_aarch64_${sink_mode} PROPERTIES
+            LABELS "check.runtime;arch.aarch64;backend.native;middle;feature.optimization;feature.memory;feature.floating;endian.little;opt.${sink_level}")
+    endforeach()
+    # MIPS64 under the n64 ABI.
+    foreach(sink_endian big little)
+        set(name cross_runtime_code_sinking_mips_n64_${sink_endian}_O2)
+        add_test(NAME ${name}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/code_sinking.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_n64_entry_start.s
+                -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-code-sinking-mips-n64-${sink_endian}
+                -DN64_ENDIAN=${sink_endian}
+                "-DEXTRA_FLAGS=-O2 -fno-eval-calls"
+                -P "${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake")
+        set_tests_properties(${name} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;middle;feature.optimization;feature.memory;feature.floating;isa.mips64;profile.n64;endian.${sink_endian};opt.O2"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
+    add_test(NAME cross_code_sinking_codegen
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/code_sinking.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/code-sinking-codegen
+                -P "${CMAKE_SOURCE_DIR}/test/middle/code_sinking_codegen.cmake")
+    set_tests_properties(cross_code_sinking_codegen PROPERTIES
+        LABELS "check.compile;arch.x86_64;arch.aarch64;arch.mips;middle;backend.native;feature.optimization;feature.memory;isa.vr4300;opt.O1;opt.O2;opt.Os")
     add_test(NAME cross_load_motion_codegen
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>
@@ -9006,7 +9076,8 @@ if(BUILD_TESTING)
     set_tests_properties(cross_floating_environment_lowering PROPERTIES
         LABELS "check.compile;arch.x86_64;arch.mips;middle;backend.native;feature.floating;feature.model;isa.avx;isa.vr4300;isa.r6000;opt.O2")
     foreach(case guarded_O2 guarded_O3 unguarded signaling fmin_signaling
-                 constant_comparison)
+                 constant_comparison unused_difference_O1 unused_difference_O2
+                 unused_difference_Os)
         set(environment_flags "--model=${floating_environment}/environments.xm;-mprofile=trapping-fp")
         if(case MATCHES "^guarded_(.*)")
             set(environment_expected P)
@@ -9015,7 +9086,13 @@ if(BUILD_TESTING)
         else()
             set(environment_expected T)
             set(environment_level O2)
-            string(TOUPPER "${case}" environment_case)
+            set(environment_case "${case}")
+            if(case MATCHES "^(.*)_(O[0-9s])$")
+                set(environment_case "${CMAKE_MATCH_1}")
+                set(environment_level ${CMAKE_MATCH_2})
+                list(APPEND environment_flags -${environment_level})
+            endif()
+            string(TOUPPER "${environment_case}" environment_case)
             list(APPEND environment_flags -D${environment_case})
         endif()
         add_test(NAME cross_runtime_floating_environment_mips_${case}

@@ -27801,6 +27801,18 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
                     : PassResult::unchanged();
             });
     }
+    // Values move toward their uses once the CFG cleanup has removed the
+    // forwarding blocks that code moved into them would keep.
+    if (options.tree_sink) {
+        pipeline.add(
+            PassId::CodeSinking,
+            [&](ManagedFunction& function, FunctionAnalysisManager&) {
+                return sink_code(function, hir_module, subtarget.target(),
+                                 options.floating_environment, group_effects)
+                    ? PassResult::changed_values()
+                    : PassResult::unchanged();
+            });
+    }
     if (options.tree_tail_merge &&
         (options.optimize_for == OptimizationGoal::Size ||
          options.optimize_for == OptimizationGoal::MinimumSize)) {

@@ -25,6 +25,18 @@ global u32 count_zero(in u32 n, in f32 x) {
     return count;
 }
 
+global u32 noted;
+
+// The difference is used only when c is nonzero, but the source computes it
+// before the test.
+[[noinline]]
+global f32 unused_difference(in f32 a, in f32 b, in u32 c) {
+    f32 d = a - b;
+    if (c == 0u32) return 0.0f32;
+    noted = noted + 1u32;
+    return d;
+}
+
 [[noinline]]
 global f32 sum(in const f32 *v, in u32 n) {
     f32 total = 0.0f32;

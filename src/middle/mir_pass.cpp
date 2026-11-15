@@ -51,6 +51,7 @@ std::string_view pass_name(PassId pass) {
     case PassId::StraightLineStrengthReduction:
         return "straight-line-strength-reduction";
     case PassId::CodeHoisting: return "code-hoisting";
+    case PassId::CodeSinking: return "code-sinking";
     case PassId::DivisionByConstant: return "division-by-constant";
     case PassId::BitOperationLowering: return "bit-operation-lowering";
     case PassId::LoopRotation: return "loop-rotation";

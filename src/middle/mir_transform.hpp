@@ -280,6 +280,24 @@ bool eliminate_overwritten_stores(ManagedFunction& function,
                                     const TargetInfo& target,
                                     const floating::Environment& environment);
 
+// GCC's code sinking: a pure scalar or vector value, or a non-volatile load
+// of one, moves down the dominator tree toward its uses, to the start of a
+// block that runs on fewer paths than its own (within a loop, on fewer of
+// its passes: exits do not count) and never more often: one in no loop that
+// does not hold its block. Of the candidates on the way to the
+// nearest block that dominates its uses, it takes the deepest; a value that
+// reads two or more operands other than constants takes instead the highest
+// that runs whenever the deepest does (GCC's choice, which keeps operands
+// live the shortest). A load moves only past effects that write none of its
+// bytes (AccessAnalysis, with the group's effects for calls). Operations
+// that may raise a trap `environment` enables keep their place, nothing
+// moves into a labeled block or an empty loop latch, and a function with an
+// irreducible cycle keeps its code. Returns whether a value moved.
+[[nodiscard]] bool sink_code(ManagedFunction& function, const hir::Module& hir_module,
+                             const TargetInfo& target,
+                             const floating::Environment& environment,
+                             const GroupEffects* effects = nullptr);
+
 // Where a load of a loop may run once, before the loop, instead of in it.
 enum class LoadPlacement : std::uint8_t {
     // Its bytes cannot fault, or it runs in the loop's first pass before

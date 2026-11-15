@@ -107,15 +107,19 @@ int main() {
                     og->register_allocation && og->omit_frame_pointer &&
                     og->machine_combine && og->machine_dce &&
                     !og->inline_functions && !og->inline_functions_called_once &&
-                    !og->tree_dse && !og->move_loop_invariants &&
+                    !og->tree_dse && !og->move_loop_invariants && !og->tree_sink &&
                     !og->optimize_sibling_calls && !og->schedule_insns2 &&
                     !og->machine_cse,
                 "Og preset does not preserve debuggable policy") &&
          ok;
     const auto o1 = parse({"cc", "-O1"});
     ok = expect(o1 && o1->register_allocation && o1->tree_dse && o1->inline_functions &&
-                    o1->move_loop_invariants && !o1->schedule_insns2,
+                    o1->move_loop_invariants && o1->tree_sink && !o1->schedule_insns2,
                 "O1 preset does not resolve to the model-defined passes") &&
+         ok;
+    const auto no_sink = parse({"cc", "-fno-tree-sink", "-O3"});
+    ok = expect(no_sink && !no_sink->tree_sink,
+                "-fno-tree-sink did not override O3") &&
          ok;
 
     const auto o2 = parse({"cc", "-O2"});

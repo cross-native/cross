@@ -20,6 +20,7 @@ optimization "O0" {
     f.tree-fre = false;
     f.tree-sra = false;
     f.tree-tail-merge = false;
+    f.tree-sink = false;
     f.thread-jumps = false;
     f.tree-cfg-cleanup = false;
     f.ivopts = false;
@@ -101,6 +102,7 @@ optimization "O1" {
     f.optimize-for = "speed";
     f.loop-bounds-from-extents = true;
     f.tree-dse = true;
+    f.tree-sink = true;
     f.inline-functions = true;
     f.inline-functions-called-once = true;
     f.inline-limit = 14;

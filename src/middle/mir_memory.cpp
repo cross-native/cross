@@ -1326,6 +1326,296 @@ std::unordered_map<std::uint32_t, LoadPlacement> invariant_loop_loads(
     return result;
 }
 
+bool sink_code(ManagedFunction& function, const hir::Module& hir_module,
+               const TargetInfo& target, const floating::Environment& environment,
+               const GroupEffects* effects) {
+    const auto count = function.blocks.size();
+    const DominatorTree dominators(function);
+    // A cycle without a header that dominates it escapes the loop forest:
+    // such a function keeps its code.
+    {
+        std::vector<std::uint8_t> state(count);
+        std::vector<std::pair<BlockId, std::size_t>> stack{{function.entry, 0}};
+        state[function.entry.value] = 1;
+        while (!stack.empty()) {
+            const auto block = stack.back().first;
+            const auto& successors = function.blocks[block.value].terminator.successors;
+            if (stack.back().second == successors.size()) {
+                state[block.value] = 2;
+                stack.pop_back();
+                continue;
+            }
+            const auto successor = successors[stack.back().second++];
+            if (state[successor.value] == 1 && !dominators.dominates(successor, block))
+                return false;
+            if (state[successor.value] == 0) {
+                state[successor.value] = 1;
+                stack.push_back({successor, 0});
+            }
+        }
+    }
+    const LoopForest forest(function, dominators);
+    const UseLists uses(function);
+    const AccessAnalysis analysis(function, hir_module, target, effects);
+    std::vector<bool> labeled(count);
+    for (const auto& label : function.labels) labeled[label.block.value] = true;
+    std::vector<std::optional<BlockId>> block_of(function.values.size());
+    for (const auto& block : function.blocks) {
+        for (const auto id : block.values) block_of[id.value] = block.id;
+    }
+    // The dominator tree's depths, and its blocks, children first.
+    std::vector<unsigned> depth(count);
+    std::vector<BlockId> order;
+    for (std::vector<std::pair<BlockId, bool>> pending{{function.entry, false}};
+         !pending.empty();) {
+        const auto [block, done] = pending.back();
+        pending.pop_back();
+        if (done) {
+            order.push_back(block);
+            continue;
+        }
+        pending.push_back({block, true});
+        for (const auto child : dominators.children(block)) {
+            depth[child.value] = depth[block.value] + 1;
+            pending.push_back({child, false});
+        }
+    }
+    const auto common = [&](BlockId left, BlockId right) {
+        while (left != right) {
+            auto& deeper = depth[left.value] >= depth[right.value] ? left : right;
+            deeper = *dominators.immediate_dominator(deeper);
+        }
+        return left;
+    };
+    // Whether `block` lies on a cycle that avoids `from`, which dominates it:
+    // in a loop without `from`.
+    const auto repeats = [&](BlockId from, BlockId block) {
+        const auto loop = forest.innermost_loop(block);
+        return loop && !forest.loops()[*loop].blocks.contains(from.value);
+    };
+    // An empty block that branches back to a block that dominates it: code
+    // there would cost a jump in each pass of its loop.
+    const auto empty_latch = [&](BlockId id) {
+        const auto& block = function.blocks[id.value];
+        return block.terminator.kind == TerminatorKind::Branch &&
+               block.terminator.successors.size() == 1 &&
+               dominators.dominates(block.terminator.successors.front(), id) &&
+               std::all_of(block.values.begin(), block.values.end(), [&](ValueId value) {
+                   return function.values[value.value].kind == ValueKind::Phi;
+               });
+    };
+    // Whether `block` runs whenever `from`, which dominates it, does: every
+    // path from `from` reaches it before it returns, comes back to `from`, or
+    // leaves the blocks `from` dominates. Paths that end in a trap or an
+    // unreachable block do not count, nor, when one loop holds both blocks,
+    // paths that leave it, which they do at most once per entry.
+    std::vector<unsigned> visited(count);
+    unsigned visit = 0;
+    std::unordered_map<std::uint64_t, bool> covered;
+    const auto covers = [&](BlockId from, BlockId block) {
+        const auto [found, added] =
+            covered.try_emplace((std::uint64_t{from.value} << 32U) | block.value, true);
+        if (!added) return found->second;
+        const auto innermost = forest.innermost_loop(from);
+        const auto* loop = innermost ? &forest.loops()[*innermost].blocks : nullptr;
+        if (loop && !loop->contains(block.value)) loop = nullptr;
+        ++visit;
+        for (std::vector<BlockId> pending{from}; found->second && !pending.empty();) {
+            const auto& at = function.blocks[pending.back().value];
+            pending.pop_back();
+            if (at.terminator.kind == TerminatorKind::Return && !loop) found->second = false;
+            for (const auto successor : at.terminator.successors) {
+                if (successor == block || visited[successor.value] == visit) continue;
+                visited[successor.value] = visit;
+                if (loop && !loop->contains(successor.value)) continue;
+                if (successor == from || !dominators.dominates(from, successor)) {
+                    found->second = false;
+                } else {
+                    pending.push_back(successor);
+                }
+            }
+        }
+        return found->second;
+    };
+    // Whether an effect may write a byte of `access`.
+    const auto writes = [&](const ManagedValue& value, const MemoryAccess& access) {
+        if (load_kind(value.kind)) return !analysis.access(value).has_value();
+        if (store_kind(value.kind)) {
+            const auto written = analysis.access(value);
+            return !written || analysis.may_alias(*written, access);
+        }
+        if ((value.kind == ValueKind::LifetimeStart || value.kind == ValueKind::LifetimeEnd) &&
+            value.slot) {
+            return access.address.base == Address::Base::Slot &&
+                   access.address.id == value.slot->value;
+        }
+        if (value.kind == ValueKind::Call) return analysis.call_may_write(value, access);
+        // Atomics, volatile accesses, machine instructions, and the other
+        // effects may write anything.
+        return true;
+    };
+    // Whether no effect between `load` and the start of `block`, which the
+    // load's block dominates, may write what it reads.
+    std::vector<unsigned> passed(function.effects.size());
+    unsigned pass = 0;
+    const auto unchanged = [&](const ManagedValue& load, const MemoryAccess& access,
+                               BlockId block) {
+        ++pass;
+        for (std::vector<EffectId> pending{function.blocks[block.value].effect};
+             !pending.empty();) {
+            const auto id = pending.back();
+            pending.pop_back();
+            if (id == *load.effect_output || passed[id.value] == pass) continue;
+            passed[id.value] = pass;
+            const auto& effect = function.effects[id.value];
+            if (effect.kind == EffectKind::Entry) return false;
+            if (effect.kind == EffectKind::Phi) {
+                for (const auto& incoming : effect.incoming) pending.push_back(incoming.effect);
+            } else if (writes(function.values[effect.operation->value], access)) {
+                return false;
+            } else {
+                pending.push_back(*effect.input);
+            }
+        }
+        return true;
+    };
+    // Makes what follows effect `from` in `block`'s chain follow `to`.
+    const auto reroute = [&](BlockId block, EffectId from, EffectId to) {
+        auto& owner = function.blocks[block.value];
+        for (const auto id : owner.values) {
+            auto& next = function.values[id.value];
+            if (next.effect_input == from) {
+                next.effect_input = to;
+                function.effects[next.effect_output->value].input = to;
+                return;
+            }
+        }
+        owner.terminator.effect = to;
+        for (const auto successor : owner.terminator.successors) {
+            auto& entry = function.effects[function.blocks[successor.value].effect.value];
+            for (auto& incoming : entry.incoming) {
+                if (incoming.predecessor == block) incoming.effect = to;
+            }
+        }
+    };
+    const auto movable = [&](const ManagedValue& value) {
+        const auto kind = hir_module.type(value.type).kind;
+        if (kind == hir::Type::Kind::Record || kind == hir::Type::Kind::Array) return false;
+        switch (value.kind) {
+        case ValueKind::ConstantInteger:
+        case ValueKind::ConstantFloating:
+        case ValueKind::LabelAddress:
+        case ValueKind::FunctionAddress:
+        case ValueKind::SlotAddress:
+        case ValueKind::GlobalAddress:
+        case ValueKind::IndexedAddress:
+        case ValueKind::Unary:
+        case ValueKind::Binary:
+        case ValueKind::Cast:
+        case ValueKind::Select:
+        case ValueKind::Splat:
+        case ValueKind::ExtractElement:
+        case ValueKind::InsertElement:
+        case ValueKind::Intrinsic:
+        case ValueKind::MachineInstruction:
+            return !value.effect_input && !value.effect_output &&
+                   !may_trap_floating(value, function, hir_module, environment);
+        default:
+            return load_kind(value.kind) && !value.partial_update_read && !value.copy_out_read;
+        }
+    };
+    std::vector<bool> moved(function.values.size());
+    bool changed = false;
+    for (const auto from : order) {
+        if (dominators.children(from).empty()) continue;
+        auto& values = function.blocks[from.value].values;
+        for (auto index = values.size(); index-- > 0;) {
+            const auto id = values[index];
+            auto& value = function.values[id.value];
+            if (value.kind == ValueKind::Phi) break;
+            if (!movable(value)) continue;
+            const auto access = load_kind(value.kind) ? analysis.access(value) : std::nullopt;
+            if (load_kind(value.kind) && !access) continue;
+            // The nearest block that dominates every use; a phi uses its
+            // operand at the end of the predecessor.
+            std::optional<BlockId> late;
+            for (const auto& use : uses.uses(id)) {
+                const auto at = use.kind == UseKind::Operand || use.kind == UseKind::CallArgument
+                                    ? *block_of[use.user->value]
+                                    : use.block;
+                if (!dominators.reachable(at)) late = from;
+                else late = late ? common(*late, at) : at;
+                if (*late == from) break;
+            }
+            if (!late || *late == from) continue;
+            // The deepest block on the way up that runs no more often than
+            // `from` and, for a load, reads what `from` read.
+            std::optional<BlockId> deepest;
+            for (auto at = *late; at != from; at = *dominators.immediate_dominator(at)) {
+                if (!repeats(from, at) && !labeled[at.value] && !empty_latch(at) &&
+                    (!access || unchanged(value, *access, at))) {
+                    deepest = at;
+                    break;
+                }
+            }
+            if (!deepest || covers(from, *deepest)) continue;
+            // A value that reads at most one operand other than constants
+            // keeps no more values live there than here; one that reads more
+            // takes the highest block above that runs whenever the deepest
+            // does, which keeps its operands live the shortest (GCC's choice).
+            auto best = *deepest;
+            const auto variable = std::count_if(
+                value.operands.begin(), value.operands.end(), [&](ValueId operand) {
+                    const auto kind = function.values[operand.value].kind;
+                    return kind != ValueKind::ConstantInteger &&
+                           kind != ValueKind::ConstantFloating;
+                });
+            for (auto at = *dominators.immediate_dominator(best); variable > 1 && at != from;
+                 at = *dominators.immediate_dominator(at)) {
+                if (repeats(from, at)) continue;
+                if (!covers(at, *deepest)) break;
+                if (!labeled[at.value] && !empty_latch(at)) best = at;
+            }
+            if (access) {
+                const auto input = *value.effect_input;
+                const auto output = *value.effect_output;
+                reroute(from, output, input);
+                const auto entry = function.blocks[best.value].effect;
+                reroute(best, entry, output);
+                value.effect_input = entry;
+                function.effects[output.value].input = entry;
+            }
+            values.erase(values.begin() + static_cast<std::ptrdiff_t>(index));
+            auto& into = function.blocks[best.value].values;
+            into.insert(std::find_if(into.begin(), into.end(),
+                                     [&](ValueId other) {
+                                         return function.values[other.value].kind !=
+                                                ValueKind::Phi;
+                                     }),
+                        id);
+            block_of[id.value] = best;
+            moved[id.value] = true;
+            changed = true;
+        }
+    }
+    // A variable bound to a moved value keeps it only where the value now
+    // runs first: in a block it dominates, or in its block after the values
+    // that stayed there, which follow every moved one.
+    for (auto& binding : function.debug_bindings) {
+        if (!binding.value || !moved[binding.value->value]) continue;
+        const auto at = *block_of[binding.value->value];
+        const bool after = at == binding.block &&
+            std::any_of(binding.after.begin(), binding.after.end(), [&](ValueId id) {
+                return block_of[id.value] == at && !moved[id.value] &&
+                       function.values[id.value].kind != ValueKind::Phi;
+            });
+        if (!after && (at == binding.block || !dominators.dominates(at, binding.block))) {
+            binding.value.reset();
+        }
+    }
+    return changed;
+}
+
 ConstantObjects::ConstantObjects(const hir::Module& hir_module,
                                  const data::Module& data_module,
                                  const CompilerOptions& options)

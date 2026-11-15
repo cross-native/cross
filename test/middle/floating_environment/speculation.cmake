@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 # Under a profile that traps floating exceptions, a floating operation that
-# may raise one runs only where the source runs it, and -ffast-math creates no
-# intermediate result that could trap.
+# may raise one runs only where the source runs it, neither earlier nor only
+# on the paths that use it, and -ffast-math creates no intermediate result
+# that could trap.
 
 foreach(required CC SOURCE MODEL OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
@@ -25,7 +26,8 @@ function(compile label)
 endfunction()
 
 # The lines of `function` up to its first jump or branch and, on MIPS, that
-# branch's delay slot: what runs before any test of the function's inputs.
+# branch's delay slot unless the branch is a likely one, which runs the slot
+# only when taken: what runs before any test of the function's inputs.
 function(entry_block result function architecture)
     string(FIND "${assembly}" "\n${function}:\n" start)
     if(start EQUAL -1)
@@ -49,6 +51,8 @@ function(entry_block result function architecture)
         string(APPEND block "${line}\n")
         if(remaining GREATER 0)
             math(EXPR remaining "${remaining} - 1")
+        elseif(line MATCHES "^\t(beq|bne|blez|bgtz|bltz|bgez|bltzal|bgezal|bc1f|bc1t)l\t")
+            break()
         elseif(line MATCHES "${branch}")
             set(remaining ${delay})
         endif()
@@ -81,9 +85,11 @@ endfunction()
 set(x86_64_flags -target x86_64-unknown-linux-gnu)
 set(x86_64_divide "\tdivss\t")
 set(x86_64_compare "\tu?comiss\t")
+set(x86_64_subtract "\tv?subss\t")
 set(mips_flags -target mips-unknown-elf -march=vr4300 -mabi=o32)
 set(mips_divide "\tdiv[.]s\t")
 set(mips_compare "\tc[.][a-z]+[.]s\t")
+set(mips_subtract "\tsub[.]s\t")
 set(trapping "--model=${MODEL}" -mprofile=trapping-fp)
 foreach(architecture x86_64 mips)
     foreach(level O2 O3)
@@ -99,12 +105,17 @@ foreach(architecture x86_64 mips)
                      "${${architecture}_divide}" FALSE)
         expect_entry(${label} count_zero ${architecture}
                      "${${architecture}_compare}" FALSE)
+        # Code sinking leaves the subtraction before the test.
+        expect_entry(${label} unused_difference ${architecture}
+                     "${${architecture}_subtract}" TRUE)
         # The masked default environment lets the invariant test move ahead
-        # of the loop.
+        # of the loop, and the subtraction move to the path that uses it.
         set(label default-${architecture}-${level})
         compile(${label} -${level} ${${architecture}_flags})
         expect_entry(${label} count_zero ${architecture}
                      "${${architecture}_compare}" TRUE)
+        expect_entry(${label} unused_difference ${architecture}
+                     "${${architecture}_subtract}" FALSE)
     endforeach()
 endforeach()
 

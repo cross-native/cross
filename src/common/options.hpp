@@ -241,6 +241,7 @@ struct CompilerOptions {
     bool tree_fre{};
     bool tree_sra{};
     bool tree_tail_merge{};
+    bool tree_sink{};
     bool thread_jumps{};
     bool tree_cfg_cleanup{};
     bool ivopts{};
