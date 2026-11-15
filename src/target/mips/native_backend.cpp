@@ -18065,6 +18065,11 @@ private:
     // function, jump back directly instead of through the epilogue.
     bool direct_return() const { return frame_size_ == 0 || !frame_active_; }
 
+    void branch_to_epilogue() {
+        epilogue_reached_ = true;
+        instruction("b", epilogue_label_);
+    }
+
     std::string memory(std::int64_t offset) const {
         require_frame();
         return memory(offset, frame_pointer_active_ ? "fp" : "sp");
@@ -21493,7 +21498,7 @@ private:
             }
             place_high();
             if (direct_return()) instruction("jr", "$ra");
-            else instruction("b", epilogue_label_);
+            else branch_to_epilogue();
             place_low();
             return true;
         }
@@ -23484,7 +23489,7 @@ private:
             if (const auto placement =
                     simple_result_placement(function, value)) {
                 if (direct_return()) instruction("jr", "$ra");
-                else instruction("b", epilogue_label_);
+                else branch_to_epilogue();
                 if (const auto& move = *placement) {
                     emit_result_move(*move, value.uses.front());
                 } else if (delay) {
@@ -23605,7 +23610,7 @@ private:
                                     instruction("jr", "$ra");
                                     place_low();
                                 } else if (!fallthrough_epilogue) {
-                                    instruction("b", epilogue_label_);
+                                    branch_to_epilogue();
                                     place_low();
                                 } else {
                                     place_low();
@@ -23672,7 +23677,7 @@ private:
             instruction("jr", "$ra");
             instruction("nop");
         } else if (!fallthrough_epilogue) {
-            instruction("b", epilogue_label_);
+            branch_to_epilogue();
             instruction("nop");
         }
     }
@@ -25870,6 +25875,8 @@ private:
     std::unordered_map<std::uint32_t, UnitLiterals> unit_literals_;
     UnitLiterals* shared_literals_{};
     std::string epilogue_label_;
+    // Whether a branch or a fall-through reaches the shared epilogue.
+    bool epilogue_reached_{};
     // The source position of the shared epilogue: that of the last return
     // through it.
     SourceLocation epilogue_location_;
@@ -28334,6 +28341,7 @@ void AssemblyEmitter::emit_terminator(
         }
         const bool fallthrough_epilogue = frame_size_ != 0 && frame_active_ &&
             last_in_layout(function, predecessor);
+        epilogue_reached_ = epilogue_reached_ || fallthrough_epilogue;
         place_return(function, value, fallthrough_epilogue, delay);
         return;
     }
@@ -29218,6 +29226,7 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
     }
     if (debug_) debug_->end_prologue();
     epilogue_label_ = label_prefix(function) + ".return";
+    epilogue_reached_ = false;
     // Blocks that every edge skips leave the emitted layout, which changes
     // their neighbors' plans; replan until the skipped blocks are exactly
     // the forwarded ones, or else keep every block in the layout.
@@ -29537,7 +29546,7 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
     }
     locations_.reset();
     deferred_locations_.clear();
-    if (shared_epilogue) {
+    if (shared_epilogue && epilogue_reached_) {
         code_label(epilogue_label_);
         pending_location_ = epilogue_location_;
         pending_site_ = epilogue_site_;

@@ -3518,6 +3518,15 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/target/mips/split_colors.cmake")
     set_tests_properties(cross_mips_split_colors_codegen PROPERTIES
         LABELS "check.compile;arch.mips;backend.native;feature.register_allocation;feature.calls;profile.o32;profile.n64;isa.vr4300;isa.r3000;isa.mips64;endian.big;opt.O2")
+    # A shared epilogue is emitted only where a return reaches it.
+    add_test(NAME cross_mips_shared_epilogue_codegen
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/shared_epilogue.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-shared-epilogue
+                -P "${CMAKE_SOURCE_DIR}/test/target/mips/shared_epilogue.cmake")
+    set_tests_properties(cross_mips_shared_epilogue_codegen PROPERTIES
+        LABELS "check.compile;arch.mips;backend.native;feature.frame;profile.o32;profile.n64;isa.vr4300;isa.r3000;endian.big;opt.O2;opt.Os")
     # Values that cross a call on a cold path take volatile registers stored
     # around it under a speed goal; those across a call in a loop or two
     # calls on one path keep preserved registers. Results at each level and
