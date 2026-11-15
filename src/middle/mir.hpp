@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <tuple>
@@ -19,6 +20,9 @@
 
 namespace cross {
 class Subtarget;
+namespace sample {
+struct Profile;
+} // namespace sample
 }
 
 namespace cross::mir {
@@ -429,6 +433,8 @@ struct ManagedModule {
     std::vector<ManagedFunction> functions;
     std::unordered_set<std::uint32_t> definitions;
     std::unordered_set<std::uint32_t> object_definitions;
+    // The counts of -fprofile-sample-use, which sample_block_counts reads.
+    std::shared_ptr<const sample::Profile> sample_profile;
 };
 
 ManagedModule lower_managed(hir::Module& hir_module,

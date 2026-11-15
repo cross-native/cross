@@ -5,6 +5,7 @@
 #include "backend/native/machine_transform.hpp"
 #include "backend/native/variable_locations.hpp"
 #include "middle/mir_analysis.hpp"
+#include "middle/mir_profile.hpp"
 #include "target/aarch64/abi.hpp"
 #include "target/aarch64/atomic.hpp"
 #include "target/aarch64/machine.hpp"
@@ -5523,7 +5524,13 @@ std::vector<SelectedFunction> select_module(const mir::ManagedModule& managed,
     std::vector<SelectedFunction> result;
     Selector selector(hir_module, subtarget, options, diagnostics);
     for (const auto& function : managed.functions) {
-        if (auto selected = selector.select(function)) result.push_back(std::move(*selected));
+        auto selected = selector.select(function);
+        if (!selected) continue;
+        const auto counts = mir::sample_block_counts(managed, function, hir_module);
+        for (auto& block : selected->function.blocks) {
+            if (block.id.value < counts.size()) block.count = counts[block.id.value];
+        }
+        result.push_back(std::move(*selected));
     }
     return result;
 }

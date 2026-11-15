@@ -212,6 +212,8 @@ struct CompilerOptions {
     bool elide_noreturn_saves{};
     bool shrink_wrap{};
     bool shrink_wrap_separate{};
+    // -fprofile-sample-use: the sample profile to read, if any.
+    std::string profile_sample_use;
     UnwindModel unwind_model{UnwindModel::None};
     CodeModel code_model{CodeModel::Small};
     bool fast_math{};

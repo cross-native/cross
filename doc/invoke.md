@@ -228,6 +228,7 @@ preset, profile, or command line), and whether it is `implemented` or only
 | `-fpeephole2` | Apply verified machine rewrites after selection, for example register extensions read directly from their sources, on x86-64 no 32-to-64 zero extension after an instruction that already clears the upper half, and on AArch64 pairs of adjacent loads or stores (`ldp`, `stp`) and base-register updates as pre- and post-indexed writeback. |
 | `-fno-shrink-wrap` | Set up the stack frame and save preserved registers at function entry, not only on the paths that need them (the default from `-O1`). |
 | `-fshrink-wrap-separate`, `-fno-shrink-wrap-separate` | With `-fshrink-wrap`, save each preserved register only around the blocks that use it or call code that changes it, and restore it where they end, when the estimated frequencies of those blocks add up to less than the frame's entry and exits; the frame itself stays where `-fshrink-wrap` places it. Enabled from `-O1`, as `-fshrink-wrap` is; under `-Os` and `-Oz` a register moves only when that takes fewer instructions. Currently used by MIPS without unwind tables; x86-64 and AArch64 keep their saves in the prologue. |
+| `-fprofile-sample-use=FILE` | Read how often code ran from a sample profile ([Sample profiles](#sample-profiles)) and use those counts instead of estimates. On MIPS they weigh register allocation, where separately wrapped registers are saved, and the interfaces of private functions; on other targets the code does not change. |
 | `-fno-div-by-constant` | Keep the divide instruction for division and remainder by a constant. From `-Og`, such a divide becomes a multiplication by a fixed-point reciprocal with shifts and adds when the target prices that sequence lower; `-Os` and `-Oz` replace only a divide that a single shift or mask performs. A floating division by a power of two whose reciprocal is a normal number becomes a multiplication by that reciprocal, which rounds and raises exceptions exactly as the division does. |
 | `-fno-wide-digit-division` | Divide an integer twice as wide as the target's registers, such as a `u64` on a CPU with 32-bit registers, with a bit-at-a-time loop. From `-O2`, except under `-Os` and `-Oz`, such a division by a variable uses the half-width hardware divider one digit at a time, with at most two corrections per digit, when the target has one and prices it lower; the code is longer and much faster. |
 | `-fno-eval-calls` | Stop evaluating ordinary calls during compilation; required evaluation still happens. |
@@ -241,6 +242,45 @@ preset, profile, or command line), and whether it is `implemented` or only
 
 Options that have no meaning without a hosted runtime, such as `-fno-builtin`,
 `-nostdlib`, or `-Ofast`, are rejected rather than ignored.
+
+### Sample profiles
+
+`-fprofile-sample-use=FILE` reads LLVM's sample profile text format, as
+Clang's option of that name does. Any tool that knows how often code ran,
+such as a sampling profiler or an emulator that counts the instructions it
+executes, can write one from the line table of a `-g` build; `cc` only reads
+the file. A profile holds a record per function:
+
+```text
+NAME:TOTAL:HEAD
+ OFFSET[.DISCRIMINATOR]: COUNT [TARGET:COUNT ...]
+ OFFSET[.DISCRIMINATOR]: CALLEE:TOTAL
+  OFFSET[.DISCRIMINATOR]: COUNT
+```
+
+- `NAME` is the function's link name, the symbol its code has; `TOTAL` and
+  `HEAD` count all its samples and those at its entry.
+- A body line is indented by one space more than the record it belongs to.
+  `OFFSET` is a line of the function minus the line it is declared on (the
+  line that `DW_AT_decl_line` gives), zero for code written before that line,
+  which Cross does not read a count for.
+  `DISCRIMINATOR` (zero when left out) tells apart code of different blocks
+  on one line; `-g` writes the same numbers in the line table. `COUNT` is how
+  often code with that line and discriminator ran; a block counts the largest
+  count of its code. Call targets after the count are read but not used.
+- A line `OFFSET[.DISCRIMINATOR]: CALLEE:TOTAL` holds the counts of the call
+  on that line that the function inlined: its lines follow, indented by one
+  more space, with offsets from `CALLEE`'s declaration line. They count only
+  where the compilation inlines `CALLEE` at that call too.
+- Items on a line are separated by single spaces; empty lines, and lines that
+  begin with `!` after their indentation (LLVM's metadata), are ignored. The
+  records of a function that occurs more than once add up.
+
+A malformed line is an error at its line of `FILE`. Records of functions that
+a compilation does not define, and lines that match no code, are ignored, so
+a profile may cover a whole program and come from an older build. Blocks
+without a count of their own take one that agrees with their neighbors'
+counts. Functions without a record keep the compiler's static estimate.
 
 ## Debugging information
 
@@ -276,8 +316,10 @@ values in the calling frames as not saved.
 
 Debuggers read the compile unit as C++, so qualified names work as in
 `break app::run`; generic instances and the specialized copies of a function
-carry the function's own name beside their link names. `-g` never changes the
-generated code. Paths in the debugging information are the inputs as written,
+carry the function's own name beside their link names. Rows of one line
+written for different blocks carry different discriminators, which
+[sample profiles](#sample-profiles) read. `-g` never changes the generated
+code. Paths in the debugging information are the inputs as written,
 after `-ffile-prefix-map`, and the compilation directory is `.`, so the
 output does not depend on the working directory. `-g` is an error with
 `-emit-llvm` and `-emit-gimple`. [targets.md](targets.md) states what each

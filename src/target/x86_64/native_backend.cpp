@@ -3,6 +3,7 @@
 
 #include "target/x86_64/native_backend.hpp"
 #include "middle/mir_analysis.hpp"
+#include "middle/mir_profile.hpp"
 #include "middle/mir_transform.hpp"
 #include "middle/shrink_wrap.hpp"
 #include "backend/native/debug_info.hpp"
@@ -3061,12 +3062,14 @@ private:
     }
 
     void lower_blocks(const mir::ManagedFunction& source) {
+        const auto counts = mir::sample_block_counts(managed_, source, hir_);
         for (const auto& block : source.blocks) {
             machine::Block target;
             target.id = {block.id.value};
             target.location = block.location;
             target.label = "mir.bb." + std::to_string(block.id.value);
             target.reachable = true;
+            if (block.id.value < counts.size()) target.count = counts[block.id.value];
             for (const auto predecessor : block.predecessors) {
                 target.predecessors.push_back({predecessor.value});
             }

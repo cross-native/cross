@@ -19,11 +19,6 @@
 
 namespace cross::native {
 
-// Where `location` is written: a generated token at the outermost invocation
-// that produced it, preprocessed text at the file and line its line marker
-// names.
-[[nodiscard]] SourceLocation written_location(SourceLocation location);
-
 // Where a variable's value is at a point of the code.
 struct DebugLocation {
     enum class Kind : std::uint8_t { None, Register, Memory, Constant };
@@ -115,6 +110,7 @@ private:
         unsigned file{};
         unsigned line{};
         unsigned column{};
+        unsigned discriminator{};
         friend bool operator==(const Position&, const Position&) = default;
     };
     struct Home {

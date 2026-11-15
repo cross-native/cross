@@ -1,0 +1,147 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include "common/control_flow.hpp"
+#include "common/sample_profile.hpp"
+
+#include <cstdint>
+#include <iostream>
+#include <optional>
+#include <sstream>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace {
+
+using namespace cross;
+
+bool expect(bool condition, std::string_view message) {
+    if (!condition) std::cerr << "sample profile test failed: " << message << '\n';
+    return condition;
+}
+
+struct Parsed {
+    std::optional<sample::Profile> profile;
+    std::string messages;
+};
+
+Parsed parse(std::string_view text) {
+    std::ostringstream stream;
+    Diagnostics diagnostics(stream);
+    auto profile = sample::parse(text, "test.prof", diagnostics);
+    return {std::move(profile), stream.str()};
+}
+
+// A malformed profile is rejected with a diagnostic at `position`.
+bool rejects(std::string_view text, std::string_view position) {
+    const auto parsed = parse(text);
+    return !parsed.profile && parsed.messages.find(position) != std::string::npos;
+}
+
+struct Id {
+    std::uint32_t value{};
+};
+
+std::vector<std::uint64_t> infer(const std::vector<std::vector<Id>>& successors,
+                                 const std::vector<std::optional<std::uint64_t>>& known) {
+    return infer_block_counts(
+        successors.size(),
+        [&](std::uint32_t block) -> const std::vector<Id>& { return successors[block]; },
+        known);
+}
+
+} // namespace
+
+int main() {
+    bool ok = true;
+
+    // Bodies, discriminators, call targets, nested inlined calls, metadata,
+    // and a second record of one function adding up.
+    {
+        const auto parsed = parse(
+            "main:500:10\n"
+            " 0: 10\n"
+            " 2: 100 helper:60 other:40\n"
+            " 2.1: 40\n"
+            " !CFGChecksum: 1234\n"
+            " 3: inlined:90\n"
+            "  1: 30\n"
+            "  1.2: 20\n"
+            "  4: deeper:5\n"
+            "   0: 5\n"
+            " 6: 10\n"
+            "helper:60:60\n"
+            " 0: 60\n"
+            "main:5:1\n"
+            " 0: 1\n");
+        ok = expect(parsed.profile.has_value(), "a valid profile was rejected:\n" + parsed.messages) && ok;
+        if (parsed.profile) {
+            const auto* main = parsed.profile->find("main");
+            ok = expect(main && main->total == 505 && main->head == 11,
+                        "the totals of a function's two records do not add up") && ok;
+            ok = expect(main && main->count({0, 0}) == 11 && main->count({2, 0}) == 100 &&
+                            main->count({2, 1}) == 40 && main->count({6, 0}) == 10 &&
+                            !main->count({4, 0}),
+                        "body counts by offset and discriminator") && ok;
+            const auto* inlined = main ? main->inlined_at({3, 0}, "inlined") : nullptr;
+            ok = expect(inlined && inlined->total == 90 && inlined->count({1, 0}) == 30 &&
+                            inlined->count({1, 2}) == 20,
+                        "a nested inlined record") && ok;
+            const auto* deeper = inlined ? inlined->inlined_at({4, 0}, "deeper") : nullptr;
+            ok = expect(deeper && deeper->count({0, 0}) == 5, "a doubly nested record") && ok;
+            ok = expect(main && !main->inlined_at({3, 1}, "inlined") &&
+                            !main->inlined_at({3, 0}, "helper"),
+                        "an inlined record found at another site or under another name") && ok;
+            ok = expect(parsed.profile->find("helper") && !parsed.profile->find("missing"),
+                        "records by name") && ok;
+        }
+    }
+    // A profile may name functions that a compilation does not define.
+    ok = expect(parse("absent:1:1\n 0: 1\n").profile.has_value(),
+                "a record of an unknown function was rejected") && ok;
+    // Malformed input, with the line of the error.
+    ok = expect(rejects("main:1\n", "test.prof:1"), "a header without a head count") && ok;
+    ok = expect(rejects("main:1:x\n", "test.prof:1"), "a header with a non-numeric count") && ok;
+    ok = expect(rejects(" 0: 1\n", "test.prof:1"), "a body line before any record") && ok;
+    ok = expect(rejects("f:1:1\n 0: 1\n   1: 1\n", "test.prof:3"), "a line indented too deep") && ok;
+    ok = expect(rejects("f:1:1\n 0 1\n", "test.prof:2"), "a body line without a colon") && ok;
+    ok = expect(rejects("f:1:1\n x: 1\n", "test.prof:2"), "a non-numeric offset") && ok;
+    ok = expect(rejects("f:1:1\n 1.x: 1\n", "test.prof:2"), "a non-numeric discriminator") && ok;
+    ok = expect(rejects("f:1:1\n 1: 1  g:2\n", "test.prof:2"), "two spaces between items") && ok;
+    ok = expect(rejects("f:1:1\n 1: 1 g\n", "test.prof:2"), "a call target without a count") && ok;
+    ok = expect(rejects("f:1:1\n 1: g:2 h:3\n", "test.prof:2"), "an inlined call with more items") && ok;
+    ok = expect(rejects("f:1:1\n 1: 99999999999999999999\n", "test.prof:2"),
+                "a count beyond 64 bits") && ok;
+    ok = expect(rejects("f:1:1\n 0: 1\n  \n", "test.prof:3"), "a line of spaces only") && ok;
+
+    // Flow inference. A diamond whose arms ran 30 and 70 times: the join
+    // and the entry follow from the arms.
+    {
+        const auto counts = infer({{Id{1}, Id{2}}, {Id{3}}, {Id{3}}, {}},
+                                  {std::nullopt, 30, 70, std::nullopt});
+        ok = expect(counts == std::vector<std::uint64_t>{100, 30, 70, 100},
+                    "the counts of a diamond's entry and join") && ok;
+    }
+    // A loop whose header ran 100 times from an entry that ran 10: the latch
+    // and the exit follow.
+    {
+        const auto counts = infer({{Id{1}}, {Id{2}, Id{3}}, {Id{1}}, {}},
+                                  {10, 100, std::nullopt, std::nullopt});
+        ok = expect(counts == std::vector<std::uint64_t>{10, 100, 90, 10},
+                    "the counts of a loop's latch and exit") && ok;
+    }
+    // Two unknown arms share what their known entry leaves evenly.
+    {
+        const auto counts = infer({{Id{1}, Id{2}}, {Id{3}}, {Id{3}}, {}},
+                                  {9, std::nullopt, std::nullopt, std::nullopt});
+        ok = expect(counts == std::vector<std::uint64_t>{9, 5, 4, 9},
+                    "unknown arms sharing their entry's count") && ok;
+    }
+    // A block nothing reaches counts zero.
+    {
+        const auto counts = infer({{}, {}}, {4, std::nullopt});
+        ok = expect(counts == std::vector<std::uint64_t>{4, 0}, "an unreachable block") && ok;
+    }
+    return ok ? 0 : 1;
+}

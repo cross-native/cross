@@ -853,6 +853,9 @@ std::span<const OptionDefinition> common_option_definitions() {
         {"f.elide-noreturn-saves", {}, OptionValueKind::Boolean, false, {}, 0, 0,
          OptionCategory::Optimization, true, OptionImplementation::Implemented,
          "omit unobservable incoming register saves in non-returning functions"},
+        {"f.profile-sample-use", {}, OptionValueKind::Text, std::string(), {}, 0, 0,
+         OptionCategory::Optimization, false, OptionImplementation::Implemented,
+         "read block counts from a sample profile in LLVM's text format"},
         {"f.shrink-wrap", {}, OptionValueKind::Boolean, false, {}, 0, 0,
          OptionCategory::Optimization, true, OptionImplementation::Implemented,
          "set up the frame and callee saves only on paths that need them"},
@@ -1317,6 +1320,7 @@ bool resolve_registered_options(
     options.shrink_wrap = resolved_bool(options, "f.shrink-wrap");
     options.shrink_wrap_separate =
         options.shrink_wrap && resolved_bool(options, "f.shrink-wrap-separate");
+    options.profile_sample_use = std::string(resolved_text(options, "f.profile-sample-use"));
     options.unwind_model = resolved_text(options, "f.unwind-model") == "platform"
         ? UnwindModel::Platform : UnwindModel::None;
     const auto code_model = resolved_text(options, "m.cmodel", "small");

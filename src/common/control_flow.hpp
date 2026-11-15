@@ -166,4 +166,95 @@ std::vector<std::uint32_t> strongly_connected_components(std::size_t count,
     return component;
 }
 
+// Execution counts of every block of a graph whose blocks are numbered
+// densely, from those that `known` gives for some of them, by propagation
+// over edges (as LLVM's sample profile loader propagates weights, without
+// its equivalence classes or minimum-cost flow): a block's count is the sum
+// of its incoming edges' and of its outgoing edges', so the one unknown edge
+// of a block takes what the block's count leaves, a block whose edges are
+// all known takes their sum, and when that settles nothing more, the
+// unknown edges of a block with a known count share what it leaves evenly.
+// Counts that disagree are clamped at zero; a block nothing reaches counts
+// zero. successors(block) returns a range of IDs with a `value` member.
+template <class Successors>
+std::vector<std::uint64_t> infer_block_counts(
+    std::size_t count, const Successors& successors,
+    const std::vector<std::optional<std::uint64_t>>& known) {
+    struct Edge {
+        std::uint32_t from{};
+        std::uint32_t to{};
+        std::optional<std::uint64_t> weight;
+    };
+    std::vector<Edge> edges;
+    std::vector<std::vector<std::size_t>> in(count), out(count);
+    for (std::uint32_t block = 0; block < count; ++block) {
+        for (const auto& successor : successors(block)) {
+            const auto to = successor.value;
+            if (to >= count) continue;
+            const bool repeated = std::any_of(out[block].begin(), out[block].end(),
+                [&](std::size_t edge) { return edges[edge].to == to; });
+            if (repeated) continue;
+            out[block].push_back(edges.size());
+            in[to].push_back(edges.size());
+            edges.push_back({block, to, std::nullopt});
+        }
+    }
+    std::vector<std::optional<std::uint64_t>> counts(count);
+    for (std::size_t block = 0; block < count && block < known.size(); ++block) {
+        counts[block] = known[block];
+    }
+    const auto settle = [&](std::uint64_t total, const std::vector<std::size_t>& side,
+                            bool share) {
+        std::uint64_t used = 0;
+        std::vector<std::size_t> open;
+        for (const auto edge : side) {
+            if (edges[edge].weight) used += *edges[edge].weight;
+            else open.push_back(edge);
+        }
+        if (open.empty() || (open.size() > 1 && !share)) return false;
+        const auto left = total > used ? total - used : 0;
+        for (std::size_t index = 0; index < open.size(); ++index) {
+            edges[open[index]].weight =
+                left / open.size() + (index < left % open.size() ? 1 : 0);
+        }
+        return true;
+    };
+    const auto sum = [&](const std::vector<std::size_t>& side) -> std::optional<std::uint64_t> {
+        std::uint64_t total = 0;
+        for (const auto edge : side) {
+            if (!edges[edge].weight) return std::nullopt;
+            total += *edges[edge].weight;
+        }
+        return total;
+    };
+    for (bool share = false;;) {
+        bool changed = false;
+        for (std::uint32_t block = 0; block < count; ++block) {
+            if (!counts[block]) {
+                if (const auto incoming = in[block].empty() ? std::nullopt : sum(in[block])) {
+                    counts[block] = *incoming;
+                } else if (const auto outgoing =
+                               out[block].empty() ? std::nullopt : sum(out[block])) {
+                    counts[block] = *outgoing;
+                } else {
+                    continue;
+                }
+                changed = true;
+            }
+            changed = settle(*counts[block], out[block], share) || changed;
+            changed = settle(*counts[block], in[block], share) || changed;
+            if (changed && share) break;
+        }
+        if (changed) {
+            share = false;
+            continue;
+        }
+        if (share) break;
+        share = true;
+    }
+    std::vector<std::uint64_t> result(count);
+    for (std::size_t block = 0; block < count; ++block) result[block] = counts[block].value_or(0);
+    return result;
+}
+
 } // namespace cross

@@ -91,6 +91,7 @@ add_library(cross_common
     src/common/floating_bits.cpp
     src/common/floating_semantics.cpp
     src/common/options.cpp
+    src/common/sample_profile.cpp
     src/common/source.cpp
 )
 cross_component(cross_common)
@@ -223,6 +224,7 @@ add_library(cross_middle
     src/middle/mir_memory.cpp
     src/middle/mir_memory_vectorize.cpp
     src/middle/mir_pass.cpp
+    src/middle/mir_profile.cpp
     src/middle/mir_ranges.cpp
     src/middle/mir_transform.cpp
     src/middle/mir_wide.cpp
@@ -1330,6 +1332,13 @@ if(BUILD_TESTING)
     add_test(NAME cross_floating_semantics COMMAND $<TARGET_FILE:cross_floating_semantics_test>)
     set_tests_properties(cross_floating_semantics PROPERTIES
         LABELS "check.unit;arch.independent;feature.floating")
+
+    add_executable(cross_sample_profile_test test/common/sample_profile_test.cpp)
+    target_link_libraries(cross_sample_profile_test PRIVATE cross_common)
+    cross_component(cross_sample_profile_test)
+    add_test(NAME cross_sample_profile COMMAND $<TARGET_FILE:cross_sample_profile_test>)
+    set_tests_properties(cross_sample_profile PROPERTIES
+        LABELS "check.unit;arch.independent;feature.profile")
 
     add_test(NAME cross_semantic_runtime COMMAND "${CMAKE_COMMAND}"
         -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
@@ -3527,6 +3536,74 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/target/mips/shared_epilogue.cmake")
     set_tests_properties(cross_mips_shared_epilogue_codegen PROPERTIES
         LABELS "check.compile;arch.mips;backend.native;feature.frame;profile.o32;profile.n64;isa.vr4300;isa.r3000;endian.big;opt.O2;opt.Os")
+    # -fprofile-sample-use: a profile in which every lookup misses its memo
+    # keeps lookup's values in preserved registers, one in which misses are
+    # rare keeps them in volatile ones stored around its call. Results with
+    # each on o32 (both CPUs and byte orders) and n64, on x86-64 and AArch64
+    # with the first; the registers, line-table discriminators, and code
+    # unchanged by -g.
+    set(sample_profile_dir ${CMAKE_SOURCE_DIR}/test/target/mips)
+    foreach(sample_variant hot cold)
+        set(sample_flags "-O2;-fno-eval-calls;-fprofile-sample-use=${sample_profile_dir}/sample_profile_${sample_variant}.prof")
+        add_test(NAME cross_mips_sample_profile_${sample_variant}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${sample_profile_dir}/sample_profile.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-sample-profile-${sample_variant}
+                -DEXPECTED=P "-DCC_FLAGS=${sample_flags}"
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_mips_sample_profile_${sample_variant} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.profile;feature.register_allocation;profile.o32;isa.vr4300;isa.r3000;endian.big;endian.little;opt.O2"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        string(REPLACE ";" " " sample_extra "${sample_flags}")
+        add_test(NAME cross_mips_sample_profile_n64_${sample_variant}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${sample_profile_dir}/sample_profile.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_n64_entry_start.s
+                -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld
+                -DN64_ENDIAN=big "-DEXTRA_FLAGS=${sample_extra}"
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-sample-profile-n64-${sample_variant}
+                -P "${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake")
+        set_tests_properties(cross_mips_sample_profile_n64_${sample_variant} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.profile;feature.register_allocation;profile.n64;isa.mips64;endian.big;opt.O2"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
+    add_test(NAME cross_mips_sample_profile_codegen
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${sample_profile_dir}/sample_profile.x
+                -DHOT=${sample_profile_dir}/sample_profile_hot.prof
+                -DCOLD=${sample_profile_dir}/sample_profile_cold.prof
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-sample-profile
+                -P "${sample_profile_dir}/sample_profile.cmake")
+    set_tests_properties(cross_mips_sample_profile_codegen PROPERTIES
+        LABELS "check.compile;arch.mips;arch.x86_64;backend.native;feature.profile;feature.debug;feature.register_allocation;profile.o32;profile.n64;isa.vr4300;isa.mips64;endian.big;opt.O2")
+    add_test(NAME cross_runtime_sample_profile_x86_64
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                -DSOURCE=${sample_profile_dir}/sample_profile.x
+                -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-sample-profile-x86-64
+                -DENTRY=test_entry -DEXPECTED=0
+                "-DCC_FLAGS=-O2;-fno-eval-calls;-fprofile-sample-use=${sample_profile_dir}/sample_profile_hot.prof"
+                -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+    set_tests_properties(cross_runtime_sample_profile_x86_64 PROPERTIES
+        LABELS "check.runtime;arch.x86_64;backend.native;feature.profile;opt.O2")
+    add_test(NAME cross_runtime_sample_profile_aarch64
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DAS=$<TARGET_FILE:cross_as>
+                -DLD=$<TARGET_FILE:cross_ld>
+                -DSOURCE=${sample_profile_dir}/sample_profile.x
+                -DOPT_LEVEL=-O2
+                "-DFLAGS=-fno-eval-calls -fprofile-sample-use=${sample_profile_dir}/sample_profile_hot.prof"
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-sample-profile-aarch64
+                -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+    set_tests_properties(cross_runtime_sample_profile_aarch64 PROPERTIES
+        LABELS "check.runtime;arch.aarch64;backend.native;feature.profile;endian.little;opt.O2")
     # Values that cross a call on a cold path take volatile registers stored
     # around it under a speed goal; those across a call in a loop or two
     # calls on one path keep preserved registers. Results at each level and

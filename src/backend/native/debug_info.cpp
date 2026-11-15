@@ -126,27 +126,6 @@ struct Die {
 
 } // namespace
 
-SourceLocation written_location(SourceLocation location) {
-    for (unsigned depth = 0; location.valid() && depth < 64; ++depth) {
-        const auto* file = location.file;
-        if (const auto* expansion = file->expansion_at(location.offset);
-            expansion && expansion->invocation.valid()) {
-            location = expansion->invocation;
-            continue;
-        }
-        if (location.line != 0 && location.line <= file->line_origins.size() &&
-            file->line_origins[location.line - 1].valid())
-            return file->logical_location(location);
-        if (const auto* token = file->token_origin_at(location.offset);
-            token && token->span.valid() && token->span.file != file) {
-            location = token->span;
-            continue;
-        }
-        return location;
-    }
-    return location;
-}
-
 namespace {
 
 std::string assembly_string(std::string_view text) {
@@ -725,7 +704,7 @@ std::optional<DebugInfo::Position> DebugInfo::position(SourceLocation location) 
     const auto place = written_location(location);
     if (!place.valid() || place.line == 0) return std::nullopt;
     return Position{file_number(mapped_source_path(options_, place.file->path)),
-                    place.line, place.column};
+                    place.line, place.column, location.discriminator};
 }
 
 unsigned DebugInfo::file_number(const std::string& path) {
@@ -778,11 +757,15 @@ void DebugInfo::row(std::ostream& output, SourceLocation location,
     const auto current = position(location);
     if (!current || current == last_row_) return;
     // Copies of parameters into their homes stay in the prologue.
-    const bool parameter = std::find(parameters_.begin(), parameters_.end(),
-                                     *current) != parameters_.end();
+    const bool parameter = std::any_of(parameters_.begin(), parameters_.end(),
+        [&](const Position& place) {
+            return place.file == current->file && place.line == current->line &&
+                   place.column == current->column;
+        });
     output << ".loc " << current->file << ' ' << current->line << ' '
-           << current->column
-           << (prologue_end_ && !parameter ? " prologue_end\n" : "\n");
+           << current->column << (prologue_end_ && !parameter ? " prologue_end" : "");
+    if (current->discriminator != 0) output << " discriminator " << current->discriminator;
+    output << '\n';
     last_row_ = current;
     prologue_end_ = prologue_end_ && parameter;
     rows_ = true;

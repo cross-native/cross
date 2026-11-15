@@ -232,4 +232,25 @@ std::string quote_command_arg(std::string_view value) {
     return result;
 }
 
+SourceLocation written_location(SourceLocation location) {
+    for (unsigned depth = 0; location.valid() && depth < 64; ++depth) {
+        const auto* file = location.file;
+        if (const auto* expansion = file->expansion_at(location.offset);
+            expansion && expansion->invocation.valid()) {
+            location = expansion->invocation;
+            continue;
+        }
+        if (location.line != 0 && location.line <= file->line_origins.size() &&
+            file->line_origins[location.line - 1].valid())
+            return file->logical_location(location);
+        if (const auto* token = file->token_origin_at(location.offset);
+            token && token->span.valid() && token->span.file != file) {
+            location = token->span;
+            continue;
+        }
+        return location;
+    }
+    return location;
+}
+
 } // namespace cross

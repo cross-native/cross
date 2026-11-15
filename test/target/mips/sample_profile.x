@@ -1,0 +1,57 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// A memo whose values cross a call only when a lookup misses. The static
+// estimate takes misses for rare, as sample_profile_cold.prof does, so lookup
+// keeps its values in volatile registers stored around the call; under
+// sample_profile_hot.prof every lookup misses, so it keeps them in preserved
+// registers that it saves once. test_entry (test_main for AArch64) returns
+// zero when the results match values computed independently.
+
+global u32 fill_calls = 0u32;
+global u32 memo_key = 0xffffffffu32;
+global u32 memo_value = 0u32;
+
+// Another definition may replace a weak one, so calls of fill change every
+// register that the ABI does not preserve.
+[[noinline, runtime_only, weak]]
+global u32 fill(in u32 key, in u32 salt) {
+    fill_calls += 1u32;
+    return key * 2246822519u32 + salt;
+}
+
+[[noinline, runtime_only]]
+global u32 lookup(in u32 key, in u32 salt, in u32 weight) {
+    if (memo_key != key) {
+        memo_value = fill(key, salt);
+        memo_key = key;
+    }
+    return memo_value * weight + key + salt;
+}
+
+global i32 test_entry() {
+    u32 total = 0u32;
+    for (u32 k = 0u32; k < 8u32; ++k) total += lookup(k, 3u32, k + 1u32);
+    if (total != 0xe2bcdeb8u32 || fill_calls != 8u32) return 1;
+    if (lookup(7u32, 3u32, 2u32) != 0x52e51292u32 || fill_calls != 8u32) return 2;
+    if (one_way(11u32, 5u32, 9u32) != 0x40aa9c85u32 || fill_calls != 11u32) return 3;
+    if (one_way(12u32, 5u32, 9u32) != 0x0000003cu32 || fill_calls != 11u32) return 4;
+    return 0;
+}
+
+global i32 test_main() { return test_entry(); }
+
+// Values cross calls only where the low bits of `a` are 3. The static
+// estimate saves the registers that they take on that path only;
+// sample_profile_hot.prof, under which every run takes it, in the prologue.
+[[noinline, runtime_only]]
+global u32 one_way(in u32 a, in u32 b, in u32 c) {
+    u32 total = a + b;
+    if ((a & 7u32) == 3u32) {
+        const u32 x = fill(a, b);
+        const u32 y = fill(x ^ b, c);
+        const u32 z = fill(y + c, a);
+        total += x ^ y ^ z ^ b ^ c;
+    }
+    return total * 3u32 + c;
+}

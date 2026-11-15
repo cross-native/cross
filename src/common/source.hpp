@@ -30,6 +30,9 @@ struct SourceLocation {
     std::size_t offset{};
     unsigned line{1};
     unsigned column{1};
+    // Tells code of one block from that of other blocks that share its
+    // written line (DWARF's path discriminator); zero in the first.
+    unsigned discriminator{};
 
     [[nodiscard]] bool valid() const { return file != nullptr; }
 };
@@ -370,6 +373,11 @@ private:
     std::vector<std::unique_ptr<SourceFile>> files_;
     std::uint64_t next_expansion_{};
 };
+
+// Where `location` is written: a generated token at the outermost invocation
+// that produced it, preprocessed text at the file and line its line marker
+// names.
+[[nodiscard]] SourceLocation written_location(SourceLocation location);
 
 bool write_file(const std::filesystem::path& path, std::string_view text,
                 std::string& error);

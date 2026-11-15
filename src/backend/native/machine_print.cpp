@@ -477,6 +477,7 @@ private:
             out_ << " succs";
             for (const auto id : value.successors) out_ << ' ' << block_name(id);
         }
+        if (value.count) out_ << " count " << *value.count;
         if (!value.reachable) out_ << " unreachable";
         out_ << '\n';
         for (const auto& item : value.instructions) instruction(item, "  ");

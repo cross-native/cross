@@ -15,6 +15,7 @@
 #include "backend/native/stack_usage.hpp"
 #include "common/options.hpp"
 #include "common/relocation_addend.hpp"
+#include "common/sample_profile.hpp"
 #include "common/source.hpp"
 #include "frontend/lexer.hpp"
 #include "frontend/builtin_registry.hpp"
@@ -29,6 +30,7 @@
 #include "middle/codegen_module.hpp"
 #include "middle/data_ir.hpp"
 #include "middle/mir.hpp"
+#include "middle/mir_profile.hpp"
 #include "model/model.hpp"
 #include "target/backend.hpp"
 #include "target/target.hpp"
@@ -1550,6 +1552,12 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
 
     // The groups of one object share its line table.
     native::DebugFiles debug_files;
+    std::shared_ptr<const sample::Profile> sample_profile;
+    if (!options.profile_sample_use.empty()) {
+        auto profile = sample::read(options.profile_sample_use, diagnostics);
+        if (!profile) return 1;
+        sample_profile = std::make_shared<const sample::Profile>(std::move(*profile));
+    }
     // Lowers one analyzed group to target assembly: its module directives
     // and its code and data.
     const auto generate = [&](CompilationGroup& group, std::string& header,
@@ -1580,6 +1588,11 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
                 return backend->call_transport(hir_module, *subtarget, group_options, callee);
             });
         if (!mir::verify(managed_mir, hir_module, diagnostics)) return false;
+        // Line tables and sample profiles tell blocks on one line apart by
+        // the discriminators of the optimized MIR.
+        managed_mir.sample_profile = sample_profile;
+        if ((group_options.debug_info && group_options.debug_info->lines) || sample_profile)
+            mir::assign_discriminators(managed_mir);
         if (options.verbose) {
             std::cerr << "cc: validating target ABI plans and managed legality\n";
         }

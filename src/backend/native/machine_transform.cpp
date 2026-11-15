@@ -697,12 +697,50 @@ std::vector<unsigned> loop_depths(const machine::Function& function) {
     return depths;
 }
 
+namespace {
+
+// The profile counts of a function's blocks scaled to `entry` at the entry
+// block, or nothing when it has none or its entry never ran.
+std::optional<std::vector<std::uint64_t>> profile_frequencies(
+    const machine::Function& function, std::uint64_t entry) {
+    const auto count = function.blocks.size();
+    std::vector<std::optional<std::uint64_t>> known(count);
+    bool any = false;
+    for (std::uint32_t block = 0; block < count; ++block) {
+        if (function.blocks[block].id.value != block) return std::nullopt;
+        known[block] = function.blocks[block].count;
+        any = any || known[block].has_value();
+    }
+    if (!any) return std::nullopt;
+    const auto counts = infer_block_counts(
+        count,
+        [&](std::uint32_t block) -> const std::vector<machine::BlockId>& {
+            return function.blocks[block].successors;
+        },
+        known);
+    const auto runs = counts[function.entry.value];
+    if (runs == 0) return std::nullopt;
+    std::vector<std::uint64_t> result(count);
+    for (std::uint32_t block = 0; block < count; ++block) {
+        // The product stays below 2^64 for counts below 2^40 and an entry
+        // weight below 2^24.
+        const auto scaled = counts[block] >= (std::uint64_t{1} << 40)
+            ? counts[block] / runs * entry
+            : counts[block] * entry / runs;
+        result[block] = std::max<std::uint64_t>(1, scaled);
+    }
+    return result;
+}
+
+} // namespace
+
 std::vector<std::uint64_t> estimated_block_frequencies(
     const machine::Function& function, std::uint64_t entry,
     unsigned iterations) {
     const auto count = function.blocks.size();
     std::vector<std::uint64_t> result(count, 1);
     if (function.entry.value >= count) return result;
+    if (auto profiled = profile_frequencies(function, entry)) return std::move(*profiled);
     for (std::uint32_t block = 0; block < count; ++block) {
         if (function.blocks[block].id.value != block) {
             const auto depths = loop_depths(function);

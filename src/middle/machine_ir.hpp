@@ -437,6 +437,8 @@ struct Block {
     std::vector<BlockId> successors;
     // With -g, the MIR blocks whose selected code the block holds.
     std::vector<mir::BlockId> origins;
+    // How often the block ran, from a sample profile (-fprofile-sample-use).
+    std::optional<std::uint64_t> count;
     bool reachable{};
 };
 

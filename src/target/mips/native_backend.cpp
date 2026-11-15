@@ -16,6 +16,7 @@
 #include "common/control_flow.hpp"
 #include "model/model.hpp"
 #include "middle/mir_analysis.hpp"
+#include "middle/mir_profile.hpp"
 #include "middle/mir_transform.hpp"
 #include "middle/shrink_wrap.hpp"
 #include "target/abi_lowering.hpp"
@@ -4263,6 +4264,7 @@ private:
 
     void lower_blocks(const mir::ManagedFunction& source) {
         const mir::AccessAnalysis accesses(source, hir_, subtarget_.target());
+        const auto counts = mir::sample_block_counts(managed_, source, hir_);
         for (const auto& block : source.blocks) {
             block_cells_.clear();
             machine::Block target;
@@ -4270,6 +4272,7 @@ private:
             target.location = block.location;
             target.label = "mir.bb." + std::to_string(block.id.value);
             target.reachable = true;
+            if (block.id.value < counts.size()) target.count = counts[block.id.value];
             for (const auto predecessor : block.predecessors) {
                 target.predecessors.push_back({predecessor.value});
             }
@@ -29698,18 +29701,20 @@ bool lower_register_record_arguments(mir::ManagedFunction& function, hir::Module
 namespace {
 
 // A call of a function with the number of its integer and pointer values
-// that live across the call, and how often the call runs relative to the
-// function: eight times in a block of a CFG cycle, once otherwise or under a
-// size goal. Constants and addresses are left out, since the caller remakes
-// them after the call.
+// that live across the call, and how often the call runs: as often as its
+// block in the function's sample profile, or, without one, relative to the
+// function: eight times in a block of a CFG cycle, once otherwise. Under a
+// size goal every call counts once. Constants and addresses are left out,
+// since the caller remakes them after the call.
 struct CallLiveness {
     mir::ValueId call;
     std::optional<hir::FunctionId> callee;
     unsigned live{};
-    unsigned frequency{1};
+    std::uint64_t frequency{1};
 };
 
-std::vector<CallLiveness> call_liveness(const hir::Module& module,
+std::vector<CallLiveness> call_liveness(const mir::ManagedModule& managed,
+                                        const hir::Module& module,
                                         const mir::ManagedFunction& function,
                                         bool size_goal) {
     const auto values = function.values.size();
@@ -29834,6 +29839,8 @@ std::vector<CallLiveness> call_liveness(const hir::Module& module,
         if (number[block] < 0) connect(block);
     }
 
+    const auto counts = size_goal ? std::vector<std::uint64_t>{}
+                                  : mir::sample_block_counts(managed, function, module);
     std::vector<CallLiveness> result;
     for (std::size_t index = 0; index < blocks; ++index) {
         const auto& block = function.blocks[index];
@@ -29845,8 +29852,9 @@ std::vector<CallLiveness> call_liveness(const hir::Module& module,
             if (value.kind == mir::ValueKind::Call) {
                 unsigned count = 0;
                 for (const auto word : live) count += static_cast<unsigned>(std::popcount(word));
-                result.push_back({*id, value.callee, count,
-                                  size_goal || !looped[index] ? 1U : 8U});
+                const std::uint64_t frequency = index < counts.size() ? counts[index]
+                    : size_goal || !looped[index] ? 1U : 8U;
+                result.push_back({*id, value.callee, count, frequency});
             }
             read(value, live);
         }
@@ -29966,7 +29974,7 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
     std::vector<std::vector<CallLiveness>> calls_of(count);
     std::vector<std::vector<CallLiveness>> sites_of(count);
     for (std::size_t index = 0; index < count; ++index) {
-        calls_of[index] = call_liveness(module, managed.functions[index], size_goal);
+        calls_of[index] = call_liveness(managed, module, managed.functions[index], size_goal);
         for (const auto& call : calls_of[index]) {
             if (!call.callee) continue;
             const auto found = indices.find(call.callee->value);
