@@ -856,6 +856,9 @@ std::span<const OptionDefinition> common_option_definitions() {
         {"f.shrink-wrap", {}, OptionValueKind::Boolean, false, {}, 0, 0,
          OptionCategory::Optimization, true, OptionImplementation::Implemented,
          "set up the frame and callee saves only on paths that need them"},
+        {"f.shrink-wrap-separate", {}, OptionValueKind::Boolean, false, {}, 0, 0,
+         OptionCategory::Optimization, true, OptionImplementation::Implemented,
+         "save each preserved register only around the code that needs it"},
         {"f.unwind-model", {}, OptionValueKind::Enumeration, std::string("none"),
          {"none", "platform"}, 0, 0, OptionCategory::Semantic, false,
          OptionImplementation::Implemented, "select whether frame unwinding is observable"},
@@ -1312,6 +1315,8 @@ bool resolve_registered_options(
         resolved_bool(options, "f.asynchronous-unwind-tables");
     options.elide_noreturn_saves = resolved_bool(options, "f.elide-noreturn-saves");
     options.shrink_wrap = resolved_bool(options, "f.shrink-wrap");
+    options.shrink_wrap_separate =
+        options.shrink_wrap && resolved_bool(options, "f.shrink-wrap-separate");
     options.unwind_model = resolved_text(options, "f.unwind-model") == "platform"
         ? UnwindModel::Platform : UnwindModel::None;
     const auto code_model = resolved_text(options, "m.cmodel", "small");

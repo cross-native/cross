@@ -10,8 +10,10 @@
 
 #include "middle/machine_ir.hpp"
 
+#include <cstdint>
 #include <functional>
 #include <optional>
+#include <string>
 #include <vector>
 
 namespace cross::machine {
@@ -47,6 +49,52 @@ using InstructionPredicate = std::function<bool(const Instruction&)>;
 // without shrink-wrapping, otherwise the blocks reachable from the prologue
 // block and those unreachable from the entry.
 [[nodiscard]] std::vector<bool> framed_blocks(const Function& function);
+
+// Separate shrink-wrapping (GCC's -fshrink-wrap-separate): a preserved
+// register that the frame program saves and restores (a component) is saved
+// instead on entry to the head of each region of blocks that needs it and
+// restored before the terminator of each block that leaves the region, when
+// the estimated frequencies of those blocks add up to less than the
+// prologue's and its exits'. A block needs a component when an instruction
+// in it reads or writes what the component keeps, directly or through an
+// assignment, a call in it changes that (a clobber, or a preserved view
+// narrower than the save) or keeps a value there across it, or a value
+// lives there into or out of the block. A region has one head, which every edge into it enters,
+// lies in the framed blocks, and is left only through blocks whose
+// successors all lie outside it and whose return, branch, or conditional
+// branch reads no covered register; a block that traps or never returns may
+// end it, a tail call may not.
+struct ComponentRules {
+    // Whether the frame program's save of a register may move into blocks.
+    std::function<bool(PhysicalRegisterId)> separable;
+    // The references that reach what the save of a register keeps
+    // (FrameComponent::covers), the register itself included.
+    std::function<std::vector<Register>(PhysicalRegisterId)> covers;
+    // PHIs, which stay first in their blocks.
+    InstructionPredicate is_phi;
+    // The frequencies count instructions instead (a size goal), and the
+    // program's epilogue, which the returns share, restores once.
+    bool size{};
+};
+
+// Moves components out of the frame program into the blocks that need them
+// where the frequencies (by block ID) favor it, and records them in
+// FrameInfo::components. Returns whether the function changed.
+bool wrap_components_separately(Function& function,
+                                const std::vector<std::uint64_t>& frequency,
+                                const ComponentRules& rules);
+
+// For each block, by ID, the indices in FrameInfo::components of the
+// components saved on entry to it; empty for unreachable blocks.
+[[nodiscard]] std::vector<std::vector<std::size_t>> component_entry_states(
+    const Function& function);
+
+// Empty when the frame instructions inside blocks save and restore exactly
+// the function's components: on every path each is saved before anything
+// reads or changes a register it covers, restored only where no value lives
+// in them, never saved or restored twice in a row, and restored before every
+// return and tail call; otherwise a description of the first violation.
+[[nodiscard]] std::string invalid_components(const Function& function);
 
 // Before allocation: when the entry block makes no call and ends in a
 // conditional branch, a parameter that lives across a call below one of its

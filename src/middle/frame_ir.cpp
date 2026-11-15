@@ -276,7 +276,12 @@ bool verify_frame_program(const Function& function, Diagnostics& diagnostics) {
         fail("machine frame prologue does not establish its declared body stack state");
     }
     for (const auto reg : function.callee_saved_registers) {
-        if (!saved.contains(reg.value)) {
+        // A separately wrapped register is saved inside blocks instead.
+        if (!saved.contains(reg.value) &&
+            std::none_of(function.frame.components.begin(), function.frame.components.end(),
+                         [&](const FrameComponent& component) {
+                             return component.saved.id == reg.value;
+                         })) {
             fail("machine frame program omits a required incoming register save");
         }
     }

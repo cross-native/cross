@@ -16117,6 +16117,7 @@ public:
             if (can_shrink_wrap(function)) {
                 function.frame.prologue_block = machine::place_prologue(
                     function, machine::frame_blocks(function, phi_instruction));
+                if (options_.shrink_wrap_separate) wrap_components(function);
             }
         }
         active_signature_.reset();
@@ -19174,6 +19175,53 @@ private:
         function.frame.program = std::move(program);
     }
 
+    // Saves of preserved registers that blocks need on some paths only move
+    // into those blocks (separate shrink-wrapping), priced by the blocks'
+    // estimated frequencies or, under a size goal, by their instructions.
+    // The frame pointer's and return address's saves and $gp's stay in the
+    // program; one doubleword save of an even FPR covers its odd half.
+    void wrap_components(machine::Function& function) {
+        const bool size = options_.optimize_for == OptimizationGoal::Size ||
+            options_.optimize_for == OptimizationGoal::MinimumSize;
+        const auto frequency = size
+            ? std::vector<std::uint64_t>(function.blocks.size(), 1U)
+            : native::estimated_block_frequencies(function, 64U, 8U);
+        const bool pairs = subtarget_.has_feature(Feature::Mips2) &&
+            !subtarget_.has_feature(Feature::Fp64) &&
+            !subtarget_.has_feature(Feature::SingleFloat);
+        machine::ComponentRules rules;
+        rules.separable = [&](machine::PhysicalRegisterId reg) {
+            return reg.value != 28 && reg.value != 29 && reg.value != 31 &&
+                !(reg.value == 30 && function.frame.has_frame_pointer) &&
+                !(function.frame.cfa_anchor_register &&
+                  function.frame.cfa_anchor_register->value == reg.value) &&
+                std::find(function.callee_saved_registers.begin(),
+                          function.callee_saved_registers.end(), reg) !=
+                    function.callee_saved_registers.end();
+        };
+        rules.covers = [&](machine::PhysicalRegisterId reg) {
+            const auto any = [](std::uint32_t id) {
+                return machine::Register::physical_register({id}, {1});
+            };
+            std::vector<machine::Register> result{any(reg.value)};
+            if (reg.value < fpr_physical_base) return result;
+            const bool odd = (reg.value - fpr_physical_base) % 2U != 0;
+            if (pairs && !odd) {
+                // One doubleword save keeps both halves of the pair.
+                result.push_back(any(reg.value + 1U));
+            } else if (odd && !subtarget_.has_feature(Feature::Fp64) &&
+                       !subtarget_.has_feature(Feature::SingleFloat)) {
+                // A doubleword in the even register below reaches this one.
+                result.push_back(machine::Register::physical_register(
+                    {reg.value - 1U}, {33}));
+            }
+            return result;
+        };
+        rules.is_phi = phi_instruction;
+        rules.size = size;
+        (void)machine::wrap_components_separately(function, frequency, rules);
+    }
+
     // Shrink-wrapping moves only the fixed frame program. Entry work that
     // uses the frame (incoming homes and stack pieces, output pointers,
     // indirect or stack results) keeps it at function entry, as do externally
@@ -19227,9 +19275,19 @@ private:
     // or, once its prologue has run, the body state.
     void cfi_enter_block(const machine::Function& function, machine::BlockId id) {
         if (!cfi_ || !function.frame.program) return;
-        frame_cfi().transition(output_, cfi_state_,
-                               framed_[id.value] && function.frame.prologue_block != id
-                                   ? cfi_body_ : frame_cfi().entry());
+        if (!framed_[id.value] || function.frame.prologue_block == id) {
+            frame_cfi().transition(output_, cfi_state_, frame_cfi().entry());
+            return;
+        }
+        // The body's state with the separately wrapped registers saved on
+        // the way here.
+        auto state = cfi_body_;
+        if (id.value < component_entry_saves_.size()) {
+            for (const auto& save : component_entry_saves_[id.value]) {
+                state = frame_cfi().after(state, save);
+            }
+        }
+        frame_cfi().transition(output_, cfi_state_, state);
     }
 
     // Reloads a late frame's registers before its final stack release. The
@@ -25717,6 +25775,9 @@ private:
     // code being emitted does.
     std::vector<bool> framed_;
     bool frame_active_{true};
+    // The separately wrapped registers' saves in effect on entry to each
+    // block, by block ID.
+    std::vector<std::vector<machine::FrameEffect>> component_entry_saves_;
     SourceLocation function_location_;
     bool frame_pointer_active_{};
     bool saves_fp_{};
@@ -27011,6 +27072,11 @@ void AssemblyEmitter::emit_phi_edge_copies(
 
 void AssemblyEmitter::emit_target(const machine::Function& function,
                                   const machine::Instruction& value) {
+    // A separately wrapped register's save or restore.
+    if (value.frame_effect) {
+        emit_frame_instruction(value);
+        return;
+    }
     if (value.defs.size() == 1 && formed_value(function, value.defs.front())) return;
     const auto opcode = decode_opcode(value.opcode);
     if (opcode == Opcode::UnalignedLoadSigned ||
@@ -28902,6 +28968,31 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
         }
     }
     framed_ = machine::framed_blocks(function);
+    component_entry_saves_.assign(function.blocks.size(), {});
+    if (!function.frame.components.empty()) {
+        std::vector<machine::FrameEffect> saves(function.frame.components.size());
+        for (const auto& block : function.blocks) {
+            for (const auto& instruction : block.instructions) {
+                if (!instruction.frame_effect ||
+                    instruction.frame_effect->operation != machine::FrameOperation::Save) {
+                    continue;
+                }
+                for (std::size_t index = 0; index < saves.size(); ++index) {
+                    if (instruction.frame_effect->transfers.front().reg ==
+                        function.frame.components[index].saved) {
+                        saves[index] = *instruction.frame_effect;
+                    }
+                }
+            }
+        }
+        const auto states = machine::component_entry_states(function);
+        for (std::size_t block = 0; block < states.size() && block < function.blocks.size();
+             ++block) {
+            for (const auto index : states[block]) {
+                component_entry_saves_[block].push_back(saves[index]);
+            }
+        }
+    }
     stored_homes_ = stored_homes(function);
     stack_usage_ = {frame_size_, has_dynamic_stack(function)};
     function_location_ = function.location;

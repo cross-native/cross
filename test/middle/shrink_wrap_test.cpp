@@ -3,7 +3,10 @@
 
 #include "middle/shrink_wrap.hpp"
 
+#include <cstdint>
 #include <initializer_list>
+#include <optional>
+#include <string>
 #include <iostream>
 #include <sstream>
 #include <string_view>
@@ -123,6 +126,82 @@ bool placed(const Function& function,
     const auto block =
         place_prologue(function, blocks(function.blocks.size(), needs));
     return expected ? block && block->value == *expected : !block;
+}
+
+constexpr TargetOpcodeId save_opcode{4};
+constexpr TargetOpcodeId restore_opcode{5};
+const Register stack_pointer = Register::physical_register({29}, i64);
+const Register preserved = Register::physical_register({16}, i64);
+
+// A frame program that saves and restores `preserved` in its slot.
+void save_preserved(Function& function) {
+    StackSlot slot;
+    slot.id = {static_cast<std::uint32_t>(function.stack_slots.size())};
+    slot.kind = StackSlotKind::CalleeSave;
+    slot.size = 8;
+    slot.alignment = 8;
+    slot.frame_offset = 8;
+    slot.saved_register = preserved;
+    function.stack_slots.push_back(slot);
+    function.callee_saved_registers.push_back({preserved.id});
+    FrameProgram program;
+    program.stack_pointer = stack_pointer;
+    program.stack_size = 16;
+    FrameEffect save;
+    save.operation = FrameOperation::Save;
+    save.base = stack_pointer;
+    save.transfers = {{preserved, 8, slot.id}};
+    program.prologue.push_back(frame_instruction(save_opcode, save, {}));
+    auto restore = save;
+    restore.operation = FrameOperation::Restore;
+    program.epilogue.push_back(frame_instruction(restore_opcode, restore, {}));
+    function.frame.program = std::move(program);
+}
+
+// A call in `block` that changes `preserved`.
+void clobbering_call(Function& function, std::uint32_t block) {
+    call(function, block);
+    function.blocks[block].instructions.back().clobbers = {preserved};
+}
+
+ComponentRules rules() {
+    ComponentRules result;
+    result.separable = [](PhysicalRegisterId reg) { return reg.value == preserved.id; };
+    result.covers = [](PhysicalRegisterId reg) {
+        return std::vector{Register::physical_register(reg, {1})};
+    };
+    result.is_phi = is_phi;
+    return result;
+}
+
+bool transfers(const Instruction& instruction, FrameOperation operation) {
+    return instruction.frame_effect && instruction.frame_effect->operation == operation &&
+        instruction.frame_effect->transfers.size() == 1 &&
+        instruction.frame_effect->transfers.front().reg == preserved;
+}
+
+// A component placement that verification rejects with `message`.
+bool invalid(Function function, std::string_view message) {
+    function.frame.components = {FrameComponent{preserved, rules().covers({preserved.id})}};
+    function.frame.program->prologue.clear();
+    function.frame.program->epilogue.clear();
+    return invalid_components(function).find(message) != std::string::npos;
+}
+
+Instruction transfer_instruction(FrameOperation operation) {
+    FrameEffect effect;
+    effect.operation = operation;
+    effect.base = stack_pointer;
+    effect.transfers = {{preserved, 8, StackSlotId{0}}};
+    return frame_instruction(operation == FrameOperation::Save ? save_opcode : restore_opcode,
+                             effect, {});
+}
+
+void insert(Function& function, std::uint32_t block, std::size_t position,
+            FrameOperation operation) {
+    auto& instructions = function.blocks[block].instructions;
+    instructions.insert(instructions.begin() + static_cast<std::ptrdiff_t>(position),
+                        transfer_instruction(operation));
 }
 
 } // namespace
@@ -290,6 +369,102 @@ int main() {
         terminate(function);
         ok = expect(!split_entry_parameters(function, is_parameter, is_phi),
                     "a parameter used in a join was split") && ok;
+    }
+
+    // A call that changes the preserved register only on a cold path:
+    // 0 -> {1, 2}; 1 calls -> 2; 2 returns.
+    {
+        auto function = graph({{1, 2}, {2}, {}});
+        clobbering_call(function, 1);
+        terminate(function);
+        save_preserved(function);
+        const std::vector<std::uint64_t> frequency{64, 8, 64};
+        ok = expect(wrap_components_separately(function, frequency, rules()),
+                    "a register needed on a cold path stayed in the prologue") && ok;
+        const auto& cold = function.blocks[1].instructions;
+        ok = expect(function.frame.components.size() == 1 &&
+                        function.frame.program->prologue.empty() &&
+                        function.frame.program->epilogue.empty() &&
+                        cold.size() == 4 && transfers(cold[0], FrameOperation::Save) &&
+                        transfers(cold[2], FrameOperation::Restore) &&
+                        function.blocks[0].instructions.size() == 1 &&
+                        function.blocks[2].instructions.size() == 1,
+                    "the cold path does not save and restore around its call") && ok;
+        ok = expect(invalid_components(function).empty(),
+                    "verification rejects a valid separate placement") && ok;
+        ok = expect(component_entry_states(function) ==
+                        std::vector<std::vector<std::size_t>>{{}, {}, {}},
+                    "no block should start with the register saved") && ok;
+    }
+    // The same call in a hot loop keeps the save in the prologue:
+    // 0 -> 1; 1 -> {2, 3}; 2 calls -> 1; 3 returns.
+    {
+        auto function = graph({{1}, {2, 3}, {1}, {}});
+        clobbering_call(function, 2);
+        terminate(function);
+        save_preserved(function);
+        const std::vector<std::uint64_t> frequency{64, 512, 448, 64};
+        ok = expect(!wrap_components_separately(function, frequency, rules()) &&
+                        function.frame.components.empty() &&
+                        function.frame.program->prologue.size() == 1,
+                    "a register needed in a hot loop left the prologue") && ok;
+    }
+    // A value that lives from the cold path into the join keeps the whole
+    // function as its region: 0 -> {1, 2}; 1 writes -> 2; 2 reads, returns.
+    {
+        auto function = graph({{1, 2}, {2}, {}});
+        Instruction write;
+        write.opcode = add_opcode;
+        write.defs = {preserved};
+        function.blocks[1].instructions.push_back(write);
+        use(function, 2, preserved);
+        terminate(function);
+        save_preserved(function);
+        const std::vector<std::uint64_t> frequency{64, 8, 64};
+        ok = expect(!wrap_components_separately(function, frequency, rules()),
+                    "a register live into a join was wrapped separately") && ok;
+    }
+    // Verification of hand-placed saves and restores.
+    {
+        auto base = graph({{1, 2}, {2}, {}});
+        clobbering_call(base, 1);
+        terminate(base);
+        save_preserved(base);
+        auto outside = base;
+        ok = expect(invalid(outside, "outside the blocks that save it"),
+                    "a call that changes an unsaved register was accepted") && ok;
+        auto unrestored = base;
+        insert(unrestored, 1, 0, FrameOperation::Save);
+        ok = expect(invalid(unrestored, "paths disagree"),
+                    "a save on one path that reaches a join was accepted") && ok;
+        auto twice = base;
+        insert(twice, 0, 0, FrameOperation::Save);
+        insert(twice, 1, 0, FrameOperation::Save);
+        ok = expect(invalid(twice, "saved twice"), "a second save was accepted") && ok;
+        auto returning = base;
+        insert(returning, 0, 0, FrameOperation::Save);
+        ok = expect(invalid(returning, "unrestored"),
+                    "a return with the register saved was accepted") && ok;
+        auto live = graph({{1, 2}, {2}, {}});
+        Instruction write;
+        write.opcode = add_opcode;
+        write.defs = {preserved};
+        live.blocks[1].instructions.push_back(write);
+        use(live, 2, preserved);
+        terminate(live);
+        save_preserved(live);
+        insert(live, 1, 0, FrameOperation::Save);
+        insert(live, 1, 2, FrameOperation::Restore);
+        ok = expect(invalid(live, "while a value lives in it"),
+                    "a restore before a later read was accepted") && ok;
+        auto valid = base;
+        insert(valid, 1, 0, FrameOperation::Save);
+        insert(valid, 1, 2, FrameOperation::Restore);
+        valid.frame.components = {FrameComponent{preserved, rules().covers({preserved.id})}};
+        valid.frame.program->prologue.clear();
+        valid.frame.program->epilogue.clear();
+        ok = expect(invalid_components(valid).empty(),
+                    "a valid hand placement was rejected") && ok;
     }
     return ok ? 0 : 1;
 }

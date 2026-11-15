@@ -63,6 +63,7 @@ optimization "O0" {
     f.omit-frame-pointer = false;
     f.elide-noreturn-saves = false;
     f.shrink-wrap = false;
+    f.shrink-wrap-separate = false;
     f.align-loops = false;
     f.ipa-ra = false;
     f.ipa-pure-const = false;
@@ -109,6 +110,7 @@ optimization "O1" {
     f.inline-large-function = 1024;
     f.elide-noreturn-saves = true;
     f.shrink-wrap = true;
+    f.shrink-wrap-separate = true;
     f.align-loops = true;
     f.move-loop-invariants = true;
     f.ipa-modref = true;

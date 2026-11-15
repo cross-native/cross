@@ -3438,6 +3438,62 @@ if(BUILD_TESTING)
                 SKIP_REGULAR_EXPRESSION "skipping MIPS")
         endforeach()
     endforeach()
+    # Preserved registers that only some paths, loops, exits, floating
+    # values, or a private function's callers need, saved where they are
+    # needed (-fshrink-wrap-separate): results and canaries in every
+    # preserved register on o32 (VR4300 in both byte orders and R3000) and
+    # n64 at -O1, -O2, and -Os, and without the option at -O2; and where
+    # the saves go.
+    foreach(separate_level O1 O2 Os no)
+        if(separate_level STREQUAL "no")
+            set(separate_flags "-O2;-fno-eval-calls;-fno-shrink-wrap-separate")
+            set(separate_label O2)
+        else()
+            set(separate_flags "-${separate_level};-fno-eval-calls")
+            set(separate_label ${separate_level})
+        endif()
+        foreach(separate_case "vr4300|b|big" "vr4300|l|little" "r3000|b|big")
+            string(REPLACE "|" ";" separate_fields "${separate_case}")
+            list(GET separate_fields 0 separate_cpu)
+            list(GET separate_fields 1 separate_endian)
+            list(GET separate_fields 2 separate_order)
+            set(name cross_mips_separate_saves_${separate_cpu}_${separate_endian}_${separate_level})
+            add_test(NAME ${name}
+                COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc>
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/separate_saves.x
+                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/target/mips/separate_start.s
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-separate-saves-${separate_cpu}-${separate_endian}-${separate_level}
+                    -DMIPS_CPUS=${separate_cpu} -DMIPS_ENDIANS=${separate_endian}
+                    -DMIPS_SINGLE_CASE=ON -DEXPECTED=P "-DCC_FLAGS=${separate_flags}"
+                    -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+            set_tests_properties(${name} PROPERTIES
+                LABELS "check.runtime;arch.mips;backend.native;feature.frame;feature.register_allocation;profile.o32;isa.${separate_cpu};endian.${separate_order};opt.${separate_label}"
+                SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        endforeach()
+        string(REPLACE ";" " " separate_extra "${separate_flags}")
+        add_test(NAME cross_mips_separate_saves_n64_${separate_level}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/separate_saves.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/target/mips/separate_n64_start.s
+                -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld
+                -DN64_ENDIAN=big
+                "-DEXTRA_FLAGS=${separate_extra}"
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-separate-saves-n64-${separate_level}
+                -P "${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake")
+        set_tests_properties(cross_mips_separate_saves_n64_${separate_level} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.frame;feature.register_allocation;profile.n64;isa.mips64;endian.big;opt.${separate_label}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
+    add_test(NAME cross_mips_separate_saves_codegen
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/separate_saves.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-separate-saves
+                -P "${CMAKE_SOURCE_DIR}/test/target/mips/separate_saves.cmake")
+    set_tests_properties(cross_mips_separate_saves_codegen PROPERTIES
+        LABELS "check.compile;arch.mips;backend.native;feature.frame;profile.o32;profile.n64;isa.vr4300;isa.r3000;isa.mips64;endian.big;opt.O2")
     # Values that cross the calls of a loop and one call that changes every
     # s-register keep preserved registers split around that call only:
     # results at each level and the loop's reloads at -O2.

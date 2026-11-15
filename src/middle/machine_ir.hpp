@@ -393,6 +393,18 @@ struct FrameProgram {
     std::vector<Instruction> epilogue;
 };
 
+// A preserved register that frame instructions inside blocks save and
+// restore instead of the frame program (separate shrink-wrapping): the
+// register as its save transfers it, and the references that reach what
+// that save keeps, each a register and the narrowest width that reaches
+// it, such as both halves of a pair under one doubleword save, or a
+// doubleword in an even register, which reaches an odd one saved alone.
+struct FrameComponent {
+    Register saved;
+    std::vector<Register> covers;
+    friend bool operator==(const FrameComponent&, const FrameComponent&) = default;
+};
+
 struct FrameInfo {
     std::uint32_t stack_alignment{1};
     std::uint32_t local_size{};
@@ -405,6 +417,8 @@ struct FrameInfo {
     // Shrink-wrapped frames run the prologue on entry to this block instead
     // of at function entry; only exits reachable from it run the epilogue.
     std::optional<BlockId> prologue_block;
+    // Registers saved and restored inside blocks instead of by the program.
+    std::vector<FrameComponent> components;
     bool has_frame_pointer{};
     bool dynamic_stack{};
     bool elide_incoming_saves{};

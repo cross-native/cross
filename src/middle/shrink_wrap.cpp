@@ -234,6 +234,663 @@ std::vector<bool> framed_blocks(const Function& function) {
 
 namespace {
 
+// The physical register a reference names, directly or through its
+// assignment.
+std::optional<std::uint32_t> storage(const Function& function,
+                                     const Register& reg) {
+    if (reg.kind == RegisterKind::Physical) return reg.id;
+    if (reg.kind == RegisterKind::Virtual &&
+        reg.id < function.virtual_register_assignments.size()) {
+        if (const auto& color = function.virtual_register_assignments[reg.id]) {
+            return color->value;
+        }
+    }
+    return std::nullopt;
+}
+
+// Whether a reference of `bits` to `physical` reaches what the component
+// keeps.
+bool covers(const FrameComponent& component,
+            std::optional<std::uint32_t> physical, unsigned bits) {
+    return physical &&
+        std::any_of(component.covers.begin(), component.covers.end(),
+                    [&](const Register& cover) {
+                        return cover.id == *physical && bits >= cover.mode.bits;
+                    });
+}
+
+// The save or restore of `component` alone.
+bool transfers(const Instruction& instruction, const FrameComponent& component,
+               FrameOperation operation) {
+    return instruction.frame_effect &&
+        instruction.frame_effect->operation == operation &&
+        instruction.frame_effect->transfers.size() == 1 &&
+        instruction.frame_effect->transfers.front().reg == component.saved;
+}
+
+// How an instruction other than the component's own saves and restores
+// touches its registers: reads one, writes one (a definition or a
+// clobber), or changes one, a write or a call's preserved view narrower
+// than the save.
+struct Touch {
+    bool reads{};
+    bool writes{};
+    bool changes{};
+};
+
+Touch touch(const Function& function, const Instruction& instruction,
+            const FrameComponent& component) {
+    Touch result;
+    const auto names = [&](const Register& reg) {
+        return covers(component, storage(function, reg), reg.mode.bits);
+    };
+    for (const auto& use : instruction.uses) result.reads = result.reads || names(use);
+    // A value that lives across a call stays in its register up to the call
+    // and from it on, or is stored and reloaded around it.
+    for (const auto& live : instruction.live_across_call) {
+        result.reads = result.reads || names(live);
+    }
+    for (const auto& operand : instruction.operands) {
+        if (const auto* reg = std::get_if<RegisterOperand>(&operand)) {
+            result.reads = result.reads || names(reg->value);
+        }
+    }
+    for (const auto& definition : instruction.defs) {
+        result.writes = result.writes || names(definition);
+    }
+    for (const auto& clobber : instruction.clobbers) {
+        result.writes = result.writes || names(clobber);
+    }
+    result.changes = result.writes;
+    for (const auto& view : instruction.call_preserved_views) {
+        if (names(view) && view.mode.bits < component.saved.mode.bits) {
+            result.changes = true;
+        }
+    }
+    return result;
+}
+
+bool own_transfer(const Instruction& instruction,
+                  const FrameComponent& component) {
+    return transfers(instruction, component, FrameOperation::Save) ||
+        transfers(instruction, component, FrameOperation::Restore);
+}
+
+// Whether a value lives in the component's registers before instruction
+// `stop` of `block`, given whether one lives there after the block.
+bool live_before(const Function& function, const Block& block,
+                 const FrameComponent& component, bool live, std::size_t stop) {
+    for (auto index = block.instructions.size(); index-- > stop;) {
+        const auto& instruction = block.instructions[index];
+        if (own_transfer(instruction, component)) continue;
+        const auto effect = touch(function, instruction, component);
+        if (effect.writes) live = false;
+        if (effect.reads) live = true;
+    }
+    return live;
+}
+
+// Whether a value lives in the component's registers at the end of each
+// block, by position. A PHI reads and writes at the head of its block.
+std::vector<bool> live_out(const Function& function,
+                           const FrameComponent& component) {
+    const auto count = function.blocks.size();
+    std::vector<bool> in(count), out(count);
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (auto block = count; block-- > 0;) {
+            bool after = false;
+            for (const auto successor : function.blocks[block].successors) {
+                after = after || (successor.value < count && in[successor.value]);
+            }
+            const bool before =
+                live_before(function, function.blocks[block], component, after, 0);
+            if (after != out[block] || before != in[block]) {
+                out[block] = after;
+                in[block] = before;
+                changed = true;
+            }
+        }
+    }
+    return out;
+}
+
+// Reachable blocks in reverse postorder.
+std::vector<std::uint32_t> reverse_postorder(const Function& function) {
+    std::vector<std::uint32_t> order;
+    std::vector<bool> seen(function.blocks.size());
+    std::vector<std::pair<std::uint32_t, std::size_t>> stack{
+        {function.entry.value, 0}};
+    seen[function.entry.value] = true;
+    while (!stack.empty()) {
+        auto& [block, next] = stack.back();
+        const auto& successors = function.blocks[block].successors;
+        if (next < successors.size()) {
+            const auto successor = successors[next++].value;
+            if (successor < seen.size() && !seen[successor]) {
+                seen[successor] = true;
+                stack.push_back({successor, 0});
+            }
+            continue;
+        }
+        order.push_back(block);
+        stack.pop_back();
+    }
+    std::reverse(order.begin(), order.end());
+    return order;
+}
+
+// The blocks of a component's region and the head that saves it.
+struct Region {
+    std::uint32_t head{};
+    std::vector<bool> member;
+};
+
+class ComponentPlacer {
+public:
+    ComponentPlacer(const Function& function, const Dominance& tree,
+                    const std::vector<bool>& framed, std::uint32_t frame_head,
+                    const FrameComponent& component,
+                    const InstructionPredicate& is_phi)
+        : function_(function), tree_(tree), framed_(framed),
+          frame_head_(frame_head), component_(component), is_phi_(is_phi) {}
+
+    // The regions that cover every block needing the component, or nullopt
+    // when they cannot.
+    std::optional<std::vector<Region>> place() {
+        const auto count = function_.blocks.size();
+        const auto out = live_out(function_, component_);
+        std::vector<bool> needs(count);
+        bool any = false;
+        for (std::uint32_t block = 0; block < count; ++block) {
+            if (!tree_.reachable(block)) continue;
+            const auto& value = function_.blocks[block];
+            needs[block] = out[block] ||
+                live_before(function_, value, component_, out[block], 0);
+            for (const auto& instruction : value.instructions) {
+                if (own_transfer(instruction, component_)) continue;
+                const auto effect = touch(function_, instruction, component_);
+                needs[block] = needs[block] || effect.reads || effect.changes;
+            }
+            any = any || needs[block];
+        }
+        if (!any) return std::nullopt;
+        // A PHI's copies run at the end of its block's predecessors.
+        for (std::uint32_t block = 0; block < count; ++block) {
+            if (!phi_touches(block)) continue;
+            for (const auto predecessor : function_.blocks[block].predecessors) {
+                if (predecessor.value < count && tree_.reachable(predecessor.value)) {
+                    needs[predecessor.value] = true;
+                }
+            }
+        }
+        // Blocks joined by an edge share a region.
+        std::vector<std::uint32_t> parent(count);
+        for (std::uint32_t block = 0; block < count; ++block) parent[block] = block;
+        const auto find = [&](std::uint32_t block) {
+            while (parent[block] != block) block = parent[block] = parent[parent[block]];
+            return block;
+        };
+        for (std::uint32_t block = 0; block < count; ++block) {
+            if (!needs[block]) continue;
+            for (const auto successor : function_.blocks[block].successors) {
+                if (successor.value < count && needs[successor.value]) {
+                    parent[find(block)] = find(successor.value);
+                }
+            }
+        }
+        std::vector<std::vector<std::uint32_t>> groups;
+        std::vector<std::optional<std::size_t>> group_of(count);
+        for (std::uint32_t block = 0; block < count; ++block) {
+            if (!needs[block]) continue;
+            const auto root = find(block);
+            if (!group_of[root]) {
+                group_of[root] = groups.size();
+                groups.emplace_back();
+            }
+            groups[*group_of[root]].push_back(block);
+        }
+        std::vector<Region> regions;
+        for (const auto& group : groups) {
+            auto region = region_for(group);
+            if (!region) return std::nullopt;
+            regions.push_back(std::move(*region));
+        }
+        // Overlapping regions merge their groups.
+        for (bool merged = true; merged;) {
+            merged = false;
+            for (std::size_t left = 0; left < regions.size() && !merged; ++left) {
+                for (std::size_t right = left + 1; right < regions.size() && !merged;
+                     ++right) {
+                    bool overlap = false;
+                    for (std::uint32_t block = 0; block < count && !overlap; ++block) {
+                        overlap = regions[left].member[block] &&
+                            regions[right].member[block];
+                    }
+                    if (!overlap) continue;
+                    groups[left].insert(groups[left].end(), groups[right].begin(),
+                                        groups[right].end());
+                    groups.erase(groups.begin() + static_cast<std::ptrdiff_t>(right));
+                    regions.erase(regions.begin() + static_cast<std::ptrdiff_t>(right));
+                    auto region = region_for(groups[left]);
+                    if (!region) return std::nullopt;
+                    regions[left] = std::move(*region);
+                    merged = true;
+                }
+            }
+        }
+        return regions;
+    }
+
+    // Whether the component may be restored before `block`'s terminator,
+    // which, like the PHI copies after it, leaves the component alone.
+    bool restorable(std::uint32_t block) const {
+        const auto& value = function_.blocks[block];
+        if (value.instructions.empty()) return false;
+        const auto& terminator = value.instructions.back();
+        if (terminator.kind != InstructionKind::Return &&
+            terminator.kind != InstructionKind::Branch &&
+            terminator.kind != InstructionKind::ConditionalBranch) {
+            return false;
+        }
+        const auto effect = touch(function_, terminator, component_);
+        return !effect.reads && !effect.changes &&
+            std::none_of(value.successors.begin(), value.successors.end(),
+                         [&](BlockId successor) { return phi_touches(successor.value); });
+    }
+
+    // Whether a PHI of `block` reads or writes what the component keeps.
+    bool phi_touches(std::uint32_t block) const {
+        const auto& instructions = function_.blocks[block].instructions;
+        return std::any_of(instructions.begin(), instructions.end(),
+                           [&](const Instruction& instruction) {
+                               if (!is_phi_(instruction)) return false;
+                               const auto effect = touch(function_, instruction, component_);
+                               return effect.reads || effect.changes;
+                           });
+    }
+
+private:
+    std::optional<Region> region_for(const std::vector<std::uint32_t>& group) const {
+        auto head = group.front();
+        for (const auto block : group) {
+            while (!tree_.dominates(head, block)) head = *tree_.immediate_dominator(head);
+        }
+        for (;;) {
+            if (auto region = region_at(head, group)) return region;
+            const auto up = tree_.immediate_dominator(head);
+            if (head == frame_head_ || !up) return std::nullopt;
+            head = *up;
+        }
+    }
+
+    std::optional<Region> region_at(std::uint32_t head,
+                                    const std::vector<std::uint32_t>& group) const {
+        const auto count = function_.blocks.size();
+        if (!framed_[head] || !tree_.reachable(head)) return std::nullopt;
+        // The blocks on paths from the head to the group, within the
+        // head's dominance.
+        std::vector<bool> forward(count);
+        std::vector<std::uint32_t> pending{head};
+        forward[head] = true;
+        while (!pending.empty()) {
+            const auto block = pending.back();
+            pending.pop_back();
+            for (const auto successor : function_.blocks[block].successors) {
+                const auto next = successor.value;
+                if (next == head) return std::nullopt;
+                if (next < count && !forward[next] && tree_.dominates(head, next)) {
+                    forward[next] = true;
+                    pending.push_back(next);
+                }
+            }
+        }
+        Region region{head, std::vector<bool>(count)};
+        for (const auto block : group) {
+            if (!forward[block]) return std::nullopt;
+            if (!region.member[block]) {
+                region.member[block] = true;
+                pending.push_back(block);
+            }
+        }
+        while (!pending.empty()) {
+            const auto block = pending.back();
+            pending.pop_back();
+            for (const auto predecessor : function_.blocks[block].predecessors) {
+                const auto previous = predecessor.value;
+                if (previous < count && forward[previous] && !region.member[previous]) {
+                    region.member[previous] = true;
+                    pending.push_back(previous);
+                }
+            }
+        }
+        // A block that leaves the region with some edges and stays with
+        // others, or that cannot restore before its terminator, takes its
+        // other successors in.
+        for (bool grew = true; grew;) {
+            grew = false;
+            for (std::uint32_t block = 0; block < count; ++block) {
+                if (!region.member[block]) continue;
+                const auto& successors = function_.blocks[block].successors;
+                bool inside = false;
+                bool outside = false;
+                for (const auto successor : successors) {
+                    (region.member[successor.value] ? inside : outside) = true;
+                }
+                if (!outside || (!inside && restorable(block))) continue;
+                for (const auto successor : successors) {
+                    const auto next = successor.value;
+                    if (region.member[next]) continue;
+                    if (next == head || !tree_.dominates(head, next)) return std::nullopt;
+                    region.member[next] = true;
+                    grew = true;
+                }
+            }
+        }
+        for (std::uint32_t block = 0; block < count; ++block) {
+            if (!region.member[block]) continue;
+            const auto& value = function_.blocks[block];
+            // Every edge into the region enters the head, and none from
+            // inside it does.
+            for (const auto predecessor : value.predecessors) {
+                if (!tree_.reachable(predecessor.value)) continue;
+                if (region.member[predecessor.value] == (block == head)) {
+                    return std::nullopt;
+                }
+            }
+            for (const auto& instruction : value.instructions) {
+                if (instruction.kind == InstructionKind::Call && instruction.must_tail) {
+                    return std::nullopt;
+                }
+            }
+            if (value.successors.empty() && !value.instructions.empty() &&
+                value.instructions.back().kind == InstructionKind::Return &&
+                !restorable(block)) {
+                return std::nullopt;
+            }
+        }
+        return region;
+    }
+
+    const Function& function_;
+    const Dominance& tree_;
+    const std::vector<bool>& framed_;
+    std::uint32_t frame_head_;
+    const FrameComponent& component_;
+    const InstructionPredicate& is_phi_;
+};
+
+bool has_transfer(const std::vector<Instruction>& program, const Register& reg,
+                  FrameOperation operation) {
+    return std::any_of(program.begin(), program.end(), [&](const Instruction& item) {
+        return item.frame_effect && item.frame_effect->operation == operation &&
+            std::any_of(item.frame_effect->transfers.begin(),
+                        item.frame_effect->transfers.end(),
+                        [&](const FrameTransfer& transfer) { return transfer.reg == reg; });
+    });
+}
+
+// The program's transfer of `reg` in `operation`, removed from the program
+// and returned alone; the instruction goes when nothing else remains.
+std::optional<Instruction> take_transfer(std::vector<Instruction>& program,
+                                         const Register& reg,
+                                         FrameOperation operation) {
+    for (auto item = program.begin(); item != program.end(); ++item) {
+        if (!item->frame_effect || item->frame_effect->operation != operation) continue;
+        auto& transfers = item->frame_effect->transfers;
+        const auto found = std::find_if(transfers.begin(), transfers.end(),
+            [&](const FrameTransfer& transfer) { return transfer.reg == reg; });
+        if (found == transfers.end()) continue;
+        auto effect = *item->frame_effect;
+        effect.transfers = {*found};
+        auto single = frame_instruction(item->opcode, std::move(effect), item->location);
+        transfers.erase(found);
+        if (transfers.empty()) {
+            program.erase(item);
+        } else {
+            *item = frame_instruction(item->opcode, *item->frame_effect, item->location);
+        }
+        return single;
+    }
+    return std::nullopt;
+}
+
+} // namespace
+
+bool wrap_components_separately(Function& function,
+                                const std::vector<std::uint64_t>& frequency,
+                                const ComponentRules& rules) {
+    if (!placeable(function) || !function.frame.program ||
+        function.frame.elide_incoming_saves) {
+        return false;
+    }
+    const auto count = function.blocks.size();
+    const auto tree = dominance(function);
+    const auto framed = framed_blocks(function);
+    const auto weight = [&](std::uint32_t block) -> std::uint64_t {
+        return block < frequency.size() ? frequency[block] : 1U;
+    };
+    const auto frame_head = function.frame.prologue_block
+        ? function.frame.prologue_block->value : function.entry.value;
+    // The program saves each component once per frame and restores it at
+    // every return the frame reaches.
+    std::uint64_t whole = weight(frame_head);
+    for (std::uint32_t block = 0; block < count && !rules.size; ++block) {
+        const auto& instructions = function.blocks[block].instructions;
+        if (tree.reachable(block) && framed[block] && !instructions.empty() &&
+            instructions.back().kind == InstructionKind::Return) {
+            whole += weight(block);
+        }
+    }
+    if (rules.size) whole += 1;
+    std::vector<Register> candidates;
+    for (const auto& instruction : function.frame.program->prologue) {
+        if (!instruction.frame_effect ||
+            instruction.frame_effect->operation != FrameOperation::Save) {
+            continue;
+        }
+        for (const auto& transfer : instruction.frame_effect->transfers) {
+            if (rules.separable({transfer.reg.id}) &&
+                has_transfer(function.frame.program->epilogue, transfer.reg,
+                             FrameOperation::Restore)) {
+                candidates.push_back(transfer.reg);
+            }
+        }
+    }
+    bool changed = false;
+    for (const auto& reg : candidates) {
+        FrameComponent component{reg, rules.covers({reg.id})};
+        ComponentPlacer placer(function, tree, framed, frame_head, component, rules.is_phi);
+        const auto regions = placer.place();
+        if (!regions) continue;
+        std::uint64_t cost = 0;
+        std::vector<std::uint32_t> exits;
+        for (const auto& region : *regions) {
+            cost += weight(region.head);
+            for (std::uint32_t block = 0; block < count; ++block) {
+                if (!region.member[block]) continue;
+                const auto& successors = function.blocks[block].successors;
+                const bool stays = std::any_of(successors.begin(), successors.end(),
+                    [&](BlockId successor) { return region.member[successor.value]; });
+                if (!stays && placer.restorable(block)) {
+                    exits.push_back(block);
+                    cost += weight(block);
+                }
+            }
+        }
+        if (cost >= whole) continue;
+        auto& program = *function.frame.program;
+        const auto save = take_transfer(program.prologue, reg, FrameOperation::Save);
+        const auto restore = take_transfer(program.epilogue, reg, FrameOperation::Restore);
+        for (const auto& region : *regions) {
+            auto& instructions = function.blocks[region.head].instructions;
+            auto position = instructions.begin();
+            while (position != instructions.end() && rules.is_phi(*position)) ++position;
+            auto placed = *save;
+            if (position != instructions.end()) {
+                placed.location = position->location;
+                placed.inline_site = position->inline_site;
+            }
+            instructions.insert(position, std::move(placed));
+        }
+        for (const auto block : exits) {
+            auto& instructions = function.blocks[block].instructions;
+            auto placed = *restore;
+            placed.location = instructions.back().location;
+            placed.inline_site = instructions.back().inline_site;
+            instructions.insert(instructions.end() - 1, std::move(placed));
+        }
+        function.frame.components.push_back(std::move(component));
+        changed = true;
+    }
+    return changed;
+}
+
+std::vector<std::vector<std::size_t>> component_entry_states(
+    const Function& function) {
+    std::vector<std::vector<std::size_t>> result(block_capacity(function));
+    const auto& components = function.frame.components;
+    if (components.empty() || !placeable(function)) return result;
+    std::vector<std::optional<std::vector<bool>>> state(function.blocks.size());
+    state[function.entry.value] = std::vector<bool>(components.size());
+    for (const auto block : reverse_postorder(function)) {
+        if (!state[block]) continue;
+        auto saved = *state[block];
+        for (std::size_t index = 0; index < components.size(); ++index) {
+            if (saved[index]) result[block].push_back(index);
+        }
+        for (const auto& instruction : function.blocks[block].instructions) {
+            for (std::size_t index = 0; index < components.size(); ++index) {
+                if (transfers(instruction, components[index], FrameOperation::Save)) {
+                    saved[index] = true;
+                } else if (transfers(instruction, components[index],
+                                     FrameOperation::Restore)) {
+                    saved[index] = false;
+                }
+            }
+        }
+        for (const auto successor : function.blocks[block].successors) {
+            if (successor.value < state.size() && !state[successor.value]) {
+                state[successor.value] = saved;
+            }
+        }
+    }
+    return result;
+}
+
+std::string invalid_components(const Function& function) {
+    const auto& components = function.frame.components;
+    const auto component_of = [&](const Instruction& instruction)
+        -> std::optional<std::size_t> {
+        for (std::size_t index = 0; index < components.size(); ++index) {
+            if (own_transfer(instruction, components[index])) return index;
+        }
+        return std::nullopt;
+    };
+    for (const auto& block : function.blocks) {
+        for (const auto& instruction : block.instructions) {
+            if (!instruction.frame_effect) continue;
+            if (!component_of(instruction)) {
+                return "frame instructions inside blocks must save or restore one "
+                       "separately wrapped register";
+            }
+            const auto expected = frame_instruction(
+                instruction.opcode, *instruction.frame_effect, instruction.location);
+            const auto& transfer = instruction.frame_effect->transfers.front();
+            const auto* slot = transfer.slot &&
+                    transfer.slot->value < function.stack_slots.size()
+                ? &function.stack_slots[transfer.slot->value] : nullptr;
+            if (instruction.defs != expected.defs || instruction.uses != expected.uses ||
+                instruction.may_load != expected.may_load ||
+                instruction.may_store != expected.may_store ||
+                !instruction.has_side_effects ||
+                instruction.frame_effect->stack_delta != 0 || !slot ||
+                slot->kind != StackSlotKind::CalleeSave ||
+                slot->saved_register != transfer.reg || !slot->frame_offset ||
+                *slot->frame_offset != transfer.offset) {
+                return "a separately wrapped save or restore disagrees with its "
+                       "register's save slot";
+            }
+        }
+    }
+    if (components.empty()) return {};
+    if (!placeable(function) || !function.frame.program) {
+        return "separately wrapped registers need a frame program and densely "
+               "numbered blocks";
+    }
+    for (const auto* code : {&function.frame.program->prologue,
+                             &function.frame.program->epilogue}) {
+        for (const auto& instruction : *code) {
+            if (!instruction.frame_effect) continue;
+            for (const auto& transfer : instruction.frame_effect->transfers) {
+                for (const auto& component : components) {
+                    if (covers(component, transfer.reg.id, transfer.reg.mode.bits)) {
+                        return "the frame program transfers a separately wrapped register";
+                    }
+                }
+            }
+        }
+    }
+    const auto count = function.blocks.size();
+    const auto framed = framed_blocks(function);
+    const auto order = reverse_postorder(function);
+    for (const auto& component : components) {
+        const auto out = live_out(function, component);
+        std::vector<std::int8_t> state(count, -1);
+        state[function.entry.value] = 0;
+        for (const auto block : order) {
+            const auto& value = function.blocks[block];
+            bool saved = state[block] > 0;
+            for (std::size_t index = 0; index < value.instructions.size(); ++index) {
+                const auto& instruction = value.instructions[index];
+                if (transfers(instruction, component, FrameOperation::Save)) {
+                    if (saved || !framed[block]) {
+                        return "a separately wrapped register is saved twice or "
+                               "outside the frame";
+                    }
+                    saved = true;
+                    continue;
+                }
+                if (transfers(instruction, component, FrameOperation::Restore)) {
+                    if (!saved || live_before(function, value, component, out[block],
+                                              index + 1)) {
+                        return "a separately wrapped register is restored while "
+                               "not saved or while a value lives in it";
+                    }
+                    saved = false;
+                    continue;
+                }
+                const auto effect = touch(function, instruction, component);
+                if ((effect.reads || effect.changes) && !saved) {
+                    return "code in block " + std::to_string(block) +
+                        " reads or changes separately wrapped register " +
+                        std::to_string(component.saved.id) +
+                        " outside the blocks that save it";
+                }
+                if (saved && (instruction.kind == InstructionKind::Return ||
+                              (instruction.kind == InstructionKind::Call &&
+                               instruction.must_tail))) {
+                    return "a return or tail call leaves a separately wrapped "
+                           "register unrestored";
+                }
+            }
+            for (const auto successor : value.successors) {
+                if (successor.value >= count) continue;
+                auto& next = state[successor.value];
+                if (next < 0) {
+                    next = saved ? 1 : 0;
+                } else if ((next > 0) != saved) {
+                    return "paths disagree whether a separately wrapped register "
+                           "is saved";
+                }
+            }
+        }
+    }
+    return {};
+}
+
+namespace {
+
 // A new virtual register of `original`'s mode and class, with a copy of its
 // spill home.
 Register copy_register(Function& function, Register original) {
