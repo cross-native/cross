@@ -28994,6 +28994,8 @@ void AssemblyEmitter::emit_terminator(
 void AssemblyEmitter::emit_function(machine::Function& function) {
     const auto& entity = hir_.function(function.source);
     frame_active_ = true;
+    label_parts_.clear();
+    emitting_cold_ = false;
     active_signature_ = classify_entity(entity, function.location, {}, true);
     if (!active_signature_) return;
     anchor_ = {};
@@ -29351,8 +29353,6 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
 
     // The labels of a split function by part. Its parts reach each other
     // by `j` (instruction).
-    label_parts_.clear();
-    emitting_cold_ = false;
     if (std::ranges::any_of(function.blocks, &machine::Block::cold)) {
         for (const auto& block : function.blocks) {
             label_parts_[block_label(function, block.id)] = block.cold;
@@ -29722,8 +29722,6 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
     const auto& part = emitting_cold_ ? cold_symbol : symbol;
     output_ << ".end " << part << "\n.size " << part << ",.-"
             << part << "\n.set reorder\n.set pop\n";
-    label_parts_.clear();
-    emitting_cold_ = false;
     active_signature_.reset();
 }
 

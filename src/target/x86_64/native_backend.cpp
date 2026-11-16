@@ -28611,8 +28611,9 @@ private:
     void emit_block(const machine::Function& function,
                     const machine::Block& value,
                     std::optional<machine::BlockId> next_block) {
+        // Loops of a cold part keep their place.
         if (loop_headers_.contains(value.id.value) &&
-            options_.loop_alignment > 1) {
+            options_.loop_alignment > 1 && !value.cold) {
             output_ << ".p2align "
                     << std::countr_zero(options_.loop_alignment) << '\n';
         }
