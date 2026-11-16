@@ -19408,7 +19408,11 @@ bool reduce_affine_address_inductions(
             // A scaled index costs a shift and an add per access, a byte
             // index an add, unless the target's addressing absorbs them; an
             // element size that is no power of two adds a multiply per
-            // distinct address, which no addressing absorbs.
+            // distinct address, which no addressing absorbs. A recurrence
+            // costs an add too, so where no addressing absorbs a byte
+            // index, one access is worth a recurrence only when the index
+            // then dies and the exit compares pointers, which the setup
+            // check below credits.
             const auto risc_weight =
                 100U - std::min(options.risc_cisc_balance, 100U);
             std::vector<bool> selected(groups.size());
@@ -19426,7 +19430,8 @@ bool reduce_affine_address_inductions(
                     weight += addresses.size() * 100U *
                               multiply_latency(group.element_size);
                 }
-                selected[index] = weight > 100U;
+                selected[index] = weight > 100U ||
+                    (weight == 100U && !target.cost_model.indexed_address);
             }
             // Price setup once per entry and savings once per pass. Bounds
             // on the distance, including a masked distance, cap how much a

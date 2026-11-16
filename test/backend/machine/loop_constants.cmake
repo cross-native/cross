@@ -3,9 +3,9 @@
 #
 # VR4300 code of test/backend/machine/loop_constants.x: a constant leaves a
 # loop whose call is rare; a record's fields share one high part through an
-# index, while fields beyond the record's alignment share the whole address;
-# and two branches on one comparison each test it. Each control turns its
-# rule off.
+# index, while fields beyond the record's alignment share the whole
+# address; two branches on one comparison each test it; and a byte loop
+# exits on its pointer. Each control turns its rule off.
 
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
@@ -53,6 +53,7 @@ compile_variant(enabled)
 compile_variant(no_licm -fno-move-loop-invariants)
 compile_variant(no_fusion -fno-compare-branch-fusion)
 compile_variant(no_combine -fno-combine-addresses)
+compile_variant(no_ivopts -fno-ivopts)
 get_filename_component(source_directory "${SOURCE}" DIRECTORY)
 compile_variant(profiled
     "-fprofile-sample-use=${source_directory}/loop_constants.prof")
@@ -110,4 +111,14 @@ if(NOT tested_count EQUAL 2 OR tests MATCHES "\t(xor|sltiu|sltu)\t" OR
     message(FATAL_ERROR "a comparison two branches read was formed as a "
         "value, or -fno-compare-branch-fusion was ignored\n"
         "enabled:\n${tests}\nwithout:\n${tests_apart}")
+endif()
+
+# The byte loop advances a pointer and compares it with its end.
+function_body("${OUTPUT}.enabled.s" byte_sum bytes)
+function_body("${OUTPUT}.no_ivopts.s" byte_sum bytes_indexed)
+if(bytes MATCHES "\tslt\t" OR NOT bytes MATCHES "\tlbu\t[$][a-z0-9]+,0\\(" OR
+   NOT bytes_indexed MATCHES "\tslt\t")
+    message(FATAL_ERROR "the byte loop did not exit on its pointer, or "
+        "-fno-ivopts was ignored\n"
+        "enabled:\n${bytes}\nwithout:\n${bytes_indexed}")
 endif()

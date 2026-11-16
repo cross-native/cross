@@ -8560,7 +8560,8 @@ if(BUILD_TESTING)
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endforeach()
     # Loop constants that leave loops with rare calls, record fields that
-    # share a high part, and a comparison that two branches read.
+    # share a high part, a comparison that two branches read, and byte
+    # loops that count with a pointer.
     add_test(NAME cross_loop_constants_codegen
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>

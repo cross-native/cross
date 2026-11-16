@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // A loop constant that leaves a loop whose call is rare, record fields that
-// share one high address part, and a comparison that two branches read.
-// test_entry returns zero when every result matches the reference values,
-// which were computed independently, and AArch64 calls it through
-// test_main.
+// share one high address part, a comparison that two branches read, and
+// byte loops that count with a pointer. test_entry returns zero when every
+// result matches the reference values, which were computed independently,
+// and AArch64 calls it through test_main.
 
 [[noinline]] global i32 rare(in i32 x) { return x * 3 + 1; }
 
@@ -76,9 +76,25 @@ global u32 two_tests(in u32 x, in u32 y) {
     return r;
 }
 
+global u32 byte_sum(in const u8 *b, in i32 n) {
+    u32 s = 0u32;
+    for (i32 k = 0; k < n; ++k) s += (u32)b[k] * 3u32;
+    return s;
+}
+
+global u32 table16[16];
+
+global u32 byte_lookup(in const u8 *idx, in i32 n) {
+    u32 s = 0u32;
+    for (i32 k = 0; k < n; ++k) s += table16[idx[k]];
+    return s;
+}
+
 global i32 keys[12] = {5, -1, 2000, 7, -1, 1500, 3, 999, 1001, -1, 0, 42};
 global u8 ids[12] = {3u8, 0u8, 15u8, 7u8, 7u8, 2u8, 9u8, 11u8, 4u8, 1u8, 14u8, 6u8};
 global u32 rare_values[4] = {5u32, 1000u32, 7u32, 9u32};
+global u8 bytes[50];
+global u8 indices[30];
 
 global u32 test_entry() {
     for (u32 i = 0u32; i < 16u32; ++i) {
@@ -86,11 +102,14 @@ global u32 test_entry() {
         recs[i].y = i * 11u32 + 2u32;
         recs[i].z = i * 13u32 + 3u32;
         recs[i].w = i * 17u32 + 4u32;
+        table16[i] = i * 1000003u32 + 77u32;
     }
     for (u32 i = 0u32; i < 4u32; ++i) {
         wides[i].a = i + 1u32;
         wides[i].b = i * 100u32;
     }
+    for (u32 i = 0u32; i < 50u32; ++i) bytes[i] = (u8)(i * 37u32 + 11u32);
+    for (u32 i = 0u32; i < 30u32; ++i) indices[i] = (u8)((i * 5u32 + 3u32) % 16u32);
 
     if ($::runtime(cold_calls(keys, 12u32)) != 14562) return 1u32;
     if ($::runtime(cold_calls(keys, 5u32)) != 6013) return 2u32;
@@ -103,6 +122,13 @@ global u32 test_entry() {
     side = 0u32;
     if ($::runtime(two_tests(4u32, 4u32)) != 14u32 || side != 5u32) return 9u32;
     if ($::runtime(two_tests(4u32, 5u32)) != 7u32 || side != 12u32) return 10u32;
+    if ($::runtime(byte_sum(bytes, 50)) != 19353u32) return 11u32;
+    if ($::runtime(byte_sum(bytes, 1)) != 33u32) return 12u32;
+    if ($::runtime(byte_sum(bytes, 0)) != 0u32) return 13u32;
+    if ($::runtime(byte_sum(bytes, -3)) != 0u32) return 14u32;
+    if ($::runtime(byte_lookup(indices, 30)) != 217002961u32) return 15u32;
+    if ($::runtime(byte_lookup(indices, 2)) != 11000187u32) return 16u32;
+    if ($::runtime(byte_lookup(indices, -1)) != 0u32) return 17u32;
     return 0u32;
 }
 
