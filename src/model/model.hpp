@@ -3,6 +3,7 @@
 #pragma once
 
 #include "target/target.hpp"
+#include "model/cpu.hpp"
 
 #include <cstdint>
 #include <filesystem>
@@ -321,6 +322,8 @@ struct CpuEntry {
     // Bytes, a power of two.
     std::optional<unsigned> function_alignment;
     std::vector<CpuInstructionEntry> instructions;
+    std::vector<CpuCache> caches;
+    std::vector<CpuMemory> memories;
 };
 
 // Data that code reaches through a register holding a fixed base address.
@@ -362,6 +365,8 @@ struct ResolvedCpu {
     // By InstructionCostId; instructions no entry describes keep the
     // target's defaults.
     std::vector<InstructionCost> instructions;
+    std::vector<CpuCache> caches;
+    std::vector<CpuMemory> memories;
 };
 
 // A shipped model file's text, in pieces short enough for string literals.

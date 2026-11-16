@@ -5189,6 +5189,14 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/model/cpu_entries.cmake")
     set_tests_properties(cross_model_cpu_entries PROPERTIES
         LABELS "check.compile;diagnostics;arch.x86_64;arch.mips;feature.model;feature.driver;feature.optimization")
+    add_test(NAME cross_model_cache_geometry
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DCPP=$<TARGET_FILE:cross_cpp>
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/model-cache-geometry
+                -P "${CMAKE_SOURCE_DIR}/test/model/cache_geometry.cmake")
+    set_tests_properties(cross_model_cache_geometry PROPERTIES
+        LABELS "check.compile;diagnostics;arch.x86_64;arch.mips;arch.aarch64;feature.model;feature.driver;feature.preprocessor")
     add_test(NAME cross_model_function_alignment
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>

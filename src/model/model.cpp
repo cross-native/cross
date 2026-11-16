@@ -3336,38 +3336,201 @@ private:
 
     std::optional<CpuEntry> parse_cpu(std::string name, unsigned entry_line) {
         ModelProperties properties;
-        std::vector<AbiNestedBlock> blocks;
+        std::vector<AbiNestedBlock> blocks, caches, memories;
         while (current_.kind != ModelTokenKind::RightBrace &&
                current_.kind != ModelTokenKind::End) {
             if (current_.kind != ModelTokenKind::Identifier) {
-                fail(current_.line, "expected cpu property or instruction");
+                fail(current_.line, "expected cpu property, instruction, cache, or memory");
                 return std::nullopt;
             }
-            if (current_.text != "instruction") {
+            if (current_.text != "instruction" && current_.text != "cache" &&
+                current_.text != "memory") {
                 if (!parse_property(properties)) return std::nullopt;
                 continue;
             }
+            const auto kind = current_.text;
             const auto line = current_.line;
             advance();
             if (current_.kind != ModelTokenKind::String) {
-                fail(current_.line, "expected quoted instruction name");
+                fail(current_.line, "expected quoted " + kind + " name");
                 return std::nullopt;
             }
             auto block_name = current_.text;
             advance();
             if (!expect(ModelTokenKind::LeftBrace,
-                        "'{' after instruction name")) {
+                        "'{' after " + kind + " name")) {
                 return std::nullopt;
             }
             auto block_properties = parse_properties();
             if (!block_properties) return std::nullopt;
-            blocks.push_back(
+            auto& destination = kind == "cache" ? caches
+                              : kind == "memory" ? memories : blocks;
+            destination.push_back(
                 {std::move(block_name), std::move(*block_properties), line});
         }
         if (!expect(ModelTokenKind::RightBrace, "'}' after cpu entry")) {
             return std::nullopt;
         }
-        return make_cpu(std::move(name), properties, blocks, entry_line);
+        auto result = make_cpu(std::move(name), properties, blocks, entry_line);
+        if (!result) return std::nullopt;
+        for (const auto& block : caches) {
+            auto cache = make_cache(block);
+            if (!cache) return std::nullopt;
+            for (const auto& previous : result->caches) {
+                if (previous.name == cache->name) {
+                    fail(block.line, "duplicate cache '" + block.name + "'");
+                    return std::nullopt;
+                }
+                if (previous.level == cache->level && previous.kind == cache->kind) {
+                    fail(block.line, "cache '" + block.name + "' duplicates level " +
+                         std::to_string(cache->level) + " kind '" +
+                         std::string(cache_kind_name(cache->kind)) + "' of cache '" +
+                         previous.name + "'");
+                    return std::nullopt;
+                }
+            }
+            result->caches.push_back(std::move(*cache));
+        }
+        for (const auto& block : memories) {
+            auto memory = make_memory(block);
+            if (!memory) return std::nullopt;
+            if (std::ranges::any_of(result->memories, [&](const auto& previous) {
+                    return previous.name == memory->name;
+                })) {
+                fail(block.line, "duplicate memory '" + block.name + "'");
+                return std::nullopt;
+            }
+            result->memories.push_back(std::move(*memory));
+        }
+        return result;
+    }
+
+    std::optional<std::uint64_t> geometry_integer(
+        const ModelProperties& properties, std::string_view name,
+        unsigned required_at = 0, bool positive = true) {
+        const auto found = properties.find(name);
+        if (found == properties.end()) {
+            if (required_at) fail(required_at, "missing required model property '" +
+                                 std::string(name) + "'");
+            return std::nullopt;
+        }
+        const auto& value = found->second.value;
+        if (value.kind != ModelValue::Kind::Integer || value.negative ||
+            (positive && value.integer == 0)) {
+            fail(found->second.line, "model property '" + std::string(name) +
+                 (positive ? "' must be a positive unsigned integer"
+                           : "' must be an unsigned integer"));
+            return std::nullopt;
+        }
+        return value.integer;
+    }
+
+    std::optional<CpuCache> make_cache(const AbiNestedBlock& block) {
+        const auto& properties = block.properties;
+        if (!known_properties(properties, {"level", "kind", "size", "line",
+                                          "ways", "fully_associative",
+                                          "replacement"})) return std::nullopt;
+        CpuCache result;
+        result.name = block.name;
+        result.source_line = block.line;
+        const auto level = geometry_integer(properties, "level", block.line);
+        const auto kind = text_property(properties, "kind", block.line);
+        const auto size = geometry_integer(properties, "size", block.line);
+        const auto line = geometry_integer(properties, "line", block.line);
+        if (!level || !kind || !size || !line) return std::nullopt;
+        if (*level > std::numeric_limits<unsigned>::max()) {
+            fail(properties.at("level").line, "cache level exceeds 4294967295");
+            return std::nullopt;
+        }
+        result.level = static_cast<unsigned>(*level);
+        if (*kind == "instruction") result.kind = CacheKind::Instruction;
+        else if (*kind == "data") result.kind = CacheKind::Data;
+        else if (*kind == "unified") result.kind = CacheKind::Unified;
+        else {
+            fail(properties.at("kind").line,
+                 "cache kind must be 'instruction', 'data', or 'unified'");
+            return std::nullopt;
+        }
+        if (!std::has_single_bit(*line) ||
+            *line > std::numeric_limits<unsigned>::max()) {
+            fail(properties.at("line").line,
+                 "cache line must be a power of two from 1 to 2147483648");
+            return std::nullopt;
+        }
+        result.size = *size;
+        result.line = static_cast<unsigned>(*line);
+        result.fully_associative =
+            bool_property(properties, "fully_associative").value_or(false);
+        if (properties.contains("ways") == properties.contains("fully_associative") ||
+            (properties.contains("fully_associative") && !result.fully_associative)) {
+            fail(block.line, "cache requires either ways or fully_associative = true");
+            return std::nullopt;
+        }
+        const auto ways = result.fully_associative
+            ? std::optional<std::uint64_t>{*size / *line}
+            : geometry_integer(properties, "ways", block.line);
+        if (!ways) return std::nullopt;
+        result.ways = *ways;
+        if (*ways == 0 || *size % *line != 0 || (*size / *line) % *ways != 0) {
+            fail(properties.at("size").line,
+                 "cache size must be a multiple of line times ways");
+            return std::nullopt;
+        }
+        if (const auto replacement = text_property(properties, "replacement")) {
+            bool found = false;
+            for (auto policy : {CacheReplacement::Unknown, CacheReplacement::Lru,
+                                CacheReplacement::PseudoLru, CacheReplacement::Fifo,
+                                CacheReplacement::Random, CacheReplacement::Lrf}) {
+                if (*replacement == cache_replacement_name(policy)) {
+                    result.replacement = policy;
+                    found = true;
+                }
+            }
+            if (!found) {
+                fail(properties.at("replacement").line,
+                     "cache replacement must be 'unknown', 'lru', 'pseudo-lru', "
+                     "'fifo', 'random', or 'lrf'");
+                return std::nullopt;
+            }
+        }
+        if (!error_.empty()) return std::nullopt;
+        return result;
+    }
+
+    std::optional<CpuMemory> make_memory(const AbiNestedBlock& block) {
+        const auto& properties = block.properties;
+        if (!known_properties(properties, {"size", "address", "holds"})) {
+            return std::nullopt;
+        }
+        CpuMemory result;
+        result.name = block.name;
+        result.source_line = block.line;
+        const auto size = geometry_integer(properties, "size", block.line);
+        if (!size) return std::nullopt;
+        result.size = *size;
+        result.address = geometry_integer(properties, "address", 0, false);
+        const auto holds = list_property(properties, "holds");
+        if (!holds || holds->empty()) {
+            fail(block.line, "memory holds must be a nonempty list of 'code' and 'data'");
+            return std::nullopt;
+        }
+        for (const auto& kind : *holds) {
+            if (kind == "code" && !result.code) result.code = true;
+            else if (kind == "data" && !result.data) result.data = true;
+            else {
+                fail(properties.at("holds").line,
+                     "memory holds must list 'code' or 'data', each at most once");
+                return std::nullopt;
+            }
+        }
+        if (result.address && result.size - 1 >
+            std::numeric_limits<std::uint64_t>::max() - *result.address) {
+            fail(properties.at("address").line,
+                 "memory address range exceeds unsigned 64-bit addresses");
+            return std::nullopt;
+        }
+        if (!error_.empty()) return std::nullopt;
+        return result;
     }
 
     // An integer cost from `minimum` through max_cpu_cost.
@@ -4062,11 +4225,25 @@ ResolvedCpu ModelRegistry::resolve_cpu(const TargetInfo& target,
         if (cpu.function_alignment) {
             result.function_alignment = cpu.function_alignment;
         }
+        const auto merge = [](auto& destination, const auto& entries) {
+            for (const auto& value : entries) {
+                const auto found = std::ranges::find(destination, value.name,
+                                                     &std::decay_t<decltype(value)>::name);
+                if (found == destination.end()) destination.push_back(value);
+                else *found = value;
+            }
+        };
+        merge(result.caches, cpu.caches);
+        merge(result.memories, cpu.memories);
         for (const auto& block : cpu.instructions) {
             result.instructions[block.instruction.value] =
                 block_cost(costs, block);
         }
     }
+    std::ranges::sort(result.caches, [](const auto& a, const auto& b) {
+        return std::tie(a.level, a.kind, a.name) < std::tie(b.level, b.kind, b.name);
+    });
+    std::ranges::sort(result.memories, {}, &CpuMemory::name);
     return result;
 }
 
@@ -4422,7 +4599,35 @@ bool check_entries(const ModelRegistry& registry, Diagnostics& diagnostics,
                 return result;
             });
         }
+        if (!problem) {
+            problem = inheritance_conflict(graph, [](const CpuEntry& entry) {
+                std::map<std::string, CpuCache> result;
+                for (const auto& cache : entry.caches) {
+                    result.emplace("cache '" + cache.name + "'", cache);
+                }
+                return result;
+            });
+        }
+        if (!problem) {
+            problem = inheritance_conflict(graph, [](const CpuEntry& entry) {
+                std::map<std::string, CpuMemory> result;
+                for (const auto& memory : entry.memories) {
+                    result.emplace("memory '" + memory.name + "'", memory);
+                }
+                return result;
+            });
+        }
         if (problem) return cpu_failure(cpu, *problem);
+        const auto resolved = registry.resolve_cpu(target, cpu);
+        for (std::size_t index = 1; index < resolved.caches.size(); ++index) {
+            const auto& previous = resolved.caches[index - 1];
+            const auto& cache = resolved.caches[index];
+            if (previous.level == cache.level && previous.kind == cache.kind) {
+                return cpu_failure(cpu, "has caches '" + previous.name + "' and '" +
+                    cache.name + "' at level " + std::to_string(cache.level) +
+                    " with kind '" + std::string(cache_kind_name(cache.kind)) + "'");
+            }
+        }
         if (cpu.features) continue;
         if (const auto features = feature_problem(
                 target, registry.resolve_cpu(target, cpu).features)) {

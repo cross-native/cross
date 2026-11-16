@@ -3,6 +3,7 @@
 #pragma once
 
 #include "target/target.hpp"
+#include "model/cpu.hpp"
 
 #include <cstdint>
 #include <limits>
@@ -149,6 +150,9 @@ public:
     [[nodiscard]] bool lacks_instructions() const {
         return lacks_instructions_;
     }
+    // Physical memory facts of the -march CPU, independent of -mtune.
+    [[nodiscard]] std::span<const CpuCache> caches() const { return caches_; }
+    [[nodiscard]] std::span<const CpuMemory> memories() const { return memories_; }
     [[nodiscard]] unsigned issue_width() const { return issue_width_; }
     // The -mtune CPU's function alignment in bytes, if it sets one.
     [[nodiscard]] std::optional<unsigned> function_alignment() const {
@@ -176,6 +180,8 @@ private:
     std::vector<std::uint64_t> enabled_feature_words_;
     std::vector<InstructionCost> instruction_costs_;
     bool lacks_instructions_{};
+    std::vector<CpuCache> caches_;
+    std::vector<CpuMemory> memories_;
     unsigned issue_width_{1};
     std::optional<unsigned> function_alignment_;
 };

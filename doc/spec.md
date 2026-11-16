@@ -4292,6 +4292,7 @@ $::target::pointer_bytes      /* target value */
 $::target::order_little       1234
 $::target::order_big          4321
 $::target::byte_order         /* one of the order macros */
+$::target::data_cache_line    /* first data or unified cache's line bytes, or 0 */
 ```
 
 These immutable object-like macros may be tested with `defined`; source cannot
@@ -4300,6 +4301,20 @@ predefined. Targets may add structured `target::arch`, `os`, `feature`, and
 `object_format` names; unselected facts are absent, not zero. No hosted or
 other-compiler compatibility aliases exist. `cpp` accepts model, profile,
 target, ABI, mangling, and feature options so its environment matches `cc`.
+
+`$::target::data_cache_line` is the line length in bytes of the lowest-level
+declared data or unified cache, preferring data at the same level. It uses
+the selected `-march` CPU's model, including inherited facts, independently
+of `-mtune`, and is zero without facts. This is a model fact, not runtime
+hardware discovery or a guarantee about cache sharing between cores. A
+buffer can use it as its alignment:
+
+```x
+#if $::target::data_cache_line
+[[aligned($::target::data_cache_line)]]
+#endif
+global u8 transfer_buffer[256];
+```
 
 ## Attributes and code-generation control
 

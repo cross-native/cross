@@ -385,6 +385,21 @@ void print_cpus(const CompilerOptions& options) {
             std::cout << "  function_alignment: " << *resolved.function_alignment;
         }
         std::cout << "  source: " << cpu.source << '\n';
+        for (const auto& cache : resolved.caches) {
+            std::cout << "  cache " << cache.name << "  level: " << cache.level
+                      << "  kind: " << cache_kind_name(cache.kind)
+                      << "  size: " << cache.size << "  line: " << cache.line
+                      << "  ways: " << cache.ways
+                      << "  fully_associative: " << (cache.fully_associative ? "yes" : "no")
+                      << "  replacement: " << cache_replacement_name(cache.replacement) << '\n';
+        }
+        for (const auto& memory : resolved.memories) {
+            std::cout << "  memory " << memory.name << "  size: " << memory.size;
+            if (memory.address) std::cout << "  address: " << *memory.address;
+            std::cout << "  holds: " << (memory.code ? "code" : "")
+                      << (memory.code && memory.data ? "," : "")
+                      << (memory.data ? "data" : "") << '\n';
+        }
     }
 }
 
@@ -586,7 +601,8 @@ void print_builtins(const CompilerOptions& options) {
                  "$::target::pointer_bytes predefined macro\n"
                  "$::target::order_little predefined macro\n"
                  "$::target::order_big predefined macro\n"
-                 "$::target::byte_order predefined macro\n";
+                 "$::target::byte_order predefined macro\n"
+                 "$::target::data_cache_line predefined macro\n";
     const auto* target = target_for_triple(options.target);
     if (!target) return;
     print_target_instructions(*target);

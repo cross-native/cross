@@ -259,6 +259,18 @@ void Preprocessor::install_predefined_macros() {
         target && target->data_layout.byte_order == ByteOrder::Big
             ? "4321"
             : "1234";
+    ResolvedCpu physical;
+    if (target) {
+        if (const auto* cpu = model_registry().find_cpu(target->architecture,
+                                                       options_.cpu)) {
+            physical = model_registry().resolve_cpu(*target, *cpu);
+        }
+    }
+    const auto data = std::ranges::find_if(physical.caches, [](const auto& cache) {
+        return cache.kind == CacheKind::Data || cache.kind == CacheKind::Unified;
+    });
+    macros_["$::target::data_cache_line"].replacement =
+        data == physical.caches.end() ? "0" : std::to_string(data->line);
     for (const auto* query : {"$::has_builtin", "$::has_intrinsic", "$::has_instruction",
                               "$::has_patch_value", "$::has_patch_operand",
                               "$::has_attribute", "$::has_feature", "$::has_extension",

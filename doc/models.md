@@ -20,7 +20,7 @@ A model file contains entries of these kinds:
   defaults;
 - `debug`: the contents of debugging information;
 - `instruction`: a form of a machine instruction;
-- `cpu`: a processor's instruction set and instruction costs;
+- `cpu`: a processor's instruction set, instruction costs, caches, and local memory;
 - `data_base`: data reached through a base register;
 - `init_table`: a table of functions that a program's runtime calls; and
 - `address_space`: a pointer representation with a stored width, a base,
@@ -121,7 +121,7 @@ kind "name" {
 
 The kinds are `abi`, `mangling`, `optimization`, `profile`, `debug`,
 `instruction`, `cpu`, `data_base`, `init_table`, and `address_space`. Only `abi` entries (`bank`, `rule`, `variadic_state`, and
-`variadic_shadow`) and `cpu` entries (`instruction`) contain blocks, and a
+`variadic_shadow`) and `cpu` entries (`instruction`, `cache`, and `memory`) contain blocks, and a
 block has no `;` after its closing brace. Every
 property and every mangling rule ends in `;`. `#` and `//` start comments
 that end at the end of the line.
@@ -1655,7 +1655,8 @@ cpu "vr4300" {
 prints it; CPU names are unique per architecture. `inherits` names the
 entry's bases ([Inheritance](#inheritance)), whose properties and blocks the
 entry starts from; the entry replaces individual properties and
-`instruction` blocks, and its `features` replace its bases' union.
+`instruction`, `cache`, and `memory` blocks by name, and its `features`
+replace its bases' union.
 `features` lists the instruction-set
 features the processor implements by the names of the `-m` feature options
 (`cc --print-options=target`); each is enabled as its option would enable it,
@@ -1697,6 +1698,67 @@ which change the entry's features in order.
 
 The shipped CPUs are `cpu` entries in `model/mips.xm`, `model/x86_64.xm`,
 and `model/aarch64.xm`.
+
+### Caches and local memory
+
+A CPU may declare named `cache` and `memory` blocks. Names are unique within
+one block kind in a CPU. Each block is complete: a declaration replaces the
+whole inherited block of that name, without inheriting individual fields.
+Nearest bases must agree on all fields of a block unless the CPU replaces it
+([Inheritance](#inheritance)). No declaration means no known facts; it does
+not assert that the processor lacks caches or local memory.
+
+```text
+cpu "buffer-core" {
+    architecture = "mips";
+    inherits = "mips3";
+    cache "l1i" {
+        level = 1; kind = "instruction";
+        size = 16384; line = 32; ways = 1;
+    }
+    cache "l1d" {
+        level = 1; kind = "data";
+        size = 8192; line = 16; ways = 1;
+    }
+    memory "local" { size = 16384; holds = ["data"]; }
+}
+```
+
+A `cache "NAME"` block has these properties. Sizes and line lengths are in
+bytes; integers are unsigned.
+
+| Property | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `level` | integer | required | A level from 1 to 4294967295; lower levels are nearer the processor. |
+| `kind` | text | required | `instruction`, `data`, or `unified`. |
+| `size` | integer | required | Positive capacity, at most 18446744073709551615. |
+| `line` | integer | required | A power of two from 1 to 2147483648. |
+| `ways` | integer | none | Positive number of ways, at most 18446744073709551615; 1 means direct mapped. |
+| `fully_associative` | bool | none | `true` specifies a single set containing every line. |
+| `replacement` | text | `unknown` | `unknown`, `lru`, `pseudo-lru`, `fifo`, `random`, or `lrf`. |
+
+Exactly one of `ways` and `fully_associative = true` is required. A size must
+be a multiple of line length times ways; a fully associative cache's size
+must be a multiple of its line length, and its effective ways is size divided
+by line length. The resolved CPU cannot have two caches with the same level
+and kind, including declarations inherited under different names.
+`lru` means least recently used, `fifo` first in first out, and `lrf` least
+recently filled. `pseudo-lru` describes an approximation to LRU without
+specifying its algorithm. `unknown` makes no replacement-policy assertion.
+
+A `memory "NAME"` block describes scratchpad or tightly coupled memory:
+
+| Property | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `size` | integer | required | Positive size in bytes, at most 18446744073709551615. |
+| `address` | integer | absent | Fixed byte address, from 0 to 18446744073709551615. |
+| `holds` | list | required | A nonempty subset of `code` and `data`, each at most once. |
+
+The last byte of a fixed address range must fit in an unsigned 64-bit address.
+An absent address leaves mapping unspecified. These facts do not reserve
+storage, map memory, or place objects. The `$::target::data_cache_line`
+predefined macro exposes the resolved `-march` CPU's data-cache line length
+(see [spec.md](spec.md#predefined--macros)), independently of `-mtune`.
 
 ## Data-base entries
 
@@ -1843,7 +1905,8 @@ These options list what the loaded models define:
 - `--print-optimizations` lists each preset, its bases, and its own
   settings.
 - `--print-cpus` lists the selected target's `cpu` entries with their
-  bases and features, and `--print-costs` prints the latency, issue cost,
+  bases, features, and resolved cache and local-memory blocks (sizes, lines,
+  ways, replacement policy, and any fixed addresses), and `--print-costs` prints the latency, issue cost,
   and availability of every instruction for the selected `-march` and
   `-mtune`.
 - `--print-instructions` lists the selected target's machine instruction
