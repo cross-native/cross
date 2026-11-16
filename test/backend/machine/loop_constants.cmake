@@ -2,9 +2,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # VR4300 code of test/backend/machine/loop_constants.x: a constant leaves a
-# loop whose call is rare, and a record's fields share one high part through
-# an index, while fields beyond the record's alignment share the whole
-# address. Each control turns its rule off.
+# loop whose call is rare; a record's fields share one high part through an
+# index, while fields beyond the record's alignment share the whole address;
+# and two branches on one comparison each test it. Each control turns its
+# rule off.
 
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
@@ -50,6 +51,7 @@ endfunction()
 
 compile_variant(enabled)
 compile_variant(no_licm -fno-move-loop-invariants)
+compile_variant(no_fusion -fno-compare-branch-fusion)
 compile_variant(no_combine -fno-combine-addresses)
 get_filename_component(source_directory "${SOURCE}" DIRECTORY)
 compile_variant(profiled
@@ -96,4 +98,16 @@ if(cold_start EQUAL -1 OR
     message(FATAL_ERROR "rare_fields has no cold part, or its hot part formed "
         "only the high part of the address that its cold part reads\n"
         "${profiled}")
+endif()
+
+# Both branches compare the operands; no 0/1 value is formed.
+function_body("${OUTPUT}.enabled.s" two_tests tests)
+function_body("${OUTPUT}.no_fusion.s" two_tests tests_apart)
+string(REGEX MATCHALL "\tb(eq|ne)l?\t[$][a-z0-9]+,[$][a-z0-9]+," tested "${tests}")
+list(LENGTH tested tested_count)
+if(NOT tested_count EQUAL 2 OR tests MATCHES "\t(xor|sltiu|sltu)\t" OR
+   NOT tests_apart MATCHES "\tsltiu\t")
+    message(FATAL_ERROR "a comparison two branches read was formed as a "
+        "value, or -fno-compare-branch-fusion was ignored\n"
+        "enabled:\n${tests}\nwithout:\n${tests_apart}")
 endif()

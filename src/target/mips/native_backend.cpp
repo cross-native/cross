@@ -14375,6 +14375,7 @@ private:
     // A naked body fuses always: its raw branches name no register.
     bool fuse_compare_branches(machine::Function& function) {
         if (!options_.compare_branch_fusion && !naked_) return false;
+        const bool sunk = sink_branch_comparisons(function);
         std::vector<unsigned> uses(function.virtual_registers.size());
         for (const auto& block : function.blocks) {
             for (const auto& instruction : block.instructions) {
@@ -14475,9 +14476,133 @@ private:
             block.instructions.erase(found);
             return true;
         };
-        bool changed = false;
+        bool changed = sunk;
         for (auto& block : function.blocks) {
             while (fuse(block)) changed = true;
+        }
+        return changed;
+    }
+
+    // A comparison that only conditional branches read, some in other
+    // blocks, is formed again before each of them when a branch tests it
+    // without an instruction of its own: equality with a register or zero,
+    // or order against zero. As a 0/1 value, an equality costs an XOR and
+    // an SLTIU besides. (LLVM's CodeGenPrepare sinks a compare into the
+    // blocks of its users.) The original goes when its block reads it not.
+    bool sink_branch_comparisons(machine::Function& function) {
+        const auto count = function.blocks.size();
+        // A branch on the value, or on its falsity, which fusion negates.
+        const auto branch_reads = [](const machine::Instruction& branch,
+                                     const machine::Register& value,
+                                     Opcode opcode) {
+            if (branch.kind != machine::InstructionKind::ConditionalBranch ||
+                branch.uses.size() != 1 || branch.uses.front() != value ||
+                branch.operands.size() < 3) {
+                return false;
+            }
+            if (branch.condition_predicate.empty()) return true;
+            return decode_opcode(branch.condition_predicate) == Opcode::Iszero &&
+                branch.operands.size() == 3 && opcode >= Opcode::CmpEq &&
+                opcode <= Opcode::CmpUge;
+        };
+        std::vector<std::vector<std::pair<std::uint32_t, bool>>> readers(
+            function.virtual_registers.size());
+        std::vector<bool> other_reads(function.virtual_registers.size());
+        std::vector<std::optional<std::pair<std::uint32_t, std::size_t>>>
+            definitions(function.virtual_registers.size());
+        for (std::uint32_t block = 0; block < count; ++block) {
+            const auto& instructions = function.blocks[block].instructions;
+            for (std::size_t index = 0; index < instructions.size(); ++index) {
+                const auto& value = instructions[index];
+                const bool terminator = index + 1 == instructions.size();
+                for (const auto& use : value.uses) {
+                    if (use.kind != machine::RegisterKind::Virtual ||
+                        use.id >= readers.size()) {
+                        continue;
+                    }
+                    if (terminator && value.kind ==
+                            machine::InstructionKind::ConditionalBranch &&
+                        value.uses.size() == 1) {
+                        readers[use.id].emplace_back(block, false);
+                    } else {
+                        other_reads[use.id] = true;
+                    }
+                }
+                if (value.kind != machine::InstructionKind::Target ||
+                    value.defs.size() != 1 || value.uses.empty() ||
+                    value.patch || value.may_load || value.may_store ||
+                    value.has_side_effects ||
+                    value.defs.front().kind != machine::RegisterKind::Virtual ||
+                    value.defs.front().id >= definitions.size()) {
+                    continue;
+                }
+                const auto opcode = decode_opcode(value.opcode);
+                const auto* immediate = value.operands.size() == 2
+                    ? std::get_if<machine::ImmediateOperand>(&value.operands[1])
+                    : nullptr;
+                const bool zero = immediate && immediate->value == 0 &&
+                    immediate->high == 0;
+                const bool free = opcode == Opcode::Iszero ||
+                    ((opcode == Opcode::CmpEq || opcode == Opcode::CmpNe) &&
+                     (!immediate || zero)) ||
+                    (opcode >= Opcode::CmpSlt && opcode <= Opcode::CmpUge &&
+                     zero && zero_branches(opcode));
+                if (!free || (!subtarget_.has_feature(Feature::Mips3) &&
+                              value.uses.front().mode.bits > 32) ||
+                    !std::all_of(value.uses.begin(), value.uses.end(),
+                                 [](const machine::Register& use) {
+                                     return use.kind ==
+                                         machine::RegisterKind::Virtual;
+                                 })) {
+                    continue;
+                }
+                definitions[value.defs.front().id] = std::pair{block, index};
+            }
+        }
+        bool changed = false;
+        for (std::uint32_t id = 0; id < definitions.size(); ++id) {
+            if (!definitions[id] || other_reads[id] || readers[id].size() < 2) {
+                continue;
+            }
+            const auto [home, index] = *definitions[id];
+            const auto original = function.blocks[home].instructions[index];
+            const auto opcode = decode_opcode(original.opcode);
+            const auto value = original.defs.front();
+            if (!std::all_of(readers[id].begin(), readers[id].end(),
+                             [&](const auto& reader) {
+                                 return branch_reads(
+                                     function.blocks[reader.first].instructions.back(),
+                                     value, opcode);
+                             })) {
+                continue;
+            }
+            bool kept = false;
+            for (const auto& [block, ignored] : readers[id]) {
+                (void)ignored;
+                if (block == home) {
+                    kept = true;
+                    continue;
+                }
+                auto copy = original;
+                copy.defs.front() = create_integer_temporary(
+                    function, value.mode, original.location, "condition");
+                auto& instructions = function.blocks[block].instructions;
+                instructions.back().uses.front() = copy.defs.front();
+                instructions.insert(std::prev(instructions.end()), std::move(copy));
+            }
+            if (!kept) {
+                auto& instructions = function.blocks[home].instructions;
+                instructions.erase(instructions.begin() +
+                                   static_cast<std::ptrdiff_t>(index));
+                // Later definitions of this block moved down one.
+                for (auto& definition : definitions) {
+                    if (definition && definition->first == home &&
+                        definition->second > index) {
+                        --definition->second;
+                    }
+                }
+            }
+            changed = true;
         }
         return changed;
     }

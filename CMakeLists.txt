@@ -8559,7 +8559,8 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.mips;backend.native;feature.optimization;feature.control;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${exit_level}"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endforeach()
-    # Loop constants that leave loops with rare calls.
+    # Loop constants that leave loops with rare calls, record fields that
+    # share a high part, and a comparison that two branches read.
     add_test(NAME cross_loop_constants_codegen
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>
@@ -8568,7 +8569,7 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/backend/machine/loop_constants.cmake")
     set_tests_properties(cross_loop_constants_codegen PROPERTIES
         LABELS "check.compile;arch.mips;backend.native;feature.optimization;feature.codegen;isa.vr4300;endian.big;opt.O2")
-    foreach(constant_mode O2 O3 Os O2-no-move-loop-invariants)
+    foreach(constant_mode O2 O3 Os O2-no-move-loop-invariants O2-no-compare-branch-fusion)
         string(REGEX MATCH "^O[0-9s]" constant_level "${constant_mode}")
         if(constant_mode MATCHES "^O[0-9s]-no-(.*)$")
             set(constant_flags "-${constant_level};-fno-${CMAKE_MATCH_1}")

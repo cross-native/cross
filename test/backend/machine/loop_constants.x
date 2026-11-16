@@ -1,10 +1,11 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// A loop constant that leaves a loop whose call is rare, and record fields
-// that share one high address part. test_entry returns zero when every
-// result matches the reference values, which were computed independently,
-// and AArch64 calls it through test_main.
+// A loop constant that leaves a loop whose call is rare, record fields that
+// share one high address part, and a comparison that two branches read.
+// test_entry returns zero when every result matches the reference values,
+// which were computed independently, and AArch64 calls it through
+// test_main.
 
 [[noinline]] global i32 rare(in i32 x) { return x * 3 + 1; }
 
@@ -63,6 +64,18 @@ global struct wide wides[4];
 
 global u32 wide_sum(in u32 k) { return wides[k].a + wides[k].b * 2u32; }
 
+global u32 side;
+[[noinline]] global void touch(in u32 x) { side += x; }
+
+// Both branches test x == y.
+global u32 two_tests(in u32 x, in u32 y) {
+    u32 r = 7u32;
+    if (x == y) r = 5u32;
+    touch(r);
+    if (x == y) r += 9u32;
+    return r;
+}
+
 global i32 keys[12] = {5, -1, 2000, 7, -1, 1500, 3, 999, 1001, -1, 0, 42};
 global u8 ids[12] = {3u8, 0u8, 15u8, 7u8, 7u8, 2u8, 9u8, 11u8, 4u8, 1u8, 14u8, 6u8};
 global u32 rare_values[4] = {5u32, 1000u32, 7u32, 9u32};
@@ -87,6 +100,9 @@ global u32 test_entry() {
     if ($::runtime(rare_fields(rare_values, 4u32, 3u32)) != 120u32) return 6u32;
     if ($::runtime(rec_fields(18u32)) != 88u32 || recs[2].w != 69u32) return 7u32;
     if ($::runtime(wide_sum(2u32)) != 403u32) return 8u32;
+    side = 0u32;
+    if ($::runtime(two_tests(4u32, 4u32)) != 14u32 || side != 5u32) return 9u32;
+    if ($::runtime(two_tests(4u32, 5u32)) != 7u32 || side != 12u32) return 10u32;
     return 0u32;
 }
 
