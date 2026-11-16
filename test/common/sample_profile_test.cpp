@@ -95,7 +95,38 @@ int main() {
                         "an inlined record found at another site or under another name") && ok;
             ok = expect(parsed.profile->find("helper") && !parsed.profile->find("missing"),
                         "records by name") && ok;
+            // A line's call targets give a callee's calls on it; a line
+            // without them counts its largest count, and an inlined call of
+            // the callee there its entries, the count of its first line.
+            ok = expect(main && main->calls_on(2, "helper") == 60 &&
+                            main->calls_on(2, "other") == 40 &&
+                            main->calls_on(2, "absent") == 100 &&
+                            main->calls_on(3, "inlined") == 30 &&
+                            main->calls_on(6, "helper") == 10 &&
+                            main->calls_on(5, "helper") == 0,
+                        "the calls of a callee on a line") && ok;
+            ok = expect(main && main->entries() == 11 && inlined && inlined->entries() == 30 &&
+                            deeper && deeper->entries() == 5,
+                        "the entries of a function and of its inlined calls") && ok;
         }
+    }
+    // The working set: the smallest of the largest counts that hold a share
+    // of all counts.
+    {
+        const auto parsed = parse(
+            "hot:1000:10\n"
+            " 1: 900\n"
+            " 2: 90\n"
+            " 3: 9\n"
+            " 4: 1\n");
+        ok = expect(parsed.profile && parsed.profile->working_set_count(900) == 900 &&
+                        parsed.profile->working_set_count(990) == 90 &&
+                        parsed.profile->working_set_count(999) == 9 &&
+                        parsed.profile->working_set_count(1000) == 1,
+                    "the counts of a profile's working sets") && ok;
+        const auto empty = parse("");
+        ok = expect(empty.profile && empty.profile->working_set_count(990) == 0,
+                    "the working set of an empty profile") && ok;
     }
     // A profile may name functions that a compilation does not define.
     ok = expect(parse("absent:1:1\n 0: 1\n").profile.has_value(),

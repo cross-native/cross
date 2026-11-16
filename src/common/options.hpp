@@ -298,6 +298,7 @@ struct CompilerOptions {
     unsigned inline_growth_outside_loops{1048576};
     unsigned inline_callee_growth{};
     unsigned inline_large_function{1048576};
+    unsigned inline_hot_limit{};
     std::optional<DebugInfoOptions> debug_info;
     // In -mdata-bases order.
     std::vector<DataBaseOptions> data_bases;

@@ -97,7 +97,7 @@ int main() {
                     !o0->div_by_constant &&
                     !o0->expensive_optimizations &&
                     !o0->register_allocation &&
-                    o0->inline_unit_limit == 36,
+                    o0->inline_unit_limit == 36 && o0->inline_hot_limit == 0,
                 "O0 does not match its model-defined baseline") &&
          ok;
 
@@ -136,6 +136,7 @@ int main() {
                     o2->inline_unit_limit == 36 &&
                     o2->inline_growth_outside_loops == 8 &&
                     o2->inline_callee_growth == 14 &&
+                    o2->inline_hot_limit == 72 &&
                     o2->inline_large_function == 1024 &&
                     o2->ccp_rounds == 2 &&
                     o2->machine_combine && o2->machine_cse &&
@@ -153,7 +154,8 @@ int main() {
     const auto oz = parse({"cc", "-Oz"});
     const auto oz_growth = parse({"cc", "-fsize-loop-growth=3", "-Oz",
                                   "-fthread-jumps-limit=2"});
-    ok = expect(os && oz && oz_growth && os->tree_loop_rotate &&
+    ok = expect(os && oz && oz_growth && os->inline_hot_limit == 0 &&
+                    oz->inline_hot_limit == 0 && os->tree_loop_rotate &&
                     oz->tree_loop_rotate && os->thread_jumps &&
                     os->thread_jumps_limit == 0 && os->size_loop_growth == 2 &&
                     oz->thread_jumps_limit == 0 && oz->size_loop_growth == 0 &&
@@ -226,6 +228,15 @@ int main() {
                     explicit_o0->ccp_rounds == 4 &&
                     explicit_o0->unroll_factor == 3,
                 "direct optimization controls are gated by O0") &&
+         ok;
+
+    // Sample-profile hot calls inline within the preset's hot limit; the
+    // option overrides it.
+    const auto hot_o3 = parse({"cc", "-O3"});
+    const auto hot_explicit = parse({"cc", "-finline-hot-limit=40", "-O2"});
+    ok = expect(hot_o3 && hot_explicit && hot_o3->inline_hot_limit == 160 &&
+                    hot_explicit->inline_hot_limit == 40,
+                "-finline-hot-limit does not resolve its presets and overrides") &&
          ok;
 
     const auto peel_o2 = parse({"cc", "-O2"});

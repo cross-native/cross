@@ -48,7 +48,8 @@ struct Counts {
 };
 
 void add_targets(const sample::Record& record, std::map<std::string_view, double>& targets) {
-    for (const auto& [callee, count] : record.calls) targets[callee] += static_cast<double>(count);
+    for (const auto& [line, calls] : record.calls)
+        for (const auto& [callee, count] : calls) targets[callee] += static_cast<double>(count);
     for (const auto& inlined : record.inlined) add_targets(inlined, targets);
 }
 

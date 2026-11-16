@@ -25,9 +25,21 @@ void assign_discriminators(ManagedModule& module);
 // module's sample profile: a block counts the largest count among the keys
 // of its values and terminator, a value of inlined code reading the record
 // of its call, and infer_block_counts gives the blocks without one theirs.
-// Empty without a profile or a record of the function.
+// Code of a call that the profiled program did not inline reads the
+// callee's own record, scaled from the callee's entries to the call's
+// count. Empty without a profile or a record of the function.
 [[nodiscard]] std::vector<std::uint64_t> sample_block_counts(
     const ManagedModule& module, const ManagedFunction& function,
     const hir::Module& hir_module);
+
+// How often the module's sample profile says that the direct call `call`
+// of `function` ran, read as sample_block_counts reads its block (the
+// call's line, or the callee's own record for code of a call that the
+// profiled program did not inline; Record::calls_on); zero when its line
+// never ran. Nullopt without a profile, a record of the function, or
+// where the inlined code around the call has no record.
+[[nodiscard]] std::optional<std::uint64_t> sampled_call_count(
+    const ManagedModule& module, const ManagedFunction& function,
+    const ManagedValue& call, const hir::Module& hir_module);
 
 } // namespace cross::mir

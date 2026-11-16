@@ -1599,6 +1599,8 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         auto managed_mir = mir::lower_managed(
             hir_module, *subtarget, group_options, diagnostics);
         if (diagnostics.errors() != 0) return false;
+        // The inliner reads call counts from the profile.
+        managed_mir.sample_profile = sample_profile;
         mir::optimize(
             managed_mir, hir_module, *subtarget, group_options, diagnostics,
             &data_module, [&](const hir::Function& callee) {
@@ -1607,7 +1609,6 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         if (!mir::verify(managed_mir, hir_module, diagnostics)) return false;
         // Line tables and sample profiles tell blocks on one line apart by
         // the discriminators of the optimized MIR.
-        managed_mir.sample_profile = sample_profile;
         if ((group_options.debug_info && group_options.debug_info->lines) || sample_profile)
             mir::assign_discriminators(managed_mir);
         if (options.verbose) {

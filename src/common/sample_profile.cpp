@@ -3,6 +3,8 @@
 
 #include "common/sample_profile.hpp"
 
+#include "common/uint128.hpp"
+
 #include <algorithm>
 #include <charconv>
 #include <fstream>
@@ -23,9 +25,69 @@ const Record* Record::inlined_at(Key at, std::string_view callee) const {
     return nullptr;
 }
 
+std::uint64_t Record::entries() const {
+    if (head) return head;
+    const Record* first = nullptr;
+    for (const auto& record : inlined) {
+        if (!first || record.site < first->site) first = &record;
+    }
+    std::uint64_t count = 0;
+    if (!lines.empty() && (!first || lines.begin()->first <= first->site)) {
+        count = lines.begin()->second;
+    } else if (first) {
+        count = first->entries();
+    }
+    return count ? count : total != 0;
+}
+
+std::uint64_t Record::calls_on(std::uint32_t offset, std::string_view callee) const {
+    std::optional<std::uint64_t> targeted;
+    for (auto line = calls.lower_bound(Key{offset, 0});
+         line != calls.end() && line->first.offset == offset; ++line) {
+        if (const auto found = line->second.find(callee); found != line->second.end())
+            targeted = targeted.value_or(0) + found->second;
+    }
+    if (targeted) return *targeted;
+    std::uint64_t count = 0;
+    for (auto line = lines.lower_bound(Key{offset, 0});
+         line != lines.end() && line->first.offset == offset; ++line)
+        count = std::max(count, line->second);
+    for (const auto& record : inlined) {
+        if (record.site.offset == offset && record.name == callee)
+            count = std::max(count, record.entries());
+    }
+    return count;
+}
+
 const Record* Profile::find(std::string_view name) const {
     const auto found = functions.find(name);
     return found == functions.end() ? nullptr : &found->second;
+}
+
+namespace {
+
+void collect_counts(const Record& record, std::vector<std::uint64_t>& counts) {
+    for (const auto& [key, count] : record.lines) counts.push_back(count);
+    for (const auto& inlined : record.inlined) collect_counts(inlined, counts);
+}
+
+} // namespace
+
+std::uint64_t Profile::working_set_count(unsigned permille) const {
+    std::vector<std::uint64_t> counts;
+    for (const auto& [name, record] : functions) collect_counts(record, counts);
+    std::sort(counts.begin(), counts.end(), std::greater<>());
+    UInt128 total;
+    for (const auto count : counts) total = add(total, UInt128{count});
+    const auto [share, rest] = divide(multiply(total, UInt128{std::min(permille, 1000U)}),
+                                      UInt128{1000});
+    const auto wanted = rest == UInt128{} ? share : add(share, UInt128{1});
+    UInt128 held;
+    for (const auto count : counts) {
+        held = add(held, UInt128{count});
+        if (!(held < wanted)) return count;
+    }
+    return 0;
 }
 
 namespace {
@@ -163,7 +225,7 @@ std::optional<Profile> parse(std::string_view text, std::string_view path,
             if (!add(parent.lines[key], *samples)) fail("a count overflows 64 bits");
             for (auto item = items.begin() + 1; item != items.end(); ++item) {
                 const auto target = named_count(*item);
-                auto& count = parent.calls[std::string(target->first)];
+                auto& count = parent.calls[key][std::string(target->first)];
                 if (!add(count, target->second)) fail("a count overflows 64 bits");
             }
             continue;

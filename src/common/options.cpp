@@ -764,6 +764,10 @@ std::span<const OptionDefinition> common_option_definitions() {
          std::uint64_t{1048576}, {}, 1, 1048576, OptionCategory::Optimization, true,
          OptionImplementation::Implemented,
          "estimated instructions above which a caller pays more for inlining"},
+        {"f.inline-hot-limit", {}, OptionValueKind::Unsigned,
+         std::uint64_t{0}, {}, 0, 1048576, OptionCategory::Optimization, true,
+         OptionImplementation::Implemented,
+         "estimated instructions of a callee inlined at a call that a sample profile shows hot"},
         {"f.omit-frame-pointer", {}, OptionValueKind::Boolean, false, {}, 0,
          0, OptionCategory::Optimization, true,
          OptionImplementation::Implemented,
@@ -1269,6 +1273,8 @@ bool resolve_registered_options(
         resolved_unsigned(options, "f.inline-callee-growth", 0));
     options.inline_large_function = static_cast<unsigned>(
         resolved_unsigned(options, "f.inline-large-function", 1048576));
+    options.inline_hot_limit = static_cast<unsigned>(
+        resolved_unsigned(options, "f.inline-hot-limit", 0));
     options.omit_frame_pointer =
         resolved_bool(options, "f.omit-frame-pointer");
     options.ipa_ra = resolved_bool(options, "f.ipa-ra");

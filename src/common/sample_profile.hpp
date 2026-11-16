@@ -38,20 +38,33 @@ struct Record {
     std::uint64_t head{};
     std::map<Key, std::uint64_t> lines;
     std::vector<Record> inlined;
-    // The calls that the record's lines make, by callee link name (a
-    // profile's call targets, which name the callees of indirect calls
-    // too).
-    std::map<std::string, std::uint64_t, std::less<>> calls;
+    // The calls that each line makes, by callee link name (a profile's
+    // call targets, which name the callees of indirect calls too).
+    std::map<Key, std::map<std::string, std::uint64_t, std::less<>>> calls;
 
     [[nodiscard]] std::optional<std::uint64_t> count(Key key) const;
     // The record of `callee` inlined at `site`, if any.
     [[nodiscard]] const Record* inlined_at(Key site, std::string_view callee) const;
+    // How often the record's code was entered: its head count, or, for an
+    // inlined call, which has none, the count of its first line (or of
+    // the inlined call that comes first), as LLVM estimates it; at least
+    // one when anything counts.
+    [[nodiscard]] std::uint64_t entries() const;
+    // How often the code on line `offset` called `callee`: what its call
+    // targets give the callee, or else the line's largest count, an
+    // inlined call of the callee there counting its entries. Zero when
+    // the line never ran.
+    [[nodiscard]] std::uint64_t calls_on(std::uint32_t offset, std::string_view callee) const;
 };
 
 struct Profile {
     std::map<std::string, Record, std::less<>> functions;
 
     [[nodiscard]] const Record* find(std::string_view name) const;
+    // The smallest of the largest line counts that together hold
+    // `permille` thousandths of all counts (LLVM's and GCC's working set,
+    // whose 990 marks hot code); zero for an empty profile.
+    [[nodiscard]] std::uint64_t working_set_count(unsigned permille) const;
 };
 
 // Parses `text`, read from `path`; reports malformed lines at path:line and

@@ -6,6 +6,7 @@
 #include "common/control_flow.hpp"
 #include "common/sample_profile.hpp"
 #include "common/source.hpp"
+#include "common/uint128.hpp"
 
 #include <algorithm>
 #include <map>
@@ -47,65 +48,120 @@ void assign_discriminators(ManagedModule& module) {
     }
 }
 
+namespace {
+
+// A line relative to the declaration of the function it is written in.
+// Code written before that line, which a profile gives offset zero with
+// the declaration's own code, reads no count.
+std::optional<sample::Key> profile_key(SourceLocation location, unsigned declaration) {
+    const auto written = written_location(location);
+    if (!written.valid() || written.line == 0 || written.line < declaration) return std::nullopt;
+    return sample::Key{written.line - declaration, location.discriminator};
+}
+
+// The record that counts the code of the function or of one of its
+// inlined calls, the declaration line of its function, and the share of
+// the record's counts that belongs to this code: all of them, or, for the
+// callee's own record read for a call that the profiled program did not
+// inline, the call's count over the callee's entries.
+struct Scope {
+    const sample::Record* record{};
+    unsigned declaration{};
+    std::uint64_t calls{1};
+    std::uint64_t entries{1};
+
+    [[nodiscard]] std::uint64_t scaled(std::uint64_t count) const {
+        if (calls == entries) return count;
+        const auto [share, rest] = divide(multiply(UInt128{count}, UInt128{calls}),
+                                          UInt128{entries});
+        return share.high ? UINT64_MAX : share.low;
+    }
+};
+
+// The scopes of the code of `function` by inlined call, resolved once.
+class Scopes {
+public:
+    Scopes(const sample::Profile& profile, const ManagedFunction& function,
+           const hir::Module& hir_module)
+        : profile_(profile), function_(function), hir_module_(hir_module),
+          record_(profile.find(hir_module.function(function.source).link_symbol)),
+          memo_(function.inline_sites.size()) {}
+
+    [[nodiscard]] bool recorded() const { return record_ != nullptr; }
+
+    std::optional<Scope> operator()(std::optional<InlineSiteId> site) {
+        if (!record_) return std::nullopt;
+        if (!site) return Scope{record_, declared(function_.source)};
+        if (site->value >= memo_.size()) return std::nullopt;
+        if (!memo_[site->value])
+            memo_[site->value] = resolve(function_.inline_sites[site->value]);
+        return *memo_[site->value];
+    }
+
+private:
+    [[nodiscard]] unsigned declared(hir::FunctionId id) const {
+        return written_location(hir_module_.function(id).location).line;
+    }
+
+    std::optional<Scope> resolve(const InlineSite& call) {
+        const auto parent = (*this)(call.parent);
+        if (!parent) return std::nullopt;
+        const auto at = profile_key(call.location, parent->declaration);
+        if (!at) return std::nullopt;
+        const auto& callee = hir_module_.function(call.callee).link_symbol;
+        if (const auto* inlined = parent->record->inlined_at(*at, callee))
+            return Scope{inlined, declared(call.callee), parent->calls, parent->entries};
+        // The profiled program called the callee here: its own record
+        // counts all of its calls, and this one takes its share.
+        const auto* own = profile_.find(callee);
+        if (!own || own->entries() == 0) return std::nullopt;
+        return Scope{own, declared(call.callee),
+                     parent->scaled(parent->record->calls_on(at->offset, callee)),
+                     own->entries()};
+    }
+
+    const sample::Profile& profile_;
+    const ManagedFunction& function_;
+    const hir::Module& hir_module_;
+    const sample::Record* record_;
+    std::vector<std::optional<std::optional<Scope>>> memo_;
+};
+
+} // namespace
+
+std::optional<std::uint64_t> sampled_call_count(const ManagedModule& module,
+                                                const ManagedFunction& function,
+                                                const ManagedValue& call,
+                                                const hir::Module& hir_module) {
+    if (!module.sample_profile || !call.callee) return std::nullopt;
+    Scopes scopes(*module.sample_profile, function, hir_module);
+    const auto code = scopes(call.inline_site);
+    if (!code) return std::nullopt;
+    const auto at = profile_key(call.location, code->declaration);
+    if (!at) return std::nullopt;
+    return code->scaled(
+        code->record->calls_on(at->offset, hir_module.function(*call.callee).link_symbol));
+}
+
 std::vector<std::uint64_t> sample_block_counts(const ManagedModule& module,
                                                const ManagedFunction& function,
                                                const hir::Module& hir_module) {
     if (!module.sample_profile) return {};
-    const auto* record = module.sample_profile->find(
-        hir_module.function(function.source).link_symbol);
-    if (!record) return {};
+    Scopes scope(*module.sample_profile, function, hir_module);
+    if (!scope.recorded()) return {};
     const auto count = function.blocks.size();
     for (std::size_t block = 0; block < count; ++block) {
         if (function.blocks[block].id.value != block) return {};
     }
-    const auto declared = [&](hir::FunctionId id) {
-        return written_location(hir_module.function(id).location).line;
-    };
-    // A line relative to the declaration of the function it is written in.
-    // Code written before that line, which a profile gives offset zero
-    // with the declaration's own code, reads no count.
-    const auto key = [](SourceLocation location,
-                        unsigned declaration) -> std::optional<sample::Key> {
-        const auto written = written_location(location);
-        if (!written.valid() || written.line == 0 || written.line < declaration) {
-            return std::nullopt;
-        }
-        return sample::Key{written.line - declaration, location.discriminator};
-    };
-    // The record of the code of an inlined call, and the declaration line
-    // of its callee.
-    struct Scope {
-        const sample::Record* record{};
-        unsigned declaration{};
-    };
-    std::vector<std::optional<std::optional<Scope>>> scopes(function.inline_sites.size());
-    const auto scope = [&](const auto& self,
-                           std::optional<InlineSiteId> site) -> std::optional<Scope> {
-        if (!site) return Scope{record, declared(function.source)};
-        if (site->value >= scopes.size()) return std::nullopt;
-        auto& memo = scopes[site->value];
-        if (memo) return *memo;
-        memo = std::optional<Scope>{};
-        const auto& call = function.inline_sites[site->value];
-        if (const auto parent = self(self, call.parent)) {
-            if (const auto at = key(call.location, parent->declaration)) {
-                if (const auto* inlined = parent->record->inlined_at(
-                        *at, hir_module.function(call.callee).link_symbol)) {
-                    memo = Scope{inlined, declared(call.callee)};
-                }
-            }
-        }
-        return *memo;
-    };
     std::vector<std::optional<std::uint64_t>> known(count);
     for (std::size_t block = 0; block < count; ++block) {
         const auto observe = [&](SourceLocation location, std::optional<InlineSiteId> site) {
-            const auto code = scope(scope, site);
+            const auto code = scope(site);
             if (!code) return;
-            const auto at = key(location, code->declaration);
+            const auto at = profile_key(location, code->declaration);
             if (!at) return;
             if (const auto samples = code->record->count(*at)) {
-                known[block] = std::max(known[block].value_or(0), *samples);
+                known[block] = std::max(known[block].value_or(0), code->scaled(*samples));
             }
         };
         const auto& value = function.blocks[block];
