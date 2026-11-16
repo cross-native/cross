@@ -1827,10 +1827,13 @@ void place_data_bases(hir::Module& hir_module, const Module& data_module,
                 reached = std::find(base.sections.begin(), base.sections.end(),
                                     *entity.section) != base.sections.end();
             } else if (const auto* object = data_module.find(entity.id)) {
-                // Weak symbols may resolve outside the base's reach.
+                // Weak symbols may resolve outside the base's reach. An
+                // object another group defines is there only if the entry
+                // assumes so.
                 const auto initializer = object->initializer;
-                reached = initializer != InitializerKind::Declaration &&
-                          initializer != InitializerKind::Uninitialized &&
+                reached = (initializer == InitializerKind::Declaration
+                               ? base.external
+                               : initializer != InitializerKind::Uninitialized) &&
                           !entity.weak && !entity.alias_target &&
                           !entity.weakref_target && object->size != 0 &&
                           object->size <= base.max_size &&

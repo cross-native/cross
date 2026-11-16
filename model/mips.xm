@@ -2290,13 +2290,16 @@ cpu "5721" { architecture = "mips"; inherits = "rm5721"; }
 cpu "r5721" { architecture = "mips"; inherits = "rm5721"; }
 cpu "r25kf" { architecture = "mips"; inherits = "25kf"; }
 
-# Small data through $gp, like GCC's -G8 with constants kept out. No profile
-# selects it: the program must set $gp to _gp first.
+# Small data through $gp, like GCC's -G8 with constants kept out; as under
+# GCC's -mextern-sdata, a small object declared but not defined is assumed
+# to be there too. No profile selects it: the program must set $gp to _gp
+# first.
 data_base "mips-gp" {
     base = "gp";
     sections = [".sdata", ".sbss"];
     max_size = 8;
     kinds = ["writable"];
+    external = true;
 }
 
 # The ELF initializer tables. Startup code that walks them calls the

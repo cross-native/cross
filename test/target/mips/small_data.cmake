@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 # MIPS small data: placement by size and kind, section opt-in and opt-out,
-# declarations with and without a data-base section, -fdata-sections names,
+# declarations with and without a data-base section (small declarations
+# reach the base when the entry is external), -fdata-sections names,
 # %gp_rel loads, stores, and addresses under o32 and n64, the reserved $gp,
 # and the serializers' placement.
 foreach(required CC SOURCE OUTPUT)
@@ -73,7 +74,8 @@ expect(o32 "${text}"
     "\tlw\t[$][a-z0-9]+,%gp_rel[(]${hidden}[)][(][$]gp[)]\n"
     "\tlw\t[$][a-z0-9]+,%gp_rel[(]outside_small[)][(][$]gp[)]\n"
     "\tlw\t[$][a-z0-9]+,%gp_rel[(]outside_zero[)][(][$]gp[)]\n"
-    "\tlui\t[$][a-z0-9]+,%hi[(]outside[)]\n"
+    "\tlw\t[$][a-z0-9]+,%gp_rel[(]outside[)][(][$]gp[)]\n"
+    "\tlui\t[$][a-z0-9]+,%hi[(]outside_large[)]\n"
     "\tlui\t[$][a-z0-9]+,%hi[(]kept[)]\n"
     "\tlui\t[$][a-z0-9]+,%hi[(]nine[)]\n"
     "\tlui\t[$][a-z0-9]+,%hi[(]limit[)]\n"
@@ -81,7 +83,7 @@ expect(o32 "${text}"
     "second:\n[^\n]*\n[^\n]*\n\tjr\t[$]ra\n\tlw\t[$]v0,%gp_rel[(]table[+]4[)][(][$]gp[)]\n"
     "\taddiu\t[$][a-z0-9]+,[$]gp,%gp_rel[(]table[)]\n")
 reject(o32 "${text}"
-    "%(hi|lo)[(](counter|seed|total|table|outside_small|outside_zero|${hidden})"
+    "%(hi|lo)[(](counter|seed|total|table|outside|outside_small|outside_zero|${hidden})[)]"
     "[$]gp,-?[0-9]+[(][$]sp[)]")
 
 compile(o32-O0 -O0 -mprofile=vr4300-o32 -mdata-bases=mips-gp)
@@ -111,7 +113,7 @@ compile(n64-large -O2 -mprofile=mips64-n64 -mcmodel=large -mdata-bases=mips-gp)
 expect(n64-large "${text}"
     "\tlw\t[$][0-9]+,%gp_rel[(]counter[)][(][$]28[)]\n"
     "\tdaddiu\t[$]2,[$]28,%gp_rel[(]seed[)]\n"
-    "%highest[(]outside[)]")
+    "%highest[(]outside_large[)]")
 
 # -fdata-sections splits the placed objects as GCC does; an explicit section
 # stays whole.
@@ -157,6 +159,9 @@ expect(readonly "${text}"
 # A one-section entry holds zero objects too; literal admits the
 # compiler's constants: a string and, at -Oz, a pooled double.
 compile(literal -Oz "--model=${model}" -mprofile=vr4300-o32 -mdata-bases=gp-all)
+# gp-all is not external: a declaration without a section keeps its full
+# address.
+expect(literal "${text}" "\tlui\t[$][a-z0-9]+,%hi[(]outside[)]\n")
 expect_section(literal "${text}" "${sdata}" nine)
 expect_section(literal "${text}" "${sdata}" counter)
 expect_section(literal "${text}" "${sdata}" limit)

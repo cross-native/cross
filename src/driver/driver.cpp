@@ -432,6 +432,7 @@ void print_data_bases() {
             }
         }
         std::cout << (kinds.empty() ? " none" : kinds)
+                  << "  external: " << (entry.external ? "yes" : "no")
                   << "  source: " << entry.source << '\n';
     }
 }

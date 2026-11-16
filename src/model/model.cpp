@@ -3226,7 +3226,8 @@ private:
     std::optional<DataBaseEntry> make_data_base(
         std::string name, const ModelProperties& properties, unsigned line) {
         if (!known_properties(properties,
-                              {"base", "sections", "max_size", "kinds"})) {
+                              {"base", "sections", "max_size", "kinds",
+                               "external"})) {
             return std::nullopt;
         }
         DataBaseEntry result;
@@ -3293,6 +3294,9 @@ private:
                 }
                 *flag = true;
             }
+        }
+        if (const auto external = bool_property(properties, "external")) {
+            result.external = *external;
         }
         if (!error_.empty()) return std::nullopt;
         return result;
@@ -4498,7 +4502,7 @@ bool select_data_bases(const ModelRegistry& registry, const TargetInfo& target,
         options.data_bases.push_back(
             {entry->canonical_name, entry->base, entry->sections,
              entry->max_size, entry->writable, entry->readonly,
-             entry->literal});
+             entry->literal, entry->external});
     }
     return true;
 }

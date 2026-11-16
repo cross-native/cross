@@ -106,6 +106,7 @@ struct DataBaseOptions {
     bool writable{};
     bool readonly{};
     bool literal{};
+    bool external{};
 };
 
 // The contents of the init_table model entry that the profile names for

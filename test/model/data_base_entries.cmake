@@ -38,7 +38,7 @@ endfunction()
 
 run(print-data-bases --print-data-bases)
 expect(print-data-bases "${stdout}"
-    "(^|\n)mips-gp  base: gp  sections: [.]sdata,[.]sbss  max_size: 8  kinds: writable  source: shipped:mips[.]xm:[0-9]+\n")
+    "(^|\n)mips-gp  base: gp  sections: [.]sdata,[.]sbss  max_size: 8  kinds: writable  external: yes  source: shipped:mips[.]xm:[0-9]+\n")
 
 set(model "${OUTPUT}/data-bases.xm")
 file(WRITE "${model}" [=[
@@ -54,6 +54,7 @@ data_base "gp-ro" {
     sections = [".srodata"];
     max_size = 4;
     kinds = ["readonly"];
+    external = true;
 }
 
 data_base "gp-none" {
@@ -79,9 +80,9 @@ profile "any-small-data" {
 ]=])
 run(user-print "--model=${model}" --print-data-bases)
 expect(user-print "${stdout}"
-    "\ngp-all  base: gp  sections: [.]sdata  max_size: 16  kinds: writable,readonly,literal  source: [^\n]*data-bases[.]xm:1\n"
-    "\ngp-ro  base: gp  sections: [.]srodata  max_size: 4  kinds: readonly  source: [^\n]*data-bases[.]xm:8\n"
-    "\ngp-none  base: gp  sections: [.]gpdata,[.]gpbss  max_size: 0  kinds: none  source: [^\n]*data-bases[.]xm:15\n")
+    "\ngp-all  base: gp  sections: [.]sdata  max_size: 16  kinds: writable,readonly,literal  external: no  source: [^\n]*data-bases[.]xm:1\n"
+    "\ngp-ro  base: gp  sections: [.]srodata  max_size: 4  kinds: readonly  external: yes  source: [^\n]*data-bases[.]xm:8\n"
+    "\ngp-none  base: gp  sections: [.]gpdata,[.]gpbss  max_size: 0  kinds: none  external: no  source: [^\n]*data-bases[.]xm:16\n")
 run(user-profiles "--model=${model}" --print-profiles)
 expect(user-profiles "${stdout}" "\nsmall-data  target: mips-unknown-elf  abi: o32\n    m[.]data-bases = mips-gp\n")
 
@@ -99,7 +100,7 @@ expect_selection(command mips-gp command-line -mdata-bases=mips-gp)
 expect_selection(last none command-line -mdata-bases=mips-gp -mdata-bases=none)
 expect_selection(two "mips-gp,gp-ro" command-line -mdata-bases=mips-gp,gp-ro)
 expect_selection(profile mips-gp profile -mprofile=small-data)
-expect(profile "${stdout}" "source: [^\n]*data-bases[.]xm:24\n")
+expect(profile "${stdout}" "source: [^\n]*data-bases[.]xm:25\n")
 expect_selection(profile-override none command-line -mprofile=small-data
                  -mdata-bases=none)
 expect_selection(profile-empty none profile -mprofile=no-data-bases)
@@ -140,7 +141,7 @@ expect_error(shared-section
     -target mips-unknown-elf -mdata-bases=mips-gp,gp-all)
 expect_error(x86 "error: target x86-64 has no base-relative data addressing; data_base 'mips-gp' from -mdata-bases=mips-gp"
     -target x86_64-unknown-linux-gnu -mdata-bases=mips-gp)
-expect_error(x86-profile "error: target x86-64 has no base-relative data addressing; data_base 'mips-gp' from [^\n]*data-bases[.]xm:33"
+expect_error(x86-profile "error: target x86-64 has no base-relative data addressing; data_base 'mips-gp' from [^\n]*data-bases[.]xm:34"
     -target x86_64-unknown-linux-gnu -mprofile=any-small-data)
 
 # Load-time checks report the file and line of the entry or property.

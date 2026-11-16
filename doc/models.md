@@ -1711,6 +1711,7 @@ data_base "mips-gp" {
     sections = [".sdata", ".sbss"];
     max_size = 8;
     kinds = ["writable"];
+    external = true;
 }
 ```
 
@@ -1720,6 +1721,7 @@ data_base "mips-gp" {
 | `sections` | list | none | Required: one or two sections the base reaches; the first holds objects with initial values and, without a second section, also objects that start as zero. |
 | `max_size` | integer | `0` | Definitions of one to this many bytes that have no `section` attribute are placed in those sections; thread-local, weak, `noinit`, alias, and `weakref` objects are not. |
 | `kinds` | list | `["writable"]` | Which objects `max_size` places: `writable` objects, `readonly` objects (defined `const`), and `literal` constants that the compiler creates for string and byte-sequence literals and for constant pools. |
+| `external` | bool | `false` | Objects that the compilation group declares without defining, of the kinds and sizes that `max_size` places, are in the sections too, as the group that defines them places them. |
 
 A profile's `data_bases` property or `-mdata-bases=NAME[,NAME...]` selects
 entries; `-mdata-bases=none`, the default, selects none. While an entry is
@@ -1728,8 +1730,11 @@ qualifying objects defined in the compilation group in its sections (in the
 first listed entry that admits them), and reaches those objects, and every
 object defined or declared with a `section` attribute naming one of its
 sections, through the base. An object defined in another group is reached by
-its full address unless its declaration names such a section, so `section`
-opts an object in or out. With `-fdata-sections` a placed object's section is
+its full address unless its declaration names such a section or a selected
+`external` entry admits it, as GCC's `-mextern-sdata` assumes of small
+objects, so `section` opts an object in or out; groups that share objects
+select the same entries, and a link that finds such an object out of the
+base's reach fails. With `-fdata-sections` a placed object's section is
 the entry's section followed by `.` and its link name, such as
 `.sdata.counter`; the first section is writable unless the entry admits only
 `readonly` and `literal` objects. A target accepts as `base` only the

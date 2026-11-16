@@ -3,7 +3,8 @@
 
 // Small data reached through $gp at run time: objects placed by size, an
 // explicit opt-in and opt-out, a static object, a double, and objects shared
-// with a partner unit through declared sections. Each round returns 1 when
+// with a partner unit through declared sections or, for a small object the
+// partner defines, the external mips-gp entry. Each round returns 1 when
 // every value agrees.
 
 global u32 counter;
@@ -15,8 +16,10 @@ static u32 hidden = 5u32;
 [[section(".sdata")]] global u32 table[4] = {10u32, 20u32, 30u32, 40u32};
 [[section(".data")]] global u32 kept = 9u32;
 global f64 scale = 2.0;
-// Defined by the partner unit: a small object in .sdata and a large one.
+// Defined by the partner unit: a small object in .sdata, one that mips-gp
+// assumes there without a section, and a large one.
 [[section(".sdata")]] u32 partner_small;
+u32 partner_tally;
 u32 partner_large[8];
 u32 partner_touch(u32 step);
 
@@ -29,6 +32,7 @@ global u32 small_data_check(u32 round) {
     u32* where = &seed;
     *where = *where + 1u32;
     const u32 shared = partner_touch(2u32);
+    partner_tally = partner_tally + 3u32;
 
     u32 sum = 5u32;
     for (u32 index = 0u32; index <= round; index = index + 1u32) {
@@ -41,6 +45,7 @@ global u32 small_data_check(u32 round) {
     if (seed != 1001u32 + round) ok = 0u32;
     if (shared != seed + partner_small + 3u32 || partner_small != 41u32) ok = 0u32;
     if (partner_large[7] != 8u32) ok = 0u32;
+    if (partner_tally != 4u32 * (round + 1u32)) ok = 0u32;
     if (hidden != sum) ok = 0u32;
     if (halves[round & 1u32] != half) ok = 0u32;
     if (big[round & 15u32] != (u8)(round + 1u32) || kept != 9u32) ok = 0u32;

@@ -335,6 +335,9 @@ struct DataBaseEntry {
     bool writable{true};
     bool readonly{};
     bool literal{};
+    // Objects of those kinds and sizes that a group declares without
+    // defining are assumed to be in the sections.
+    bool external{};
 };
 
 // A table of functions that a program's runtime calls, such as ELF's

@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Objects a data base places by size and kind, objects opted in and out with
-// section, declarations with and without a data-base section, and the loads,
-// stores, and addresses that reach them.
+// section, declarations with and without a data-base section, small and
+// large, and the loads, stores, and addresses that reach them.
 
 global u32 counter;
 global u32 seed = 7u32;
@@ -15,6 +15,7 @@ static u32 hidden = 5u32;
 [[section(".sdata")]] global u32 table[4] = {10u32, 20u32, 30u32, 40u32};
 [[section(".data")]] global u32 kept = 9u32;
 u32 outside;
+u32 outside_large[4];
 [[section(".sdata")]] u32 outside_small;
 [[section(".sbss")]] u32 outside_zero;
 
@@ -22,7 +23,8 @@ global u32 bump(u32 i) {
     counter = counter + i;
     total = total + (u64)counter;
     hidden = hidden + seed;
-    return counter + hidden + outside + outside_small + outside_zero + kept +
+    return counter + hidden + outside + outside_large[i & 3u32] +
+           outside_small + outside_zero + kept +
            limit + (u32)nine[i & 7u32] + (u32)initialized_nine[i & 7u32];
 }
 
