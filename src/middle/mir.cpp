@@ -10155,20 +10155,25 @@ std::size_t inline_cost(const ManagedFunction& function, const hir::Module& hir_
         }
         std::reverse(order.begin(), order.end());
     }
-    // What the code of a block finds computed: the accesses whose values
-    // are available, with those values; the value that each promotable cell
-    // holds; and the pure operations done. A load of what an earlier access
-    // accessed is forwarded unless a store that may alias it, or a call or
-    // another effect, comes between, and an operation done again on the
-    // same values is the earlier one, as value numbering finds them. A block
-    // starts with what all its predecessors end with, so a loop header,
-    // whose latch comes later in the order, starts with nothing.
-    struct Known {
+    // Value numbering, as cleanup after inlining finds what was computed:
+    // an operation done in a dominating block on the same values is that
+    // operation, and a load of what an earlier access accessed takes its
+    // value unless a store that may alias it, or a call or another effect,
+    // comes between. Loads available and the values that promotable cells
+    // hold flow into a block whose only predecessor is its immediate
+    // dominator; a join keeps the cells that all its predecessors agree on.
+    // The blocks go in preorder of the dominator tree, children in reverse
+    // post-order, and the operations a block adds leave the table with its
+    // subtree.
+    struct Flow {
         std::vector<std::pair<MemoryAccess, std::uint32_t>> available;
         std::map<std::uint32_t, std::uint32_t> cells;
-        std::map<std::vector<std::uint64_t>, std::uint32_t> done;
     };
-    std::vector<std::optional<Known>> ends(function.blocks.size());
+    std::vector<std::optional<Flow>> ends(function.blocks.size());
+    std::map<std::vector<std::uint64_t>, std::uint32_t> done;
+    const DominatorTree dominators(function);
+    std::vector<std::size_t> position(function.blocks.size());
+    for (std::size_t index = 0; index < order.size(); ++index) position[order[index]] = index;
     // The operation of a value without effects that only its operands and
     // symbol decide; a constant operand counts by its value.
     const auto operation = [&](const ManagedValue& value) -> std::optional<std::vector<std::uint64_t>> {
@@ -10205,27 +10210,45 @@ std::size_t inline_cost(const ManagedFunction& function, const hir::Module& hir_
         return key;
     };
     std::size_t total = 0;
-    for (const auto index : order) {
+    // A block to enter, or, with `leave`, the operations to drop with its
+    // subtree.
+    struct Visit {
+        std::uint32_t block{};
+        bool leave{};
+    };
+    std::vector<std::vector<std::vector<std::uint64_t>>> added(function.blocks.size());
+    std::vector<Visit> visits{{function.entry.value, false}};
+    while (!visits.empty()) {
+        const auto [index, leave] = visits.back();
+        visits.pop_back();
+        if (leave) {
+            for (const auto& key : added[index]) done.erase(key);
+            continue;
+        }
+        visits.push_back({index, true});
+        std::vector<std::uint32_t> children;
+        for (const auto child : dominators.children(BlockId{index}))
+            if (live[child.value]) children.push_back(child.value);
+        std::sort(children.begin(), children.end(), [&](std::uint32_t left, std::uint32_t right) {
+            return position[left] > position[right];
+        });
+        for (const auto child : children) visits.push_back({child, false});
         const auto& block = function.blocks[index];
-        Known state;
+        Flow state;
         const auto& from = reached_from[index];
-        if (!from.empty() && std::all_of(from.begin(), from.end(), [&](std::uint32_t predecessor) {
-                return ends[predecessor].has_value();
-            })) {
-            state = *ends[from.front()];
+        if (from.size() == 1 && dominators.immediate_dominator(BlockId{index}) == BlockId{from[0]} &&
+            ends[from[0]]) {
+            state = *ends[from[0]];
+        } else if (!from.empty() &&
+                   std::all_of(from.begin(), from.end(), [&](std::uint32_t predecessor) {
+                       return ends[predecessor].has_value();
+                   })) {
+            state.cells = ends[from[0]]->cells;
             for (std::size_t other = 1; other < from.size(); ++other) {
-                const auto& end = *ends[from[other]];
-                std::erase_if(state.available, [&](const auto& entry) {
-                    return std::find(end.available.begin(), end.available.end(), entry) ==
-                           end.available.end();
-                });
+                const auto& cells = ends[from[other]]->cells;
                 std::erase_if(state.cells, [&](const auto& entry) {
-                    const auto found = end.cells.find(entry.first);
-                    return found == end.cells.end() || found->second != entry.second;
-                });
-                std::erase_if(state.done, [&](const auto& entry) {
-                    const auto found = end.done.find(entry.first);
-                    return found == end.done.end() || found->second != entry.second;
+                    const auto found = cells.find(entry.first);
+                    return found == cells.end() || found->second != entry.second;
                 });
             }
         }
@@ -10245,11 +10268,12 @@ std::size_t inline_cost(const ManagedFunction& function, const hir::Module& hir_
                 continue;
             }
             if (auto key = operation(value)) {
-                const auto [found, first] = state.done.emplace(std::move(*key), id.value);
+                const auto [found, first] = done.emplace(*key, id.value);
                 if (!first) {
                     same[id.value] = found->second;
                     continue;
                 }
+                added[index].push_back(std::move(*key));
                 total += cost(id);
                 continue;
             }
