@@ -649,6 +649,9 @@ cpu "ext-cortex-a76" {
 }
 cpu "cortex-a76" {
     architecture = "aarch64";
+    # Arm Cortex-A76 TRM 100798_0401_00_en, A6.1 (fixed L1 geometry).
+    cache "l1i" { level = 1; kind = "instruction"; size = 65536; line = 64; ways = 4; replacement = "pseudo-lru"; }
+    cache "l1d" { level = 1; kind = "data"; size = 65536; line = 64; ways = 4; replacement = "pseudo-lru"; }
     inherits = ["armv8.2-a", "ext-cortex-a76", "pipeline-neoverse-n1"];
 }
 cpu "ext-cortex-a76ae" { architecture = "aarch64"; features = ["ssbs"]; }
@@ -721,6 +724,9 @@ cpu "ext-cortex-x1" {
 }
 cpu "cortex-x1" {
     architecture = "aarch64";
+    # Arm Cortex-X1 TRM 101433_0102_06_en, A6.1 (fixed L1 geometry).
+    cache "l1i" { level = 1; kind = "instruction"; size = 65536; line = 64; ways = 4; replacement = "pseudo-lru"; }
+    cache "l1d" { level = 1; kind = "data"; size = 65536; line = 64; ways = 4; replacement = "pseudo-lru"; }
     inherits = ["armv8.2-a", "ext-cortex-x1", "pipeline-neoverse-v1"];
 }
 cpu "ext-cortex-x1c" { architecture = "aarch64"; features = ["pauth"]; }

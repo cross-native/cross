@@ -1611,6 +1611,9 @@ cpu "vr4181" {
 # reaches a branch that reads it one cycle late, through an interlock.
 cpu "vr4300" {
     architecture = "mips";
+    # NEC VR4300 User's Manual, U10504EJ7V0UM00, 11.2.
+    cache "l1i" { level = 1; kind = "instruction"; size = 16384; line = 32; ways = 1; }
+    cache "l1d" { level = 1; kind = "data"; size = 8192; line = 16; ways = 1; }
     inherits = "mips3";
     features = ["mips3", "hard-float", "fp32", "llsc", "branch-likely",
                 "load-interlocks", "fpu-transfer-interlocks",
@@ -1704,6 +1707,10 @@ cpu "loongson2f" {
 # either. Costs: those of isa-mips3.
 cpu "r5900" {
     architecture = "mips";
+    # EE Core User's Manual 6.0, 6.1, 6.3.1, and 6.4.
+    cache "l1i" { level = 1; kind = "instruction"; size = 16384; line = 64; ways = 2; replacement = "lrf"; }
+    cache "l1d" { level = 1; kind = "data"; size = 8192; line = 64; ways = 2; replacement = "lrf"; }
+    memory "scratchpad" { size = 16384; holds = ["data"]; }
     inherits = "isa-mips3";
     features = ["mips3", "soft-float", "branch-likely", "cond-move",
                 "load-interlocks", "fpu-transfer-interlocks",

@@ -1752,6 +1752,9 @@ cpu "ext-btver2" {
 
 cpu "btver2" {
     architecture = "x86-64";
+    # AMD Software Optimization Guide 52128 rev. 1.1, 2.5; GCC btver2_cost.
+    cache "l1i" { level = 1; kind = "instruction"; size = 32768; line = 64; ways = 2; replacement = "lru"; }
+    cache "l1d" { level = 1; kind = "data"; size = 32768; line = 64; ways = 8; }
     inherits = ["btver1", "ext-btver2"];
 }
 
@@ -1808,6 +1811,10 @@ cpu "znver1" {
 
 cpu "znver2" {
     architecture = "x86-64";
+    # AMD Software Optimization Guide 56305 rev. 3.02, 2.6; GCC znver2_cost.
+    cache "l1i" { level = 1; kind = "instruction"; size = 32768; line = 64; ways = 8; replacement = "lru"; }
+    cache "l1d" { level = 1; kind = "data"; size = 32768; line = 64; ways = 8; }
+    cache "l2" { level = 2; kind = "unified"; size = 524288; line = 64; ways = 8; }
     issue_width = 4;
     features = ["base", "sse3", "ssse3", "sse4.1", "sse4.2", "popcnt", "aes",
                 "pclmul", "avx", "f16c", "fma", "avx2", "bmi", "bmi2", "lzcnt",

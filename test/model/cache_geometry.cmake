@@ -186,6 +186,48 @@ reject(memory-duplicate 3 "duplicate memory 'x'" [=[cpu "bad" { architecture = "
  memory "x" { size = 2; holds = ["data"]; }
 }]=])
 
+# Sourced shipped geometry, aliases, and -march selection independent of tune.
+foreach(case "mips-unknown-elf|vr4300|16|16384|32|1"
+             "mips-unknown-elf|r4300|16|16384|32|1"
+             "mips-unknown-elf|r5900|64|16384|64|2"
+             "mips-unknown-elf|5900|64|16384|64|2"
+             "x86_64-unknown-linux-gnu|znver2|64|32768|64|8"
+             "x86_64-unknown-linux-gnu|btver2|64|32768|64|2"
+             "aarch64-none-elf|cortex-a76|64|65536|64|4"
+             "aarch64-none-elf|cortex-x1|64|65536|64|4")
+    string(REPLACE "|" ";" fields "${case}")
+    list(GET fields 0 triple)
+    list(GET fields 1 cpu)
+    list(GET fields 2 data_line)
+    list(GET fields 3 size)
+    list(GET fields 4 line)
+    list(GET fields 5 ways)
+    file(WRITE "${OUTPUT}/shipped.x" "#require $::target::data_cache_line == ${data_line}
+global u32 line_bytes() { return $::target::data_cache_line; }")
+    foreach(tool "${CC}" "${CPP}")
+        if("${tool}" STREQUAL "${CC}")
+            set(mode -S)
+        else()
+            set(mode)
+        endif()
+        run("${tool}" -target "${triple}" -march=${cpu} -mtune=generic ${mode}
+            "${OUTPUT}/shipped.x" -o "${OUTPUT}/${cpu}.out")
+    endforeach()
+    run("${CC}" -target "${triple}" --print-cpus)
+    string(REGEX MATCH "(^|\n)${cpu}  [^\n]*\n(  [^\n]*\n)*" entry "${stdout}")
+    if(NOT entry MATCHES "cache l1i  level: 1  kind: instruction  size: ${size}  line: ${line}  ways: ${ways}")
+        message(FATAL_ERROR "${cpu}: missing inherited instruction cache\n${entry}")
+    endif()
+    if(cpu STREQUAL "znver2" AND NOT entry MATCHES "cache l2  level: 2  kind: unified  size: 524288  line: 64  ways: 8")
+        message(FATAL_ERROR "Zen 2 L2 geometry missing\n${entry}")
+    endif()
+    if((cpu STREQUAL "r5900" OR cpu STREQUAL "5900") AND
+       (NOT entry MATCHES "replacement: lrf" OR
+        NOT entry MATCHES "memory scratchpad  size: 16384  holds: data"))
+        message(FATAL_ERROR "R5900 replacement or scratchpad facts missing\n${entry}")
+    endif()
+endforeach()
+
 reject(property-position 8 "cache line must be a power of two" [=[cpu "bad" {
  architecture = "mips";
  cache "x" {

@@ -1,0 +1,23 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+#require $::target::data_cache_line == @LINE@
+
+#if $::target::data_cache_line
+#define BUFFER_ALIGNMENT $::target::data_cache_line
+#else
+#define BUFFER_ALIGNMENT 16
+#endif
+
+[[aligned(BUFFER_ALIGNMENT)]] global volatile u8 buffer[128];
+global volatile u32 observed = $::target::data_cache_line;
+
+global i32 test_entry() {
+    if (observed != @LINE@)
+        return 1;
+    if (((uptr)&buffer[0] % BUFFER_ALIGNMENT) != 0)
+        return 2;
+    buffer[0] = (u8)observed;
+    return buffer[0] == (u8)@LINE@ ? 0 : 3;
+}
+
+global i32 test_main() { return test_entry(); }

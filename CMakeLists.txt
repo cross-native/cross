@@ -5197,6 +5197,31 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/model/cache_geometry.cmake")
     set_tests_properties(cross_model_cache_geometry PROPERTIES
         LABELS "check.compile;diagnostics;arch.x86_64;arch.mips;arch.aarch64;feature.model;feature.driver;feature.preprocessor")
+    foreach(cache_case "x86_64|znver2|64"
+                       "x86_64|generic|0"
+                       "aarch64|cortex-a76|64"
+                       "aarch64|generic|0"
+                       "mips|vr4300|16"
+                       "mips|r3000|0")
+        string(REPLACE "|" ";" cache_fields "${cache_case}")
+        list(GET cache_fields 0 cache_arch)
+        list(GET cache_fields 1 cache_cpu)
+        list(GET cache_fields 2 cache_line)
+        add_test(NAME cross_model_cache_runtime_${cache_arch}_${cache_cpu}
+            COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc>
+                    -DAS=$<TARGET_FILE:cross_as>
+                    -DLD=$<TARGET_FILE:cross_ld>
+                    -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                    -DROOT=${CMAKE_SOURCE_DIR}
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/model-cache-runtime-${cache_arch}-${cache_cpu}
+                    -DARCH=${cache_arch} -DCPU=${cache_cpu}
+                    -DLINE=${cache_line}
+                    -P "${CMAKE_SOURCE_DIR}/test/model/cache_runtime.cmake")
+        set_tests_properties(cross_model_cache_runtime_${cache_arch}_${cache_cpu} PROPERTIES
+            LABELS "check.runtime;arch.${cache_arch};backend.native;feature.model;feature.preprocessor;opt.O2"
+            SKIP_REGULAR_EXPRESSION "skipping")
+    endforeach()
     add_test(NAME cross_model_function_alignment
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>
