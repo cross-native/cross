@@ -5,13 +5,16 @@
 // the profile, the calls of scramble outside loops grow their callers more
 // than -finline-growth-outside-loops admits at -O2, widen does not fit
 // -finline-limit, and calls in loops of scramble inline. The profile shows
-// hot_once's and in_relay's calls hot, warm_once's warm, and the call of
-// scramble in rare_loop never run; it inlined relay into twice when it was
-// profiled, but not reach into reached, so the call that reach makes counts
-// by reach's own record. Its hot calls inline, the warm call keeps the
-// static rules, the never-run call stays, and pick, no larger than its
-// call, inlines anyway. bits_once inlines count_bits, whose loop then
-// counts by count_bits's own record and stays out of a cold part.
+// the calls in hot_once, widen_loop, and twice's inlined relay hot, the
+// one in warm_once rare (its line runs often, but its call targets give
+// scramble few calls), and the call of scramble in rare_loop never run; it
+// inlined relay into twice when it was profiled, but not reach into
+// reached (defined first, so that it inlines reach before reach inlines
+// scramble), so the call that reach makes counts by reach's own record.
+// Hot calls inline, the rare call keeps the static rules, the never-run
+// call stays, and pick, no larger than its call, inlines anyway. bits_once
+// inlines count_bits, whose loop then counts by count_bits's own record and
+// stays out of a cold part.
 
 global u32 scramble(in u32 value, in u32 salt) {
     u32 mixed = value ^ (salt * 2654435761u32);

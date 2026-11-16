@@ -5,12 +5,12 @@
 # o32 and n64, and AArch64: calls that the profile shows hot inline within
 # -finline-hot-limit wherever they are, also inside the code of a call that
 # the profiled program inlined (its nested record) or did not (the callee's
-# own record, scaled to the call); a warm call keeps the static rules, a
-# call that never ran stays unless it shrinks the code; and code inlined
-# where the profiled program kept a call counts by the callee's record, so
-# hot/cold splitting leaves its loop in place. Without the profile, with
-# -finline-hot-limit=0, and at -Os, which sets no hot limit, hot calls keep
-# the static rules.
+# own record, scaled to the call); a call that its line's call targets
+# give few calls keeps the static rules, a call that never ran stays
+# unless it shrinks the code; and code inlined where the profiled program
+# kept a call counts by the callee's record, so hot/cold splitting leaves
+# its loop in place. Without the profile, with -finline-hot-limit=0, and at
+# -Os, which sets no hot limit, hot calls keep the static rules.
 
 foreach(required CC SOURCE PROFILE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
