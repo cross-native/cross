@@ -5543,7 +5543,8 @@ void Parser::apply_region_attributes(std::vector<Attribute>& attributes, const R
                        "cold", "noreturn", "returns_twice", "interrupt", "naked", "raw_inline",
                        "runtime_only", "no_stack_protector", "no_sanitize", "section",
                        "link_name", "check", "maybe_unused"})) return true;
-            if (among({"aligned", "used", "retain", "constructor", "destructor"}))
+            if (among({"aligned", "used", "retain", "constructor", "destructor",
+                       "fp_exceptions"}))
                 return target.definition;
             if (name == "eval_only") return target.definition && !global;
             if (name == "weak") return target.definition && global;

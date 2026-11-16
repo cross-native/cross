@@ -883,6 +883,10 @@ std::span<const OptionDefinition> common_option_definitions() {
          std::string("off"), {"off", "on", "fast"}, 0, 0,
          OptionCategory::Semantic, false, OptionImplementation::Partial,
          "floating multiply-add contraction policy"},
+        {"f.fp-exception-behavior", {}, OptionValueKind::Enumeration,
+         std::string("ignore"), {"ignore", "maytrap", "strict"}, 0, 0,
+         OptionCategory::Semantic, false, OptionImplementation::Implemented,
+         "what optimization assumes of floating operations that may trap"},
         {"f.finite-math-only", {}, OptionValueKind::Boolean, false, {}, 0, 0,
          OptionCategory::Semantic, false, OptionImplementation::Partial,
          "assume floating values are finite"},
@@ -1342,6 +1346,10 @@ bool resolve_registered_options(
         ? FpContractMode::Fast
         : fp_contract == "on" ? FpContractMode::On
                                : FpContractMode::Off;
+    options.floating_environment.behavior =
+        floating::exception_behavior(
+            resolved_text(options, "f.fp-exception-behavior", "ignore"))
+            .value_or(floating::ExceptionBehavior::Ignore);
     options.finite_math_only =
         resolved_bool(options, "f.finite-math-only");
     options.signed_zeros = resolved_bool(options, "f.signed-zeros", true);

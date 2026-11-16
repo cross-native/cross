@@ -931,15 +931,34 @@ Ordinary floating expressions round to their nominal result type using
 round-to-nearest, ties-to-even; Cross grants no implicit excess precision. The
 floating environment is a property of the selected profile
 ([models.md](models.md#profiles)): which exceptions trap, whether a denormal
-operand traps, and whether a denormal result flushes to zero. The shipped
-profiles declare a masked environment with gradual underflow, which is not
-source observable. Under a profile that declares traps or flushing, an
-operation that may raise an enabled trap is executed exactly where the source
-executes it, never speculatively and even when its result is unused, and
-translation-time evaluation follows the declared environment: a result
-flushes to zero where the profile says so, and an operation that would trap
-is not folded, so a mandatory evaluation of it is diagnosed. `-ffast-math`
-never introduces an operation that can trap where the source has none.
+operand traps, and whether a denormal result flushes to zero. A masked
+environment with gradual underflow is not source observable; the shipped
+`n64` profile enables the invalid-operation trap, traps on denormal operands,
+and flushes denormal results. Under every profile, translation-time
+evaluation follows the declared environment: a result flushes to zero where
+the profile says so, and an operation that would trap is not folded, so a
+mandatory evaluation of it is diagnosed. `-ffast-math` never introduces an
+operation that can trap where the source has none.
+
+What happens to an operation that may raise an enabled trap is the floating
+exception behavior of the function that contains it: that of its
+`[[fp_exceptions(behavior)]]` attribute, or else the option
+`-ffp-exception-behavior=behavior` (`f.fp-exception-behavior`, which a
+profile may set and the command line overrides):
+
+- `ignore`, the default: no operation raises an enabled trap. An execution in
+  which one does has undefined behavior.
+- `maytrap`: the operation is never executed where the source does not
+  execute it. When it traps relative to other operations, memory accesses
+  included, is unspecified, and one whose result is unused need not execute.
+- `strict`: the operation is executed exactly where the source executes it,
+  never speculatively and even when its result is unused.
+
+`strict` is stricter than `maytrap`, which is stricter than `ignore`. Where
+the environment enables a trap, a function is not inlined into one whose
+behavior is less strict, an `always_inline` call that would need that is an
+error, and an inlined function's operations take the behavior of the
+function they are inlined into.
 Floating operations raise the exceptions IEC 60559 specifies: `<`, `<=`, `>`,
 and `>=` are signaling comparisons, `==` and `!=` quiet ones, and the truth
 value of a floating operand is its quiet comparison with zero; unary `-`,
@@ -4509,6 +4528,7 @@ The following function and statement attributes are normative:
 | `musttail` | On a `return` statement, requires a tail transfer or a diagnostic. |
 | `fallthrough` | On an empty statement, `[[fallthrough]];`: control continues into the next label on purpose; see [Statements and control flow](#statements-and-control-flow). |
 | `check(name)` | Runs the call checker `name` at each direct call of the function; see [Call checkers](#call-checkers). |
+| `fp_exceptions(behavior)` | On a function definition: the floating exception behavior of its operations, `ignore`, `maytrap`, or `strict`; see [Types and object model](#types-and-object-model). |
 | `checker`, `checker("warning")` | Defines a call checker, controlled by the named warning when one is given; implies `eval_only`. |
 
 `[[noreturn]]` is the sole no-return declaration spelling. Its calls perform

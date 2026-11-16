@@ -3104,9 +3104,12 @@ private:
                 }
                 auto instruction = lower_value(managed_value);
                 // A floating operation that may raise a trapped exception
-                // stays where the source runs it, even when unused.
-                if (mir::may_trap_floating(managed_value, source, hir_,
-                                           options_.floating_environment)) {
+                // runs only where the source runs it, and under `strict`
+                // stays there even when unused.
+                instruction.may_trap = mir::traps_where_speculated(
+                    managed_value, source, hir_, options_.floating_environment);
+                if (mir::traps_in_place(managed_value, source, hir_,
+                                        options_.floating_environment)) {
                     instruction.has_side_effects = true;
                 }
                 instruction.inline_site = managed_value.inline_site;
@@ -7902,7 +7905,8 @@ private:
         const machine::Instruction& instruction) {
         if (instruction.kind != machine::InstructionKind::Target ||
             instruction.may_load || instruction.may_store ||
-            instruction.has_side_effects || instruction.patch) {
+            instruction.has_side_effects || instruction.may_trap ||
+            instruction.patch) {
             return false;
         }
         const auto& opcode = instruction.opcode;

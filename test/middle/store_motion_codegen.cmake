@@ -5,7 +5,7 @@
 # for the loop exits on x86-64 and MIPS; -fno-move-loop-invariants keeps them
 # inside, and so does a read of the location, a call, a store through a
 # pointer that may alias, a volatile access, or a floating operation that may
-# raise an enabled trap in the loop.
+# raise an enabled trap in the loop under -ffp-exception-behavior=strict.
 
 foreach(required CC SOURCE MODEL OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
@@ -107,9 +107,13 @@ foreach(target x86_64 mips)
     expect_kept(wide_stored wide_total)
     expect_kept(wide_stored mean)
     expect_kept(countdown remaining)
-    # A trap must observe the stores of the passes before it.
+    # A trap in place (strict) must observe the stores of the passes before
+    # it; under maytrap it need not, and the store leaves.
     compile(${target}-trapping -O2 ${flags} "--model=${MODEL}"
-            -mprofile=trapping-fp)
+            -mprofile=trapping-fp -ffp-exception-behavior=strict)
     expect_sunk(sum_stored total)
     expect_kept(wide_stored mean)
+    compile(${target}-maytrap -O2 ${flags} "--model=${MODEL}"
+            -mprofile=trapping-fp -ffp-exception-behavior=maytrap)
+    expect_sunk(wide_stored mean)
 endforeach()

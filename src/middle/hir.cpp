@@ -2119,6 +2119,12 @@ private:
                     std::string(function.retain ? "retain" : "used") +
                         " requires a function definition");
             }
+            if (const auto* attribute = function.definition
+                    ? function.definition->attribute("fp_exceptions") : nullptr;
+                attribute && attribute->arguments.size() == 1) {
+                function.exception_behavior =
+                    floating::exception_behavior(attribute->arguments.front());
+            }
             function.naked = representative->attribute("naked") != nullptr;
             for (const auto& attribute : representative->attributes) {
                 if (attribute.name == "naked" && !attribute.arguments.empty()) {

@@ -688,6 +688,13 @@ std::string_view exception_name(Exception exception) {
     return {};
 }
 
+std::optional<ExceptionBehavior> exception_behavior(std::string_view name) {
+    if (name == "ignore") return ExceptionBehavior::Ignore;
+    if (name == "maytrap") return ExceptionBehavior::MayTrap;
+    if (name == "strict") return ExceptionBehavior::Strict;
+    return std::nullopt;
+}
+
 bool permits_new_intermediates(const Environment& environment) {
     return (environment.traps & ~exception_set(Exception::DivideByZero)) == 0;
 }

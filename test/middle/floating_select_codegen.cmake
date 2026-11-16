@@ -4,7 +4,8 @@
 # If-conversion forms floating selects only where the target selects
 # floating values without a branch: x86-64 masks (SSE logic, BLENDV with
 # SSE4.1, VBLENDV with AVX) and MIPS IV conditional moves; the VR4300 keeps
-# its branches, and so does any profile that traps the speculated operation.
+# its branches, and so does any profile that traps the speculated operation,
+# unless the exception behavior is ignore.
 
 foreach(required CC SOURCE MODEL OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
@@ -80,11 +81,17 @@ foreach(mode "O2;-fno-if-conversion" "O0")
     compile(${label} -${mode} ${x86})
     expect(${label} distance "${x86_branch}" TRUE)
 endforeach()
-# A trapping profile speculates no subtraction; selecting computed values
-# still runs its one comparison.
-compile(x86-trapping -O2 ${x86} "--model=${MODEL}" -mprofile=trapping-fp)
-expect(x86-trapping distance "${x86_branch}" TRUE)
-expect(x86-trapping pick_ne "${x86_branch}" FALSE)
+# A trapping profile speculates no subtraction under maytrap and strict;
+# selecting computed values still runs its one comparison. Under ignore it
+# selects as the masked default does.
+foreach(behavior strict maytrap)
+    compile(x86-trapping-${behavior} -O2 ${x86} "--model=${MODEL}"
+            -mprofile=trapping-fp -ffp-exception-behavior=${behavior})
+    expect(x86-trapping-${behavior} distance "${x86_branch}" TRUE)
+    expect(x86-trapping-${behavior} pick_ne "${x86_branch}" FALSE)
+endforeach()
+compile(x86-trapping-ignore -O2 ${x86} "--model=${MODEL}" -mprofile=trapping-fp)
+expect(x86-trapping-ignore distance "${x86_branch}" FALSE)
 
 set(mips -target mips-unknown-elf -mabi=o32 -fif-conversion-limit=6)
 set(mips_branch "\tb(c1[tf]|eq|ne)[a-z]*\t")

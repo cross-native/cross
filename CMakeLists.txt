@@ -9588,19 +9588,40 @@ if(BUILD_TESTING)
             -P "${floating_environment}/lowering.cmake")
     set_tests_properties(cross_floating_environment_lowering PROPERTIES
         LABELS "check.compile;arch.x86_64;arch.mips;middle;backend.native;feature.floating;feature.model;isa.avx;isa.vr4300;isa.r6000;opt.O2")
-    foreach(case guarded_O2 guarded_O3 unguarded signaling fmin_signaling
+    # The floating exception behavior of options, profiles, and
+    # [[fp_exceptions]], and inlining across behaviors.
+    add_test(NAME cross_floating_environment_behavior
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${floating_environment}/behavior.x
+            -DERRORS=${floating_environment}/behavior_errors.x
+            -DMODEL=${floating_environment}/environments.xm
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/floating-environment-behavior
+            -P "${floating_environment}/behavior.cmake")
+    set_tests_properties(cross_floating_environment_behavior PROPERTIES
+        LABELS "check.compile;arch.x86_64;arch.mips;frontend;middle;backend.native;feature.floating;feature.model;feature.optimization;isa.vr4300;opt.O2")
+    # Under strict, and under maytrap where a case says so: a guarded
+    # operation runs only behind its guard, and one that runs traps.
+    foreach(case guarded_O2 guarded_O3 guarded_maytrap_O2 guarded_maytrap_O3
+                 unguarded unguarded_maytrap signaling fmin_signaling
                  constant_comparison unused_difference_O1 unused_difference_O2
                  unused_difference_Os)
-        set(environment_flags "--model=${floating_environment}/environments.xm;-mprofile=trapping-fp")
-        if(case MATCHES "^guarded_(.*)")
+        set(environment_behavior strict)
+        set(environment_name "${case}")
+        if(case MATCHES "^(.*)_maytrap(.*)$")
+            set(environment_behavior maytrap)
+            set(environment_name "${CMAKE_MATCH_1}${CMAKE_MATCH_2}")
+        endif()
+        set(environment_flags "--model=${floating_environment}/environments.xm;-mprofile=trapping-fp;-ffp-exception-behavior=${environment_behavior}")
+        if(environment_name MATCHES "^guarded_(.*)")
             set(environment_expected P)
             set(environment_level ${CMAKE_MATCH_1})
             list(APPEND environment_flags -${environment_level})
         else()
             set(environment_expected T)
             set(environment_level O2)
-            set(environment_case "${case}")
-            if(case MATCHES "^(.*)_(O[0-9s])$")
+            set(environment_case "${environment_name}")
+            if(environment_name MATCHES "^(.*)_(O[0-9s])$")
                 set(environment_case "${CMAKE_MATCH_1}")
                 set(environment_level ${CMAKE_MATCH_2})
                 list(APPEND environment_flags -${environment_level})

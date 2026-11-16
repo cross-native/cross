@@ -714,9 +714,9 @@ bool sink_stores(ManagedFunction& function, const hir::Module& hir_module,
              ++position) {
             const auto id = block.values[position];
             const auto& value = function.values[id.value];
-            // A trap must observe the stores of earlier passes.
+            // A trap in place must observe the stores of earlier passes.
             if (value.kind == ValueKind::PatchValue ||
-                may_trap_floating(value, function, hir_module, environment)) {
+                traps_in_place(value, function, hir_module, environment)) {
                 return false;
             }
             if (!value.effect_input && !value.effect_output) continue;
@@ -1338,7 +1338,7 @@ std::unordered_map<std::uint32_t, LoadPlacement> invariant_loop_loads(
         }
         const auto traps = [&](ValueId id) {
             const auto& value = function.values[id.value];
-            if (may_trap_floating(value, function, hir_module, environment)) return true;
+            if (traps_in_place(value, function, hir_module, environment)) return true;
             if (!value.effect_input && !value.effect_output) return false;
             if ((value.kind == ValueKind::LifetimeStart ||
                  value.kind == ValueKind::LifetimeEnd) && value.slot) {
@@ -1558,7 +1558,7 @@ bool sink_code(ManagedFunction& function, const hir::Module& hir_module,
         case ValueKind::Intrinsic:
         case ValueKind::MachineInstruction:
             return !value.effect_input && !value.effect_output &&
-                   !may_trap_floating(value, function, hir_module, environment);
+                   !traps_in_place(value, function, hir_module, environment);
         default:
             return load_kind(value.kind) && !value.partial_update_read && !value.copy_out_read;
         }

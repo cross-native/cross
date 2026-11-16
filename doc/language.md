@@ -67,10 +67,13 @@ variadic function like any other value. Signed overflow, division by zero, and
 out-of-range shifts are undefined. Floating expressions round to their own
 type; there is no excess precision. The selected profile declares which
 floating exceptions trap and whether denormal results flush to zero
-([models.md](models.md#profiles)); the compiler runs an operation that may
-trap exactly where the source runs it, even when its result is unused, and
-compile-time evaluation flushes as the profile says and does not evaluate an
-operation that would trap.
+([models.md](models.md#profiles)). By default the compiler assumes that no
+operation raises an enabled trap; `-ffp-exception-behavior=maytrap` or
+`[[fp_exceptions(maytrap)]]` on a function never runs one where the source
+does not, and `strict` also keeps it where the source runs it, even when its
+result is unused ([spec.md](spec.md#types-and-object-model)). Compile-time
+evaluation flushes as the profile says and does not evaluate an operation
+that would trap.
 
 ```x
 enum color [[underlying(u8)]] {

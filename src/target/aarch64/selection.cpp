@@ -1237,7 +1237,7 @@ private:
                 if (item.kind != mir::ValueKind::Binary || !comparison_condition(item.binary) ||
                     item.operands.size() != 2 || !compared_type(value(item.operands[0]).type) ||
                     !alone(id) || !held(item.operands[0]) || !held(item.operands[1]) ||
-                    mir::may_trap_floating(item, *source_, hir_, options_.floating_environment) ||
+                    mir::traps_where_speculated(item, *source_, hir_, options_.floating_environment) ||
                     (!chain.comparisons.empty() &&
                      (folded_.contains(item.operands[0].value) || folded_.contains(item.operands[1].value))) ||
                     chain.comparisons.size() == 4) {
@@ -1810,14 +1810,18 @@ private:
             }
             const auto first = block_->instructions.size();
             lower_value(item);
-            // A floating operation that may raise a trapped exception stays
-            // where the source runs it, even when its result is unused.
-            if (mir::may_trap_floating(item, *source_, hir_, options_.floating_environment)) {
-                for (auto at = first; at < block_->instructions.size(); ++at) {
-                    auto& instruction = block_->instructions[at];
-                    if (instruction.kind == machine::InstructionKind::Target) {
-                        instruction.has_side_effects = true;
-                    }
+            // A floating operation that may raise a trapped exception runs
+            // only where the source runs it, and under `strict` stays there
+            // even when its result is unused.
+            const bool speculated = mir::traps_where_speculated(
+                item, *source_, hir_, options_.floating_environment);
+            const bool in_place =
+                mir::traps_in_place(item, *source_, hir_, options_.floating_environment);
+            for (auto at = first; at < block_->instructions.size(); ++at) {
+                auto& instruction = block_->instructions[at];
+                if (instruction.kind == machine::InstructionKind::Target) {
+                    instruction.may_trap = instruction.may_trap || speculated;
+                    instruction.has_side_effects = instruction.has_side_effects || in_place;
                 }
             }
         }

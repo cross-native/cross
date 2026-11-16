@@ -43,13 +43,24 @@ using ExceptionSet = unsigned;
 // "underflow", "inexact", or "denormal-operand"; "unimplemented" otherwise.
 [[nodiscard]] std::string_view exception_name(Exception exception);
 
+// What optimization may assume of a floating operation that may raise an
+// exception that the environment traps (-ffp-exception-behavior), in
+// increasing strictness: nothing traps; the operation runs only where the
+// source runs it; it also runs exactly there, in order, even when unused.
+enum class ExceptionBehavior : unsigned char { Ignore, MayTrap, Strict };
+
 // The environment of a profile (models.md "Profiles"): the exceptions that
-// trap and whether a denormal result is replaced by a zero of its sign.
+// trap and whether a denormal result is replaced by a zero of its sign, with
+// the exception behavior of the options.
 struct Environment {
     ExceptionSet traps{};
     bool flush_denormal_results{};
+    ExceptionBehavior behavior{ExceptionBehavior::Ignore};
     friend bool operator==(const Environment&, const Environment&) = default;
 };
+
+// The -ffp-exception-behavior spelling: "ignore", "maytrap", or "strict".
+[[nodiscard]] std::optional<ExceptionBehavior> exception_behavior(std::string_view name);
 
 // The NaN that an operation or conversion with a NaN operand produces. A
 // propagated NaN keeps its sign and the leading bits of its payload (the

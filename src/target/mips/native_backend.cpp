@@ -83,6 +83,16 @@ bool negation_flips_sign_in_gpr(const CompilerOptions& options) {
            environment.flush_denormal_results;
 }
 
+// Whether a function's floating operations that may raise a trapped
+// exception keep their order with each other and with memory accesses: its
+// exception behavior is `strict` and the environment traps something.
+bool trap_order(const CompilerOptions& options, const hir::Function& entity) {
+    return options.floating_environment.traps != 0 &&
+           entity.exception_behavior.value_or(
+               options.floating_environment.behavior) ==
+               floating::ExceptionBehavior::Strict;
+}
+
 enum class LoweringPass : std::uint16_t {
     HoistParameterCaptures,
     PropagateCopies,
@@ -4366,9 +4376,12 @@ private:
                     instruction.memory = accesses.access(managed_value);
                 }
                 // A floating operation that may raise a trapped exception
-                // stays where the source runs it, even when unused.
-                if (mir::may_trap_floating(managed_value, source, hir_,
-                                           options_.floating_environment)) {
+                // runs only where the source runs it, and under `strict`
+                // stays there even when unused.
+                instruction.may_trap = mir::traps_where_speculated(
+                    managed_value, source, hir_, options_.floating_environment);
+                if (mir::traps_in_place(managed_value, source, hir_,
+                                        options_.floating_environment)) {
                     instruction.has_side_effects = true;
                 }
                 instruction.inline_site = managed_value.inline_site;
@@ -13752,8 +13765,7 @@ private:
         // follows and the branch does not read, from after the last store
         // and, where the branch's compare may trap, the last operation that
         // may trap, which it does not pass.
-        const bool trapping_branch = slots != 0 &&
-            options_.floating_environment.traps != 0 &&
+        const bool trapping_branch = slots != 0 && traps_in_place_ &&
             !code[end].condition_predicate.empty() &&
             (decode_opcode(code[end].condition_predicate) == Opcode::Fiszero ||
              fused_floating_branch(code[end]));
@@ -16201,6 +16213,7 @@ private:
         current_ = {};
         source_ = &source;
         const auto& entity = hir_.function(source.source);
+        traps_in_place_ = trap_order(options_, entity);
         current_.source = source.source;
         current_.source_entry = source.entry;
         current_.location = source.location;
@@ -16317,6 +16330,9 @@ private:
     const CompilerOptions& options_;
     Diagnostics& diagnostics_;
     const PicModel pic_;
+    // Whether the function's operations that may raise a trapped floating
+    // exception keep their order (trap_order).
+    bool traps_in_place_{};
     // What the group's calls write and which pointers they keep, for the
     // access facts of loads and stores (-fipa-modref).
     std::optional<mir::GroupEffects> group_effects_;
@@ -24131,10 +24147,10 @@ private:
         }
     }
 
-    // Whether a branch tests a floating comparison that may trap.
+    // Whether a branch tests a floating comparison that may trap in place
+    // (`strict`).
     bool trapping_branch(const machine::Instruction& terminator) const {
-        if (options_.floating_environment.traps == 0 ||
-            terminator.condition_predicate.empty()) {
+        if (!traps_in_place_ || terminator.condition_predicate.empty()) {
             return false;
         }
         const auto predicate = decode_opcode(terminator.condition_predicate);
@@ -26338,6 +26354,9 @@ private:
     std::string epilogue_label_;
     // Whether a branch or a fall-through reaches the shared epilogue.
     bool epilogue_reached_{};
+    // Whether the function's operations that may raise a trapped floating
+    // exception keep their order (trap_order).
+    bool traps_in_place_{};
     // The source position of the shared epilogue: that of the last return
     // through it.
     SourceLocation epilogue_location_;
@@ -29702,6 +29721,7 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
     if (debug_) debug_->end_prologue();
     epilogue_label_ = label_prefix(function) + ".return";
     epilogue_reached_ = false;
+    traps_in_place_ = trap_order(options_, hir_.function(function.source));
     // Blocks that every edge skips leave the emitted layout, which changes
     // their neighbors' plans; replan until the skipped blocks are exactly
     // the forwarded ones, or else keep every block in the layout.

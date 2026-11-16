@@ -95,7 +95,7 @@ compile_variant(no_cprop -fno-cprop-registers)
 compile_variant(no_bit_ccp -fno-tree-bit-ccp)
 compile_variant(no_if_conversion -fno-if-conversion)
 compile_variant(no_reassoc -fno-tree-reassoc)
-compile_variant(console -mprofile=n64)
+compile_variant(console -mprofile=n64 -ffp-exception-behavior=strict)
 compile_variant(no_ivopts -fno-ivopts)
 compile_variant(no_memory_if_conversion -fif-conversion-memory-limit=0)
 compile_variant(force_memory_if_conversion -fif-conversion-memory-limit=12)
@@ -1285,9 +1285,9 @@ if(NOT trapping_compare MATCHES
         "a trapping MIPS floating comparison materialized a boolean\n"
         "${trapping_compare}")
 endif()
-# Under the console profile a floating operation that may trap fills an
-# integer branch's delay slot but does not move past a comparison that may
-# trap.
+# Under the console profile and -ffp-exception-behavior=strict a floating
+# operation that may trap fills an integer branch's delay slot but does not
+# move past a comparison that may trap.
 function_body("${OUTPUT}.console.s" mips_trap_order trap_order)
 if(NOT trap_order MATCHES "[\t ]beq[\t ][^\n]*\n[\t ]+add\\.s[\t ]" OR
    NOT trap_order MATCHES "[\t ]add\\.s[^\n]*\n[\t ]+c\\.lt\\.s[\t ]" OR

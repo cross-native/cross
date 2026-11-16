@@ -2,9 +2,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 # Under a profile that traps floating exceptions, a floating operation that
-# may raise one runs only where the source runs it, neither earlier nor only
-# on the paths that use it, and -ffast-math creates no intermediate result
-# that could trap.
+# may raise one runs only where the source runs it under maytrap and strict,
+# and strict also keeps it on the paths that do not use its result; the
+# default ignore speculates it as a masked profile does. -ffast-math creates
+# no intermediate result that could trap under any behavior.
 
 foreach(required CC SOURCE MODEL OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
@@ -93,29 +94,45 @@ set(mips_subtract "\tsub[.]s\t")
 set(trapping "--model=${MODEL}" -mprofile=trapping-fp)
 foreach(architecture x86_64 mips)
     foreach(level O2 O3)
-        set(label trapping-${architecture}-${level})
-        compile(${label} -${level} ${${architecture}_flags} ${trapping})
-        function_text(text guarded_div)
-        if(NOT text MATCHES "${${architecture}_divide}")
-            message(FATAL_ERROR "${label}: guarded_div has no division\n${text}")
-        endif()
-        expect_entry(${label} guarded_div ${architecture}
-                     "${${architecture}_divide}" FALSE)
-        expect_entry(${label} guarded_loop ${architecture}
-                     "${${architecture}_divide}" FALSE)
-        expect_entry(${label} count_zero ${architecture}
-                     "${${architecture}_compare}" FALSE)
-        # Code sinking leaves the subtraction before the test.
-        expect_entry(${label} unused_difference ${architecture}
-                     "${${architecture}_subtract}" TRUE)
-        # The masked default environment lets the invariant test move ahead
-        # of the loop, and the subtraction move to the path that uses it.
-        set(label default-${architecture}-${level})
-        compile(${label} -${level} ${${architecture}_flags})
-        expect_entry(${label} count_zero ${architecture}
-                     "${${architecture}_compare}" TRUE)
-        expect_entry(${label} unused_difference ${architecture}
-                     "${${architecture}_subtract}" FALSE)
+        foreach(behavior strict maytrap)
+            set(label ${behavior}-${architecture}-${level})
+            compile(${label} -${level} ${${architecture}_flags} ${trapping}
+                    -ffp-exception-behavior=${behavior})
+            function_text(text guarded_div)
+            if(NOT text MATCHES "${${architecture}_divide}")
+                message(FATAL_ERROR "${label}: guarded_div has no division\n${text}")
+            endif()
+            expect_entry(${label} guarded_div ${architecture}
+                         "${${architecture}_divide}" FALSE)
+            expect_entry(${label} guarded_loop ${architecture}
+                         "${${architecture}_divide}" FALSE)
+            expect_entry(${label} count_zero ${architecture}
+                         "${${architecture}_compare}" FALSE)
+            # Under strict, code sinking leaves the subtraction before the
+            # test; under maytrap it moves to the path that uses it.
+            if(behavior STREQUAL strict)
+                set(kept TRUE)
+            else()
+                set(kept FALSE)
+            endif()
+            expect_entry(${label} unused_difference ${architecture}
+                         "${${architecture}_subtract}" ${kept})
+        endforeach()
+        # The masked default environment, and the default ignore under the
+        # trapping profile, let the invariant test move ahead of the loop,
+        # and the subtraction move to the path that uses it.
+        foreach(environment default ignore)
+            set(label ${environment}-${architecture}-${level})
+            if(environment STREQUAL default)
+                compile(${label} -${level} ${${architecture}_flags})
+            else()
+                compile(${label} -${level} ${${architecture}_flags} ${trapping})
+            endif()
+            expect_entry(${label} count_zero ${architecture}
+                         "${${architecture}_compare}" TRUE)
+            expect_entry(${label} unused_difference ${architecture}
+                         "${${architecture}_subtract}" FALSE)
+        endforeach()
     endforeach()
 endforeach()
 

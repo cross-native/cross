@@ -5,7 +5,8 @@
 # comparisons, conversions, and intrinsics; fused multiply-adds under
 # -ffp-contract=fast; fminnm and fmaxnm under -ffast-math; operations kept
 # and compared quietly under a profile that traps invalid operations
-# (MODEL's trapping-fp); and d8 saves in the call-frame information. Each
+# (MODEL's trapping-fp, with -ffp-exception-behavior=strict); and d8 saves in
+# the call-frame information. Each
 # output assembles to identical objects with the Cross as and llvm-mc.
 
 foreach(required CC AS SOURCE MODEL OUTPUT)
@@ -57,7 +58,7 @@ compile(O2 -O2)
 compile(O0 -O0)
 compile(contract -O2 -ffp-contract=fast)
 compile(fast -O2 -ffast-math)
-compile(traps -O2 --model=${MODEL} -mprofile=trapping-fp)
+compile(traps -O2 --model=${MODEL} -mprofile=trapping-fp -ffp-exception-behavior=strict)
 compile(unwind -O2 -funwind-tables)
 compile(record_unwind -O2 -fno-omit-frame-pointer -funwind-tables)
 

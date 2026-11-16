@@ -17,3 +17,11 @@ profile "divide-trap-fp" {
 profile "range-trap-fp" {
     fp_traps = ["overflow", "underflow"];
 }
+
+# The trapping-fp environment with the maytrap exception behavior.
+profile "trapping-fp-maytrap" {
+    fp_traps = ["invalid"];
+    fp_denormal_operand = "trap";
+    fp_denormal_result = "flush";
+    f.fp-exception-behavior = "maytrap";
+}

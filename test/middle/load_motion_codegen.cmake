@@ -89,7 +89,8 @@ set(mips_load "\t(lw|lwc1)\t")
 compile(mips -O2 -mprofile=vr4300-o32)
 compile(mips_no_licm -O2 -mprofile=vr4300-o32 -fno-move-loop-invariants)
 compile(mips_size -Os -mprofile=vr4300-o32)
-compile(n64 -O2 -mprofile=n64)
+compile(n64 -O2 -mprofile=n64 -ffp-exception-behavior=strict)
+compile(n64_maytrap -O2 -mprofile=n64 -ffp-exception-behavior=maytrap)
 compile(x86 -O2 -target x86_64-unknown-linux-gnu)
 compile(aarch64 -O2 -target aarch64-none-elf -mstrict-align)
 
@@ -133,8 +134,10 @@ expect_loop(mips every_pass "${mips_load}" 0 "the read of every pass stayed")
 expect_loop(mips inclusive_up "\tslti?\t" 0 "an inclusive bound kept the index")
 expect_loop(mips inclusive_down "\tslti?\t" 0 "an inclusive bound kept the index")
 
-# Where floating operations may trap (n64), a read after a multiply in the
-# first pass keeps its place; without traps it leaves.
+# Where floating operations may trap in place (n64 under strict), a read
+# after a multiply in the first pass keeps its place; without traps, or
+# under maytrap, where a trap need not come before a read, it leaves.
 expect_loop(mips scaled "\tlwc1\t" 1 "the factor's read stayed in the loop")
 expect_loop(n64 scaled "\tlwc1\t" 2 "the factor's read moved before a trapping multiply")
 expect_loop(n64 reach "\tlwc1\t" 1 "a read before every trapping compare stayed")
+expect_loop(n64_maytrap scaled "\tlwc1\t" 1 "the factor's read stayed in the loop under maytrap")

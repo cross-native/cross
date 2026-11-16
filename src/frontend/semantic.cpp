@@ -42,7 +42,7 @@ std::span<const std::string_view> core_attribute_names() {
     static constexpr std::string_view names[] = {
         "abi", "address", "address_space", "alias", "aligned", "always_inline",
         "atomic", "check", "checker", "clobber", "cold", "constructor", "destructor", "eval_only",
-        "exhaustive", "ext_vector_type", "fallthrough",
+        "exhaustive", "ext_vector_type", "fallthrough", "fp_exceptions",
         "hot", "interrupt", "link_name", "macro", "may_alias", "maybe_unused",
         "musttail", "naked", "no_sanitize", "no_stack_protector", "noinit",
         "noinline", "noreturn", "operator", "packed", "raw_inline",
@@ -242,6 +242,10 @@ std::optional<std::string> function_attribute_error(const Attribute& attribute) 
         return "attribute '" + attribute.name + "' is not valid on a function";
     if (attribute.name == "check" && attribute.arguments.size() != 1)
         return "check requires the name of one [[checker]] function";
+    if (attribute.name == "fp_exceptions" &&
+        (attribute.arguments.size() != 1 ||
+         !floating::exception_behavior(attribute.arguments.front())))
+        return "fp_exceptions requires one of ignore, maytrap, or strict";
     if (attribute.name == "checker") {
         if (attribute.arguments.size() > 1)
             return "checker takes at most one warning-name string";
@@ -258,7 +262,7 @@ std::optional<std::string> function_attribute_error(const Attribute& attribute) 
 // Attributes that only a function, a statement, or a declared object or
 // parameter can carry.
 const char* misplaced_attribute_subject(std::string_view name) {
-    if (name == "check" || name == "checker") return "a function";
+    if (name == "check" || name == "checker" || name == "fp_exceptions") return "a function";
     if (name == "fallthrough") return "an empty statement";
     if (name == "maybe_unused") return "a function, object, or parameter";
     return nullptr;
@@ -408,6 +412,10 @@ bool validate_attribute_names(const Program& program,
         validate_table_attributes(function->attributes, function.get(), nullptr, diagnostics);
         if (const auto error = function_attribute_conflict(*function))
             diagnostics.error(function->location, *error);
+        if (const auto* attribute = function->attribute("fp_exceptions");
+            attribute && !function->body)
+            diagnostics.error(attribute->location,
+                              "fp_exceptions is valid only on a function definition");
         if (function->has_meta_signature())
             for (const auto& attribute : function->attributes)
                 if (runtime_contract_attribute(attribute.name))
@@ -22085,7 +22093,7 @@ bool validate_expansion_function_declaration(const FunctionDecl& function,
             attribute.name == "always_inline" || attribute.name == "noinline" ||
             attribute.name == "hot" || attribute.name == "cold" ||
             attribute.name == "no_stack_protector" || attribute.name == "no_sanitize" ||
-            attribute.name == "noreturn") continue;
+            attribute.name == "noreturn" || attribute.name == "fp_exceptions") continue;
         if (runtime_contract_attribute(attribute.name))
             diagnostics.error(attribute.location,
                 runtime_contract_error(attribute, "an expansion function"));

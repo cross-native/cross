@@ -2,9 +2,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 # The load orders of access_order.x at -O2:
-# - under the n64 profile, whose floating operations may trap, the load of
-#   an object's element runs before the addition that precedes it in the
-#   source, and the load through a pointer after it;
+# - under the n64 profile, whose floating operations may trap, and
+#   -ffp-exception-behavior=strict, the load of an object's element runs
+#   before the addition that precedes it in the source, and the load through
+#   a pointer after it; under maytrap and the default ignore, both before;
 # - each copy into the local loads all three coordinates before it stores
 #   one, as the calls that reach the local do not keep its address;
 # - relative's differences after the call wait on at most one load.
@@ -83,13 +84,15 @@ function(adjacent_uses body result)
     set(${result} ${count} PARENT_SCOPE)
 endfunction()
 
-foreach(config "n64|-mprofile=n64" "o32|-mprofile=vr4300-o32")
+foreach(config "n64|-mprofile=n64;-ffp-exception-behavior=strict"
+               "n64-maytrap|-mprofile=n64;-ffp-exception-behavior=maytrap"
+               "n64-ignore|-mprofile=n64" "o32|-mprofile=vr4300-o32")
     string(REPLACE "|" ";" fields "${config}")
     list(GET fields 0 name)
     list(REMOVE_AT fields 0)
     compile(${name} -O2 ${fields})
 
-    if(name STREQUAL n64)
+    if(name MATCHES "^n64")
         function_body(${name} object_after_sum body)
         string(FIND "${body}" "%lo(weights+8)" load)
         string(FIND "${body}" "\tadd.s\t" add)
@@ -100,8 +103,10 @@ foreach(config "n64|-mprofile=n64" "o32|-mprofile=vr4300-o32")
         string(REGEX MATCH "\tlwc1\t\\$f[0-9]+,8\\(\\$a2\\)" pointer_load "${body}")
         string(FIND "${body}" "${pointer_load}" load)
         string(FIND "${body}" "\tadd.s\t" add)
-        if(pointer_load STREQUAL "" OR NOT add LESS load)
+        if(name STREQUAL n64 AND (pointer_load STREQUAL "" OR NOT add LESS load))
             message(FATAL_ERROR "${name} pointer_after_sum loads through the pointer before the addition\n${body}")
+        elseif(NOT name STREQUAL n64 AND (pointer_load STREQUAL "" OR NOT load LESS add))
+            message(FATAL_ERROR "${name} pointer_after_sum loads through the pointer after the addition\n${body}")
         endif()
     endif()
 

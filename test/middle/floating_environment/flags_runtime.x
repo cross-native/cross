@@ -1,6 +1,7 @@
 // The exception flags that x86-64 operations raise, read from MXCSR with every
 // exception masked. This unit is compiled once under the trapping-fp profile
-// with TRAPPING, defining the trapping:: operations, and once under the
+// and the strict exception behavior with TRAPPING, defining the trapping::
+// operations, and once under the
 // default profile, defining the masked:: operations and the test. For the
 // trapping operations MXCSR also sets FTZ, as the profile's flushing declares.
 
@@ -30,7 +31,8 @@ global const f32 quiet = constant_f32(0x7fc00000u32);
 [[noinline]] global f32 negated(in f32 a) { return -a; }
 [[noinline]] global f32 magnitude(in f32 a) { return $::fabs(a); }
 [[noinline]] global f32 root(in f32 a) { return $::sqrt(a); }
-// The product is unused: it still runs where the environment traps it.
+// The product is unused: it still runs where the environment traps it and
+// the behavior is strict.
 [[noinline]] global void discard(in f32 a, in f32 b) { a * b; }
 }
 

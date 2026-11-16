@@ -369,6 +369,9 @@ struct Instruction {
     bool may_load{};
     bool may_store{};
     bool has_side_effects{};
+    // A floating operation that may raise a trapped exception and that its
+    // function's exception behavior never runs where the source does not.
+    bool may_trap{};
     bool must_tail{};
     std::optional<FrameEffect> frame_effect;
 };

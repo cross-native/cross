@@ -247,6 +247,8 @@ struct Function {
     bool variadic{};
     std::vector<VariadicBinding> variadic_bindings;
     bool naked{};
+    // The definition's [[fp_exceptions]] behavior; none takes the options'.
+    std::optional<floating::ExceptionBehavior> exception_behavior;
     BodyOwnership ownership{BodyOwnership::None};
     std::vector<LabelId> labels;
     std::vector<const FunctionDecl*> declarations;

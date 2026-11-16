@@ -287,6 +287,10 @@ bool has_reachable_return(const ManagedFunction& function) {
     return false;
 }
 
+namespace {
+
+// Whether `value` is a floating operation that may raise an exception that
+// `environment` traps.
 bool may_trap_floating(const ManagedValue& value, const ManagedFunction& function,
                        const hir::Module& hir_module,
                        const floating::Environment& environment) {
@@ -326,6 +330,37 @@ bool may_trap_floating(const ManagedValue& value, const ManagedFunction& functio
            std::any_of(value.operands.begin(), value.operands.end(), [&](ValueId operand) {
                return floating(function.values[operand.value].type);
            });
+}
+
+} // namespace
+
+floating::ExceptionBehavior exception_behavior(const ManagedFunction& function,
+                                               const hir::Module& hir_module,
+                                               const floating::Environment& environment) {
+    if (function.source.value < hir_module.functions.size()) {
+        if (const auto own = hir_module.function(function.source).exception_behavior) {
+            return *own;
+        }
+    }
+    return environment.behavior;
+}
+
+bool traps_where_speculated(const ManagedValue& value, const ManagedFunction& function,
+                            const hir::Module& hir_module,
+                            const floating::Environment& environment) {
+    return environment.traps != 0 &&
+           exception_behavior(function, hir_module, environment) !=
+               floating::ExceptionBehavior::Ignore &&
+           may_trap_floating(value, function, hir_module, environment);
+}
+
+bool traps_in_place(const ManagedValue& value, const ManagedFunction& function,
+                    const hir::Module& hir_module,
+                    const floating::Environment& environment) {
+    return environment.traps != 0 &&
+           exception_behavior(function, hir_module, environment) ==
+               floating::ExceptionBehavior::Strict &&
+           may_trap_floating(value, function, hir_module, environment);
 }
 
 std::optional<UInt128> unsigned_upper_bound_at_exit(const ManagedFunction& function,

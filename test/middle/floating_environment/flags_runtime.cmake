@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 # Compiles SOURCE as two groups, under the trapping-fp profile with TRAPPING
-# and under the default profile, links them with the host runner, and runs
+# and -ffp-exception-behavior=strict, and under the default profile, links
+# them with the host runner, and runs
 # test_entry, which returns zero when every operation raised the expected
 # MXCSR flags.
 
@@ -23,7 +24,8 @@ set(objects "")
 foreach(group trapping masked)
     set(flags "")
     if(group STREQUAL "trapping")
-        set(flags "--model=${MODEL}" -mprofile=trapping-fp -DTRAPPING)
+        set(flags "--model=${MODEL}" -mprofile=trapping-fp
+                  -ffp-exception-behavior=strict -DTRAPPING)
     endif()
     execute_process(
         COMMAND "${CC}" "-mabi=${HOST_ABI}" -${LEVEL} ${flags}

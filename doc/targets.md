@@ -327,7 +327,12 @@ fp_denormal_result = "flush";
 ```
 
 Code that runs in another environment declares it in its own profile
-([models.md](models.md#profiles)).
+([models.md](models.md#profiles)). Under the default
+`-ffp-exception-behavior=ignore` the compiler assumes that no operation
+raises one of those traps: it may compute an operation before the test that
+guards it, or not at all when its result is unused. A function that relies
+on such a guard takes `[[fp_exceptions(maytrap)]]`, or the compilation
+`-ffp-exception-behavior=maytrap` ([invoke.md](invoke.md)).
 
 `$::_ctc1` changes the FCSR without changing the environment that the profile
 declares.

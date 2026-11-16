@@ -884,7 +884,8 @@ bool eligible_function(const hir::Module& module, const hir::Function& function,
             attribute.name != "clobber" &&
             attribute.name != "naked" &&
             attribute.name != "maybe_unused" &&
-            attribute.name != "check") {
+            attribute.name != "check" &&
+            attribute.name != "fp_exceptions") {
             return false;
         }
     }
@@ -10202,12 +10203,21 @@ bool allocates_dynamic_stack(const ManagedFunction& function) {
 // needs the canonical body, and a patch identity keeps its single cell by
 // suppressing optional inlining. Required inlining copies a patch, which the
 // frontend keeps sinkless there; check_patch_owners diagnoses an identity
-// that more than one emitted function keeps.
+// that more than one emitted function keeps. Inlined operations take the
+// caller's floating exception behavior, which therefore must be at least as
+// strict as the callee's where the environment traps something.
 std::optional<std::string> inline_blocker(const ManagedFunction& function,
                                           const hir::Function& entity,
+                                          const hir::Function& caller,
                                           const hir::Module& hir_module,
+                                          const floating::Environment& environment,
                                           bool naked_caller, bool mandatory) {
     if (entity.variadic) return "the callee is variadic";
+    if (environment.traps != 0 &&
+        entity.exception_behavior.value_or(environment.behavior) >
+            caller.exception_behavior.value_or(environment.behavior)) {
+        return "its floating exception behavior is stricter than the caller's";
+    }
     if (entity.naked) return "the callee is naked";
     for (const auto& parameter : entity.parameters) {
         if (parameter.physical_location &&
@@ -10913,7 +10923,8 @@ void inline_managed_calls(ManagedModule& module,
                                          "the call is a musttail call")
                     : recursive(frame_of[call_id.value], *call.callee)
                         ? std::optional<std::string>("the call is recursive")
-                        : inline_blocker(*callee, entity, hir_module, naked, mandatory);
+                        : inline_blocker(*callee, entity, caller_entity, hir_module,
+                                         options.floating_environment, naked, mandatory);
                 if (blocker) {
                     if (mandatory) failures.emplace(call_id.value, std::move(*blocker));
                     ++position;
@@ -11101,7 +11112,9 @@ void inline_single_call_functions(ManagedModule& module, hir::Module& hir_module
                     const auto& entity = hir_module.function(*call.callee);
                     const auto* callee = module.find(*call.callee);
                     if (!callee || has_function_attribute(entity, "noinline") ||
-                        inline_blocker(*callee, entity, hir_module, false, false) ||
+                        inline_blocker(*callee, entity, hir_module.function(caller.source),
+                                       hir_module, options.floating_environment, false,
+                                       false) ||
                         allocates_dynamic_stack(*callee) || recursive(*call.callee)) continue;
                     bool in_frame = caller.source == *call.callee;
                     for (auto site = call.inline_site; site; site = caller.inline_sites[site->value].parent)
@@ -11131,7 +11144,7 @@ void inline_single_call_functions(ManagedModule& module, hir::Module& hir_module
 }
 
 // A floating operation that may raise a trapped exception stays even when
-// its result is unused.
+// its result is unused where its function's behavior is `strict`.
 void eliminate_dead_values(ManagedFunction& function,
                            const hir::Module& hir_module,
                            const floating::Environment& environment) {
@@ -11158,7 +11171,7 @@ void eliminate_dead_values(ManagedFunction& function,
         for (const auto value_id : block.values) {
             const auto& value = function.values[value_id.value];
             if ((is_effectful_value(value) && !plain_load(value)) ||
-                may_trap_floating(value, function, hir_module, environment)) {
+                traps_in_place(value, function, hir_module, environment)) {
                 mark(value_id);
             }
         }
@@ -11886,7 +11899,7 @@ bool locally_removable_function(const ManagedFunction& function,
                 value.kind == ValueKind::GlobalStore ||
                 value.kind == ValueKind::Atomic ||
                 value.kind == ValueKind::PatchValue ||
-                may_trap_floating(value, function, hir_module, environment)) {
+                traps_in_place(value, function, hir_module, environment)) {
                 return false;
             }
             if ((value.kind == ValueKind::Load ||
@@ -12292,7 +12305,7 @@ bool shared_across_blocks(const ManagedFunction& function, const hir::Module& hi
 // Value numbering over the dominator tree: an expression is replaced by an
 // equal one that dominates it, across blocks when shared_across_blocks
 // allows. An operation that may raise a trapped floating exception runs
-// wherever the source runs it.
+// wherever a `strict` source runs it.
 void eliminate_fully_redundant_expressions(
     ManagedFunction& function, const hir::Module& hir_module,
     const Subtarget& subtarget, const floating::Environment& environment) {
@@ -12319,7 +12332,7 @@ void eliminate_fully_redundant_expressions(
         for (const auto id : function.blocks[block_id.value].values) {
             auto& value = function.values[id.value];
             replacements.rewrite(value);
-            if (may_trap_floating(value, function, hir_module, environment)) {
+            if (traps_in_place(value, function, hir_module, environment)) {
                 continue;
             }
             const auto key = redundant_expression_key(function, value);
@@ -14658,12 +14671,13 @@ void simplify_floating_math(ManagedFunction& function,
         const auto right_id = value.operands[1];
         const auto& left = function.values[left_id.value];
         const auto& right = function.values[right_id.value];
-        // An identity deletes the operation, which must stay where the
+        // An identity replaces the operation by a value computed without
+        // it, which `maytrap` and `strict` do not allow where the
         // environment traps what it may raise.
         if (!floating_type(hir_module, left.type) ||
             left.type != right.type ||
-            may_trap_floating(value, function, hir_module,
-                              options.floating_environment)) {
+            traps_where_speculated(value, function, hir_module,
+                                   options.floating_environment)) {
             continue;
         }
         if (options.finite_math_only && left_id == right_id) {
@@ -15121,8 +15135,8 @@ bool safely_speculatable_for_if_conversion(
 }
 
 // The same for an operation with a floating operand or result of at most 64
-// bits, which raises no exception that ENVIRONMENT traps. A conversion to an
-// integer is excluded: it is undefined out of range.
+// bits that its function's behavior lets run where the source does not run
+// it. A conversion to an integer is excluded: it is undefined out of range.
 bool speculatable_floating_value(const ManagedValue& value,
                                  const ManagedFunction& function,
                                  const hir::Module& hir_module,
@@ -15143,7 +15157,7 @@ bool speculatable_floating_value(const ManagedValue& value,
                         return operand.value >= function.values.size() ||
                                !scalar(function.values[operand.value].type);
                     }) ||
-        may_trap_floating(value, function, hir_module, environment)) {
+        traps_where_speculated(value, function, hir_module, environment)) {
         return false;
     }
     switch (value.kind) {
@@ -17002,7 +17016,7 @@ bool hoist_successor_expressions(ManagedFunction& function, const hir::Module& h
         default: return false;
         }
         return !is_effectful_value(value) &&
-               !may_trap_floating(value, function, hir_module, environment) &&
+               !traps_where_speculated(value, function, hir_module, environment) &&
                shared_across_blocks(function, hir_module, subtarget, value);
     };
     // Whether `value` of block `at` reads only values the branch has.
@@ -17294,7 +17308,7 @@ std::optional<BlockId> guard_loop_entry(ManagedFunction& function,
         if (!value.call_arguments.empty() || !value.incoming.empty() || value.slot ||
             value.object || value.callee || value.label || value.patch_sink ||
             value.is_volatile_access ||
-            may_trap_floating(value, function, hir_module, environment)) {
+            traps_where_speculated(value, function, hir_module, environment)) {
             return std::nullopt;
         }
         switch (value.kind) {
@@ -17553,8 +17567,8 @@ bool move_loop_invariants(ManagedFunction& function,
                             (!supports_loop_invariant(
                                  value, function, hir_module, subtarget) ||
                              (block_id != loop.header.value &&
-                              may_trap_floating(value, function, hir_module,
-                                                environment)))) {
+                              traps_where_speculated(value, function, hir_module,
+                                                     environment)))) {
                             continue;
                         }
                         const bool operands_invariant = std::all_of(
@@ -21267,7 +21281,7 @@ std::optional<unsigned> extent_bounded_passes(
         // A pass may end, or be observed, before an access that follows.
         if (value.effect_output || value.is_volatile_access ||
             value.kind == ValueKind::Call ||
-            may_trap_floating(value, function, hir_module, environment)) {
+            traps_in_place(value, function, hir_module, environment)) {
             return std::nullopt;
         }
     }

@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Loads that the MIPS schedulers may move. Under a profile whose floating
-// operations may trap, a load that cannot fault moves before such an
-// operation and one through a pointer stays after it; loads through a
+// operations may trap and -ffp-exception-behavior=strict, a load that cannot
+// fault moves before such an operation and one through a pointer stays after
+// it, which also moves under maytrap and ignore; loads through a
 // pointer pass stores to a local that only calls that do not keep its
 // address reach, also a call that walks it with a pointer; and a region
 // whose values live in preserved registers across a call loads ahead as far

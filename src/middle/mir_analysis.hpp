@@ -16,15 +16,27 @@ namespace cross::mir {
 std::optional<UInt128> unsigned_upper_bound_at_exit(const ManagedFunction& function,
                                                   ValueId value, BlockId at);
 bool has_reachable_return(const ManagedFunction& function);
+// The exception behavior of the floating operations of `function`: that of
+// its [[fp_exceptions]] attribute, or else the options' in `environment`.
+floating::ExceptionBehavior exception_behavior(const ManagedFunction& function,
+                                               const hir::Module& hir_module,
+                                               const floating::Environment& environment);
 // Whether `value` is a floating operation that may raise an exception that
-// `environment` traps, so that it executes exactly where the source executes
-// it: it is neither speculated nor removed when its result is unused.
-// Negation, sign operations, reinterpretation, selection, and data movement
-// raise none.
-bool may_trap_floating(const ManagedValue& value,
-                       const ManagedFunction& function,
-                       const hir::Module& hir_module,
-                       const floating::Environment& environment);
+// `environment` traps and that its function's behavior (`maytrap` or
+// `strict`) never runs where the source does not run it: it is neither
+// speculated nor replaced by a value computed without it. Negation, sign
+// operations, reinterpretation, selection, and data movement raise none.
+bool traps_where_speculated(const ManagedValue& value,
+                            const ManagedFunction& function,
+                            const hir::Module& hir_module,
+                            const floating::Environment& environment);
+// Whether such an operation also runs exactly where the source runs it
+// (`strict`): in order with memory accesses and other such operations, and
+// even when its result is unused.
+bool traps_in_place(const ManagedValue& value,
+                    const ManagedFunction& function,
+                    const hir::Module& hir_module,
+                    const floating::Environment& environment);
 
 // Whether a body touches the channel of its `out` or `inout` parameter
 // `index`, of cell `type`, only to copy the cell in, before any copy-out in

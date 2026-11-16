@@ -1217,7 +1217,9 @@ without one, the attribute is an error. `fp_traps` lists the distinct
 floating-point exceptions the program runs with enabled, from `invalid`, `divide-by-zero`,
 `overflow`, `underflow`, and `inexact`; `fp_denormal_operand` is `ieee` or
 `trap`; `fp_denormal_result` is `ieee` or `flush`. The language specification
-defines what the compiler may and may not do under each environment.
+defines what the compiler may and may not do under each environment and each
+floating exception behavior, which a profile selects with
+`f.fp-exception-behavior`.
 
 `-O` replaces the profile's `optimization` but not its `f.*` and `m.*`
 settings, which override the preset's values. Explicit `-f` and `-m`
