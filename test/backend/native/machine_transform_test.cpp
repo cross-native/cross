@@ -288,9 +288,14 @@ bool loop_depth_test() {
     edge(2, 4);
     edge(3, 2);
     edge(4, 1);
-    return expect(native::loop_depths(function) ==
-                      std::vector<unsigned>{0, 1, 2, 2, 1, 0},
-                  "nested loop depths should count enclosing natural loops");
+    bool ok = expect(native::loop_depths(function) ==
+                         std::vector<unsigned>{0, 1, 2, 2, 1, 0},
+                     "nested loop depths should count enclosing natural loops");
+    ok &= expect(native::innermost_loop_headers(function) ==
+                     std::vector<std::optional<std::uint32_t>>{
+                         std::nullopt, 1U, 2U, 2U, 1U, std::nullopt},
+                 "each block should name the header of its innermost loop");
+    return ok;
 }
 
 // entry 0 either traps in 6 or enters the loop 1 -> 2 -> 4 -> 1, whose

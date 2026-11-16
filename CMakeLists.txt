@@ -3752,6 +3752,30 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/target/mips/cold_call_saves.cmake")
     set_tests_properties(cross_mips_cold_call_saves_codegen PROPERTIES
         LABELS "check.compile;arch.mips;backend.native;feature.register_allocation;feature.calls;profile.o32;profile.n64;isa.vr4300;isa.r3000;isa.mips64;endian.big;opt.O2;opt.Os")
+    # A region whose speed-goal latency order costs nothing keeps it beside
+    # loops whose orders need more moves. Results at each level and the
+    # release body's order at -O2 and -O3.
+    foreach(latency_level O0 O2 O3 Os)
+        add_test(NAME cross_mips_latency_regions_runtime_${latency_level}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/latency_regions.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-latency-regions-${latency_level}
+                -DEXPECTED=P "-DCC_FLAGS=-${latency_level};-fno-eval-calls"
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_mips_latency_regions_runtime_${latency_level} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.optimization;feature.register_allocation;profile.o32;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${latency_level}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
+    add_test(NAME cross_mips_latency_regions_codegen
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/latency_regions.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-latency-regions
+                -P "${CMAKE_SOURCE_DIR}/test/target/mips/latency_regions.cmake")
+    set_tests_properties(cross_mips_latency_regions_codegen PROPERTIES
+        LABELS "check.compile;arch.mips;backend.native;feature.optimization;feature.register_allocation;profile.o32;profile.n64;isa.vr4300;endian.big;opt.O2;opt.O3")
     # Private functions receive their parameters where their bodies read
     # them, and words sign-extended, on the VR4300 (the R3000 keeps the Cross
     # convention).

@@ -12522,6 +12522,9 @@ private:
                 latency_gain_ +=
                     region_weight_ * (original_cycles - best_cycles);
             }
+            if (owner.value < latency_changed_.size()) {
+                latency_changed_[owner.value] = true;
+            }
             std::vector<machine::Instruction> scheduled;
             scheduled.reserve(count);
             for (const auto index : *best) {
@@ -12701,7 +12704,9 @@ private:
         machine::Function& function) {
         std::vector<UnfusedCompare> unfused;
         for (auto& block : function.blocks) {
-            if (block.instructions.empty()) continue;
+            const auto index =
+                static_cast<std::size_t>(&block - function.blocks.data());
+            if (block.instructions.empty() || latency_skips(index)) continue;
             auto& branch = block.instructions.back();
             if (branch.kind != machine::InstructionKind::ConditionalBranch ||
                 branch.condition_predicate.empty() || branch.operands.size() < 3 ||
@@ -12751,9 +12756,10 @@ private:
             block.instructions.insert(block.instructions.end() - 1,
                                       std::move(compare));
             if (negated) exchange_targets(block);
-            unfused.push_back(
-                {static_cast<std::size_t>(&block - function.blocks.data()),
-                 negated});
+            if (latency_schedules_ && index < latency_changed_.size()) {
+                latency_changed_[index] = true;
+            }
+            unfused.push_back({index, negated});
         }
         return unfused;
     }
@@ -12792,7 +12798,8 @@ private:
     // schedules in the colors the first pass needs, so register allocation
     // colors the function both ways and keeps the latency schedules unless
     // they save more preserved registers, need more frame accesses, or need
-    // more moves.
+    // more moves, in which case it keeps them in the blocks that cost
+    // nothing more (allocate_schedule).
     bool schedule_instructions(machine::Function& function) {
         if (!options_.schedule_insns) return false;
         bool changed = split_hilo_operations(function);
@@ -12817,16 +12824,34 @@ private:
             }
             return changed || split;
         }
+        const bool latency = latency_pass(function);
+        if (latency || split) schedule_fallback_ = std::move(fallback);
+        return changed || latency || split;
+    }
+
+    // The second pass of schedule_instructions, over the blocks that
+    // `blocks` selects or over all; latency_changed_ records the blocks
+    // whose code it changes.
+    bool latency_pass(machine::Function& function,
+                      const std::vector<bool>& blocks = {}) {
         ordered_stores_ = !has_hazard_forms(function);
         latency_schedules_ = true;
         latency_gain_ = 0;
+        latency_blocks_ = blocks;
+        latency_changed_.assign(function.blocks.size(), false);
         const auto waiting = unfuse_waiting_compares(function);
         const bool latency = schedule_regions(function) || !waiting.empty();
         refuse_compares(function, waiting);
         ordered_stores_ = false;
         latency_schedules_ = false;
-        if (latency || split) schedule_fallback_ = std::move(fallback);
-        return changed || latency || split;
+        latency_blocks_.clear();
+        return latency;
+    }
+
+    // Whether the latency pass leaves the block at `index` as it is.
+    bool latency_skips(std::size_t index) const {
+        return latency_schedules_ && !latency_blocks_.empty() &&
+            (index >= latency_blocks_.size() || !latency_blocks_[index]);
     }
 
     // Whether a function has registry forms with hazard facts. A store's
@@ -13081,10 +13106,32 @@ private:
         return true;
     }
 
+    // The cycles of the frame accesses and moves of an allocated function
+    // in each block, weighted by how often it runs, by block id; a move on
+    // a PHI's edge counts in the predecessor.
+    std::vector<std::uint64_t> block_costs(
+        const machine::Function& function) const {
+        const auto weights = allocation_weights(function);
+        std::vector<std::uint64_t> costs(weights.size());
+        std::vector<std::uint64_t> one(weights.size());
+        for (std::size_t block = 0; block < weights.size(); ++block) {
+            one[block] = weights[block];
+            costs[block] = frame_access_cycles * frame_accesses(function, one) +
+                weighted_moves(function, one);
+            one[block] = 0;
+        }
+        return costs;
+    }
+
     bool allocate_schedule(machine::Function& function) {
         if (!schedule_fallback_) return allocate_with_scratch_colors(function);
         auto fallback = std::move(*schedule_fallback_);
         schedule_fallback_.reset();
+        // The first-pass function, from which a latency pass over fewer
+        // blocks starts again.
+        const auto first = fallback;
+        const auto changed_blocks = latency_changed_;
+        const auto gain = latency_gain_;
         (void)split_entry_parameters(fallback);
         const bool changed = allocate_with_scratch_colors(function);
         (void)allocate_with_scratch_colors(fallback);
@@ -13092,18 +13139,57 @@ private:
         // or move, and no further preserved register beyond what the cycles
         // saved by orders that load before a store repay, weighted by how
         // often their blocks run.
-        const auto moves = weighted_moves(function);
-        const auto fallback_moves = weighted_moves(fallback);
         const auto saves = [](const machine::Function& value) {
             return preserved_register_cycles *
                 value.callee_saved_registers.size();
         };
-        if (frame_accesses(function, allocation_weights(function)) >
-                frame_accesses(fallback, allocation_weights(fallback)) ||
-            moves > fallback_moves ||
-            saves(function) > saves(fallback) + latency_gain_) {
-            function = std::move(fallback);
+        const auto costs_more = [&](const machine::Function& value,
+                                    std::uint64_t repaid) {
+            return frame_accesses(value, allocation_weights(value)) >
+                    frame_accesses(fallback, allocation_weights(fallback)) ||
+                weighted_moves(value) > weighted_moves(fallback) ||
+                saves(value) > saves(fallback) + repaid;
+        };
+        if (!costs_more(function, gain)) return changed;
+        // Otherwise the blocks where they cost more take back their
+        // first-pass orders, and a block that costs more without a latency
+        // order of its own takes back those of its innermost loop (of the
+        // blocks outside loops, when in none), so that the regions whose
+        // orders cost nothing keep them; the function is scheduled and
+        // allocated again from its first pass under the same rule.
+        if (options_.optimize_for == OptimizationGoal::Speed &&
+            changed_blocks.size() == function.blocks.size()) {
+            const auto headers = native::innermost_loop_headers(first);
+            const auto costs = block_costs(function);
+            const auto fallback_costs = block_costs(fallback);
+            auto kept = changed_blocks;
+            for (std::size_t block = 0; block < kept.size(); ++block) {
+                if (costs[block] <= fallback_costs[block]) continue;
+                if (changed_blocks[block]) {
+                    kept[block] = false;
+                    continue;
+                }
+                for (std::size_t other = 0; other < kept.size(); ++other) {
+                    if (headers[other] == headers[block]) kept[other] = false;
+                }
+            }
+            if (kept != changed_blocks &&
+                std::find(kept.begin(), kept.end(), true) != kept.end()) {
+                auto mixed = first;
+                (void)(!naked_ && options_.combine_addresses &&
+                       share_index_scales(mixed, 1));
+                (void)latency_pass(mixed, kept);
+                const auto repaid = latency_gain_;
+                (void)carry_operations(mixed);
+                (void)split_entry_parameters(mixed);
+                (void)allocate_with_scratch_colors(mixed);
+                if (!costs_more(mixed, repaid)) {
+                    function = std::move(mixed);
+                    return changed;
+                }
+            }
         }
+        function = std::move(fallback);
         return changed;
     }
 
@@ -13140,6 +13226,10 @@ private:
             return static_cast<std::size_t>(function.virtual_register_classes[id]);
         };
         for (auto& block : function.blocks) {
+            if (latency_skips(static_cast<std::size_t>(
+                    &block - function.blocks.data()))) {
+                continue;
+            }
             std::vector<std::pair<std::size_t, std::size_t>> regions;
             std::size_t begin{};
             while (begin < block.instructions.size()) {
@@ -16189,6 +16279,10 @@ private:
     // Speed-goal load-latency schedules; see schedule_instructions.
     bool latency_schedules_{};
     bool ordered_stores_{};
+    // The blocks whose regions the latency pass may reorder (all when
+    // empty), and those whose code it changed, by block id.
+    std::vector<bool> latency_blocks_;
+    std::vector<bool> latency_changed_;
     std::optional<machine::Function> schedule_fallback_;
     // The function with loop constants hoisted only below the headroom,
     // and the weighted cycles that hoisting into the headroom saves; see

@@ -83,6 +83,11 @@ struct CrossjumpPolicy {
 [[nodiscard]] std::vector<unsigned>
 loop_depths(const machine::Function& function);
 
+// The header of the innermost natural loop that contains each block, by
+// block id; none for a block outside loops.
+[[nodiscard]] std::vector<std::optional<std::uint32_t>>
+innermost_loop_headers(const machine::Function& function);
+
 // Block frequencies by block id, the entry's being `entry` and every block
 // counting at least one. A function with profile counts (Block::count) takes
 // them, with infer_block_counts filling in blocks that lack one, scaled to

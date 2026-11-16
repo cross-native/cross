@@ -697,6 +697,23 @@ std::vector<unsigned> loop_depths(const machine::Function& function) {
     return depths;
 }
 
+std::vector<std::optional<std::uint32_t>>
+innermost_loop_headers(const machine::Function& function) {
+    const auto count = function.blocks.size();
+    std::vector<std::optional<std::uint32_t>> headers(count);
+    if (function.entry.value >= count) return headers;
+    std::vector<std::size_t> sizes(count);
+    for (const auto& loop : natural_loops(function, block_dominance(function))) {
+        for (std::size_t block = 0; block < count; ++block) {
+            if (loop.members[block] && (!headers[block] || loop.size < sizes[block])) {
+                headers[block] = loop.header;
+                sizes[block] = loop.size;
+            }
+        }
+    }
+    return headers;
+}
+
 namespace {
 
 // The profile counts of a function's blocks scaled to `entry` at the entry
