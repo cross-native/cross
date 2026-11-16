@@ -72,6 +72,22 @@ foreach(target mips aarch64)
                 endif()
             endforeach()
         endif()
+        if(target STREQUAL mips AND mode STREQUAL enabled)
+            # The loop forms the member array's address without
+            # loop-invariant motion; the recurrence still takes it.
+            execute_process(COMMAND "${CC}" -S -O2 -fno-eval-calls -fno-peel-loops -fno-unroll-loops
+                ${flags} -fno-move-loop-invariants "${SOURCE}" -o "${OUTPUT}.${target}.formed.s"
+                RESULT_VARIABLE status OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr)
+            if(NOT status EQUAL 0)
+                message(FATAL_ERROR "${target}/formed: ${stdout}\n${stderr}")
+            endif()
+            file(READ "${OUTPUT}.${target}.formed.s" formed_assembly)
+            body("${formed_assembly}" member_slots formed)
+            if(NOT formed MATCHES "\tlbu\t[^\n]*,0[(]" OR formed MATCHES "\tlbu\t[^\n]*%lo[(]")
+                message(FATAL_ERROR
+                    "${target} member_slots kept the index of a base its loop forms\n${formed}")
+            endif()
+        endif()
         body("${assembly}" sparse_high sparse)
         if(target STREQUAL mips)
             set(sparse_step "addiu[^\n]*,-8")

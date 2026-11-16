@@ -17123,6 +17123,54 @@ std::vector<const AbiEntry*> loop_call_abis(const ManagedFunction& function,
     return result;
 }
 
+// The most values of each bank, as `budget` weighs them, live at once at a
+// point of `blocks`, and right after one of their calls, where only the
+// registers the calls preserve hold them.
+struct LoopPressure {
+    std::array<unsigned, 2> peak{};
+    std::array<unsigned, 2> across{};
+};
+
+LoopPressure loop_pressure(const ManagedFunction& function, const RegisterBudget& budget,
+                           const BlockLiveness& liveness,
+                           const std::unordered_set<std::uint32_t>& blocks) {
+    LoopPressure result;
+    const auto count = [&](const std::unordered_set<std::uint32_t>& live,
+                           std::array<unsigned, 2>& most) {
+        std::array<unsigned, 2> pressure{};
+        for (const auto id : live) {
+            const auto units = budget.weight(ValueId{id});
+            for (unsigned bank = 0; bank < pressure.size(); ++bank) {
+                if (units[bank] == 1) ++pressure[bank];
+            }
+        }
+        for (unsigned bank = 0; bank < pressure.size(); ++bank) {
+            most[bank] = std::max(most[bank], pressure[bank]);
+        }
+    };
+    for (const auto block_id : blocks) {
+        const auto& block = function.blocks[block_id];
+        auto live = liveness.live_out[block_id];
+        if (block.terminator.value) live.insert(block.terminator.value->value);
+        count(live, result.peak);
+        for (auto id = block.values.rbegin(); id != block.values.rend(); ++id) {
+            const auto& value = function.values[id->value];
+            live.erase(id->value);
+            if (value.kind == ValueKind::Phi) {
+                live.insert(id->value);
+                continue;
+            }
+            if (value.kind == ValueKind::Call) count(live, result.across);
+            for (const auto operand : value.operands) live.insert(operand.value);
+            for (const auto& argument : value.call_arguments) {
+                if (argument.value) live.insert(argument.value->value);
+            }
+            count(live, result.peak);
+        }
+    }
+    return result;
+}
+
 // Whether an invariant costs about as much to compute again in each pass
 // as to reload: a literal or an address that the target forms from
 // literals and the frame, or a cast or constant offset of one.
@@ -17593,44 +17641,8 @@ bool move_loop_invariants(ManagedFunction& function,
                 capacity[bank] += capacity[bank] * balance / 100U;
                 preserved[bank] += preserved[bank] * balance / 100U;
             }
-            // The most values of each bank live at once at a point of the
-            // loop, and right after one of its calls, where only the
-            // registers the calls preserve hold them.
-            std::array<unsigned, 2> peak{};
-            std::array<unsigned, 2> across{};
-            const auto count = [&](const std::unordered_set<std::uint32_t>& live,
-                                   std::array<unsigned, 2>& most) {
-                std::array<unsigned, 2> pressure{};
-                for (const auto id : live) {
-                    const auto units = budget->weight(ValueId{id});
-                    for (unsigned bank = 0; bank < pressure.size(); ++bank) {
-                        if (units[bank] == 1) ++pressure[bank];
-                    }
-                }
-                for (unsigned bank = 0; bank < pressure.size(); ++bank) {
-                    most[bank] = std::max(most[bank], pressure[bank]);
-                }
-            };
-            for (const auto block_id : loop.blocks) {
-                const auto& block = function.blocks[block_id];
-                auto live = liveness->live_out[block_id];
-                if (block.terminator.value) live.insert(block.terminator.value->value);
-                count(live, peak);
-                for (auto id = block.values.rbegin(); id != block.values.rend(); ++id) {
-                    const auto& value = function.values[id->value];
-                    live.erase(id->value);
-                    if (value.kind == ValueKind::Phi) {
-                        live.insert(id->value);
-                        continue;
-                    }
-                    if (value.kind == ValueKind::Call) count(live, across);
-                    for (const auto operand : value.operands) live.insert(operand.value);
-                    for (const auto& argument : value.call_arguments) {
-                        if (argument.value) live.insert(argument.value->value);
-                    }
-                    count(live, peak);
-                }
-            }
+            const auto [peak, across] =
+                loop_pressure(function, *budget, *liveness, loop.blocks);
             // A moved value that the loop still reads is live at each of
             // its points.
             const auto fits = [&](const std::unordered_set<std::uint32_t>& set) {
@@ -18406,6 +18418,8 @@ bool reduce_affine_address_inductions(
         std::int64_t scale{};
         std::vector<Access> accesses;
         std::int64_t anchor{};
+        // The base where the preheader reads it; see formed_before.
+        ValueId preheader_base;
     };
     // An index `phi * scale + offset`.
     struct Affine {
@@ -18507,6 +18521,31 @@ bool reduce_affine_address_inductions(
                (function.values[id.value].kind == ValueKind::ConstantInteger ||
                 (definition_blocks[id.value] &&
                  !loop.blocks.contains(definition_blocks[id.value]->value)));
+    };
+    // Whether a base is defined before the loop, or formed in it only from
+    // values fixed before it: object and slot addresses, reinterpretations,
+    // and constant offsets, which loop-invariant motion may leave in the
+    // loop for its register pressure. The preheader forms such a base again
+    // for the recurrence, which then holds the only address the loop needs.
+    const auto formed_before = [&](const CanonicalLoop& loop, ValueId id) {
+        while (id.value < definition_blocks.size() && definition_blocks[id.value]) {
+            if (!loop.blocks.contains(definition_blocks[id.value]->value)) return true;
+            const auto& value = function.values[id.value];
+            if (value.kind == ValueKind::GlobalAddress ||
+                value.kind == ValueKind::SlotAddress) {
+                return true;
+            }
+            const bool view = value.kind == ValueKind::Cast &&
+                              value.cast == CastOperation::Reinterpret &&
+                              value.operands.size() == 1;
+            const bool offset = value.kind == ValueKind::IndexedAddress &&
+                                value.operands.size() == 2 &&
+                                folded_integer_constant(function, hir_module,
+                                                        value.operands[1]);
+            if (!view && !offset) return false;
+            id = value.operands[0];
+        }
+        return false;
     };
     const auto signed_constant = [&](ValueId id) -> std::optional<std::int64_t> {
         const auto constant = folded_integer_constant(function, hir_module, id);
@@ -18823,6 +18862,12 @@ bool reduce_affine_address_inductions(
                     offsets.insert(access.element_offset);
                 }
                 adds += shared ? 1U : offsets.size();
+                // A base that the loop forms is formed again before it, its
+                // high part and its low part.
+                if (loop.blocks.contains(definition_blocks[group.base.value]->value)) {
+                    lows += 2U;
+                    continue;
+                }
                 auto base = group.base;
                 while (function.values[base.value].kind == ValueKind::Cast &&
                        function.values[base.value].cast ==
@@ -19249,12 +19294,7 @@ bool reduce_affine_address_inductions(
                     const auto affine = affine_offset(*index);
                     if (!affine) continue;
                     const auto* offset = &affine->offset;
-                    if (base->value >= definition_blocks.size() ||
-                        !definition_blocks[base->value] ||
-                        loop.blocks.contains(
-                            definition_blocks[base->value]->value)) {
-                        continue;
-                    }
+                    if (!formed_before(loop, *base)) continue;
                     if (addresses_result_slot(*base)) continue;
                     const auto& base_value = function.values[base->value];
                     const auto& pointer = hir_module.type(base_value.type);
@@ -19296,7 +19336,7 @@ bool reduce_affine_address_inductions(
                     if (group == groups.end()) {
                         groups.push_back({*base, base_value.type,
                                           address_index_type, element_size,
-                                          affine->scale, {}});
+                                          affine->scale, {}, 0, *base});
                         group = std::prev(groups.end());
                     }
                     group->accesses.push_back(
@@ -19550,12 +19590,15 @@ bool reduce_affine_address_inductions(
                 if (!index_recurrences_fit_size(index_phi_id, update_id,
                                                 loop, latch, groups, all)) {
                     // A group with several accesses still shares one
-                    // recurrence among them; another takes one alone when
-                    // that fits.
+                    // recurrence among them, unless the base it starts from
+                    // must be formed before the loop; another takes one
+                    // alone when that fits.
                     for (std::size_t index = 0; index < groups.size();
                          ++index) {
                         selected[index] = all[index] &&
-                                          groups[index].accesses.size() >= 2;
+                                          groups[index].accesses.size() >= 2 &&
+                                          !loop.blocks.contains(
+                                              definition_blocks[groups[index].base.value]->value);
                     }
                     for (std::size_t index = 0; index < groups.size();
                          ++index) {
@@ -19600,6 +19643,31 @@ bool reduce_affine_address_inductions(
                         }
                     }
                 }
+                // A recurrence of a base that the loop forms holds a value
+                // that no pass kept before, so in a loop with calls the
+                // recurrences live across them, in the registers the calls
+                // preserve beside the values already live there; where they
+                // do not fit, such groups keep their indices.
+                std::vector<std::size_t> formed;
+                for (std::size_t index = 0; index < groups.size(); ++index) {
+                    if (selected[index] &&
+                        loop.blocks.contains(definition_blocks[groups[index].base.value]->value)) {
+                        formed.push_back(index);
+                    }
+                }
+                const auto calls = formed.empty() || added == 0
+                    ? std::vector<const AbiEntry*>{}
+                    : loop_call_abis(function, hir_module, target, loop.blocks);
+                if (!calls.empty()) {
+                    const RegisterBudget budget(function, hir_module, subtarget, options);
+                    auto preserved = budget.capacity(calls).front();
+                    preserved += preserved * std::min(options.risc_cisc_balance, 100U) / 100U;
+                    if (budget.modeled() &&
+                        loop_pressure(function, budget, block_liveness(function), loop.blocks)
+                                .across.front() + added > preserved) {
+                        for (const auto index : formed) selected[index] = false;
+                    }
+                }
             }
 
             filter_setup();
@@ -19632,6 +19700,16 @@ bool reduce_affine_address_inductions(
                     : signed_type(hir_module, index_type)
                         ? CastOperation::SignExtend : CastOperation::ZeroExtend;
                 value.operands = {source};
+                return preappend(std::move(value));
+            };
+            // The preheader's copy of a base that the loop forms.
+            const auto form_before = [&](ValueId id, auto& self) -> ValueId {
+                if (id.value >= definition_blocks.size() || !definition_blocks[id.value] ||
+                    !loop.blocks.contains(definition_blocks[id.value]->value)) {
+                    return id;
+                }
+                auto value = function.values[id.value];
+                for (auto& operand : value.operands) operand = self(operand, self);
                 return preappend(std::move(value));
             };
             std::optional<ValueId> entry_test;
@@ -19692,7 +19770,7 @@ bool reduce_affine_address_inductions(
                 address.location = index_location;
                 address.type = group.pointer_type;
                 address.kind = ValueKind::IndexedAddress;
-                address.operands = {group.base, offset};
+                address.operands = {group.preheader_base, offset};
                 return preappend(std::move(address));
             };
             // Pointer recurrences with an access in every pass.
@@ -19701,6 +19779,7 @@ bool reduce_affine_address_inductions(
                  ++group_index) {
                 if (!selected[group_index]) continue;
                 auto& group = groups[group_index];
+                group.preheader_base = form_before(group.base, form_before);
 
                 ManagedValue pointer_phi;
                 pointer_phi.location = index_location;
@@ -19710,7 +19789,7 @@ bool reduce_affine_address_inductions(
 
                 const bool extended = !original || group.scale < 0 || group.anchor != 0;
                 const auto start_pointer = extended
-                    ? endpoint(group, initial_id, true) : group.base;
+                    ? endpoint(group, initial_id, true) : group.preheader_base;
                 const auto step_index = preconstant(step_elements * group.scale);
                 ManagedValue pointer_next;
                 pointer_next.location = update_location;

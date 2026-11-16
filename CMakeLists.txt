@@ -8939,6 +8939,18 @@ if(BUILD_TESTING)
         set_tests_properties(cross_runtime_address_induction_aarch64_${record_level} PROPERTIES
             LABELS "check.runtime;arch.aarch64;backend.native;middle;feature.optimization;feature.records;feature.pointer;endian.little;opt.${record_level}")
     endforeach()
+    # Bases that the loops form, without loop-invariant motion.
+    add_test(NAME cross_runtime_address_induction_mips_formed_O2
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/address_induction.x
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-address-induction-mips-formed-O2
+            -DEXPECTED=P "-DCC_FLAGS=-O2;-fno-eval-calls;-fno-move-loop-invariants"
+            -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+    set_tests_properties(cross_runtime_address_induction_mips_formed_O2 PROPERTIES
+        LABELS "check.runtime;arch.mips;backend.native;middle;feature.optimization;feature.records;feature.pointer;isa.vr4300;isa.r3000;endian.big;endian.little;opt.O2"
+        SKIP_REGULAR_EXPRESSION "skipping MIPS")
     add_test(NAME cross_address_induction_codegen
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>

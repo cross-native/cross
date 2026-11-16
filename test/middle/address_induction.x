@@ -180,6 +180,18 @@ static struct r36 a36[256];
     return c;
 }
 
+// A member array of a static record: where the loop forms its address
+// (loop-invariant motion leaves it there under register pressure, or with
+// -fno-move-loop-invariants), the preheader forms it for the recurrence.
+struct slots { u32 mask[4]; u32 count; u8 index[48]; };
+static struct slots slot_set;
+
+[[noinline]] global u32 member_slots(in u32 n) {
+    u32 c = 0u32;
+    for (u32 k = 0u32; k < n; ++k) c += opaque(scalars[slot_set.index[k]]);
+    return c;
+}
+
 #define ELEMENT(T, NAME) \
 [[noinline]] global u32 element_down_##NAME(in const T *a, in u32 n) { \
     u32 c = 0u32; \
@@ -269,6 +281,10 @@ global u32 test_entry() {
     CHECK_BOUND(i32, i32)
     CHECK_BOUND(i64, i64)
     if (sparse_high(scalars + 5u32) != 8u32) return 25u32;
+    for (u32 k = 0u32; k < 48u32; ++k) slot_set.index[k] = (u8)(k + 3u32);
+    for (u32 n = 0u32; n <= 48u32; ++n) {
+        if (member_slots(opaque(n)) != sum(3u32, n + 3u32)) return 29u32;
+    }
     if (static_stride() != 1096u32) return 16u32;
     CHECK(u8, u8, 254u32)
     CHECK(u16, u16, 254u32)
