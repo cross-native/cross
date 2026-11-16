@@ -14,7 +14,10 @@
 // Hot calls inline, the rare call keeps the static rules, the never-run
 // call stays, and pick, no larger than its call, inlines anyway. bits_once
 // inlines count_bits, whose loop then counts by count_bits's own record and
-// stays out of a cold part.
+// stays out of a cold part. The profile inlined scramble into kept_call,
+// whose line of the call has no count of its own: where the call stays,
+// its block counts the inlined call's entries and stays out of a cold part
+// too, although the else branch accounts for all of the condition's runs.
 
 global u32 scramble(in u32 value, in u32 salt) {
     u32 mixed = value ^ (salt * 2654435761u32);
@@ -109,6 +112,15 @@ global u32 bits_once(in u32 value, in u32 salt) {
     return count_bits(value ^ salt) * 3u32;
 }
 
+global u32 kept_call(in u32 value, in u32 salt) {
+    u32 result = value + salt;
+    if (value != 0u32)
+        result = scramble(value, salt);
+    else
+        result = result * 3u32;
+    return result;
+}
+
 global u32 test_entry() {
     if (hot_once($::runtime(5u32), $::runtime(7u32)) != 2202847813u32) return 1u32;
     if (warm_once($::runtime(5u32), $::runtime(7u32)) != 2202847814u32) return 2u32;
@@ -118,6 +130,8 @@ global u32 test_entry() {
     if (twice($::runtime(99u32)) != 2166383263u32) return 6u32;
     if (reached($::runtime(99u32)) != 2173529954u32) return 7u32;
     if (bits_once($::runtime(0xf0f0u32), $::runtime(0x0ff0u32)) != 24u32) return 8u32;
+    if (kept_call($::runtime(5u32), $::runtime(7u32)) != 2202847812u32) return 9u32;
+    if (kept_call($::runtime(0u32), $::runtime(7u32)) != 21u32) return 10u32;
     return 0u32;
 }
 

@@ -43,6 +43,10 @@ struct Record {
     std::map<Key, std::map<std::string, std::uint64_t, std::less<>>> calls;
 
     [[nodiscard]] std::optional<std::uint64_t> count(Key key) const;
+    // How often the code on line `offset` ran where the line has no count of
+    // its own but calls on it were inlined: the entries of the most entered
+    // of them.
+    [[nodiscard]] std::optional<std::uint64_t> inlined_entries(std::uint32_t offset) const;
     // The record of `callee` inlined at `site`, if any.
     [[nodiscard]] const Record* inlined_at(Key site, std::string_view callee) const;
     // How often the record's code was entered: its head count, or, for an

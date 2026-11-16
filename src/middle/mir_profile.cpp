@@ -160,9 +160,11 @@ std::vector<std::uint64_t> sample_block_counts(const ManagedModule& module,
             if (!code) return;
             const auto at = profile_key(location, code->declaration);
             if (!at) return;
-            if (const auto samples = code->record->count(*at)) {
-                known[block] = std::max(known[block].value_or(0), code->scaled(*samples));
-            }
+            // Code of a call that the profiled program inlined, and that the
+            // compilation did not, ran as often as the inlined call was entered.
+            auto samples = code->record->count(*at);
+            if (!samples) samples = code->record->inlined_entries(at->offset);
+            if (samples) known[block] = std::max(known[block].value_or(0), code->scaled(*samples));
         };
         const auto& value = function.blocks[block];
         for (const auto id : value.values) {

@@ -108,6 +108,11 @@ int main() {
             ok = expect(main && main->entries() == 11 && inlined && inlined->entries() == 30 &&
                             deeper && deeper->entries() == 5,
                         "the entries of a function and of its inlined calls") && ok;
+            // A line without a count of its own counts the entries of the
+            // calls inlined on it.
+            ok = expect(main && main->inlined_entries(3) == 30 && !main->inlined_entries(2) &&
+                            !main->inlined_entries(5),
+                        "the count of a line that only inlined calls") && ok;
         }
     }
     // The working set: the smallest of the largest counts that hold a share

@@ -18,6 +18,16 @@ std::optional<std::uint64_t> Record::count(Key key) const {
     return found->second;
 }
 
+std::optional<std::uint64_t> Record::inlined_entries(std::uint32_t offset) const {
+    const auto line = lines.lower_bound(Key{offset, 0});
+    if (line != lines.end() && line->first.offset == offset) return std::nullopt;
+    std::optional<std::uint64_t> count;
+    for (const auto& record : inlined) {
+        if (record.site.offset == offset) count = std::max(count.value_or(0), record.entries());
+    }
+    return count;
+}
+
 const Record* Record::inlined_at(Key at, std::string_view callee) const {
     for (const auto& record : inlined) {
         if (record.site == at && record.name == callee) return &record;

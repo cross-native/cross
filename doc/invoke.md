@@ -294,7 +294,8 @@ else as the line's largest count, where an inlined call of the callee on that
 line counts the count of its first line; a call on a line without a count
 never ran. Code that a compilation inlines where the profiled program called
 its function counts by the function's own record, in proportion to the
-call's count over the record's `HEAD`.
+call's count over the record's `HEAD`, and code on a line without a count of
+its own, where the profiled program inlined calls, as often as they ran.
 
 ## Debugging information
 

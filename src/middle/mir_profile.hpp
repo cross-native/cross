@@ -27,7 +27,9 @@ void assign_discriminators(ManagedModule& module);
 // of its call, and infer_block_counts gives the blocks without one theirs.
 // Code of a call that the profiled program did not inline reads the
 // callee's own record, scaled from the callee's entries to the call's
-// count. Empty without a profile or a record of the function.
+// count, and a line without a count of its own on which the profiled
+// program inlined calls counts their entries. Empty without a profile or a
+// record of the function.
 [[nodiscard]] std::vector<std::uint64_t> sample_block_counts(
     const ManagedModule& module, const ManagedFunction& function,
     const hir::Module& hir_module);
