@@ -256,6 +256,7 @@ add_library(cross_native_backend
     src/backend/native/machine_print.cpp
     src/backend/native/machine_transform.cpp
     src/backend/native/machine_liveness.cpp
+    src/backend/native/partition.cpp
     src/backend/native/register_allocation.cpp
     src/backend/native/register_file.cpp
     src/backend/native/register_verifier.cpp
@@ -3604,6 +3605,82 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
     set_tests_properties(cross_runtime_sample_profile_aarch64 PROPERTIES
         LABELS "check.runtime;arch.aarch64;backend.native;feature.profile;endian.little;opt.O2")
+    # -freorder-blocks-and-partition: hot_cold.prof shows rare paths never
+    # ran, which then form cold parts that return, call, loop, return
+    # through the frame, and that a jump table and, without the profile, a
+    # likely branch reach. Results on o32 (both CPUs and byte orders, also
+    # with the unwind tables of late frames), n64, x86-64 (also with unwind
+    # tables), and AArch64; the cold parts, their symbols, FDEs, ranges, and
+    # line rows, and no change without a profile.
+    set(hot_cold_dir ${CMAKE_SOURCE_DIR}/test/target/mips)
+    set(hot_cold_flags "-O2;-fno-eval-calls;-fprofile-sample-use=${hot_cold_dir}/hot_cold.prof")
+    foreach(hot_cold_variant "|" "_unwind|-funwind-tables")
+        string(REPLACE "|" ";" hot_cold_fields "${hot_cold_variant}")
+        list(GET hot_cold_fields 0 hot_cold_name)
+        list(GET hot_cold_fields 1 hot_cold_extra)
+        add_test(NAME cross_mips_hot_cold${hot_cold_name}_runtime
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${hot_cold_dir}/hot_cold.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-hot-cold${hot_cold_name}
+                -DEXPECTED=P "-DCC_FLAGS=${hot_cold_flags};${hot_cold_extra}"
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_mips_hot_cold${hot_cold_name}_runtime PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.profile;feature.optimization;profile.o32;isa.vr4300;isa.r3000;endian.big;endian.little;opt.O2"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
+    string(REPLACE ";" " " hot_cold_extra "${hot_cold_flags}")
+    add_test(NAME cross_mips_hot_cold_n64_runtime
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${hot_cold_dir}/hot_cold.x
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_n64_entry_start.s
+            -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld
+            -DN64_ENDIAN=big "-DEXTRA_FLAGS=${hot_cold_extra}"
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-hot-cold-n64
+            -P "${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake")
+    set_tests_properties(cross_mips_hot_cold_n64_runtime PROPERTIES
+        LABELS "check.runtime;arch.mips;backend.native;feature.profile;feature.optimization;profile.n64;isa.mips64;endian.big;opt.O2"
+        SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    add_test(NAME cross_mips_hot_cold_codegen
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${hot_cold_dir}/hot_cold.x
+            -DPROFILE=${hot_cold_dir}/hot_cold.prof
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-hot-cold
+            -P "${hot_cold_dir}/hot_cold.cmake")
+    set_tests_properties(cross_mips_hot_cold_codegen PROPERTIES
+        LABELS "check.compile;arch.mips;arch.x86_64;arch.aarch64;backend.native;feature.profile;feature.optimization;feature.debug;profile.o32;isa.vr4300;endian.big;opt.O2;opt.Os")
+    foreach(hot_cold_variant "|" "_unwind|-funwind-tables")
+        string(REPLACE "|" ";" hot_cold_fields "${hot_cold_variant}")
+        list(GET hot_cold_fields 0 hot_cold_name)
+        list(GET hot_cold_fields 1 hot_cold_extra)
+        add_test(NAME cross_runtime_hot_cold${hot_cold_name}_x86_64
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                -DSOURCE=${hot_cold_dir}/hot_cold.x
+                -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-hot-cold${hot_cold_name}-x86-64
+                -DENTRY=test_entry -DEXPECTED=0
+                "-DCC_FLAGS=${hot_cold_flags};${hot_cold_extra}"
+                -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+        set_tests_properties(cross_runtime_hot_cold${hot_cold_name}_x86_64 PROPERTIES
+            LABELS "check.runtime;arch.x86_64;backend.native;feature.profile;feature.optimization;opt.O2")
+    endforeach()
+    add_test(NAME cross_runtime_hot_cold_aarch64
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DAS=$<TARGET_FILE:cross_as>
+            -DLD=$<TARGET_FILE:cross_ld>
+            -DSOURCE=${hot_cold_dir}/hot_cold.x
+            -DOPT_LEVEL=-O2
+            "-DFLAGS=-fno-eval-calls -fprofile-sample-use=${hot_cold_dir}/hot_cold.prof"
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-hot-cold-aarch64
+            -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+    set_tests_properties(cross_runtime_hot_cold_aarch64 PROPERTIES
+        LABELS "check.runtime;arch.aarch64;backend.native;feature.profile;feature.optimization;endian.little;opt.O2")
     # Values that cross a call on a cold path take volatile registers stored
     # around it under a speed goal; those across a call in a loop or two
     # calls on one path keep preserved registers. Results at each level and

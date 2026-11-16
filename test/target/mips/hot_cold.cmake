@@ -1,0 +1,151 @@
+# Copyright (C) 2026 Cross contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# hot_cold.x under -freorder-blocks-and-partition, which -O2 enables, on the
+# VR4300 (o32), x86-64, and AArch64. With hot_cold.prof each function with a
+# rare path has a cold part: a local function NAME.cold with a size, in
+# .text.unlikely.NAME under -ffunction-sections and in .text.unlikely
+# without, and cold_table's jump table names cases of both parts. Without a
+# profile, under -Os, and with -fno-reorder-blocks-and-partition no function
+# has one, and without a profile the code does not change with the option.
+# With -funwind-tables each part has an FDE, and with -g each split function
+# has DW_AT_ranges and every part rows in the line table. On the VR4300 a
+# likely branch reaches cold_likely's rare arm without the profile.
+
+foreach(required CC SOURCE PROFILE OUTPUT)
+    if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
+        message(FATAL_ERROR "${required} must name a path")
+    endif()
+endforeach()
+find_program(LLVM_DWARFDUMP NAMES llvm-dwarfdump REQUIRED)
+find_program(LLVM_READELF NAMES llvm-readelf REQUIRED)
+
+function(compile name)
+    execute_process(
+        COMMAND "${CC}" ${target_flags} -fno-eval-calls ${ARGN} "${SOURCE}"
+        RESULT_VARIABLE status OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr)
+    if(NOT status EQUAL 0)
+        message(FATAL_ERROR "${target} ${name} compilation failed\n${stdout}\n${stderr}")
+    endif()
+endfunction()
+
+function(tool result)
+    execute_process(COMMAND ${ARGN} RESULT_VARIABLE status OUTPUT_VARIABLE stdout
+                    ERROR_VARIABLE stderr)
+    if(NOT status EQUAL 0)
+        message(FATAL_ERROR "${ARGN} failed\n${stderr}")
+    endif()
+    set(${result} "${stdout}" PARENT_SCOPE)
+endfunction()
+
+set(split cold_returns cold_calls cold_loops cold_frame cold_likely cold_table)
+set(profile "-fprofile-sample-use=${PROFILE}")
+
+foreach(config "vr4300|-mprofile=vr4300-o32" "x86_64|-target;x86_64-unknown-linux-gnu"
+               "aarch64|-target;aarch64-none-elf")
+    string(REPLACE "|" ";" target_flags "${config}")
+    list(GET target_flags 0 target)
+    list(REMOVE_AT target_flags 0)
+    set(out "${OUTPUT}.${target}")
+
+    compile(split -S -O2 -ffunction-sections ${profile} -o "${out}.split.s")
+    file(READ "${out}.split.s" assembly)
+    foreach(function IN LISTS split)
+        foreach(text "\n.section \".text.unlikely.${function}\",\"ax\",@progbits\n"
+                     "\n.type ${function}.cold,@function\n" "\n${function}.cold:\n"
+                     "\n.size ${function}.cold,")
+            string(FIND "${assembly}" "${text}" at)
+            if(at EQUAL -1)
+                message(FATAL_ERROR "${target}: ${function} has no cold part: no '${text}'\n${assembly}")
+            endif()
+        endforeach()
+    endforeach()
+    if(assembly MATCHES "\\.globl [a-z_]+\\.cold\n" OR assembly MATCHES "\nnote\\.cold:")
+        message(FATAL_ERROR "${target}: a cold part is global, or note, which always runs, has one\n${assembly}")
+    endif()
+    # The table's entries name labels of both parts.
+    string(FIND "${assembly}" "\ncold_table.cold:\n" cold_start)
+    string(REGEX MATCHALL "\t\\.(word|long) \\.L[^-\n]+" entries "${assembly}")
+    set(parts)
+    foreach(entry IN LISTS entries)
+        string(REGEX REPLACE "\t\\.(word|long) " "" label "${entry}")
+        string(FIND "${assembly}" "\n${label}:\n" at)
+        if(at GREATER cold_start)
+            list(APPEND parts cold)
+        elseif(NOT at EQUAL -1)
+            list(APPEND parts hot)
+        endif()
+    endforeach()
+    if(NOT "cold" IN_LIST parts OR NOT "hot" IN_LIST parts)
+        message(FATAL_ERROR "${target}: cold_table's jump table does not reach both parts: ${parts}\n${assembly}")
+    endif()
+
+    compile(shared -S -O2 ${profile} -o "${out}.shared.s")
+    file(READ "${out}.shared.s" assembly)
+    if(NOT assembly MATCHES "\n\\.section \"\\.text\\.unlikely\",\"ax\",@progbits\n")
+        message(FATAL_ERROR "${target}: without -ffunction-sections cold parts are not in .text.unlikely\n${assembly}")
+    endif()
+
+    foreach(variant "none|-O2" "option|-O2;-fno-reorder-blocks-and-partition;${profile}"
+                    "size|-Os;${profile}")
+        string(REPLACE "|" ";" fields "${variant}")
+        list(GET fields 0 name)
+        list(REMOVE_AT fields 0)
+        compile(${name} -S ${fields} -o "${out}.${name}.s")
+        file(READ "${out}.${name}.s" assembly)
+        if(assembly MATCHES "\\.cold")
+            message(FATAL_ERROR "${target} ${name}: a function has a cold part\n${assembly}")
+        endif()
+    endforeach()
+    compile(none-off -S -O2 -fno-reorder-blocks-and-partition -o "${out}.none-off.s")
+    file(READ "${out}.none.s" with)
+    file(READ "${out}.none-off.s" without)
+    if(NOT with STREQUAL without)
+        message(FATAL_ERROR "${target}: without a profile the option changes the code")
+    endif()
+    if(target STREQUAL "vr4300")
+        string(FIND "${with}" "\ncold_likely:" start)
+        string(SUBSTRING "${with}" ${start} -1 body)
+        string(FIND "${body}" "\n.size cold_likely," end)
+        string(SUBSTRING "${body}" 0 ${end} body)
+        if(NOT body MATCHES "\n\t(beq|bne|beqz|bnez)l\t")
+            message(FATAL_ERROR "cold_likely takes no likely branch without the profile\n${body}")
+        endif()
+    endif()
+
+    # Each part has an FDE: nine functions and six cold parts.
+    compile(unwind -c -O2 -funwind-tables -ffunction-sections ${profile} -o "${out}.unwind.o")
+    tool(frames "${LLVM_DWARFDUMP}" --eh-frame "${out}.unwind.o")
+    string(REGEX MATCHALL "\n[0-9a-f]+ [0-9a-f]+ [0-9a-f]+ FDE " fdes "${frames}")
+    list(LENGTH fdes count)
+    if(NOT count EQUAL 15)
+        message(FATAL_ERROR "${target}: ${count} FDEs, not 15\n${frames}")
+    endif()
+    tool(symbols "${LLVM_READELF}" -s "${out}.unwind.o")
+    foreach(function IN LISTS split)
+        if(NOT symbols MATCHES " [1-9][0-9]* FUNC +LOCAL +DEFAULT +[0-9]+ ${function}\\.cold\n")
+            message(FATAL_ERROR "${target}: ${function}.cold is not a local function with a size\n${symbols}")
+        endif()
+    endforeach()
+
+    compile(debug -c -O2 -g -ffunction-sections ${profile} -o "${out}.debug.o")
+    tool(info "${LLVM_DWARFDUMP}" --debug-info "${out}.debug.o")
+    foreach(function IN LISTS split)
+        string(FIND "${info}" "DW_AT_name\t(\"${function}\")" at)
+        if(at EQUAL -1)
+            message(FATAL_ERROR "${target}: no DIE names ${function}\n${info}")
+        endif()
+        string(SUBSTRING "${info}" 0 ${at} before)
+        string(FIND "${before}" "DW_TAG_subprogram" die REVERSE)
+        string(SUBSTRING "${before}" ${die} -1 attributes)
+        if(NOT attributes MATCHES "DW_AT_ranges")
+            message(FATAL_ERROR "${target}: ${function} has no DW_AT_ranges\n${attributes}")
+        endif()
+    endforeach()
+    tool(lines "${LLVM_DWARFDUMP}" --debug-line "${out}.debug.o")
+    string(REGEX MATCHALL "end_sequence" sequences "${lines}")
+    list(LENGTH sequences count)
+    if(count LESS 15)
+        message(FATAL_ERROR "${target}: ${count} line sequences, not one for each of 15 parts\n${lines}")
+    endif()
+endforeach()

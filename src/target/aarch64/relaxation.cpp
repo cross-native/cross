@@ -98,6 +98,8 @@ void relax_branches(machine::Function& function) {
                     Block trampoline;
                     trampoline.id = {next_id++};
                     trampoline.location = instruction.location;
+                    // It follows its branch, in that branch's part.
+                    trampoline.cold = block.cold;
                     trampoline.reachable = true;
                     trampoline.successors = {destination};
                     machine::Instruction jump;

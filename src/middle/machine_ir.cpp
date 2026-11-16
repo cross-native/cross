@@ -421,10 +421,18 @@ bool verify(const Function& function, Diagnostics& diagnostics) {
         ok = fail(diagnostics, function.location, "machine function layout must contain every block exactly once");
     }
     std::unordered_set<std::uint32_t> layout_blocks;
+    bool cold_part = false;
     for (BlockId id : function.layout) {
         if (!blocks_by_id.contains(id.value) || !layout_blocks.insert(id.value).second) {
             ok = fail(diagnostics, function.location,
                       "machine function layout contains an unknown or duplicate block");
+            continue;
+        }
+        if (blocks_by_id.at(id.value)->cold) {
+            cold_part = true;
+        } else if (cold_part) {
+            ok = fail(diagnostics, function.location,
+                      "machine function layout puts a hot block after a cold one");
         }
     }
     for (IntegerMode mode : function.virtual_registers) {

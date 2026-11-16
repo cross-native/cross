@@ -12,6 +12,7 @@
 #include "backend/native/jump_tables.hpp"
 #include "backend/native/machine_pass.hpp"
 #include "backend/native/machine_transform.hpp"
+#include "backend/native/partition.hpp"
 #include "backend/native/variable_locations.hpp"
 #include "common/control_flow.hpp"
 #include "target/abi_lowering.hpp"
@@ -13269,6 +13270,24 @@ public:
                     InstructionCostId{static_cast<std::uint16_t>(index)})) {
                 unavailable_.insert(instructions[index].name);
             }
+        }
+    }
+
+    // -freorder-blocks-and-partition. Conditional branches and jumps reach
+    // the other part with rel32 forms.
+    void partition_functions() {
+        if (!options_.reorder_blocks_and_partition || format_ != ObjectFormat::Elf) return;
+        native::PartitionPolicy policy;
+        policy.long_conditional_branches = true;
+        policy.is_phi = phi_instruction;
+        for (auto& function : module_.functions) {
+            if (!native::may_partition(function, hir_.function(function.source))) continue;
+            policy.stays = [&](machine::BlockId block) {
+                return std::ranges::any_of(function.labels, [&](const auto& label) {
+                    return label.block == block;
+                });
+            };
+            (void)native::partition_cold_blocks(function, policy);
         }
     }
 
@@ -29005,6 +29024,7 @@ private:
         }
         const bool seh = format_ == ObjectFormat::Coff && unwind_enabled();
         if (seh) output_ << ".seh_proc " << symbol << "\n";
+        const auto prologue_start = output_.tellp();
 
         const auto storage = function.frame.local_size;
         const auto red_zone = !compact_gpr_saves_ &&
@@ -29189,6 +29209,16 @@ private:
                     output_ << ".seh_endprologue\n";
             }
         }
+        // A cold part of a frame without a program starts from the frame
+        // the prologue describes.
+        std::string prologue_cfi;
+        if (dwarf_cfi_enabled() && !function.frame.program) {
+            std::istringstream prologue(output_.str().substr(
+                static_cast<std::size_t>(prologue_start)));
+            for (std::string line; std::getline(prologue, line);) {
+                if (line.starts_with(".cfi_")) prologue_cfi += line + '\n';
+            }
+        }
         entry_delta_ =
             static_cast<std::int32_t>(frame_size_ + frame_pointer_save_size_);
         // ABI stack-piece offsets are relative to the caller's RSP
@@ -29278,28 +29308,63 @@ private:
         deferred_edge_stubs_.clear();
         hoisted_edge_copies_.clear();
         prepare_variable_locations(function);
+        // Each part ends with the edge stubs of its branches.
+        const auto emit_edge_stubs = [&](bool cold) {
+            for (const auto& stub : deferred_edge_stubs_) {
+                if (block(function, stub.predecessor).cold != cold) continue;
+                frame_active_ = framed_[stub.predecessor.value];
+                output_ << stub.label << ":\n";
+                if (cfi_ && function.frame.program)
+                    frame_cfi().transition(output_, cfi_state_,
+                                           frame_active_ ? cfi_body_ : frame_cfi().entry());
+                if (const auto& from = block(function, stub.predecessor).instructions;
+                    !from.empty()) {
+                    pending_location_ = from.back().location;
+                    pending_site_ = from.back().inline_site;
+                }
+                emit_edge_copies(function, stub.predecessor, stub.successor);
+                instruction("jmp", block_label(function, stub.successor));
+            }
+        };
+        // The cold part (-freorder-blocks-and-partition) is a local function
+        // of its own in .text.unlikely, with its own FDE.
+        const auto cold_symbol = assembly_symbol(function.symbol + ".cold");
+        bool cold_part = false;
         for (std::size_t index = 0; index < function.layout.size(); ++index) {
-            const auto next = index + 1 < function.layout.size()
+            const auto& current = block(function, function.layout[index]);
+            if (current.cold && !cold_part) {
+                if (locations_) debug_->variable_locations(output_, {});
+                emit_edge_stubs(false);
+                const auto cold_section = assembly_section_directive(
+                    format_, {own_section(entity) ? ".text.unlikely." + function.symbol
+                                                  : std::string(".text.unlikely"),
+                              AssemblySectionKind::Code, false, false, {}},
+                    section_error, options_.group_sections.get());
+                if (!cold_section) {
+                    diagnostics_.error(function.location, section_error);
+                    return;
+                }
+                if (dwarf_cfi_enabled()) output_ << ".cfi_endproc\n";
+                if (debug_) debug_->split_function(output_, cold_symbol);
+                output_ << ".size " << symbol << ", .-" << symbol << '\n' << *cold_section
+                        << "\n.type " << cold_symbol << ",@function\n" << cold_symbol << ":\n";
+                if (dwarf_cfi_enabled()) {
+                    output_ << ".cfi_startproc\n";
+                    describe_unsaved_registers(function);
+                    output_ << prologue_cfi;
+                    cfi_state_ = frame_cfi().entry();
+                }
+                cold_part = true;
+            }
+            const auto next = index + 1 < function.layout.size() &&
+                    block(function, function.layout[index + 1]).cold == current.cold
                 ? std::optional<machine::BlockId>(function.layout[index + 1])
                 : std::nullopt;
-            emit_block(function, block(function, function.layout[index]), next);
+            emit_block(function, current, next);
         }
         if (locations_) debug_->variable_locations(output_, {});
         locations_.reset();
-        for (const auto& stub : deferred_edge_stubs_) {
-            frame_active_ = framed_[stub.predecessor.value];
-            output_ << stub.label << ":\n";
-            if (cfi_ && function.frame.program)
-                frame_cfi().transition(output_, cfi_state_,
-                                       frame_active_ ? cfi_body_ : frame_cfi().entry());
-            if (const auto& from = block(function, stub.predecessor).instructions;
-                !from.empty()) {
-                pending_location_ = from.back().location;
-                pending_site_ = from.back().inline_site;
-            }
-            emit_edge_copies(function, stub.predecessor, stub.successor);
-            instruction("jmp", block_label(function, stub.successor));
-        }
+        emit_edge_stubs(cold_part);
         native::finish_function_code(emitted_instructions_ != 0, [&](const auto& trap) {
             emit_terminator(function, block(function, function.entry), trap, std::nullopt);
         });
@@ -29358,7 +29423,8 @@ private:
         }
         if (debug_) output_ << debug_->end_function(function.source, symbol, cfi_) << ":\n";
         if (format_ == ObjectFormat::Elf) {
-            output_ << ".size " << symbol << ", .-" << symbol << "\n";
+            const auto& part = cold_part ? cold_symbol : symbol;
+            output_ << ".size " << part << ", .-" << part << "\n";
         }
         if (entity.retain && format_ == ObjectFormat::Coff &&
             entity.linkage == Linkage::Global) {
@@ -29497,8 +29563,10 @@ machine::Module lower_managed_machine(const mir::ManagedModule& managed,
         managed, hir_module, manual_plans, dynamic_plans, subtarget, options,
         diagnostics).run();
     if (diagnostics.errors() == 0) {
-        AssemblyEmitter(result, hir_module, manual_plans, dynamic_plans, subtarget,
-                        options, diagnostics).prepare_frames();
+        AssemblyEmitter emitter(result, hir_module, manual_plans, dynamic_plans, subtarget,
+                                options, diagnostics);
+        emitter.prepare_frames();
+        emitter.partition_functions();
     }
     return result;
 }

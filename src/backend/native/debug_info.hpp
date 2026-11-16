@@ -95,6 +95,10 @@ public:
     // instruction, and then where `writing` says.
     void variable_locations(std::ostream& output, const LocationState& state,
                             const LocationState* writing = nullptr);
+    // Ends the code of the function being emitted in its first section, and
+    // continues it at `cold_symbol`, which the emitter defines next in
+    // another section, as the cold part of -freorder-blocks-and-partition.
+    void split_function(std::ostream& output, std::string cold_symbol);
     // Records a function emitted from `symbol` (its assembler spelling) up to
     // the returned label, which the emitter defines after the function, and
     // whether .cfi directives describe its frame.
@@ -134,6 +138,10 @@ private:
         hir::FunctionId source;
         std::string symbol;
         std::string end_label;
+        // A split function's hot part ends at `hot_end`, and its cold part
+        // runs from `cold_symbol` to `end_label`.
+        std::string hot_end;
+        std::string cold_symbol;
         bool frame{};
         std::unordered_map<std::uint32_t, Home> homes;
         std::unordered_map<std::uint64_t, Home> parameter_homes;
@@ -173,6 +181,10 @@ private:
     std::vector<std::uint32_t> open_sites_;
     std::vector<std::vector<Range>> site_ranges_;
     std::optional<Position> last_row_;
+    // Where the hot part of the function being emitted ends and its cold
+    // part starts, if it is split.
+    std::string hot_end_;
+    std::string cold_symbol_;
     // The written positions of the parameters of the function being emitted.
     std::vector<Position> parameters_;
     bool prologue_end_{};

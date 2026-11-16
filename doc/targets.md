@@ -73,6 +73,14 @@ function has a section of its own named after its link name `NAME`
 (`-ffunction-sections`, `[[hot]]`, `[[cold]]`, `[[retain]]`, or a `global`
 generic instance), in `.rodata.NAME` (COFF `.rdata$NAME`), which joins an
 instance's COMDAT group and holds the function's own copy of each constant.
+The cold part of a function that `-freorder-blocks-and-partition` splits is
+the local function `NAME.cold`, typed and sized like a function, in
+`.text.unlikely.NAME` when the function has a section of its own and in
+`.text.unlikely` otherwise, as GCC names them; it has its own unwind entry,
+and the function's debugging information covers both parts. A linker script
+that collects `.text.*` input sections places it; one that lists hot
+functions by name keeps cold parts together, away from them, with
+`*(.text.unlikely .text.unlikely.*)`, as GNU `ld`'s default script does.
 A `const` object whose value holds addresses goes, in position-independent
 ELF output (`-fpic`, `-fpie`), to the writable `.data.rel.ro`
 (`.data.rel.ro.NAME` with `-fdata-sections`) instead of `.rodata`, as GCC

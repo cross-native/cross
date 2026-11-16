@@ -1,0 +1,179 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include "backend/native/partition.hpp"
+
+#include "common/control_flow.hpp"
+
+#include <algorithm>
+#include <optional>
+#include <unordered_map>
+#include <vector>
+
+namespace cross::native {
+
+bool may_partition(const machine::Function& function, const hir::Function& entity) {
+    if (entity.naked || entity.section || entity.mergeable ||
+        entity.temperature == hir::FunctionTemperature::Cold) {
+        return false;
+    }
+    return std::ranges::none_of(function.blocks, [](const machine::Block& block) {
+        return std::ranges::any_of(block.instructions, [](const machine::Instruction& value) {
+            return value.patch.has_value();
+        });
+    });
+}
+
+bool partition_cold_blocks(machine::Function& function, const PartitionPolicy& policy) {
+    const auto count = function.blocks.size();
+    std::vector<std::optional<std::uint64_t>> known(count);
+    bool profiled = false;
+    for (std::uint32_t block = 0; block < count; ++block) {
+        if (function.blocks[block].id.value != block) return false;
+        known[block] = function.blocks[block].count;
+        profiled = profiled || known[block].has_value();
+    }
+    if (!profiled || function.entry.value >= count) return false;
+    const auto counts = infer_block_counts(
+        count,
+        [&](std::uint32_t block) -> const std::vector<machine::BlockId>& {
+            return function.blocks[block].successors;
+        },
+        known);
+    std::vector<bool> cold(count);
+    for (std::uint32_t block = 0; block < count; ++block) {
+        cold[block] = counts[block] == 0 && block != function.entry.value &&
+            !(policy.stays && policy.stays({block}));
+    }
+    // Cold blocks connected by edges form regions. One that holds no more
+    // instructions than the jumps the hot part needs to reach it stays.
+    std::vector<std::uint32_t> region(count);
+    for (std::uint32_t block = 0; block < count; ++block) region[block] = block;
+    const auto find = [&](std::uint32_t block) {
+        while (region[block] != block) block = region[block] = region[region[block]];
+        return block;
+    };
+    for (std::uint32_t block = 0; block < count; ++block) {
+        if (!cold[block]) continue;
+        for (const auto successor : function.blocks[block].successors) {
+            if (successor.value < count && cold[successor.value]) {
+                region[find(successor.value)] = find(block);
+            }
+        }
+    }
+    std::vector<std::size_t> size(count);
+    std::vector<std::size_t> entries(count);
+    for (std::uint32_t block = 0; block < count; ++block) {
+        if (!cold[block]) continue;
+        const auto& value = function.blocks[block];
+        size[find(block)] += static_cast<std::size_t>(std::ranges::count_if(
+            value.instructions, [&](const machine::Instruction& instruction) {
+                return !policy.is_phi || !policy.is_phi(instruction);
+            }));
+        if (std::ranges::any_of(value.predecessors, [&](machine::BlockId from) {
+                return from.value < count && !cold[from.value];
+            })) {
+            ++entries[find(block)];
+        }
+    }
+    for (std::uint32_t block = 0; block < count; ++block) {
+        cold[block] = cold[block] &&
+            size[find(block)] > entries[find(block)] * policy.jump_size;
+    }
+    if (std::ranges::none_of(cold, [](bool part) { return part; })) return false;
+
+    std::vector<machine::BlockId> hot_layout;
+    std::vector<machine::BlockId> cold_layout;
+    for (const auto id : function.layout) {
+        (cold[id.value] ? cold_layout : hot_layout).push_back(id);
+    }
+    for (auto& block : function.blocks) block.cold = cold[block.id.value];
+
+    // Puts a block that jumps to `to` on the edge from `from`, in the cold
+    // part or the hot one.
+    const auto split_edge = [&](machine::BlockId from, machine::BlockId to, bool part) {
+        const machine::BlockId id{static_cast<std::uint32_t>(function.blocks.size())};
+        auto& source = function.blocks[from.value];
+        auto& terminator = source.instructions.back();
+        machine::Block block;
+        block.id = id;
+        block.location = terminator.location;
+        block.predecessors = {from};
+        block.successors = {to};
+        block.count = 0;
+        block.cold = part;
+        block.reachable = true;
+        machine::Instruction jump;
+        jump.kind = machine::InstructionKind::Branch;
+        jump.location = terminator.location;
+        jump.inline_site = terminator.inline_site;
+        jump.operands = {machine::BlockOperand{to}};
+        block.instructions.push_back(std::move(jump));
+        for (auto& operand : terminator.operands) {
+            auto* target = std::get_if<machine::BlockOperand>(&operand);
+            if (target && target->target == to) target->target = id;
+        }
+        std::ranges::replace(source.successors, to, id);
+        auto& destination = function.blocks[to.value];
+        std::ranges::replace(destination.predecessors, from, id);
+        for (auto& value : destination.instructions) {
+            if (!policy.is_phi || !policy.is_phi(value)) continue;
+            for (auto& operand : value.operands) {
+                auto* incoming = std::get_if<machine::BlockOperand>(&operand);
+                if (incoming && incoming->target == from) incoming->target = id;
+            }
+        }
+        function.blocks.push_back(std::move(block));
+        (part ? cold_layout : hot_layout).push_back(id);
+        return id;
+    };
+    // Conditional branches of one part into a block without PHIs of the
+    // other share its jump.
+    std::unordered_map<std::uint32_t, machine::BlockId> shared[2];
+    for (std::uint32_t block = 0; block < count; ++block) {
+        if (function.blocks[block].instructions.empty()) continue;
+        const auto kind = function.blocks[block].instructions.back().kind;
+        if (kind != machine::InstructionKind::Branch &&
+            kind != machine::InstructionKind::ConditionalBranch) {
+            continue;
+        }
+        auto targets = function.blocks[block].successors;
+        std::ranges::sort(targets, {}, &machine::BlockId::value);
+        targets.erase(std::unique(targets.begin(), targets.end()), targets.end());
+        for (auto target : targets) {
+            if (target.value >= count || cold[target.value] == cold[block]) continue;
+            const bool merges = std::ranges::any_of(
+                function.blocks[target.value].instructions,
+                [&](const machine::Instruction& value) {
+                    return policy.is_phi && policy.is_phi(value);
+                });
+            if (!cold[block] && merges) target = split_edge({block}, target, true);
+            if (kind != machine::InstructionKind::ConditionalBranch ||
+                policy.long_conditional_branches) {
+                continue;
+            }
+            auto& jumps = shared[cold[block] ? 1 : 0];
+            const auto found = merges ? jumps.end() : jumps.find(target.value);
+            if (found == jumps.end()) {
+                const auto jump = split_edge({block}, target, cold[block]);
+                if (!merges) jumps.emplace(target.value, jump);
+                continue;
+            }
+            // Joins the existing jump block's edge.
+            auto& source = function.blocks[block];
+            for (auto& operand : source.instructions.back().operands) {
+                auto* to = std::get_if<machine::BlockOperand>(&operand);
+                if (to && to->target == target) to->target = found->second;
+            }
+            std::ranges::replace(source.successors, target, found->second);
+            auto& destination = function.blocks[target.value];
+            std::erase(destination.predecessors, machine::BlockId{block});
+            function.blocks[found->second.value].predecessors.push_back({block});
+        }
+    }
+    function.layout = std::move(hot_layout);
+    function.layout.insert(function.layout.end(), cold_layout.begin(), cold_layout.end());
+    return true;
+}
+
+} // namespace cross::native

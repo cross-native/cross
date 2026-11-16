@@ -51,6 +51,7 @@ optimization "O0" {
     f.schedule-insns = false;
     f.schedule-insns2 = false;
     f.reorder-blocks = false;
+    f.reorder-blocks-and-partition = false;
     f.crossjumping = false;
     f.register-allocation = false;
     f.rematerialize = false;
@@ -133,6 +134,7 @@ optimization "O2" {
     f.inline-growth-outside-loops = 8;
     f.inline-callee-growth = 14;
     f.crossjumping = true;
+    f.reorder-blocks-and-partition = true;
     f.ipa-ra = true;
     f.ipa-pure-const = true;
     f.private-abi = true;
@@ -189,6 +191,7 @@ optimization "Os" {
     f.peel-loops = false;
     f.if-conversion = false;
     f.align-loops = false;
+    f.reorder-blocks-and-partition = false;
 }
 
 optimization "Oz" {

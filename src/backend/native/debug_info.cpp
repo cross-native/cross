@@ -833,6 +833,23 @@ void DebugInfo::parameter_home(std::uint64_t index, unsigned reg,
     parameter_homes_[index] = {{}, reg, offset, false, indirect};
 }
 
+void DebugInfo::split_function(std::ostream& output, std::string cold_symbol) {
+    // Inlined code, variable placements, and rows start again in the cold
+    // part.
+    hot_end_ = place_label(output);
+    for (const auto site : open_sites_) site_ranges_[site].back().end = hot_end_;
+    open_sites_.clear();
+    for (auto& [variable, open] : open_)
+        placements_[variable].push_back({{open.first, hot_end_}, open.second});
+    open_.clear();
+    located_.clear();
+    location_label_.clear();
+    instruction_since_label_ = true;
+    writing_.reset();
+    last_row_.reset();
+    cold_symbol_ = std::move(cold_symbol);
+}
+
 std::string DebugInfo::end_function(hir::FunctionId function, std::string symbol,
                                     bool frame) {
     auto end = (format_ == ObjectFormat::MachO ? "L" : ".L") +
@@ -844,10 +861,13 @@ std::string DebugInfo::end_function(hir::FunctionId function, std::string symbol
     open_.clear();
     located_.clear();
     writing_.reset();
-    functions_.push_back({function, std::move(symbol), end, frame,
+    functions_.push_back({function, std::move(symbol), end, std::move(hot_end_),
+                          std::move(cold_symbol_), frame,
                           std::move(homes_), std::move(parameter_homes_),
                           frame ? base_ : std::nullopt, std::move(site_ranges_),
                           std::move(placements_)});
+    hot_end_.clear();
+    cold_symbol_.clear();
     homes_.clear();
     parameter_homes_.clear();
     site_ranges_.clear();
@@ -863,6 +883,13 @@ std::string DebugInfo::finish(std::string assembly) {
     Scopes scopes;
     Types types(writer, scopes, module_, subtarget_.target(), enumerations_);
     const bool line_table = rows_;
+    // A split function's code is its hot part and its cold part.
+    const auto code_ranges = [](const Function& function) {
+        if (function.cold_symbol.empty())
+            return std::vector<Range>{{function.symbol, function.end_label}};
+        return std::vector<Range>{{function.symbol, function.hot_end},
+                                  {function.cold_symbol, function.end_label}};
+    };
 
     Die unit{dw::tag_compile_unit, {}, {}};
     unit.attributes.push_back({dw::at_producer, dw::form_strp,
@@ -1082,7 +1109,7 @@ std::string DebugInfo::finish(std::string assembly) {
         const auto name = path.back();
         path.pop_back();
         Die die{dw::tag_subprogram, {}, {}};
-        add_ranges(die, {{function.symbol, function.end_label}});
+        add_ranges(die, code_ranges(function));
         if (function.frame) {
             die.attributes.push_back({dw::at_frame_base, dw::form_exprloc,
                                       expression({static_cast<std::uint8_t>(dw::op_call_frame_cfa)})});
@@ -1243,8 +1270,10 @@ std::string DebugInfo::finish(std::string assembly) {
             sections << "\t.byte " << dw::rle_end_of_list << '\n';
         };
         std::vector<Range> code;
-        for (const auto& function : functions_)
-            code.push_back({function.symbol, function.end_label});
+        for (const auto& function : functions_) {
+            const auto ranges = code_ranges(function);
+            code.insert(code.end(), ranges.begin(), ranges.end());
+        }
         list(code);
         for (const auto& [label, ranges] : range_lists) {
             sections << label << ":\n";

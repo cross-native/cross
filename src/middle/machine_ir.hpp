@@ -439,6 +439,10 @@ struct Block {
     std::vector<mir::BlockId> origins;
     // How often the block ran, from a sample profile (-fprofile-sample-use).
     std::optional<std::uint64_t> count;
+    // In the function's cold part (-freorder-blocks-and-partition), which
+    // the target emits in a section of its own after the hot part: the
+    // layout lists every cold block after every hot one.
+    bool cold{};
     bool reachable{};
 };
 

@@ -13,6 +13,7 @@
 #include "target/aarch64/passes.hpp"
 #include "target/aarch64/selection.hpp"
 #include "target/aarch64/relaxation.hpp"
+#include "backend/native/partition.hpp"
 #include "backend/native/register_allocation.hpp"
 #include "backend/native/register_verifier.hpp"
 #include "backend/native/variable_locations.hpp"
@@ -576,6 +577,19 @@ public:
             optimize_allocated(function, options);
             native::settle_resolved_locations(function);
             native::physicalize_registers(function);
+            // -freorder-blocks-and-partition: B reaches the other part, so a
+            // conditional branch goes there through one.
+            if (options.reorder_blocks_and_partition &&
+                subtarget.object_format() == ObjectFormat::Elf &&
+                native::may_partition(function, hir_module.function(function.source))) {
+                native::PartitionPolicy policy;
+                policy.stays = [&](machine::BlockId block) {
+                    return std::ranges::any_of(function.labels, [&](const auto& label) {
+                        return label.block == block;
+                    });
+                };
+                (void)native::partition_cold_blocks(function, policy);
+            }
             relax_branches(function);
         }
         return diagnostics.errors() == 0;

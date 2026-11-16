@@ -717,6 +717,9 @@ std::span<const OptionDefinition> common_option_definitions() {
         {"f.reorder-blocks", {}, OptionValueKind::Boolean, false, {}, 0, 0,
          OptionCategory::Optimization, true, OptionImplementation::Partial,
          "lay out machine blocks along profitable control-flow traces"},
+        {"f.reorder-blocks-and-partition", {}, OptionValueKind::Boolean, false, {}, 0, 0,
+         OptionCategory::Optimization, true, OptionImplementation::Partial,
+         "move blocks a sample profile shows never ran to a cold part of their function"},
         {"f.crossjumping", {}, OptionValueKind::Boolean, false, {}, 0, 0,
          OptionCategory::Optimization, true, OptionImplementation::Partial,
          "merge identical allocated machine tails and blocks (MIPS)"},
@@ -1233,6 +1236,8 @@ bool resolve_registered_options(
     options.schedule_insns = resolved_bool(options, "f.schedule-insns");
     options.schedule_insns2 = resolved_bool(options, "f.schedule-insns2");
     options.reorder_blocks = resolved_bool(options, "f.reorder-blocks");
+    options.reorder_blocks_and_partition =
+        resolved_bool(options, "f.reorder-blocks-and-partition");
     options.crossjumping = resolved_bool(options, "f.crossjumping");
     options.register_allocation =
         resolved_bool(options, "f.register-allocation");

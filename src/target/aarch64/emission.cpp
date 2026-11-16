@@ -1252,12 +1252,40 @@ private:
             };
             locations_.emplace(function, std::move(target));
         }
+        // The cold part (-freorder-blocks-and-partition) is a local function
+        // of its own in .text.unlikely, with its own FDE.
+        const auto cold_symbol = assembly_symbol(format_, function.symbol + ".cold");
+        bool cold_part = false;
+        const auto find = [&](machine::BlockId id) {
+            return std::find_if(function.blocks.begin(), function.blocks.end(),
+                                [&](const machine::Block& block) { return block.id == id; });
+        };
         for (std::size_t index = 0; index < function.layout.size(); ++index) {
             const auto id = function.layout[index];
-            const auto found = std::find_if(function.blocks.begin(), function.blocks.end(),
-                                            [&](const machine::Block& block) { return block.id == id; });
+            const auto found = find(id);
             if (found == function.blocks.end()) continue;
-            const auto next = index + 1 < function.layout.size()
+            if (found->cold && !cold_part) {
+                const auto cold_section = assembly_section_directive(
+                    format_, {own_section(entity) ? ".text.unlikely." + function.symbol
+                                                  : std::string(".text.unlikely"),
+                              AssemblySectionKind::Code, false, false, {}},
+                    error, options_.group_sections.get());
+                if (!cold_section) {
+                    diagnostics_.error(function.location, error);
+                    return false;
+                }
+                if (cfi_) out_ << ".cfi_endproc\n";
+                if (debug_) debug_->split_function(out_, cold_symbol);
+                out_ << ".size " << symbol_name << ", .-" << symbol_name << '\n' << *cold_section
+                     << "\n.p2align 2\n.type " << cold_symbol << ",@function\n" << cold_symbol << ":\n";
+                if (cfi_) {
+                    out_ << ".cfi_startproc\n";
+                    cfi_state_ = cfi_frame_.entry();
+                }
+                cold_part = true;
+            }
+            const auto next = index + 1 < function.layout.size() &&
+                                      find(function.layout[index + 1])->cold == found->cold
                                   ? std::optional<machine::BlockId>(function.layout[index + 1])
                                   : std::nullopt;
             out_ << block_label(id) << ":\n";
@@ -1294,7 +1322,8 @@ private:
             describe_homes(function);
             out_ << debug_->end_function(function.source, symbol_name, cfi_) << ":\n";
         }
-        out_ << ".size " << symbol_name << ", .-" << symbol_name << '\n';
+        const auto& part = cold_part ? cold_symbol : symbol_name;
+        out_ << ".size " << part << ", .-" << part << '\n';
         emit_jump_tables(function);
         return diagnostics_.errors() == 0;
     }

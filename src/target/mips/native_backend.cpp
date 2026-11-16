@@ -10,6 +10,7 @@
 #include "backend/native/machine_liveness.hpp"
 #include "backend/native/machine_pass.hpp"
 #include "backend/native/machine_transform.hpp"
+#include "backend/native/partition.hpp"
 #include "backend/native/register_allocation.hpp"
 #include "backend/native/register_verifier.hpp"
 #include "backend/native/variable_locations.hpp"
@@ -16118,6 +16119,24 @@ public:
         }
     }
 
+    // -freorder-blocks-and-partition. A part reaches the other by `j`, which
+    // names only the 256 MB region it runs in, so position-independent
+    // code and code that calls far keeps its functions whole.
+    void partition_functions() {
+        if (!options_.reorder_blocks_and_partition || pic_ != PicModel::None ||
+            far_calls()) {
+            return;
+        }
+        native::PartitionPolicy policy;
+        policy.jump_size = 2;
+        policy.is_phi = phi_instruction;
+        for (auto& function : module_.functions) {
+            if (!native::may_partition(function, hir_.function(function.source))) continue;
+            policy.stays = [&](machine::BlockId block) { return labeled_block(function, block); };
+            (void)native::partition_cold_blocks(function, policy);
+        }
+    }
+
     void prepare_frames() {
         if (options_.unwind_tables || options_.asynchronous_unwind_tables ||
             options_.unwind_model != UnwindModel::None) return;
@@ -17489,11 +17508,32 @@ private:
         return mentions_register(operands, fpr_name({id->value ^ 1U}));
     }
 
+    // A split function's parts reach each other by `j`, which names the
+    // 256 MB region of its delay slot: a `b` into the other part becomes
+    // one, and planning never puts a conditional branch's target there.
+    std::string_view part_transfer(std::string_view opcode,
+                                   std::string_view operands) {
+        if (label_parts_.empty() || (opcode != "b" && !conditional_branch(opcode))) {
+            return opcode;
+        }
+        const auto comma = operands.rfind(',');
+        const auto label = comma == std::string_view::npos ? operands
+                                                           : operands.substr(comma + 1);
+        const auto found = label_parts_.find(std::string(label));
+        if (found == label_parts_.end() || found->second == emitting_cold_) return opcode;
+        if (opcode == "b") return "j";
+        diagnostics_.error(function_location_,
+                           "internal error: MIPS conditional branch into the other part "
+                           "of a split function");
+        return opcode;
+    }
+
     void instruction(std::string_view opcode,
                      std::string_view operands = {},
                      bool defer_load_delay = false,
                      std::optional<std::uint32_t> word = {},
                      bool registry_form = false) {
+        opcode = part_transfer(opcode, operands);
         if (split_doubleword_coprocessor_access(opcode, operands)) return;
         if (unavailable_.contains(opcode)) diagnose_unavailable(opcode);
         const auto* form = std::exchange(hazard_form_, nullptr);
@@ -18126,17 +18166,22 @@ private:
         return label_prefix(function) + ".bb." + std::to_string(block.value);
     }
 
-    // Neighbors in the emitted layout, which omits dead and skipped blocks.
+    // Neighbors in the emitted layout, which omits dead and skipped blocks;
+    // the hot and cold parts of a split function have none in the other.
     std::optional<machine::BlockId> layout_successor(
         const machine::Function& function,
         machine::BlockId block) const {
         auto found = std::find(function.layout.begin(),
                                function.layout.end(), block);
         if (found == function.layout.end()) return std::nullopt;
+        const bool cold = find_block(function, block)->cold;
         while (++found != function.layout.end()) {
             const auto* candidate = find_block(function, *found);
             if (candidate && candidate->reachable &&
-                !skipped_layout_.contains(found->value)) return *found;
+                !skipped_layout_.contains(found->value)) {
+                if (candidate->cold != cold) break;
+                return *found;
+            }
         }
         return std::nullopt;
     }
@@ -18147,11 +18192,15 @@ private:
         auto found = std::find(function.layout.begin(),
                                function.layout.end(), block);
         if (found == function.layout.end()) return std::nullopt;
+        const bool cold = find_block(function, block)->cold;
         while (found != function.layout.begin()) {
             --found;
             const auto* candidate = find_block(function, *found);
             if (candidate && candidate->reachable &&
-                !skipped_layout_.contains(found->value)) return *found;
+                !skipped_layout_.contains(found->value)) {
+                if (candidate->cold != cold) break;
+                return *found;
+            }
         }
         return std::nullopt;
     }
@@ -25041,6 +25090,7 @@ private:
                 const auto target = operand->target;
                 const auto before = layout_predecessor(function, target);
                 if (target == source || target == function.entry ||
+                    find_block(function, target)->cold != block->cold ||
                     skipped_layout_.contains(target.value) ||
                     layout_successor(function, source) == target ||
                     (before && falls_into(*before, target))) {
@@ -25231,6 +25281,7 @@ private:
         if (!target || target->target == block.id ||
             target->target == function.entry ||
             framed_[block.id.value] != framed_[target->target.value] ||
+            find_block(function, target->target)->cold != block.cold ||
             edge_has_phi_copies(function, block.id, target->target)) {
             return std::nullopt;
         }
@@ -25794,6 +25845,13 @@ private:
     native::CfiState cfi_body_;
     // Whether .cfi_undefined has described the loss of the incoming $ra.
     bool return_address_lost_{};
+    // The .cfi directives of a late frame's prologue, which also start the
+    // FDE of a cold part.
+    std::string late_prologue_cfi_;
+    // In a split function, the labels a branch may name, whether each is
+    // in the cold part, and whether that part is being emitted.
+    std::unordered_map<std::string, bool> label_parts_;
+    bool emitting_cold_{};
     bool numeric_gprs_{};
     bool wide_addresses_{};
     const PicModel pic_;
@@ -29141,16 +29199,15 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
     if (!symbol_directives->empty()) {
         output_ << *symbol_directives << '\n';
     }
+    const auto frame_directive =
+        "\t.frame\t" +
+        respell_registers(!anchor_.empty() ? reg_name(anchor_)
+                          : function.frame.has_frame_pointer && !realignment_
+                              ? std::string("$fp")
+                              : std::string("$sp")) +
+        ',' + std::to_string(frame_size_) + ',' + respell_registers("$ra") + '\n';
     output_ << ".type " << symbol << ",@function\n"
-            << ".ent " << symbol << '\n' << symbol << ":\n"
-            << "\t.frame\t"
-            << respell_registers(!anchor_.empty() ? reg_name(anchor_)
-                                 : function.frame.has_frame_pointer &&
-                                         !realignment_
-                                     ? std::string("$fp")
-                                     : std::string("$sp"))
-            << ',' << frame_size_ << ','
-            << respell_registers("$ra") << '\n';
+            << ".ent " << symbol << '\n' << symbol << ":\n" << frame_directive;
     // A naked function has no unwind description.
     cfi_ = (options_.unwind_tables || options_.asynchronous_unwind_tables ||
             debug_frames_) &&
@@ -29173,6 +29230,7 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
         output_ << ".cfi_startproc\n";
         describe_unsaved_registers(function);
     }
+    const auto prologue_start = output_.tellp();
     if (gp_setup_ && !gp_after_prologue_) emit_gp_setup(function);
     if (function.frame.program) {
         if (!function.frame.prologue_block) {
@@ -29241,6 +29299,16 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
     } else if (gp_after_prologue_) {
         emit_gp_setup(function);
     }
+    // A cold part of a late frame starts from the frame the prologue
+    // describes.
+    late_prologue_cfi_.clear();
+    if (cfi && !function.frame.program) {
+        std::istringstream prologue(output_.str().substr(
+            static_cast<std::size_t>(prologue_start)));
+        for (std::string line; std::getline(prologue, line);) {
+            if (line.starts_with(".cfi_")) late_prologue_cfi_ += line + '\n';
+        }
+    }
     // Entry homes run before a shrink-wrapped prologue.
     frame_active_ = !function.frame.prologue_block;
     if (!entity.naked) {
@@ -29281,6 +29349,85 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
     settle_fallthrough_delays(function);
     prepare_variable_locations(function);
 
+    // The labels of a split function by part. Its parts reach each other
+    // by `j` (instruction).
+    label_parts_.clear();
+    emitting_cold_ = false;
+    if (std::ranges::any_of(function.blocks, &machine::Block::cold)) {
+        for (const auto& block : function.blocks) {
+            label_parts_[block_label(function, block.id)] = block.cold;
+        }
+        for (const auto& [target, entry] : successor_delay_entries_) {
+            (void)target;
+            label_parts_.emplace(entry.resume_label,
+                                 find_block(function, entry.successor)->cold);
+        }
+        label_parts_[epilogue_label_] = false;
+        label_parts_[epilogue_label_ + ".cold"] = true;
+    }
+    // Each part ends with its own copy of the shared epilogue, if its
+    // returns reach one.
+    const auto emit_shared_epilogue = [&] {
+        frame_active_ = true;
+        // The epilogue keeps what the return leaves in registers it does
+        // not restore.
+        if (locations_) {
+            debug_->variable_locations(output_, locations_->at_exit([&](unsigned reg) {
+                return reg != 29 && reg != 30 && reg != 31 &&
+                       std::none_of(function.callee_saved_registers.begin(),
+                                    function.callee_saved_registers.end(),
+                                    [&](machine::PhysicalRegisterId saved) { return saved.value == reg; });
+            }));
+        }
+        if (!shared_epilogue || !epilogue_reached_) return;
+        code_label(epilogue_label_);
+        pending_location_ = epilogue_location_;
+        pending_site_ = epilogue_site_;
+        if (function.frame.program) {
+            if (cfi) frame_cfi().transition(output_, cfi_state_, cfi_body_);
+            const auto* delay = emit_prepared_epilogue(function);
+            instruction("jr", "$ra");
+            if (delay) emit_frame_instruction(*delay, false);
+            else instruction("nop");
+        } else {
+            emit_late_frame_restores(function);
+            instruction("jr", "$ra");
+            instruction(address_add_immediate(),
+                        "$sp,$sp," + std::to_string(frame_size_));
+        }
+    };
+    // The cold part (-freorder-blocks-and-partition) is a local function
+    // of its own in .text.unlikely, with its own FDE.
+    const auto cold_symbol = assembly_symbol(function.symbol + ".cold");
+    const auto begin_cold_part = [&] {
+        emit_shared_epilogue();
+        const auto cold_section = assembly_section_directive(
+            format_, {own_section(entity) ? ".text.unlikely." + function.symbol
+                                          : std::string(".text.unlikely"),
+                      AssemblySectionKind::Code, false, false, {}},
+            section_error, options_.group_sections.get());
+        if (!cold_section) {
+            diagnostics_.error(function.location, section_error);
+            return;
+        }
+        if (cfi) output_ << ".cfi_endproc\n";
+        if (debug_) debug_->split_function(output_, cold_symbol);
+        output_ << ".end " << symbol << "\n.size " << symbol << ",.-" << symbol
+                << '\n' << *cold_section << "\n.p2align 2\n.type " << cold_symbol
+                << ",@function\n.ent " << cold_symbol << '\n' << cold_symbol
+                << ":\n" << frame_directive;
+        if (cfi) {
+            output_ << ".cfi_startproc\n";
+            describe_unsaved_registers(function);
+            output_ << late_prologue_cfi_;
+            cfi_state_ = frame_cfi().entry();
+            return_address_lost_ = false;
+        }
+        emitting_cold_ = true;
+        epilogue_label_ += ".cold";
+        epilogue_reached_ = false;
+    };
+
     for (const auto block_id : function.layout) {
         const auto found = std::find_if(
             function.blocks.begin(), function.blocks.end(),
@@ -29291,6 +29438,7 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
             skipped_layout_.contains(found->id.value)) {
             continue;
         }
+        if (found->cold && !emitting_cold_) begin_cold_part();
         emitting_block_ = found->id.value;
         place_label(block_label(function, found->id));
         // A built-in's HI and LO values do not cross blocks.
@@ -29556,36 +29704,9 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
         });
     }
 
-    frame_active_ = true;
-    // The epilogue keeps what the return leaves in registers it does not
-    // restore.
-    if (locations_) {
-        debug_->variable_locations(output_, locations_->at_exit([&](unsigned reg) {
-            return reg != 29 && reg != 30 && reg != 31 &&
-                   std::none_of(function.callee_saved_registers.begin(),
-                                function.callee_saved_registers.end(),
-                                [&](machine::PhysicalRegisterId saved) { return saved.value == reg; });
-        }));
-    }
+    emit_shared_epilogue();
     locations_.reset();
     deferred_locations_.clear();
-    if (shared_epilogue && epilogue_reached_) {
-        code_label(epilogue_label_);
-        pending_location_ = epilogue_location_;
-        pending_site_ = epilogue_site_;
-        if (function.frame.program) {
-            if (cfi) frame_cfi().transition(output_, cfi_state_, cfi_body_);
-            const auto* delay = emit_prepared_epilogue(function);
-            instruction("jr", "$ra");
-            if (delay) emit_frame_instruction(*delay, false);
-            else instruction("nop");
-        } else {
-            emit_late_frame_restores(function);
-            instruction("jr", "$ra");
-            instruction(address_add_immediate(),
-                        "$sp,$sp," + std::to_string(frame_size_));
-        }
-    }
     if (gp_used_ && !gp_setup_) {
         diagnostics_.error(function.location,
                            "internal error: MIPS function reads $gp it did not set up");
@@ -29598,8 +29719,11 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
         describe_homes(function);
         output_ << debug_->end_function(function.source, symbol, cfi) << ":\n";
     }
-    output_ << ".end " << symbol << "\n.size " << symbol << ",.-"
-            << symbol << "\n.set reorder\n.set pop\n";
+    const auto& part = emitting_cold_ ? cold_symbol : symbol;
+    output_ << ".end " << part << "\n.size " << part << ",.-"
+            << part << "\n.set reorder\n.set pop\n";
+    label_parts_.clear();
+    emitting_cold_ = false;
     active_signature_.reset();
 }
 
@@ -30521,7 +30645,9 @@ machine::Module lower_managed_machine(
     Diagnostics& diagnostics) {
     auto result = MachineLowerer(managed, hir_module, subtarget, options, diagnostics).run();
     if (diagnostics.errors() == 0) {
-        AssemblyEmitter(result, hir_module, subtarget, options, diagnostics).prepare_frames();
+        AssemblyEmitter emitter(result, hir_module, subtarget, options, diagnostics);
+        emitter.prepare_frames();
+        emitter.partition_functions();
     }
     return result;
 }
