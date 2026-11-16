@@ -268,7 +268,10 @@ NAME:TOTAL:HEAD
   `DISCRIMINATOR` (zero when left out) tells apart code of different blocks
   on one line; `-g` writes the same numbers in the line table. `COUNT` is how
   often code with that line and discriminator ran; a block counts the largest
-  count of its code. Call targets after the count are read but not used.
+  count of its code. `TARGET:COUNT` items name the functions that the code on
+  that line called and how often, as a sampling profiler records them for
+  indirect calls too; `cc` does not use them, and `ld` reads them as calls
+  ([Linking](#linking), code order).
 - A line `OFFSET[.DISCRIMINATOR]: CALLEE:TOTAL` holds the counts of the call
   on that line that the function inlined: its lines follow, indented by one
   more space, with offsets from `CALLEE`'s declaration line. They count only
@@ -689,6 +692,69 @@ and runs no other program.
 | `--start-group`, `--end-group` | Accepted; archives are searched in any order. |
 | `-nostdlib` | Accepted; there are no default library directories. |
 | `--no-dynamic-linker` | Accepted; images name no dynamic linker. |
+| `--sample-profile=FILE` | Order hot code by the sample profile FILE ([Linking](#linking), code order). |
+| `-march=CPU`, `--model=FILE` | The CPU whose instruction cache the order follows: a `cpu` model entry of the inputs' architecture, spelled as for `cc`, from the shipped models or a model file of your own. |
+| `--print-section-order=FILE` | Write the order to FILE as input section descriptions. |
+
+**Code order.** `--sample-profile=FILE` reads a sample profile in the
+format of `-fprofile-sample-use` ([Sample profiles](#sample-profiles)) and
+orders the code of each input section description whose sections include two
+or more that ran, as lld's `--call-graph-profile-sort` does but for the
+cache: the description's ordered sections come first, then its others in
+input order. An input section's counts are those of the functions
+(`STT_FUNC` symbols) it defines, by link name, so code needs a section per
+function (`cc -ffunction-sections`); a cold part `NAME.cold` has no counts of
+its own unless the profile has a record of that name. The profile should
+cover all code that runs: a section without samples counts as code that never
+ran.
+
+- Calls: the profile's call targets count the calls between functions,
+  indirect ones included. The calls of a function that its callers' call
+  targets do not account for (its `HEAD` samples less those) go to the
+  sections that refer to it by a relocation, in proportion to their samples.
+- Clustering: call-chain clustering (C3, as in lld). Densest section first
+  (samples per byte), a section goes after the cluster of the caller that
+  calls it most, when that caller makes more than a tenth of its calls, the
+  joined cluster is no larger than the instruction cache (1 MiB without one),
+  and it keeps more than an eighth of the caller cluster's density. Clusters
+  follow densest first.
+- Placement: `-march=CPU` gives the CPU's level-1 instruction cache, or its
+  level-1 unified cache, with its sets, ways, and line size. Each cluster,
+  densest first, goes at the number of lines past the previous one, below one
+  way's worth, at which it interferes least with the code already in the
+  sets it takes, the smallest of equal ones; code of the same output section
+  outside the description that ran counts as already there. Code that never
+  ran from the description, largest first, fills the gap. Two pieces of code
+  interfere at a set where their lines and the others there exceed the ways:
+  by the calls between them, by the lesser of their calls from a caller of
+  both, and, as far as the call targets leave the calls of both unexplained,
+  by the lesser of their samples per line. Without `-march`, or for a CPU
+  without cache facts, the order is the clusters'.
+
+The order depends only on the inputs, the script, the profile, and the
+cache, and is the same on every host. `--print-section-order=FILE` writes it
+as input section descriptions, one per line: `*(NAME)`, or `PATH(NAME)` with
+the path as the command line gives it when several input sections share
+NAME; each description's order follows a comment that names its output
+section and script line. A script of your own takes the order with `INCLUDE
+FILE` inside the output section, in place of its catch-all or ahead of it,
+also for GNU ld; since GNU ld and `ld` place an input section by the first
+description that matches it, the script should not place the ordered
+sections earlier. While `ld` writes FILE, it reads an `INCLUDE` of FILE as
+empty, so a link with the script that includes the order writes the next
+one:
+
+```text
+.text : {
+    *(.text .text.boot)
+    INCLUDE order.ld
+    *(.text.*)
+}
+```
+
+`--sample-profile` does not apply to `-r`, and `--print-section-order` needs
+it. The order sees code by sections and functions, not the lines within them
+that run most.
 
 **Symbols.** A symbol has at most one strong definition. A strong definition
 replaces weak and common ones, a common symbol replaces a weak definition,

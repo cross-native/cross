@@ -166,7 +166,8 @@ foreach(endian IN LISTS MIPS_ENDIANS)
         else()
             set(link "${LLD}" -m elf32${endian}tsmip)
         endif()
-        execute_process(COMMAND ${link} -T "${link_script}"
+        # LD_FLAGS: further options for the linker of the image.
+        execute_process(COMMAND ${link} -T "${link_script}" ${LD_FLAGS}
             "${out}.start.o" ${objects} -o "${out}.elf32" RESULT_VARIABLE s)
         if(NOT s EQUAL 0)
             message(FATAL_ERROR "MIPS link failed")

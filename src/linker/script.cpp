@@ -301,6 +301,13 @@ private:
         candidates.push_back(file_.path.parent_path() / name);
         for (const auto& candidate : candidates) {
             std::error_code code;
+            if (script_.generated) {
+                std::error_code other;
+                const auto path = std::filesystem::weakly_canonical(candidate, code);
+                if (!code && path == std::filesystem::weakly_canonical(*script_.generated, other) && !other) {
+                    return manager_.add(candidate, "");
+                }
+            }
             if (!std::filesystem::is_regular_file(candidate, code)) continue;
             std::string message;
             const auto* source = manager_.load(candidate, message);

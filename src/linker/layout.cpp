@@ -1150,6 +1150,7 @@ void Link::lay_out_section(Placement& placement, bool final) {
     };
     for (auto& item : placement.items) {
         if (!item.item || std::holds_alternative<script::InputPattern>(*item.item)) {
+            item.offset = dot_ - start;
             for (auto* section : item.sections) {
                 if (!section->included()) {
                     section->output = output;
@@ -1526,7 +1527,7 @@ bool Link::layout_images() {
     return true;
 }
 
-bool Link::layout() {
+bool Link::layout(bool final) {
     for (const auto& placement : placements_) placement->advanced = false;
     compute_output_attributes();
     if (diagnostics_.errors() != 0) return false;
@@ -1569,6 +1570,7 @@ bool Link::layout() {
             if (!settle()) return false;
         }
     }
+    if (!final) return true;
     if (!layout_pass(true)) return false;
     // A section of assignments alone that never advances `.` stays
     // unallocated, writable, and without contents (GNU ld).

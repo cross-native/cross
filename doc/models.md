@@ -1758,7 +1758,9 @@ The last byte of a fixed address range must fit in an unsigned 64-bit address.
 An absent address leaves mapping unspecified. These facts do not reserve
 storage, map memory, or place objects. The `$::target::data_cache_line`
 predefined macro exposes the resolved `-march` CPU's data-cache line length
-(see [spec.md](spec.md#predefined--macros)), independently of `-mtune`.
+(see [spec.md](spec.md#predefined--macros)), independently of `-mtune`, and
+`ld -march` orders hot code for the level-1 instruction cache
+([invoke.md](invoke.md#linking)).
 
 ## Data-base entries
 

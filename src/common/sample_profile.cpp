@@ -154,13 +154,18 @@ std::optional<Profile> parse(std::string_view text, std::string_view path,
             continue;
         }
         if (const auto samples = number<std::uint64_t>(items.front())) {
-            // Call targets and their counts may follow; Cross does not use them.
+            // Call targets and their counts may follow.
             if (!std::all_of(items.begin() + 1, items.end(),
                              [](std::string_view item) { return named_count(item).has_value(); })) {
                 fail("expected call targets 'NAME:COUNT' after a line's count");
                 continue;
             }
             if (!add(parent.lines[key], *samples)) fail("a count overflows 64 bits");
+            for (auto item = items.begin() + 1; item != items.end(); ++item) {
+                const auto target = named_count(*item);
+                auto& count = parent.calls[std::string(target->first)];
+                if (!add(count, target->second)) fail("a count overflows 64 bits");
+            }
             continue;
         }
         const auto call = named_count(items.front());
@@ -173,7 +178,7 @@ std::optional<Profile> parse(std::string_view text, std::string_view path,
                                       return record.site == key && record.name == call->first;
                                   });
         if (found == parent.inlined.end()) {
-            parent.inlined.push_back(Record{std::string(call->first), key, 0, 0, {}, {}});
+            parent.inlined.push_back(Record{std::string(call->first), key, 0, 0, {}, {}, {}});
             found = parent.inlined.end() - 1;
         }
         if (!add(found->total, call->second)) fail("a count overflows 64 bits");

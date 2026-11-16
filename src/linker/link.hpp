@@ -37,8 +37,9 @@ struct Placement {
         // Null for orphan input sections.
         const script::SectionItem* item{};
         std::vector<InputSection*> sections;
-        // A data command's offset within the output section; its value,
-        // or an assignment's.
+        // The offset within the output section of a data command or of an
+        // input section description's start; a data command's value, or an
+        // assignment's.
         std::uint64_t offset{};
         std::uint64_t value{};
     };
@@ -200,10 +201,14 @@ private:
     void write_frame_header(OutputSection& output);
     void patch_frame_pointers(OutputSection& output);
 
+    // The order of hot code for the instruction cache (order.cpp).
+    bool order_sections();
+
     // Placement and addresses (layout.cpp).
     bool place_sections();
     void place_orphans(std::vector<InputSection*>& orphans);
-    bool layout();
+    // Without `final`, only the addresses, for the cache order.
+    bool layout(bool final = true);
     bool layout_pass(bool final);
     void lay_out_section(Placement& placement, bool final);
     // An expression value: a plain number, an absolute address, or an

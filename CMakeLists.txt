@@ -114,6 +114,7 @@ add_library(cross_linker
     src/linker/layout.cpp
     src/linker/link.cpp
     src/linker/merge.cpp
+    src/linker/order.cpp
     src/linker/output.cpp
     src/linker/relocatable.cpp
     src/linker/script.cpp
@@ -2371,7 +2372,7 @@ if(BUILD_TESTING)
     # diagnostics, relocatable output, and images that GNU ld links the
     # same.
     foreach(linker_test relocations just_symbols scripts script_flags script_provide overlays regions fills inputs expressions
-            archives tool relocatable)
+            archives tool relocatable cache_order)
         add_test(NAME cross_mips_linker_${linker_test}
             COMMAND "${CMAKE_COMMAND}"
                     -DAS=$<TARGET_FILE:cross_as>
@@ -2381,6 +2382,7 @@ if(BUILD_TESTING)
         set_tests_properties(cross_mips_linker_${linker_test} PROPERTIES
             LABELS "feature.linker;arch.mips;check.compile;endian.big;endian.little")
     endforeach()
+    set_property(TEST cross_mips_linker_cache_order APPEND PROPERTY LABELS "feature.profile;diagnostics")
     # Static links of abicalls and TLS objects: the GOT, $gp, and the TLS
     # segment.
     add_test(NAME cross_mips_linker_abicalls
@@ -3681,6 +3683,50 @@ if(BUILD_TESTING)
             -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
     set_tests_properties(cross_runtime_hot_cold_aarch64 PROPERTIES
         LABELS "check.runtime;arch.aarch64;backend.native;feature.profile;feature.optimization;endian.little;opt.O2")
+    # The ld --sample-profile order of hot code for the -march CPU's
+    # instruction cache: the split hot_cold.x in function sections, linked by
+    # the Cross ld for the VR4300 on o32 (both CPUs and byte orders) and n64,
+    # and for the Cortex-A76 on AArch64.
+    set(cache_order_ld "--sample-profile=${hot_cold_dir}/hot_cold.prof")
+    string(REPLACE ";" " " cache_order_cc "${hot_cold_flags};-ffunction-sections")
+    add_test(NAME cross_mips_cache_order_runtime
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc> -DLD=$<TARGET_FILE:cross_ld>
+            -DSOURCE=${hot_cold_dir}/hot_cold.x
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-cache-order
+            -DEXPECTED=P "-DCC_FLAGS=${hot_cold_flags};-ffunction-sections"
+            "-DLD_FLAGS=${cache_order_ld};-march=vr4300"
+            -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+    set_tests_properties(cross_mips_cache_order_runtime PROPERTIES
+        LABELS "check.runtime;arch.mips;backend.native;feature.linker;feature.profile;profile.o32;isa.vr4300;isa.r3000;endian.big;endian.little;opt.O2"
+        SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    add_test(NAME cross_mips_cache_order_n64_runtime
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc> -DLD=$<TARGET_FILE:cross_ld>
+            -DSOURCE=${hot_cold_dir}/hot_cold.x
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_n64_entry_start.s
+            -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld
+            -DN64_ENDIAN=big "-DEXTRA_FLAGS=${cache_order_cc}"
+            "-DLD_FLAGS=${cache_order_ld};-march=vr4300"
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-cache-order-n64
+            -P "${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake")
+    set_tests_properties(cross_mips_cache_order_n64_runtime PROPERTIES
+        LABELS "check.runtime;arch.mips;backend.native;feature.linker;feature.profile;profile.n64;isa.mips64;endian.big;opt.O2"
+        SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    add_test(NAME cross_runtime_cache_order_aarch64
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DAS=$<TARGET_FILE:cross_as>
+            -DLD=$<TARGET_FILE:cross_ld>
+            -DSOURCE=${hot_cold_dir}/hot_cold.x
+            -DOPT_LEVEL=-O2
+            "-DFLAGS=-fno-eval-calls -ffunction-sections -fprofile-sample-use=${hot_cold_dir}/hot_cold.prof"
+            "-DLD_FLAGS=${cache_order_ld};-march=cortex-a76"
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-cache-order-aarch64
+            -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+    set_tests_properties(cross_runtime_cache_order_aarch64 PROPERTIES
+        LABELS "check.runtime;arch.aarch64;backend.native;feature.linker;feature.profile;endian.little;opt.O2")
     # o32 completes an R_MIPS_HI16 with an R_MIPS_LO16 of its section: rare
     # code that reads a table through a high part formed on a hot path, and
     # hot code that a rare path continues into after forming one, keep each

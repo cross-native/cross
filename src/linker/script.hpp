@@ -196,6 +196,9 @@ struct Script {
     std::vector<ScriptInput> inputs;
     std::vector<CrossReferences> cross_references;
     bool has_insert{};
+    // A file that INCLUDE reads as empty: the section order the link
+    // writes, which a script may include.
+    std::optional<std::filesystem::path> generated;
 };
 
 // Parses a script into `script`, following INCLUDE through `search` (and

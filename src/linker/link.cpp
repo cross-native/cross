@@ -988,6 +988,14 @@ bool Link::run() {
         diagnostics_.command_error("-r and -pie may not be used together");
         return false;
     }
+    if (options_.sample_profile && options_.relocatable) {
+        diagnostics_.command_error("-r and --sample-profile may not be used together");
+        return false;
+    }
+    if (options_.section_order && !options_.sample_profile) {
+        diagnostics_.command_error("--print-section-order requires --sample-profile");
+        return false;
+    }
     const auto definition = [&](const std::string& text) {
         const auto* source = sources_.add("--defsym", text);
         return script::parse_definition(*source, script_, sources_, diagnostics_);
@@ -995,6 +1003,7 @@ bool Link::run() {
     for (std::size_t index = 0; index < options_.definitions_before_script; ++index) {
         if (!definition(options_.definitions[index])) return false;
     }
+    script_.generated = options_.section_order;
     if (options_.script) {
         std::string message;
         const auto* source = options_.process_script ? options_.process_script(*options_.script, sources_, diagnostics_)
@@ -1123,6 +1132,7 @@ bool Link::run() {
     merge_sections();
     const ContextFactory factory = [this](const InputSection& section) { return context(section); };
     if (options_.pie) size_dynamic_relocations(target_->relative_relocations(included_sections(), factory));
+    if (options_.sample_profile && !order_sections()) return false;
     // Lay out again until the program headers that SIZEOF_HEADERS counts,
     // the target's thunks, and the dynamic relocations settle.
     const Insert insert = [this](InputSection& after, std::unique_ptr<InputSection> section) {

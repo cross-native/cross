@@ -54,7 +54,8 @@ if(DEFINED EXTRA_ASSEMBLY AND NOT "${EXTRA_ASSEMBLY}" STREQUAL "")
     run_checked(extra "${AS}" -target aarch64-none-elf "${EXTRA_ASSEMBLY}" -o "${OUTPUT}/extra.o")
     list(APPEND objects "${OUTPUT}/extra.o")
 endif()
-run_checked(link "${LD}" -T "${CMAKE_CURRENT_LIST_DIR}/bare.ld" ${objects}
+# LD_FLAGS: further options for the linker.
+run_checked(link "${LD}" -T "${CMAKE_CURRENT_LIST_DIR}/bare.ld" ${LD_FLAGS} ${objects}
             -o "${OUTPUT}/program.elf")
 execute_process(COMMAND "${QEMU}" -M virt -cpu cortex-a57 -nographic -semihosting
                         -kernel "${OUTPUT}/program.elf"

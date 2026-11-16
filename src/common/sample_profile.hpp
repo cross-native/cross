@@ -38,6 +38,10 @@ struct Record {
     std::uint64_t head{};
     std::map<Key, std::uint64_t> lines;
     std::vector<Record> inlined;
+    // The calls that the record's lines make, by callee link name (a
+    // profile's call targets, which name the callees of indirect calls
+    // too).
+    std::map<std::string, std::uint64_t, std::less<>> calls;
 
     [[nodiscard]] std::optional<std::uint64_t> count(Key key) const;
     // The record of `callee` inlined at `site`, if any.

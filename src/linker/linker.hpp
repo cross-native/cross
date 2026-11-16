@@ -334,6 +334,18 @@ struct Input {
     std::string group;
 };
 
+// The geometry of the cache that holds a CPU's instructions.
+struct InstructionCache {
+    std::uint64_t size{};
+    std::uint64_t line{};
+    std::uint64_t ways{};
+};
+
+// Finds the instruction cache of the selected CPU for an ELF machine:
+// nullopt when the CPU's model gives none; false after a diagnostic.
+using CacheLookup = std::function<bool(std::uint16_t machine, std::optional<InstructionCache>& cache,
+                                       Diagnostics& diagnostics)>;
+
 struct Options {
     std::vector<Input> inputs;
     std::vector<std::filesystem::path> library_paths;
@@ -375,6 +387,13 @@ struct Options {
     bool eh_frame_header{};
     bool strip_all{};
     bool fatal_warnings{};
+    // `--sample-profile`: the function counts that order the hot code
+    // sections for the instruction cache; `--print-section-order`, where to
+    // write that order as input section descriptions; and the cache of the
+    // `-march` CPU, which the order follows (unset without -march).
+    std::optional<std::filesystem::path> sample_profile;
+    std::optional<std::filesystem::path> section_order;
+    CacheLookup instruction_cache;
 };
 
 // Finds the target of an ELF machine number.

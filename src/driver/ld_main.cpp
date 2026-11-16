@@ -4,6 +4,8 @@
 #include "common/options.hpp"
 #include "frontend/preprocessor.hpp"
 #include "linker/linker.hpp"
+#include "model/model.hpp"
+#include "target/subtarget.hpp"
 #include "target/target.hpp"
 
 #include <array>
@@ -87,6 +89,12 @@ void print_help() {
   --fatal-warnings        treat warnings as errors
   --start-group, --end-group
                           accepted; archives are searched in any order
+  --sample-profile=FILE   order the hot code sections by the function counts
+                          of FILE, a sample profile, for the instruction cache
+  -march=CPU              follow the instruction cache of CPU's model
+  --model=FILE            load a Cross model file, for its CPUs
+  --print-section-order=FILE
+                          write that order as input section descriptions
 )";
 }
 
@@ -99,11 +107,44 @@ std::optional<std::uint64_t> parse_number(std::string_view text) {
     return value;
 }
 
-linker::TargetFactory lookup(std::uint16_t machine) {
+const TargetInfo* linker_target(std::uint16_t machine) {
     for (const auto* target : all_targets()) {
-        if (target->elf_machine == machine && target->linker) return target->linker;
+        if (target->elf_machine == machine && target->linker) return target;
     }
     return nullptr;
+}
+
+// The level-1 instruction cache of the -march CPU, or its level-1 unified
+// cache.
+bool instruction_cache(std::uint16_t machine, const std::string& text, std::optional<linker::InstructionCache>& cache,
+                       Diagnostics& diagnostics) {
+    const auto* target = linker_target(machine);
+    if (!target) return true;
+    std::string error;
+    const auto selection = parse_cpu_selection(*target, text, error);
+    if (!selection) {
+        diagnostics.command_error(!error.empty() ? error
+                                                 : "unknown " + std::string(target->architecture) + " CPU '" +
+                                                       text.substr(0, text.find('+')) + "'");
+        return false;
+    }
+    const auto& registry = model_registry();
+    const auto resolved = registry.resolve_cpu(*target, *registry.find_cpu(target->architecture, selection->cpu));
+    const CpuCache* found = nullptr;
+    for (const auto& candidate : resolved.caches) {
+        if (candidate.level != 1 || candidate.kind == CacheKind::Data) continue;
+        if (!found || candidate.kind == CacheKind::Instruction) found = &candidate;
+    }
+    if (found) {
+        const auto ways = found->fully_associative ? found->size / found->line : found->ways;
+        cache = linker::InstructionCache{found->size, found->line, ways};
+    }
+    return true;
+}
+
+linker::TargetFactory lookup(std::uint16_t machine) {
+    const auto* target = linker_target(machine);
+    return target ? target->linker : nullptr;
 }
 
 class CommandLine {
@@ -167,6 +208,14 @@ public:
                 options.fatal_warnings = true;
             } else if (argument == "--start-group" || argument == "--end-group" || argument == "-(" ||
                        argument == "-)") {
+            } else if ((value = take(argument, "--sample-profile", {}))) {
+                options.sample_profile = *value;
+            } else if ((value = take(argument, "--print-section-order", {}))) {
+                options.section_order = *value;
+            } else if ((value = take(argument, "-march", {}))) {
+                cpu_ = *value;
+            } else if ((value = take(argument, "--model", {}))) {
+                models_.emplace_back(*value);
             } else if (argument == "-M" || argument == "--print-map") {
                 options.map = "-";
             } else if ((value = take(argument, "-Map", "--Map"))) {
@@ -245,6 +294,15 @@ public:
             if (failed_) return false;
         }
         options.executable_output = plain_output_ || options.image_outputs.empty();
+        for (const auto& model : models_) {
+            if (!model_registry().load_file(model, diagnostics_)) return false;
+        }
+        if (!cpu_.empty()) {
+            options.instruction_cache = [cpu = cpu_](std::uint16_t machine, std::optional<linker::InstructionCache>& cache,
+                                                     Diagnostics& diagnostics) {
+                return instruction_cache(machine, cpu, cache, diagnostics);
+            };
+        }
         options.process_script = [macros = macros_](const std::filesystem::path& path,
                                                      SourceManager& sources, Diagnostics& diagnostics) {
             CompilerOptions preprocessing;
@@ -317,6 +375,8 @@ private:
     bool failed_{};
     bool plain_output_{};
     std::vector<std::string> macros_;
+    std::string cpu_;
+    std::vector<std::filesystem::path> models_;
 };
 
 int link_main(int argc, char** argv) {

@@ -119,7 +119,8 @@ run_checked(startup "${LLVM_MC}" --filetype=obj
             --triple=${n64_arch}-unknown-elf --mcpu=${startup_cpu}
             --mattr=+noabicalls --defsym=CROSS_MIPS_FR64=1 "${startup_source}"
             -o "${start}")
-run_checked(link-elf64 "${LLD}" -m ${n64_link_emulation} -T "${LINKER}"
+# LD_FLAGS: further options for the linker of the image.
+run_checked(link-elf64 "${LLD}" -m ${n64_link_emulation} -T "${LINKER}" ${LD_FLAGS}
             "${start}" ${objects} -o "${image}")
 
 # N64_QEMU_CPU selects another emulated CPU, such as an R4000 for MIPS III
