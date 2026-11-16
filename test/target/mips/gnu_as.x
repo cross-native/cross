@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Code shapes whose assembly GNU `as` must accept with the same encodings as
-// llvm-mc: %hi/%lo pairs folded into loads and stores, immediate compares,
-// filled delay slots, narrow casts, single-precision arithmetic, and quoted
-// namespaced link names.
+// llvm-mc: %hi/%lo pairs folded into loads and stores, a %hi that the %lo
+// parts of several offsets share, immediate compares, filled delay slots,
+// narrow casts, single-precision arithmetic, and quoted namespaced link
+// names.
 
 global u32 table[64];
 global u32 counter;
@@ -18,6 +19,14 @@ struct Pair {
 };
 global struct Pair pair;
 global struct Pair pairs[8];
+
+struct Quad [[aligned(16)]] {
+    u32 first;
+    u32 second;
+    u32 third;
+    u32 fourth;
+};
+global struct Quad quads[8];
 
 namespace app {
     global u32 state = 3u32;
@@ -74,4 +83,10 @@ global f32 tofloat(in i32 x) {
 global u32 caller(in u32 x, in u32 y) {
     u32 first = app::run(y);
     return app::run(first + x) ^ first;
+}
+
+global u32 fields(in u32 i) {
+    struct Quad *q = &quads[i & 7u32];
+    q->fourth = q->first + q->second;
+    return q->third ^ q->fourth;
 }

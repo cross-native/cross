@@ -2,7 +2,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # VR4300 code of test/backend/machine/loop_constants.x: a constant leaves a
-# loop whose call is rare. Each control turns its rule off.
+# loop whose call is rare, and a record's fields share one high part through
+# an index, while fields beyond the record's alignment share the whole
+# address. Each control turns its rule off.
 
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
@@ -48,6 +50,10 @@ endfunction()
 
 compile_variant(enabled)
 compile_variant(no_licm -fno-move-loop-invariants)
+compile_variant(no_combine -fno-combine-addresses)
+get_filename_component(source_directory "${SOURCE}" DIRECTORY)
+compile_variant(profiled
+    "-fprofile-sample-use=${source_directory}/loop_constants.prof")
 
 # The -1 that each pass compares with is formed before the loop's load,
 # although the loop calls.
@@ -59,4 +65,35 @@ if(NOT cold_hoisted OR cold_inside_hoisted OR NOT cold MATCHES "\tjal\trare\n")
     message(FATAL_ERROR "the constant did not leave the loop with a rare call, "
         "or -fno-move-loop-invariants was ignored\n"
         "enabled:\n${cold}\nwithout:\n${cold_inside}")
+endif()
+
+# The fields at offsets 0, 4, 8, and 12 of a 16-byte record share the high
+# part of offset 0; fields at 0 and 84 of a 4-byte record share the whole
+# address instead.
+function_body("${OUTPUT}.enabled.s" rec_fields records)
+function_body("${OUTPUT}.no_combine.s" rec_fields records_apart)
+function_body("${OUTPUT}.enabled.s" wide_sum wide)
+string(REGEX MATCHALL "%hi\\(recs" record_highs "${records}")
+list(LENGTH record_highs record_high_count)
+if(NOT record_high_count EQUAL 1 OR
+   NOT records MATCHES "\t[ls]w\t[$][a-z0-9]+,%lo\\(recs\\+12\\)\\(" OR
+   records MATCHES "%lo\\(recs\\)\n" OR
+   NOT records_apart MATCHES "addiu\t[$][a-z0-9]+,[$][a-z0-9]+,%lo\\(recs\\)\n" OR
+   NOT wide MATCHES "addiu\t[$][a-z0-9]+,[$][a-z0-9]+,%lo\\(wides\\)\n" OR
+   wide MATCHES "%lo\\(wides\\+")
+    message(FATAL_ERROR "record fields did not share their high part within "
+        "the alignment, or -fno-combine-addresses was ignored\n"
+        "enabled:\n${records}\nwithout:\n${records_apart}\nwide:\n${wide}")
+endif()
+
+# A profile that shows rare_fields' field reads never ran moves them to its
+# cold part, and the hot part, which forms the address, forms it whole.
+file(READ "${OUTPUT}.profiled.s" profiled)
+string(FIND "${profiled}" "\nrare_fields.cold:\n" cold_start)
+function_body("${OUTPUT}.profiled.s" rare_fields rare_hot)
+if(cold_start EQUAL -1 OR
+   NOT rare_hot MATCHES "addiu\t[$][a-z0-9]+,[$][a-z0-9]+,%lo\\(recs\\)\n")
+    message(FATAL_ERROR "rare_fields has no cold part, or its hot part formed "
+        "only the high part of the address that its cold part reads\n"
+        "${profiled}")
 endif()

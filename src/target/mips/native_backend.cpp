@@ -7570,9 +7570,13 @@ private:
     // displacement, after any index. A scalar global access then needs only
     // the `lui`, which block-local CSE shares between accesses, and so does a
     // global address whose every access, direct or through one index, uses
-    // one offset. Each high part keeps a `%lo` of exactly its own symbol and
-    // addend, the pair that assemblers and linkers match relocations by.
-    // Objects that a data base reaches keep their global accesses.
+    // one offset, or offsets that all lie within the object's alignment. The
+    // high part then takes the lowest offset, and no low part carries into
+    // it: assemblers and linkers pair a HI16 with a LO16 of its symbol whose
+    // addend is no lower than its own (as GCC's mips_offset_within_alignment_p
+    // relies on), in its own section, so one such access must share the high
+    // part's block, which stays in its part of a split function. Objects that
+    // a data base reaches keep their global accesses.
     // A symbol whose address is not %hi and %lo: one in the GOT, or a
     // thread-local one.
     bool absolute_unreachable(const machine::SymbolOperand& symbol) const {
@@ -7736,8 +7740,7 @@ private:
                 }
                 // Accesses that add the low part, directly or after an
                 // IndexedAddress that only feeds such accesses.
-                std::vector<Position> accesses;
-                std::optional<std::uint64_t> offset;
+                std::vector<std::pair<Position, std::uint64_t>> accesses;
                 const auto access = [&](Position position,
                                         machine::Register base) {
                     const auto& user = at(position);
@@ -7747,9 +7750,8 @@ private:
                         return false;
                     }
                     const auto added = displacement(user);
-                    if (!added || (offset && *offset != *added)) return false;
-                    offset = added;
-                    accesses.push_back(position);
+                    if (!added) return false;
+                    accesses.emplace_back(position, *added);
                     return true;
                 };
                 bool foldable = !users[*id].empty();
@@ -7772,12 +7774,42 @@ private:
                                                    user.defs.front());
                                     });
                 }
-                if (!foldable || !offset) continue;
-                auto low = *symbol;
-                low.addend += static_cast<std::int64_t>(*offset);
+                if (!foldable || accesses.empty()) continue;
+                const auto [lowest, highest] = std::minmax_element(
+                    accesses.begin(), accesses.end(),
+                    [](const auto& left, const auto& right) {
+                        return left.second < right.second;
+                    });
+                const auto first = static_cast<std::int64_t>(lowest->second);
+                if (lowest->second != highest->second) {
+                    const auto& object = hir_.object(*symbol->object);
+                    const auto alignment = std::min<std::uint64_t>(
+                        0x8000U,
+                        std::max<std::uint64_t>(
+                            hir::natural_alignment(hir_, object.type,
+                                                   subtarget_.target())
+                                .value_or(1),
+                            object.minimum_alignment));
+                    const auto here = static_cast<std::size_t>(
+                        &block - function.blocks.data());
+                    if (symbol->addend < 0 ||
+                        static_cast<std::uint64_t>(symbol->addend) +
+                                highest->second >= alignment ||
+                        std::none_of(accesses.begin(), accesses.end(),
+                                     [&](const auto& item) {
+                                         return item.first.block == here;
+                                     })) {
+                        continue;
+                    }
+                }
+                const auto base = *symbol;
+                auto high = base;
+                high.addend += first;
                 value.opcode = Opcode::GlobalHigh;
-                value.operands = {low};
-                for (const auto position : accesses) {
+                value.operands = {high};
+                for (const auto& [position, added] : accesses) {
+                    auto low = base;
+                    low.addend += static_cast<std::int64_t>(added);
                     add_low_part(at(position), low);
                 }
                 changed = true;

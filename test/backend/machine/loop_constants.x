@@ -1,9 +1,10 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// A loop constant that leaves a loop whose call is rare. test_entry returns
-// zero when every result matches the reference values, which were computed
-// independently, and AArch64 calls it through test_main.
+// A loop constant that leaves a loop whose call is rare, and record fields
+// that share one high address part. test_entry returns zero when every
+// result matches the reference values, which were computed independently,
+// and AArch64 calls it through test_main.
 
 [[noinline]] global i32 rare(in i32 x) { return x * 3 + 1; }
 
@@ -19,12 +20,73 @@ global i32 cold_calls(in const i32 *keys, in u32 n) {
     return sum;
 }
 
+// Each field lies within the record's alignment, so one high part serves
+// them all through the index.
+struct rec [[aligned(16)]] { u32 x; u32 y; u32 z; u32 w; };
+global struct rec recs[16];
+
+global u32 rec_fields(in u32 i) {
+    struct rec *r = &recs[i & 15u32];
+    r->w = r->x * 3u32 + r->y;
+    return r->z ^ r->w;
+}
+
+global u32 rec_sum(in const u8 *ids, in u32 n) {
+    u32 s = 0u32;
+    for (u32 i = 0u32; i < n; ++i) {
+        u32 k = ids[i];
+        s += recs[k].x * 3u32 + recs[k].y + (recs[k].z ^ recs[k].w);
+    }
+    return s;
+}
+
+// A rare path that reads the fields keeps the whole address in the part of
+// the split function that forms it: a high part there would have no low
+// part to pair with in its section.
+[[noinline, runtime_only]]
+global u32 rare_fields(in const u32 *v, in u32 n, in u32 i) {
+    struct rec *r = &recs[i & 15u32];
+    u32 s = 0u32;
+    for (u32 k = 0u32; k < n; ++k) {
+        if (v[k] == 1000u32) {
+            s += r->x + r->y + r->z;
+        } else {
+            s += v[k];
+        }
+    }
+    return s;
+}
+
+// Fields beyond the record's alignment share the whole address instead.
+struct wide { u32 a; u32 pad[20]; u32 b; };
+global struct wide wides[4];
+
+global u32 wide_sum(in u32 k) { return wides[k].a + wides[k].b * 2u32; }
+
 global i32 keys[12] = {5, -1, 2000, 7, -1, 1500, 3, 999, 1001, -1, 0, 42};
+global u8 ids[12] = {3u8, 0u8, 15u8, 7u8, 7u8, 2u8, 9u8, 11u8, 4u8, 1u8, 14u8, 6u8};
+global u32 rare_values[4] = {5u32, 1000u32, 7u32, 9u32};
 
 global u32 test_entry() {
+    for (u32 i = 0u32; i < 16u32; ++i) {
+        recs[i].x = i * 7u32 + 1u32;
+        recs[i].y = i * 11u32 + 2u32;
+        recs[i].z = i * 13u32 + 3u32;
+        recs[i].w = i * 17u32 + 4u32;
+    }
+    for (u32 i = 0u32; i < 4u32; ++i) {
+        wides[i].a = i + 1u32;
+        wides[i].b = i * 100u32;
+    }
+
     if ($::runtime(cold_calls(keys, 12u32)) != 14562) return 1u32;
     if ($::runtime(cold_calls(keys, 5u32)) != 6013) return 2u32;
     if ($::runtime(cold_calls(keys, 0u32)) != 0) return 3u32;
+    if ($::runtime(rec_sum(ids, 12u32)) != 3750u32) return 4u32;
+    if ($::runtime(rec_sum(ids, 1u32)) != 130u32) return 5u32;
+    if ($::runtime(rare_fields(rare_values, 4u32, 3u32)) != 120u32) return 6u32;
+    if ($::runtime(rec_fields(18u32)) != 88u32 || recs[2].w != 69u32) return 7u32;
+    if ($::runtime(wide_sum(2u32)) != 403u32) return 8u32;
     return 0u32;
 }
 
