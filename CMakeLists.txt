@@ -3798,6 +3798,30 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/target/mips/cold_call_saves.cmake")
     set_tests_properties(cross_mips_cold_call_saves_codegen PROPERTIES
         LABELS "check.compile;arch.mips;backend.native;feature.register_allocation;feature.calls;profile.o32;profile.n64;isa.vr4300;isa.r3000;isa.mips64;endian.big;opt.O2;opt.Os")
+    # Values split around calls: an outer loop's values stored once in its
+    # pass, and a local's address formed again after the calls. Results at
+    # each level and the splits at -O2.
+    foreach(split_level O0 O2 O3 Os)
+        add_test(NAME cross_mips_call_splits_runtime_${split_level}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/call_splits.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-call-splits-${split_level}
+                -DEXPECTED=P "-DCC_FLAGS=-${split_level};-fno-eval-calls"
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_mips_call_splits_runtime_${split_level} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.register_allocation;feature.calls;profile.o32;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${split_level}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
+    add_test(NAME cross_mips_call_splits_codegen
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/call_splits.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-call-splits
+                -P "${CMAKE_SOURCE_DIR}/test/target/mips/call_splits.cmake")
+    set_tests_properties(cross_mips_call_splits_codegen PROPERTIES
+        LABELS "check.compile;arch.mips;backend.native;feature.register_allocation;feature.calls;profile.o32;profile.n64;isa.vr4300;endian.big;opt.O2")
     # A region whose speed-goal latency order costs nothing keeps it beside
     # loops whose orders need more moves. Results at each level and the
     # release body's order at -O2 and -O3.

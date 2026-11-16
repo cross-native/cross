@@ -243,7 +243,10 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
                             const auto owner = std::find_if(function.stack_slots.begin(), function.stack_slots.end(),
                                 [&](const auto& slot) { return slot.spill_for == machine::VirtualRegisterId{static_cast<std::uint32_t>(id)}; });
                             if (policy.implicit_spills) {
-                                if (owner == function.stack_slots.end() || owner->elided || owner->size * 8U < reg.mode.bits) {
+                                // A value formed again after the call needs no home.
+                                if (!machine::rematerialized(function, static_cast<std::uint32_t>(id)) &&
+                                    (owner == function.stack_slots.end() || owner->elided ||
+                                     owner->size * 8U < reg.mode.bits)) {
                                     fail(instruction.location, "implicit call split has no full-width home");
                                 }
                                 return;

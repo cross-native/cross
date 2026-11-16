@@ -5013,8 +5013,9 @@ private:
 
     // The instructions that form a definition's value again where it is
     // read, when that costs no more than reloading it from the frame (one
-    // instruction under a size goal): an integer constant, or an object's
-    // address or high part outside PIC and the large code model.
+    // instruction under a size goal): an integer constant, an object's
+    // address or high part outside PIC and the large code model, or a frame
+    // slot's address.
     std::optional<unsigned> formation_instructions(
         const machine::Function& function,
         const machine::Instruction& definition) const {
@@ -5055,6 +5056,7 @@ private:
         case Opcode::GlobalHigh:
             if (absolute) instructions = 1;
             break;
+        case Opcode::StackAddress: instructions = 1; break;
         default: break;
         }
         const bool size = options_.optimize_for == OptimizationGoal::Size ||
@@ -6325,10 +6327,8 @@ private:
                         next_call = found != call_at.end()
                             ? std::optional<std::size_t>{found->second} : std::nullopt;
                     }
-                    if (item->opcode != Opcode::Phi) {
-                        for (const auto& definition : item->defs) {
-                            if (const auto id = virtual_id(definition)) defined[*id] = weight;
-                        }
+                    for (const auto& definition : item->defs) {
+                        if (const auto id = virtual_id(definition)) defined[*id] = weight;
                     }
                     if (item->opcode == Opcode::Phi) {
                         // The result is stored and an incoming value loaded
@@ -6717,12 +6717,20 @@ private:
         // call. Stable colors need no traffic; volatile colors retain their
         // existing spill home for one store/reload pair around that call.
         const auto call_live_homes = native::mark_call_splits(function, problem);
-        // A value that its reads form again needs no home.
+        // A value that its reads form again needs no home. Nor does one
+        // that calls split and one instruction forms: it is formed again
+        // after each call that changes its register instead of stored before
+        // and reloaded after.
         for (const auto& block : function.blocks) {
             for (const auto& instruction : block.instructions) {
                 const auto id = instruction.defs.size() == 1
                     ? virtual_id(instruction.defs.front()) : std::nullopt;
-                if (!id || !formed_values[*id]) continue;
+                if (!id || (!formed_values[*id] &&
+                            (!call_live_homes.contains(*id) ||
+                             !function.virtual_register_assignments[*id] ||
+                             formation_instructions(function, instruction) != 1U))) {
+                    continue;
+                }
                 if (decode_opcode(instruction.opcode) == Opcode::Constant) {
                     auto immediate = std::get<machine::ImmediateOperand>(instruction.operands.front());
                     immediate.mode = instruction.defs.front().mode;
@@ -6892,9 +6900,9 @@ private:
     // A value that calls split is stored to its home once, after its
     // definition, instead of before the first such call in each block, when
     // the definition runs less often than those blocks together
-    // (allocation_weights); the calls then only reload it. A PHI's result
-    // keeps the stores at its calls, and an entry parameter is stored after
-    // the last capture, so that the captures stay together.
+    // (allocation_weights); the calls then only reload it. A PHI's result is
+    // stored after its block's PHIs, and an entry parameter after the last
+    // capture, so that the captures stay together.
     bool store_split_definitions(machine::Function& function) const {
         const auto weights = allocation_weights(function);
         const auto count = function.virtual_registers.size();
@@ -6923,7 +6931,7 @@ private:
             for (auto& instruction : block.instructions) {
                 const auto opcode = decode_opcode(instruction.opcode);
                 const bool capture = opcode == Opcode::Parameter || opcode == Opcode::Fparameter;
-                if (!capture) {
+                if (!capture && opcode != Opcode::Phi) {
                     code.insert(code.end(), std::make_move_iterator(pending.begin()),
                                 std::make_move_iterator(pending.end()));
                     pending.clear();
@@ -6932,7 +6940,6 @@ private:
                 const auto location = instruction.location;
                 const auto site = instruction.inline_site;
                 code.push_back(std::move(instruction));
-                if (opcode == Opcode::Phi) continue;
                 for (const auto definition : definitions) {
                     if (definition.kind != machine::RegisterKind::Virtual ||
                         definition.id >= count || !homes[definition.id] ||
@@ -6953,7 +6960,7 @@ private:
                     store.uses.push_back(definition);
                     store.may_store = true;
                     store.has_side_effects = true;
-                    (capture ? pending : code).push_back(std::move(store));
+                    (capture || opcode == Opcode::Phi ? pending : code).push_back(std::move(store));
                     changed = true;
                 }
             }
@@ -20406,6 +20413,14 @@ private:
             return;
         }
         const auto& definition = formed_definitions_.at(value.id);
+        if (decode_opcode(definition.opcode) == Opcode::StackAddress) {
+            const auto& slot = std::get<machine::StackSlotOperand>(definition.operands.front());
+            instruction(address_add_immediate(),
+                        reg_name(target) + "," + reg_name(frame_base()) + "," +
+                            std::to_string(slot_offset(function, slot.slot, definition.location) +
+                                           slot.offset));
+            return;
+        }
         const auto& symbol =
             std::get<machine::SymbolOperand>(definition.operands.front());
         if (decode_opcode(definition.opcode) == Opcode::GlobalHigh) {
@@ -22305,7 +22320,10 @@ private:
         const machine::Function& function,
         const machine::Instruction& call) {
         for (const auto value : call.live_across_call) {
-            if (!call_saved_homes_.insert(value.id).second) continue;
+            if (machine::rematerialized(function, value.id) ||
+                !call_saved_homes_.insert(value.id).second) {
+                continue;
+            }
             if (const auto assigned = assigned_gpr(function, value)) {
                 store_integer_memory(
                     *assigned,
@@ -22334,6 +22352,10 @@ private:
         for (const auto value : call.live_across_call) {
             if (kept_in_home.contains(value.id)) continue;
             if (const auto assigned = assigned_gpr(function, value)) {
+                if (machine::rematerialized(function, value.id)) {
+                    form_vreg(function, value, *assigned);
+                    continue;
+                }
                 load_integer_memory(
                     *assigned,
                     memory(vreg_offset(function, value, call.location)),
@@ -29310,7 +29332,8 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
     for (const auto& block : function.blocks) {
         for (const auto& instruction : block.instructions) {
             if (instruction.defs.size() == 1 &&
-                formed_value(function, instruction.defs.front())) {
+                instruction.defs.front().kind == machine::RegisterKind::Virtual &&
+                machine::rematerialized(function, instruction.defs.front().id)) {
                 formed_definitions_.emplace(instruction.defs.front().id, instruction);
             }
         }
