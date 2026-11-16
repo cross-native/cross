@@ -3681,6 +3681,52 @@ if(BUILD_TESTING)
             -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
     set_tests_properties(cross_runtime_hot_cold_aarch64 PROPERTIES
         LABELS "check.runtime;arch.aarch64;backend.native;feature.profile;feature.optimization;endian.little;opt.O2")
+    # o32 completes an R_MIPS_HI16 with an R_MIPS_LO16 of its section: rare
+    # code that reads a table through a high part formed on a hot path, and
+    # hot code that a rare path continues into after forming one, keep each
+    # %hi with a %lo in its part. The table lies 36 KiB into .bss, which the
+    # scripts place at a low half of 0x8000, where a high part without its
+    # low half is 64 KiB off. Results on o32 (both CPUs and byte orders) and
+    # n64; the pairs, and the Cross as and ld without warnings.
+    set(hot_cold_pairs_flags "-O2;-fno-eval-calls;-fprofile-sample-use=${hot_cold_dir}/hot_cold_pairs.prof")
+    add_test(NAME cross_mips_hot_cold_pairs_runtime
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${hot_cold_dir}/hot_cold_pairs.x
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+            -DMIPS_LINKER=${hot_cold_dir}/hot_cold_pairs.ld
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-hot-cold-pairs
+            -DEXPECTED=P "-DCC_FLAGS=${hot_cold_pairs_flags}"
+            -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+    set_tests_properties(cross_mips_hot_cold_pairs_runtime PROPERTIES
+        LABELS "check.runtime;arch.mips;backend.native;feature.profile;feature.optimization;feature.relocation;profile.o32;isa.vr4300;isa.r3000;endian.big;endian.little;opt.O2"
+        SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    string(REPLACE ";" " " hot_cold_pairs_extra "${hot_cold_pairs_flags}")
+    add_test(NAME cross_mips_hot_cold_pairs_n64_runtime
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${hot_cold_dir}/hot_cold_pairs.x
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_n64_entry_start.s
+            -DLINKER=${hot_cold_dir}/hot_cold_pairs-n64.ld
+            -DN64_ENDIAN=big "-DEXTRA_FLAGS=${hot_cold_pairs_extra}"
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-hot-cold-pairs-n64
+            -P "${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake")
+    set_tests_properties(cross_mips_hot_cold_pairs_n64_runtime PROPERTIES
+        LABELS "check.runtime;arch.mips;backend.native;feature.profile;feature.optimization;feature.relocation;profile.n64;isa.mips64;endian.big;opt.O2"
+        SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    add_test(NAME cross_mips_hot_cold_pairs_codegen
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DAS=$<TARGET_FILE:cross_as>
+            -DLD=$<TARGET_FILE:cross_ld>
+            -DSOURCE=${hot_cold_dir}/hot_cold_pairs.x
+            -DPROFILE=${hot_cold_dir}/hot_cold_pairs.prof
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+            -DLINKER=${hot_cold_dir}/hot_cold_pairs.ld
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-hot-cold-pairs
+            -P "${hot_cold_dir}/hot_cold_pairs.cmake")
+    set_tests_properties(cross_mips_hot_cold_pairs_codegen PROPERTIES
+        LABELS "check.compile;arch.mips;backend.native;feature.profile;feature.optimization;feature.relocation;feature.linker;profile.o32;profile.n64;isa.vr4300;isa.mips64;endian.big;endian.little;opt.O2")
     # Values that cross a call on a cold path take volatile registers stored
     # around it under a speed goal; those across a call in a loop or two
     # calls on one path keep preserved registers. Results at each level and

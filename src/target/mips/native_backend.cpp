@@ -440,6 +440,26 @@ bool formed_value(const machine::Function& function, machine::Register value) {
            machine::rematerialized(function, value.id);
 }
 
+// The symbol of the %lo that a load or store adds to an address register.
+const machine::SymbolOperand* low_part_symbol(const machine::Instruction& value) {
+    switch (decode_opcode(value.opcode)) {
+    case Opcode::PointerLoadSigned:
+    case Opcode::PointerLoadUnsigned:
+    case Opcode::FpointerLoad:
+    case Opcode::PointerStore:
+    case Opcode::FpointerStore:
+        return value.operands.size() >= 2
+            ? std::get_if<machine::SymbolOperand>(&value.operands.back()) : nullptr;
+    case Opcode::IndexedLoadSigned:
+    case Opcode::IndexedLoadUnsigned:
+    case Opcode::FindexedLoad:
+        return value.operands.size() == 4
+            ? std::get_if<machine::SymbolOperand>(&value.operands[2]) : nullptr;
+    default:
+        return nullptr;
+    }
+}
+
 // The cycles a preserved register costs a call: its save and its restore.
 constexpr std::uint64_t preserved_register_cycles = 2;
 
@@ -16130,9 +16150,24 @@ public:
         native::PartitionPolicy policy;
         policy.jump_size = 2;
         policy.is_phi = phi_instruction;
+        // A REL object's HI16, as o32 writes them, takes the low half of its
+        // addend from a LO16 against the same symbol in its section; every
+        // MIPS ABI keeps the pairs. A `lui` of a high part kept in a register
+        // is the first half, and the loads and stores that add the low part
+        // the second; a high part formed again at each use has its `lui`
+        // there.
+        policy.second_half = low_part_symbol;
         for (auto& function : module_.functions) {
             if (!native::may_partition(function, hir_.function(function.source))) continue;
             policy.stays = [&](machine::BlockId block) { return labeled_block(function, block); };
+            policy.first_half = [&](const machine::Instruction& value)
+                -> const machine::SymbolOperand* {
+                return decode_opcode(value.opcode) == Opcode::GlobalHigh &&
+                        value.defs.size() == 1 && value.operands.size() == 1 &&
+                        !formed_value(function, value.defs.front())
+                    ? std::get_if<machine::SymbolOperand>(&value.operands.front())
+                    : nullptr;
+            };
             (void)native::partition_cold_blocks(function, policy);
         }
     }
@@ -25525,10 +25560,13 @@ private:
                                    std::optional<machine::BlockId>
                                        speculative_against = {},
                                    bool inline_copies = false) {
-            // A successor's first operation cannot run before its prologue.
-            // A loop of one block may run its own first operation in its
-            // branch's slot and resume after it.
+            // A successor's first operation cannot run before its prologue,
+            // nor in the other part of a split function, where its
+            // relocations would leave their section. A loop of one block may
+            // run its own first operation in its branch's slot and resume
+            // after it.
             if (function.frame.prologue_block == target ||
+                find_block(function, target)->cold != source.cold ||
                 (!inline_copies &&
                  layout_successor(function, source.id) == target) ||
                 edge_has_phi_copies(function, source.id, target)) {
@@ -27085,12 +27123,13 @@ void AssemblyEmitter::emit_phi_edge_copies(
             emit_copy(action.copy);
         }
     };
-    // A jump into a block of one operation runs that operation in its delay
-    // slot and continues to the block's successor.
+    // A jump into a block of one operation of its own part runs that
+    // operation in its delay slot and continues to the block's successor.
     std::optional<ForwardedOperation> forwarded;
     if (options_.schedule_insns2 && jump_opcode == "b" &&
         jump == block_label(function, successor) &&
-        framed_[predecessor.value] == framed_[successor.value]) {
+        framed_[predecessor.value] == framed_[successor.value] &&
+        found->cold == find_block(function, predecessor)->cold) {
         forwarded = forwarded_operation(function, successor);
     }
     // A register move or an interlocked frame-home load is one instruction.

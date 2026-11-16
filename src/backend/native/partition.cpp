@@ -80,6 +80,50 @@ bool partition_cold_blocks(machine::Function& function, const PartitionPolicy& p
         cold[block] = cold[block] &&
             size[find(block)] > entries[find(block)] * policy.jump_size;
     }
+    // Each part pairs its first halves of relocations with second halves
+    // against the same symbol; blocks only leave the cold part, so this
+    // settles.
+    if (policy.first_half && policy.second_half) {
+        struct Half {
+            std::uint32_t block{};
+            const machine::SymbolOperand* symbol{};
+            bool first{};
+        };
+        std::vector<Half> halves;
+        for (const auto id : function.layout) {
+            if (id.value >= count) continue;
+            for (const auto& value : function.blocks[id.value].instructions) {
+                if (const auto* symbol = policy.first_half(value))
+                    halves.push_back({id.value, symbol, true});
+                if (const auto* symbol = policy.second_half(value))
+                    halves.push_back({id.value, symbol, false});
+            }
+        }
+        for (bool changed = !halves.empty(); changed;) {
+            changed = false;
+            for (const auto& half : halves) {
+                if (!half.first) continue;
+                const bool in_cold = cold[half.block];
+                const bool paired = std::ranges::any_of(halves, [&](const Half& other) {
+                    return !other.first && cold[other.block] == in_cold &&
+                           *other.symbol == *half.symbol;
+                });
+                if (paired) continue;
+                if (in_cold) {
+                    cold[half.block] = false;
+                    changed = true;
+                    continue;
+                }
+                const auto partner = std::ranges::find_if(halves, [&](const Half& other) {
+                    return !other.first && cold[other.block] && *other.symbol == *half.symbol;
+                });
+                if (partner != halves.end()) {
+                    cold[partner->block] = false;
+                    changed = true;
+                }
+            }
+        }
+    }
     if (std::ranges::none_of(cold, [](bool part) { return part; })) return false;
 
     std::vector<machine::BlockId> hot_layout;
