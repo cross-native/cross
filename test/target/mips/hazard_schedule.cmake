@@ -1,13 +1,17 @@
 # Copyright (C) 2026 Cross contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Scheduling after register allocation in SOURCE: under the n64 profile, an
-# integer update runs between a fused floating compare and its branch, also
-# past products that may trap, and a sign flip ends away from the compare
-# that reads it; under -mfix4300, a load separates two floating multiplies.
-# -fno-schedule-insns2 leaves the NOPs. A comparison's 0 or 1 takes no jump:
-# a likely branch clears a 1 that separates it from the compare, and without
-# branch-likely forms (R3000) the branch's slot sets the 1.
+# Scheduling after register allocation in SOURCE: under the n64 profile with
+# the R4000, which interlocks neither FPU compares nor transfers, an integer
+# update runs between a fused floating compare and its branch, also past
+# products that may trap, and a sign flip ends away from the compare that
+# reads it; under -mfix4300, a load separates two floating multiplies.
+# -fno-schedule-insns2 leaves the NOPs. The VR4300 of the n64 profile
+# interlocks both, so no NOP follows a compare or a transfer, but its
+# compare's condition reaches the branch a cycle late, so the update still
+# runs between them. A comparison's 0 or 1 takes no jump: a likely branch
+# clears a 1 that separates it from the compare, and without branch-likely
+# forms (R3000) the branch's slot sets the 1.
 
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
@@ -39,11 +43,12 @@ function(compile_function label flags name result)
 endfunction()
 
 set(n64 "-mprofile=n64")
+set(r4000 "-mprofile=n64 -march=r4000")
 set(fix4300 "-mprofile=vr4300-o32 -mfix4300")
 set(off "-fno-schedule-insns2")
 
-compile_function(products "${n64}" count_products products)
-compile_function(products-off "${n64} ${off}" count_products products_off)
+compile_function(products "${r4000}" count_products products)
+compile_function(products-off "${r4000} ${off}" count_products products_off)
 if(products MATCHES "\tc\\.[a-z]+\\.s\t[^\n]*\n\tnop\n" OR
    NOT products_off MATCHES "\tc\\.[a-z]+\\.s\t[^\n]*\n\tnop\n")
     message(FATAL_ERROR
@@ -52,14 +57,39 @@ if(products MATCHES "\tc\\.[a-z]+\\.s\t[^\n]*\n\tnop\n" OR
         "${products}\nwithout:\n${products_off}")
 endif()
 
-compile_function(near "${n64}" near_zero near)
-compile_function(near-off "${n64} ${off}" near_zero near_off)
+compile_function(near "${r4000}" near_zero near)
+compile_function(near-off "${r4000} ${off}" near_zero near_off)
 if(near MATCHES "\tmtc1\t[^\n]*\n\tnop\n" OR
    NOT near_off MATCHES "\tmtc1\t[^\n]*\n\tnop\n")
     message(FATAL_ERROR
         "a transfer of near_zero was next to its reader, or "
         "-fno-schedule-insns2 was ignored\n${near}\nwithout:\n${near_off}")
 endif()
+
+foreach(function count_products near_zero)
+    foreach(flags n64 off)
+        if(flags STREQUAL "off")
+            compile_function(${function}-vr4300-off "${n64} ${off}" ${function} body)
+        else()
+            compile_function(${function}-vr4300 "${n64}" ${function} body)
+        endif()
+        if(body MATCHES "\t(c\\.[a-z]+\\.[sd]|mtc1|mfc1)\t[^\n]*\n\tnop\n")
+            message(FATAL_ERROR
+                "a NOP followed an interlocked compare or transfer of "
+                "${function} on the VR4300 (${flags})\n${body}")
+        endif()
+        if(function STREQUAL "count_products")
+            set(adjacent "\tc\\.[a-z]+\\.s\t[^\n]*\n\tbc1")
+            if((flags STREQUAL "n64" AND body MATCHES "${adjacent}") OR
+               (flags STREQUAL "off" AND NOT body MATCHES "${adjacent}"))
+                message(FATAL_ERROR
+                    "the compare of count_products and its branch were "
+                    "together with scheduling or apart without it on the "
+                    "VR4300 (${flags})\n${body}")
+            endif()
+        endif()
+    endforeach()
+endforeach()
 
 compile_function(cross "${fix4300}" cross_z cross)
 compile_function(cross-off "${fix4300} ${off}" cross_z cross_off)

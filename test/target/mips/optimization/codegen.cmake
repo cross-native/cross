@@ -89,6 +89,7 @@ compile_variant(cisc -mrisc-cisc-balance=100)
 compile_variant(fix4300 -mfix4300)
 compile_variant(fix4300_no_schedule -mfix4300 -fno-schedule-insns -fno-schedule-insns2)
 compile_variant(r4000 -march=r4000 -mtune=r4000)
+compile_variant(r4000_no_schedule -march=r4000 -mtune=r4000 -fno-schedule-insns)
 compile_variant(r3000 -march=r3000 -mtune=r3000)
 compile_variant(no_cprop -fno-cprop-registers)
 compile_variant(no_bit_ccp -fno-tree-bit-ccp)
@@ -368,13 +369,14 @@ if(NOT scheduled_fp MATCHES
         "without spills or honor -fno-schedule-insns\n"
         "scheduled:\n${scheduled_fp}\nserial:\n${serial_fp}")
 endif()
+# The VR4300 interlocks the transfer, so its reader follows it.
 if(NOT scheduled_fp MATCHES
-       "[\t ]dmtc1[\t ]+\\$zero,\\$f[0-9]+\n[\t ]+nop\n[\t ]+add[.]d" OR
+       "[\t ]dmtc1[\t ]+\\$zero,\\$f[0-9]+\n[\t ]+add[.]d" OR
    scheduled_fp MATCHES
        "[\t ]li[\t ][^\n]*,0\n[\t ]+dmtc1")
     message(FATAL_ERROR
         "MIPS zero floating constant did not use the architectural zero "
-        "register or lost its required transfer delay\n${scheduled_fp}")
+        "register or did not reach its reader at once\n${scheduled_fp}")
 endif()
 
 function_body("${OUTPUT}.enabled.s"
@@ -1189,14 +1191,18 @@ if(NOT store_loop MATCHES "[\t ]beq[^\n]*\n[\t ]+li[\t ]" OR
         "loop:\n${store_loop}\nloop without delay slots:\n${store_loop_empty}\n"
         "call:\n${swap_call}\ncall without delay slots:\n${swap_call_empty}")
 endif()
-function_body("${OUTPUT}.enabled.s" mips_scaled_word scaled_word)
-function_body("${OUTPUT}.no_schedule.s" mips_scaled_word scaled_word_fixed)
+# The R4000 does not interlock FPU transfers; the VR4300 does.
+function_body("${OUTPUT}.r4000.s" mips_scaled_word scaled_word)
+function_body("${OUTPUT}.r4000_no_schedule.s" mips_scaled_word scaled_word_fixed)
+function_body("${OUTPUT}.no_schedule.s" mips_scaled_word scaled_word_vr4300)
 if(scaled_word MATCHES "[\t ]mtc1[^\n]*\n[\t ]+nop\n" OR
-   NOT scaled_word_fixed MATCHES "[\t ]mtc1[^\n]*\n[\t ]+nop\n")
+   NOT scaled_word_fixed MATCHES "[\t ]mtc1[^\n]*\n[\t ]+nop\n" OR
+   scaled_word_vr4300 MATCHES "[\t ]mtc1[^\n]*\n[\t ]+nop\n")
     message(FATAL_ERROR
-        "MIPS scheduling did not fill an FPU transfer delay, or "
-        "-fno-schedule-insns did\nscheduled:\n${scaled_word}\n"
-        "unscheduled:\n${scaled_word_fixed}")
+        "MIPS scheduling did not fill an R4000 FPU transfer delay, "
+        "-fno-schedule-insns did, or the VR4300 waited for a transfer\n"
+        "scheduled:\n${scaled_word}\nunscheduled:\n${scaled_word_fixed}\n"
+        "VR4300 unscheduled:\n${scaled_word_vr4300}")
 endif()
 function_body("${OUTPUT}.enabled.s" mips_byte_result byte_result)
 if(NOT byte_result MATCHES "[\t ]lbu[\t ]+\\$v0," OR
@@ -1273,7 +1279,7 @@ endif()
 # fuses with its branch, which runs it in its place.
 function_body("${OUTPUT}.console.s" mips_trapping_compare trapping_compare)
 if(NOT trapping_compare MATCHES
-       "[\t ]c\\.lt\\.s[^\n]*\n[\t ]+nop\n[\t ]+bc1[tf]l?[\t ]" OR
+       "[\t ]c\\.lt\\.s[^\n]*\n([\t ]+[a-z][^\n]*\n)?[\t ]+bc1[tf]l?[\t ]" OR
    trapping_compare MATCHES "[\t ]li[\t ][^\n]*,1\n")
     message(FATAL_ERROR
         "a trapping MIPS floating comparison materialized a boolean\n"

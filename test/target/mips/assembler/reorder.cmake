@@ -68,16 +68,15 @@ reorder_case(no-swap "${r3000} -O1" "${gnu_r3000} -O1" "addu $5, $6, $7|jr $31"
 reorder_case(no-optimize "${r3000} -O0" "${gnu_r3000} -O0" "lw $2, 0($4)|addu $5, $6, $7|jr $31"
              "8c820000;00000000;00c72821;03e00008;00000000")
 
-# The VR4300 interlocks loads and coprocessor 0 moves but, in the shipped
-# model, not FPU transfers or compares, which get a nop where GNU as, whose
-# tables treat the R4300 as interlocked, puts none.
+# The VR4300 interlocks loads, coprocessor 0 moves, FPU transfers, and FPU
+# compares, but not HI/LO.
 set(vr4300 "-target mips-unknown-elf -march=vr4300")
 set(gnu_vr4300 "-EB -march=vr4300 -mabi=32")
 reorder_case(vr4300 "${vr4300}" "${gnu_vr4300}"
              "lw $2, 0($4)|addu $3, $2, $2|mfhi $2|mult $3, $4|mfc0 $2, $9|jr $31"
              "8c820000;00421821;00001010;00000000;00000000;00640018;03e00008;40024800")
-reorder_case(vr4300-fpu "${vr4300}" "" "mtc1 $2, $f0|add.s $f2, $f0, $f0|c.lt.s $f0, $f2|3:|bc1t 3b"
-             "44820000;00000000;46000080;4602003c;00000000;4501ffff;00000000")
+reorder_case(vr4300-fpu "${vr4300}" "${gnu_vr4300}" "mtc1 $2, $f0|add.s $f2, $f0, $f0|c.lt.s $f0, $f2|3:|bc1t 3b"
+             "44820000;46000080;4602003c;4501ffff;00000000")
 # MIPS32 interlocks every hazard: an mfhi fills the delay slot.
 reorder_case(mips32 "-target mips-unknown-elf -march=mips32" "-EB -march=mips32 -mabi=32"
              "mfhi $2|jr $31|mflo $3|mult $4, $5"

@@ -504,11 +504,9 @@ keeps a relocation against its target, also within its section. Unlike GNU
 as:
 
 - the hazard `nop`s follow the CPU model rather than GNU as's tables: the
-  shipped `vr4300` model has no FPU transfer or compare interlocks, so
-  `.set reorder` code gets a `nop` after `mtc1` and before a `bc1t` that reads
-  a compare, where GNU as puts none, while the `allegrex` model's FPU transfer
-  interlocks, and the load interlocks that cover `mfc0` and `mtc0` on MIPS II
-  and MIPS III CPUs, leave out `nop`s that GNU as inserts;
+  `allegrex` model's FPU transfer interlocks, and the load interlocks that
+  cover `mfc0` and `mtc0` on MIPS II and MIPS III CPUs, leave out `nop`s that
+  GNU as inserts;
 - a `%gp_rel` of a local symbol more than 32 KiB into its section names the
   symbol in an o32 object, where GNU as reports a relocation overflow;
 - a `li` value that only layout settles must fit 16 bits, where GNU as keeps

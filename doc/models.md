@@ -1634,7 +1634,9 @@ describes part of the VR4300:
 cpu "vr4300" {
     architecture = "mips";
     features = ["mips3", "hard-float", "fp32", "llsc", "branch-likely",
-                "load-interlocks"];
+                "load-interlocks", "fpu-transfer-interlocks",
+                "fpu-compare-interlocks"];
+    instruction "c.lt.s" { latency = 2; }
     instruction "div.s" { latency = 29; issue = 29; }
     instruction "mul.s" { latency = 5; }
     instruction "div" { latency = 37; issue = 37; }

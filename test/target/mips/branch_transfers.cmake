@@ -28,9 +28,10 @@ foreach(mode O2 Os Oz no-slots)
         "\n\tb[a-z0-9]*\t[^\n]*\n\tmtc1\t[$]zero,[$]f[0-9]+"
         transfer_slot "${body}")
     if(mode STREQUAL "O2")
+        # The VR4300 interlocks the transfer, so its reader follows it.
         if(transfer_slot STREQUAL "" OR NOT body MATCHES
-           "\n\tmtc1\t[$]zero,[$]f[0-9]+\n([.]L[^\n]+:\n)*\tnop\n\tc[.]lt[.]s")
-            message(FATAL_ERROR "missing successor transfer or hazard padding\n${body}")
+           "\n\tmtc1\t[$]zero,[$]f[0-9]+\n([.]L[^\n]+:\n)*\tc[.]lt[.]s")
+            message(FATAL_ERROR "missing successor transfer or its reader\n${body}")
         endif()
     elseif(NOT transfer_slot STREQUAL "")
         message(FATAL_ERROR "${mode} copied a floating-zero transfer\n${body}")

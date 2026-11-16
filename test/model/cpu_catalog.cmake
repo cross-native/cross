@@ -206,8 +206,8 @@ expect_features(mips r4400 branch-likely fp32 hard-float llsc load-interlocks
     mips3 fix-r4400)
 expect_features(mips r4600 branch-likely fp32 hard-float llsc load-interlocks
     mips3)
-expect_features(mips vr4300 branch-likely fp32 hard-float llsc load-interlocks
-    mips3)
+expect_features(mips vr4300 branch-likely fp32 fpu-compare-interlocks
+    fpu-transfer-interlocks hard-float llsc load-interlocks mips3)
 expect_features(mips mips4 branch-likely cond-move fp64 fpu-compare-interlocks
     fpu-transfer-interlocks hard-float llsc load-interlocks mips4)
 expect_features(mips mips5 branch-likely cond-move fp64 fpu-compare-interlocks

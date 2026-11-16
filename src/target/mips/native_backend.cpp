@@ -497,6 +497,26 @@ bool trap_only(const machine::Instruction& value) {
     }
 }
 
+// Whether the condition of the compare of fused floating branch `branch`
+// reaches the branch late: without compare interlocks the branch must not
+// follow the compare, and with them it waits for a compare whose latency
+// exceeds a cycle.
+bool condition_reaches_branch_late(const Subtarget& subtarget,
+                                   const machine::Instruction& branch) {
+    if (!subtarget.has_feature(Feature::FpuCompareInterlocks)) return true;
+    using I = Instruction;
+    const bool single = branch.uses[0].mode.bits <= 32;
+    auto compare = single ? I::CEqS : I::CEqD;
+    switch (decode_opcode(branch.condition_predicate)) {
+    case Opcode::FcmpLt:
+    case Opcode::FcmpGt: compare = single ? I::CLtS : I::CLtD; break;
+    case Opcode::FcmpLe:
+    case Opcode::FcmpGe: compare = single ? I::CLeS : I::CLeD; break;
+    default: break;
+    }
+    return subtarget.latency(compare) > 1;
+}
+
 // The order that the memory accesses and the operations that may trap of a
 // scheduling region keep. Operations that may fault run in their original
 // order: one that may trap follows the previous one and every load since,
@@ -13505,7 +13525,7 @@ private:
                     kind == machine::InstructionKind::Return
                 ? 1U : 0U;
             compare_slot = fused_floating_branch(code[end]) &&
-                !subtarget_.has_feature(Feature::FpuCompareInterlocks);
+                condition_reaches_branch_late(subtarget_, code[end]);
             if (compare_slot) ++slots;
         }
         // What the emitter may move after the branch: an integer operation
@@ -19589,18 +19609,18 @@ private:
 
     // Whether `branch`, which ends a block, is a fused floating branch that
     // runs an instruction of its block between its compare and the branch,
-    // which MIPS I-III must separate when the branch reads the compare's
-    // condition.
+    // which the compare's condition reaches late
+    // (condition_reaches_branch_late).
     bool compare_slot_branch(const machine::Function& function,
                              const machine::Instruction& branch) const {
-        if (subtarget_.has_feature(Feature::FpuCompareInterlocks) ||
-            !options_.schedule_insns2 ||
+        if (!options_.schedule_insns2 ||
             branch.kind != machine::InstructionKind::ConditionalBranch ||
             branch.condition_predicate.empty() || branch.uses.size() != 2) {
             return false;
         }
         const auto predicate = decode_opcode(branch.condition_predicate);
         return predicate >= Opcode::FcmpEq && predicate <= Opcode::FcmpGe &&
+            condition_reaches_branch_late(subtarget_, branch) &&
             assigned_fpr(function, branch.uses[0]) &&
             assigned_fpr(function, branch.uses[1]);
     }

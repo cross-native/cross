@@ -1606,10 +1606,15 @@ cpu "vr4181" {
 }
 
 # The NEC VR4300 of the Nintendo 64. A multicycle operation stalls the
-# whole pipeline, so its issue cost equals its latency.
+# whole pipeline, so its issue cost equals its latency. FPU transfers pass
+# their results to the next instruction, and the condition of a compare
+# reaches a branch that reads it one cycle late, through an interlock.
 cpu "vr4300" {
     architecture = "mips";
     inherits = "mips3";
+    features = ["mips3", "hard-float", "fp32", "llsc", "branch-likely",
+                "load-interlocks", "fpu-transfer-interlocks",
+                "fpu-compare-interlocks"];
     instruction "mult" { latency = 5; issue = 5; }
     instruction "multu" { latency = 5; issue = 5; }
     instruction "dmult" { latency = 8; issue = 8; }
@@ -1640,6 +1645,38 @@ cpu "vr4300" {
     instruction "trunc.w.d" { latency = 5; issue = 5; }
     instruction "trunc.l.s" { latency = 5; issue = 5; }
     instruction "trunc.l.d" { latency = 5; issue = 5; }
+    instruction "c.eq.s" { latency = 2; }
+    instruction "c.eq.d" { latency = 2; }
+    instruction "c.lt.s" { latency = 2; }
+    instruction "c.lt.d" { latency = 2; }
+    instruction "c.le.s" { latency = 2; }
+    instruction "c.le.d" { latency = 2; }
+    instruction "c.olt.s" { latency = 2; }
+    instruction "c.olt.d" { latency = 2; }
+    instruction "c.un.s" { latency = 2; }
+    instruction "c.un.d" { latency = 2; }
+    instruction "c.f.s" { latency = 2; }
+    instruction "c.f.d" { latency = 2; }
+    instruction "c.ueq.s" { latency = 2; }
+    instruction "c.ueq.d" { latency = 2; }
+    instruction "c.ult.s" { latency = 2; }
+    instruction "c.ult.d" { latency = 2; }
+    instruction "c.ole.s" { latency = 2; }
+    instruction "c.ole.d" { latency = 2; }
+    instruction "c.ule.s" { latency = 2; }
+    instruction "c.ule.d" { latency = 2; }
+    instruction "c.sf.s" { latency = 2; }
+    instruction "c.sf.d" { latency = 2; }
+    instruction "c.ngle.s" { latency = 2; }
+    instruction "c.ngle.d" { latency = 2; }
+    instruction "c.seq.s" { latency = 2; }
+    instruction "c.seq.d" { latency = 2; }
+    instruction "c.ngl.s" { latency = 2; }
+    instruction "c.ngl.d" { latency = 2; }
+    instruction "c.nge.s" { latency = 2; }
+    instruction "c.nge.d" { latency = 2; }
+    instruction "c.ngt.s" { latency = 2; }
+    instruction "c.ngt.d" { latency = 2; }
 }
 
 # The Loongson 2E and 2F add conditional moves and interlock FPU transfers,

@@ -59,7 +59,7 @@ expect(allegrex-features "${stdout}"
 run(print-cpus -target mips-unknown-elf --print-cpus)
 expect(print-cpus "${stdout}"
     "\nmips1  inherits: isa-mips1, fpu-fp32  features: mips1,hard-float,fp32  issue_width: 1  source: shipped:mips[.]xm:[0-9]+\n"
-    "\nvr4300  inherits: mips3  features: mips3,llsc,branch-likely,load-interlocks,hard-float,fp32  issue_width: 1  source: shipped:mips[.]xm:[0-9]+\n")
+    "\nvr4300  inherits: mips3  features: mips3,hard-float,fp32,llsc,branch-likely,load-interlocks,fpu-transfer-interlocks,fpu-compare-interlocks  issue_width: 1  source: shipped:mips[.]xm:[0-9]+\n")
 reject(print-cpus "${stdout}" "haswell")
 
 # Costs: the -mtune entry's latency and issue, the -march entry's
@@ -72,6 +72,7 @@ expect(print-costs "${stdout}"
     "\nmult  latency: 5  issue: 5  available: yes\n"
     "\ndiv  latency: 37  issue: 37  available: yes\n"
     "\ncvt[.]d[.]s  latency: 1  issue: 1  available: yes\n"
+    "\nc[.]lt[.]s  latency: 2  issue: 1  available: yes\n"
     "\naddu  latency: 1  issue: 1  available: yes\n"
     "\ntlbp  latency: 1  issue: 1  available: yes\n")
 string(REGEX REPLACE "\n$" "" cost_lines "${stdout}")
