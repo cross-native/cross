@@ -9942,8 +9942,14 @@ std::size_t inline_cost(const ManagedFunction& function, const hir::Module& hir_
         }
         return folded_addresses[id.value] != 0;
     };
+    // The earlier value that value numbering below finds a value to be.
+    std::unordered_map<std::uint32_t, std::uint32_t> same;
+    const auto canonical = [&](std::uint32_t id) {
+        const auto found = same.find(id);
+        return found == same.end() ? id : found->second;
+    };
     const auto loaded = [&](ValueId id) {
-        const auto& value = values[id.value];
+        const auto& value = values[canonical(id.value)];
         return value.kind == ValueKind::PointerLoad || value.kind == ValueKind::GlobalLoad ||
                value.kind == ValueKind::IndexedLoad ||
                (value.kind == ValueKind::Load &&
@@ -10117,37 +10123,112 @@ std::size_t inline_cost(const ManagedFunction& function, const hir::Module& hir_
                 replaced[access->address.id] = false;
         }
     }
-    // The blocks that remain once branches on constants fold.
-    std::vector<bool> live(function.blocks.size());
-    std::vector<BlockId> pending{function.entry};
-    live[function.entry.value] = true;
-    while (!pending.empty()) {
-        const auto& terminator = function.blocks[pending.back().value].terminator;
-        pending.pop_back();
+    // The blocks that remain once branches on constants fold, in reverse
+    // post-order, and the predecessors that reach each of them.
+    const auto successors_of = [&](const ManagedBlock& block) {
+        const auto& terminator = block.terminator;
         auto successors = std::span<const BlockId>(terminator.successors);
         if (terminator.kind == TerminatorKind::ConditionalBranch && successors.size() == 2)
             if (const auto truth = known(*terminator.value))
                 successors = successors.subspan(*truth == UInt128{} ? 1U : 0U, 1);
-        for (const auto successor : successors) {
-            if (live[successor.value]) continue;
-            live[successor.value] = true;
-            pending.push_back(successor);
+        return successors;
+    };
+    std::vector<bool> live(function.blocks.size());
+    std::vector<std::vector<std::uint32_t>> reached_from(function.blocks.size());
+    std::vector<std::uint32_t> order;
+    {
+        std::vector<std::pair<std::uint32_t, std::size_t>> stack{{function.entry.value, 0}};
+        live[function.entry.value] = true;
+        while (!stack.empty()) {
+            auto& [block, next] = stack.back();
+            const auto successors = successors_of(function.blocks[block]);
+            if (next == successors.size()) {
+                order.push_back(block);
+                stack.pop_back();
+                continue;
+            }
+            const auto successor = successors[next++].value;
+            reached_from[successor].push_back(block);
+            if (live[successor]) continue;
+            live[successor] = true;
+            stack.push_back({successor, 0});
         }
+        std::reverse(order.begin(), order.end());
     }
+    // What the code of a block finds computed: the accesses whose values
+    // are available, with those values; the value that each promotable cell
+    // holds; and the pure operations done. A load of what an earlier access
+    // accessed is forwarded unless a store that may alias it, or a call or
+    // another effect, comes between, and an operation done again on the
+    // same values is the earlier one, as value numbering finds them. A block
+    // starts with what all its predecessors end with, so a loop header,
+    // whose latch comes later in the order, starts with nothing.
+    struct Known {
+        std::vector<std::pair<MemoryAccess, std::uint32_t>> available;
+        std::map<std::uint32_t, std::uint32_t> cells;
+        std::map<std::vector<std::uint64_t>, std::uint32_t> done;
+    };
+    std::vector<std::optional<Known>> ends(function.blocks.size());
+    // The operation of a value without effects that only its operands and
+    // symbol decide; a constant operand counts by its value.
+    const auto operation = [&](const ManagedValue& value) -> std::optional<std::vector<std::uint64_t>> {
+        std::vector<std::uint64_t> key{static_cast<std::uint64_t>(value.kind), value.type.value};
+        switch (value.kind) {
+        case ValueKind::GlobalAddress:
+        case ValueKind::FunctionAddress:
+        case ValueKind::SlotAddress:
+            key.push_back(value.object ? value.object->value
+                          : value.callee ? value.callee->value
+                          : value.slot ? value.slot->value : UINT32_MAX);
+            return key;
+        case ValueKind::Unary: key.push_back(static_cast<std::uint64_t>(value.unary)); break;
+        case ValueKind::Binary: key.push_back(static_cast<std::uint64_t>(value.binary)); break;
+        case ValueKind::Cast: key.push_back(static_cast<std::uint64_t>(value.cast)); break;
+        case ValueKind::IndexedAddress:
+        case ValueKind::Select:
+        case ValueKind::Splat:
+        case ValueKind::ExtractElement:
+        case ValueKind::InsertElement: break;
+        default: return std::nullopt;
+        }
+        if (is_effectful_value(value)) return std::nullopt;
+        for (const auto operand : value.operands) {
+            const auto& source = values[canonical(operand.value)];
+            if (source.kind == ValueKind::ConstantInteger ||
+                source.kind == ValueKind::ConstantFloating) {
+                key.insert(key.end(), {1, static_cast<std::uint64_t>(source.kind), source.type.value,
+                                       source.integer, source.integer_high});
+            } else {
+                key.insert(key.end(), {0, canonical(operand.value)});
+            }
+        }
+        return key;
+    };
     std::size_t total = 0;
-    for (const auto& block : function.blocks) {
-        if (!live[block.id.value]) continue;
-        // A load of what an earlier access of its block accessed is
-        // forwarded unless a store that may alias it, or a call or another
-        // effect, comes between. A promotable cell holds one pointer between
-        // two of its stores.
-        std::vector<MemoryAccess> available;
-        std::unordered_map<std::uint32_t, std::uint32_t> cells;
-        std::unordered_map<std::uint32_t, std::uint32_t> same;
-        const auto canonical = [&](std::uint32_t id) {
-            const auto found = same.find(id);
-            return found == same.end() ? id : found->second;
-        };
+    for (const auto index : order) {
+        const auto& block = function.blocks[index];
+        Known state;
+        const auto& from = reached_from[index];
+        if (!from.empty() && std::all_of(from.begin(), from.end(), [&](std::uint32_t predecessor) {
+                return ends[predecessor].has_value();
+            })) {
+            state = *ends[from.front()];
+            for (std::size_t other = 1; other < from.size(); ++other) {
+                const auto& end = *ends[from[other]];
+                std::erase_if(state.available, [&](const auto& entry) {
+                    return std::find(end.available.begin(), end.available.end(), entry) ==
+                           end.available.end();
+                });
+                std::erase_if(state.cells, [&](const auto& entry) {
+                    const auto found = end.cells.find(entry.first);
+                    return found == end.cells.end() || found->second != entry.second;
+                });
+                std::erase_if(state.done, [&](const auto& entry) {
+                    const auto found = end.done.find(entry.first);
+                    return found == end.done.end() || found->second != entry.second;
+                });
+            }
+        }
         for (const auto id : block.values) {
             const auto& value = values[id.value];
             const bool load = value.kind == ValueKind::Load ||
@@ -10158,31 +10239,49 @@ std::size_t inline_cost(const ManagedFunction& function, const hir::Module& hir_
                 promotable_scalar_slot(function.slots[value.slot->value], hir_module)) {
                 const auto cell = value.slot->value;
                 if (value.kind == ValueKind::Store)
-                    cells[cell] = canonical(value.operands.back().value);
+                    state.cells[cell] = canonical(value.operands.back().value);
                 else
-                    same[id.value] = cells.emplace(cell, id.value).first->second;
+                    same[id.value] = state.cells.emplace(cell, id.value).first->second;
+                continue;
+            }
+            if (auto key = operation(value)) {
+                const auto [found, first] = state.done.emplace(std::move(*key), id.value);
+                if (!first) {
+                    same[id.value] = found->second;
+                    continue;
+                }
+                total += cost(id);
                 continue;
             }
             auto access = accesses.access(value);
             if (access && access->address.base == MemoryAddress::Base::Value)
                 access->address.id = canonical(access->address.id);
+            if (access && access->address.index)
+                access->address.index = ValueId{canonical(access->address.index->value)};
             if (access && access->address.base == MemoryAddress::Base::Slot &&
                 replaced[access->address.id])
                 continue;
             if (load && access) {
-                if (std::find(available.begin(), available.end(), *access) != available.end())
+                const auto found = std::find_if(
+                    state.available.begin(), state.available.end(),
+                    [&](const auto& entry) { return entry.first == *access; });
+                if (found != state.available.end()) {
+                    if (values[found->second].type == value.type) same[id.value] = found->second;
                     continue;
-                available.push_back(*access);
+                }
+                state.available.emplace_back(*access, id.value);
             } else if (!load && is_effectful_value(value) &&
                        value.kind != ValueKind::LifetimeStart &&
                        value.kind != ValueKind::LifetimeEnd) {
                 if (access) {
-                    std::erase_if(available, [&](const MemoryAccess& earlier) {
-                        return may_read_written(*access, earlier);
+                    std::erase_if(state.available, [&](const auto& earlier) {
+                        return may_read_written(*access, earlier.first);
                     });
-                    available.push_back(*access);
+                    if (!value.operands.empty())
+                        state.available.emplace_back(*access,
+                                                     canonical(value.operands.back().value));
                 } else {
-                    available.clear();
+                    state.available.clear();
                 }
             }
             total += cost(id);
@@ -10192,6 +10291,7 @@ std::size_t inline_cost(const ManagedFunction& function, const hir::Module& hir_
             terminator.kind == TerminatorKind::Trap ||
             terminator.kind == TerminatorKind::IndirectBranch)
             ++total;
+        ends[index] = std::move(state);
     }
     return total;
 }

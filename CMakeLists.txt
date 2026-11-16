@@ -7280,6 +7280,65 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.aarch64;middle;backend.native;feature.optimization;feature.calls;feature.profile;endian.little;opt.${level}"
             SKIP_REGULAR_EXPRESSION "skipping")
     endforeach()
+    # The size estimate counts what value numbering finds computed once, on
+    # x86-64, MIPS, and AArch64; the inlined probe computes the same results
+    # on each (o32 on both CPUs and byte orders, and n64).
+    set(inline_numbering_source ${CMAKE_SOURCE_DIR}/test/middle/inline_numbering.x)
+    add_test(NAME cross_inline_numbering_codegen
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${inline_numbering_source}
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/inline-numbering
+                -P "${CMAKE_SOURCE_DIR}/test/middle/inline_numbering.cmake")
+    set_tests_properties(cross_inline_numbering_codegen PROPERTIES
+        LABELS "check.compile;arch.x86_64;arch.mips;arch.aarch64;middle;feature.optimization;feature.calls;profile.o32;isa.vr4300;opt.O2")
+    set(inline_numbering_flags "-O2;-fno-eval-calls;-finline-limit=20")
+    add_test(NAME cross_inline_numbering_runtime_x86_64
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+            -DSOURCE=${inline_numbering_source}
+            -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/inline-numbering-runtime-x86_64
+            -DENTRY=test_entry -DEXPECTED=0 "-DCC_FLAGS=${inline_numbering_flags}"
+            -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+    set_tests_properties(cross_inline_numbering_runtime_x86_64 PROPERTIES
+        LABELS "check.runtime;arch.x86_64;middle;backend.native;feature.optimization;feature.calls;opt.O2")
+    add_test(NAME cross_inline_numbering_runtime_mips
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${inline_numbering_source}
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/inline-numbering-runtime-mips
+            -DEXPECTED=P "-DCC_FLAGS=${inline_numbering_flags}"
+            -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+    set_tests_properties(cross_inline_numbering_runtime_mips PROPERTIES
+        LABELS "check.runtime;arch.mips;middle;backend.native;feature.optimization;feature.calls;profile.o32;isa.vr4300;isa.r3000;endian.big;endian.little;opt.O2"
+        SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    string(REPLACE ";" " " inline_numbering_extra "${inline_numbering_flags}")
+    add_test(NAME cross_inline_numbering_runtime_n64
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${inline_numbering_source}
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_n64_entry_start.s
+            -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld
+            -DN64_ENDIAN=big "-DEXTRA_FLAGS=${inline_numbering_extra}"
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/inline-numbering-runtime-n64
+            -P "${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake")
+    set_tests_properties(cross_inline_numbering_runtime_n64 PROPERTIES
+        LABELS "check.runtime;arch.mips;middle;backend.native;feature.optimization;feature.calls;profile.n64;isa.mips64;endian.big;opt.O2"
+        SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    add_test(NAME cross_inline_numbering_runtime_aarch64
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DAS=$<TARGET_FILE:cross_as>
+            -DLD=$<TARGET_FILE:cross_ld>
+            -DSOURCE=${inline_numbering_source}
+            -DOPT_LEVEL=-O2 "-DFLAGS=-fno-eval-calls -finline-limit=20"
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/inline-numbering-runtime-aarch64
+            -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+    set_tests_properties(cross_inline_numbering_runtime_aarch64 PROPERTIES
+        LABELS "check.runtime;arch.aarch64;middle;backend.native;feature.optimization;feature.calls;endian.little;opt.O2"
+        SKIP_REGULAR_EXPRESSION "skipping")
     # The inliner's size estimate decides which helpers each preset inlines
     # on x86-64, MIPS, and AArch64; every preset computes the same results.
     # The inliner's size estimate and growth budgets decide which helpers
