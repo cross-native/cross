@@ -69,6 +69,7 @@ optimization "O0" {
     f.ipa-ra = false;
     f.ipa-pure-const = false;
     f.ipa-modref = false;
+    f.strict-aliasing = false;
     f.code-hoisting = false;
     f.ipa-reference-addressable = false;
     f.private-abi = false;
@@ -122,6 +123,7 @@ optimization "O1" {
 
 optimization "O2" {
     inherits = "O1";
+    f.strict-aliasing = true;
     f.ccp-rounds = 2;
     f.if-conversion-memory-limit = 12;
     f.unroll-factor = 2;

@@ -111,18 +111,19 @@ endforeach()
 
 # The corners of a constant square become four copies of the projection at
 # -O3 on the VR4300 and AArch64, and stay one loop at -O2 and without
-# -fpeel-loops.
+# -fpeel-loops. Each copy stores two coordinates; the copies may share the
+# matrix loads and their products.
 set(function corners)
 set(aarch64 -target aarch64-none-elf)
-set(mips_float_multiply "\tmul[.]s\t")
-set(aarch64_float_multiply "\tfmul ")
+set(mips_halfword_store "\tsh\t")
+set(aarch64_halfword_store "\tstrh ")
 foreach(target mips aarch64)
     compile(${target}-corners-O3 -O3 ${${target}})
-    expect_count(${target}-corners-O3 "${${target}_float_multiply}" 24)
+    expect_count(${target}-corners-O3 "${${target}_halfword_store}" 8)
     foreach(mode "O3;-fno-peel-loops" "O2")
         string(REPLACE ";" "" label "${target}-corners-${mode}")
         compile(${label} -${mode} ${${target}})
-        expect_count(${label} "${${target}_float_multiply}" 6)
+        expect_count(${label} "${${target}_halfword_store}" 2)
     endforeach()
 endforeach()
 

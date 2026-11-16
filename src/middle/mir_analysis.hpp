@@ -97,9 +97,16 @@ struct MemoryAddress {
     friend bool operator==(const MemoryAddress&, const MemoryAddress&) = default;
 };
 
+// `type_classes` holds, one bit each, the classes of the effective types
+// that the access's lvalue may access under the effective-type rules
+// (-fstrict-aliasing): each integer width, signed or unsigned; pointers;
+// and each floating format. An aggregate holds its members' classes, and a
+// union member access the union's. Zero is any type: byte and `may_alias`
+// types, and what holds one.
 struct MemoryAccess {
     MemoryAddress address;
     std::uint64_t size{};
+    std::uint16_t type_classes{};
     friend bool operator==(const MemoryAccess&, const MemoryAccess&) = default;
 };
 
@@ -111,6 +118,20 @@ struct MemoryAccess {
 // execution of a block.
 [[nodiscard]] bool may_alias(const MemoryAccess& left,
                              const MemoryAccess& right);
+// Whether a load may read a byte that an earlier store wrote: may_alias,
+// and, unless both name one slot or object or overlap at one pointer and
+// index, their type classes meet. A store may give raw storage a new
+// effective type, so the classes only tell a later load from an earlier
+// store apart, not a later store from an earlier access.
+[[nodiscard]] bool may_read_written(const MemoryAccess& store,
+                                    const MemoryAccess& load);
+// The type classes of a source lvalue of `type` whose address `address`
+// forms in `function`.
+[[nodiscard]] std::uint16_t lvalue_type_classes(const ManagedFunction& function,
+                                                const hir::Module& module,
+                                                const TargetInfo& target,
+                                                hir::TypeId type,
+                                                std::optional<ValueId> address);
 
 // What the ordinary, non-volatile loads and stores of a function access.
 // With the group's effects, a slot whose address only reaches calls that do
@@ -127,6 +148,10 @@ public:
     [[nodiscard]] bool may_alias(const MemoryAccess& left,
                                  const MemoryAccess& right) const {
         return mir::may_alias(left, right);
+    }
+    [[nodiscard]] bool may_read_written(const MemoryAccess& store,
+                                        const MemoryAccess& load) const {
+        return mir::may_read_written(store, load);
     }
     // Whether the slot's address may reach more than the loads and stores
     // that address it through address arithmetic.

@@ -790,6 +790,10 @@ std::span<const OptionDefinition> common_option_definitions() {
          OptionCategory::Optimization, true, OptionImplementation::Implemented,
          "what calls of group functions may write and which pointer arguments "
          "they keep, for memory forwarding and loop-invariant loads"},
+        {"f.strict-aliasing", {}, OptionValueKind::Boolean, false, {}, 0, 0,
+         OptionCategory::Optimization, true, OptionImplementation::Implemented,
+         "assume that a load does not read what a store of a type that the "
+         "effective-type rules keep apart wrote"},
         {"f.ipa-reference-addressable", {}, OptionValueKind::Boolean, false,
          {}, 0, 0, OptionCategory::Optimization, true,
          OptionImplementation::Implemented,
@@ -1271,6 +1275,7 @@ bool resolve_registered_options(
     options.ipa_pure_const =
         resolved_bool(options, "f.ipa-pure-const");
     options.ipa_modref = resolved_bool(options, "f.ipa-modref");
+    options.strict_aliasing = resolved_bool(options, "f.strict-aliasing");
     options.code_hoisting = resolved_bool(options, "f.code-hoisting");
     options.ipa_reference_addressable =
         resolved_bool(options, "f.ipa-reference-addressable");

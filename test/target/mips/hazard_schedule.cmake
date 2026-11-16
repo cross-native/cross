@@ -91,8 +91,10 @@ foreach(function count_products near_zero)
     endforeach()
 endforeach()
 
-compile_function(cross "${fix4300}" cross_z cross)
-compile_function(cross-off "${fix4300} ${off}" cross_z cross_off)
+# Without -fstrict-aliasing the products' loads stay after the store of
+# the other type, so only scheduling after allocation separates them.
+compile_function(cross "${fix4300} -fno-strict-aliasing" cross_z cross)
+compile_function(cross-off "${fix4300} ${off} -fno-strict-aliasing" cross_z cross_off)
 if(cross MATCHES "\tmul\\.s\t[^\n]*\n\tnop\n\tmul\\.s\t" OR
    NOT cross_off MATCHES "\tmul\\.s\t[^\n]*\n\tnop\n\tmul\\.s\t")
     message(FATAL_ERROR

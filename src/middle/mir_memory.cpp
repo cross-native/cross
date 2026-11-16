@@ -36,6 +36,93 @@ bool may_alias(const MemoryAccess& left, const MemoryAccess& right) {
            y_begin < x_begin + static_cast<__int128>(left.size);
 }
 
+bool may_read_written(const MemoryAccess& store, const MemoryAccess& load) {
+    if (!may_alias(store, load)) return false;
+    const auto& x = store.address;
+    const auto& y = load.address;
+    if (x.base != MemoryAddress::Base::Value && y.base != MemoryAddress::Base::Value) return true;
+    if (x.base == y.base && x.id == y.id && x.index == y.index && x.scale == y.scale) return true;
+    return store.type_classes == 0 || load.type_classes == 0 ||
+           (store.type_classes & load.type_classes) != 0;
+}
+
+namespace {
+
+// The classes of the effective types that an lvalue of type `id` may
+// access, as MemoryAccess::type_classes holds them.
+std::uint16_t type_classes(const hir::Module& module, const TargetInfo& target, hir::TypeId id) {
+    const auto& type = module.type(id);
+    if (type.may_alias) return 0;
+    switch (type.kind) {
+    case hir::Type::Kind::Pointer: return 1U << 0U;
+    case hir::Type::Kind::Vector:
+    case hir::Type::Kind::Array:
+        return type.element ? type_classes(module, target, *type.element) : 0;
+    case hir::Type::Kind::Record: {
+        if (!type.record) return 0;
+        std::uint16_t classes = 0;
+        for (const auto& member : module.record(*type.record).members) {
+            const auto held = type_classes(module, target, member.type);
+            if (held == 0) return 0;
+            classes |= held;
+        }
+        return classes;
+    }
+    case hir::Type::Kind::Builtin: break;
+    default: return 0;
+    }
+    const auto size = hir::natural_size(module, id, target).value_or(0);
+    switch (type.builtin) {
+    case BuiltinType::Bool: return 1U << 1U;
+    case BuiltinType::I16:
+    case BuiltinType::U16: return 1U << 2U;
+    case BuiltinType::I32:
+    case BuiltinType::U32: return 1U << 3U;
+    case BuiltinType::I64:
+    case BuiltinType::U64: return 1U << 4U;
+    case BuiltinType::I128:
+    case BuiltinType::U128: return 1U << 5U;
+    case BuiltinType::Iptr:
+    case BuiltinType::Uptr: return size == 8 ? 1U << 4U : size == 4 ? 1U << 3U : 0;
+    case BuiltinType::F32: return 1U << 6U;
+    case BuiltinType::F64: return 1U << 7U;
+    case BuiltinType::F80: return 1U << 8U;
+    case BuiltinType::F128: return 1U << 9U;
+    case BuiltinType::Fptr: return size == 8 ? 1U << 7U : size == 4 ? 1U << 6U : 0;
+    default: return 0;
+    }
+}
+
+} // namespace
+
+std::uint16_t lvalue_type_classes(const ManagedFunction& function, const hir::Module& module,
+                                  const TargetInfo& target, hir::TypeId type,
+                                  std::optional<ValueId> address) {
+    auto classes = type_classes(module, target, type);
+    // An access through a member of a union, as the address forms it, may
+    // read what any member stored; one through a `may_alias` type, any type.
+    for (auto at = address; at && classes != 0;) {
+        const auto& value = function.values[at->value];
+        const auto& pointer = module.type(value.type);
+        if (pointer.kind == hir::Type::Kind::Pointer && pointer.pointee) {
+            const auto& pointee = module.type(*pointer.pointee);
+            if (pointee.may_alias) return 0;
+            if (pointee.kind == hir::Type::Kind::Record && pointee.record &&
+                module.record(*pointee.record).is_union) {
+                const auto members = type_classes(module, target, *pointer.pointee);
+                classes = members == 0 ? 0 : classes | members;
+            }
+        }
+        at.reset();
+        if ((value.kind == ValueKind::IndexedAddress ||
+             (value.kind == ValueKind::Cast && value.cast == CastOperation::Reinterpret)) &&
+            !value.operands.empty()) {
+            at = value.operands[0];
+        }
+    }
+    return classes;
+}
+
 namespace {
 
 void set(std::vector<bool>& bits, std::size_t index) {
@@ -438,28 +525,32 @@ bool AccessAnalysis::call_may_write(const ManagedValue& call,
 std::optional<MemoryAccess> AccessAnalysis::access(
     const ManagedValue& value) const {
     if (value.is_volatile_access) return std::nullopt;
+    const auto classed = [&](std::optional<MemoryAccess> access) {
+        if (access) access->type_classes = value.type_classes;
+        return access;
+    };
     switch (value.kind) {
     case ValueKind::Load:
     case ValueKind::Store: {
         const auto& slot = function_.slots[value.slot->value];
         if (slot.is_volatile || slot.physical_location) return std::nullopt;
-        return sized({MemoryAddress::Base::Slot, slot.id.value, std::nullopt,
-                      0, 0},
-                     slot.type);
+        return classed(sized({MemoryAddress::Base::Slot, slot.id.value, std::nullopt,
+                              0, 0},
+                             slot.type));
     }
     case ValueKind::GlobalLoad:
     case ValueKind::GlobalStore: {
         const auto& object = module_.object(*value.object);
         if (!distinct(object)) return std::nullopt;
-        return sized({MemoryAddress::Base::Object, object.id.value,
-                      std::nullopt, 0, 0},
-                     object.type);
+        return classed(sized({MemoryAddress::Base::Object, object.id.value,
+                              std::nullopt, 0, 0},
+                             object.type));
     }
     case ValueKind::PointerLoad:
-        return sized(decompose(value.operands[0]), value.type);
+        return classed(sized(decompose(value.operands[0]), value.type));
     case ValueKind::PointerStore:
-        return sized(decompose(value.operands[0]),
-                     function_.values[value.operands[1].value].type);
+        return classed(sized(decompose(value.operands[0]),
+                             function_.values[value.operands[1].value].type));
     case ValueKind::IndexedLoad: {
         auto address = decompose(value.operands[0]);
         if (!displace(address, value.operands[1],
@@ -471,7 +562,7 @@ std::optional<MemoryAccess> AccessAnalysis::access(
                                   .type)};
             address.incoming = decompose(value.operands[0]).incoming;
         }
-        return sized(address, value.type);
+        return classed(sized(address, value.type));
     }
     default: return std::nullopt;
     }
@@ -630,12 +721,27 @@ std::vector<BlockId> reverse_postorder(const ManagedFunction& function) {
     return order;
 }
 
-// A location's contents known equal to an SSA value.
+// A location's contents known equal to an SSA value. A `typed` entry
+// outlived a store that may write its bytes only by type class: loads of
+// its classes still read the value, but the bytes may differ.
 struct Available {
     Access access;
     ValueId value;
+    bool typed{};
     friend bool operator==(const Available&, const Available&) = default;
 };
+
+bool same_bytes(const Access& left, const Access& right) {
+    return left.address == right.address && left.size == right.size;
+}
+
+// Whether a load of `access` reads an entry's value: the same bytes, and
+// for a typed entry, only types of its classes.
+bool serves(const Available& entry, const Access& access) {
+    return same_bytes(entry.access, access) &&
+           (!entry.typed || (access.type_classes != 0 &&
+                             (access.type_classes & ~entry.access.type_classes) == 0));
+}
 using MemoryState = std::vector<Available>;
 
 constexpr std::size_t maximum_available = 64;
@@ -746,9 +852,14 @@ bool sink_stores(ManagedFunction& function, const hir::Module& hir_module,
                  lifetimes.end()) ||
             std::any_of(accesses.begin(), accesses.end(),
                         [&](const LoopAccess& other) {
+                            // A load runs after the store in the loop's
+                            // order, the store's own pass or a later one.
                             return other.value != store.value &&
-                                   analysis.may_alias(other.access,
-                                                      store.access);
+                                   (load_kind(function.values[other.value.value].kind)
+                                        ? analysis.may_read_written(store.access,
+                                                                    other.access)
+                                        : analysis.may_alias(other.access,
+                                                             store.access));
                         }) ||
             !std::all_of(exits.begin(), exits.end(), [&](const auto& exit) {
                 return dominators.dominates(store.block, exit.first);
@@ -879,13 +990,13 @@ bool forward_memory_values(ManagedFunction& function,
             if (load_kind(value.kind) && access) {
                 const auto found = std::find_if(
                     state.begin(), state.end(), [&](const Available& entry) {
-                        return entry.access == *access &&
+                        return serves(entry, *access) &&
                                function.values[entry.value.value].type == value.type;
                     });
                 const auto bits = reinterpretable_bits(hir_module, value.type);
                 const auto view = !bits ? state.end() : std::find_if(
                     state.begin(), state.end(), [&](const Available& entry) {
-                        return entry.access == *access &&
+                        return serves(entry, *access) &&
                                reinterpretable_bits(
                                    hir_module,
                                    function.values[entry.value.value].type) == bits;
@@ -917,14 +1028,19 @@ bool forward_memory_values(ManagedFunction& function,
                 // A store of what its location already holds changes nothing.
                 if (rewrite &&
                     std::any_of(state.begin(), state.end(), [&](const Available& entry) {
-                        return entry.access == *access &&
+                        return same_bytes(entry.access, *access) && !entry.typed &&
                                replacements.resolve(entry.value) == replacements.resolve(stored);
                     })) {
                     removed.insert(id.value);
                 }
+                // A later load of an entry's bytes would read the store.
                 std::erase_if(state, [&](const Available& entry) {
-                    return analysis.may_alias(entry.access, *access);
+                    return analysis.may_read_written(*access, entry.access);
                 });
+                // The others it may overwrite stay for loads of their classes.
+                for (auto& entry : state) {
+                    entry.typed = entry.typed || analysis.may_alias(*access, entry.access);
+                }
                 state.push_back({*access, stored});
             } else if ((value.kind == ValueKind::LifetimeStart ||
                         value.kind == ValueKind::LifetimeEnd) && value.slot) {
@@ -990,16 +1106,25 @@ bool forward_memory_values(ManagedFunction& function,
             if (first) {
                 state = incoming;
                 first = false;
-            } else {
-                std::erase_if(state, [&](const Available& entry) {
-                    return std::find(incoming.begin(), incoming.end(), entry) ==
-                           incoming.end();
-                });
+                continue;
             }
+            const auto match = [&](const Available& entry) {
+                return std::find_if(incoming.begin(), incoming.end(), [&](const Available& other) {
+                    return other.access == entry.access && other.value == entry.value;
+                });
+            };
+            for (auto& entry : state) {
+                if (const auto found = match(entry); found != incoming.end()) {
+                    entry.typed = entry.typed || found->typed;
+                }
+            }
+            std::erase_if(state, [&](const Available& entry) {
+                return match(entry) == incoming.end();
+            });
         }
         for (const auto& phi : joined[id.value]) {
             std::erase_if(state, [&](const Available& entry) {
-                return entry.access == phi.access;
+                return same_bytes(entry.access, phi.access);
             });
             state.push_back(phi);
         }
@@ -1026,7 +1151,9 @@ bool forward_memory_values(ManagedFunction& function,
     for (const auto& value : function.values) {
         const auto& access = accesses[value.id.value];
         if (load_kind(value.kind) && access &&
-            std::find(read.begin(), read.end(), *access) == read.end()) {
+            std::none_of(read.begin(), read.end(), [&](const Access& other) {
+                return same_bytes(other, *access);
+            })) {
             read.push_back(*access);
         }
     }
@@ -1046,11 +1173,12 @@ bool forward_memory_values(ManagedFunction& function,
             const auto candidates = *exits[block.predecessors.front().value];
             for (const auto& candidate : candidates) {
                 const auto type = function.values[candidate.value.value].type;
-                if (std::find(read.begin(), read.end(), candidate.access) ==
-                        read.end() ||
+                if (std::none_of(read.begin(), read.end(), [&](const Access& other) {
+                        return same_bytes(other, candidate.access);
+                    }) ||
                     std::any_of(joined[id.value].begin(), joined[id.value].end(),
                                 [&](const Available& phi) {
-                                    return phi.access == candidate.access;
+                                    return same_bytes(phi.access, candidate.access);
                                 })) {
                     continue;
                 }
@@ -1060,11 +1188,13 @@ bool forward_memory_values(ManagedFunction& function,
                 phi.location = block.location;
                 bool everywhere = true;
                 bool differs = false;
+                bool typed = false;
                 for (const auto predecessor : block.predecessors) {
                     const auto& state = *exits[predecessor.value];
+                    // The phi serves loads of the candidate's classes.
                     const auto found = std::find_if(
                         state.begin(), state.end(), [&](const Available& entry) {
-                            return entry.access == candidate.access &&
+                            return serves(entry, candidate.access) &&
                                    function.values[entry.value.value].type == type;
                         });
                     if (found == state.end()) {
@@ -1072,6 +1202,7 @@ bool forward_memory_values(ManagedFunction& function,
                         break;
                     }
                     differs = differs || found->value != candidate.value;
+                    typed = typed || found->typed;
                     phi.incoming.push_back({predecessor, found->value});
                 }
                 if (!everywhere || !differs) continue;
@@ -1080,7 +1211,7 @@ bool forward_memory_values(ManagedFunction& function,
                 function.values.push_back(std::move(phi));
                 auto& values = function.blocks[id.value].values;
                 values.insert(values.begin(), phi_id);
-                joined[id.value].push_back({candidate.access, phi_id});
+                joined[id.value].push_back({candidate.access, phi_id, typed});
                 added = true;
             }
         }
@@ -1291,7 +1422,7 @@ std::unordered_map<std::uint32_t, LoadPlacement> invariant_loop_loads(
              std::find(lifetimes.begin(), lifetimes.end(), access.address.id) !=
                  lifetimes.end()) ||
             std::any_of(written.begin(), written.end(), [&](const Access& store) {
-                return analysis.may_alias(store, access);
+                return analysis.may_read_written(store, access);
             }) ||
             std::any_of(calls.begin(), calls.end(), [&](ValueId call) {
                 return analysis.call_may_write(function.values[call.value], access);

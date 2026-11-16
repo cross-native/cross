@@ -178,9 +178,13 @@ $::static_assert($::offsetof(struct enemy, y) == 8, "promoted member offset");
 ```
 
 `[[may_alias]]` exempts a type from the effective-type aliasing rules, which
-otherwise follow C (any object may be accessed through `u8` or `i8`). Write it
-after a typedef's name, after a record's tag in its definition
-(`struct bits [[may_alias]] { ... }`), or as a qualifier, as in
+otherwise follow C: any object may be accessed through `u8` or `i8`, and a
+union reinterprets a member that another member stored only when read
+through the union. Optimization relies on these rules at `-O2`, `-O3`, `-Os`,
+and `-Oz`; `-fno-strict-aliasing` turns that off
+([invoke.md](invoke.md#optimization)).
+Write the attribute after a typedef's name, after a record's tag in its
+definition (`struct bits [[may_alias]] { ... }`), or as a qualifier, as in
 `u32 [[may_alias]] *`. An explicit cast converts between unrelated pointer
 types:
 

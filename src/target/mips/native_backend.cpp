@@ -557,9 +557,10 @@ bool condition_reaches_branch_late(const Subtarget& subtarget,
 // (`faultless`) keeps no order with traps. A store follows the previous
 // store, every earlier load whose bytes it may overlap, and the previous
 // operation that may trap; a load follows the last store whose bytes it may
-// overlap, and an operation that may trap follows the last store. Accesses
-// overlap unless their MIR access facts keep them apart; other operations
-// move past stores.
+// read, and an operation that may trap follows the last store. Accesses
+// overlap unless their MIR access facts keep them apart, and a load reads
+// a store's bytes unless those facts or their type classes do
+// (mir::may_read_written); other operations move past stores.
 class AccessOrder {
 public:
     using Faultless = std::function<bool(const machine::Instruction&)>;
@@ -588,7 +589,7 @@ public:
         } else if (current.may_load) {
             const auto last = std::find_if(
                 stores_.rbegin(), stores_.rend(),
-                [&](std::size_t earlier) { return overlap(earlier, index); });
+                [&](std::size_t earlier) { return reads(earlier, index); });
             if (last != stores_.rend()) follows(*last);
             loads_.push_back(index);
         } else if (trapping && !stores_.empty()) {
@@ -608,6 +609,13 @@ private:
         const auto& first = region_[left].memory;
         const auto& second = region_[right].memory;
         return !first || !second || mir::may_alias(*first, *second);
+    }
+
+    // Whether the load at `load` may read what the store at `store` wrote.
+    bool reads(std::size_t store, std::size_t load) const {
+        const auto& first = region_[store].memory;
+        const auto& second = region_[load].memory;
+        return !first || !second || mir::may_read_written(*first, *second);
     }
 
     std::span<const machine::Instruction> region_;

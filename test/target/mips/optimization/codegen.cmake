@@ -1539,11 +1539,15 @@ endif()
 # A speed goal's load-latency schedule moves arithmetic past a store, and a
 # load of another object too, while a load through a pointer that may
 # address the stored bytes keeps its place after the store; size goals and
-# -fno-schedule-insns keep the store a scheduling barrier.
+# -fno-schedule-insns keep the store a scheduling barrier. Without
+# -fstrict-aliasing a u16 and a u32 pointer may address the same bytes;
+# with it, the load of the other type moves before the store.
+compile_variant(no_strict_aliasing -fno-strict-aliasing)
 function_body("${OUTPUT}.enabled.s" release_slot latency_release)
 function_body("${OUTPUT}.no_schedule.s" release_slot latency_release_plain)
 function_body("${OUTPUT}.size.s" release_slot latency_release_size)
-function_body("${OUTPUT}.enabled.s" release_slot_shared latency_release_shared)
+function_body("${OUTPUT}.no_strict_aliasing.s" release_slot_shared latency_release_shared)
+function_body("${OUTPUT}.enabled.s" release_slot_shared latency_release_typed)
 foreach(variant latency_release latency_release_plain latency_release_size)
     string(FIND "${${variant}}" "\tsw\t" ${variant}_store)
     string(REGEX MATCH "\taddiu\t[^\n]*,-1\n" ${variant}_decrement "${${variant}}")
@@ -1557,13 +1561,15 @@ if(latency_release_store EQUAL -1 OR latency_release_decrement STREQUAL "" OR
        "\tlhu\t[^\n]*\n(\t[^\n]*\n)*\tlhu\t[^\n]*\n(\t[^\n]*\n)*\tsw\t" OR
    NOT latency_release_plain MATCHES "\tsw\t[^\n]*\n(\t[^\n]*\n)*\tlhu\t" OR
    NOT latency_release_size MATCHES "\tsw\t[^\n]*\n(\t[^\n]*\n)*\tlhu\t" OR
-   NOT latency_release_shared MATCHES "\tsw\t[^\n]*\n(\t[^\n]*\n)*\tlhu\t")
+   NOT latency_release_shared MATCHES "\tsw\t[^\n]*\n(\t[^\n]*\n)*\tlhu\t" OR
+   latency_release_typed MATCHES "\tsw\t[^\n]*\n(\t[^\n]*\n)*\tlhu\t")
     message(FATAL_ERROR
         "the speed schedule did not move arithmetic and a disjoint load past "
         "a store, moved a load that may overlap it, or a size goal or "
         "-fno-schedule-insns moved them\n"
         "O2:\n${latency_release}\nno schedule:\n${latency_release_plain}\n"
-        "Oz:\n${latency_release_size}\nshared:\n${latency_release_shared}")
+        "Oz:\n${latency_release_size}\nshared:\n${latency_release_shared}\n"
+        "typed:\n${latency_release_typed}")
 endif()
 # Size goals rotate a loop whose first test folds; -Os spends its growth
 # on a pointer for the table, -fsize-loop-growth=0 does not.

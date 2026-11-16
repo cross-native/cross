@@ -1271,9 +1271,14 @@ an aggregate containing such a type, or an `i8` or `u8` type. The byte types
 may inspect or modify any object representation. A type in a declared byte
 order is compatible with the same type in any other order for these rules.
 
-Reading a non-active union member is a defined representation reinterpretation
-when the bytes form a valid value of that member and its alignment is
-satisfied. Otherwise the behavior is undefined. User code may instead copy
+Reading a non-active union member through the union, in a member access such
+as `u.m` or `p->m` whose operand designates the union, is a defined
+representation reinterpretation when the bytes form a valid value of that
+member and its alignment is satisfied; otherwise the read has undefined
+behavior. Any other access to a union's bytes, such as one through a pointer
+to a member, must use a type that the rules above allow for one of the
+union's members: a store makes that member active, and a read must use a
+type that they allow for the active member. User code may instead copy
 object-representation bytes through `u8` arrays; no library routine has special
 effective-type status merely because it is named `memcpy` or similarly.
 

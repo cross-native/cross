@@ -727,10 +727,50 @@ bool integer_distance_checks() {
     return ok;
 }
 
+// A load reads an earlier store's bytes unless their addresses or, apart
+// from two named objects or one pointer and index, their type classes keep
+// them apart.
+bool type_class_checks() {
+    using namespace cross::mir;
+    using Base = MemoryAddress::Base;
+    constexpr std::uint16_t i32_class = 1U << 3U;
+    constexpr std::uint16_t f32_class = 1U << 6U;
+    const auto at = [](Base base, std::uint32_t id, std::int64_t offset, std::uint16_t classes,
+                       std::optional<ValueId> index = std::nullopt) {
+        MemoryAccess access{{base, id, index, index ? 4U : 0U, offset}, 4, classes};
+        access.address.escaped = base == Base::Slot;
+        return access;
+    };
+    bool ok = true;
+    ok &= expect(!may_read_written(at(Base::Value, 1, 0, f32_class), at(Base::Value, 2, 0, i32_class)),
+                 "pointers of disjoint classes should not alias");
+    ok &= expect(may_read_written(at(Base::Value, 1, 0, f32_class | i32_class),
+                                  at(Base::Value, 2, 0, i32_class)),
+                 "class sets that meet should alias");
+    ok &= expect(may_read_written(at(Base::Value, 1, 0, 0), at(Base::Value, 2, 0, i32_class)) &&
+                     may_read_written(at(Base::Value, 1, 0, f32_class), at(Base::Value, 2, 0, 0)),
+                 "an access of any type should alias");
+    ok &= expect(may_read_written(at(Base::Value, 1, 0, f32_class), at(Base::Value, 1, 0, i32_class)),
+                 "overlapping bytes at one pointer should alias whatever their classes");
+    ok &= expect(!may_read_written(at(Base::Value, 1, 0, f32_class, ValueId{5}),
+                                   at(Base::Value, 1, 0, i32_class)),
+                 "classes should tell apart one pointer's accesses at different indexes");
+    ok &= expect(!may_read_written(at(Base::Value, 1, 0, f32_class), at(Base::Value, 1, 4, f32_class)),
+                 "disjoint bytes at one pointer should not alias");
+    ok &= expect(may_read_written(at(Base::Slot, 3, 0, f32_class), at(Base::Slot, 3, 0, i32_class)),
+                 "a slot's accesses should alias whatever their classes");
+    ok &= expect(!may_read_written(at(Base::Slot, 3, 0, f32_class), at(Base::Value, 1, 0, i32_class)),
+                 "an escaped slot and a pointer of disjoint classes should not alias");
+    ok &= expect(may_read_written(at(Base::Slot, 3, 0, i32_class), at(Base::Value, 1, 0, i32_class)),
+                 "an escaped slot and a pointer of one class should alias");
+    return ok;
+}
+
 int main() {
     using namespace cross::mir;
     bool ok = local_pointer_analysis_checks();
     ok &= integer_distance_checks();
+    ok &= type_class_checks();
     auto function = loop_function();
 
     UseLists uses(function);

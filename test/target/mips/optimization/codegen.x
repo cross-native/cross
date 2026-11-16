@@ -1266,7 +1266,8 @@ global u32 release_slot(in u32 pick, in u32 live) {
 }
 
 // Through pointers that may address the same bytes, the second load keeps
-// its place after the store.
+// its place after the store: without -fstrict-aliasing, a u16 and a u32
+// pointer may.
 global u32 release_slot_shared(in u16 *cells, in u32 *bits, in u32 pick,
                                in u32 live) {
     const u32 slot = (u32)cells[pick & 127u32];

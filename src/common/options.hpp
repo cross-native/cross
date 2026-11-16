@@ -289,6 +289,7 @@ struct CompilerOptions {
     bool ipa_ra{};
     bool ipa_pure_const{};
     bool ipa_modref{};
+    bool strict_aliasing{};
     bool code_hoisting{};
     bool ipa_reference_addressable{};
     bool private_abi{};

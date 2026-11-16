@@ -2269,6 +2269,7 @@ private:
         }
         const auto value = add_effectful(ValueKind::Load, binding.type, location);
         current_.values[value.value].slot = binding.slot;
+        current_.values[value.value].type_classes = lvalue_classes(binding.type);
         current_.values[value.value].is_volatile_access =
             current_.slots[binding.slot.value].is_volatile;
         return value;
@@ -2290,6 +2291,7 @@ private:
                                          *hir_.builtin(BuiltinType::Void), location);
         auto& store = current_.values[value.value];
         store.slot = binding.slot;
+        store.type_classes = lvalue_classes(binding.type);
         store.is_volatile_access =
             current_.slots[binding.slot.value].is_volatile;
         store.operands.push_back(source);
@@ -2311,6 +2313,7 @@ private:
         const auto value = add_effectful(ValueKind::GlobalLoad, object.type, location);
         auto& load = current_.values[value.value];
         load.object = object.id;
+        load.type_classes = lvalue_classes(object.type);
         load.is_volatile_access = hir_.type(object.type).is_volatile;
         return value;
     }
@@ -2333,6 +2336,7 @@ private:
                                          *hir_.builtin(BuiltinType::Void), location);
         auto& store = current_.values[value.value];
         store.object = object.id;
+        store.type_classes = lvalue_classes(object.type);
         store.is_volatile_access = hir_.type(object.type).is_volatile;
         store.operands.push_back(source);
         return value;
@@ -2369,6 +2373,7 @@ private:
                                          location);
         auto& load = current_.values[value.value];
         load.operands = {base, index};
+        load.type_classes = lvalue_classes(*pointer.pointee, base);
         load.is_volatile_access = hir_.type(*pointer.pointee).is_volatile;
         return value;
     }
@@ -2411,6 +2416,7 @@ private:
                                          location);
         auto& load = current_.values[value.value];
         load.operands = {address};
+        load.type_classes = lvalue_classes(*pointer.pointee, address);
         load.is_volatile_access = hir_.type(*pointer.pointee).is_volatile;
         load.memory_alignment = pointee_alignment(*pointer.pointee, alignment);
         return value;
@@ -2441,9 +2447,18 @@ private:
                                          *hir_.builtin(BuiltinType::Void), location);
         auto& store = current_.values[value.value];
         store.operands = {address, source};
+        store.type_classes = lvalue_classes(*pointer.pointee, address);
         store.is_volatile_access = hir_.type(*pointer.pointee).is_volatile;
         store.memory_alignment = pointee_alignment(*pointer.pointee, alignment);
         return value;
+    }
+
+    // The type classes of a source access of `type` through `address`;
+    // zero, any type, without -fstrict-aliasing.
+    std::uint16_t lvalue_classes(hir::TypeId type, std::optional<ValueId> address = std::nullopt) const {
+        return options_.strict_aliasing
+                   ? mir::lvalue_type_classes(current_, hir_, target_, type, address)
+                   : 0;
     }
 
     // An atomic access needs the natural alignment a lowered typedef gives up.
@@ -2532,6 +2547,8 @@ private:
             mir::ManagedValue::BitFieldRegion{
                 designator.bit_field->width,
                 designator.bit_field->offset};
+        // A carrier holds other members' bits: it may access any type.
+        current_.values[storage->value].type_classes = 0;
         return LoadedBitField{
             extract_bit_field(*storage, designator.type,
                               *designator.bit_field, location),
@@ -2577,6 +2594,7 @@ private:
                                         designator.alignment);
                 if (previous) {
                     current_.values[previous->value].partial_update_read = true;
+                    current_.values[previous->value].type_classes = 0;
                 }
             }
             if (!previous) return std::nullopt;
@@ -2599,6 +2617,7 @@ private:
         }
         current_.values[stored->value].bit_field_region =
             mir::ManagedValue::BitFieldRegion{field.width, field.offset};
+        current_.values[stored->value].type_classes = 0;
         return extract_bit_field(source_bits, designator.type,
                                  BitFieldAccess{field.width, 0}, location);
     }
@@ -2913,8 +2932,13 @@ private:
                     integer_binary(BinaryOperation::BitAnd, value_type, cast(*from, value_type, location), mask, location),
                     integer_binary(BinaryOperation::BitAnd, value_type, cast(*old, value_type, location), keep, location),
                     location);
-                if (!store_pointer(to, cast(merged, store_type, location), location, target_alignment))
+                const auto stored = store_pointer(to, cast(merged, store_type, location), location, target_alignment);
+                if (!stored) {
                     failed_ = true;
+                    return;
+                }
+                // Like a bit-field's carrier, the unit may access any type.
+                for (const auto access : {*from, *old, *stored}) current_.values[access.value].type_classes = 0;
                 return;
             }
             if (!source_volatile && !object_volatile) {
@@ -3375,6 +3399,7 @@ private:
             item.expression->location);
         auto& store = current_.values[operation.value];
         store.operands = {destination.address, value};
+        store.type_classes = lvalue_classes(destination.type, destination.address);
         store.is_volatile_access = hir_.type(destination.type).is_volatile;
         store.memory_alignment = item.alignment;
     }
@@ -10151,7 +10176,7 @@ std::size_t inline_cost(const ManagedFunction& function, const hir::Module& hir_
                        value.kind != ValueKind::LifetimeEnd) {
                 if (access) {
                     std::erase_if(available, [&](const MemoryAccess& earlier) {
-                        return may_alias(earlier, *access);
+                        return may_read_written(*access, earlier);
                     });
                     available.push_back(*access);
                 } else {

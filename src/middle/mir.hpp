@@ -300,6 +300,10 @@ struct ManagedValue {
     // Proven minimum alignment for pointer-based memory operations. Zero
     // means the pointee type's natural alignment.
     unsigned memory_alignment{};
+    // The type classes of a load's or store's source lvalue under
+    // -fstrict-aliasing (MemoryAccess::type_classes); zero, any type, for
+    // accesses that passes add.
+    std::uint16_t type_classes{};
     std::optional<EffectId> effect_input;
     std::optional<EffectId> effect_output;
     InstructionFormId instruction_form;

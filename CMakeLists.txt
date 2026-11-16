@@ -7717,6 +7717,70 @@ if(BUILD_TESTING)
         set_tests_properties(cross_runtime_load_motion_aarch64_${motion_level} PROPERTIES
             LABELS "check.runtime;arch.aarch64;backend.native;middle;feature.optimization;feature.memory;endian.little;opt.${motion_level}")
     endforeach()
+    # Loads that -fstrict-aliasing lets read past a store of another type,
+    # and loads that byte, may_alias, record, union, and signedness cases
+    # keep, run with the pointers of the latter aliased.
+    foreach(aliasing_mode O2 O3 Os O2-no-strict-aliasing)
+        string(REGEX MATCH "^O[0-9s]" aliasing_level "${aliasing_mode}")
+        set(aliasing_flags "-${aliasing_level}")
+        if(aliasing_mode MATCHES "-no-")
+            set(aliasing_flags "${aliasing_flags};-fno-strict-aliasing")
+        endif()
+        add_test(NAME cross_runtime_strict_aliasing_${aliasing_mode}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/strict_aliasing.x
+                -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-strict-aliasing-${aliasing_mode}
+                -DENTRY=test_entry -DEXPECTED=0 "-DCC_FLAGS=${aliasing_flags};-fno-eval-calls"
+                -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+        set_tests_properties(cross_runtime_strict_aliasing_${aliasing_mode} PROPERTIES
+            LABELS "check.runtime;arch.x86_64;backend.native;middle;feature.optimization;feature.memory;opt.${aliasing_level}")
+        if(aliasing_mode STREQUAL "Os")
+            continue()
+        endif()
+        add_test(NAME cross_runtime_strict_aliasing_mips_${aliasing_mode}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/strict_aliasing.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-strict-aliasing-mips-${aliasing_mode}
+                -DEXPECTED=P "-DCC_FLAGS=${aliasing_flags};-fno-eval-calls"
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_runtime_strict_aliasing_mips_${aliasing_mode} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;middle;feature.optimization;feature.memory;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${aliasing_level}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        if(aliasing_mode MATCHES "-no-")
+            continue()
+        endif()
+        foreach(aliasing_endian big little)
+            set(name cross_runtime_strict_aliasing_mips_n64_${aliasing_endian}_${aliasing_mode})
+            add_test(NAME ${name}
+                COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc>
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/strict_aliasing.x
+                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_n64_entry_start.s
+                    -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-strict-aliasing-mips-n64-${aliasing_endian}-${aliasing_mode}
+                    -DN64_ENDIAN=${aliasing_endian}
+                    "-DEXTRA_FLAGS=-${aliasing_level} -fno-eval-calls"
+                    -P "${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake")
+            set_tests_properties(${name} PROPERTIES
+                LABELS "check.runtime;arch.mips;backend.native;middle;feature.optimization;feature.memory;feature.floating;isa.mips64;profile.n64;endian.${aliasing_endian};opt.${aliasing_level}"
+                SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        endforeach()
+        add_test(NAME cross_runtime_strict_aliasing_aarch64_${aliasing_mode}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DAS=$<TARGET_FILE:cross_as>
+                -DLD=$<TARGET_FILE:cross_ld>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/strict_aliasing.x
+                -DOPT_LEVEL=-${aliasing_level} "-DFLAGS=-fno-eval-calls -mstrict-align"
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-strict-aliasing-aarch64-${aliasing_mode}
+                -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+        set_tests_properties(cross_runtime_strict_aliasing_aarch64_${aliasing_mode} PROPERTIES
+            LABELS "check.runtime;arch.aarch64;backend.native;middle;feature.optimization;feature.memory;endian.little;opt.${aliasing_level}")
+    endforeach()
     # Calls write only what their callees may write (-fipa-modref).
     foreach(effects_mode O1 O2 O3 Os O2-no-ipa-modref)
         string(REGEX MATCH "^O[0-9s]" effects_level "${effects_mode}")
@@ -7928,6 +7992,15 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/middle/load_motion_codegen.cmake")
     set_tests_properties(cross_load_motion_codegen PROPERTIES
         LABELS "check.compile;arch.x86_64;arch.mips;arch.aarch64;middle;backend.native;feature.optimization;feature.memory;feature.floating;isa.vr4300;profile.n64;opt.O2;opt.Os")
+    add_test(NAME cross_strict_aliasing_codegen
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/strict_aliasing.x
+                -DMODEL=${CMAKE_SOURCE_DIR}/test/middle/strict_aliasing.xm
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/strict-aliasing-codegen
+                -P "${CMAKE_SOURCE_DIR}/test/middle/strict_aliasing_codegen.cmake")
+    set_tests_properties(cross_strict_aliasing_codegen PROPERTIES
+        LABELS "check.compile;arch.x86_64;arch.mips;arch.aarch64;middle;backend.native;feature.optimization;feature.memory;feature.model;isa.vr4300;opt.O0;opt.O1;opt.O2;opt.O3;opt.Os;opt.Oz")
     add_test(NAME cross_store_motion_codegen
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>
