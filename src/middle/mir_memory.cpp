@@ -49,14 +49,50 @@ void summarize_body(const ManagedFunction& function, const hir::Module& hir_modu
                     const GroupEffects& group, FunctionEffects& effects) {
     const auto count = function.values.size();
     // The argument position or own slot each pointer derives from by
-    // address arithmetic and pointer reinterpretation.
+    // address arithmetic, pointer reinterpretation, and merges.
     std::vector<std::optional<std::uint32_t>> argument(count);
     std::vector<bool> own(count);
+    const auto arithmetic = [&](const ManagedValue& value) {
+        return (value.kind == ValueKind::IndexedAddress ||
+                (value.kind == ValueKind::Cast &&
+                 value.cast == CastOperation::Reinterpret &&
+                 hir_module.type(value.type).kind == hir::Type::Kind::Pointer)) &&
+               !value.operands.empty();
+    };
     for (bool changed = true; changed;) {
         changed = false;
         for (const auto& value : function.values) {
             const auto id = value.id.value;
             if (argument[id] || own[id]) continue;
+            if (value.kind == ValueKind::Phi) {
+                // A merge whose incoming pointers all derive from one
+                // argument, or all from own slots, does too; an incoming
+                // pointer formed from the merge itself, as an induction's
+                // step is, agrees with it.
+                std::optional<std::uint32_t> from;
+                bool owned = false;
+                bool other = false;
+                for (const auto& incoming : value.incoming) {
+                    auto root = incoming.value.value;
+                    while (root != id && arithmetic(function.values[root])) {
+                        root = function.values[root].operands[0].value;
+                    }
+                    if (root == id) continue;
+                    if (argument[root] && (!from || *from == *argument[root]) && !owned) {
+                        from = argument[root];
+                    } else if (own[root] && !from) {
+                        owned = true;
+                    } else {
+                        other = true;
+                    }
+                }
+                if (!other) {
+                    argument[id] = from;
+                    own[id] = owned;
+                }
+                changed = changed || argument[id] || own[id];
+                continue;
+            }
             // An owned incoming record's address points into the caller's
             // argument as well.
             if (value.kind == ValueKind::Parameter && !value.parameter_memory &&
@@ -65,11 +101,7 @@ void summarize_body(const ManagedFunction& function, const hir::Module& hir_modu
                 argument[id] = value.parameter_index;
             } else if (value.kind == ValueKind::SlotAddress) {
                 own[id] = true;
-            } else if ((value.kind == ValueKind::IndexedAddress ||
-                        (value.kind == ValueKind::Cast &&
-                         value.cast == CastOperation::Reinterpret &&
-                         hir_module.type(value.type).kind == hir::Type::Kind::Pointer)) &&
-                       !value.operands.empty()) {
+            } else if (arithmetic(value)) {
                 argument[id] = argument[value.operands[0].value];
                 own[id] = own[value.operands[0].value];
             }
@@ -158,6 +190,13 @@ void summarize_body(const ManagedFunction& function, const hir::Module& hir_modu
                 if (value.cast != CastOperation::Reinterpret ||
                     hir_module.type(value.type).kind != hir::Type::Kind::Pointer) {
                     keep(value.operands[0]);
+                }
+                break;
+            case ValueKind::Phi:
+                // A merge that derives from one argument or from own slots
+                // passes the pointer on; its uses keep it.
+                if (!argument[id.value] && !own[id.value]) {
+                    for (const auto& incoming : value.incoming) keep(incoming.value);
                 }
                 break;
             case ValueKind::Binary:

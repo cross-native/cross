@@ -3822,6 +3822,44 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/target/mips/call_splits.cmake")
     set_tests_properties(cross_mips_call_splits_codegen PROPERTIES
         LABELS "check.compile;arch.mips;backend.native;feature.register_allocation;feature.calls;profile.o32;profile.n64;isa.vr4300;endian.big;opt.O2")
+    # Loads that scheduling moves: past operations that may trap when they
+    # cannot fault, past stores to a local that only calls reach that do not
+    # keep its address, and as far ahead as the volatile registers allow.
+    # Results at each level, also under the n64 profile, and the orders at
+    # -O2.
+    foreach(access_level O0 O2 O3 Os)
+        add_test(NAME cross_mips_access_order_runtime_${access_level}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/access_order.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-access-order-${access_level}
+                -DEXPECTED=P "-DCC_FLAGS=-${access_level};-fno-eval-calls"
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_mips_access_order_runtime_${access_level} PROPERTIES
+            LABELS "check.runtime;arch.mips;middle;backend.native;feature.optimization;feature.floating;profile.o32;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${access_level}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
+    add_test(NAME cross_mips_access_order_runtime_console
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/access_order.x
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-access-order-console
+            -DMIPS_CPUS=vr4300 -DMIPS_ENDIANS=b -DMIPS_SINGLE_CASE=ON
+            -DEXPECTED=P "-DCC_FLAGS=-O2;-fno-eval-calls;-mprofile=n64"
+            -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+    set_tests_properties(cross_mips_access_order_runtime_console PROPERTIES
+        LABELS "check.runtime;arch.mips;middle;backend.native;feature.optimization;feature.floating;profile.n64;profile.o32;isa.vr4300;endian.big;opt.O2"
+        SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    add_test(NAME cross_mips_access_order_codegen
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/access_order.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-access-order
+                -P "${CMAKE_SOURCE_DIR}/test/target/mips/access_order.cmake")
+    set_tests_properties(cross_mips_access_order_codegen PROPERTIES
+        LABELS "check.compile;arch.mips;middle;backend.native;feature.optimization;feature.floating;profile.o32;profile.n64;isa.vr4300;endian.big;opt.O2")
     # A region whose speed-goal latency order costs nothing keeps it beside
     # loops whose orders need more moves. Results at each level and the
     # release body's order at -O2 and -O3.

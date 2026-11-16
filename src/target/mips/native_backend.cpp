@@ -541,18 +541,21 @@ bool condition_reaches_branch_late(const Subtarget& subtarget,
 
 // The order that the memory accesses and the operations that may trap of a
 // scheduling region keep. Operations that may fault run in their original
-// order: one that may trap follows the previous one and every load since,
-// and a load follows the previous operation that may trap; earlier ones
-// precede those transitively. A store follows the previous store, every
-// earlier load whose bytes it may overlap, and the previous operation that
-// may trap; a load follows the last store whose bytes it may overlap, and an
-// operation that may trap follows the last store. Accesses overlap unless
-// their MIR access facts keep them apart; other operations move past
-// stores.
+// order: one that may trap follows the previous one and every load since
+// that may fault, and such a load follows the previous operation that may
+// trap; earlier ones precede those transitively. A load that cannot fault
+// (`faultless`) keeps no order with traps. A store follows the previous
+// store, every earlier load whose bytes it may overlap, and the previous
+// operation that may trap; a load follows the last store whose bytes it may
+// overlap, and an operation that may trap follows the last store. Accesses
+// overlap unless their MIR access facts keep them apart; other operations
+// move past stores.
 class AccessOrder {
 public:
-    explicit AccessOrder(std::span<const machine::Instruction> region)
-        : region_(region) {}
+    using Faultless = std::function<bool(const machine::Instruction&)>;
+    explicit AccessOrder(std::span<const machine::Instruction> region,
+                         Faultless faultless = {})
+        : region_(region), faultless_(std::move(faultless)) {}
 
     // Passes each earlier instruction of the region that the one at `index`
     // follows to `follows`; call it for each index in turn.
@@ -561,7 +564,9 @@ public:
         const auto& current = region_[index];
         const bool trapping = trap_only(current);
         const bool store = current.may_store;
-        if ((trapping || current.may_load || store) && last_trapping_) {
+        const bool faults = current.may_load &&
+            (store || !faultless_ || !faultless_(current));
+        if ((trapping || faults || store) && last_trapping_) {
             follows(*last_trapping_);
         }
         if (store) {
@@ -583,7 +588,7 @@ public:
             for (const auto load : loads_since_) follows(load);
             loads_since_.clear();
             last_trapping_ = index;
-        } else if (current.may_load) {
+        } else if (faults) {
             loads_since_.push_back(index);
         }
     }
@@ -596,6 +601,7 @@ private:
     }
 
     std::span<const machine::Instruction> region_;
+    Faultless faultless_;
     std::optional<std::size_t> last_trapping_;
     std::vector<std::size_t> loads_since_;
     std::vector<std::size_t> stores_;
@@ -1578,6 +1584,9 @@ public:
           pic_(pic_model(subtarget, options)) {}
 
     machine::Module run() {
+        if (options_.ipa_modref) {
+            group_effects_ = mir::infer_group_effects(managed_, hir_, options_);
+        }
         std::vector<std::size_t> order;
         order.reserve(managed_.functions.size());
         if (options_.ipa_ra && options_.private_abi) {
@@ -4284,7 +4293,9 @@ private:
     }
 
     void lower_blocks(const mir::ManagedFunction& source) {
-        const mir::AccessAnalysis accesses(source, hir_, subtarget_.target());
+        const mir::AccessAnalysis accesses(
+            source, hir_, subtarget_.target(),
+            group_effects_ ? &*group_effects_ : nullptr);
         const auto counts = mir::sample_block_counts(managed_, source, hir_);
         for (const auto& block : source.blocks) {
             block_cells_.clear();
@@ -11703,6 +11714,40 @@ private:
                 options_.optimize_for == OptimizationGoal::MinimumSize ? 1U : 64U;
     }
 
+    // Whether a load cannot fault wherever it runs: a naturally aligned
+    // load of constant bytes inside a slot of the function, or inside a
+    // defined, ordinary static object (as nonfaulting_load requires of a
+    // load that a delay slot runs on another path).
+    bool faultless_load(const machine::Instruction& value) const {
+        if (!value.memory) return false;
+        const auto& address = value.memory->address;
+        if (address.index || address.offset < 0) return false;
+        hir::TypeId type;
+        std::uint64_t alignment{};
+        if (address.base == mir::MemoryAddress::Base::Slot) {
+            const auto& slot = source_->slots[address.id];
+            type = slot.type;
+            alignment = slot.minimum_alignment;
+        } else if (address.base == mir::MemoryAddress::Base::Object) {
+            const auto& object = hir_.object(hir::ObjectId{address.id});
+            if (!object.definition || object.weak || object.is_thread_local) {
+                return false;
+            }
+            type = object.type;
+            alignment = object.minimum_alignment;
+        } else {
+            return false;
+        }
+        const auto size = hir::natural_size(hir_, type, subtarget_.target());
+        alignment = std::max<std::uint64_t>(
+            alignment,
+            hir::layout_alignment(hir_, type, subtarget_.target()).value_or(1));
+        const auto offset = static_cast<std::uint64_t>(address.offset);
+        const auto access = value.memory->size;
+        return size && offset % access == 0 && alignment % access == 0 &&
+            offset + access <= *size;
+    }
+
     bool schedule_region(std::vector<machine::Instruction>& instructions,
                          std::size_t begin, std::size_t end,
                          machine::BlockId owner,
@@ -11779,8 +11824,12 @@ private:
         std::vector<std::size_t> remaining_uses(
             current_.virtual_registers.size());
         std::vector<bool> region_use(remaining_uses.size());
-        AccessOrder accesses{std::span<const machine::Instruction>(
-            instructions.data() + begin, count)};
+        AccessOrder accesses{
+            std::span<const machine::Instruction>(instructions.data() + begin,
+                                                  count),
+            [this](const machine::Instruction& value) {
+                return faultless_load(value);
+            }};
         for (std::size_t index = 0; index < count; ++index) {
             std::unordered_set<std::size_t> dependencies;
             for (const auto& value : instructions[begin + index].uses) {
@@ -11940,7 +11989,9 @@ private:
         };
         const auto ready_indegree = indegree;
         const auto ready_uses = remaining_uses;
-        const auto greedy = [&](bool latency, bool avoid_waits)
+        // `peaks`, when given, replaces the schedulable peaks per bank.
+        const auto greedy = [&](bool latency, bool avoid_waits,
+                                const std::array<unsigned, 4>* peaks = nullptr)
             -> std::optional<std::vector<std::size_t>> {
             auto indegree = ready_indegree;
             auto remaining_uses = ready_uses;
@@ -12095,10 +12146,10 @@ private:
                 const auto integer_bank = static_cast<std::size_t>(
                     machine::VirtualRegisterClass::Integer);
                 const auto integer_limit = std::max(
-                    schedulable_gpr_peak,
+                    peaks ? (*peaks)[integer_bank] : schedulable_gpr_peak,
                     scheduled_live_counts[integer_bank]);
                 const auto floating_limit = std::max(
-                    schedulable_fpr_peak,
+                    peaks ? (*peaks)[floating_bank] : schedulable_fpr_peak,
                     scheduled_live_counts[floating_bank]);
                 const bool ready_within_pressure_budget = [&] {
                     for (std::size_t index = 0; index < count; ++index) {
@@ -12489,8 +12540,25 @@ private:
                     }
                     return false;
                 };
-            for (const bool light : {true, false}) {
-                const auto alternative = greedy(light, true);
+            // The peak of each bank that needs no further preserved
+            // register.
+            std::array<unsigned, 4> fitting{};
+            for (std::size_t bank = 0; bank < fitting.size(); ++bank) {
+                const auto through = region_pressure.through[bank];
+                const auto headroom =
+                    bank == static_cast<std::size_t>(
+                                machine::VirtualRegisterClass::Floating)
+                    ? 2U : 3U;
+                const auto colors = region_pressure.volatile_colors[bank];
+                const auto room = colors > headroom ? colors - headroom : 0U;
+                fitting[bank] = std::max(original_pressure.peak[bank],
+                                         room > through ? room - through : 0U);
+            }
+            // The last candidate keeps to those peaks where it can.
+            using Candidate = std::pair<bool, const std::array<unsigned, 4>*>;
+            for (const auto& [light, peaks] : std::array<Candidate, 3>{
+                     {{true, nullptr}, {false, nullptr}, {false, &fitting}}}) {
+                const auto alternative = greedy(light, true, peaks);
                 if (!alternative || *alternative == original) continue;
                 const auto peak = measure_pressure(*alternative).peak;
                 bool fits = true;
@@ -12499,16 +12567,7 @@ private:
                     if (peak[bank] > original_pressure.peak[bank]) {
                         added += peak[bank] - original_pressure.peak[bank];
                     }
-                    const auto through = region_pressure.through[bank];
-                    const auto headroom =
-                        bank == static_cast<std::size_t>(
-                                    machine::VirtualRegisterClass::Floating)
-                        ? 2U : 3U;
-                    const auto colors = region_pressure.volatile_colors[bank];
-                    fits = fits &&
-                        peak[bank] + through <=
-                            std::max(original_pressure.peak[bank] + through,
-                                     colors > headroom ? colors - headroom : 0U);
+                    fits = fits && peak[bank] <= fitting[bank];
                 }
                 const auto cycles = estimated_cycles(*alternative);
                 const bool repaid = added <= 1 && cycles < original_cycles &&
@@ -13594,8 +13653,12 @@ private:
             std::unordered_map<std::uint32_t, std::vector<std::size_t>> reading;
             std::unordered_map<std::uint32_t, std::vector<std::size_t>>
                 clobbering;
-            AccessOrder accesses{std::span<const machine::Instruction>(
-                code.data() + begin, count)};
+            AccessOrder accesses{
+                std::span<const machine::Instruction>(code.data() + begin,
+                                                      count),
+                [this](const machine::Instruction& value) {
+                    return faultless_load(value);
+                }};
             std::vector<std::uint32_t> reads;
             std::vector<std::uint32_t> writes;
             std::vector<std::uint32_t> clobbers;
@@ -16254,6 +16317,9 @@ private:
     const CompilerOptions& options_;
     Diagnostics& diagnostics_;
     const PicModel pic_;
+    // What the group's calls write and which pointers they keep, for the
+    // access facts of loads and stores (-fipa-modref).
+    std::optional<mir::GroupEffects> group_effects_;
     machine::Module result_;
     machine::Function current_;
     const mir::ManagedFunction* source_{};
