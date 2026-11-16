@@ -8559,6 +8559,75 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.mips;backend.native;feature.optimization;feature.control;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${exit_level}"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endforeach()
+    # Loop constants that leave loops with rare calls.
+    add_test(NAME cross_loop_constants_codegen
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/machine/loop_constants.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/loop-constants-codegen
+                -P "${CMAKE_SOURCE_DIR}/test/backend/machine/loop_constants.cmake")
+    set_tests_properties(cross_loop_constants_codegen PROPERTIES
+        LABELS "check.compile;arch.mips;backend.native;feature.optimization;feature.codegen;isa.vr4300;endian.big;opt.O2")
+    foreach(constant_mode O2 O3 Os O2-no-move-loop-invariants)
+        string(REGEX MATCH "^O[0-9s]" constant_level "${constant_mode}")
+        if(constant_mode MATCHES "^O[0-9s]-no-(.*)$")
+            set(constant_flags "-${constant_level};-fno-${CMAKE_MATCH_1}")
+        else()
+            set(constant_flags "-${constant_mode}")
+        endif()
+        add_test(NAME cross_runtime_loop_constants_${constant_mode}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/machine/loop_constants.x
+                -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-loop-constants-${constant_mode}
+                -DENTRY=test_entry -DEXPECTED=0 "-DCC_FLAGS=${constant_flags};-fno-eval-calls"
+                -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+        set_tests_properties(cross_runtime_loop_constants_${constant_mode} PROPERTIES
+            LABELS "check.runtime;arch.x86_64;backend.native;feature.optimization;feature.register_allocation;opt.${constant_level}")
+        add_test(NAME cross_runtime_loop_constants_mips_${constant_mode}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/machine/loop_constants.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-loop-constants-mips-${constant_mode}
+                -DEXPECTED=P "-DCC_FLAGS=${constant_flags};-fno-eval-calls"
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_runtime_loop_constants_mips_${constant_mode} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.optimization;feature.register_allocation;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${constant_level}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
+    foreach(constant_level O2 O3)
+        foreach(constant_endian big little)
+            set(name cross_runtime_loop_constants_mips_n64_${constant_endian}_${constant_level})
+            add_test(NAME ${name}
+                COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc>
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/machine/loop_constants.x
+                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_n64_entry_start.s
+                    -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-loop-constants-mips-n64-${constant_endian}-${constant_level}
+                    -DN64_ENDIAN=${constant_endian}
+                    "-DEXTRA_FLAGS=-${constant_level} -fno-eval-calls"
+                    -P "${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake")
+            set_tests_properties(${name} PROPERTIES
+                LABELS "check.runtime;arch.mips;backend.native;feature.optimization;feature.register_allocation;isa.mips64;profile.n64;endian.${constant_endian};opt.${constant_level}"
+                SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        endforeach()
+    endforeach()
+    foreach(constant_level O2 O3 Os)
+        add_test(NAME cross_runtime_loop_constants_aarch64_${constant_level}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DAS=$<TARGET_FILE:cross_as>
+                -DLD=$<TARGET_FILE:cross_ld>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/machine/loop_constants.x
+                -DOPT_LEVEL=-${constant_level} "-DFLAGS=-fno-eval-calls"
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-loop-constants-aarch64-${constant_level}
+                -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+        set_tests_properties(cross_runtime_loop_constants_aarch64_${constant_level} PROPERTIES
+            LABELS "check.runtime;arch.aarch64;backend.native;feature.optimization;feature.register_allocation;endian.little;opt.${constant_level}")
+    endforeach()
     # Unsigned-to-floating conversions of values with a clear top bit.
     foreach(conversion_mode O0 O2 Os O2-no-tree-bit-ccp)
         string(REGEX MATCH "^O[0-9s]" conversion_level "${conversion_mode}")

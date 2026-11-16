@@ -1260,6 +1260,43 @@ bool hoist_loop_constants(machine::Function& function,
                 preserved_free[bank] = busiest[bank] - busiest_in_loop[bank];
             }
         }
+        // Given block frequencies, a constant may also cross the loop's
+        // calls in a color they change: the allocator splits it around each
+        // of them, a store and a reload, or forms it again where it is read.
+        // That pays when its formations in the loop run more often than the
+        // preheader and twice the loop's calls together.
+        const auto frequency = [&](std::uint32_t block) {
+            return block < policy.frequencies.size() ? policy.frequencies[block]
+                                                     : std::uint64_t{0};
+        };
+        std::uint64_t crossing = 0;
+        if (calls && !policy.frequencies.empty()) {
+            crossing = frequency(*preheader);
+            for (std::uint32_t block = 0; block < count; ++block) {
+                if (!loop.members[block]) continue;
+                for (const auto& instruction : function.blocks[block].instructions) {
+                    if (instruction.kind == machine::InstructionKind::Call) {
+                        crossing += 2 * frequency(block);
+                    }
+                }
+            }
+        }
+        const auto formed_often = [&](const machine::Instruction& value) {
+            if (policy.frequencies.empty()) return false;
+            std::uint64_t formed = 0;
+            for (std::uint32_t block = 0; block < count; ++block) {
+                if (!loop.members[block]) continue;
+                for (const auto& instruction : function.blocks[block].instructions) {
+                    if (constant(instruction) &&
+                        same_selected_expression(instruction, value) &&
+                        policy.bank(instruction.defs.front()) ==
+                            policy.bank(value.defs.front())) {
+                        formed += frequency(block);
+                    }
+                }
+            }
+            return formed > crossing;
+        };
 
         // The loop's points, and the preheader's end and terminator, before
         // which the constants go.
@@ -1301,9 +1338,10 @@ bool hoist_loop_constants(machine::Function& function,
                 const auto bank = *policy.bank(instruction->defs.front());
                 const auto& live =
                     points.live.at(instruction->defs.front().id);
+                const bool preserved = calls && preserved_free[bank] != 0;
                 bool fits = !calls ||
-                    (preserved_free[bank] != 0 &&
-                     operation_use[instruction->defs.front().id]);
+                    (operation_use[instruction->defs.front().id] &&
+                     (preserved || formed_often(*instruction)));
                 for (std::size_t index = 0; index < region.size() && fits;
                      ++index) {
                     const auto point = region[index];
@@ -1317,7 +1355,7 @@ bool hoist_loop_constants(machine::Function& function,
                 for (std::size_t index = 0; index < region.size(); ++index) {
                     if (!live[region[index]]) ++added[index][bank];
                 }
-                if (calls) --preserved_free[bank];
+                if (preserved) --preserved_free[bank];
                 hoisted.push_back(std::move(*instruction));
                 instruction = instructions.erase(instruction);
             }

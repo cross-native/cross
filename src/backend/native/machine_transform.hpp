@@ -147,13 +147,14 @@ elide_unused_virtual_spill_slots(machine::Function& function);
 // (whose uses are live on predecessor edges), the register bank of a
 // virtual register that takes an allocatable color, how many colors of
 // each bank the values of one loop may occupy, and how many colors each
-// bank has.
+// bank has; optionally block frequencies by block id.
 struct LoopConstantPolicy {
     MachineInstructionPredicate is_constant;
     MachineInstructionPredicate is_phi;
     std::function<std::optional<unsigned>(const machine::Register&)> bank;
     std::vector<unsigned> capacity;
     std::vector<unsigned> colors;
+    std::vector<std::uint64_t> frequencies;
 };
 
 // Moves constant materializations out of natural loops to the end of the
@@ -163,10 +164,12 @@ struct LoopConstantPolicy {
 // function's peak pressure when that is higher but fits the bank's colors.
 // A hoisted constant adds a value only where it was not already live. Out
 // of a loop with calls, a constant that an operation other than a call
-// reads leaves only into the call-preserved colors that the function's
-// busiest call needs and the loop's calls leave free. Inner loops come
-// first, so a constant leaves as many loops of a nest as the budget allows;
-// equal constants hoisted into one block are merged.
+// reads leaves into the call-preserved colors that the function's busiest
+// call needs and the loop's calls leave free, or, given block frequencies,
+// into any color when its formations in the loop run more often than the
+// preheader and twice the loop's calls. Inner loops come first, so a
+// constant leaves as many loops of a nest as the budget allows; equal
+// constants hoisted into one block are merged.
 [[nodiscard]] bool hoist_loop_constants(machine::Function& function,
                                         const LoopConstantPolicy& policy);
 

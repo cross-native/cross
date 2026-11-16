@@ -10544,6 +10544,9 @@ private:
                            fprs > 2U ? fprs - 2U : 0U};
         policy.colors = {static_cast<unsigned>(palette.size()),
                          static_cast<unsigned>(allocatable_fprs().size())};
+        // The allocator splits a value around the calls that change its
+        // color, or forms a constant again where it is read.
+        policy.frequencies = allocation_weights(function);
         const bool changed = native::hoist_loop_constants(function, policy);
         // The headroom takes only constants that cost an instruction where
         // they are: one that heads its block, or that its block's
