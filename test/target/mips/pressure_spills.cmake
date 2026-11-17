@@ -5,7 +5,8 @@
 # rather than the one-instruction temporaries between them: in ring22 at
 # -O2 (unrolled by two) and ring30 at -Oz, no shift that computes x * 3 as
 # (x << 2) - x stores its result to the frame, and each function makes at
-# most 160 frame accesses.
+# most 160 frame accesses. The loop of sparse at -O2, whose values fit in
+# registers, makes none.
 
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
@@ -58,3 +59,25 @@ foreach(case "O2|ring22|160" "Oz|ring30|160")
             "-${level} ${symbol} makes ${accesses} frame accesses, more than ${limit}\n${body}")
     endif()
 endforeach()
+
+# The loop runs from the label that a later branch targets to that branch.
+function_body("${OUTPUT}.O2.s" sparse body)
+string(REGEX MATCHALL "\n\tb[a-z]*\t[^\n]*,\\.L[^\n,]+\n" branches "${body}")
+set(loops 0)
+foreach(branch IN LISTS branches)
+    string(REGEX MATCH ",(\\.L[^\n,]+)\n$" target "${branch}")
+    string(FIND "${body}" "\n${CMAKE_MATCH_1}:\n" label)
+    string(FIND "${body}" "${branch}" at)
+    if(label EQUAL -1 OR label GREATER at)
+        continue()
+    endif()
+    math(EXPR loops "${loops} + 1")
+    math(EXPR length "${at} - ${label}")
+    string(SUBSTRING "${body}" ${label} ${length} loop)
+    if(loop MATCHES "\\(\\$sp\\)")
+        message(FATAL_ERROR "-O2 sparse accesses the frame in its loop\n${loop}")
+    endif()
+endforeach()
+if(loops EQUAL 0)
+    message(FATAL_ERROR "-O2 sparse has no loop\n${body}")
+endif()

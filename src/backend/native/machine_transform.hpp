@@ -256,13 +256,13 @@ struct PhiConstantPolicy {
     machine::Function& function, const PhiConstantPolicy& policy);
 
 // What a target tells branch-tail merging: which instructions are PHIs,
-// which blocks a source-visible label keeps in place, and which
-// predecessors a tail should join, such as those whose waits its
-// operations could fill.
+// which blocks a source-visible label keeps in place, and which tails
+// (second argument) should join their predecessors (first), such as those
+// whose operations could fill the predecessor's waits.
 struct BranchTailPolicy {
     MachineInstructionPredicate is_phi;
     MachineBlockPredicate is_addressable;
-    std::function<bool(const machine::Block&)> joins;
+    std::function<bool(const machine::Block&, const machine::Block&)> joins;
 };
 
 // A block that ends with a conditional branch, whose only predecessor falls

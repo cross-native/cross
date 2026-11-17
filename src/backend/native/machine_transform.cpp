@@ -2339,7 +2339,7 @@ bool merge_branch_tails(machine::Function& function,
         if (head.id == tail.id || head.successors.size() != 1 ||
             head.successors.front() != tail.id || head.instructions.empty() ||
             head.instructions.back().kind != machine::InstructionKind::Branch ||
-            !policy.joins(head)) {
+            !policy.joins(head, tail)) {
             continue;
         }
         head.instructions.pop_back();

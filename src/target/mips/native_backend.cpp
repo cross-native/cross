@@ -10479,8 +10479,9 @@ private:
     }
 
     // A loop's test, and what else its latch computes, joins the block
-    // that falls into it when that block waits for HI or LO, so that they
-    // may run during the wait (speed goals, -fschedule-insns).
+    // that falls into it when that block waits for HI or LO, or loads and
+    // the latch branches back to its loop's header, so that they may run
+    // during the wait (speed goals, -fschedule-insns).
     bool merge_tails(machine::Function& function) {
         if (!options_.schedule_insns || release6(subtarget_) ||
             options_.optimize_for != OptimizationGoal::Speed) {
@@ -10495,11 +10496,18 @@ private:
                     return label.block == block;
                 });
         };
-        policy.joins = [&](const machine::Block& head) {
+        const auto headers = native::innermost_loop_headers(function);
+        policy.joins = [&](const machine::Block& head, const machine::Block& tail) {
+            const auto header = headers[tail.id.value];
+            const bool latch =
+                header && std::any_of(tail.successors.begin(), tail.successors.end(),
+                                      [&](machine::BlockId successor) {
+                                          return successor.value == *header;
+                                      });
             return std::any_of(
                 head.instructions.begin(), head.instructions.end(),
                 [&](const machine::Instruction& value) {
-                    return hilo_split(value).has_value();
+                    return (latch && value.may_load) || hilo_split(value).has_value();
                 });
         };
         return native::merge_branch_tails(function, policy);

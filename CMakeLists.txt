@@ -3860,6 +3860,45 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/target/mips/access_order.cmake")
     set_tests_properties(cross_mips_access_order_codegen PROPERTIES
         LABELS "check.compile;arch.mips;middle;backend.native;feature.optimization;feature.floating;profile.o32;profile.n64;isa.vr4300;endian.big;opt.O2")
+    # Loop latches that join bodies waiting for a load, at each level, under
+    # n64, and the orders at -O2.
+    foreach(latch_level O0 O2 O3 Os)
+        add_test(NAME cross_mips_latch_loads_runtime_${latch_level}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/latch_loads.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-latch-loads-${latch_level}
+                -DEXPECTED=P "-DCC_FLAGS=-${latch_level};-fno-eval-calls"
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_mips_latch_loads_runtime_${latch_level} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.optimization;profile.o32;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${latch_level}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
+    foreach(latch_endian big little)
+        set(name cross_mips_latch_loads_runtime_n64_${latch_endian})
+        add_test(NAME ${name}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/latch_loads.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_n64_entry_start.s
+                -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-latch-loads-n64-${latch_endian}
+                -DN64_ENDIAN=${latch_endian}
+                "-DEXTRA_FLAGS=-O2 -fno-eval-calls"
+                -P "${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake")
+        set_tests_properties(${name} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.optimization;isa.mips64;profile.n64;endian.${latch_endian};opt.O2"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
+    add_test(NAME cross_mips_latch_loads_codegen
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/latch_loads.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-latch-loads
+                -P "${CMAKE_SOURCE_DIR}/test/target/mips/latch_loads.cmake")
+    set_tests_properties(cross_mips_latch_loads_codegen PROPERTIES
+        LABELS "check.compile;arch.mips;backend.native;feature.optimization;profile.o32;isa.vr4300;isa.r3000;endian.big;opt.O2")
     # Bytes and halfwords that a load already extends convert to floating
     # values without another extension; truncated sums keep theirs.
     foreach(conversion_level O0 O2 O3 Os)
