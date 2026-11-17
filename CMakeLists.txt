@@ -7892,6 +7892,58 @@ if(BUILD_TESTING)
         set_tests_properties(cross_runtime_load_motion_aarch64_${motion_level} PROPERTIES
             LABELS "check.runtime;arch.aarch64;backend.native;middle;feature.optimization;feature.memory;endian.little;opt.${motion_level}")
     endforeach()
+    # Truncated loads shifted right by whole bytes, which load the selected
+    # bytes narrower, at each level and in both byte orders.
+    foreach(shifted_level O0 O2 O3)
+        add_test(NAME cross_runtime_shifted_loads_${shifted_level}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/shifted_loads.x
+                -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-shifted-loads-${shifted_level}
+                -DENTRY=test_entry -DEXPECTED=0 "-DCC_FLAGS=-${shifted_level};-fno-eval-calls"
+                -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+        set_tests_properties(cross_runtime_shifted_loads_${shifted_level} PROPERTIES
+            LABELS "check.runtime;arch.x86_64;backend.native;middle;feature.optimization;feature.memory;opt.${shifted_level}")
+        add_test(NAME cross_runtime_shifted_loads_mips_${shifted_level}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/shifted_loads.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-shifted-loads-mips-${shifted_level}
+                -DEXPECTED=P "-DCC_FLAGS=-${shifted_level};-fno-eval-calls"
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_runtime_shifted_loads_mips_${shifted_level} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;middle;feature.optimization;feature.memory;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${shifted_level}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        add_test(NAME cross_runtime_shifted_loads_aarch64_${shifted_level}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DAS=$<TARGET_FILE:cross_as>
+                -DLD=$<TARGET_FILE:cross_ld>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/shifted_loads.x
+                -DOPT_LEVEL=-${shifted_level} "-DFLAGS=-fno-eval-calls -mstrict-align"
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-shifted-loads-aarch64-${shifted_level}
+                -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+        set_tests_properties(cross_runtime_shifted_loads_aarch64_${shifted_level} PROPERTIES
+            LABELS "check.runtime;arch.aarch64;backend.native;middle;feature.optimization;feature.memory;endian.little;opt.${shifted_level}")
+    endforeach()
+    foreach(shifted_endian big little)
+        set(name cross_runtime_shifted_loads_mips_n64_${shifted_endian})
+        add_test(NAME ${name}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/shifted_loads.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_n64_entry_start.s
+                -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-shifted-loads-mips-n64-${shifted_endian}
+                -DN64_ENDIAN=${shifted_endian}
+                "-DEXTRA_FLAGS=-O2 -fno-eval-calls"
+                -P "${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake")
+        set_tests_properties(${name} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;middle;feature.optimization;feature.memory;isa.mips64;profile.n64;endian.${shifted_endian};opt.O2"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
     # Loads that -fstrict-aliasing lets read past a store of another type,
     # and loads that byte, may_alias, record, union, and signedness cases
     # keep, run with the pointers of the latter aliased.
@@ -8167,6 +8219,14 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/middle/load_motion_codegen.cmake")
     set_tests_properties(cross_load_motion_codegen PROPERTIES
         LABELS "check.compile;arch.x86_64;arch.mips;arch.aarch64;middle;backend.native;feature.optimization;feature.memory;feature.floating;isa.vr4300;profile.n64;opt.O2;opt.Os")
+    add_test(NAME cross_shifted_loads_codegen
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/shifted_loads.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/shifted-loads-codegen
+                -P "${CMAKE_SOURCE_DIR}/test/middle/shifted_loads_codegen.cmake")
+    set_tests_properties(cross_shifted_loads_codegen PROPERTIES
+        LABELS "check.compile;arch.x86_64;arch.mips;arch.aarch64;middle;backend.native;feature.optimization;feature.memory;isa.vr4300;isa.mips32r2;endian.big;endian.little;opt.O2")
     add_test(NAME cross_strict_aliasing_codegen
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>

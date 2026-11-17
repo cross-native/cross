@@ -171,6 +171,11 @@ bool narrow_single_use_integer_loads(ManagedFunction& function,
                                      hir::Module& hir_module,
                                      const TargetInfo& target) {
     const UseLists uses(function);
+    const auto sole_user = [&](ValueId value, ValueId user) {
+        const auto& value_uses = uses.uses(value);
+        return value_uses.size() == 1 && value_uses.front().user &&
+               *value_uses.front().user == user;
+    };
     std::unordered_set<std::uint32_t> removed;
     bool changed = false;
     for (const auto& block : function.blocks) {
@@ -186,28 +191,44 @@ bool narrow_single_use_integer_loads(ManagedFunction& function,
             }
             const auto target_bits =
                 scalar_integer_bits(hir_module, truncate.type);
-            const auto load_id = truncate.operands.front();
+            auto load_id = truncate.operands.front();
             if (target_bits == 0 || load_id.value >= function.values.size()) {
                 continue;
+            }
+            // A right shift by whole bytes that the truncation keeps inside
+            // the loaded value selects bytes further from its low end.
+            std::optional<ValueId> shift_id;
+            unsigned shift_bytes = 0;
+            if (const auto& shift = function.values[load_id.value];
+                shift.kind == ValueKind::Binary &&
+                (shift.binary == BinaryOperation::ShiftRightArithmetic ||
+                 shift.binary == BinaryOperation::ShiftRightLogical) &&
+                shift.operands.size() == 2 && sole_user(load_id, truncate_id)) {
+                const auto& amount = function.values[shift.operands[1].value];
+                if (amount.kind == ValueKind::ConstantInteger && amount.integer_high == 0 &&
+                    amount.integer != 0 && amount.integer % 8U == 0 && amount.integer < 128U) {
+                    shift_id = load_id;
+                    shift_bytes = static_cast<unsigned>(amount.integer / 8U);
+                    load_id = shift.operands[0];
+                }
             }
             const auto load = function.values[load_id.value];
             const auto source_bits =
                 scalar_integer_bits(hir_module, load.type);
-            const auto& load_uses = uses.uses(load_id);
             if ((load.kind != ValueKind::PointerLoad &&
                  load.kind != ValueKind::IndexedLoad) ||
                 load.is_volatile_access || source_bits <= target_bits ||
                 source_bits % 8U != 0 || target_bits % 8U != 0 ||
-                load_uses.size() != 1 || !load_uses.front().user ||
-                *load_uses.front().user != truncate_id) {
+                target_bits + shift_bytes * 8U > source_bits ||
+                !sole_user(load_id, shift_id.value_or(truncate_id))) {
                 continue;
             }
             const auto source_bytes = source_bits / 8U;
             const auto target_bytes = target_bits / 8U;
             const auto byte_offset =
                 target.data_layout.byte_order == ByteOrder::Big
-                    ? source_bytes - target_bytes
-                    : 0U;
+                    ? source_bytes - target_bytes - shift_bytes
+                    : shift_bytes;
             if (target_bytes == 0 || byte_offset % target_bytes != 0) {
                 continue;
             }
@@ -297,6 +318,7 @@ bool narrow_single_use_integer_loads(ManagedFunction& function,
             }
             replace_value_uses(function, truncate_id, load_id);
             removed.insert(truncate_id.value);
+            if (shift_id) removed.insert(shift_id->value);
             changed = true;
         }
     }
