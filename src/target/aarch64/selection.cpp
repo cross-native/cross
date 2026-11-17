@@ -395,12 +395,13 @@ private:
     }
 
     // The value that `id`, a zero or sign extension, extends, unless its
-    // load defines it (find_folds).
+    // load defines it (find_folds) or the value has no register, as a
+    // comparison that cset sets as the extension.
     std::optional<mir::ValueId> extension_source(mir::ValueId id, bool& is_signed) const {
         const auto& cast = value(id);
         if (cast.kind != mir::ValueKind::Cast ||
             (cast.cast != mir::CastOperation::ZeroExtend && cast.cast != mir::CastOperation::SignExtend) ||
-            load_extensions_.contains(id.value) || !held(cast.operands[0])) {
+            load_extensions_.contains(id.value) || !held(cast.operands[0]) || claimed(cast.operands[0])) {
             return std::nullopt;
         }
         is_signed = cast.cast == mir::CastOperation::SignExtend;

@@ -3,7 +3,8 @@
 
 // Branches on one register and loop layout: zero tests of 32- and 64-bit
 // values, unsigned tests against 0 and 1, sign tests at each width, one-bit
-// masks, bools, and loops whose test the layout moves to the bottom; and
+// masks, bools, bits of a comparison's zero extension, and loops whose test
+// the layout moves to the bottom; and
 // branches and selects on chains of comparisons. A call in each arm keeps
 // the branches from becoming selects. test_main returns 0, or the number of
 // the failed check.
@@ -93,6 +94,16 @@ volatile u64 zero = 0u64;
     return bits;
 }
 
+// The zero extension of a comparison, which cset sets: a branch on its bit
+// 0 reads the comparison's flags, and one on another bit the register that
+// cset sets.
+[[noinline]] static u32 compared_bits(in u32 a) {
+    u32 bits = 0u32;
+    if ((((a & 0xf0u32) != 0u32 ? 1u32 : 0u32) & 1u32) != 0u32) bits = mark(bits, 1u32);
+    if ((((a & 0x0fu32) != 0u32 ? 1u32 : 0u32) & 4u32) != 0u32) bits = mark(bits, 2u32);
+    return bits;
+}
+
 // Chains of comparisons: an or, an and, three comparisons, a constant
 // beyond the conditional compare's immediate, and selects on floating and
 // integer chains.
@@ -176,6 +187,7 @@ global u32 test_main() {
     if (bit8(0x31u8 + (u8)z32) != 1u32 || bit8(0xefu8 + (u8)z32) != 0u32) return 9u32;
     if (truth(z == 0u64) != 1u32 || truth(z != 0u64) != 0u32) return 10u32;
     if (extended(z32) != 1u32 || extended(0x80000000u32 + z32) != 0u32) return 11u32;
+    if (compared_bits(0xffu32 + z32) != 1u32 || compared_bits(z32) != 0u32) return 21u32;
     u32 source[5] = {1u32, 2u32, 3u32, 4u32, 5u32};
     u32 target[5] = {0u32, 0u32, 0u32, 0u32, 0u32};
     copy_words(&target[0], &source[0], 4u32 + z32);
