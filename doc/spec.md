@@ -1271,6 +1271,31 @@ an aggregate containing such a type, or an `i8` or `u8` type. The byte types
 may inspect or modify any object representation. A type in a declared byte
 order is compatible with the same type in any other order for these rules.
 
+A member access `s.m` or `p->m` accesses, besides the member, the record or
+union object that its operand designates: `s`, or the object of the type
+that `p` points to, also after a pointer conversion, as in
+`((struct r *)q)->m`. A chain of member accesses and subscripts of array
+members, as in `p->a[i].b`, accesses the object that its outermost operand
+designates, and a subscript whose element is a record or union, as in `a[i]`
+or `p[i]`, accesses that element. That object must have the record or union
+type of the access or a type that may share storage with it. A record or
+union type may share storage with itself; with the types that it holds and
+those that hold it, as a member or as the element type of an array member,
+directly or through such members at any depth; and with the types that a
+member of a union holding it holds or is, other than the member through
+which the union holds it. Objects of types that may not share storage do not
+overlap. A member of byte type accesses its record like any other member:
+`p->c` for a `u8` member `c` accesses `*p`, while a byte lvalue that is not a
+member access, as in `((u8 *)p)[i]`, may access any object. The rule does not
+apply to accesses through a `may_alias` record or union or through its
+members and elements. Records have no flexible or incomplete members, so
+storage that follows a record object, such as a payload after a header, is
+not part of it. For example, given `struct a { u32 tag; f32 x; }` and
+`struct b { u32 tag; i16 y; }`, which no union holds, `p->tag = 1u32;
+q->tag = 2u32; return p->tag;` returns 1 for `struct a *p` and
+`struct b *q` unless `p->tag` and `q->tag` designate the same bytes, which
+is undefined.
+
 Reading a non-active union member through the union, in a member access such
 as `u.m` or `p->m` whose operand designates the union, is a defined
 representation reinterpretation when the bytes form a valid value of that

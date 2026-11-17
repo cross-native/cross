@@ -102,11 +102,14 @@ struct MemoryAddress {
 // (-fstrict-aliasing): each integer width, signed or unsigned; pointers;
 // and each floating format. An aggregate holds its members' classes, and a
 // union member access the union's. Zero is any type: byte and `may_alias`
-// types, and what holds one.
+// types, and what holds one. `sharing`, when the lvalue's member accesses
+// or the lvalue itself access a record or union object, names the records
+// whose objects may share its storage.
 struct MemoryAccess {
     MemoryAddress address;
     std::uint64_t size{};
     std::uint16_t type_classes{};
+    const hir::RecordSharing* sharing{};
     friend bool operator==(const MemoryAccess&, const MemoryAccess&) = default;
 };
 
@@ -120,9 +123,10 @@ struct MemoryAccess {
                              const MemoryAccess& right);
 // Whether a load may read a byte that an earlier store wrote: may_alias,
 // and, unless both name one slot or object or overlap at one pointer and
-// index, their type classes meet. A store may give raw storage a new
-// effective type, so the classes only tell a later load from an earlier
-// store apart, not a later store from an earlier access.
+// index, their type classes meet and the records they access may share
+// storage. A store may give raw storage a new effective type, so these
+// facts only tell a later load from an earlier store apart, not a later
+// store from an earlier access.
 [[nodiscard]] bool may_read_written(const MemoryAccess& store,
                                     const MemoryAccess& load);
 // The type classes of a source lvalue of `type` whose address `address`

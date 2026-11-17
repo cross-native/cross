@@ -304,6 +304,10 @@ struct ManagedValue {
     // -fstrict-aliasing (MemoryAccess::type_classes); zero, any type, for
     // accesses that passes add.
     std::uint16_t type_classes{};
+    // Under -fstrict-aliasing, the record or union whose object a load's or
+    // store's source lvalue accesses through its member accesses, or as a
+    // whole (MemoryAccess::sharing); none for accesses that passes add.
+    std::optional<hir::RecordId> access_record;
     std::optional<EffectId> effect_input;
     std::optional<EffectId> effect_output;
     InstructionFormId instruction_form;

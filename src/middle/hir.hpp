@@ -8,7 +8,9 @@
 #include "frontend/record_constraints.hpp"
 #include "target/target.hpp"
 
+#include <algorithm>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
@@ -164,6 +166,19 @@ struct Record {
     // Required-layout contexts may outlive the evaluator's active view scope.
     // The ordinary Program table is borrowed; private views carry ownership.
     std::shared_ptr<const RecordDecl> retained_definition;
+};
+
+// The records whose objects may share storage with an object of `record`:
+// `record` itself, the records it holds and those that hold it, through
+// members and array elements at any depth, and those that a member of a
+// union holding it holds or is, other than the member through which it
+// holds `record`. `records` holds their ids in order.
+struct RecordSharing {
+    RecordId record;
+    std::vector<std::uint32_t> records;
+    [[nodiscard]] bool shares(RecordId other) const {
+        return std::binary_search(records.begin(), records.end(), other.value);
+    }
 };
 
 struct VariadicBinding {
@@ -339,6 +354,9 @@ public:
     // Fill a record's promoted names once its members and the records they
     // embed are known.
     void promote_members(RecordId record);
+    // The records whose objects may share storage with an object of
+    // `record`, computed on first use.
+    [[nodiscard]] const RecordSharing& record_sharing(RecordId record) const;
     [[nodiscard]] const Function& function(FunctionId id) const {
         return functions.at(id.value);
     }
@@ -384,6 +402,13 @@ public:
     std::unordered_map<const FunctionDecl*, FunctionId> function_ids;
     std::unordered_map<const ObjectDecl*, ObjectId> object_ids;
     std::unordered_map<NominalTypeKey, RecordId, NominalTypeKeyHash> record_ids;
+    // record_sharing's state: the records whose members hold each record,
+    // built for `holder_count` records, and the results by record. A record
+    // added later rebuilds them; results already handed out stay alive.
+    mutable std::vector<std::vector<std::uint32_t>> record_holders;
+    mutable std::size_t holder_count{};
+    mutable std::vector<std::shared_ptr<const RecordSharing>> record_sharings;
+    mutable std::vector<std::shared_ptr<const RecordSharing>> earlier_sharings;
 };
 
 Module build(Program& program, const CompilerOptions& options,

@@ -954,6 +954,10 @@ private:
         hir::TypeId type;
         unsigned alignment{1};
         std::optional<BitFieldAccess> bit_field{};
+        // The record or union whose object the designator's outermost
+        // member access designates, kept through subscripts of array
+        // members; none through a may_alias type.
+        std::optional<hir::RecordId> record{};
     };
 
     struct VectorLane {
@@ -1836,6 +1840,7 @@ private:
             }
             std::optional<ValueId> dynamic_count;
             std::uint64_t fixed_count{};
+            std::optional<hir::RecordId> record;
             if (aggregate_type && array_type(hir_, *aggregate_type)) {
                 const auto aggregate = co_await lower_designator_address_async(*expression.left, access);
                 if (!aggregate) co_return std::nullopt;
@@ -1847,6 +1852,7 @@ private:
                         dynamic_count = dynamic_counts_.at(local->dynamic_address->value);
                 }
                 element = qualified_array_element(aggregate->type);
+                record = aggregate->record;
                 base = decay_array_address(aggregate->address,
                                            aggregate->type,
                                            expression.location);
@@ -1878,7 +1884,8 @@ private:
             co_return DesignatorAddress{
                 indexed_address(*base, *index, element,
                                 expression.location),
-                element, base_alignment};
+                element, base_alignment, std::nullopt,
+                hir_.type(element).may_alias ? std::nullopt : record};
         }
         if (expression.kind == Expr::Kind::Binary &&
             (expression.text == "member" ||
@@ -1934,6 +1941,7 @@ private:
                                           : member_type;
             address = cast(address, hir_.pointer_to(address_type),
                            expression.location);
+            const auto& owner = hir_.type(base->type);
             co_return DesignatorAddress{
                 address, member_type,
                 std::max(1U, std::min(base->alignment,
@@ -1941,7 +1949,9 @@ private:
                 member->bit_width
                     ? std::optional<BitFieldAccess>(BitFieldAccess{
                           *member->bit_width, member->bit_offset})
-                    : std::nullopt};
+                    : std::nullopt,
+                owner.may_alias ? std::nullopt
+                                : base->record ? base->record : owner.record};
         }
         if (access == ObjectAccess::Value) {
             const auto type = infer_type(expression);
@@ -2115,7 +2125,7 @@ private:
                                              SourceLocation location) {
         if (lane.memory) {
             return load_pointer(lane.memory->address, location,
-                                lane.memory->alignment);
+                                lane.memory->alignment, accessed_record(*lane.memory));
         }
         const auto vector = load_slot(*lane.local, location);
         const auto value = add_value(
@@ -2132,7 +2142,9 @@ private:
         value = assignment_cast(value, lane.element_type, location);
         if (lane.memory) {
             if (!store_pointer(lane.memory->address, value, location,
-                               lane.memory->alignment)) return std::nullopt;
+                               lane.memory->alignment, accessed_record(*lane.memory))) {
+                return std::nullopt;
+            }
         } else {
             // The RHS may have changed other lanes. Reload the current cell
             // before inserting only the remembered destination lane.
@@ -2380,8 +2392,11 @@ private:
         return value;
     }
 
+    // `record`: the record or union whose object the source lvalue
+    // accesses (ManagedValue::access_record).
     std::optional<ValueId> load_pointer(ValueId address, SourceLocation location,
-                                        unsigned alignment = 0) {
+                                        unsigned alignment = 0,
+                                        std::optional<hir::RecordId> record = std::nullopt) {
         const auto& pointer = hir_.type(current_.values[address.value].type);
         if (pointer.kind != hir::Type::Kind::Pointer || !pointer.pointee) {
             return std::nullopt;
@@ -2396,7 +2411,7 @@ private:
             unqualified.pointee = hir_.add_qualifiers(hir_.unqualified(*pointer.pointee), false,
                                                       false, pointee.may_alias);
             const auto type = hir_.pointer_to(*unqualified.pointee, pointer.address_space);
-            return load_pointer(cast(address, type, location), location, natural);
+            return load_pointer(cast(address, type, location), location, natural, record);
         }
         if (array_type(hir_, *pointer.pointee)) {
             return decay_array_address(address, *pointer.pointee, location);
@@ -2419,6 +2434,7 @@ private:
         auto& load = current_.values[value.value];
         load.operands = {address};
         load.type_classes = lvalue_classes(*pointer.pointee, address);
+        load.access_record = record;
         load.is_volatile_access = hir_.type(*pointer.pointee).is_volatile;
         load.memory_alignment = pointee_alignment(*pointer.pointee, alignment);
         return value;
@@ -2426,7 +2442,8 @@ private:
 
     std::optional<ValueId> store_pointer(ValueId address, ValueId source,
                                          SourceLocation location,
-                                         unsigned alignment = 0) {
+                                         unsigned alignment = 0,
+                                         std::optional<hir::RecordId> record = std::nullopt) {
         const auto& pointer = hir_.type(current_.values[address.value].type);
         if (pointer.kind != hir::Type::Kind::Pointer || !pointer.pointee ||
             !managed_value_type(hir_, *pointer.pointee) ||
@@ -2450,9 +2467,19 @@ private:
         auto& store = current_.values[value.value];
         store.operands = {address, source};
         store.type_classes = lvalue_classes(*pointer.pointee, address);
+        store.access_record = record;
         store.is_volatile_access = hir_.type(*pointer.pointee).is_volatile;
         store.memory_alignment = pointee_alignment(*pointer.pointee, alignment);
         return value;
+    }
+
+    // The record or union whose object an access of `designator` accesses
+    // under -fstrict-aliasing: that of its member accesses, or its own type
+    // when it is one; none through a may_alias type.
+    std::optional<hir::RecordId> accessed_record(const DesignatorAddress& designator) const {
+        const auto& type = hir_.type(designator.type);
+        if (!options_.strict_aliasing || type.may_alias) return std::nullopt;
+        return designator.record ? designator.record : type.record;
     }
 
     // The type classes of a source access of `type` through `address`;
@@ -2543,7 +2570,7 @@ private:
         const DesignatorAddress& designator, SourceLocation location) {
         if (!designator.bit_field) return std::nullopt;
         auto storage = load_pointer(designator.address, location,
-                                    designator.alignment);
+                                    designator.alignment, accessed_record(designator));
         if (!storage) return std::nullopt;
         current_.values[storage->value].bit_field_region =
             mir::ManagedValue::BitFieldRegion{
@@ -2593,7 +2620,7 @@ private:
             auto previous = loaded_storage;
             if (!previous) {
                 previous = load_pointer(designator.address, location,
-                                        designator.alignment);
+                                        designator.alignment, accessed_record(designator));
                 if (previous) {
                     current_.values[previous->value].partial_update_read = true;
                     current_.values[previous->value].type_classes = 0;
@@ -2613,7 +2640,8 @@ private:
                                       cleared, inserted, location);
         }
         const auto stored = store_pointer(designator.address, inserted,
-                                          location, designator.alignment);
+                                          location, designator.alignment,
+                                          accessed_record(designator));
         if (!stored) {
             return std::nullopt;
         }
@@ -4924,7 +4952,7 @@ private:
                     } else {
                         old = load_pointer(
                             designator->address, expression.location,
-                            designator->alignment);
+                            designator->alignment, accessed_record(*designator));
                     }
                     if (!old) break;
                     std::optional<ValueId> updated;
@@ -4954,7 +4982,8 @@ private:
                                                   designator->address,
                                                   *updated,
                                                   expression.location,
-                                                  designator->alignment);
+                                                  designator->alignment,
+                                                  accessed_record(*designator));
                     if (!stored) {
                         break;
                     }
@@ -5069,7 +5098,7 @@ private:
                         } else {
                             result = load_pointer(
                                 designator->address, expression.location,
-                                designator->alignment);
+                                designator->alignment, accessed_record(*designator));
                         }
                     }
                 }
@@ -5091,7 +5120,7 @@ private:
                          array_type(hir_, designator->type))) {
                         result = load_pointer(
                             designator->address, expression.location,
-                            designator->alignment);
+                            designator->alignment, accessed_record(*designator));
                         break;
                     }
                 }
@@ -5825,7 +5854,8 @@ private:
                 }
                 if (!store_pointer(designator->address, *source,
                                    expression.location,
-                                   designator->alignment)) {
+                                   designator->alignment,
+                                   accessed_record(*designator))) {
                     co_return std::nullopt;
                 }
                 co_return source;
@@ -5840,7 +5870,8 @@ private:
             } else {
                 left = load_pointer(designator->address,
                                     expression.location,
-                                    designator->alignment);
+                                    designator->alignment,
+                                    accessed_record(*designator));
             }
             if (left && pointer_type(hir_, designator->type)) {
                 if (expression.text != "+=" && expression.text != "-=") {
@@ -5854,7 +5885,8 @@ private:
                 if (!result ||
                     !store_pointer(designator->address, *result,
                                    expression.location,
-                                   designator->alignment)) {
+                                   designator->alignment,
+                                   accessed_record(*designator))) {
                     co_return std::nullopt;
                 }
                 co_return result;
@@ -5871,7 +5903,8 @@ private:
                                     : store_pointer(
                                           designator->address, *result,
                                           expression.location,
-                                          designator->alignment);
+                                          designator->alignment,
+                                          accessed_record(*designator));
             if (!stored) {
                 co_return std::nullopt;
             }

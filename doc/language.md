@@ -178,10 +178,12 @@ $::static_assert($::offsetof(struct enemy, y) == 8, "promoted member offset");
 ```
 
 `[[may_alias]]` exempts a type from the effective-type aliasing rules, which
-otherwise follow C: any object may be accessed through `u8` or `i8`, and a
-union reinterprets a member that another member stored only when read
-through the union. Optimization relies on these rules at `-O2`, `-O3`, `-Os`,
-and `-Oz`; `-fno-strict-aliasing` turns that off
+otherwise follow C: any object may be accessed through `u8` or `i8`, a
+member access `p->m` accesses the record `*p` as well as the member, so the
+storage must hold a record of that type or of one that may share storage
+with it, and a union reinterprets a member that another member stored only
+when read through the union. Optimization relies on these rules at `-O2`,
+`-O3`, `-Os`, and `-Oz`; `-fno-strict-aliasing` turns that off
 ([invoke.md](invoke.md#optimization)).
 Write the attribute after a typedef's name, after a record's tag in its
 definition (`struct bits [[may_alias]] { ... }`), or as a qualifier, as in

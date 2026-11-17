@@ -3307,6 +3307,98 @@ std::optional<std::uint64_t> embedded_member_offset(const Module& module, Record
     return std::nullopt;
 }
 
+namespace {
+
+// The record that a member of type `id` holds: its own, or that of its
+// elements through arrays.
+std::optional<RecordId> held_record(const Module& module, TypeId id) {
+    for (;;) {
+        const auto& type = module.type(id);
+        if (type.kind == Type::Kind::Record) return type.record;
+        if (type.kind != Type::Kind::Array || !type.element) return std::nullopt;
+        id = *type.element;
+    }
+}
+
+} // namespace
+
+const RecordSharing& Module::record_sharing(RecordId id) const {
+    const auto count = records.size();
+    if (holder_count != count || record_sharings.size() != count) {
+        for (auto& done : record_sharings) {
+            if (done) earlier_sharings.push_back(std::move(done));
+        }
+        record_sharings.assign(count, nullptr);
+        record_holders.assign(count, {});
+        for (const auto& holder : records) {
+            for (const auto& member : holder.members) {
+                const auto held = held_record(*this, member.type);
+                if (!held) continue;
+                auto& holders = record_holders[held->value];
+                if (holders.empty() || holders.back() != holder.id.value) {
+                    holders.push_back(holder.id.value);
+                }
+            }
+        }
+        holder_count = count;
+    }
+    auto& result = record_sharings[id.value];
+    if (result) return *result;
+    std::vector<bool> shared(count);
+    // Adds a record and those its objects hold.
+    const auto add_held = [&](std::uint32_t from) {
+        std::vector<std::uint32_t> pending{from};
+        while (!pending.empty()) {
+            const auto at = pending.back();
+            pending.pop_back();
+            if (shared[at]) continue;
+            shared[at] = true;
+            for (const auto& member : records[at].members) {
+                if (const auto held = held_record(*this, member.type)) pending.push_back(held->value);
+            }
+        }
+    };
+    add_held(id.value);
+    // The records that hold `id` at any depth.
+    std::vector<bool> holding(count);
+    std::vector<std::uint32_t> holders;
+    for (std::vector<std::uint32_t> pending{id.value}; !pending.empty();) {
+        const auto at = pending.back();
+        pending.pop_back();
+        for (const auto holder : record_holders[at]) {
+            if (holding[holder]) continue;
+            holding[holder] = true;
+            holders.push_back(holder);
+            pending.push_back(holder);
+        }
+    }
+    for (const auto holder : holders) {
+        shared[holder] = true;
+        if (!records[holder].is_union) continue;
+        // A union's members share storage: what its members other than one
+        // through which it holds `id` hold shares storage with `id`.
+        const auto& members = records[holder].members;
+        std::vector<bool> leads(members.size());
+        std::size_t leading = 0;
+        for (std::size_t index = 0; index < members.size(); ++index) {
+            const auto held = held_record(*this, members[index].type);
+            leads[index] = held && (*held == id || holding[held->value]);
+            leading += leads[index] ? 1U : 0U;
+        }
+        for (std::size_t index = 0; index < members.size(); ++index) {
+            const auto held = held_record(*this, members[index].type);
+            if (held && (!leads[index] || leading > 1)) add_held(held->value);
+        }
+    }
+    auto sharing = std::make_shared<RecordSharing>();
+    sharing->record = id;
+    for (std::uint32_t at = 0; at < count; ++at) {
+        if (shared[at]) sharing->records.push_back(at);
+    }
+    result = std::move(sharing);
+    return *result;
+}
+
 const PromotedMember* Module::promoted_member(RecordId id, const MemberName& name) const {
     const auto& promoted = record(id).promoted;
     const auto found = std::find_if(promoted.begin(), promoted.end(),

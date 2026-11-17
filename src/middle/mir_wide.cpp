@@ -1462,6 +1462,7 @@ private:
             load.operands = {address};
             load.memory_alignment = alignment;
             load.type_classes = value.type_classes;
+            load.access_record = value.access_record;
             load.is_volatile_access = module_.type(addresses.type).is_volatile;
             const auto id = chained(std::move(load), output);
             return addresses.type == half_
@@ -1484,6 +1485,7 @@ private:
             store.operands = {address, half};
             store.memory_alignment = alignment;
             store.type_classes = value.type_classes;
+            store.access_record = value.access_record;
             store.is_volatile_access = module_.type(addresses.type).is_volatile;
             chained(std::move(store), output);
         };

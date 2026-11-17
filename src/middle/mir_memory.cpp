@@ -42,8 +42,11 @@ bool may_read_written(const MemoryAccess& store, const MemoryAccess& load) {
     const auto& y = load.address;
     if (x.base != MemoryAddress::Base::Value && y.base != MemoryAddress::Base::Value) return true;
     if (x.base == y.base && x.id == y.id && x.index == y.index && x.scale == y.scale) return true;
-    return store.type_classes == 0 || load.type_classes == 0 ||
-           (store.type_classes & load.type_classes) != 0;
+    if (store.type_classes != 0 && load.type_classes != 0 &&
+        (store.type_classes & load.type_classes) == 0) {
+        return false;
+    }
+    return !store.sharing || !load.sharing || store.sharing->shares(load.sharing->record);
 }
 
 namespace {
@@ -526,7 +529,10 @@ std::optional<MemoryAccess> AccessAnalysis::access(
     const ManagedValue& value) const {
     if (value.is_volatile_access) return std::nullopt;
     const auto classed = [&](std::optional<MemoryAccess> access) {
-        if (access) access->type_classes = value.type_classes;
+        if (access) {
+            access->type_classes = value.type_classes;
+            if (value.access_record) access->sharing = &module_.record_sharing(*value.access_record);
+        }
         return access;
     };
     switch (value.kind) {
@@ -723,11 +729,14 @@ std::vector<BlockId> reverse_postorder(const ManagedFunction& function) {
 
 // A location's contents known equal to an SSA value. A `typed` entry
 // outlived a store that may write its bytes only by type class: loads of
-// its classes still read the value, but the bytes may differ.
+// its classes still read the value, but the bytes may differ. A `pathed`
+// one outlived such a store by the records they access: loads through its
+// record still read the value.
 struct Available {
     Access access;
     ValueId value;
     bool typed{};
+    bool pathed{};
     friend bool operator==(const Available&, const Available&) = default;
 };
 
@@ -735,12 +744,14 @@ bool same_bytes(const Access& left, const Access& right) {
     return left.address == right.address && left.size == right.size;
 }
 
-// Whether a load of `access` reads an entry's value: the same bytes, and
-// for a typed entry, only types of its classes.
+// Whether a load of `access` reads an entry's value: the same bytes, for
+// a typed entry only types of its classes, and for a pathed one only
+// through its record.
 bool serves(const Available& entry, const Access& access) {
     return same_bytes(entry.access, access) &&
            (!entry.typed || (access.type_classes != 0 &&
-                             (access.type_classes & ~entry.access.type_classes) == 0));
+                             (access.type_classes & ~entry.access.type_classes) == 0)) &&
+           (!entry.pathed || (access.sharing && access.sharing == entry.access.sharing));
 }
 using MemoryState = std::vector<Available>;
 
@@ -1029,6 +1040,7 @@ bool forward_memory_values(ManagedFunction& function,
                 if (rewrite &&
                     std::any_of(state.begin(), state.end(), [&](const Available& entry) {
                         return same_bytes(entry.access, *access) && !entry.typed &&
+                               !entry.pathed &&
                                replacements.resolve(entry.value) == replacements.resolve(stored);
                     })) {
                     removed.insert(id.value);
@@ -1037,9 +1049,16 @@ bool forward_memory_values(ManagedFunction& function,
                 std::erase_if(state, [&](const Available& entry) {
                     return analysis.may_read_written(*access, entry.access);
                 });
-                // The others it may overwrite stay for loads of their classes.
+                // The others it may overwrite stay for loads of their
+                // classes, or else of their records.
                 for (auto& entry : state) {
-                    entry.typed = entry.typed || analysis.may_alias(*access, entry.access);
+                    if (!analysis.may_alias(*access, entry.access)) continue;
+                    if (access->type_classes != 0 && entry.access.type_classes != 0 &&
+                        (access->type_classes & entry.access.type_classes) == 0) {
+                        entry.typed = true;
+                    } else {
+                        entry.pathed = true;
+                    }
                 }
                 state.push_back({*access, stored});
             } else if ((value.kind == ValueKind::LifetimeStart ||
@@ -1116,6 +1135,7 @@ bool forward_memory_values(ManagedFunction& function,
             for (auto& entry : state) {
                 if (const auto found = match(entry); found != incoming.end()) {
                     entry.typed = entry.typed || found->typed;
+                    entry.pathed = entry.pathed || found->pathed;
                 }
             }
             std::erase_if(state, [&](const Available& entry) {
@@ -1189,6 +1209,7 @@ bool forward_memory_values(ManagedFunction& function,
                 bool everywhere = true;
                 bool differs = false;
                 bool typed = false;
+                bool pathed = false;
                 for (const auto predecessor : block.predecessors) {
                     const auto& state = *exits[predecessor.value];
                     // The phi serves loads of the candidate's classes.
@@ -1203,6 +1224,7 @@ bool forward_memory_values(ManagedFunction& function,
                     }
                     differs = differs || found->value != candidate.value;
                     typed = typed || found->typed;
+                    pathed = pathed || found->pathed;
                     phi.incoming.push_back({predecessor, found->value});
                 }
                 if (!everywhere || !differs) continue;
@@ -1211,7 +1233,7 @@ bool forward_memory_values(ManagedFunction& function,
                 function.values.push_back(std::move(phi));
                 auto& values = function.blocks[id.value].values;
                 values.insert(values.begin(), phi_id);
-                joined[id.value].push_back({candidate.access, phi_id, typed});
+                joined[id.value].push_back({candidate.access, phi_id, typed, pathed});
                 added = true;
             }
         }

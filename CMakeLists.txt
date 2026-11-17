@@ -8047,6 +8047,71 @@ if(BUILD_TESTING)
         set_tests_properties(cross_runtime_strict_aliasing_aarch64_${aliasing_mode} PROPERTIES
             LABELS "check.runtime;arch.aarch64;backend.native;middle;feature.optimization;feature.memory;endian.little;opt.${aliasing_level}")
     endforeach()
+    # Loads through one record that -fstrict-aliasing lets read past stores
+    # through members of records that may not share its storage, and loads
+    # that nested, union, byte, and may_alias cases keep, run with the
+    # pointers of the latter reaching the loaded bytes.
+    foreach(path_mode O2 O3 Os O2-no-strict-aliasing)
+        string(REGEX MATCH "^O[0-9s]" path_level "${path_mode}")
+        set(path_flags "-${path_level}")
+        if(path_mode MATCHES "-no-")
+            set(path_flags "${path_flags};-fno-strict-aliasing")
+        endif()
+        add_test(NAME cross_runtime_struct_path_${path_mode}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/struct_path.x
+                -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-struct-path-${path_mode}
+                -DENTRY=test_entry -DEXPECTED=0 "-DCC_FLAGS=${path_flags};-fno-eval-calls"
+                -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+        set_tests_properties(cross_runtime_struct_path_${path_mode} PROPERTIES
+            LABELS "check.runtime;arch.x86_64;backend.native;middle;feature.optimization;feature.memory;opt.${path_level}")
+        if(path_mode STREQUAL "Os")
+            continue()
+        endif()
+        add_test(NAME cross_runtime_struct_path_mips_${path_mode}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/struct_path.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-struct-path-mips-${path_mode}
+                -DEXPECTED=P "-DCC_FLAGS=${path_flags};-fno-eval-calls"
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_runtime_struct_path_mips_${path_mode} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;middle;feature.optimization;feature.memory;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${path_level}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        if(path_mode MATCHES "-no-")
+            continue()
+        endif()
+        foreach(path_endian big little)
+            set(name cross_runtime_struct_path_mips_n64_${path_endian}_${path_mode})
+            add_test(NAME ${name}
+                COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc>
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/struct_path.x
+                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_n64_entry_start.s
+                    -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-struct-path-mips-n64-${path_endian}-${path_mode}
+                    -DN64_ENDIAN=${path_endian}
+                    "-DEXTRA_FLAGS=-${path_level} -fno-eval-calls"
+                    -P "${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake")
+            set_tests_properties(${name} PROPERTIES
+                LABELS "check.runtime;arch.mips;backend.native;middle;feature.optimization;feature.memory;isa.mips64;profile.n64;endian.${path_endian};opt.${path_level}"
+                SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        endforeach()
+        add_test(NAME cross_runtime_struct_path_aarch64_${path_mode}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DAS=$<TARGET_FILE:cross_as>
+                -DLD=$<TARGET_FILE:cross_ld>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/struct_path.x
+                -DOPT_LEVEL=-${path_level} "-DFLAGS=-fno-eval-calls -mstrict-align"
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-struct-path-aarch64-${path_mode}
+                -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+        set_tests_properties(cross_runtime_struct_path_aarch64_${path_mode} PROPERTIES
+            LABELS "check.runtime;arch.aarch64;backend.native;middle;feature.optimization;feature.memory;endian.little;opt.${path_level}")
+    endforeach()
     # Calls write only what their callees may write (-fipa-modref).
     foreach(effects_mode O1 O2 O3 Os O2-no-ipa-modref)
         string(REGEX MATCH "^O[0-9s]" effects_level "${effects_mode}")
@@ -8275,6 +8340,14 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/middle/strict_aliasing_codegen.cmake")
     set_tests_properties(cross_strict_aliasing_codegen PROPERTIES
         LABELS "check.compile;arch.x86_64;arch.mips;arch.aarch64;middle;backend.native;feature.optimization;feature.memory;feature.model;isa.vr4300;opt.O0;opt.O1;opt.O2;opt.O3;opt.Os;opt.Oz")
+    add_test(NAME cross_struct_path_codegen
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/struct_path.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/struct-path-codegen
+                -P "${CMAKE_SOURCE_DIR}/test/middle/struct_path_codegen.cmake")
+    set_tests_properties(cross_struct_path_codegen PROPERTIES
+        LABELS "check.compile;arch.mips;middle;backend.native;feature.optimization;feature.memory;isa.vr4300;endian.big;opt.O2")
     add_test(NAME cross_store_motion_codegen
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>
