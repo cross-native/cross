@@ -3860,6 +3860,57 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/target/mips/access_order.cmake")
     set_tests_properties(cross_mips_access_order_codegen PROPERTIES
         LABELS "check.compile;arch.mips;middle;backend.native;feature.optimization;feature.floating;profile.o32;profile.n64;isa.vr4300;endian.big;opt.O2")
+    # Bytes and halfwords that a load already extends convert to floating
+    # values without another extension; truncated sums keep theirs.
+    foreach(conversion_level O0 O2 O3 Os)
+        add_test(NAME cross_mips_narrow_conversions_runtime_${conversion_level}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/narrow_conversions.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-narrow-conversions-${conversion_level}
+                -DEXPECTED=P "-DCC_FLAGS=-${conversion_level};-fno-eval-calls"
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_mips_narrow_conversions_runtime_${conversion_level} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.optimization;feature.floating;profile.o32;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${conversion_level}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
+    add_test(NAME cross_mips_narrow_conversions_runtime_console
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/narrow_conversions.x
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-narrow-conversions-console
+            -DMIPS_CPUS=vr4300 -DMIPS_ENDIANS=b -DMIPS_SINGLE_CASE=ON
+            -DEXPECTED=P "-DCC_FLAGS=-O2;-fno-eval-calls;-mprofile=n64"
+            -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+    set_tests_properties(cross_mips_narrow_conversions_runtime_console PROPERTIES
+        LABELS "check.runtime;arch.mips;backend.native;feature.optimization;feature.floating;profile.n64;profile.o32;isa.vr4300;endian.big;opt.O2"
+        SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    foreach(conversion_endian big little)
+        set(name cross_mips_narrow_conversions_runtime_n64_${conversion_endian})
+        add_test(NAME ${name}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/narrow_conversions.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_n64_entry_start.s
+                -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-narrow-conversions-n64-${conversion_endian}
+                -DN64_ENDIAN=${conversion_endian}
+                "-DEXTRA_FLAGS=-O2 -fno-eval-calls"
+                -P "${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake")
+        set_tests_properties(${name} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.optimization;feature.floating;isa.mips64;profile.n64;endian.${conversion_endian};opt.O2"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
+    add_test(NAME cross_mips_narrow_conversions_codegen
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/narrow_conversions.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-narrow-conversions
+                -P "${CMAKE_SOURCE_DIR}/test/target/mips/narrow_conversions.cmake")
+    set_tests_properties(cross_mips_narrow_conversions_codegen PROPERTIES
+        LABELS "check.compile;arch.mips;backend.native;feature.optimization;feature.floating;profile.o32;profile.n64;isa.vr4300;isa.r3000;endian.big;opt.O2")
     # A region whose speed-goal latency order costs nothing keeps it beside
     # loops whose orders need more moves. Results at each level and the
     # release body's order at -O2 and -O3.

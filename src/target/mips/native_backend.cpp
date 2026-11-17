@@ -3894,14 +3894,29 @@ private:
             return result;
         }
         if (value.kind == ValueKind::Cast) {
-            const auto source = reg(value.operands.front());
+            auto source = reg(value.operands.front());
             const auto source_type = source_->values[value.operands.front().value].type;
             const bool representation_float =
                 value.cast == mir::CastOperation::Reinterpret &&
                 (is_floating(hir_, source_type) ||
                  is_floating(hir_, value.type));
-            auto result = target_instruction(
-                cast_opcode(value.cast, representation_float), value.location);
+            auto opcode = cast_opcode(value.cast, representation_float);
+            // A byte or halfword converts as the word its signedness
+            // extends it to, an extension that folds away where the source
+            // already holds it, as after LH; zero-extended, it converts
+            // signed.
+            if ((opcode == Opcode::Sitofp || opcode == Opcode::Uitofp) &&
+                source.kind == machine::RegisterKind::Virtual &&
+                (source.mode.bits == 8 || source.mode.bits == 16)) {
+                const auto word = create_integer_temporary(current_, machine::i32,
+                                                           value.location, "convert");
+                prelude_.push_back(register_instruction(
+                    opcode == Opcode::Sitofp ? Opcode::Sext : Opcode::Zext, word, {source},
+                    value.location));
+                source = word;
+                opcode = Opcode::Sitofp;
+            }
+            auto result = target_instruction(opcode, value.location);
             result.operands.push_back(register_operand(source));
             result.uses.push_back(source);
             result.defs.push_back(reg(value.id));
