@@ -3939,6 +3939,21 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/target/mips/word_saves.cmake")
     set_tests_properties(cross_mips_word_saves_codegen PROPERTIES
         LABELS "check.compile;arch.mips;backend.native;feature.register_allocation;feature.abi;profile.o32;profile.n64;isa.vr4300;endian.big;opt.O2")
+    # A planned function that saves every s-register as a word keeps no more
+    # of them for its callers, which keep a doubleword elsewhere.
+    foreach(save_level O0 O2 O3 Os)
+        add_test(NAME cross_mips_word_save_summary_runtime_${save_level}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/word_save_summary.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-word-save-summary-${save_level}
+                -DEXPECTED=P "-DCC_FLAGS=-${save_level};-fno-eval-calls"
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_mips_word_save_summary_runtime_${save_level} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.register_allocation;feature.abi;profile.o32;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${save_level}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
     # Bytes and halfwords that a load already extends convert to floating
     # values without another extension; truncated sums keep theirs.
     foreach(conversion_level O0 O2 O3 Os)

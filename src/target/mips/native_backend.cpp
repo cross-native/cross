@@ -16164,16 +16164,16 @@ private:
         private_clobbers_.insert_or_assign(entity.id.value,
                                             std::move(summary));
 
-        // A planned function keeps the GPRs it does not change only as far
-        // as its callees do: an o32 callee keeps their low words.
+        // A planned function keeps the GPRs outside its summary only as far
+        // as its callees do (an o32 callee keeps their low words), the ones
+        // it saves too, since a save keeps no more (kept_register_bits).
         std::uint16_t kept = subtarget_.has_feature(Feature::Mips3) ? 64U : 32U;
         if (entity.dynamic_registers) {
             for (const auto& block : function.blocks) {
                 for (const auto& instruction : block.instructions) {
                     for (const auto& view : instruction.call_preserved_views) {
                         if (view.id < fpr_physical_base &&
-                            !keeps_whole(gpr_name({view.id}), hir_.address_bits == 32) &&
-                            !preserved.contains(view.id)) {
+                            !keeps_whole(gpr_name({view.id}), hir_.address_bits == 32)) {
                             kept = std::min(kept, view.mode.bits);
                         }
                     }
