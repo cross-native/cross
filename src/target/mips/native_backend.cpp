@@ -19936,11 +19936,13 @@ private:
 
     // Prints a frame program's epilogue up to a final stack release, which it
     // returns to fill the delay slot of the leaving transfer.
-    const machine::Instruction* emit_prepared_epilogue(const machine::Function& function) {
+    const machine::Instruction* emit_prepared_epilogue(
+        const machine::Function& function,
+        const machine::Instruction* restored = nullptr) {
         const auto& code = function.frame.program->epilogue;
         const bool delayed = !code.empty() && code.back().opcode == Opcode::FrameAdjust;
         for (std::size_t index = 0; index < code.size() - static_cast<unsigned>(delayed); ++index) {
-            emit_frame_instruction(code[index]);
+            if (&code[index] != restored) emit_frame_instruction(code[index]);
         }
         return delayed ? &code.back() : nullptr;
     }
@@ -23901,6 +23903,60 @@ private:
         return direct_return() || !fallthrough_epilogue;
     }
 
+    // A return-address reload can precede the last independent body
+    // instruction. Its private save slot cannot alias source accesses,
+    // and the fixed frame still addresses it until the return releases it.
+    const machine::Instruction* return_address_restore(
+        const machine::Function& function, const machine::Block& block) const {
+        if (!options_.schedule_insns2 || direct_return() || opaque_forms_ ||
+            !function.frame.program || block.instructions.empty() ||
+            block.instructions.back().kind != machine::InstructionKind::Return ||
+            (!last_in_layout(function, block.id) &&
+             !duplicate_epilogue(function, block.id)) ||
+            (!duplicate_epilogue(function, block.id) && epilogue_reached_)) {
+            return nullptr;
+        }
+        const auto& code = function.frame.program->epilogue;
+        if (code.empty()) return nullptr;
+        const auto& first = code.front();
+        const auto& effect = *first.frame_effect;
+        return effect.operation == machine::FrameOperation::Restore &&
+                effect.base.id == 29 && effect.transfers.size() == 1 &&
+                effect.transfers.front().reg.id == 31
+            ? &first : nullptr;
+    }
+
+    bool may_follow_return_address_restore(
+        const machine::Function& function,
+        const machine::Instruction& value) const {
+        if (value.frame_effect) {
+            const auto& effect = *value.frame_effect;
+            return effect.operation == machine::FrameOperation::Restore &&
+                effect.base.id == 29 &&
+                std::none_of(effect.transfers.begin(), effect.transfers.end(),
+                             [](const auto& transfer) {
+                                 return transfer.reg.id == 29 || transfer.reg.id == 31;
+                             });
+        }
+        if (value.may_load || value.patch ||
+            (value.has_side_effects && !slot_store(function, value)) ||
+            (!single_delay_slot_instruction(function, value) &&
+             !slot_store(function, value))) {
+            return false;
+        }
+        const auto touches_ra = [&](machine::Register reg) {
+            const auto assigned = assigned_gpr(function, reg);
+            return assigned && *assigned == "ra";
+        };
+        const auto changes_frame = [&](machine::Register reg) {
+            const auto assigned = assigned_gpr(function, reg);
+            return assigned && (*assigned == "ra" || *assigned == "sp");
+        };
+        return std::none_of(value.uses.begin(), value.uses.end(), touches_ra) &&
+            std::none_of(value.defs.begin(), value.defs.end(), changes_frame) &&
+            std::none_of(value.clobbers.begin(), value.clobbers.end(), changes_frame);
+    }
+
     // A short fixed epilogue at a return saves the jump to the shared one.
     // Size goals keep sharing; speed goals allow up to four jump-and-slot
     // pairs, including the return itself. Late frames keep their one exit.
@@ -26280,7 +26336,8 @@ private:
                           const machine::Instruction& value,
                           machine::BlockId predecessor,
                           const machine::Instruction* delay = nullptr,
-                          std::string_view resume_after_compare = {});
+                          std::string_view resume_after_compare = {},
+                         const machine::Instruction* restored = nullptr);
     void emit_function(machine::Function& function);
     void describe_homes(const machine::Function& function);
 
@@ -28846,7 +28903,8 @@ void AssemblyEmitter::emit_terminator(
     const machine::Instruction& value,
     machine::BlockId predecessor,
     const machine::Instruction* delay,
-    std::string_view resume_after_compare) {
+    std::string_view resume_after_compare,
+    const machine::Instruction* restored) {
     const bool planned_delay = delay != nullptr;
     // A HI/LO writer within two instructions of MFHI/MFLO would need a NOP
     // in front of it; it runs before the branch instead.
@@ -28860,9 +28918,9 @@ void AssemblyEmitter::emit_terminator(
         else instruction("nop");
     };
     if (value.kind == machine::InstructionKind::Return) {
-        if (duplicate_epilogue(function, predecessor)) {
+        if (restored || duplicate_epilogue(function, predecessor)) {
             place_return(function, value, true);
-            const auto* release = emit_prepared_epilogue(function);
+            const auto* release = emit_prepared_epilogue(function, restored);
             instruction("jr", "$ra");
             if (release) emit_frame_instruction(*release, false);
             else instruction("nop");
@@ -29956,6 +30014,34 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
             call_slots.emplace(index, *candidate);
             call_slot_sources.insert(*candidate);
         }
+        const machine::Instruction* restored = nullptr;
+        std::optional<std::size_t> restore_before;
+        if (found->instructions.size() >= 2 && !delay_plan && !given && !lent) {
+            if (const auto* restore = return_address_restore(function, *found)) {
+                for (auto candidate = found->instructions.size() - 1;
+                     candidate-- > 0;) {
+                    const auto& value = found->instructions[candidate];
+                    const auto opcode = decode_opcode(value.opcode);
+                    if (value.kind == machine::InstructionKind::Target &&
+                        (opcode == Opcode::LifetimeStart ||
+                         opcode == Opcode::LifetimeEnd ||
+                         opcode == Opcode::IntrinsicNoop)) {
+                        continue;
+                    }
+                    // A predecessor may run an earlier operation and
+                    // resume inside the block, before this suffix.
+                    const bool reaches_restore =
+                        successor_entry == successor_delay_entries_.end() ||
+                        successor_entry->second.instruction < candidate;
+                    if (reaches_restore && !call_slot_sources.contains(candidate) &&
+                        may_follow_return_address_restore(function, value)) {
+                        restored = restore;
+                        restore_before = candidate;
+                    }
+                    break;
+                }
+            }
+        }
         machine::Instruction moved_delay;
         early_compare_truth_.reset();
         const auto compare_slot = compare_slot_plan(
@@ -30004,6 +30090,7 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
             const auto& value = found->instructions[index];
             pending_location_ = value.location;
             pending_site_ = value.inline_site;
+            if (restore_before == index) emit_frame_instruction(*restored);
             emitting_index_ = index;
             if (locations_) {
                 auto state = locations_->before(found->id, index);
@@ -30146,7 +30233,7 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
                         successor_delay->second.resume_label;
                 }
                 emit_terminator(function, value, found->id, delay,
-                                resume_after_compare);
+                                resume_after_compare, restored);
             }
         }
         std::erase_if(deferred_locations_, [&](const DeferredLocations& deferred) {

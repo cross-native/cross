@@ -550,10 +550,12 @@ comparison (most MIPS I to III CPUs), MFHI and MFLO from a following HI/LO
 write, and consecutive floating multiplies under `-mfix4300`. From `-O2`
 (`-fschedule-insns2`), the instructions of each block are also reordered
 after register allocation, by the `-mtune` costs, to separate results from
-their readers, and a branch on a floating comparison runs an instruction of
-its block between the comparison and the branch. Under a profile that traps
-floating exceptions, an operation that may trap keeps its order with the
-other such operations and with loads.
+their readers, a branch on a floating comparison runs an instruction of its
+block between the comparison and the branch, and a return with its own
+epilogue reloads `$ra` ahead of its block's last instruction when that
+instruction is not a load and uses neither `$ra` nor `$sp`.
+Under a profile that traps floating exceptions, an operation that may trap
+keeps its order with the other such operations and with loads.
 
 Code with 64-bit addresses (`n64`, and `x64` on `mips64` triples) produces
 ELF64 objects that assume a 64-bit FPU; the other ABIs produce ELF32, even on

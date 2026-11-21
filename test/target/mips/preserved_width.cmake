@@ -31,10 +31,23 @@ foreach(case "o32|-target,mips-unknown-elf,-march=vr4300,-mabi=o32|split"
     # wide_one keeps one u64 across its call to narrow_callee.
     string(FIND "${text}" "wide_one:" begin)
     string(SUBSTRING "${text}" ${begin} -1 body)
+    string(FIND "${body}" ".end wide_one" function_end)
+    string(SUBSTRING "${body}" 0 ${function_end} body)
     string(FIND "${body}" "narrow_callee" call)
     string(SUBSTRING "${body}" ${call} -1 after)
     string(FIND "${after}" ".return:" end)
+    if(end LESS 0)
+        string(LENGTH "${after}" end)
+    endif()
     string(SUBSTRING "${after}" 0 ${end} after)
+    # A scheduled return can restore its registers inside the body. Those
+    # loads match the incoming saves, not the value's spill home.
+    string(REGEX MATCHALL "sd[\t ]+([$](s[0-7]|1[6-9]|2[0-3]|ra|31),[0-9]+[(][$](sp|29)[)])"
+           saves "${body}")
+    foreach(save IN LISTS saves)
+        string(REGEX REPLACE "^sd[\t ]+" "" operands "${save}")
+        string(REPLACE "\tld\t${operands}" "" after "${after}")
+    endforeach()
     set(reload "[\t ]ld[\t ]+[$][a-z0-9]+,[0-9]+[(][$](sp|29)[)]")
     if(expected STREQUAL "split")
         if(NOT after MATCHES "${reload}")

@@ -1,9 +1,10 @@
 # Copyright (C) 2026 Cross contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# In shared_epilogue.x, early_or_call returns through its own copy of the
-# epilogue or without a frame at -O2, so it emits no shared epilogue, while
-# shared_exits keeps the one its returns branch to; at -Os both share one.
+# In shared_epilogue.x, both functions return through their own copies of
+# the epilogue, or without a frame, at -O2: the last return of shared_exits
+# reloads $ra before its result move, so no shared epilogue remains. At -Os
+# both share one.
 
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
@@ -30,7 +31,7 @@ function(epilogues result level profile symbol)
 endfunction()
 
 foreach(profile n64 vr4300-o32 r3000-o32)
-    foreach(case "O2;early_or_call;0" "O2;shared_exits;1" "Os;early_or_call;1" "Os;shared_exits;1")
+    foreach(case "O2;early_or_call;0" "O2;shared_exits;0" "Os;early_or_call;1" "Os;shared_exits;1")
         list(GET case 0 level)
         list(GET case 1 symbol)
         list(GET case 2 expected)
