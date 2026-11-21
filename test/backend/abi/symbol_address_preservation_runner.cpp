@@ -13,6 +13,7 @@ bool preserves_scratch() {
     // stack base, 16-byte call alignment, and preserved RAX. Set up that frame
     // independently of the host ABI. RBX is restored before leaving the asm.
     // Clear the result first, so a missing result store cannot pass this check.
+    // A function operand keeps the direct call valid with PIE host defaults.
     asm volatile(
         "pushq %%rbx\n\t"
         "movq %%rsp, %%rbx\n\t"
@@ -20,7 +21,7 @@ bool preserves_scratch() {
         "subq $48, %%rsp\n\t"
         "movq $0, (%%rsp)\n\t"
         "movq $61, %%rax\n\t"
-        "call %c1\n\t"
+        "call %P1\n\t"
         "cmpq $0, (%%rsp)\n\t"
         "setne %%dl\n\t"
         "cmpq $61, %%rax\n\t"
@@ -29,7 +30,7 @@ bool preserves_scratch() {
         "movq %%rbx, %%rsp\n\t"
         "popq %%rbx\n\t"
         : "=c"(preserved)
-        : "s"(Factory)
+        : "X"(Factory)
         : "rax", "rdx", "r8", "r9", "r10", "r11", "memory", "cc");
     return (preserved & 255u) == 1u;
 }
