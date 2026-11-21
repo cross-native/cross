@@ -590,12 +590,17 @@ void color_home_slots(machine::Function& function, const machine::Function& memo
         adjacent.erase(std::unique(adjacent.begin(), adjacent.end()), adjacent.end());
     }
     std::vector<std::size_t> colors, blocked(used.size());
-    for (auto& slot : function.stack_slots) slot.frame_color.reset();
+    for (auto& slot : function.stack_slots) {
+        if (slot.kind == machine::StackSlotKind::Spill) slot.frame_color.reset();
+    }
+    // Locals keep their colors; homes take colors above them.
+    const auto base = machine::next_frame_color(function);
     for (auto& slot : function.stack_slots) {
         if (slot.kind != machine::StackSlotKind::Spill || slot.name == "$phi.cycle") continue;
         if (slot.elided || !used[slot.id.value]) continue;
         for (auto other : neighbors[slot.id.value]) {
-            if (auto color = function.stack_slots[other].frame_color) blocked[*color] = slot.id.value + 1U;
+            if (auto color = function.stack_slots[other].frame_color; color && *color >= base)
+                blocked[*color - base] = slot.id.value + 1U;
         }
         std::size_t color = 0;
         for (; color < colors.size(); ++color) {
@@ -603,7 +608,7 @@ void color_home_slots(machine::Function& function, const machine::Function& memo
             if (slot.size == first.size && slot.alignment == first.alignment && blocked[color] != slot.id.value + 1U) break;
         }
         if (color == colors.size()) colors.push_back(slot.id.value);
-        slot.frame_color = static_cast<std::uint32_t>(color);
+        slot.frame_color = static_cast<std::uint32_t>(base + color);
     }
 }
 

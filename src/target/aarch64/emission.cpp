@@ -1383,7 +1383,9 @@ private:
         if (cfi_) debug_->frame_base(base, function.frame.program->stack_size - offset);
         for (std::uint32_t index = 0; index < function.stack_slots.size(); ++index) {
             const auto& slot = function.stack_slots[index];
-            if (slot.kind == machine::StackSlotKind::Local && !slot.elided && slot.frame_offset) {
+            // A shared local holds others outside its lifetime.
+            if (slot.kind == machine::StackSlotKind::Local && !slot.elided && slot.frame_offset &&
+                !slot.frame_color) {
                 debug_->slot_home(index, slot.name, base, *slot.frame_offset - static_cast<std::int64_t>(offset));
             }
         }

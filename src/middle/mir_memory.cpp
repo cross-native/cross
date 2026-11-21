@@ -357,9 +357,11 @@ GroupEffects infer_group_effects(const ManagedModule& module,
 AccessAnalysis::AccessAnalysis(const ManagedFunction& function,
                                const hir::Module& module,
                                const TargetInfo& target,
-                               const GroupEffects* effects)
+                               const GroupEffects* effects,
+                               std::vector<std::uint32_t> storage)
     : function_(function), module_(module), target_(target), effects_(effects),
-      addressed_(function.slots.size()), escaped_(function.slots.size()) {
+      addressed_(function.slots.size()), escaped_(function.slots.size()),
+      storage_(std::move(storage)) {
     for (const auto& slot : function.slots) {
         addressed_[slot.id.value] = slot.address_taken;
     }
@@ -455,6 +457,14 @@ AccessAnalysis::AccessAnalysis(const ManagedFunction& function,
         if (!reached[slot.id.value] && !pinned) addressed_[slot.id.value] = false;
         escaped_[slot.id.value] =
             addressed_[slot.id.value] && (escapes[slot.id.value] || pinned);
+    }
+    for (std::size_t slot = 0; slot < storage_.size(); ++slot) {
+        addressed_[storage_[slot]] = addressed_[storage_[slot]] || addressed_[slot];
+        escaped_[storage_[slot]] = escaped_[storage_[slot]] || escaped_[slot];
+    }
+    for (std::size_t slot = 0; slot < storage_.size(); ++slot) {
+        addressed_[slot] = addressed_[storage_[slot]];
+        escaped_[slot] = escaped_[storage_[slot]];
     }
     slot_of_ = std::move(pointee);
 }
@@ -574,6 +584,12 @@ std::optional<MemoryAccess> AccessAnalysis::access(
     }
 }
 
+bool AccessAnalysis::may_touch(SlotId slot, const MemoryAccess& access) const {
+    const auto whole = sized({MemoryAddress::Base::Slot, slot.value, std::nullopt, 0, 0},
+                             function_.slots[slot.value].type);
+    return !whole || may_alias(*whole, access);
+}
+
 bool AccessAnalysis::distinct(const hir::Object& object) {
     return !object.alias_target && !object.weakref_target &&
            !object.fixed_address;
@@ -587,6 +603,7 @@ std::optional<MemoryAccess> AccessAnalysis::sized(MemoryAddress address,
         address.addressed = addressed_[address.id];
         address.escaped = escaped_[address.id];
         address.own = !function_.slots[address.id].result;
+        if (!storage_.empty()) address.id = storage_[address.id];
     }
     return MemoryAccess{address, *size};
 }
@@ -1440,9 +1457,9 @@ std::unordered_map<std::uint32_t, LoadPlacement> invariant_loop_loads(
         const bool hidden_slot =
             access.address.base == Address::Base::Slot && !access.address.addressed;
         if ((unknown && !hidden_slot) ||
-            (access.address.base == Address::Base::Slot &&
-             std::find(lifetimes.begin(), lifetimes.end(), access.address.id) !=
-                 lifetimes.end()) ||
+            std::any_of(lifetimes.begin(), lifetimes.end(), [&](std::uint32_t slot) {
+                return analysis.may_touch(SlotId{slot}, access);
+            }) ||
             std::any_of(written.begin(), written.end(), [&](const Access& store) {
                 return analysis.may_read_written(store, access);
             }) ||
@@ -1638,8 +1655,7 @@ bool sink_code(ManagedFunction& function, const hir::Module& hir_module,
         }
         if ((value.kind == ValueKind::LifetimeStart || value.kind == ValueKind::LifetimeEnd) &&
             value.slot) {
-            return access.address.base == Address::Base::Slot &&
-                   access.address.id == value.slot->value;
+            return analysis.may_touch(*value.slot, access);
         }
         if (value.kind == ValueKind::Call) return analysis.call_may_write(value, access);
         // Atomics, volatile accesses, machine instructions, and the other

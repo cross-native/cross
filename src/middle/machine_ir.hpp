@@ -16,6 +16,7 @@
 #include <optional>
 #include <string>
 #include <type_traits>
+#include <unordered_map>
 #include <variant>
 #include <vector>
 
@@ -202,9 +203,11 @@ struct StackSlot {
     // so finalized-frame verification never mistakes a missing offset for a
     // partially lowered slot.
     std::optional<VirtualRegisterId> spill_for;
-    // Spill homes with the same color have disjoint live ranges and may share
-    // one finalized frame range.  The target allocator owns coloring; generic
-    // Machine IR verification treats it as optional layout metadata.
+    // Slots with the same color have disjoint lifetimes and share one
+    // finalized frame range, as large and as aligned as their largest
+    // member needs: spill homes that the target allocator colors, and locals
+    // that share_frame_slots colors. Generic Machine IR verification treats
+    // it as optional layout metadata.
     std::optional<std::uint32_t> frame_color;
     bool elided{};
     // The object is the memory whose address slot `address_home` holds, as a
@@ -536,6 +539,21 @@ void for_each_instruction(const Function& function, Visitor&& visitor) {
 // Whether the uses of a virtual register without a color form it again, from
 // an immediate or its definition, instead of reading a home.
 [[nodiscard]] bool rematerialized(const Function& function, std::uint32_t id);
+
+// The first frame color above every color the function's slots use.
+[[nodiscard]] std::uint32_t next_frame_color(const Function& function);
+// Colors the slots of MIR's slots, which keep their numbering, that may
+// share frame storage under `conflicts`: largest first, each joins the
+// first color with no slot it conflicts with, or takes a new one (GCC's
+// partition_stack_vars). A slot left alone keeps no color.
+void share_frame_slots(Function& function, const mir::SlotConflicts& conflicts);
+struct FrameColorShape {
+    std::uint32_t size{};
+    std::uint32_t alignment{1};
+};
+// The frame range of each color the function's slots use.
+[[nodiscard]] std::unordered_map<std::uint32_t, FrameColorShape> frame_color_shapes(
+    const Function& function);
 
 // Checks structural invariants only, so it can run before target-specific
 // register allocation or instruction-form verification. It returns false when

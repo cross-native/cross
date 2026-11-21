@@ -140,12 +140,15 @@ struct MemoryAccess {
 // What the ordinary, non-volatile loads and stores of a function access.
 // With the group's effects, a slot whose address only reaches calls that do
 // not keep it is out of reach of other pointers, and a call writes only what
-// its callee's summary allows.
+// its callee's summary allows. `storage`, when given, names for each slot
+// the slot whose frame storage it shares, or itself: the accesses of slots
+// that share storage have one base, which escapes when one of them does.
 class AccessAnalysis {
 public:
     AccessAnalysis(const ManagedFunction& function, const hir::Module& module,
                    const TargetInfo& target,
-                   const GroupEffects* effects = nullptr);
+                   const GroupEffects* effects = nullptr,
+                   std::vector<std::uint32_t> storage = {});
     [[nodiscard]] std::optional<MemoryAccess> access(
         const ManagedValue& value) const;
     [[nodiscard]] MemoryAddress decompose(ValueId id) const;
@@ -160,9 +163,14 @@ public:
     // Whether the slot's address may reach more than the loads and stores
     // that address it through address arithmetic.
     [[nodiscard]] bool addressed(SlotId slot) const { return addressed_[slot.value]; }
+    // Whether a pointer other than those may reach the slot.
+    [[nodiscard]] bool escaped(SlotId slot) const { return escaped_[slot.value]; }
     // Whether `call` may write a byte of `access`.
     [[nodiscard]] bool call_may_write(const ManagedValue& call,
                                       const MemoryAccess& access) const;
+    // Whether `access` may touch a byte of the slot, as the start or end of
+    // the slot's lifetime writes all of them.
+    [[nodiscard]] bool may_touch(SlotId slot, const MemoryAccess& access) const;
 
 private:
     // An object that no other declared object shares storage with.
@@ -188,9 +196,30 @@ private:
     const GroupEffects* effects_;
     std::vector<bool> addressed_;
     std::vector<bool> escaped_;
+    std::vector<std::uint32_t> storage_;
     // The slot each value points into, through address arithmetic.
     std::vector<std::optional<std::uint32_t>> slot_of_;
 };
+
+// Which slots may share frame storage under -fstack-reuse. Each slot of a
+// function that may share has a `conflicts` list of the others it may not
+// share with: those live at one point with it. A slot is live from each
+// point that names it (its lifetime start, an access, its address, a use of
+// a pointer derived from that through address arithmetic, or a call's
+// argument cell) until its lifetime ends, and at every point from its
+// lifetime start to a later point that names it. Accesses through other
+// pointers stay within the lifetime: passes treat its start and end as
+// writes of every byte (AccessAnalysis::may_touch). Distinct objects
+// (`stack` ones and those a jump bypasses), volatile and hard-bound objects,
+// parameter, result, and copy-out cells, and objects aligned beyond the
+// stack never share, nor under named_vars the objects that no declaration
+// defines. A function that calls a returns_twice function shares nothing.
+struct SlotConflicts {
+    std::vector<bool> shared;
+    std::vector<std::vector<std::uint32_t>> conflicts;
+};
+[[nodiscard]] SlotConflicts slot_conflicts(const ManagedFunction& function,
+                                           const hir::Module& module, StackReuse reuse);
 
 struct LocalAddress {
     SlotId slot;

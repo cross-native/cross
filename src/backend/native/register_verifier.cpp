@@ -337,7 +337,7 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
             });
     }
     std::map<std::uint32_t, std::pair<std::uint32_t, std::uint32_t>> color_layouts;
-    for (const auto& slot : function.stack_slots) if (!slot.elided && slot.frame_color) {
+    for (const auto& slot : function.stack_slots) if (!slot.elided && slot.frame_color && slot.kind == machine::StackSlotKind::Spill) {
         const auto layout = std::pair{slot.size, slot.alignment};
         const auto [at, inserted] = color_layouts.emplace(*slot.frame_color, layout);
         if (!inserted && at->second != layout) fail(function.location, "shared home color has inconsistent size or alignment");

@@ -355,6 +355,10 @@ struct ManagedSlot {
     // An automatic object that a source declaration defines, whose reads the
     // assignment proof checks.
     bool declared{};
+    // A `stack` object, or one whose creation a goto or case label jumps
+    // past into its scope: a frame slot of its own, which no other object
+    // shares.
+    bool distinct{};
     // The function's record result, which only SlotAddress values address:
     // the caller's result memory when the ABI passes one hidden pointer to
     // all of it, and otherwise a frame object that the return reads.

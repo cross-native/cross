@@ -1196,7 +1196,8 @@ private:
 
     // Whether nothing between positions `from` and `to` of `block` may write
     // the record that `load` reads. The ends of its slot's lifetime there go
-    // to `ends` when given; otherwise they are writes.
+    // to `ends` when given; otherwise they are writes, as the start or end
+    // of any lifetime it may read is.
     bool unwritten(const ManagedBlock& block, std::size_t from, std::size_t to,
                    const ManagedValue& load, const AccessAnalysis& analysis,
                    std::vector<ValueId>* ends) const {
@@ -1207,9 +1208,16 @@ private:
             if (value.is_volatile_access) return false;
             if (!value.effect_output || load_kind(value.kind)) continue;
             if (value.kind == ValueKind::LifetimeStart || value.kind == ValueKind::LifetimeEnd) {
-                if (!load.slot || value.slot != load.slot) continue;
-                if (!ends || value.kind != ValueKind::LifetimeEnd) return false;
-                ends->push_back(value.id);
+                if (!value.slot) continue;
+                const bool own = (load.slot && value.slot == load.slot) ||
+                    (source && source->address.base == MemoryAddress::Base::Slot &&
+                     source->address.id == value.slot->value);
+                if (own) {
+                    if (!ends || value.kind != ValueKind::LifetimeEnd) return false;
+                    ends->push_back(value.id);
+                } else if (!source || analysis.may_touch(*value.slot, *source)) {
+                    return false;
+                }
                 continue;
             }
             if (store_kind(value.kind)) {

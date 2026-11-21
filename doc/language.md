@@ -329,7 +329,8 @@ value of its type: C's brace elision, which spreads one flat list over nested
 aggregates, is not supported.
 
 Local storage can be constrained: `register T x;` has no address and never
-spills, `stack T x;` always gets an addressable frame slot, and
+spills, `stack T x;` always gets an addressable frame slot of its own, which
+objects with disjoint lifetimes otherwise may share (`-fstack-reuse`), and
 `register T x "rax";` binds a register by name; the function still restores a
 bound register that its ABI preserves. Arrays with runtime bounds are
 allocated in the frame and released when their block exits; there is no

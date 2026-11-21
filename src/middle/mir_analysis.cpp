@@ -269,6 +269,200 @@ const LocalPointerTargets& LocalPointerAnalysis::targets(ValueId value) const {
     return value.value < values_.size() ? values_[value.value] : unknown;
 }
 
+namespace {
+
+// A set of the slots that may share frame storage, by their positions
+// among them.
+class SlotSet {
+public:
+    explicit SlotSet(std::size_t count = 0) : words_((count + 63) / 64) {}
+    void insert(std::size_t index) { words_[index / 64] |= std::uint64_t{1} << (index % 64); }
+    void erase(std::size_t index) { words_[index / 64] &= ~(std::uint64_t{1} << (index % 64)); }
+    void join(const SlotSet& other) {
+        for (std::size_t word = 0; word < words_.size(); ++word) words_[word] |= other.words_[word];
+    }
+    // The members that `other` lacks.
+    [[nodiscard]] SlotSet without(const SlotSet& other) const {
+        auto result = *this;
+        for (std::size_t word = 0; word < words_.size(); ++word) result.words_[word] &= ~other.words_[word];
+        return result;
+    }
+    template <typename Visit>
+    void each(Visit visit) const {
+        for (std::size_t word = 0; word < words_.size(); ++word) {
+            for (auto bits = words_[word]; bits != 0; bits &= bits - 1)
+                visit(word * 64 + static_cast<std::size_t>(std::countr_zero(bits)));
+        }
+    }
+    friend bool operator==(const SlotSet&, const SlotSet&) = default;
+
+private:
+    std::vector<std::uint64_t> words_;
+};
+
+bool returns_twice(const hir::Function& function) {
+    const auto marked = [](const FunctionDecl* declaration) {
+        return declaration && declaration->attribute("returns_twice");
+    };
+    return marked(function.definition) ||
+           std::any_of(function.declarations.begin(), function.declarations.end(), marked);
+}
+
+} // namespace
+
+SlotConflicts slot_conflicts(const ManagedFunction& function, const hir::Module& module,
+                             StackReuse reuse) {
+    SlotConflicts result;
+    result.shared.assign(function.slots.size(), false);
+    result.conflicts.resize(function.slots.size());
+    if (reuse == StackReuse::None) return result;
+    for (const auto& value : function.values) {
+        if (value.kind == ValueKind::Call && value.callee &&
+            returns_twice(module.function(*value.callee)))
+            return result;
+    }
+    // The slots that may share, and each one's position among them.
+    std::vector<std::uint32_t> slots;
+    std::vector<std::optional<std::size_t>> position(function.slots.size());
+    for (const auto& slot : function.slots) {
+        if (slot.distinct || slot.is_volatile || slot.physical_location || slot.live_on_return ||
+            slot.source_parameter || slot.result || slot.rounded_alignment ||
+            (reuse == StackReuse::NamedVariables && !slot.declared))
+            continue;
+        result.shared[slot.id.value] = true;
+        position[slot.id.value] = slots.size();
+        slots.push_back(slot.id.value);
+    }
+    const auto count = slots.size();
+    if (count < 2) return result;
+    // The slot each pointer points into through address arithmetic.
+    std::vector<std::optional<std::size_t>> pointee(function.values.size());
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (const auto& value : function.values) {
+            if (pointee[value.id.value]) continue;
+            std::optional<std::size_t> slot;
+            if (value.kind == ValueKind::SlotAddress && value.slot) {
+                slot = position[value.slot->value];
+            } else if ((value.kind == ValueKind::IndexedAddress ||
+                        (value.kind == ValueKind::Cast &&
+                         value.cast == CastOperation::Reinterpret)) &&
+                       !value.operands.empty()) {
+                slot = pointee[value.operands[0].value];
+            }
+            if (slot) {
+                pointee[value.id.value] = slot;
+                changed = true;
+            }
+        }
+    }
+    const auto names = [&](const ManagedValue& value, SlotSet& live) {
+        if (value.slot && value.kind != ValueKind::LifetimeEnd) {
+            if (const auto slot = position[value.slot->value]) live.insert(*slot);
+        }
+        const auto use = [&](ValueId id) {
+            if (const auto slot = pointee[id.value]) live.insert(*slot);
+        };
+        for (const auto operand : value.operands) use(operand);
+        for (const auto& incoming : value.incoming) use(incoming.value);
+        for (const auto& argument : value.call_arguments) {
+            if (argument.value) use(*argument.value);
+            if (argument.cell) {
+                if (const auto slot = position[argument.cell->value]) live.insert(*slot);
+            }
+        }
+    };
+    const auto terminator_names = [&](const ManagedBlock& block, SlotSet& live) {
+        if (block.terminator.value) {
+            if (const auto slot = pointee[block.terminator.value->value]) live.insert(*slot);
+        }
+    };
+    // Forward: named until the lifetime ends.
+    const auto forward = [&](const ManagedValue& value, SlotSet& live) {
+        if (value.kind == ValueKind::LifetimeEnd && value.slot) {
+            if (const auto slot = position[value.slot->value]) live.erase(*slot);
+            return;
+        }
+        names(value, live);
+    };
+    // Backward: named later, after the lifetime starts.
+    const auto backward = [&](const ManagedValue& value, SlotSet& live) {
+        if (value.kind == ValueKind::LifetimeStart && value.slot) {
+            if (const auto slot = position[value.slot->value]) live.erase(*slot);
+            return;
+        }
+        if (value.kind != ValueKind::LifetimeEnd) names(value, live);
+    };
+    const auto blocks = function.blocks.size();
+    std::vector<SlotSet> forward_in(blocks, SlotSet(count)), forward_out(blocks, SlotSet(count));
+    std::vector<SlotSet> backward_in(blocks, SlotSet(count)), backward_out(blocks, SlotSet(count));
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (const auto& block : function.blocks) {
+            SlotSet live(count);
+            for (const auto predecessor : block.predecessors) live.join(forward_out[predecessor.value]);
+            forward_in[block.id.value] = live;
+            for (const auto id : block.values) forward(function.values[id.value], live);
+            terminator_names(block, live);
+            if (live != forward_out[block.id.value]) {
+                forward_out[block.id.value] = std::move(live);
+                changed = true;
+            }
+        }
+        for (auto index = blocks; index-- > 0;) {
+            const auto& block = function.blocks[index];
+            SlotSet live(count);
+            for (const auto successor : block.terminator.successors) live.join(backward_in[successor.value]);
+            backward_out[index] = live;
+            terminator_names(block, live);
+            for (auto value = block.values.rbegin(); value != block.values.rend(); ++value)
+                backward(function.values[value->value], live);
+            if (live != backward_in[index]) {
+                backward_in[index] = std::move(live);
+                changed = true;
+            }
+        }
+    }
+    // Slots live at one point conflict: those live at a block's entry, and
+    // each slot that becomes live with those live there.
+    std::vector<SlotSet> conflicts(count, SlotSet(count));
+    const auto meet = [&](const SlotSet& live, const SlotSet& fresh) {
+        fresh.each([&](std::size_t slot) {
+            conflicts[slot].join(live);
+            live.each([&](std::size_t other) { conflicts[other].insert(slot); });
+        });
+    };
+    for (const auto& block : function.blocks) {
+        const auto& values = block.values;
+        std::vector<SlotSet> later(values.size() + 1, SlotSet(count));
+        SlotSet back = backward_out[block.id.value];
+        terminator_names(block, back);
+        later[values.size()] = back;
+        for (auto index = values.size(); index-- > 0;) {
+            backward(function.values[values[index].value], back);
+            later[index] = back;
+        }
+        SlotSet ahead = forward_in[block.id.value];
+        SlotSet live = ahead;
+        live.join(later.front());
+        meet(live, live);
+        for (std::size_t index = 0; index <= values.size(); ++index) {
+            if (index < values.size()) forward(function.values[values[index].value], ahead);
+            else terminator_names(block, ahead);
+            SlotSet now = ahead;
+            now.join(later[index]);
+            meet(now, now.without(live));
+            live = std::move(now);
+        }
+    }
+    for (std::size_t index = 0; index < count; ++index) {
+        conflicts[index].each([&](std::size_t other) {
+            if (other != index) result.conflicts[slots[index]].push_back(slots[other]);
+        });
+    }
+    return result;
+}
+
 bool has_reachable_return(const ManagedFunction& function) {
     if (function.entry.value >= function.blocks.size()) return true;
     std::vector<bool> seen(function.blocks.size());

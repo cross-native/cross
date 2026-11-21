@@ -254,8 +254,14 @@ private:
         }
         // Small slots first, so that scalars stay within reach of a load's
         // scaled offset; large ones are mostly reached through addresses.
-        std::stable_sort(placed.begin(), placed.end(), [](const auto* left, const auto* right) {
-            return left->size < right->size;
+        // Slots of one color take the range of the largest.
+        const auto shapes = machine::frame_color_shapes(function_);
+        const auto shape = [&](const machine::StackSlot& slot) {
+            return slot.frame_color ? shapes.at(*slot.frame_color)
+                                    : machine::FrameColorShape{slot.size, slot.alignment};
+        };
+        std::stable_sort(placed.begin(), placed.end(), [&](const auto* left, const auto* right) {
+            return shape(*left).size < shape(*right).size;
         });
         std::unordered_map<std::uint32_t, std::int32_t> colors;
         for (auto* slot : placed) {
@@ -263,10 +269,11 @@ private:
                 slot->frame_offset = colors.at(*slot->frame_color);
                 continue;
             }
-            offset = align_up(offset, slot->alignment);
+            const auto range = shape(*slot);
+            offset = align_up(offset, range.alignment);
             slot->frame_offset = static_cast<std::int32_t>(offset);
             if (slot->frame_color) colors.emplace(*slot->frame_color, *slot->frame_offset);
-            offset += slot->size;
+            offset += range.size;
         }
         return align_up(offset, 16);
     }

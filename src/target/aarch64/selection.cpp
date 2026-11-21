@@ -272,6 +272,7 @@ public:
         capture_result_addresses();
         create_registers();
         prepare_returned_cells();
+        if (!entity.naked) machine::share_frame_slots(function, mir::slot_conflicts(source, hir_, options_.stack_reuse));
         find_fused_comparisons();
         find_folds();
         find_compare_chains();

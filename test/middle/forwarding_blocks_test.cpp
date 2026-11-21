@@ -30,6 +30,10 @@ cross::hir::Module test_hir() {
     integer.kind = hir::Type::Kind::Builtin;
     integer.builtin = BuiltinType::U64;
     module.types.push_back(integer);
+    hir::Type nothing;
+    nothing.kind = hir::Type::Kind::Builtin;
+    nothing.builtin = BuiltinType::Void;
+    module.types.push_back(nothing);
     hir::Function source;
     source.id = {0};
     source.result_type = {1};
@@ -250,12 +254,20 @@ bool empty_diamond() {
 }
 
 // Lifetime markers do not keep a block; the destination's effect phi then
-// takes the predecessor's terminator effect.
+// takes the predecessor's terminator effect, and the end of the lifetime
+// moves to the start of the destination.
 bool lifetime_block() {
     Builder builder;
     const auto marker_block = builder.block(), exit = builder.block();
     builder.branch(builder.function.entry, marker_block);
+    ManagedSlot slot;
+    slot.id = {0};
+    slot.type = {1};
+    slot.name = "x";
+    builder.function.slots.push_back(slot);
     const auto marker = builder.value(marker_block, ValueKind::LifetimeEnd);
+    builder.function.values[marker.value].type = {2};
+    builder.function.values[marker.value].slot = slot.id;
     builder.branch(marker_block, exit);
     const auto zero = builder.constant(builder.function.entry, 0);
     builder.ret(exit, zero);
@@ -272,11 +284,16 @@ bool lifetime_block() {
     function.effects.push_back(output);
 
     bool ok = expect(eliminate_forwarding_blocks(function), "a lifetime-only block should be removed");
-    ok &= expect(function.blocks.size() == 2 && function.effects.size() == 2 &&
+    ok &= expect(function.blocks.size() == 2 &&
                      function.effects[function.blocks[1].effect.value].incoming.size() == 1 &&
                      function.effects[function.blocks[1].effect.value].incoming.front().effect ==
                          function.blocks[0].terminator.effect,
                  "the exit effect should come from the entry terminator");
+    const auto& moved = function.blocks[1].values;
+    ok &= expect(moved.size() == 1 && function.values[moved.front().value].kind == ValueKind::LifetimeEnd &&
+                     function.values[moved.front().value].effect_input == function.blocks[1].effect &&
+                     function.blocks[1].terminator.effect == *function.values[moved.front().value].effect_output,
+                 "the end of the lifetime should run at the start of the exit");
     return ok && verified(function, "lifetime forwarding should satisfy MIR verification");
 }
 

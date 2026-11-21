@@ -65,6 +65,7 @@ optimization "O0" {
     f.elide-noreturn-saves = false;
     f.shrink-wrap = false;
     f.shrink-wrap-separate = false;
+    f.stack-reuse = "none";
     f.align-loops = false;
     f.ipa-ra = false;
     f.ipa-pure-const = false;
@@ -113,6 +114,7 @@ optimization "O1" {
     f.elide-noreturn-saves = true;
     f.shrink-wrap = true;
     f.shrink-wrap-separate = true;
+    f.stack-reuse = "all";
     f.align-loops = true;
     f.move-loop-invariants = true;
     f.ipa-modref = true;

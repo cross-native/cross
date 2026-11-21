@@ -42,6 +42,8 @@ struct DependencyTarget {
 enum class OptimizationGoal { Debug, Speed, Size, MinimumSize };
 enum class CodeModel { Small, Kernel, Medium, Large };
 enum class FpContractMode { Off, On, Fast };
+// -fstack-reuse: which automatic objects may share frame storage.
+enum class StackReuse { None, NamedVariables, All };
 enum class UnwindModel { None, Platform };
 
 enum class OptionValueKind { Boolean, Unsigned, Enumeration, Text };
@@ -213,6 +215,7 @@ struct CompilerOptions {
     bool elide_noreturn_saves{};
     bool shrink_wrap{};
     bool shrink_wrap_separate{};
+    StackReuse stack_reuse{StackReuse::None};
     // -fprofile-sample-use: the sample profile to read, if any.
     std::string profile_sample_use;
     UnwindModel unwind_model{UnwindModel::None};

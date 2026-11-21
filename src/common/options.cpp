@@ -873,6 +873,10 @@ std::span<const OptionDefinition> common_option_definitions() {
         {"f.shrink-wrap-separate", {}, OptionValueKind::Boolean, false, {}, 0, 0,
          OptionCategory::Optimization, true, OptionImplementation::Implemented,
          "save each preserved register only around the code that needs it"},
+        {"f.stack-reuse", {}, OptionValueKind::Enumeration, std::string("all"),
+         {"all", "named_vars", "none"}, 0, 0, OptionCategory::Optimization, true,
+         OptionImplementation::Implemented,
+         "share frame storage between automatic objects whose lifetimes are disjoint"},
         {"f.unwind-model", {}, OptionValueKind::Enumeration, std::string("none"),
          {"none", "platform"}, 0, 0, OptionCategory::Semantic, false,
          OptionImplementation::Implemented, "select whether frame unwinding is observable"},
@@ -1340,6 +1344,10 @@ bool resolve_registered_options(
     options.shrink_wrap = resolved_bool(options, "f.shrink-wrap");
     options.shrink_wrap_separate =
         options.shrink_wrap && resolved_bool(options, "f.shrink-wrap-separate");
+    const auto stack_reuse = resolved_text(options, "f.stack-reuse", "all");
+    options.stack_reuse = stack_reuse == "none" ? StackReuse::None
+        : stack_reuse == "named_vars" ? StackReuse::NamedVariables
+                                      : StackReuse::All;
     options.profile_sample_use = std::string(resolved_text(options, "f.profile-sample-use"));
     options.unwind_model = resolved_text(options, "f.unwind-model") == "platform"
         ? UnwindModel::Platform : UnwindModel::None;

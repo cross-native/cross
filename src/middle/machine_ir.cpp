@@ -386,6 +386,57 @@ bool rematerialized(const Function& function, std::uint32_t id) {
             function.rematerialized_definitions[id]);
 }
 
+std::uint32_t next_frame_color(const Function& function) {
+    std::uint32_t next = 0;
+    for (const auto& slot : function.stack_slots) {
+        if (slot.frame_color) next = std::max(next, *slot.frame_color + 1);
+    }
+    return next;
+}
+
+void share_frame_slots(Function& function, const mir::SlotConflicts& conflicts) {
+    std::vector<std::uint32_t> order;
+    for (std::uint32_t id = 0; id < conflicts.shared.size(); ++id) {
+        if (conflicts.shared[id] && !function.stack_slots[id].elided) order.push_back(id);
+    }
+    std::stable_sort(order.begin(), order.end(), [&](std::uint32_t left, std::uint32_t right) {
+        const auto& a = function.stack_slots[left];
+        const auto& b = function.stack_slots[right];
+        return a.size != b.size ? a.size > b.size : a.alignment > b.alignment;
+    });
+    std::vector<std::optional<std::size_t>> group(conflicts.shared.size());
+    std::vector<std::vector<std::uint32_t>> groups;
+    std::vector<std::size_t> blocked;
+    for (const auto id : order) {
+        for (const auto other : conflicts.conflicts[id]) {
+            if (group[other]) blocked.push_back(*group[other]);
+        }
+        std::size_t chosen = 0;
+        while (std::find(blocked.begin(), blocked.end(), chosen) != blocked.end()) ++chosen;
+        blocked.clear();
+        if (chosen == groups.size()) groups.emplace_back();
+        groups[chosen].push_back(id);
+        group[id] = chosen;
+    }
+    auto color = next_frame_color(function);
+    for (const auto& members : groups) {
+        if (members.size() < 2) continue;
+        for (const auto id : members) function.stack_slots[id].frame_color = color;
+        ++color;
+    }
+}
+
+std::unordered_map<std::uint32_t, FrameColorShape> frame_color_shapes(const Function& function) {
+    std::unordered_map<std::uint32_t, FrameColorShape> shapes;
+    for (const auto& slot : function.stack_slots) {
+        if (slot.elided || !slot.frame_color) continue;
+        auto& shape = shapes[*slot.frame_color];
+        shape.size = std::max(shape.size, slot.size);
+        shape.alignment = std::max(shape.alignment, slot.alignment);
+    }
+    return shapes;
+}
+
 bool verify(const Function& function, Diagnostics& diagnostics) {
     bool ok = true;
     if (function.blocks.empty()) {

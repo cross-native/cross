@@ -1904,6 +1904,8 @@ private:
                 replacements.begin(), replacements.end());
         }
 
+        move_lifetime_ends(forwarding_id, destination);
+
         // The forwarding block is now unreachable and its values are gone.
         removed_[forwarding_id.value] = true;
         const auto& forwarding = function.blocks[forwarding_id.value];
@@ -1929,6 +1931,53 @@ private:
         for (const auto predecessor : old_predecessors)
             pending_.insert(predecessor.value);
         pending_.insert(destination.value);
+    }
+
+    // The ends of lifetimes in the forwarding block move to the start of its
+    // destination. A path that enters it with one of those objects alive
+    // has created the object, unless a jump bypassed its creation, and such
+    // objects never share (ManagedSlot::distinct). Lifetime starts, which
+    // would start objects on other paths too, go.
+    void move_lifetime_ends(BlockId forwarding_id, BlockId destination) {
+        auto& function = function_;
+        auto& forwarding = function.blocks[forwarding_id.value];
+        std::vector<ValueId> ends;
+        for (const auto id : forwarding.values) {
+            if (function.values[id.value].kind == ValueKind::LifetimeEnd) ends.push_back(id);
+        }
+        if (ends.empty()) return;
+        std::erase_if(forwarding.values, [&](ValueId id) {
+            return function.values[id.value].kind == ValueKind::LifetimeEnd;
+        });
+        auto& target = function.blocks[destination.value];
+        const auto entry = target.effect;
+        auto previous = entry;
+        for (const auto id : ends) {
+            auto& end = function.values[id.value];
+            end.effect_input = previous;
+            function.effects[end.effect_output->value].input = previous;
+            previous = *end.effect_output;
+            definitions_[id.value] = destination;
+        }
+        const auto next = std::find_if(target.values.begin(), target.values.end(), [&](ValueId id) {
+            return function.values[id.value].effect_input == entry;
+        });
+        if (next != target.values.end()) {
+            auto& value = function.values[next->value];
+            value.effect_input = previous;
+            function.effects[value.effect_output->value].input = previous;
+        } else if (target.terminator.effect == entry) {
+            target.terminator.effect = previous;
+            for (const auto successor : target.terminator.successors) {
+                for (auto& incoming : function.effects[function.blocks[successor.value].effect.value].incoming) {
+                    if (incoming.predecessor == destination && incoming.effect == entry) incoming.effect = previous;
+                }
+            }
+        }
+        const auto first = std::find_if(target.values.begin(), target.values.end(), [&](ValueId id) {
+            return function.values[id.value].kind != ValueKind::Phi;
+        });
+        target.values.insert(first, ends.begin(), ends.end());
     }
 
     ManagedFunction& function_;

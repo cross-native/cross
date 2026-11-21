@@ -1261,7 +1261,8 @@ and `clo` are SPECIAL functions 0x16 and 0x17, not the MIPS32 encodings.
   does not check subscripts of pointers or `out` and `inout` channels.
 - `-g` describes a scalar variable that the optimizer keeps in registers
   where its value is (in a register, a frame home, or as a constant), and
-  frame slots (on Mach-O only in functions whose frame is set up at entry),
+  frame slots that no other object shares (`-fstack-reuse`; on Mach-O
+  only in functions whose frame is set up at entry),
   a returned record that is built in the caller's memory (through the home
   of the hidden result pointer), register-bound objects, and global
   objects with one location. A record or wider integer split into register

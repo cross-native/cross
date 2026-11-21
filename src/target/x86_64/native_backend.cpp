@@ -11423,6 +11423,11 @@ private:
                       return current_.virtual_registers[left].bits >
                              current_.virtual_registers[right].bits;
                   });
+        // Locals keep their colors; homes take colors above them.
+        std::uint32_t base = 0;
+        for (const auto& slot : current_.stack_slots) {
+            if (!slot.spill_for && slot.frame_color) base = std::max(base, *slot.frame_color + 1);
+        }
         std::vector<std::optional<std::uint32_t>> spill_colors(count);
         for (const auto id : spill_order) {
             std::unordered_set<std::uint32_t> occupied;
@@ -11431,7 +11436,7 @@ private:
                     occupied.insert(*spill_colors[neighbor]);
                 }
             }
-            std::uint32_t color{};
+            std::uint32_t color = base;
             while (occupied.contains(color)) ++color;
             spill_colors[id] = color;
         }
@@ -12121,6 +12126,9 @@ private:
             ? std::nullopt : stable_function_layout(hir_, entity, subtarget_);
         create_registers(source);
         create_stack_slots(source);
+        if (!entity.naked) {
+            machine::share_frame_slots(current_, mir::slot_conflicts(source, hir_, options_.stack_reuse));
+        }
         native::DebugBindingSelection debug(source, current_);
         debug_selection_ = debug.active() ? &debug : nullptr;
         lower_blocks(source);
@@ -29397,7 +29405,8 @@ private:
                         debug_->slot_home(index, slot.name,
                                           *dwarf_register(view->storage_name), 0, true);
                     }
-                } else if (!slot.elided && slot.frame_offset) {
+                } else if (!slot.elided && slot.frame_offset && !slot.frame_color) {
+                    // A shared local holds others outside its lifetime.
                     const auto [reg, offset] = frame_home(*slot.frame_offset);
                     debug_->slot_home(index, slot.name, reg, offset);
                 }

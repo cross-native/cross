@@ -4354,9 +4354,16 @@ private:
     }
 
     void lower_blocks(const mir::ManagedFunction& source) {
+        // Locals of one frame color share storage.
+        std::vector<std::uint32_t> storage(source.slots.size());
+        std::unordered_map<std::uint32_t, std::uint32_t> leaders;
+        for (std::uint32_t id = 0; id < storage.size(); ++id) {
+            const auto color = current_.stack_slots[id].frame_color;
+            storage[id] = color ? leaders.try_emplace(*color, id).first->second : id;
+        }
         const mir::AccessAnalysis accesses(
             source, hir_, subtarget_.target(),
-            group_effects_ ? &*group_effects_ : nullptr);
+            group_effects_ ? &*group_effects_ : nullptr, std::move(storage));
         const auto counts = mir::sample_block_counts(managed_, source, hir_);
         for (const auto& block : source.blocks) {
             block_cells_.clear();
@@ -16295,6 +16302,10 @@ private:
         create_registers(source);
         create_stack_slots(source);
         prepare_returned_cells(source);
+        if (!naked_) {
+            machine::share_frame_slots(
+                current_, mir::slot_conflicts(source, hir_, options_.stack_reuse));
+        }
         native::DebugBindingSelection debug(source, current_);
         debug_selection_ = debug.active() ? &debug : nullptr;
         lower_blocks(source);
@@ -21184,19 +21195,24 @@ private:
         const auto realigned_save = [&](const machine::StackSlot& slot) {
             return realignment_ && slot.name.starts_with("$callee.save.");
         };
+        const auto shapes = machine::frame_color_shapes(function);
         std::unordered_map<std::uint32_t, std::int32_t> color_offsets;
         for (auto& slot : function.stack_slots) {
             if (slot.elided || realigned_save(slot)) continue;
+            auto size = slot.size;
+            auto alignment = slot.alignment;
             if (slot.frame_color) {
                 if (const auto found = color_offsets.find(*slot.frame_color); found != color_offsets.end()) {
                     slot.frame_offset = found->second;
                     continue;
                 }
+                size = shapes.at(*slot.frame_color).size;
+                alignment = shapes.at(*slot.frame_color).alignment;
             }
-            offset = align_up(offset, slot.alignment);
+            offset = align_up(offset, alignment);
             slot.frame_offset = static_cast<std::int32_t>(offset);
             if (slot.frame_color) color_offsets.emplace(*slot.frame_color, *slot.frame_offset);
-            offset += slot.size;
+            offset += size;
         }
         if (realignment_) {
             offset += realignment_ - std::max(8U, function.frame.stack_alignment);
@@ -30185,7 +30201,8 @@ void AssemblyEmitter::describe_homes(const machine::Function& function) {
             if (!home.elided && home.frame_offset)
                 debug_->slot_home(index, slot.name, base, *home.frame_offset, false, true);
         } else if (slot.kind == machine::StackSlotKind::Local && !slot.elided &&
-                   slot.frame_offset) {
+                   slot.frame_offset && !slot.frame_color) {
+            // A shared local holds others outside its lifetime.
             debug_->slot_home(index, slot.name, base, *slot.frame_offset);
         }
     }

@@ -693,8 +693,9 @@ std::optional<AccessForm> access_form(Opcode opcode) {
 }
 
 // The bytes that an access touches at a constant offset: from a register
-// unit, from sp once the frame is laid out, or into a frame slot before.
-// A spill home or a callee save is a slot that no pointer reaches.
+// unit, from sp once the frame is laid out, or into a frame slot before,
+// where slots of one frame color are one slot. A spill home or a callee
+// save is a slot that no pointer reaches.
 struct Place {
     enum class Space : std::uint8_t { Register, Frame, Slot };
     Space space{Space::Register};
@@ -711,7 +712,13 @@ std::int64_t signed_immediate(const machine::Operand& operand) {
 Place slot_place(const machine::Function& function, const machine::StackSlotOperand& stack, std::uint64_t bytes) {
     const auto& slot = function.stack_slots[stack.slot.value];
     const bool laid_out = slot.frame_offset.has_value();
-    return Place{laid_out ? Place::Space::Frame : Place::Space::Slot, laid_out ? 0U : stack.slot.value,
+    auto base = stack.slot.value;
+    if (slot.frame_color) {
+        base = static_cast<std::uint32_t>(std::find_if(function.stack_slots.begin(), function.stack_slots.end(),
+            [&](const machine::StackSlot& other) { return other.frame_color == slot.frame_color; }) -
+            function.stack_slots.begin());
+    }
+    return Place{laid_out ? Place::Space::Frame : Place::Space::Slot, laid_out ? 0U : base,
                  (laid_out ? *slot.frame_offset : 0) + stack.offset, bytes,
                  slot.kind == machine::StackSlotKind::Spill || slot.kind == machine::StackSlotKind::CalleeSave};
 }

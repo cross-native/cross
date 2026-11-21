@@ -2638,6 +2638,95 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.mips;backend.native;middle;feature.pointer;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${level}"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endforeach()
+    # Objects with disjoint lifetimes share frame storage (-fstack-reuse):
+    # inlined copies, escaped addresses, nested and sibling blocks, loops,
+    # goto, dynamic stack regions, and switch cases keep their bytes.
+    foreach(level O0 O2 Os)
+        add_test(NAME cross_runtime_stack_reuse_${level}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/stack_reuse.x
+                -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-stack-reuse-${level}
+                -DENTRY=test_entry -DEXPECTED=0 "-DCC_FLAGS=-${level};-fno-eval-calls"
+                -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+        set_tests_properties(cross_runtime_stack_reuse_${level} PROPERTIES
+            LABELS "check.runtime;arch.x86_64;backend.native;middle;feature.frame;opt.${level}")
+        add_test(NAME cross_runtime_stack_reuse_aarch64_${level}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/stack_reuse.x
+                -DOPT_LEVEL=-${level} "-DFLAGS=-fno-eval-calls -mstrict-align"
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-stack-reuse-aarch64-${level}
+                -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+        set_tests_properties(cross_runtime_stack_reuse_aarch64_${level} PROPERTIES
+            LABELS "check.runtime;arch.aarch64;backend.native;middle;feature.frame;endian.little;opt.${level}")
+        add_test(NAME cross_runtime_stack_reuse_mips_${level}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/stack_reuse.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-stack-reuse-mips-${level}
+                -DEXPECTED=P "-DCC_FLAGS=-${level};-fno-eval-calls"
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_runtime_stack_reuse_mips_${level} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;middle;feature.frame;profile.o32;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${level}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
+    foreach(reuse none named_vars)
+        add_test(NAME cross_runtime_stack_reuse_${reuse}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/stack_reuse.x
+                -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-stack-reuse-${reuse}
+                -DENTRY=test_entry -DEXPECTED=0 "-DCC_FLAGS=-O2;-fstack-reuse=${reuse}"
+                -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+        set_tests_properties(cross_runtime_stack_reuse_${reuse} PROPERTIES
+            LABELS "check.runtime;arch.x86_64;backend.native;middle;feature.frame;opt.O2")
+    endforeach()
+    foreach(reuse_endian big little)
+        set(name cross_runtime_stack_reuse_n64_${reuse_endian})
+        add_test(NAME ${name}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/stack_reuse.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_n64_entry_start.s
+                -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-stack-reuse-n64-${reuse_endian}
+                -DN64_ENDIAN=${reuse_endian}
+                "-DEXTRA_FLAGS=-O2 -fno-eval-calls"
+                -P "${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake")
+        set_tests_properties(${name} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;middle;feature.frame;isa.mips64;profile.n64;endian.${reuse_endian};opt.O2"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
+    # Which object pairs share frame storage under each -fstack-reuse mode
+    # and preset, per target.
+    foreach(reuse_target mips_o32 mips_n64 x86_64 aarch64)
+        if(reuse_target STREQUAL mips_o32)
+            set(reuse_flags "-mprofile=vr4300-o32")
+            set(reuse_labels "arch.mips;profile.o32;isa.vr4300;endian.big")
+        elseif(reuse_target STREQUAL mips_n64)
+            set(reuse_flags "-mprofile=n64")
+            set(reuse_labels "arch.mips;profile.n64;isa.vr4300;endian.big")
+        elseif(reuse_target STREQUAL x86_64)
+            set(reuse_flags "-target x86_64-unknown-linux-gnu")
+            set(reuse_labels "arch.x86_64")
+        else()
+            set(reuse_flags "-target aarch64-none-elf")
+            set(reuse_labels "arch.aarch64;endian.little")
+        endif()
+        add_test(NAME cross_stack_reuse_frames_${reuse_target}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/stack_reuse_frames.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/stack-reuse-frames-${reuse_target}
+                "-DTARGET_FLAGS=${reuse_flags}"
+                -P "${CMAKE_SOURCE_DIR}/test/middle/stack_reuse.cmake")
+        set_tests_properties(cross_stack_reuse_frames_${reuse_target} PROPERTIES
+            LABELS "check.compile;backend.native;middle;feature.frame;feature.optimization;opt.O0;opt.Og;opt.O2;${reuse_labels}")
+    endforeach()
     # Records with bit-fields have GCC's layout: their sizes, alignments, and
     # member offsets agree, and each side reads the fields the other writes.
     foreach(level O0 O2)
