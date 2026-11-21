@@ -437,6 +437,53 @@ std::unordered_map<std::uint32_t, FrameColorShape> frame_color_shapes(const Func
     return shapes;
 }
 
+std::uint32_t place_frame_slots(Function& function,
+                                const std::vector<StackSlotId>& order,
+                                std::uint32_t begin) {
+    struct Hole { std::uint32_t begin, end; };
+    std::vector<Hole> holes;
+    const auto shapes = frame_color_shapes(function);
+    std::unordered_map<std::uint32_t, std::int32_t> colors;
+    const auto aligned = [](std::uint32_t value, std::uint32_t alignment) {
+        return (value + alignment - 1U) & ~(alignment - 1U);
+    };
+    auto end = begin;
+    for (const auto id : order) {
+        auto& slot = function.stack_slots[id.value];
+        if (slot.elided) continue;
+        if (slot.frame_color && colors.contains(*slot.frame_color)) {
+            slot.frame_offset = colors.at(*slot.frame_color);
+            continue;
+        }
+        const auto shape = slot.frame_color ? shapes.at(*slot.frame_color)
+            : FrameColorShape{slot.size, slot.alignment};
+        auto offset = aligned(end, shape.alignment);
+        bool filled = false;
+        for (std::size_t index = 0; index < holes.size(); ++index) {
+            const auto hole = holes[index];
+            const auto at = aligned(hole.begin, shape.alignment);
+            if (at > hole.end || shape.size > hole.end - at) continue;
+            offset = at;
+            holes.erase(holes.begin() + index);
+            if (hole.end > at + shape.size) {
+                holes.insert(holes.begin() + index, {at + shape.size, hole.end});
+            }
+            if (at > hole.begin) {
+                holes.insert(holes.begin() + index, {hole.begin, at});
+            }
+            filled = true;
+            break;
+        }
+        if (!filled) {
+            if (offset > end) holes.push_back({end, offset});
+            end = offset + shape.size;
+        }
+        slot.frame_offset = static_cast<std::int32_t>(offset);
+        if (slot.frame_color) colors.emplace(*slot.frame_color, *slot.frame_offset);
+    }
+    return end;
+}
+
 bool verify(const Function& function, Diagnostics& diagnostics) {
     bool ok = true;
     if (function.blocks.empty()) {

@@ -21225,25 +21225,11 @@ private:
         const auto realigned_save = [&](const machine::StackSlot& slot) {
             return realignment_ && slot.name.starts_with("$callee.save.");
         };
-        const auto shapes = machine::frame_color_shapes(function);
-        std::unordered_map<std::uint32_t, std::int32_t> color_offsets;
-        for (auto& slot : function.stack_slots) {
-            if (slot.elided || realigned_save(slot)) continue;
-            auto size = slot.size;
-            auto alignment = slot.alignment;
-            if (slot.frame_color) {
-                if (const auto found = color_offsets.find(*slot.frame_color); found != color_offsets.end()) {
-                    slot.frame_offset = found->second;
-                    continue;
-                }
-                size = shapes.at(*slot.frame_color).size;
-                alignment = shapes.at(*slot.frame_color).alignment;
-            }
-            offset = align_up(offset, alignment);
-            slot.frame_offset = static_cast<std::int32_t>(offset);
-            if (slot.frame_color) color_offsets.emplace(*slot.frame_color, *slot.frame_offset);
-            offset += size;
+        std::vector<machine::StackSlotId> order;
+        for (const auto& slot : function.stack_slots) {
+            if (!slot.elided && !realigned_save(slot)) order.push_back(slot.id);
         }
+        offset = machine::place_frame_slots(function, order, offset);
         if (realignment_) {
             offset += realignment_ - std::max(8U, function.frame.stack_alignment);
             for (auto& slot : function.stack_slots) {

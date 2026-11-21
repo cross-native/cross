@@ -11824,17 +11824,6 @@ private:
                 slot.elided = true;
             }
         }
-        struct SpillColorShape {
-            std::uint32_t size{};
-            std::uint32_t alignment{1};
-        };
-        std::unordered_map<std::uint32_t, SpillColorShape> color_shapes;
-        for (const auto& slot : current_.stack_slots) {
-            if (slot.elided || !slot.frame_color) continue;
-            auto& shape = color_shapes[*slot.frame_color];
-            shape.size = std::max(shape.size, slot.size);
-            shape.alignment = std::max(shape.alignment, slot.alignment);
-        }
         const bool realigned_local_frame =
             (!dynamic_stack && largest_outgoing_alignment > 16) ||
             std::any_of(
@@ -11844,29 +11833,6 @@ private:
                 });
         std::uint32_t offset{};
         std::uint32_t static_alignment{};
-        std::unordered_map<std::uint32_t, std::int32_t> color_offsets;
-        const auto place_slot = [&](machine::StackSlot& slot) {
-            if (slot.elided) return;
-            if (slot.frame_color) {
-                if (const auto found = color_offsets.find(*slot.frame_color);
-                    found != color_offsets.end()) {
-                    slot.frame_offset = found->second;
-                    return;
-                }
-                const auto& shape = color_shapes.at(*slot.frame_color);
-                static_alignment = std::max(static_alignment,
-                                            shape.alignment);
-                offset = align_up(offset, shape.alignment);
-                slot.frame_offset = static_cast<std::int32_t>(offset);
-                color_offsets.emplace(*slot.frame_color, *slot.frame_offset);
-                offset += shape.size;
-                return;
-            }
-            static_alignment = std::max(static_alignment, slot.alignment);
-            offset = align_up(offset, slot.alignment);
-            slot.frame_offset = static_cast<std::int32_t>(offset);
-            offset += slot.size;
-        };
         // A realigned RSP has no constant relation to the caller's CFA, and
         // Win64 unwind codes address saves at or above the frame register's
         // base. Keep callee-save homes below the stable RBP frame record in
@@ -11876,7 +11842,6 @@ private:
             offset = dynamic_stack
                 ? 0U : current_.frame.outgoing_argument_size;
             static_alignment = 16;
-            color_offsets.clear();
             // Win64 codes reach 240 bytes below the frame register; the
             // vector homes go first so that alignment adds no padding.
             std::uint32_t fixed_cfa_distance = 0;
@@ -11895,13 +11860,22 @@ private:
                         -static_cast<std::int32_t>(fixed_cfa_distance);
                 }
             }
+            // Save homes remain a prefix; only ordinary homes fill holes.
             for (auto& slot : current_.stack_slots) {
-                if (!fixed_cfa_saves && slot.name.starts_with("$callee.save."))
-                    place_slot(slot);
+                if (slot.elided || fixed_cfa_saves ||
+                    !slot.name.starts_with("$callee.save.")) continue;
+                static_alignment = std::max(static_alignment, slot.alignment);
+                offset = align_up(offset, slot.alignment);
+                slot.frame_offset = static_cast<std::int32_t>(offset);
+                offset += slot.size;
             }
-            for (auto& slot : current_.stack_slots) {
-                if (!slot.name.starts_with("$callee.save.")) place_slot(slot);
+            std::vector<machine::StackSlotId> order;
+            for (const auto& slot : current_.stack_slots) {
+                if (slot.elided || slot.name.starts_with("$callee.save.")) continue;
+                static_alignment = std::max(static_alignment, slot.alignment);
+                order.push_back(slot.id);
             }
+            offset = machine::place_frame_slots(current_, order, offset);
             current_.frame.stack_alignment = dynamic_stack
                 ? static_alignment
                 : std::max(static_alignment,

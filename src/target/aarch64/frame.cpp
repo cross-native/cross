@@ -243,38 +243,24 @@ private:
             slot.frame_offset = 0;
             offset = align_up(slot.size, 16);
         }
-        std::vector<machine::StackSlot*> placed;
-        for (auto& slot : function_.stack_slots) {
+        std::vector<machine::StackSlotId> order;
+        for (const auto& slot : function_.stack_slots) {
             if (slot.elided || slot.kind == machine::StackSlotKind::IncomingArgument ||
                 slot.kind == machine::StackSlotKind::OutgoingArgument ||
-                slot.kind == machine::StackSlotKind::CalleeSave) {
-                continue;
-            }
-            placed.push_back(&slot);
+                slot.kind == machine::StackSlotKind::CalleeSave) continue;
+            order.push_back(slot.id);
         }
-        // Small slots first, so that scalars stay within reach of a load's
-        // scaled offset; large ones are mostly reached through addresses.
-        // Slots of one color take the range of the largest.
+        // Small slots first, so scalars stay within scaled load offsets.
         const auto shapes = machine::frame_color_shapes(function_);
-        const auto shape = [&](const machine::StackSlot& slot) {
-            return slot.frame_color ? shapes.at(*slot.frame_color)
-                                    : machine::FrameColorShape{slot.size, slot.alignment};
+        const auto size = [&](machine::StackSlotId id) {
+            const auto& slot = function_.stack_slots[id.value];
+            return slot.frame_color ? shapes.at(*slot.frame_color).size : slot.size;
         };
-        std::stable_sort(placed.begin(), placed.end(), [&](const auto* left, const auto* right) {
-            return shape(*left).size < shape(*right).size;
+        std::sort(order.begin(), order.end(), [&](auto left, auto right) {
+            return size(left) != size(right) ? size(left) < size(right)
+                                            : left.value < right.value;
         });
-        std::unordered_map<std::uint32_t, std::int32_t> colors;
-        for (auto* slot : placed) {
-            if (slot->frame_color && colors.contains(*slot->frame_color)) {
-                slot->frame_offset = colors.at(*slot->frame_color);
-                continue;
-            }
-            const auto range = shape(*slot);
-            offset = align_up(offset, range.alignment);
-            slot->frame_offset = static_cast<std::int32_t>(offset);
-            if (slot->frame_color) colors.emplace(*slot->frame_color, *slot->frame_offset);
-            offset += range.size;
-        }
+        offset = machine::place_frame_slots(function_, order, offset);
         return align_up(offset, 16);
     }
 

@@ -1928,6 +1928,12 @@ if(BUILD_TESTING)
     target_link_libraries(cross_machine_ir_test PRIVATE cross_middle)
     cross_component(cross_machine_ir_test)
 
+    add_executable(cross_frame_placement_test test/middle/frame_placement_test.cpp)
+    target_link_libraries(cross_frame_placement_test PRIVATE cross_middle)
+    cross_component(cross_frame_placement_test)
+    add_test(NAME cross_frame_placement COMMAND $<TARGET_FILE:cross_frame_placement_test>)
+    set_tests_properties(cross_frame_placement PROPERTIES
+        LABELS "check.unit;arch.independent;feature.frame")
     add_executable(cross_frame_ir_test test/middle/frame_ir_test.cpp)
     target_link_libraries(cross_frame_ir_test PRIVATE cross_middle)
     cross_component(cross_frame_ir_test)
@@ -10912,6 +10918,64 @@ if(BUILD_TESTING)
         set_tests_properties(cross_overaligned_locals_runtime_aarch64_${mode} PROPERTIES
             LABELS "check.runtime;arch.aarch64;backend.native;feature.frame;feature.layout;endian.little;opt.${aligned_level}")
     endforeach()
+    foreach(mode O0 O2)
+        string(REGEX MATCH "^O[0-9s]" hole_level "${mode}")
+        set(hole_flags "-${hole_level};-fno-eval-calls")
+        string(REPLACE ";" " " hole_spaced "${hole_flags}")
+        add_test(NAME cross_frame_holes_runtime_x86_64_${mode}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/frame_holes.x
+                -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/frame-holes-x86_64-${mode}
+                -DENTRY=test_entry -DEXPECTED=0 "-DCC_FLAGS=${hole_flags}"
+                -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+        set_tests_properties(cross_frame_holes_runtime_x86_64_${mode} PROPERTIES
+            LABELS "check.runtime;arch.x86_64;backend.native;feature.frame;feature.layout;opt.${hole_level}")
+        add_test(NAME cross_frame_holes_runtime_o32_${mode}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/frame_holes.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/frame-holes-o32-${mode}
+                -DEXPECTED=P "-DCC_FLAGS=${hole_flags}"
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_frame_holes_runtime_o32_${mode} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.frame;feature.layout;profile.o32;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${hole_level}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        foreach(endian big little)
+            add_test(NAME cross_frame_holes_runtime_n64_${mode}_${endian}
+                COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc>
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/frame_holes.x
+                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_n64_entry_start.s
+                    -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/frame-holes-n64-${mode}-${endian}
+                    -DN64_ENDIAN=${endian} "-DEXTRA_FLAGS=${hole_spaced}"
+                    -P "${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake")
+            set_tests_properties(cross_frame_holes_runtime_n64_${mode}_${endian} PROPERTIES
+                LABELS "check.runtime;arch.mips;backend.native;feature.frame;feature.layout;profile.n64;isa.mips64;endian.${endian};opt.${hole_level}"
+                SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        endforeach()
+        add_test(NAME cross_frame_holes_runtime_aarch64_${mode}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DAS=$<TARGET_FILE:cross_as>
+                -DLD=$<TARGET_FILE:cross_ld>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/frame_holes.x
+                -DOPT_LEVEL=-${hole_level} "-DFLAGS=${hole_spaced}"
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/frame-holes-aarch64-${mode}
+                -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+        set_tests_properties(cross_frame_holes_runtime_aarch64_${mode} PROPERTIES
+            LABELS "check.runtime;arch.aarch64;backend.native;feature.frame;feature.layout;endian.little;opt.${hole_level}")
+    endforeach()
+    add_test(NAME cross_frame_holes_offsets
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/backend/native/frame_holes.py"
+            --cc $<TARGET_FILE:cross_cc>
+            --source ${CMAKE_SOURCE_DIR}/test/backend/native/frame_holes.x
+            --output ${CMAKE_CURRENT_BINARY_DIR}/frame-holes-offsets)
+    set_tests_properties(cross_frame_holes_offsets PROPERTIES
+        LABELS "check.compile;arch.mips;arch.aarch64;arch.x86_64;backend.native;feature.frame;opt.O0;opt.O2")
     # Under-aligned typedefs, compound literals, braced initializers,
     # initializer overrides, and address comparison: x86-64 natively and
     # through LLVM IR, o32 on R3000 and VR4300 and n64, each in both byte

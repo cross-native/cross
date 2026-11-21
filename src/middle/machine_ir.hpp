@@ -555,6 +555,12 @@ struct FrameColorShape {
 [[nodiscard]] std::unordered_map<std::uint32_t, FrameColorShape> frame_color_shapes(
     const Function& function);
 
+// Places the listed slots in preferred order, first fitting each color's
+// complete range into earlier alignment holes. Bytes below begin are reserved;
+// unlisted slots keep their target-owned positions. Returns the range end.
+[[nodiscard]] std::uint32_t place_frame_slots(
+    Function& function, const std::vector<StackSlotId>& order, std::uint32_t begin);
+
 // Checks structural invariants only, so it can run before target-specific
 // register allocation or instruction-form verification. It returns false when
 // it emits one or more errors into `diagnostics`.
