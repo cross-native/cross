@@ -210,9 +210,9 @@ private:
                        unary(UnaryOperation::Negate, type, x)));
             if (plan == Plan::ViaPopcount)
                 return lower(Operation::PopulationCount, bits, below, {});
-            return binary(BinaryOperation::Subtract, u32(),
-                          constant(u32(), bits),
-                          lower(Operation::CountLeadingZeros, bits, below, {}));
+            const auto width = constant(u32(), bits);
+            const auto zeros = lower(Operation::CountLeadingZeros, bits, below, {});
+            return binary(BinaryOperation::Subtract, u32(), width, zeros);
         }
         case Plan::Inline:
         case Plan::InlineMultiply:
@@ -255,21 +255,23 @@ private:
     ValueId widen(Operation operation, unsigned bits, ValueId x) {
         const auto wide = cast(CastOperation::ZeroExtend, u32(), x);
         switch (operation) {
-        case Operation::CountLeadingZeros:
-            return binary(BinaryOperation::Subtract, u32(),
-                          lower(operation, 32, wide, {}),
-                          constant(u32(), 32 - bits));
+        case Operation::CountLeadingZeros: {
+            const auto zeros = lower(operation, 32, wide, {});
+            const auto extra = constant(u32(), 32 - bits);
+            return binary(BinaryOperation::Subtract, u32(), zeros, extra);
+        }
         case Operation::CountTrailingZeros:
             return lower(operation, 32,
                          binary(BinaryOperation::BitOr, u32(), wide,
                                 constant(u32(), shift_left(UInt128{1}, bits))),
                          {});
         case Operation::PopulationCount: return lower(operation, 32, wide, {});
-        default:
+        default: {
+            const auto swapped = lower(operation, 32, wide, {});
+            const auto extra = constant(u32(), 32 - bits);
             return cast(CastOperation::Truncate, unsigned_type(bits),
-                        binary(BinaryOperation::ShiftRightLogical, u32(),
-                               lower(operation, 32, wide, {}),
-                               constant(u32(), 32 - bits)));
+                        binary(BinaryOperation::ShiftRightLogical, u32(), swapped, extra));
+        }
         }
     }
 
@@ -283,9 +285,9 @@ private:
             binary(BinaryOperation::ShiftRightLogical, type, x,
                    constant(type, half)));
         if (operation == Operation::PopulationCount) {
-            return binary(BinaryOperation::Add, u32(),
-                          lower(operation, half, low, {}),
-                          lower(operation, half, high, {}));
+            const auto low_count = lower(operation, half, low, {});
+            const auto high_count = lower(operation, half, high, {});
+            return binary(BinaryOperation::Add, u32(), low_count, high_count);
         }
         if (operation == Operation::ByteSwap) {
             const auto swapped_low = cast(CastOperation::ZeroExtend, type,
@@ -307,10 +309,10 @@ private:
         if (plan == Plan::Split) {
             const auto mask = unary(UnaryOperation::Negate, u32(),
                                     cast(CastOperation::ZeroExtend, u32(), empty));
-            return binary(BinaryOperation::Add, u32(),
-                          lower(operation, half, first, {}),
-                          binary(BinaryOperation::BitAnd, u32(),
-                                 lower(operation, half, second, {}), mask));
+            const auto first_count = lower(operation, half, first, {});
+            const auto second_count = binary(BinaryOperation::BitAnd, u32(),
+                                             lower(operation, half, second, {}), mask);
+            return binary(BinaryOperation::Add, u32(), first_count, second_count);
         }
         const auto mask = unary(UnaryOperation::Negate, half_type,
                                 cast(CastOperation::ZeroExtend, half_type, empty));
@@ -319,10 +321,10 @@ private:
             binary(BinaryOperation::BitAnd, half_type,
                    binary(BinaryOperation::BitXor, half_type, first, second),
                    mask));
-        return binary(BinaryOperation::Add, u32(),
-                      lower(operation, half, chosen, {}),
-                      to_u32(half, binary(BinaryOperation::BitAnd, half_type,
-                                          mask, constant(half_type, half))));
+        const auto count = lower(operation, half, chosen, {});
+        const auto extra = to_u32(half, binary(BinaryOperation::BitAnd, half_type,
+                                             mask, constant(half_type, half)));
+        return binary(BinaryOperation::Add, u32(), count, extra);
     }
 
     // A binary search: while the value is below 2^(bits - k), shift it left
@@ -367,17 +369,17 @@ private:
                           constant(type, amount));
         };
         auto value = bits < width ? cast(CastOperation::ZeroExtend, type, x) : x;
+        const auto adjacent = shifted(value, 1);
+        const auto singles = repeated(0x55);
         value = binary(BinaryOperation::Subtract, type, value,
-                       binary(BinaryOperation::BitAnd, type, shifted(value, 1),
-                              repeated(0x55)));
+                       binary(BinaryOperation::BitAnd, type, adjacent, singles));
         const auto pairs = repeated(0x33);
-        value = binary(BinaryOperation::Add, type,
-                       binary(BinaryOperation::BitAnd, type, value, pairs),
-                       binary(BinaryOperation::BitAnd, type, shifted(value, 2),
-                              pairs));
-        value = binary(BinaryOperation::BitAnd, type,
-                       binary(BinaryOperation::Add, type, value, shifted(value, 4)),
-                       repeated(0x0f));
+        const auto low_pairs = binary(BinaryOperation::BitAnd, type, value, pairs);
+        const auto high_pairs = binary(BinaryOperation::BitAnd, type, shifted(value, 2), pairs);
+        value = binary(BinaryOperation::Add, type, low_pairs, high_pairs);
+        const auto nibbles = binary(BinaryOperation::Add, type, value, shifted(value, 4));
+        const auto bytes = repeated(0x0f);
+        value = binary(BinaryOperation::BitAnd, type, nibbles, bytes);
         if (bits > 8 && multiply) {
             value = shifted(binary(BinaryOperation::Multiply, type, value,
                                    repeated(0x01)),
@@ -406,21 +408,18 @@ private:
                                                      UInt128{1}),
                                             index));
             const auto mask = constant(type, pattern);
-            value = binary(
-                BinaryOperation::BitOr, type,
-                binary(BinaryOperation::BitAnd, type,
-                       binary(BinaryOperation::ShiftRightLogical, type, value,
-                              constant(type, amount)),
-                       mask),
-                binary(BinaryOperation::ShiftLeft, type,
-                       binary(BinaryOperation::BitAnd, type, value, mask),
-                       constant(type, amount)));
+            const auto low = binary(BinaryOperation::BitAnd, type,
+                binary(BinaryOperation::ShiftRightLogical, type, value, constant(type, amount)), mask);
+            const auto masked = binary(BinaryOperation::BitAnd, type, value, mask);
+            const auto shift = constant(type, amount);
+            const auto high = binary(BinaryOperation::ShiftLeft, type, masked, shift);
+            value = binary(BinaryOperation::BitOr, type, low, high);
         }
-        value = binary(BinaryOperation::BitOr, type,
-                       binary(BinaryOperation::ShiftRightLogical, type, value,
-                              constant(type, bits / 2)),
-                       binary(BinaryOperation::ShiftLeft, type, value,
-                              constant(type, bits / 2)));
+        const auto low = binary(BinaryOperation::ShiftRightLogical, type, value,
+                                constant(type, bits / 2));
+        const auto high = binary(BinaryOperation::ShiftLeft, type, value,
+                                 constant(type, bits / 2));
+        value = binary(BinaryOperation::BitOr, type, low, high);
         return bits < width ? cast(CastOperation::Truncate, unsigned_type(bits), value)
                             : value;
     }
@@ -452,14 +451,13 @@ private:
             second = binary(BinaryOperation::BitAnd, type,
                             unary(UnaryOperation::Negate, type, n), mask);
         }
-        const auto result = binary(
-            BinaryOperation::BitOr, type,
-            binary(left ? BinaryOperation::ShiftLeft
-                        : BinaryOperation::ShiftRightLogical,
-                   type, x, first),
-            binary(left ? BinaryOperation::ShiftRightLogical
-                        : BinaryOperation::ShiftLeft,
-                   type, x, second));
+        const auto first_part = binary(left ? BinaryOperation::ShiftLeft
+                                            : BinaryOperation::ShiftRightLogical,
+                                       type, x, first);
+        const auto second_part = binary(left ? BinaryOperation::ShiftRightLogical
+                                             : BinaryOperation::ShiftLeft,
+                                        type, x, second);
+        const auto result = binary(BinaryOperation::BitOr, type, first_part, second_part);
         return bits < width ? cast(CastOperation::Truncate, unsigned_type(bits), result)
                             : result;
     }

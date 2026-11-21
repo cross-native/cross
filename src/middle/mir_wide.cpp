@@ -452,12 +452,11 @@ private:
         const auto high = constant_of(pair.high);
         if (low && high)
             return constant(type, bit_or(*low, shift_left(*high, half_bits_)));
-        return binary(
-            BinaryOperation::BitOr, type,
-            cast(CastOperation::ZeroExtend, type, pair.low),
-            binary(BinaryOperation::ShiftLeft, type,
-                   cast(CastOperation::ZeroExtend, type, pair.high),
-                   constant(type, UInt128{half_bits_})));
+        const auto low_value = cast(CastOperation::ZeroExtend, type, pair.low);
+        const auto high_value = cast(CastOperation::ZeroExtend, type, pair.high);
+        const auto shift = constant(type, UInt128{half_bits_});
+        const auto upper = binary(BinaryOperation::ShiftLeft, type, high_value, shift);
+        return binary(BinaryOperation::BitOr, type, low_value, upper);
     }
 
     // Splits a kept boundary value after its definition.
@@ -539,25 +538,37 @@ private:
         const auto product = [&](ValueId a, ValueId b) {
             return binary(BinaryOperation::Multiply, half_, a, b);
         };
-        const auto ll = product(low(x), low(y));
-        const auto lh = product(low(x), high(y));
-        const auto hl = product(high(x), low(y));
-        const auto hh = product(high(x), high(y));
-        const auto middle = binary(
-            BinaryOperation::Add, half_,
-            binary(BinaryOperation::Add, half_, high(ll), low(lh)), low(hl));
-        return binary(BinaryOperation::Add, half_,
-                      binary(BinaryOperation::Add, half_, hh, high(lh)),
-                      binary(BinaryOperation::Add, half_, high(hl), high(middle)));
+        const auto ll_x = low(x);
+        const auto ll_y = low(y);
+        const auto ll = product(ll_x, ll_y);
+        const auto lh_x = low(x);
+        const auto lh_y = high(y);
+        const auto lh = product(lh_x, lh_y);
+        const auto hl_x = high(x);
+        const auto hl_y = low(y);
+        const auto hl = product(hl_x, hl_y);
+        const auto hh_x = high(x);
+        const auto hh_y = high(y);
+        const auto hh = product(hh_x, hh_y);
+        const auto ll_high = high(ll);
+        const auto lh_low = low(lh);
+        const auto first_middle = binary(BinaryOperation::Add, half_, ll_high, lh_low);
+        const auto hl_low = low(hl);
+        const auto middle = binary(BinaryOperation::Add, half_, first_middle, hl_low);
+        const auto upper = binary(BinaryOperation::Add, half_, hh, high(lh));
+        const auto hl_high = high(hl);
+        const auto middle_high = high(middle);
+        const auto carry = binary(BinaryOperation::Add, half_, hl_high, middle_high);
+        return binary(BinaryOperation::Add, half_, upper, carry);
     }
 
     Pair product(Pair a, Pair b) {
         const auto low = binary(BinaryOperation::Multiply, half_, a.low, b.low);
-        const auto high = binary(
-            BinaryOperation::Add, half_,
-            binary(BinaryOperation::Add, half_, multiply_high(a.low, b.low),
-                   binary(BinaryOperation::Multiply, half_, a.low, b.high)),
-            binary(BinaryOperation::Multiply, half_, a.high, b.low));
+        const auto carry = multiply_high(a.low, b.low);
+        const auto low_high = binary(BinaryOperation::Multiply, half_, a.low, b.high);
+        const auto partial = binary(BinaryOperation::Add, half_, carry, low_high);
+        const auto high_low = binary(BinaryOperation::Multiply, half_, a.high, b.low);
+        const auto high = binary(BinaryOperation::Add, half_, partial, high_low);
         return {low, high};
     }
 
@@ -570,13 +581,21 @@ private:
         const auto lh = full_product(a.low, b.high);
         const auto hl = full_product(a.high, b.low);
         const auto hh = full_product(a.high, b.high);
-        const auto middle = sum(sum(Pair{ll.high, zero()},
-                                    Pair{lh.low, zero()}), Pair{hl.low, zero()});
-        auto high = sum(sum(hh, Pair{lh.high, zero()}),
-                        sum(Pair{hl.high, zero()}, Pair{middle.high, zero()}));
+        const Pair ll_high{ll.high, zero()};
+        const Pair lh_low{lh.low, zero()};
+        const auto first_middle = sum(ll_high, lh_low);
+        const Pair hl_low{hl.low, zero()};
+        const auto middle = sum(first_middle, hl_low);
+        const auto upper = sum(hh, Pair{lh.high, zero()});
+        const Pair hl_high{hl.high, zero()};
+        const Pair middle_high{middle.high, zero()};
+        const auto carry = sum(hl_high, middle_high);
+        auto high = sum(upper, carry);
         if (sign) {
-            high = difference(high, choose(negative(a), b, Pair{zero(), zero()}));
-            high = difference(high, choose(negative(b), a, Pair{zero(), zero()}));
+            const auto a_negative = negative(a);
+            high = difference(high, choose(a_negative, b, Pair{zero(), zero()}));
+            const auto b_negative = negative(b);
+            high = difference(high, choose(b_negative, a, Pair{zero(), zero()}));
         }
         return high;
     }
@@ -597,15 +616,14 @@ private:
             return {shifted(operation, x.high, rest), sign};
         }
         if (left) {
-            return {shifted(BinaryOperation::ShiftLeft, x.low, amount),
-                    binary(BinaryOperation::BitOr, half_,
-                           shifted(BinaryOperation::ShiftLeft, x.high, amount),
-                           shifted(BinaryOperation::ShiftRightLogical, x.low,
-                                   bits - amount))};
+            const auto low = shifted(BinaryOperation::ShiftLeft, x.low, amount);
+            const auto upper = shifted(BinaryOperation::ShiftLeft, x.high, amount);
+            const auto carry = shifted(BinaryOperation::ShiftRightLogical, x.low, bits - amount);
+            return {low, binary(BinaryOperation::BitOr, half_, upper, carry)};
         }
-        return {binary(BinaryOperation::BitOr, half_,
-                       shifted(BinaryOperation::ShiftRightLogical, x.low, amount),
-                       shifted(BinaryOperation::ShiftLeft, x.high, bits - amount)),
+        const auto lower = shifted(BinaryOperation::ShiftRightLogical, x.low, amount);
+        const auto carry = shifted(BinaryOperation::ShiftLeft, x.high, bits - amount);
+        return {binary(BinaryOperation::BitOr, half_, lower, carry),
                 shifted(operation, x.high, amount)};
     }
 
@@ -621,26 +639,22 @@ private:
                                    constant(half_, UInt128{bits - 1}));
         const auto complement = binary(BinaryOperation::BitXor, half_, within,
                                        constant(half_, UInt128{bits - 1}));
-        const auto across = compare(BinaryOperation::NotEqual,
-                                    binary(BinaryOperation::BitAnd, half_, masked,
-                                           constant(half_, UInt128{bits})),
-                                    zero());
+        const auto across_bit = binary(BinaryOperation::BitAnd, half_, masked,
+                                       constant(half_, UInt128{bits}));
+        const auto across = compare(BinaryOperation::NotEqual, across_bit, zero());
         if (operation == BinaryOperation::ShiftLeft) {
             const auto low = binary(BinaryOperation::ShiftLeft, half_, x.low, within);
-            const auto high = binary(
-                BinaryOperation::BitOr, half_,
-                binary(BinaryOperation::ShiftLeft, half_, x.high, within),
-                binary(BinaryOperation::ShiftRightLogical, half_,
-                       shifted(BinaryOperation::ShiftRightLogical, x.low, 1),
-                       complement));
+            const auto upper = binary(BinaryOperation::ShiftLeft, half_, x.high, within);
+            const auto carry = binary(BinaryOperation::ShiftRightLogical, half_,
+                shifted(BinaryOperation::ShiftRightLogical, x.low, 1), complement);
+            const auto high = binary(BinaryOperation::BitOr, half_, upper, carry);
             return {select(across, zero(), low), select(across, low, high)};
         }
         const auto high = binary(operation, half_, x.high, within);
-        const auto low = binary(
-            BinaryOperation::BitOr, half_,
-            binary(BinaryOperation::ShiftRightLogical, half_, x.low, within),
-            binary(BinaryOperation::ShiftLeft, half_,
-                   shifted(BinaryOperation::ShiftLeft, x.high, 1), complement));
+        const auto lower = binary(BinaryOperation::ShiftRightLogical, half_, x.low, within);
+        const auto carry = binary(BinaryOperation::ShiftLeft, half_,
+            shifted(BinaryOperation::ShiftLeft, x.high, 1), complement);
+        const auto low = binary(BinaryOperation::BitOr, half_, lower, carry);
         const auto fill = operation == BinaryOperation::ShiftRightArithmetic
             ? shifted(BinaryOperation::ShiftRightArithmetic, x.high, bits - 1)
             : zero();
@@ -666,37 +680,33 @@ private:
                 amount -= bits;
             }
             if (amount == 0) return x;
-            return {binary(BinaryOperation::BitOr, half_,
-                           shifted(BinaryOperation::ShiftLeft, x.low, amount),
-                           shifted(BinaryOperation::ShiftRightLogical, x.high,
-                                   bits - amount)),
-                    binary(BinaryOperation::BitOr, half_,
-                           shifted(BinaryOperation::ShiftLeft, x.high, amount),
-                           shifted(BinaryOperation::ShiftRightLogical, x.low,
-                                   bits - amount))};
+            const auto lower = shifted(BinaryOperation::ShiftLeft, x.low, amount);
+            const auto low_carry = shifted(BinaryOperation::ShiftRightLogical, x.high, bits - amount);
+            const auto low = binary(BinaryOperation::BitOr, half_, lower, low_carry);
+            const auto upper = shifted(BinaryOperation::ShiftLeft, x.high, amount);
+            const auto high_carry = shifted(BinaryOperation::ShiftRightLogical, x.low, bits - amount);
+            return {low, binary(BinaryOperation::BitOr, half_, upper, high_carry)};
         }
         auto masked = binary(BinaryOperation::BitAnd, half_, count,
                              constant(half_, UInt128{2 * bits - 1}));
         if (!left) {
-            masked = binary(BinaryOperation::BitAnd, half_,
-                            unary(UnaryOperation::Negate, half_, masked),
-                            constant(half_, UInt128{2 * bits - 1}));
+            const auto negated = unary(UnaryOperation::Negate, half_, masked);
+            const auto mask = constant(half_, UInt128{2 * bits - 1});
+            masked = binary(BinaryOperation::BitAnd, half_, negated, mask);
         }
-        const auto across = compare(BinaryOperation::NotEqual,
-                                    binary(BinaryOperation::BitAnd, half_, masked,
-                                           constant(half_, UInt128{bits})),
-                                    zero());
+        const auto across_bit = binary(BinaryOperation::BitAnd, half_, masked,
+                                       constant(half_, UInt128{bits}));
+        const auto across = compare(BinaryOperation::NotEqual, across_bit, zero());
         const Pair swapped = choose(across, Pair{x.high, x.low}, x);
         const auto within = binary(BinaryOperation::BitAnd, half_, masked,
                                    constant(half_, UInt128{bits - 1}));
         const auto complement = binary(BinaryOperation::BitXor, half_, within,
                                        constant(half_, UInt128{bits - 1}));
         const auto funnel = [&](ValueId upper, ValueId lower) {
-            return binary(BinaryOperation::BitOr, half_,
-                          binary(BinaryOperation::ShiftLeft, half_, upper, within),
-                          binary(BinaryOperation::ShiftRightLogical, half_,
-                                 shifted(BinaryOperation::ShiftRightLogical, lower, 1),
-                                 complement));
+            const auto first = binary(BinaryOperation::ShiftLeft, half_, upper, within);
+            const auto second = binary(BinaryOperation::ShiftRightLogical, half_,
+                shifted(BinaryOperation::ShiftRightLogical, lower, 1), complement);
+            return binary(BinaryOperation::BitOr, half_, first, second);
         };
         return {funnel(swapped.low, swapped.high), funnel(swapped.high, swapped.low)};
     }
@@ -706,10 +716,9 @@ private:
     ValueId compared(BinaryOperation operation, Pair a, Pair b) {
         if (operation == BinaryOperation::Equal ||
             operation == BinaryOperation::NotEqual) {
-            const auto different = binary(
-                BinaryOperation::BitOr, half_,
-                binary(BinaryOperation::BitXor, half_, a.low, b.low),
-                binary(BinaryOperation::BitXor, half_, a.high, b.high));
+            const auto low = binary(BinaryOperation::BitXor, half_, a.low, b.low);
+            const auto high = binary(BinaryOperation::BitXor, half_, a.high, b.high);
+            const auto different = binary(BinaryOperation::BitOr, half_, low, high);
             return compare(operation, different, zero());
         }
         BinaryOperation strict{};
@@ -741,11 +750,11 @@ private:
             low = operation;
             break;
         }
-        return binary(
-            BinaryOperation::BitOr, bool_, compare(strict, a.high, b.high),
-            binary(BinaryOperation::BitAnd, bool_,
-                   compare(BinaryOperation::Equal, a.high, b.high),
-                   compare(low, a.low, b.low)));
+        const auto high_decides = compare(strict, a.high, b.high);
+        const auto high_equal = compare(BinaryOperation::Equal, a.high, b.high);
+        const auto low_decides = compare(low, a.low, b.low);
+        const auto tied = binary(BinaryOperation::BitAnd, bool_, high_equal, low_decides);
+        return binary(BinaryOperation::BitOr, bool_, high_decides, tied);
     }
 
     ValueId negative(Pair x) {
@@ -894,10 +903,10 @@ private:
 
     // The bits carried across a word by a left shift, including count zero.
     ValueId shift_carry(ValueId word, ValueId count) {
-        return binary(BinaryOperation::ShiftRightLogical, half_,
-                      shifted(BinaryOperation::ShiftRightLogical, word, 1),
-                      binary(BinaryOperation::BitXor, half_, count,
-                             constant(half_, UInt128{half_bits_ - 1})));
+        const auto first = shifted(BinaryOperation::ShiftRightLogical, word, 1);
+        const auto rest = binary(BinaryOperation::BitXor, half_, count,
+                                 constant(half_, UInt128{half_bits_ - 1}));
+        return binary(BinaryOperation::ShiftRightLogical, half_, first, rest);
     }
 
     // Divide two words by a normalized word, with high < divisor. Base
@@ -919,10 +928,10 @@ private:
             q = binary(BinaryOperation::Subtract, half_, q, flag(bad));
             r = binary(BinaryOperation::Add, half_, r, select(bad, divisor, zero()));
             // A carry from the first add makes a second correction unnecessary.
+            const auto no_carry = compare(BinaryOperation::UnsignedGreaterEqual, r, divisor);
+            const auto still_large = compare(BinaryOperation::UnsignedLess, r, product);
             bad = binary(BinaryOperation::BitAnd, bool_, bad,
-                binary(BinaryOperation::BitAnd, bool_,
-                    compare(BinaryOperation::UnsignedGreaterEqual, r, divisor),
-                    compare(BinaryOperation::UnsignedLess, r, product)));
+                binary(BinaryOperation::BitAnd, bool_, no_carry, still_large));
             q = binary(BinaryOperation::Subtract, half_, q, flag(bad));
             r = binary(BinaryOperation::Add, half_, r, select(bad, divisor, zero()));
             const auto rest = binary(BinaryOperation::Subtract, half_, r, product);
@@ -983,8 +992,10 @@ private:
         division_branch(compare(BinaryOperation::Equal, a.high, zero()), {single, double_word});
         division_enter(single);
         const auto q = binary(BinaryOperation::UnsignedDivide, half_, a.low, b.low);
-        finish({q, zero()}, {binary(BinaryOperation::Subtract, half_, a.low,
-            binary(BinaryOperation::Multiply, half_, q, b.low)), zero()});
+        const Pair single_quotient{q, zero()};
+        const Pair single_remainder{binary(BinaryOperation::Subtract, half_, a.low,
+            binary(BinaryOperation::Multiply, half_, q, b.low)), zero()};
+        finish(single_quotient, single_remainder);
 
         division_enter(double_word);
         const auto high_divide = division_block();
@@ -1010,9 +1021,10 @@ private:
         const auto r_high = phi({{high_start, a.high}, {high_divide, high_r}});
         const auto shift = half_clz(b.low);
         const auto normalized = binary(BinaryOperation::ShiftLeft, half_, b.low, shift);
-        const Pair n{binary(BinaryOperation::ShiftLeft, half_, a.low, shift),
-            binary(BinaryOperation::BitOr, half_,
-                binary(BinaryOperation::ShiftLeft, half_, r_high, shift), shift_carry(a.low, shift))};
+        const auto n_low = binary(BinaryOperation::ShiftLeft, half_, a.low, shift);
+        const auto n_upper = binary(BinaryOperation::ShiftLeft, half_, r_high, shift);
+        const auto n_carry = shift_carry(a.low, shift);
+        const Pair n{n_low, binary(BinaryOperation::BitOr, half_, n_upper, n_carry)};
         const auto qr = divide_normalized(n, normalized);
         finish({qr.low, q_high}, {binary(BinaryOperation::ShiftRightLogical, half_, qr.high, shift), zero()});
 
@@ -1022,24 +1034,31 @@ private:
         const auto count = half_clz(b.high);
         division_branch(compare(BinaryOperation::Equal, count, zero()), {one, estimate});
         division_enter(one);
-        finish({constant(half_, UInt128{1}), zero()}, difference(a, b));
+        const Pair one_quotient{constant(half_, UInt128{1}), zero()};
+        const auto one_remainder = difference(a, b);
+        finish(one_quotient, one_remainder);
 
         division_enter(estimate);
-        const auto d = binary(BinaryOperation::BitOr, half_,
-            binary(BinaryOperation::ShiftLeft, half_, b.high, count), shift_carry(b.low, count));
+        const auto d_upper = binary(BinaryOperation::ShiftLeft, half_, b.high, count);
+        const auto d_carry = shift_carry(b.low, count);
+        const auto d = binary(BinaryOperation::BitOr, half_, d_upper, d_carry);
         const auto d_low = binary(BinaryOperation::ShiftLeft, half_, b.low, count);
-        const Pair numerator{binary(BinaryOperation::BitOr, half_,
-            binary(BinaryOperation::ShiftLeft, half_, a.high, count), shift_carry(a.low, count)),
-            shift_carry(a.high, count)};
+        const auto numerator_upper = binary(BinaryOperation::ShiftLeft, half_, a.high, count);
+        const auto numerator_carry = shift_carry(a.low, count);
+        const Pair numerator{binary(BinaryOperation::BitOr, half_, numerator_upper, numerator_carry),
+                             shift_carry(a.high, count)};
         const auto trial = divide_normalized(numerator, d);
         const Pair tail{binary(BinaryOperation::ShiftLeft, half_, a.low, count), trial.high};
         const Pair product{binary(BinaryOperation::Multiply, half_, trial.low, d_low),
                            multiply_high(trial.low, d_low, true)};
         const auto correction = compared(BinaryOperation::UnsignedGreater, product, tail);
         const auto quotient = binary(BinaryOperation::Subtract, half_, trial.low, flag(correction));
-        const auto rest = sum(difference(tail, product),
-                              choose(correction, Pair{d_low, d}, Pair{zero(), zero()}));
-        finish({quotient, zero()}, shift_variable(BinaryOperation::ShiftRightLogical, rest, count));
+        const auto uncorrected = difference(tail, product);
+        const auto add_back = choose(correction, Pair{d_low, d}, Pair{zero(), zero()});
+        const auto rest = sum(uncorrected, add_back);
+        const Pair estimated_quotient{quotient, zero()};
+        const auto estimated_remainder = shift_variable(BinaryOperation::ShiftRightLogical, rest, count);
+        finish(estimated_quotient, estimated_remainder);
 
         division_enter(after);
         const auto result_phi = [&](bool remainder, bool high) {
@@ -1129,25 +1148,23 @@ private:
         const Pair q{phi(half_, dividend.low), phi(half_, dividend.high)};
         const Pair r{phi(half_, zero_value), phi(half_, zero_value)};
         const auto top = half_bits_ - 1;
-        const Pair shifted_rest{
-            binary(BinaryOperation::BitOr, half_,
-                   shifted(BinaryOperation::ShiftLeft, r.low, 1),
-                   shifted(BinaryOperation::ShiftRightLogical, q.high, top)),
-            binary(BinaryOperation::BitOr, half_,
-                   shifted(BinaryOperation::ShiftLeft, r.high, 1),
-                   shifted(BinaryOperation::ShiftRightLogical, r.low, top))};
-        const Pair shifted_quotient{
-            shifted(BinaryOperation::ShiftLeft, q.low, 1),
-            binary(BinaryOperation::BitOr, half_,
-                   shifted(BinaryOperation::ShiftLeft, q.high, 1),
-                   shifted(BinaryOperation::ShiftRightLogical, q.low, top))};
-        const auto fits = binary(
-            BinaryOperation::BitOr, bool_,
-            compare(BinaryOperation::UnsignedGreater, shifted_rest.high, divisor.high),
-            binary(BinaryOperation::BitAnd, bool_,
-                   compare(BinaryOperation::Equal, shifted_rest.high, divisor.high),
-                   compare(BinaryOperation::UnsignedGreaterEqual, shifted_rest.low,
-                           divisor.low)));
+        const auto rest_low = shifted(BinaryOperation::ShiftLeft, r.low, 1);
+        const auto rest_low_carry = shifted(BinaryOperation::ShiftRightLogical, q.high, top);
+        const auto next_rest_low = binary(BinaryOperation::BitOr, half_, rest_low, rest_low_carry);
+        const auto rest_high = shifted(BinaryOperation::ShiftLeft, r.high, 1);
+        const auto rest_high_carry = shifted(BinaryOperation::ShiftRightLogical, r.low, top);
+        const Pair shifted_rest{next_rest_low,
+            binary(BinaryOperation::BitOr, half_, rest_high, rest_high_carry)};
+        const auto quotient_low = shifted(BinaryOperation::ShiftLeft, q.low, 1);
+        const auto quotient_high = shifted(BinaryOperation::ShiftLeft, q.high, 1);
+        const auto quotient_carry = shifted(BinaryOperation::ShiftRightLogical, q.low, top);
+        const Pair shifted_quotient{quotient_low,
+            binary(BinaryOperation::BitOr, half_, quotient_high, quotient_carry)};
+        const auto high_greater = compare(BinaryOperation::UnsignedGreater, shifted_rest.high, divisor.high);
+        const auto high_equal = compare(BinaryOperation::Equal, shifted_rest.high, divisor.high);
+        const auto low_fits = compare(BinaryOperation::UnsignedGreaterEqual, shifted_rest.low, divisor.low);
+        const auto tied = binary(BinaryOperation::BitAnd, bool_, high_equal, low_fits);
+        const auto fits = binary(BinaryOperation::BitOr, bool_, high_greater, tied);
         // The divisor, or zero when it does not fit, is subtracted without a
         // branch or select.
         const auto bit = flag(fits);
@@ -1194,8 +1211,9 @@ private:
         const auto empty = compare(BinaryOperation::Equal, x.high, zero());
         const auto mask = unary(UnaryOperation::Negate, u32_,
                                 cast(CastOperation::ZeroExtend, u32_, empty));
-        return binary(BinaryOperation::Add, u32_, count(x.high),
-                      binary(BinaryOperation::BitAnd, u32_, count(x.low), mask));
+        const auto high = count(x.high);
+        const auto low = binary(BinaryOperation::BitAnd, u32_, count(x.low), mask);
+        return binary(BinaryOperation::Add, u32_, high, low);
     }
 
     // An integer to f32 or f64. The magnitude is normalized so that its top
@@ -1276,16 +1294,17 @@ private:
                      constant(half_, UInt128{3}));
         const auto last = binary(BinaryOperation::BitOr, half_, second,
                                  flag(compare(BinaryOperation::NotEqual, below, zero())));
-        const auto upper = floating_binary(BinaryOperation::Multiply, convert(leading),
-                                           floating_constant(64, 0x41e0000000000000ULL));
+        const auto leading_float = convert(leading);
+        const auto scale_float = floating_constant(64, 0x41e0000000000000ULL);
+        const auto upper = floating_binary(BinaryOperation::Multiply, leading_float, scale_float);
         rounded = floating_binary(BinaryOperation::Add, upper, convert(last));
         // The words count in units of 2^(66 - zeros).
         exponent = binary(BinaryOperation::Subtract, u32_,
                           constant(u32_, UInt128{1023 + 2 * half_bits_ - 62}), zeros);
         const auto u64 = *module_.builtin(BuiltinType::U64);
-        const auto scale_bits = binary(BinaryOperation::ShiftLeft, u64,
-                                       cast(CastOperation::ZeroExtend, u64, exponent),
-                                       constant(u64, UInt128{52}));
+        const auto wide_exponent = cast(CastOperation::ZeroExtend, u64, exponent);
+        const auto exponent_shift = constant(u64, UInt128{52});
+        const auto scale_bits = binary(BinaryOperation::ShiftLeft, u64, wide_exponent, exponent_shift);
         ManagedValue scale;
         scale.kind = ValueKind::Cast;
         scale.cast = CastOperation::Reinterpret;
@@ -1304,14 +1323,13 @@ private:
             const auto raw_value = cast(CastOperation::Reinterpret, u64, value);
             split(raw_value);
             const auto raw = halves(raw_value);
-            const auto exponent = binary(BinaryOperation::BitAnd, half_,
-                shifted(BinaryOperation::ShiftRightLogical, raw.high, 20),
-                constant(half_, UInt128{0x7ff}));
-            const Pair significand{raw.low,
-                binary(BinaryOperation::BitOr, half_,
-                    binary(BinaryOperation::BitAnd, half_, raw.high,
-                           constant(half_, UInt128{0xfffff})),
-                    constant(half_, UInt128{0x100000}))};
+            const auto exponent_bits = shifted(BinaryOperation::ShiftRightLogical, raw.high, 20);
+            const auto exponent_mask = constant(half_, UInt128{0x7ff});
+            const auto exponent = binary(BinaryOperation::BitAnd, half_, exponent_bits, exponent_mask);
+            const auto fraction = binary(BinaryOperation::BitAnd, half_, raw.high,
+                                         constant(half_, UInt128{0xfffff}));
+            const auto leading = constant(half_, UInt128{0x100000});
+            const Pair significand{raw.low, binary(BinaryOperation::BitOr, half_, fraction, leading)};
             const auto point = constant(half_, UInt128{1023 + 52});
             const auto left = compare(BinaryOperation::UnsignedGreaterEqual, exponent, point);
             const auto small = compare(BinaryOperation::UnsignedLess, exponent,
@@ -1320,9 +1338,11 @@ private:
                 binary(BinaryOperation::Subtract, half_, exponent, point));
             const auto lowered = shift_variable(BinaryOperation::ShiftRightLogical, significand,
                 binary(BinaryOperation::Subtract, half_, point, exponent));
-            const auto magnitude = choose(small, Pair{zero(), zero()}, choose(left, raised, lowered));
-            const auto sign = compare(BinaryOperation::NotEqual,
-                shifted(BinaryOperation::ShiftRightLogical, raw.high, 31), zero());
+            const Pair empty{zero(), zero()};
+            const auto scaled = choose(left, raised, lowered);
+            const auto magnitude = choose(small, empty, scaled);
+            const auto sign_bit = shifted(BinaryOperation::ShiftRightLogical, raw.high, 31);
+            const auto sign = compare(BinaryOperation::NotEqual, sign_bit, zero());
             return choose(sign, negated(magnitude), magnitude);
         }
         const auto word = bits == 32 ? *module_.builtin(BuiltinType::U32) : half_;
@@ -1335,28 +1355,26 @@ private:
         const unsigned fraction = bits == 32 ? 23 : 52;
         const unsigned exponent_mask = bits == 32 ? 0xff : 0x7ff;
         const unsigned bias = bits == 32 ? 127 : 1023;
-        const auto exponent = binary(BinaryOperation::BitAnd, half_,
-                                     shifted(BinaryOperation::ShiftRightLogical, raw, fraction),
-                                     constant(half_, UInt128{exponent_mask}));
-        const auto significand = binary(
-            BinaryOperation::BitOr, half_,
-            binary(BinaryOperation::BitAnd, half_, raw,
-                   constant(half_, subtract(shift_left(UInt128{1}, fraction), UInt128{1}))),
-            constant(half_, shift_left(UInt128{1}, fraction)));
+        const auto exponent_bits = shifted(BinaryOperation::ShiftRightLogical, raw, fraction);
+        const auto exponent_mask_value = constant(half_, UInt128{exponent_mask});
+        const auto exponent = binary(BinaryOperation::BitAnd, half_, exponent_bits, exponent_mask_value);
+        const auto fraction_bits = binary(BinaryOperation::BitAnd, half_, raw,
+            constant(half_, subtract(shift_left(UInt128{1}, fraction), UInt128{1})));
+        const auto leading = constant(half_, shift_left(UInt128{1}, fraction));
+        const auto significand = binary(BinaryOperation::BitOr, half_, fraction_bits, leading);
         const auto point = constant(half_, UInt128{bias + fraction});
         const auto left = compare(BinaryOperation::UnsignedGreaterEqual, exponent, point);
         const auto small = compare(BinaryOperation::UnsignedLess, exponent,
                                    constant(half_, UInt128{bias}));
-        const auto raised = shift_variable(
-            BinaryOperation::ShiftLeft, Pair{significand, zero()},
-            binary(BinaryOperation::Subtract, half_, exponent, point));
+        const Pair significand_pair{significand, zero()};
+        const auto left_shift = binary(BinaryOperation::Subtract, half_, exponent, point);
+        const auto raised = shift_variable(BinaryOperation::ShiftLeft, significand_pair, left_shift);
         const auto lowered = binary(BinaryOperation::ShiftRightLogical, half_, significand,
                                     binary(BinaryOperation::Subtract, half_, point, exponent));
         const Pair magnitude = choose(
             left, raised, Pair{select(small, zero(), lowered), zero()});
-        const auto sign = compare(BinaryOperation::NotEqual,
-                                  shifted(BinaryOperation::ShiftRightLogical, raw, bits - 1),
-                                  zero());
+        const auto sign_bit = shifted(BinaryOperation::ShiftRightLogical, raw, bits - 1);
+        const auto sign = compare(BinaryOperation::NotEqual, sign_bit, zero());
         return choose(sign, negated(magnitude), magnitude);
     }
 
@@ -1626,9 +1644,8 @@ private:
                 result(id, Pair{unary(UnaryOperation::BitNot, half_, x.low),
                                 unary(UnaryOperation::BitNot, half_, x.high)});
             } else {
-                result(id, compare(BinaryOperation::Equal,
-                                   binary(BinaryOperation::BitOr, half_, x.low, x.high),
-                                   zero()));
+                const auto combined = binary(BinaryOperation::BitOr, half_, x.low, x.high);
+                result(id, compare(BinaryOperation::Equal, combined, zero()));
             }
             return;
         }
@@ -1638,10 +1655,13 @@ private:
         case ValueKind::Cast:
             expand_cast(id, value);
             return;
-        case ValueKind::Select:
-            result(id, choose(operand(value.operands[0]), halves(value.operands[1]),
-                              halves(value.operands[2])));
+        case ValueKind::Select: {
+            const auto condition = operand(value.operands[0]);
+            const auto truth = halves(value.operands[1]);
+            const auto falsity = halves(value.operands[2]);
+            result(id, choose(condition, truth, falsity));
             return;
+        }
         case ValueKind::Intrinsic:
             expand_intrinsic(id, value);
             return;
@@ -1765,12 +1785,13 @@ private:
             result(id, Pair{intrinsic(IntrinsicOperation::Bswap, half_, x.high),
                             intrinsic(IntrinsicOperation::Bswap, half_, x.low)});
             return;
-        case IntrinsicOperation::Popcount:
+        case IntrinsicOperation::Popcount: {
+            const auto low = intrinsic(IntrinsicOperation::Popcount, u32_, x.low);
+            const auto high = intrinsic(IntrinsicOperation::Popcount, u32_, x.high);
             result(id, cast(CastOperation::Truncate, value.type,
-                            binary(BinaryOperation::Add, u32_,
-                                   intrinsic(IntrinsicOperation::Popcount, u32_, x.low),
-                                   intrinsic(IntrinsicOperation::Popcount, u32_, x.high))));
+                            binary(BinaryOperation::Add, u32_, low, high)));
             return;
+        }
         default: {
             // The count of the half on the counted side, plus the other
             // half's count when that half is zero.
@@ -1780,12 +1801,11 @@ private:
             const auto empty = compare(BinaryOperation::Equal, first, zero());
             const auto mask = unary(UnaryOperation::Negate, u32_,
                                     cast(CastOperation::ZeroExtend, u32_, empty));
+            const auto first_count = intrinsic(value.intrinsic, u32_, first);
+            const auto second_count = binary(BinaryOperation::BitAnd, u32_,
+                intrinsic(value.intrinsic, u32_, second), mask);
             result(id, cast(CastOperation::Truncate, value.type,
-                            binary(BinaryOperation::Add, u32_,
-                                   intrinsic(value.intrinsic, u32_, first),
-                                   binary(BinaryOperation::BitAnd, u32_,
-                                          intrinsic(value.intrinsic, u32_, second),
-                                          mask))));
+                            binary(BinaryOperation::Add, u32_, first_count, second_count)));
             return;
         }
         }

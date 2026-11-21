@@ -1723,8 +1723,9 @@ private:
         const LocalBinding record{slot, type, std::nullopt, std::nullopt};
         add_scope_slot(slot);
         (void)lifetime(ValueKind::LifetimeStart, slot, location);
-        const auto base =
-            cast(slot_address(record, location), hir_.pointer_to(byte), location);
+        const auto record_address = slot_address(record, location);
+        const auto bytes_type = hir_.pointer_to(byte);
+        const auto base = cast(record_address, bytes_type, location);
         for (const auto& field : binding.fields) {
             auto address = base;
             if (field.offset != 0) {
@@ -1734,9 +1735,9 @@ private:
                              *hir_.builtin(BuiltinType::Uptr), location),
                     byte, location);
             }
-            (void)store_pointer(
-                cast(address, hir_.pointer_to(field.type), location),
-                variadic_state(field.state, field.type, location), location);
+            const auto field_address = cast(address, hir_.pointer_to(field.type), location);
+            const auto initial = variadic_state(field.state, field.type, location);
+            (void)store_pointer(field_address, initial, location);
         }
         return cast(base, binding.type, location);
     }
@@ -2362,9 +2363,11 @@ private:
 
     ValueId load_slot(const LocalBinding& binding, SourceLocation location) {
         if (atomic_object_type(hir_, binding.type)) {
+            const auto value_type = hir_.unqualified(binding.type);
+            const auto address = slot_address(binding, location);
             return atomic_operation(
-                AtomicOperation::Load, hir_.unqualified(binding.type),
-                {slot_address(binding, location)}, MemoryOrder::SeqCst,
+                AtomicOperation::Load, value_type,
+                {address}, MemoryOrder::SeqCst,
                 location, MemoryOrder::SeqCst,
                 hir_.type(binding.type).is_volatile);
         }
@@ -2405,9 +2408,11 @@ private:
         if (object.fixed_address || pointee_alignment(object.type, 0) != 0)
             return *load_pointer(global_address(object, location), location);
         if (atomic_object_type(hir_, object.type)) {
+            const auto value_type = hir_.unqualified(object.type);
+            const auto address = global_address(object, location);
             return atomic_operation(
-                AtomicOperation::Load, hir_.unqualified(object.type),
-                {global_address(object, location)}, MemoryOrder::SeqCst,
+                AtomicOperation::Load, value_type,
+                {address}, MemoryOrder::SeqCst,
                 location, MemoryOrder::SeqCst,
                 hir_.type(object.type).is_volatile);
         }
@@ -3045,10 +3050,12 @@ private:
                 }
                 const auto mask = constant(*region.mask, value_type, location);
                 const auto keep = constant(mask_to(bit_not(*region.mask), unit * 8U), value_type, location);
+                const auto from_bits = integer_binary(BinaryOperation::BitAnd, value_type,
+                    cast(*from, value_type, location), mask, location);
+                const auto old_bits = integer_binary(BinaryOperation::BitAnd, value_type,
+                    cast(*old, value_type, location), keep, location);
                 const auto merged = integer_binary(BinaryOperation::BitOr, value_type,
-                    integer_binary(BinaryOperation::BitAnd, value_type, cast(*from, value_type, location), mask, location),
-                    integer_binary(BinaryOperation::BitAnd, value_type, cast(*old, value_type, location), keep, location),
-                    location);
+                    from_bits, old_bits, location);
                 const auto stored = store_pointer(to, cast(merged, store_type, location), location, target_alignment);
                 if (!stored) {
                     failed_ = true;
@@ -3086,13 +3093,16 @@ private:
                         if (!value || !store_pointer(to, *value, location, store_alignment)) failed_ = true;
                     };
                     if (count <= straight_unit_limit(options_)) {
-                        for (std::uint64_t index = 0; index < count; ++index)
-                            move(at(source->address, offset + index * unit),
-                                 at(base, item.offset + offset + index * unit));
+                        for (std::uint64_t index = 0; index < count; ++index) {
+                            const auto from = at(source->address, offset + index * unit);
+                            const auto to = at(base, item.offset + offset + index * unit);
+                            move(from, to);
+                        }
                     } else {
                         repeat(count, 0, [&](ValueId index) {
-                            move(address(source->address, offset, extra, index, type),
-                                 address(base, item.offset + offset, extra, index, type));
+                            const auto from = address(source->address, offset, extra, index, type);
+                            const auto to = address(base, item.offset + offset, extra, index, type);
+                            move(from, to);
                         });
                     }
                     first = last + 1;
@@ -3111,9 +3121,13 @@ private:
                 repeat(count, 8, [&](ValueId index) {
                     const auto value = load_pointer(address(source->address, offset, extra, index, load_type),
                                                     location, unit);
-                    if (!value || !store_pointer(address(base, item.offset + offset, extra, index, store_type),
-                                                 cast(*value, store_type, location), location, unit))
+                    if (!value) {
                         failed_ = true;
+                        return;
+                    }
+                    const auto to = address(base, item.offset + offset, extra, index, store_type);
+                    const auto stored = cast(*value, store_type, location);
+                    if (!store_pointer(to, stored, location, unit)) failed_ = true;
                 });
                 done += count * size;
             }
@@ -3717,8 +3731,9 @@ private:
             hir_.type(binding.type).is_volatile;
         const auto byte = hir_.add_qualifiers(
             *hir_.builtin(BuiltinType::U8), false, object_volatile);
-        const auto base = cast(slot_address(binding, source.location),
-                               hir_.pointer_to(byte), source.location);
+        const auto object_address = slot_address(binding, source.location);
+        const auto bytes_type = hir_.pointer_to(byte);
+        const auto base = cast(object_address, bytes_type, source.location);
         if (!object_volatile) {
             const auto folded = store_initializer_image(
                 base, *size, slot_alignment(binding), plan, source.location);
@@ -4444,8 +4459,9 @@ private:
         terminate(TerminatorKind::ConditionalBranch, location, nonnull, {adjust, merge});
         enter(adjust);
         const auto bytes_type = hir_.pointer_to(*hir_.builtin(BuiltinType::U8));
-        const auto moved = pointer_offset(cast(source, bytes_type, location), bytes_type,
-            constant(UInt128{*offset}, *hir_.builtin(BuiltinType::Iptr), location), !downward, location);
+        const auto bytes = cast(source, bytes_type, location);
+        const auto displacement = constant(UInt128{*offset}, *hir_.builtin(BuiltinType::Iptr), location);
+        const auto moved = pointer_offset(bytes, bytes_type, displacement, !downward, location);
         const auto adjusted = cast(*moved, destination, location);
         const auto adjusted_block = *current_block_;
         terminate(TerminatorKind::Branch, location, std::nullopt, {merge});

@@ -4807,6 +4807,12 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.mips;backend.native;feature.intrinsics;isa.mips64r2;isa.octeon;isa.vr5400;isa.sr71000;isa.gs464;isa.r10000;endian.big;endian.little;opt.${rotate_level}"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endforeach()
+    add_test(NAME cross_mir_lowering_order
+        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mir-lowering-order
+            -P "${CMAKE_SOURCE_DIR}/test/middle/lowering_order.cmake")
+    set_tests_properties(cross_mir_lowering_order PROPERTIES
+        LABELS "check.compile;arch.mips;backend.native;feature.reproducibility;isa.r3000;opt.O0")
     add_test(NAME cross_wide_division_policy
         COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
             -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/wide_division_policy.x

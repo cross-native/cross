@@ -789,8 +789,9 @@ private:
                 // the last, through pointers that move down.
                 straight(passes * pass_units, rest);
                 const auto last = unit.offset + (passes - 1) * pass_units * unit.bytes;
-                loop_down(passes, unit_pointer(source, last, type),
-                          unit_pointer(destination, last, type), pass_units,
+                const auto source_last = unit_pointer(source, last, type);
+                const auto destination_last = unit_pointer(destination, last, type);
+                loop_down(passes, source_last, destination_last, pass_units,
                           [&](ValueId from_pass, ValueId to_pass) {
                     std::vector<ValueId> values;
                     for (std::uint64_t step = 0; step < pass_units; ++step) {
@@ -920,14 +921,18 @@ private:
                             set ? std::nullopt : std::optional(source_alignment), destination_alignment,
                             subtarget_, options_);
                         const auto offset = constant(passes * span);
-                        move_units(copy, load, indexed(source, offset), store, indexed(destination, offset), descending, fill);
+                        const auto source_tail = indexed(source, offset);
+                        const auto destination_tail = indexed(destination, offset);
+                        move_units(copy, load, source_tail, store, destination_tail, descending, fill);
                     };
                     if (descending && rest) tail();
                     loop(passes, [&](ValueId pass) {
                         if (descending)
                             pass = binary(BinaryOperation::Subtract, uptr_, constant(passes - 1), pass);
                         const auto offset = binary(BinaryOperation::Multiply, uptr_, pass, constant(span));
-                        move_units(group, load, indexed(source, offset), store, indexed(destination, offset), descending, fill);
+                        const auto source_group = indexed(source, offset);
+                        const auto destination_group = indexed(destination, offset);
+                        move_units(group, load, source_group, store, destination_group, descending, fill);
                     });
                     if (!descending && rest) tail();
                     return;
@@ -982,8 +987,10 @@ private:
             if (!descending && width > 1) units(true);
         };
         if (value.intrinsic == IntrinsicOperation::Memmove) {
+            const auto destination_integer = reinterpret(destination, uptr_);
+            const auto source_integer = reinterpret(source, uptr_);
             const auto upward = binary(BinaryOperation::UnsignedLessEqual, *module_.builtin(BuiltinType::Bool),
-                                       reinterpret(destination, uptr_), reinterpret(source, uptr_));
+                                       destination_integer, source_integer);
             choose(upward, [&] { direction(false); }, [&] { direction(true); });
         } else direction(false);
     }
@@ -1015,9 +1022,10 @@ private:
         if (copy.strategy == Strategy::Overlap) {
             // Upward when the destination does not lie above the source.
             const auto bool_type = *module_.builtin(BuiltinType::Bool);
+            const auto destination_integer = reinterpret(destination, uptr_);
+            const auto source_integer = reinterpret(source, uptr_);
             const auto upward = binary(BinaryOperation::UnsignedLessEqual, bool_type,
-                                       reinterpret(destination, uptr_),
-                                       reinterpret(source, uptr_));
+                                       destination_integer, source_integer);
             choose(upward,
                    [&] { move_units(copy, load, source, value, destination); },
                    [&] { move_units(copy, load, source, value, destination, true); });
@@ -2082,8 +2090,9 @@ bool scalarize_local_records(ManagedFunction& function, hir::Module& module,
                         part = binary(BinaryOperation::BitAnd, type, part, add(constant(type, mask(bytes))));
                     part = shift(part, cell_shift, type, true);
                     if (bytes != cell.bytes) {
-                        const auto old = binary(BinaryOperation::BitAnd, type, add(load(cell)),
-                            add(constant(type, mask(cell.bytes) ^ (mask(bytes) << cell_shift))));
+                        const auto loaded = add(load(cell));
+                        const auto keep = add(constant(type, mask(cell.bytes) ^ (mask(bytes) << cell_shift)));
+                        const auto old = binary(BinaryOperation::BitAnd, type, loaded, keep);
                         part = binary(BinaryOperation::BitOr, type, old, part);
                     }
                     add(store(cell, part));
