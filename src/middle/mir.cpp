@@ -12694,6 +12694,134 @@ std::optional<UInt128> folded_integer_constant(
     const ManagedFunction& function, const hir::Module& hir_module,
     ValueId id);
 
+// The integer whose value a conversion keeps: the operand of a zero or
+// sign extension, or of a reinterpretation between integers of one width.
+std::optional<ValueId> kept_integer(const ManagedFunction& function,
+                                    const hir::Module& hir_module, ValueId id) {
+    const auto& cast = function.values[id.value];
+    if (cast.kind != ValueKind::Cast || cast.operands.size() != 1) return std::nullopt;
+    const auto source = cast.operands[0];
+    const auto from = function.values[source.value].type;
+    if (!integer_type(hir_module, from) || !integer_type(hir_module, cast.type)) {
+        return std::nullopt;
+    }
+    const auto from_bits = type_bits(hir_module, from);
+    const auto to_bits = type_bits(hir_module, cast.type);
+    if (from_bits == 0 || to_bits > 128) return std::nullopt;
+    switch (cast.cast) {
+    case CastOperation::ZeroExtend:
+    case CastOperation::SignExtend:
+        return from_bits < to_bits ? std::optional{source} : std::nullopt;
+    case CastOperation::Reinterpret:
+        return from_bits == to_bits ? std::optional{source} : std::nullopt;
+    default: return std::nullopt;
+    }
+}
+
+// A test of a converted integer for equality with a constant tests the
+// integer: `(i32)x == c` holds exactly when x equals c truncated to x's
+// type, and never when no value of x converts to c, and `!(i32)x` tests x.
+// The conversions are those that keep the value (kept_integer), also in
+// chains. A test that no value passes folds; one of a `bool`, which holds
+// only 0 and 1, narrows to the `bool` when nothing else reads the
+// conversion, which then dies, and simplify_integer_operations reads it as
+// the `bool` or its negation. Lineage: LLVM InstCombine
+// foldICmpWithZextOrSext and the icmp-of-cast folds; GCC match.pd
+// (cmp (convert @0) INTEGER_CST).
+void narrow_converted_tests(ManagedFunction& function, const hir::Module& hir_module) {
+    const auto boolean = [&](ValueId id) {
+        const auto& type = hir_module.type(function.values[id.value].type);
+        return type.kind == hir::Type::Kind::Builtin && type.builtin == BuiltinType::Bool;
+    };
+    std::vector<unsigned> readers(function.values.size());
+    for (const auto& block : function.blocks) {
+        for (const auto id : block.values) {
+            const auto& value = function.values[id.value];
+            for (const auto operand : value.operands) ++readers[operand.value];
+            for (const auto& argument : value.call_arguments) {
+                if (argument.value) ++readers[argument.value->value];
+            }
+            for (const auto& incoming : value.incoming) ++readers[incoming.value.value];
+        }
+        if (block.terminator.value) ++readers[block.terminator.value->value];
+    }
+    const auto only_read = [&](ValueId id) {
+        return id.value < readers.size() && readers[id.value] == 1;
+    };
+    for (auto& block : function.blocks) {
+        for (std::size_t position = 0; position < block.values.size(); ++position) {
+            const auto id = block.values[position];
+            const auto& value = function.values[id.value];
+            if (value.kind == ValueKind::Unary && value.unary == UnaryOperation::IsZero &&
+                value.operands.size() == 1) {
+                auto tested = value.operands[0];
+                if (!only_read(tested)) continue;
+                while (const auto source = kept_integer(function, hir_module, tested)) {
+                    tested = *source;
+                }
+                if (boolean(tested)) function.values[id.value].operands[0] = tested;
+                continue;
+            }
+            if (value.kind != ValueKind::Binary || value.operands.size() != 2 ||
+                (value.binary != BinaryOperation::Equal &&
+                 value.binary != BinaryOperation::NotEqual)) {
+                continue;
+            }
+            const unsigned side =
+                function.values[value.operands[1].value].kind == ValueKind::ConstantInteger ? 1U
+                : function.values[value.operands[0].value].kind == ValueKind::ConstantInteger
+                    ? 0U : 2U;
+            if (side == 2U) continue;
+            const auto& constant = function.values[value.operands[side].value];
+            auto tested = value.operands[1U - side];
+            if (!integer_type(hir_module, function.values[tested.value].type)) continue;
+            const bool single = only_read(tested);
+            auto bits = type_bits(hir_module, function.values[tested.value].type);
+            auto expected = mask_to(UInt128{constant.integer, constant.integer_high}, bits);
+            bool narrowed = false;
+            bool never = false;
+            while (const auto source = kept_integer(function, hir_module, tested)) {
+                const auto from_bits =
+                    type_bits(hir_module, function.values[source->value].type);
+                const auto low = mask_to(expected, from_bits);
+                auto converted = low;
+                if (function.values[tested.value].cast == CastOperation::SignExtend &&
+                    bit(low, from_bits - 1U)) {
+                    converted = mask_to(
+                        bit_or(low, bit_not(mask_to(bit_not(UInt128{}), from_bits))), bits);
+                }
+                if (converted != expected || (boolean(*source) && UInt128{1} < low)) {
+                    never = true;
+                    break;
+                }
+                expected = low;
+                bits = from_bits;
+                tested = *source;
+                narrowed = true;
+            }
+            if (never) {
+                make_integer_constant(function.values[id.value],
+                                      value.binary == BinaryOperation::NotEqual ? UInt128{1}
+                                                                                : UInt128{});
+                continue;
+            }
+            if (!narrowed || !single || !boolean(tested)) continue;
+            ManagedValue narrow;
+            make_integer_constant(narrow, expected);
+            narrow.id = {static_cast<std::uint32_t>(function.values.size())};
+            narrow.type = function.values[tested.value].type;
+            narrow.location = value.location;
+            narrow.inline_site = value.inline_site;
+            const auto narrow_id = narrow.id;
+            function.values.push_back(std::move(narrow));
+            function.values[id.value].operands = {tested, narrow_id};
+            block.values.insert(block.values.begin() + static_cast<std::ptrdiff_t>(position),
+                                narrow_id);
+            ++position;
+        }
+    }
+}
+
 void simplify_integer_operations(ManagedFunction& function,
                                  const hir::Module& hir_module,
                                  const TargetInfo& target,
@@ -12750,8 +12878,29 @@ void simplify_integer_operations(ManagedFunction& function,
             id = address.operands[0];
         }
     };
+    const auto boolean = [&](hir::TypeId type) {
+        return hir_module.type(type).kind == hir::Type::Kind::Builtin &&
+               hir_module.type(type).builtin == BuiltinType::Bool;
+    };
+    narrow_converted_tests(function, hir_module);
     for (auto& value : function.values) {
         replacements.rewrite(value);
+        // The negation of a negated `bool` is the `bool`.
+        if (value.kind == ValueKind::Unary && value.unary == UnaryOperation::IsZero &&
+            value.operands.size() == 1) {
+            const auto& negated = function.values[value.operands[0].value];
+            if (negated.kind != ValueKind::Unary || negated.unary != UnaryOperation::IsZero ||
+                negated.operands.size() != 1 ||
+                !boolean(function.values[negated.operands[0].value].type)) {
+                continue;
+            }
+            if (const auto kept = of_type(negated.operands[0], value.type);
+                kept && *kept != value.id) {
+                replacements.add(value.id, *kept);
+                removed.insert(value.id.value);
+            }
+            continue;
+        }
         if (value.kind != ValueKind::Binary || value.operands.size() != 2) {
             continue;
         }
@@ -12839,21 +12988,22 @@ void simplify_integer_operations(ManagedFunction& function,
             if (constant_integer(right, {})) replacement = left_id;
             break;
         case BinaryOperation::NotEqual:
-            if (hir_module.type(left.type).kind ==
-                    hir::Type::Kind::Builtin &&
-                hir_module.type(left.type).builtin == BuiltinType::Bool &&
-                constant_integer(right, {})) {
-                replacement = left_id;
+        case BinaryOperation::Equal: {
+            // A `bool` equal to 1 or unequal to 0 is the `bool`; equal to 0
+            // or unequal to 1, its negation.
+            if (!boolean(left.type) ||
+                (!constant_integer(right, {}) && !constant_integer(right, {1}))) {
+                break;
             }
-            break;
-        case BinaryOperation::Equal:
-            if (hir_module.type(left.type).kind ==
-                    hir::Type::Kind::Builtin &&
-                hir_module.type(left.type).builtin == BuiltinType::Bool &&
-                constant_integer(right, {1})) {
+            if (constant_integer(right, {}) == (value.binary == BinaryOperation::NotEqual)) {
                 replacement = left_id;
+                break;
             }
-            break;
+            value.kind = ValueKind::Unary;
+            value.unary = UnaryOperation::IsZero;
+            value.operands = {left_id};
+            continue;
+        }
         default: break;
         }
         if (replacement) replacement = of_type(*replacement, value.type);
@@ -15192,40 +15342,90 @@ bool fold_constant_branches(ManagedFunction& function) {
     return changed;
 }
 
-bool thread_boolean_phi_branch_once(ManagedFunction& function) {
+// A branch on the truth of a phi of a block that does nothing else runs in
+// the blocks that pass the phi its values: one that passes a constant
+// branches straight to the successor the constant decides, and one that
+// passes a condition, a `bool` that conversions keeping its value may widen
+// (kept_integer), and ends in a jump to the block branches on the condition.
+// The branch tests the phi, its negation (IsZero), or its comparison with
+// zero, through such conversions. The block's other operations must die
+// with it: constants, which move to the entry block, and integer operations
+// that only the block reads; its phis may still feed the successors' phis,
+// which then take each predecessor's value.
+bool thread_boolean_phi_branch_once(ManagedFunction& function,
+                                    const hir::Module& hir_module) {
+    std::optional<UseLists> uses;
+    const auto boolean = [&](hir::TypeId type) {
+        return hir_module.type(type).kind == hir::Type::Kind::Builtin &&
+               hir_module.type(type).builtin == BuiltinType::Bool;
+    };
+    const auto integer_operation = [&](const ManagedValue& value) {
+        if (is_effectful_value(value) ||
+            (value.kind != ValueKind::Cast && value.kind != ValueKind::Unary &&
+             value.kind != ValueKind::Binary && value.kind != ValueKind::Select)) {
+            return false;
+        }
+        const auto scalar = [&](hir::TypeId type) {
+            return integer_type(hir_module, type) || pointer_type(hir_module, type);
+        };
+        return scalar(value.type) &&
+               std::all_of(value.operands.begin(), value.operands.end(), [&](ValueId operand) {
+                   return scalar(function.values[operand.value].type);
+               });
+    };
     for (const auto& merge : function.blocks) {
-        if (merge.terminator.kind != TerminatorKind::ConditionalBranch ||
-            !merge.terminator.value ||
-            merge.terminator.successors.size() != 2 ||
-            merge.terminator.successors[0] ==
-                merge.terminator.successors[1] ||
-            std::find(merge.values.begin(), merge.values.end(),
-                      *merge.terminator.value) == merge.values.end() ||
-            std::any_of(
-                merge.values.begin(), merge.values.end(),
-                [&](ValueId id) {
-                    const auto& value = function.values[id.value];
-                    return id != *merge.terminator.value &&
-                           value.kind != ValueKind::ConstantInteger &&
-                           value.kind != ValueKind::ConstantFloating;
-                }) ||
+        const auto& terminator = merge.terminator;
+        const auto in_merge = [&](ValueId id) {
+            return std::find(merge.values.begin(), merge.values.end(), id) !=
+                   merge.values.end();
+        };
+        if (terminator.kind != TerminatorKind::ConditionalBranch ||
+            !terminator.value || terminator.successors.size() != 2 ||
+            terminator.successors[0] == terminator.successors[1] ||
+            std::find(terminator.successors.begin(), terminator.successors.end(),
+                      merge.id) != terminator.successors.end() ||
+            merge.predecessors.size() < 2 ||
+            std::find(merge.predecessors.begin(), merge.predecessors.end(),
+                      merge.id) != merge.predecessors.end() ||
             std::any_of(function.labels.begin(), function.labels.end(),
                         [&](const ManagedLabel& label) {
                             return label.block == merge.id;
                         })) {
             continue;
         }
-        const auto condition_id = *merge.terminator.value;
-        const auto condition = function.values[condition_id.value];
-        if (condition.kind != ValueKind::Phi ||
-            condition.incoming.size() != merge.predecessors.size() ||
-            merge.predecessors.size() < 2) {
+        auto tested = *terminator.value;
+        bool negated = false;
+        while (in_merge(tested)) {
+            const auto& test = function.values[tested.value];
+            if (test.kind == ValueKind::Unary && test.unary == UnaryOperation::IsZero &&
+                test.operands.size() == 1) {
+                negated = !negated;
+                tested = test.operands[0];
+            } else if (test.kind == ValueKind::Binary && test.operands.size() == 2 &&
+                       (test.binary == BinaryOperation::Equal ||
+                        test.binary == BinaryOperation::NotEqual) &&
+                       constant_integer(function.values[test.operands[1].value], {})) {
+                negated = negated != (test.binary == BinaryOperation::Equal);
+                tested = test.operands[0];
+            } else if (const auto source = kept_integer(function, hir_module, tested)) {
+                tested = *source;
+            } else {
+                break;
+            }
+        }
+        const auto condition_id = tested;
+        const auto& condition = function.values[condition_id.value];
+        if (condition.kind != ValueKind::Phi || !in_merge(condition_id) ||
+            condition.incoming.size() != merge.predecessors.size()) {
             continue;
         }
+        const auto truth = terminator.successors[negated ? 1U : 0U];
+        const auto falsity = terminator.successors[negated ? 0U : 1U];
         struct Plan {
             BlockId predecessor;
             ValueId condition;
             std::optional<bool> constant;
+            ValueId passed;
         };
         std::vector<Plan> plans;
         bool valid = true;
@@ -15235,29 +15435,62 @@ bool thread_boolean_phi_branch_once(ManagedFunction& function) {
                 [&](const PhiIncoming& value) {
                     return value.predecessor == predecessor_id;
                 });
-            if (incoming == condition.incoming.end()) {
+            const auto& predecessor = function.blocks[predecessor_id.value];
+            const auto& successors = predecessor.terminator.successors;
+            if (incoming == condition.incoming.end() ||
+                std::count(successors.begin(), successors.end(), merge.id) != 1) {
                 valid = false;
                 break;
             }
-            const auto& value = function.values[incoming->value.value];
+            auto passed = incoming->value;
+            while (const auto source = kept_integer(function, hir_module, passed)) {
+                passed = *source;
+            }
+            const auto& value = function.values[passed.value];
             std::optional<bool> constant;
             if (value.kind == ValueKind::ConstantInteger) {
                 constant = value.integer != 0 || value.integer_high != 0;
-            }
-            const auto& predecessor =
-                function.blocks[predecessor_id.value];
-            const auto edge_count = static_cast<unsigned>(std::count(
-                predecessor.terminator.successors.begin(),
-                predecessor.terminator.successors.end(), merge.id));
-            if (edge_count != 1 ||
-                (!constant &&
-                 (predecessor.terminator.kind != TerminatorKind::Branch ||
-                  predecessor.terminator.successors.size() != 1))) {
+                // An edge that already reaches the target joins this one,
+                // which phis there could not tell apart.
+                const auto target = *constant ? truth : falsity;
+                const auto& target_values = function.blocks[target.value].values;
+                if (std::find(successors.begin(), successors.end(), target) !=
+                        successors.end() &&
+                    std::any_of(target_values.begin(), target_values.end(), [&](ValueId id) {
+                        return function.values[id.value].kind == ValueKind::Phi;
+                    })) {
+                    valid = false;
+                    break;
+                }
+            } else if (!boolean(value.type) ||
+                       predecessor.terminator.kind != TerminatorKind::Branch ||
+                       successors.size() != 1) {
                 valid = false;
                 break;
             }
-            plans.push_back(
-                {predecessor_id, incoming->value, constant});
+            plans.push_back({predecessor_id, passed, constant, incoming->value});
+        }
+        if (!valid) continue;
+        // Only the successors' phis, on the edges from the block, may read
+        // its phis; nothing outside the block reads its other operations.
+        if (!uses) uses.emplace(function);
+        for (const auto id : merge.values) {
+            const auto& value = function.values[id.value];
+            if (value.kind == ValueKind::ConstantInteger ||
+                value.kind == ValueKind::ConstantFloating) {
+                continue;
+            }
+            const bool phi = value.kind == ValueKind::Phi;
+            if ((!phi && !integer_operation(value)) ||
+                std::any_of(uses->uses(id).begin(), uses->uses(id).end(),
+                            [&](const ValueUse& use) {
+                                return use.block != merge.id ||
+                                       use.kind == UseKind::CallArgument ||
+                                       (use.kind == UseKind::PhiIncoming && !phi);
+                            })) {
+                valid = false;
+                break;
+            }
         }
         if (!valid) continue;
 
@@ -15289,8 +15522,6 @@ bool thread_boolean_phi_branch_once(ManagedFunction& function) {
             });
         }
 
-        const auto truth = merge.terminator.successors[0];
-        const auto falsity = merge.terminator.successors[1];
         std::unordered_map<std::uint32_t, std::vector<BlockId>> routed;
         for (const auto& plan : plans) {
             auto& predecessor = function.blocks[plan.predecessor.value];
@@ -15319,6 +15550,22 @@ bool thread_boolean_phi_branch_once(ManagedFunction& function) {
             }
         }
 
+        // A constant that only the phi read goes with it, unless the
+        // successors' phis take the phi's values, so that a predecessor
+        // left with a jump forwards.
+        const auto& phi_uses = uses->uses(condition_id);
+        const bool passed_on =
+            std::any_of(phi_uses.begin(), phi_uses.end(), [](const ValueUse& use) {
+                return use.kind == UseKind::PhiIncoming;
+            });
+        for (const auto& plan : plans) {
+            if (!passed_on && plan.constant && uses->uses(plan.passed).size() == 1 &&
+                uses->definition_block(plan.passed) == plan.predecessor &&
+                function.values[plan.passed.value].kind == ValueKind::ConstantInteger) {
+                std::erase(function.blocks[plan.predecessor.value].values, plan.passed);
+            }
+        }
+
         for (const auto target_id : {truth, falsity}) {
             auto& target = function.blocks[target_id.value];
             auto predecessors = routed[target_id.value];
@@ -15343,9 +15590,14 @@ bool thread_boolean_phi_branch_once(ManagedFunction& function) {
                               return incoming.predecessor == merge.id;
                           });
             for (const auto predecessor : predecessors) {
-                effect.incoming.push_back(
-                    {predecessor,
-                     function.blocks[predecessor.value].terminator.effect});
+                if (std::none_of(effect.incoming.begin(), effect.incoming.end(),
+                                 [&](const EffectIncoming& incoming) {
+                                     return incoming.predecessor == predecessor;
+                                 })) {
+                    effect.incoming.push_back(
+                        {predecessor,
+                         function.blocks[predecessor.value].terminator.effect});
+                }
             }
             for (const auto id : target.values) {
                 auto& value = function.values[id.value];
@@ -15362,7 +15614,7 @@ bool thread_boolean_phi_branch_once(ManagedFunction& function) {
                     auto edge_value = merged_value;
                     const auto& merged =
                         function.values[merged_value.value];
-                    if (merged.kind == ValueKind::Phi) {
+                    if (merged.kind == ValueKind::Phi && in_merge(merged_value)) {
                         const auto source = std::find_if(
                             merged.incoming.begin(), merged.incoming.end(),
                             [&](const PhiIncoming& edge) {
@@ -15383,9 +15635,10 @@ bool thread_boolean_phi_branch_once(ManagedFunction& function) {
     return false;
 }
 
-bool thread_boolean_phi_branches(ManagedFunction& function) {
+bool thread_boolean_phi_branches(ManagedFunction& function,
+                                 const hir::Module& hir_module) {
     bool changed = false;
-    while (thread_boolean_phi_branch_once(function)) changed = true;
+    while (thread_boolean_phi_branch_once(function, hir_module)) changed = true;
     return changed;
 }
 
@@ -27587,10 +27840,13 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
         pipeline.add(
             PassId::BranchThreading,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
-                const bool changed = thread_boolean_phi_branches(function);
+                const bool changed = thread_boolean_phi_branches(function, hir_module);
                 if (changed && options.tree_copy_prop) {
                     propagate_trivial_copies(function);
                 }
+                // A predecessor's phi that kept one value now branches on
+                // a constant.
+                if (changed) (void)fold_constant_branches(function);
                 return changed ? PassResult::changed_cfg()
                                : PassResult::unchanged();
             });

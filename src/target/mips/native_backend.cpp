@@ -9858,6 +9858,23 @@ private:
         case Opcode::Fiszero:
             known.zero = 1;
             break;
+        case Opcode::Constant:
+            // LI materializes a word sign-extended (load_immediate), and a
+            // wider constant is held whole.
+            if (const auto* value = definition.operands.empty()
+                    ? nullptr
+                    : std::get_if<machine::ImmediateOperand>(&definition.operands.front());
+                value && bits <= 64) {
+                const auto held = bits > 32
+                    ? value->value
+                    : static_cast<std::uint64_t>(static_cast<std::int64_t>(
+                          static_cast<std::int32_t>(static_cast<std::uint32_t>(value->value))));
+                if (static_cast<std::int64_t>(held) >= 0) {
+                    known.zero = static_cast<unsigned>(std::bit_width(held));
+                }
+            }
+            if (bits == 32 && mips3) known.sign = std::min(known.sign, 32U);
+            break;
         case Opcode::Add:
         case Opcode::Sub:
         case Opcode::Neg:
@@ -9865,9 +9882,8 @@ private:
         case Opcode::Mul:
         case Opcode::MoveFromLo:
         case Opcode::MoveFromHi:
-        case Opcode::Constant:
             // MIPS III word operations sign-extend their 32-bit results,
-            // HI and LO included, and LI materializes a word sign-extended.
+            // HI and LO included.
             if (bits == 32 && mips3) known.sign = 32;
             break;
         default: {
@@ -10426,10 +10442,15 @@ private:
                 }
                 const bool shift = opcode == Opcode::Shl ||
                     opcode == Opcode::ShrS || opcode == Opcode::ShrU;
+                // Every extension of a narrower value is zero exactly when
+                // the value is, so it tests against zero as a word does.
+                const bool zero_test =
+                    (opcode == Opcode::CmpEq || opcode == Opcode::CmpNe) &&
+                    immediate && immediate->value == 0 && immediate->high == 0;
                 // A word pair shifts by a constant without the variable
                 // expansion's branches.
                 if (!immediate || immediate->high != 0 ||
-                    variable.mode.bits < 32 || variable.mode.bits > 64 ||
+                    (variable.mode.bits < 32 && !zero_test) || variable.mode.bits > 64 ||
                     (variable.mode.bits > 32 && !shift &&
                      !subtarget_.has_feature(Feature::Mips3))) {
                     continue;

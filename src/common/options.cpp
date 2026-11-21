@@ -603,9 +603,9 @@ std::span<const OptionDefinition> common_option_definitions() {
          "on fewer paths"},
         {"f.thread-jumps", {}, OptionValueKind::Boolean, false, {}, 0, 0,
          OptionCategory::Optimization, true, OptionImplementation::Implemented,
-         "thread branches through proven boolean SSA phis, fold branches "
-         "that dominating conditions decide, and bypass branches that value "
-         "ranges decide on a path"},
+         "move branches on the truth of phis into the blocks that pass "
+         "their values, fold branches that dominating conditions decide, "
+         "and bypass branches that value ranges decide on a path"},
         {"f.thread-jumps-limit", {}, OptionValueKind::Unsigned,
          std::uint64_t{0}, {}, 0, 1024, OptionCategory::Optimization, true,
          OptionImplementation::Implemented,
