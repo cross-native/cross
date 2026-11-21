@@ -66,7 +66,7 @@ endif()
 if((ARCH STREQUAL "x86_64" AND ABI STREQUAL "sysv_abi") OR
    (ARCH STREQUAL "mips" AND ABI STREQUAL "o32"))
     body(stack_after_call)
-    if(body MATCHES "\n\t(pushq[\t ]+%r(bx|1[2-5])|sd[\t ]+[$]s[0-7])")
+    if(body MATCHES "\n\t(pushq[\t ]+%r(bx|1[2-5])|(sd|sw)[\t ]+[$]s[0-7],[0-9]+[(][$]sp[)])")
         message(FATAL_ERROR "incoming stack fields kept in preserved registers\n${body}")
     endif()
 endif()

@@ -528,10 +528,10 @@ function_body("${OUTPUT}.enabled.s"
 function_body("${OUTPUT}.no_ipa_ra.s"
               mips_ipa_call_loop conservative_private_call)
 if(precise_private_call MATCHES
-       "[\t ](sd|ld)[\t ]+\\$s[0-7]," OR
+       "[\t ](sd|ld|sw|lw)[\t ]+\\$s[0-7],[0-9]+\\(\\$sp\\)" OR
    NOT precise_private_call MATCHES "[\t ]jal[\t ]" OR
    NOT conservative_private_call MATCHES
-       "[\t ](sd|ld)[\t ]+\\$s[0-7],")
+       "[\t ](sd|ld|sw|lw)[\t ]+\\$s[0-7],[0-9]+\\(\\$sp\\)")
     message(FATAL_ERROR
         "MIPS private-call clobber summaries or -fno-ipa-ra regressed\n"
         "precise:\n${precise_private_call}\n"
@@ -1467,9 +1467,9 @@ function_body("${OUTPUT}.enabled.s" mips_scratch_pressure scratch_pressure)
 function_body("${OUTPUT}.enabled.s" mips_scratch_rotations scratch_rotations)
 function_body("${OUTPUT}.enabled.s" mips_scratch_cross
               scratch_pressure_cross)
-string(REGEX MATCHALL "[\t ]sd[\t ]+[$]s[0-7]," pressure_saves
+string(REGEX MATCHALL "[\t ](sd|sw)[\t ]+[$]s[0-7],[0-9]+[(][$]sp[)]" pressure_saves
        "${scratch_pressure}")
-string(REGEX MATCHALL "[\t ]sd[\t ]+[$]s[0-7]," rotation_saves
+string(REGEX MATCHALL "[\t ](sd|sw)[\t ]+[$]s[0-7],[0-9]+[(][$]sp[)]" rotation_saves
        "${scratch_rotations}")
 list(LENGTH pressure_saves pressure_save_count)
 list(LENGTH rotation_saves rotation_save_count)
@@ -1491,9 +1491,9 @@ function_body("${OUTPUT}.size_no_licm.s" mips_range_loop range_loop_inside)
 function_body("${OUTPUT}.enabled.s" mips_call_constant_loop call_constants)
 function_body("${OUTPUT}.no_licm.s" mips_call_constant_loop
               call_constants_inside)
-string(REGEX MATCHALL "[\t ]sd[\t ]+[$]s[0-7]," range_saves "${range_loop}")
-string(REGEX MATCHALL "[\t ]sd[\t ]+[$]s[0-7]," call_saves "${call_constants}")
-string(REGEX MATCHALL "[\t ]sd[\t ]+[$]s[0-7]," call_saves_inside
+string(REGEX MATCHALL "[\t ](sd|sw)[\t ]+[$]s[0-7],[0-9]+[(][$]sp[)]" range_saves "${range_loop}")
+string(REGEX MATCHALL "[\t ](sd|sw)[\t ]+[$]s[0-7],[0-9]+[(][$]sp[)]" call_saves "${call_constants}")
+string(REGEX MATCHALL "[\t ](sd|sw)[\t ]+[$]s[0-7],[0-9]+[(][$]sp[)]" call_saves_inside
        "${call_constants_inside}")
 list(LENGTH range_saves range_save_count)
 list(LENGTH call_saves call_save_count)
