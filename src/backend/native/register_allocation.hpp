@@ -99,8 +99,12 @@ struct AllocationResult {
 [[nodiscard]] DenseSet mark_call_splits(machine::Function& function,
     const AllocationProblem& problem, std::span<const std::uint32_t> order = {});
 
+// With `phi_copies_by_value`, the target orders the PHI copies of each edge
+// by value, so that a PHI's result shares no cell with a value that another
+// PHI of its block takes.
 void color_home_slots(machine::Function& function, const machine::Function& memory,
-    const std::vector<bool>& used, const InstructionPredicate& is_phi);
+    const std::vector<bool>& used, const InstructionPredicate& is_phi,
+    bool phi_copies_by_value = false);
 
 void add_callee_save(machine::Function& function, machine::Register saved,
     std::string name = {});

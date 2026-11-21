@@ -16193,19 +16193,13 @@ private:
     void color_home_slots(machine::Function& function) const {
         std::vector<std::optional<machine::StackSlotId>> homes(function.virtual_registers.size());
         for (const auto& slot : function.stack_slots) if (!slot.elided && slot.spill_for) homes[slot.spill_for->value] = slot.id;
-        // PHI copies identify homes by virtual identity. Keep those cells
-        // distinct until that emitter can resolve aliases between homes.
+        // Fixed parameter homes also serve full-body DWARF locations.
         for (const auto& block : function.blocks) for (const auto& instruction : block.instructions) {
-            // Fixed parameter homes also serve full-body DWARF locations.
-            const bool parameter = block.id == function.entry &&
-                (instruction.opcode == Opcode::Parameter || instruction.opcode == Opcode::Fparameter);
-            if (!phi_instruction(instruction) && !parameter) continue;
-            const auto pin = [&](machine::Register value) {
-                if (value.kind == machine::RegisterKind::Virtual) homes[value.id].reset();
-            };
-            for (auto def : instruction.defs) pin(def);
-            for (const auto& operand : instruction.operands) {
-                if (const auto* reg = std::get_if<machine::RegisterOperand>(&operand)) pin(reg->value);
+            if (block.id != function.entry ||
+                (instruction.opcode != Opcode::Parameter && instruction.opcode != Opcode::Fparameter))
+                continue;
+            for (auto def : instruction.defs) {
+                if (def.kind == machine::RegisterKind::Virtual) homes[def.id].reset();
             }
         }
         const auto home = [&](machine::Register value) -> std::optional<machine::Register> {
@@ -16239,7 +16233,7 @@ private:
             }
             memory.blocks.push_back(std::move(block));
         }
-        native::color_home_slots(function, memory, used, phi_instruction);
+        native::color_home_slots(function, memory, used, phi_instruction, true);
     }
 
     void verify_registers(const machine::Function& function) {
@@ -18745,6 +18739,23 @@ private:
         return lhs && rhs && lhs == rhs;
     }
 
+    // Whether a PHI copy from `source` to `target` moves nothing: they share
+    // a register, or neither has one and their homes share a cell.
+    bool same_phi_location(const machine::Function& function, machine::Register source,
+                           machine::Register target) const {
+        if (same_physical_assignment(function, source, target)) return true;
+        const auto home = [&](machine::Register value) -> const machine::StackSlot* {
+            if (value.kind != machine::RegisterKind::Virtual ||
+                function.virtual_register_assignments[value.id])
+                return nullptr;
+            const auto* slot = spill_slot(function, value);
+            return slot && !slot->elided && slot->frame_offset ? slot : nullptr;
+        };
+        const auto* left = home(source);
+        const auto* right = home(target);
+        return left && right && left->frame_offset == right->frame_offset;
+    }
+
     bool edge_has_phi_copies(const machine::Function& function,
                              machine::BlockId predecessor,
                              machine::BlockId successor) const {
@@ -18771,8 +18782,7 @@ private:
                     incoming->target != predecessor) {
                     continue;
                 }
-                if (!same_physical_assignment(
-                        function, source->value, phi.defs.front())) {
+                if (!same_phi_location(function, source->value, phi.defs.front())) {
                     return true;
                 }
                 break;
@@ -18813,10 +18823,7 @@ private:
                     continue;
                 }
                 const auto target = phi.defs.front();
-                if (same_physical_assignment(
-                        function, source->value, target)) {
-                    break;
-                }
+                if (same_phi_location(function, source->value, target)) break;
                 const bool scalar_integer =
                     target.kind == machine::RegisterKind::Virtual &&
                     target.id < function.virtual_register_classes.size() &&
@@ -27391,23 +27398,7 @@ void AssemblyEmitter::emit_phi_edge_copies(
                 continue;
             }
             const auto target = phi.defs.front();
-            const auto source_assignment =
-                source->value.kind == machine::RegisterKind::Virtual &&
-                        source->value.id <
-                            function.virtual_register_assignments.size()
-                    ? function.virtual_register_assignments[source->value.id]
-                    : std::nullopt;
-            const auto target_assignment =
-                target.kind == machine::RegisterKind::Virtual &&
-                        target.id <
-                            function.virtual_register_assignments.size()
-                    ? function.virtual_register_assignments[target.id]
-                    : std::nullopt;
-            if (source->value == target ||
-                (source_assignment && target_assignment &&
-                 *source_assignment == *target_assignment)) {
-                break;
-            }
+            if (same_phi_location(function, source->value, target)) break;
             const bool scalar_integer =
                 target.kind == machine::RegisterKind::Virtual &&
                 target.id < function.virtual_register_classes.size() &&

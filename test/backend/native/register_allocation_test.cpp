@@ -568,9 +568,33 @@ bool implicit_home_verifier_test() {
     machine::Instruction phi; phi.opcode = 1; phi.defs = {reg(1)}; phi.uses = {reg(0)};
     phi.operands = {machine::BlockOperand{{0}}, machine::RegisterOperand{reg(0)}};
     use.uses = {reg(1)}; f.blocks[1].instructions = {phi, use};
-    ok &= expect(!verify(), "parallel PHI homes must retain distinct storage identities");
-    f.stack_slots[1].frame_color = 1;
+    ok &= expect(verify(), "a PHI result may share the home of its own incoming value");
+    // A second PHI takes value 2, whose home the first PHI's result shares.
+    f.virtual_registers.assign(4, machine::i64);
+    f.virtual_register_classes.assign(4, machine::VirtualRegisterClass::Integer);
+    f.virtual_register_assignments.resize(4);
+    for (unsigned i = 2; i < 4; ++i) {
+        machine::StackSlot slot; slot.id = {i}; slot.kind = machine::StackSlotKind::Spill;
+        slot.size = slot.alignment = 8; slot.spill_for = machine::VirtualRegisterId{i};
+        slot.frame_color = i; f.stack_slots.push_back(slot);
+    }
+    f.stack_slots[0].frame_color = 1;
+    f.stack_slots[2].frame_color = 0;
+    machine::Instruction other_def = def; other_def.defs = {reg(2)};
+    f.blocks[0].instructions = {def, other_def};
+    machine::Instruction other_phi = phi; other_phi.defs = {reg(3)}; other_phi.uses = {reg(2)};
+    other_phi.operands = {machine::BlockOperand{{0}}, machine::RegisterOperand{reg(2)}};
+    machine::Instruction both = use; both.uses = {reg(1), reg(3)};
+    f.blocks[1].instructions = {phi, other_phi, both};
+    ok &= expect(!verify(), "a PHI result cannot share the home of another PHI's incoming value");
+    f.stack_slots[2].frame_color = 2;
     ok &= expect(verify(), "distinct incoming and result PHI homes are valid");
+    f.stack_slots.resize(2);
+    f.virtual_registers.resize(2); f.virtual_register_classes.resize(2);
+    f.virtual_register_assignments.resize(2);
+    f.blocks[0].instructions = {def};
+    f.stack_slots[0].frame_color = 0;
+    f.stack_slots[1].frame_color = 1;
     machine::Instruction call_with_homes; call_with_homes.opcode = 2;
     call_with_homes.defs = {reg(1)}; call_with_homes.uses = {reg(0)};
     f.blocks[1].instructions = {call_with_homes, use};

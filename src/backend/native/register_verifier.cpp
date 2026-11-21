@@ -389,23 +389,35 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
         }
         return left.frame_color && right.frame_color && left.frame_color == right.frame_color;
     };
+    // The PHI copies of an edge, which the target orders by value, write no
+    // cell that another value of the copy holds: a result's home overlaps
+    // no other result's, nor that of a value another PHI takes.
     if (policy.implicit_spills) for (const auto& block : function.blocks) {
-        std::vector<std::size_t> parallel_homes;
-        const auto append = [&](Register reg) {
-            if (reg.kind == RegisterKind::Virtual && homes[reg.id] && !function.stack_slots[homes[reg.id]->value].elided) {
-                parallel_homes.push_back(homes[reg.id]->value);
-            }
+        std::vector<std::pair<std::vector<std::size_t>, std::vector<std::size_t>>> phis;
+        const auto home_of = [&](Register reg) -> std::optional<std::size_t> {
+            if (reg.kind == RegisterKind::Virtual && homes[reg.id] && !function.stack_slots[homes[reg.id]->value].elided)
+                return homes[reg.id]->value;
+            return std::nullopt;
         };
         for (const auto& instruction : block.instructions) if (is_phi(instruction)) {
-            for (auto def : instruction.defs) append(def);
+            auto& [defs, sources] = phis.emplace_back();
+            for (auto def : instruction.defs) if (auto home = home_of(def)) defs.push_back(*home);
             for (const auto& operand : instruction.operands) {
-                if (const auto* reg = std::get_if<machine::RegisterOperand>(&operand)) append(reg->value);
+                if (const auto* reg = std::get_if<machine::RegisterOperand>(&operand)) {
+                    if (auto home = home_of(reg->value)) sources.push_back(*home);
+                }
             }
         }
-        std::sort(parallel_homes.begin(), parallel_homes.end());
-        parallel_homes.erase(std::unique(parallel_homes.begin(), parallel_homes.end()), parallel_homes.end());
-        for (std::size_t i = 0; i < parallel_homes.size(); ++i) for (std::size_t j = 0; j < i; ++j) {
-            if (home_overlap(parallel_homes[i], parallel_homes[j])) fail(function.location, "parallel PHI homes share storage");
+        for (std::size_t i = 0; i < phis.size(); ++i) for (std::size_t j = 0; j < phis.size(); ++j) {
+            if (i == j) continue;
+            for (auto def : phis[i].first) {
+                for (auto other : phis[j].first) {
+                    if (def != other && home_overlap(def, other)) fail(function.location, "parallel PHI homes share storage");
+                }
+                for (auto source : phis[j].second) {
+                    if (def != source && home_overlap(def, source)) fail(function.location, "parallel PHI homes share storage");
+                }
+            }
         }
     }
     for (std::size_t b = 0; b < memory.blocks.size(); ++b) {

@@ -4043,6 +4043,37 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.mips;backend.native;feature.register_allocation;feature.abi;profile.o32;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${save_level}"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endforeach()
+    # PHI values that cross calls keep frame homes that share cells, also
+    # with the value an edge passes, while back edges rotate them.
+    foreach(phi_level O2 O3 Os)
+        add_test(NAME cross_mips_phi_homes_runtime_${phi_level}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/phi_homes.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-phi-homes-${phi_level}
+                -DEXPECTED=P "-DCC_FLAGS=-${phi_level};-fno-eval-calls"
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_mips_phi_homes_runtime_${phi_level} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.register_allocation;feature.frame;profile.o32;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${phi_level}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
+    foreach(phi_endian big little)
+        set(name cross_mips_phi_homes_runtime_n64_${phi_endian})
+        add_test(NAME ${name}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/phi_homes.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_n64_entry_start.s
+                -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-phi-homes-n64-${phi_endian}
+                -DN64_ENDIAN=${phi_endian}
+                "-DEXTRA_FLAGS=-O2 -fno-eval-calls"
+                -P "${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake")
+        set_tests_properties(${name} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.register_allocation;feature.frame;isa.mips64;profile.n64;endian.${phi_endian};opt.O2"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
     # Bytes and halfwords that a load already extends convert to floating
     # values without another extension; truncated sums keep theirs.
     foreach(conversion_level O0 O2 O3 Os)

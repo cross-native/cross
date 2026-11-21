@@ -557,7 +557,7 @@ DenseSet mark_call_splits(machine::Function& function, const AllocationProblem& 
 }
 
 void color_home_slots(machine::Function& function, const machine::Function& memory,
-    const std::vector<bool>& used, const InstructionPredicate& is_phi) {
+    const std::vector<bool>& used, const InstructionPredicate& is_phi, bool phi_copies_by_value) {
     const auto live = virtual_liveness(memory, is_phi);
     std::vector<std::vector<std::size_t>> neighbors(used.size());
     for (std::size_t b = 0; b < memory.blocks.size(); ++b) {
@@ -568,6 +568,25 @@ void color_home_slots(machine::Function& function, const machine::Function& memo
             if (is_phi(instruction)) for (auto def : instruction.defs) joined.push_back(def.id);
         }
         for (auto a : joined) for (auto c : joined) if (a != c) neighbors[a].push_back(c);
+        // The copies of each edge form one parallel copy. Ordered by value,
+        // a PHI's result shares no cell with a value that another PHI of
+        // the block takes; its own incoming value may share one, which then
+        // moves nowhere.
+        std::vector<std::pair<std::vector<std::size_t>, std::vector<std::size_t>>> phis;
+        for (const auto& instruction : memory.blocks[b].instructions) {
+            if (!phi_copies_by_value || !is_phi(instruction)) continue;
+            auto& [defs, sources] = phis.emplace_back();
+            for (auto def : instruction.defs) defs.push_back(def.id);
+            for (const auto& operand : instruction.operands) {
+                if (const auto* reg = std::get_if<machine::RegisterOperand>(&operand)) sources.push_back(reg->value.id);
+            }
+        }
+        for (std::size_t i = 0; i < phis.size(); ++i) for (std::size_t j = 0; j < phis.size(); ++j) {
+            if (i == j) continue;
+            for (auto def : phis[i].first) for (auto source : phis[j].second) {
+                if (def != source) { neighbors[def].push_back(source); neighbors[source].push_back(def); }
+            }
+        }
         walk_liveness(memory.blocks[b], live.blocks[b], virtual_identity, is_phi,
             [&](std::size_t i, const LiveSet&, const LiveSet& after) {
                 const auto& instruction = memory.blocks[b].instructions[i];
