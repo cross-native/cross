@@ -94,8 +94,8 @@ MachineLiveness unit_liveness(const machine::Function& function, std::size_t uni
     return compute_liveness(function, units,
         [&](machine::Register reg) -> std::optional<std::size_t> {
             if (reg.kind == machine::RegisterKind::Physical) return reg.id;
-            if (include_assignments && reg.id < function.virtual_register_assignments.size()) {
-                if (auto assigned = function.virtual_register_assignments[reg.id]) return assigned->value;
+            if (include_assignments) {
+                if (auto assigned = machine::storage_register(function, reg.id)) return assigned->value;
             }
             return std::nullopt;
         }, is_phi);

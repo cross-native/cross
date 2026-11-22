@@ -450,6 +450,17 @@ bool formed_value(const machine::Function& function, machine::Register value) {
            machine::rematerialized(function, value.id);
 }
 
+// Whether two values without a color share a home register.
+bool same_home_register(const machine::Function& function, machine::Register left,
+                        machine::Register right) {
+    if (left.kind != machine::RegisterKind::Virtual ||
+        right.kind != machine::RegisterKind::Virtual) {
+        return false;
+    }
+    const auto home = machine::home_register(function, left.id);
+    return home && home == machine::home_register(function, right.id);
+}
+
 // The symbol of the %lo that a load or store adds to an address register.
 const machine::SymbolOperand* low_part_symbol(const machine::Instruction& value) {
     switch (decode_opcode(value.opcode)) {
@@ -1500,9 +1511,8 @@ std::unordered_set<std::uint32_t> kept_in_home(
             return;
         }
         std::erase_if(kept, [&](std::uint32_t id) {
-            return id < function.virtual_register_assignments.size() &&
-                function.virtual_register_assignments[id] &&
-                function.virtual_register_assignments[id]->value == value.id;
+            const auto storage = machine::storage_register(function, id);
+            return storage && storage->value == value.id;
         });
     };
     for (std::size_t index = call_index + 1; index <= next; ++index) {
@@ -4771,7 +4781,68 @@ private:
         if (colorable_floating(subtarget_, 64)) {
             file.class_rules.push_back({machine::VirtualRegisterClass::Floating, 64, 64, 2});
         }
+        // MTC1 and MFC1 move a word between the banks, and DMTC1 and DMFC1
+        // a doubleword where GPRs and FPRs both hold one, so a value that
+        // gets no register of its own bank may live in one of the other
+        // (native::color_home_registers). An FR=0 double needs two moves.
+        // Integers live in FPRs only in a function with floating values: a
+        // function without them may run with the FPU disabled.
+        const bool floating = std::find(function.virtual_register_classes.begin(),
+                                        function.virtual_register_classes.end(),
+                                        machine::VirtualRegisterClass::Floating) !=
+            function.virtual_register_classes.end();
+        if (colorable_floating(subtarget_, 32)) {
+            file.transfers.push_back({1, 0, 32, transfer_cycles(Instruction::Mtc1, true),
+                                      transfer_cycles(Instruction::Mfc1, false)});
+            if (floating) {
+                file.transfers.push_back({0, 1, 32, transfer_cycles(Instruction::Mfc1, true),
+                                          transfer_cycles(Instruction::Mtc1, false)});
+            }
+        }
+        if (colorable_floating(subtarget_, 64) && gpr_bits == 64 && fpr_bits == 64 &&
+            subtarget_.has_instruction(Instruction::Dmtc1) &&
+            subtarget_.has_instruction(Instruction::Dmfc1)) {
+            file.transfers.push_back({2, 0, 64, transfer_cycles(Instruction::Dmtc1, true),
+                                      transfer_cycles(Instruction::Dmfc1, false)});
+            if (floating) {
+                file.transfers.push_back({0, 2, 64, transfer_cycles(Instruction::Dmfc1, true),
+                                          transfer_cycles(Instruction::Dmtc1, false)});
+            }
+        }
         return file;
+    }
+
+    // What a move between the banks costs in place of a frame access, in
+    // the cycles of frame_cycles: its issue cycles, and in place of a
+    // reload also the cycles its reader then waits for the result, a NOP
+    // where the CPU does not interlock transfers. A size goal counts the
+    // instruction.
+    std::uint16_t transfer_cycles(Instruction move, bool reload) const {
+        if (options_.optimize_for == OptimizationGoal::Size ||
+            options_.optimize_for == OptimizationGoal::MinimumSize) {
+            return 1;
+        }
+        const auto& cost = subtarget_.instruction_cost(move);
+        const unsigned issue = std::max(1U, static_cast<unsigned>(cost.issue));
+        if (!reload) return static_cast<std::uint16_t>(issue);
+        const unsigned wait = std::max(1U, static_cast<unsigned>(cost.latency)) - 1U +
+            (subtarget_.has_feature(Feature::FpuTransferInterlocks) ? 0U : 1U);
+        return static_cast<std::uint16_t>(issue + wait);
+    }
+
+    // The same for the frame access itself: a load's issue cycles and the
+    // cycles its reader waits, which include the load delay of a CPU
+    // without load interlocks, and a store's issue cycles.
+    std::uint16_t frame_cycles(Instruction access, bool reload) const {
+        if (options_.optimize_for == OptimizationGoal::Size ||
+            options_.optimize_for == OptimizationGoal::MinimumSize) {
+            return 1;
+        }
+        const auto& cost = subtarget_.instruction_cost(access);
+        const unsigned issue = std::max(1U, static_cast<unsigned>(cost.issue));
+        if (!reload) return static_cast<std::uint16_t>(issue);
+        return static_cast<std::uint16_t>(
+            issue + std::max(1U, static_cast<unsigned>(cost.latency)) - 1U);
     }
 
     // Odd FPRs take values where the FPU register model names odd single
@@ -6179,6 +6250,7 @@ private:
     bool allocate_registers(machine::Function& function,
                             std::optional<HomeAllocation>* cached = nullptr) {
         const auto& entity = hir_.function(function.source);
+        function.virtual_register_homes.clear();
         if (!options_.register_allocation && !naked_) {
             const auto* abi = managed_abi_model(hir_, entity, subtarget_, options_);
             bool changed = false;
@@ -6318,6 +6390,9 @@ private:
             std::vector<std::uint64_t> accesses(count), splits(count),
                 length(count), stores(count),
                 defined(count, std::numeric_limits<std::uint64_t>::max());
+            // The weighted loads (`reads`) and stores (`writes`) among a
+            // value's frame accesses.
+            std::vector<std::uint64_t> reads(count), writes(count);
             // When an argument arrives in t0 or t1, which captures use as
             // scratches, one parameter capture without a color sends every
             // incoming register through its home: a store and a load each.
@@ -6432,12 +6507,14 @@ private:
                             for (const auto& definition : item->defs) {
                                 if (const auto id = virtual_id(definition)) {
                                     accesses[*id] += edge;
+                                    writes[*id] += edge;
                                 }
                             }
                             if (incoming) {
                                 if (const auto id =
                                         virtual_id(incoming->value)) {
                                     accesses[*id] += edge;
+                                    reads[*id] += edge;
                                 }
                             }
                         }
@@ -6449,12 +6526,14 @@ private:
                     for (const auto& definition : item->defs) {
                         if (const auto id = virtual_id(definition)) {
                             accesses[*id] += weight;
+                            writes[*id] += weight;
                             capture[*id] = capture[*id] || captures;
                         }
                     }
                     for (std::size_t index = 0; index < item->uses.size(); ++index) {
                         if (const auto id = virtual_id(item->uses[index])) {
                             accesses[*id] += weight;
+                            reads[*id] += weight;
                             formed[*id] += weight *
                                 (index == 0 && high_part[*id] &&
                                  displacement_access(*item, subtarget_) ? 1U : formation[*id]);
@@ -6462,11 +6541,12 @@ private:
                             read.insert(*id);
                         }
                     }
-                    for (const auto& [value, reads] :
+                    for (const auto& [value, times] :
                          piece_reads(*item, function_layout)) {
                         if (const auto id = virtual_id(value)) {
-                            accesses[*id] += weight * reads;
-                            formed[*id] += weight * reads * formation[*id];
+                            accesses[*id] += weight * times;
+                            reads[*id] += weight * times;
+                            formed[*id] += weight * times * formation[*id];
                         }
                     }
                 }
@@ -6704,6 +6784,113 @@ private:
                     }
                 }
             }
+            // A value left without a color may live in a free register of
+            // the other bank instead of its frame home (GCC's spill classes,
+            // -fspill-to-registers) when the moves there and back cost less
+            // than the home's loads and stores; a register that a call it
+            // crosses changes adds what splitting it around that call
+            // costs, a preserved one its save. Entry parameters keep the
+            // homes their DWARF locations cover, and the values of a
+            // function with registry forms keep theirs. A value that a call
+            // or return reads or writes avoids the registers its ABI pieces
+            // travel in, which that boundary moves without reading the home
+            // first.
+            const bool registry_forms = std::any_of(
+                function.blocks.begin(), function.blocks.end(), [](const machine::Block& block) {
+                    return std::any_of(block.instructions.begin(), block.instructions.end(),
+                        [](const machine::Instruction& value) {
+                            return decode_opcode(value.opcode) == Opcode::Machine;
+                        });
+                });
+            if (options_.spill_to_registers && !fully_colored() && !file.transfers.empty() &&
+                !registry_forms) {
+                std::vector<std::vector<std::uint32_t>> boundary(count);
+                const auto add_boundary = [&](const machine::Instruction& instruction,
+                                              const SignatureLayout& layout, bool call) {
+                    std::vector<std::uint32_t> units;
+                    const auto add = [&](const std::vector<ValuePiece>& pieces) {
+                        for (const auto& piece : pieces) {
+                            if (piece.location.kind != LocationKind::Register) continue;
+                            if (const auto physical = physical_register_id(piece.location.reg)) {
+                                units.push_back(physical->value);
+                            }
+                        }
+                    };
+                    if (call) {
+                        for (const auto& assignment : layout.call.arguments) {
+                            add(assignment.pieces);
+                            add(assignment.shadows);
+                        }
+                        for (const auto& hidden : layout.call.implicit_register_values) {
+                            if (const auto physical = physical_register_id(hidden.reg)) {
+                                units.push_back(physical->value);
+                            }
+                        }
+                    }
+                    for (const auto& result : layout.results) add(result.pieces);
+                    for (const auto* values : {&instruction.uses, &instruction.defs}) {
+                        for (const auto& value : *values) {
+                            if (const auto id = virtual_id(value)) {
+                                boundary[*id].insert(boundary[*id].end(), units.begin(), units.end());
+                            }
+                        }
+                    }
+                };
+                for (const auto& block : function.blocks) {
+                    for (const auto& instruction : block.instructions) {
+                        if (instruction.kind == machine::InstructionKind::Call) {
+                            if (const auto site = classify_call_site(hir_, subtarget_, options_, instruction)) {
+                                add_boundary(instruction, site->second, true);
+                            }
+                        } else if (instruction.kind == machine::InstructionKind::Return &&
+                                   function_layout) {
+                            add_boundary(instruction, *function_layout, false);
+                        }
+                    }
+                }
+                std::unordered_set<std::uint32_t> saves_held;
+                for (std::uint32_t id = 0; id < count; ++id) {
+                    const auto color = function.virtual_register_assignments[id];
+                    if (problem.values[id].active && color && costs_save(*color)) {
+                        saves_held.insert(save_register_identity(*color).value);
+                    }
+                }
+                native::HomeRegisterPolicy homes;
+                homes.frame_cost = [&](std::uint32_t id) -> std::optional<std::uint64_t> {
+                    if (formed_values[id] || capture[id] || problem.values[id].unspillable) {
+                        return std::nullopt;
+                    }
+                    const bool floating = function.virtual_register_classes[id] ==
+                        machine::VirtualRegisterClass::Floating;
+                    const bool wide = function.virtual_registers[id].bits > 32;
+                    const auto load = floating ? (wide ? Instruction::Ldc1 : Instruction::Lwc1)
+                                               : (wide ? Instruction::Ld : Instruction::Lw);
+                    const auto store = floating ? (wide ? Instruction::Sdc1 : Instruction::Swc1)
+                                                : (wide ? Instruction::Sd : Instruction::Sw);
+                    return reads[id] * frame_cycles(load, true) + writes[id] * frame_cycles(store, false);
+                };
+                homes.register_cost = [&](std::uint32_t id, native::RegisterCandidate home,
+                                          const native::RegisterTransfer& transfer)
+                    -> std::optional<std::uint64_t> {
+                    if (std::find(boundary[id].begin(), boundary[id].end(), home.first) !=
+                        boundary[id].end()) {
+                        return std::nullopt;
+                    }
+                    auto cost = reads[id] * transfer.reload_cycles + writes[id] * transfer.store_cycles +
+                        access_cycles * split_cost(id, home);
+                    const machine::PhysicalRegisterId physical{home.first};
+                    if (costs_save(physical) &&
+                        !saves_held.contains(save_register_identity(physical).value)) {
+                        cost += preserved_register_cycles * unit;
+                    }
+                    return cost;
+                };
+                homes.taken = [&](std::uint32_t, native::RegisterCandidate home) {
+                    const machine::PhysicalRegisterId physical{home.first};
+                    if (costs_save(physical)) saves_held.insert(save_register_identity(physical).value);
+                };
+                if (native::color_home_registers(function, file, problem, homes) != 0) changed = true;
+            }
             policy.split_cost = {};
         }
 
@@ -6940,6 +7127,18 @@ private:
         for (std::size_t id = 0; id < count; ++id) {
             const auto assignment =
                 function.virtual_register_assignments[id];
+            // A home register replaces the frame home, which stays only as
+            // the cell that calls splitting the value store it in.
+            if (const auto home = machine::home_register(function, static_cast<std::uint32_t>(id))) {
+                if (!homes[id].empty() &&
+                    !call_live_homes.contains(static_cast<std::uint32_t>(id))) {
+                    auto& slot = function.stack_slots[homes[id].front()];
+                    slot.elided = true;
+                    slot.frame_offset.reset();
+                }
+                preserve_storage(*home);
+                continue;
+            }
             if (!assignment) continue;
             if (!homes[id].empty() &&
                 !call_live_homes.contains(static_cast<std::uint32_t>(id)) &&
@@ -13081,12 +13280,14 @@ private:
         const machine::Function& function,
         const std::vector<std::uint64_t>& weights) const {
         const auto layout = own_interface_layout(function);
+        // A home register moves its value instead (weighted_moves).
         const auto uncolored = [&](const machine::Register& value) {
             return value.kind == machine::RegisterKind::Virtual &&
                 value.id < function.virtual_register_assignments.size() &&
                 function.virtual_register_classes[value.id] !=
                     machine::VirtualRegisterClass::Memory &&
-                !function.virtual_register_assignments[value.id];
+                !function.virtual_register_assignments[value.id] &&
+                !machine::home_register(function, value.id);
         };
         std::uint64_t accesses{};
         const auto stored = stored_homes(function);
@@ -13140,9 +13341,11 @@ private:
     }
 
     // The moves between registers that an allocation's register copies and
-    // PHIs whose incoming values have other colors cost, each weighted by
-    // `weights` of the block where it runs, by default how often it runs.
-    // A value without a color moves through its home (frame_accesses).
+    // PHIs whose incoming values have other colors cost, and those between
+    // a home register and the value's own bank, each weighted by `weights`
+    // of the block where it runs, by default how often it runs. A value
+    // without a color or a home register moves through its frame home
+    // (frame_accesses).
     static std::uint64_t weighted_moves(
         const machine::Function& function,
         const std::vector<std::uint64_t>& weights) {
@@ -13162,6 +13365,10 @@ private:
             const auto target = color(to);
             return source && target && *source != *target;
         };
+        const auto homed = [&](const machine::Register& value) -> std::uint64_t {
+            return value.kind == machine::RegisterKind::Virtual &&
+                machine::home_register(function, value.id) ? 1U : 0U;
+        };
         std::uint64_t moves{};
         for (const auto& block : function.blocks) {
             for (const auto& instruction : block.instructions) {
@@ -13173,14 +13380,23 @@ private:
                             &instruction.operands[index]);
                         const auto* value = std::get_if<machine::RegisterOperand>(
                             &instruction.operands[index + 1]);
-                        if (from && value &&
-                            moves_between(value->value,
-                                          instruction.defs.front()) &&
-                            from->target.value < weights.size()) {
+                        if (!from || !value || from->target.value >= weights.size()) continue;
+                        if (moves_between(value->value, instruction.defs.front())) {
                             moves += weights[from->target.value];
                         }
+                        if (!same_home_register(function, value->value, instruction.defs.front())) {
+                            moves += weights[from->target.value] *
+                                (homed(value->value) + homed(instruction.defs.front()));
+                        }
                     }
-                } else if (instruction.kind == machine::InstructionKind::Copy &&
+                    continue;
+                }
+                if (block.id.value < weights.size()) {
+                    for (const auto* list : {&instruction.defs, &instruction.uses}) {
+                        for (const auto& value : *list) moves += weights[block.id.value] * homed(value);
+                    }
+                }
+                if (instruction.kind == machine::InstructionKind::Copy &&
                            instruction.defs.size() == 1 &&
                            instruction.uses.size() == 1 &&
                            moves_between(instruction.uses.front(),
@@ -15934,10 +16150,7 @@ private:
         const native::LivenessIdentity storage = [&](machine::Register reg)
             -> std::optional<std::size_t> {
             if (reg.kind == machine::RegisterKind::Physical) return reg.id;
-            if (reg.id < function.virtual_register_assignments.size()) {
-                if (const auto color = function.virtual_register_assignments[reg.id])
-                    return color->value;
-            }
+            if (const auto color = machine::storage_register(function, reg.id)) return color->value;
             return std::nullopt;
         };
         const auto liveness = native::compute_liveness(function, 64, storage,
@@ -15979,7 +16192,8 @@ private:
                 [&](std::size_t index, const auto& before, const auto& after) {
                     for (const auto* live : {&before, &after}) {
                         live->each([&](std::size_t id) {
-                            if (const auto assigned = function.virtual_register_assignments[id])
+                            if (const auto assigned = machine::storage_register(
+                                    function, static_cast<std::uint32_t>(id)))
                                 occupied[index].insert(assigned->value);
                         });
                     }
@@ -16204,6 +16418,9 @@ private:
         for (const auto assignment :
              function.virtual_register_assignments) {
             if (assignment) append(*assignment);
+        }
+        for (std::uint32_t id = 0; id < function.virtual_register_homes.size(); ++id) {
+            if (const auto home = machine::home_register(function, id)) append(*home);
         }
         for (const auto& block : function.blocks) {
             for (const auto& instruction : block.instructions) {
@@ -18886,13 +19103,18 @@ private:
     }
 
     // Whether a PHI copy from `source` to `target` moves nothing: they share
-    // a register, or neither has one and their homes share a cell.
+    // a register or a home register, or neither has one and their homes
+    // share a cell.
     bool same_phi_location(const machine::Function& function, machine::Register source,
                            machine::Register target) const {
-        if (same_physical_assignment(function, source, target)) return true;
+        if (same_physical_assignment(function, source, target) ||
+            same_home_register(function, source, target)) {
+            return true;
+        }
         const auto home = [&](machine::Register value) -> const machine::StackSlot* {
             if (value.kind != machine::RegisterKind::Virtual ||
-                function.virtual_register_assignments[value.id])
+                function.virtual_register_assignments[value.id] ||
+                machine::home_register(function, value.id))
                 return nullptr;
             const auto* slot = spill_slot(function, value);
             return slot && !slot->elided && slot->frame_offset ? slot : nullptr;
@@ -19130,9 +19352,27 @@ private:
         return *function.stack_slots[slot.value].frame_offset;
     }
 
+    // The frame home of a value without a color, which a value with a home
+    // register has not: it reads and writes that register instead
+    // (home_register_name), and keeps only a cell for the calls that split
+    // it (split_cell_offset).
     std::int32_t vreg_offset(const machine::Function& function,
                              machine::Register value,
                              SourceLocation location) {
+        if (home_register_name(function, value)) {
+            diagnostics_.error(location,
+                               "internal error: MIPS frame access of a value "
+                               "that lives in a home register");
+            return 0;
+        }
+        return split_cell_offset(function, value, location);
+    }
+
+    // The frame cell of a value's home, or of the calls that split its
+    // color or home register.
+    std::int32_t split_cell_offset(const machine::Function& function,
+                                   machine::Register value,
+                                   SourceLocation location) {
         const auto* slot = spill_slot(function, value);
         if (!slot || !slot->frame_offset) {
             diagnostics_.error(location,
@@ -19140,6 +19380,18 @@ private:
             return 0;
         }
         return *slot->frame_offset;
+    }
+
+    // The register of the other bank that holds a value without a color
+    // (native::color_home_registers): a GPR for a floating value, an FPR for
+    // an integer one.
+    std::optional<std::string_view> home_register_name(
+        const machine::Function& function, machine::Register value) const {
+        if (value.kind != machine::RegisterKind::Virtual) return std::nullopt;
+        const auto home = machine::home_register(function, value.id);
+        if (!home) return std::nullopt;
+        const auto name = home->value >= fpr_physical_base ? fpr_name(*home) : gpr_name(*home);
+        return name.empty() ? std::nullopt : std::optional<std::string_view>{name};
     }
 
     // A definition's interface (`definition`) names the parameter its ABI
@@ -20029,6 +20281,8 @@ private:
         };
         for (const auto& assignment : function.virtual_register_assignments)
             if (assignment) add(assignment->value);
+        for (std::uint32_t id = 0; id < function.virtual_register_homes.size(); ++id)
+            if (const auto home = machine::home_register(function, id)) add(home->value);
         machine::for_each_instruction(function, [&](const machine::Instruction& value) {
             for (const auto reg : value.defs)
                 if (reg.kind == machine::RegisterKind::Physical) add(reg.id);
@@ -20734,6 +20988,10 @@ private:
             }
             return;
         }
+        if (const auto home = home_register_name(function, value)) {
+            move_fpr_to_gpr(*home, target, value.mode.bits > 32 ? 64U : 32U);
+            return;
+        }
         const auto offset = vreg_offset(function, value, location);
         load_integer_memory(target, memory(offset),
                             value.mode.bits > 32 ? 64U : 32U, true);
@@ -20749,9 +21007,13 @@ private:
             }
             return;
         }
-        const auto offset = vreg_offset(function, value, location);
-        store_integer_memory(source, memory(offset),
-                             value.mode.bits > 32 ? 64U : 32U);
+        if (const auto home = home_register_name(function, value)) {
+            move_gpr_to_fpr(source, *home, value.mode.bits > 32 ? 64U : 32U);
+        } else {
+            const auto offset = vreg_offset(function, value, location);
+            store_integer_memory(source, memory(offset),
+                                 value.mode.bits > 32 ? 64U : 32U);
+        }
         stored_home_ = StoredHome{value.id, std::string{source}, false,
                                   code_marks_};
     }
@@ -20774,6 +21036,10 @@ private:
             }
             return;
         }
+        if (const auto home = home_register_name(function, value)) {
+            move_gpr_to_fpr(*home, target, value.mode.bits);
+            return;
+        }
         const auto offset = vreg_offset(function, value, location);
         instruction(value.mode.bits == 32 ? "lwc1" : "ldc1",
                     reg_name(target) + "," + memory(offset));
@@ -20789,9 +21055,13 @@ private:
             }
             return;
         }
-        const auto offset = vreg_offset(function, value, location);
-        instruction(value.mode.bits == 32 ? "swc1" : "sdc1",
-                    reg_name(source) + "," + memory(offset));
+        if (const auto home = home_register_name(function, value)) {
+            move_fpr_to_gpr(source, *home, value.mode.bits);
+        } else {
+            const auto offset = vreg_offset(function, value, location);
+            instruction(value.mode.bits == 32 ? "swc1" : "sdc1",
+                        reg_name(source) + "," + memory(offset));
+        }
         stored_home_ = StoredHome{value.id, std::string{source}, true,
                                   code_marks_};
     }
@@ -20977,6 +21247,14 @@ private:
             copy_bytes(frame_base(), vreg_offset(function, target, location),
                        frame_base(), vreg_offset(function, source, location),
                        target.mode.bits / 8U, frame_alignment());
+        } else if (same_home_register(function, target, source)) {
+            // Both live in one home register.
+        } else if (const auto from = home_register_name(function, source),
+                   to = home_register_name(function, target);
+                   from && to && fpr(*from) == fpr(*to)) {
+            // Home registers of one bank move their bits directly.
+            instruction(!fpr(*to) ? "move" : target.mode.bits > 32 ? "mov.d" : "mov.s",
+                        reg_name(*to) + "," + reg_name(*from));
         } else if (floating) {
             load_fvreg(function, source, "f0", location);
             store_fvreg(function, target, "f0", location);
@@ -22021,6 +22299,10 @@ private:
                                 memory(stack_offset, "sp"));
                 return;
             }
+            if (const auto home = home_register_name(function, source)) {
+                store_home_bits(*home, source.mode.bits, memory(stack_offset, "sp"));
+                return;
+            }
             const auto offset = vreg_offset(function, source, location);
             for (std::int64_t word = 0; word * 32 < source.mode.bits;
                  ++word) {
@@ -22064,6 +22346,8 @@ private:
                 instruction("srl", "$at,$at," +
                                        std::to_string(word_shift));
             }
+        } else if (const auto home = home_register_name(function, source)) {
+            instruction("move", "$at," + reg_name(*home));
         } else {
             const auto offset = vreg_offset(function, source, location);
             load_integer_memory("at", memory(offset), source.mode.bits,
@@ -22449,6 +22733,8 @@ private:
         } else if (is_floating(hir_, callee.result_type)) {
             if (const auto destination = assigned_fpr(function, target)) {
                 move_gpr_to_fpr("t0", *destination, target.mode.bits);
+            } else if (const auto home = home_register_name(function, target)) {
+                instruction("move", reg_name(*home) + ",$t0");
             } else {
                 store_integer_memory(
                     "t0",
@@ -22481,6 +22767,22 @@ private:
                 homes[slot.spill_for->value] = native::DebugLocation{
                     native::DebugLocation::Kind::Memory, base, *slot.frame_offset, false};
                 shared[slot.spill_for->value] = slot.frame_color.has_value();
+            }
+        }
+        // A home register holds its value only while the value lives, and
+        // not while a call that splits the value runs, whose cell holds it
+        // only from the first store: such a value has no location.
+        for (std::uint32_t id = 0; id < homes.size(); ++id) {
+            if (const auto home = machine::home_register(function, id)) {
+                const auto* cell = spill_slot(function, machine::Register::virtual_register(
+                    {id}, function.virtual_registers[id]));
+                if (cell && !cell->elided) {
+                    homes[id].reset();
+                } else {
+                    homes[id] = native::DebugLocation{native::DebugLocation::Kind::Register,
+                                                      home->value, 0, false};
+                }
+                shared[id] = true;
             }
         }
         native::VariableLocations::Target target;
@@ -22611,9 +22913,32 @@ private:
                                 vreg_offset(function, value, call.location)));
                 continue;
             }
+            if (const auto home = home_register_name(function, value)) {
+                store_home_bits(*home, value.mode.bits,
+                                memory(split_cell_offset(function, value, call.location)));
+                continue;
+            }
             diagnostics_.error(
                 call.location,
                 "MIPS call-live value lost its physical assignment");
+        }
+    }
+
+    // Stores or loads the bits that home register `home` holds of a value
+    // of `bits`: a word or a doubleword of a GPR or an FPR.
+    void store_home_bits(std::string_view home, unsigned bits, const std::string& address) {
+        if (fpr(home)) {
+            instruction(bits > 32 ? "sdc1" : "swc1", reg_name(home) + "," + address);
+        } else {
+            store_integer_memory(home, address, bits > 32 ? 64U : 32U);
+        }
+    }
+
+    void load_home_bits(std::string_view home, unsigned bits, const std::string& address) {
+        if (fpr(home)) {
+            instruction(bits > 32 ? "ldc1" : "lwc1", reg_name(home) + "," + address);
+        } else {
+            load_integer_memory(home, address, bits > 32 ? 64U : 32U, true);
         }
     }
 
@@ -22640,6 +22965,11 @@ private:
                 instruction(value.mode.bits == 32 ? "lwc1" : "ldc1",
                             reg_name(*assigned) + "," + memory(
                                 vreg_offset(function, value, call.location)));
+                continue;
+            }
+            if (const auto home = home_register_name(function, value)) {
+                load_home_bits(*home, value.mode.bits,
+                               memory(split_cell_offset(function, value, call.location)));
                 continue;
             }
             diagnostics_.error(
@@ -24951,16 +25281,14 @@ private:
                 value.may_store || value.has_side_effects || value.patch;
         };
         // Same virtual register or same physical storage, including
-        // physical uses, definitions, and clobbers.
+        // physical uses, definitions, clobbers, and home registers.
         const auto physical = [&](machine::Register value)
             -> std::optional<std::uint32_t> {
             if (value.kind == machine::RegisterKind::Physical) {
                 return value.id;
             }
-            if (value.id < function.virtual_register_assignments.size() &&
-                function.virtual_register_assignments[value.id]) {
-                return function.virtual_register_assignments[value.id]
-                    ->value;
+            if (const auto color = machine::storage_register(function, value.id)) {
+                return color->value;
             }
             return std::nullopt;
         };
@@ -25145,21 +25473,26 @@ private:
     using PhysicalSet = std::bitset<64>;
 
     // The physical registers an operand occupies: an assigned virtual
-    // register's color, both registers of an FR=0 double, or a physical
-    // register. An unassigned value lives in memory.
+    // register's color, both registers of an FR=0 double, a home register
+    // of the other bank, or a physical register. Any other value lives in
+    // memory.
     PhysicalSet physical_registers(const machine::Function& function,
                                    machine::Register value) const {
         PhysicalSet result;
         std::optional<std::uint32_t> id;
+        bool home = false;
         if (value.kind == machine::RegisterKind::Physical) {
             id = value.id;
         } else if (value.id < function.virtual_register_assignments.size() &&
                    function.virtual_register_assignments[value.id]) {
             id = function.virtual_register_assignments[value.id]->value;
+        } else if (const auto other = machine::home_register(function, value.id)) {
+            id = other->value;
+            home = true;
         }
         if (!id || *id >= result.size()) return result;
         result.set(*id);
-        if (*id >= fpr_physical_base && *id + 1 < result.size() &&
+        if (!home && *id >= fpr_physical_base && *id + 1 < result.size() &&
             occupies_fpr_pair(subtarget_, value.mode.bits)) {
             result.set(*id + 1);
         }
@@ -27553,6 +27886,9 @@ void AssemblyEmitter::emit_phi_edge_copies(
         machine::Register target;
         SourceLocation location;
         bool source_temporary{};
+        // In a copy of both banks, the scratch that holds the source.
+        std::string_view temporary{};
+        bool floating{};
     };
     std::vector<Copy> copies;
     std::vector<Copy> floating_copies;
@@ -27589,18 +27925,30 @@ void AssemblyEmitter::emit_phi_edge_copies(
                 ? copies
                 : scalar_floating ? floating_copies : fallback_copies;
             destination.push_back(
-                {source->value, target, phi.location, false});
+                {source->value, target, phi.location, false, {}, scalar_floating});
             break;
         }
     }
+    // A home register in the other bank joins both banks' copies into one
+    // parallel copy, whose cycle scratch is $at for a GPR and $f2 for an
+    // FPR: the saved location's own bank, or for a frame home its value's.
+    const auto homed = [&](const Copy& copy) {
+        return (copy.source.kind == machine::RegisterKind::Virtual &&
+                machine::home_register(function, copy.source.id)) ||
+            (copy.target.kind == machine::RegisterKind::Virtual &&
+             machine::home_register(function, copy.target.id));
+    };
+    const bool mixed = std::any_of(copies.begin(), copies.end(), homed) ||
+        std::any_of(floating_copies.begin(), floating_copies.end(), homed);
+    // A value is where its color or its home register is, or else in its
+    // frame home.
     const auto location_key = [&](machine::Register value,
                                   bool temporary) {
         if (temporary) return std::string("temporary");
-        if (value.kind == machine::RegisterKind::Virtual &&
-            value.id < function.virtual_register_assignments.size() &&
-            function.virtual_register_assignments[value.id]) {
-            return std::string("physical:") + std::to_string(
-                function.virtual_register_assignments[value.id]->value);
+        if (value.kind == machine::RegisterKind::Virtual) {
+            if (const auto storage = machine::storage_register(function, value.id)) {
+                return std::string("physical:") + std::to_string(storage->value);
+            }
         }
         return std::string("virtual:") + std::to_string(value.id);
     };
@@ -27670,7 +28018,7 @@ void AssemblyEmitter::emit_phi_edge_copies(
             }
         }
     };
-    resolve(copies, false);
+    if (!mixed) resolve(copies, false);
 
     const auto save_floating_target = [&](const Copy& copy) {
         if (const auto target = assigned_fpr(function, copy.target)) {
@@ -27695,8 +28043,89 @@ void AssemblyEmitter::emit_phi_edge_copies(
         }
         copy_vreg(function, copy.target, copy.source, copy.location);
     };
-    resolve(floating_copies, true);
+    const auto storage_name = [&](machine::Register value) -> std::optional<std::string_view> {
+        if (value.kind != machine::RegisterKind::Virtual) return std::nullopt;
+        const auto storage = machine::storage_register(function, value.id);
+        if (!storage) return std::nullopt;
+        return storage->value >= fpr_physical_base ? fpr_name(*storage) : gpr_name(*storage);
+    };
+    // The bits of the target's value from scratch `temporary`.
+    const auto put_bits = [&](const Copy& copy, std::string_view temporary) {
+        const bool from_fpr = fpr(temporary);
+        if (from_fpr == copy.floating) {
+            if (copy.floating) store_fvreg(function, copy.target, temporary, copy.location);
+            else store_vreg(function, copy.target, temporary, copy.location);
+            return;
+        }
+        const auto bits = copy.target.mode.bits > 32 ? 64U : 32U;
+        if (const auto storage = storage_name(copy.target)) {
+            if (fpr(*storage) == from_fpr) {
+                instruction(!from_fpr ? "move" : bits > 32 ? "mov.d" : "mov.s",
+                            reg_name(*storage) + "," + reg_name(temporary));
+            } else if (from_fpr) {
+                move_fpr_to_gpr(temporary, *storage, bits);
+            } else {
+                move_gpr_to_fpr(temporary, *storage, bits);
+            }
+        } else {
+            store_home_bits(temporary, bits,
+                            memory(vreg_offset(function, copy.target, copy.location)));
+        }
+    };
+    if (mixed) {
+        std::vector<Copy> pending = copies;
+        pending.insert(pending.end(), floating_copies.begin(), floating_copies.end());
+        while (!pending.empty()) {
+            const auto ready = std::find_if(pending.begin(), pending.end(), [&](const Copy& copy) {
+                const auto target = location_key(copy.target, false);
+                return std::none_of(pending.begin(), pending.end(), [&](const Copy& candidate) {
+                    return location_key(candidate.source, candidate.source_temporary) == target;
+                });
+            });
+            if (ready != pending.end()) {
+                actions.push_back({*ready, ready->floating, false});
+                pending.erase(ready);
+                continue;
+            }
+            auto saved = pending.front();
+            const auto preserved = location_key(saved.target, false);
+            const auto storage = storage_name(saved.target);
+            saved.temporary = (storage ? fpr(*storage) : saved.floating) ? "f2" : "at";
+            unsigned bits = saved.target.mode.bits;
+            for (auto& copy : pending) {
+                if (location_key(copy.source, copy.source_temporary) != preserved) continue;
+                copy.source_temporary = true;
+                copy.temporary = saved.temporary;
+                bits = std::max<unsigned>(bits, copy.source.mode.bits);
+            }
+            saved.source.mode.bits = static_cast<std::uint16_t>(bits);
+            actions.push_back({saved, saved.floating, true});
+        }
+    } else {
+        resolve(floating_copies, true);
+    }
     const auto run = [&](const Action& action) {
+        if (mixed) {
+            const auto& copy = action.copy;
+            if (action.save) {
+                if (const auto storage = storage_name(copy.target)) {
+                    instruction(copy.temporary == "at" ? "move"
+                                    : copy.source.mode.bits > 32 ? "mov.d" : "mov.s",
+                                reg_name(copy.temporary) + "," + reg_name(*storage));
+                } else if (copy.floating) {
+                    load_fvreg(function, copy.target, copy.temporary, copy.location);
+                } else {
+                    load_vreg(function, copy.target, copy.temporary, copy.location);
+                }
+            } else if (copy.source_temporary) {
+                put_bits(copy, copy.temporary);
+            } else if (copy.floating) {
+                emit_floating_copy(copy);
+            } else {
+                emit_copy(copy);
+            }
+            return;
+        }
         if (action.floating) {
             if (action.save) save_floating_target(action.copy);
             else emit_floating_copy(action.copy);
@@ -27733,13 +28162,28 @@ void AssemblyEmitter::emit_phi_edge_copies(
         return offset >= std::numeric_limits<std::int16_t>::min() &&
             offset <= std::numeric_limits<std::int16_t>::max();
     };
+    // In a copy of both banks, the last move is one instruction from a
+    // register: a move within a bank, or a transfer between the banks
+    // where the CPU interlocks it, since the jump's target may read it.
+    const auto mixed_slot_source = [&](const Action& action) {
+        const auto& copy = action.copy;
+        const auto target = action.floating ? assigned_fpr(function, copy.target)
+                                            : assigned_gpr(function, copy.target);
+        const auto source = copy.source_temporary ? std::optional<std::string_view>{copy.temporary}
+            : action.floating ? assigned_fpr(function, copy.source)
+                              : assigned_gpr(function, copy.source);
+        const auto from = source ? source : home_register_name(function, copy.source);
+        if (!from) return slot_source(action);
+        return fpr(*from) == fpr(*target) ||
+            subtarget_.has_feature(Feature::FpuTransferInterlocks);
+    };
     const bool delay_last = !forwarded && !jump.empty() &&
         options_.schedule_insns2 && fallback_copies.empty() &&
         !actions.empty() && !actions.back().save &&
         (actions.back().floating
              ? assigned_fpr(function, actions.back().copy.target).has_value()
              : assigned_gpr(function, actions.back().copy.target).has_value()) &&
-        slot_source(actions.back());
+        (mixed ? mixed_slot_source(actions.back()) : slot_source(actions.back()));
     for (std::size_t index = 0;
          index + (delay_last ? 1U : 0U) < actions.size(); ++index) {
         run(actions[index]);
@@ -28034,6 +28478,11 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
                                 ")($t0)");
                 return;
             }
+            // A home register in a GPR takes the constant's bits directly.
+            if (const auto home = home_register_name(function, target)) {
+                load_immediate(*home, immediate.value, target.mode.bits);
+                return;
+            }
             load_immediate("t0", immediate.value, target.mode.bits);
             if (destination) {
                 move_gpr_to_fpr("t0", *destination, target.mode.bits);
@@ -28218,12 +28667,21 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
             commit_gpr(function, target, destination, value.location);
         } else if (opcode == Opcode::Fload) {
             const auto target = value.defs.front();
+            // A home register in a GPR loads the bits itself.
+            if (const auto home = home_register_name(function, target)) {
+                load_home_bits(*home, target.mode.bits, memory(offset));
+                return;
+            }
             const auto destination = output_fpr(function, target, "f0");
             instruction(target.mode.bits == 32 ? "lwc1" : "ldc1",
                         reg_name(destination) + "," + memory(offset));
             commit_fpr(function, target, destination, value.location);
         } else if (opcode == Opcode::Fstore) {
             const auto source = value.uses.front();
+            if (const auto home = home_register_name(function, source)) {
+                store_home_bits(*home, source.mode.bits, memory(offset));
+                return;
+            }
             const auto source_fpr = input_fpr(
                 function, source, "f0", value.location);
             instruction(source.mode.bits == 32 ? "swc1" : "sdc1",
@@ -28296,6 +28754,10 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
             commit_gpr(function, target, destination, value.location);
         } else if (opcode == Opcode::FpointerLoad) {
             const auto target = value.defs.front();
+            if (const auto home = home_register_name(function, target)) {
+                load_home_bits(*home, target.mode.bits, memory_operand(address));
+                return;
+            }
             const auto destination = output_fpr(function, target, "f0");
             instruction(target.mode.bits == 32 ? "lwc1" : "ldc1",
                         reg_name(destination) + "," +
@@ -28303,6 +28765,10 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
             commit_fpr(function, target, destination, value.location);
         } else if (opcode == Opcode::FpointerStore) {
             const auto source = value.uses[1];
+            if (const auto home = home_register_name(function, source)) {
+                store_home_bits(*home, source.mode.bits, memory_operand(address));
+                return;
+            }
             const auto source_fpr = input_fpr(
                 function, source, "f0", value.location);
             instruction(source.mode.bits == 32 ? "swc1" : "sdc1",

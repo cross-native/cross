@@ -557,6 +557,20 @@ instruction is not a load and uses neither `$ra` nor `$sp`.
 Under a profile that traps floating exceptions, an operation that may trap
 keeps its order with the other such operations and with loads.
 
+From `-O1` (`-fspill-to-registers`), a value that gets no register of its
+own bank lives in a free register of the other bank instead of a frame
+slot when moving it there and back costs fewer cycles of the `-mtune` CPU,
+counting the NOP of a transfer that the CPU does not interlock, than
+reloading and storing the slot: an `f32` or an integer of up to 32 bits
+through `mtc1` and `mfc1`, and an `f64` or a 64-bit integer through
+`dmtc1` and `dmfc1` where both banks hold doublewords; an FR=0 `f64` keeps
+its slot. A load of a floating value into such a general register and a
+store from it use `lw`/`ld` and `sw`/`sd`. A register that a call changes
+is stored and reloaded around the call, and a preserved one is saved. An
+integer lives in a floating register only in a function that has floating
+values, so code without them never uses the FPU. Entry parameters keep
+their frame slots.
+
 Code with 64-bit addresses (`n64`, and `x64` on `mips64` triples) produces
 ELF64 objects that assume a 64-bit FPU; the other ABIs produce ELF32, even on
 a 64-bit CPU.
@@ -1272,7 +1286,9 @@ and `clo` are SPECIAL functions 0x16 and 0x17, not the MIPS32 encodings.
   which an `out` or `inout` parameter is copied back, typedef names,
   lexical scopes, thread-local objects, and big-endian bit-fields are not
   described, and naked functions have no call-frame information. On
-  AArch64 a value that the allocator spills has no location.
+  AArch64 a value that the allocator spills has no location, and on MIPS
+  neither has one that lives in a register of the other bank and that a
+  call stores around itself.
 - A function is wrapped for another ABI or other register locations only
   when it is named directly; an explicit cast of a function-pointer value
   reinterprets it without a wrapper; see

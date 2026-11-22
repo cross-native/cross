@@ -156,6 +156,11 @@ private:
                 out_ << '(' << physical(*assigned, value.mode) << ')';
             }
         }
+        if (value.kind == machine::RegisterKind::Virtual) {
+            if (const auto home = machine::home_register(function_, value.id)) {
+                out_ << "(home " << physical(*home, value.mode) << ')';
+            }
+        }
     }
 
     void registers(std::string_view label,
@@ -395,6 +400,9 @@ private:
             if (const auto assigned = function_.virtual_register_assignments[id]) {
                 out_ << " -> " << physical(*assigned, mode);
             }
+        }
+        if (const auto home = machine::home_register(function_, static_cast<std::uint32_t>(id))) {
+            out_ << " home " << physical(*home, mode);
         }
         if (id < function_.rematerialized_immediates.size()) {
             if (const auto& constant = function_.rematerialized_immediates[id]) {

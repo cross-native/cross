@@ -235,15 +235,12 @@ std::vector<bool> framed_blocks(const Function& function) {
 namespace {
 
 // The physical register a reference names, directly or through its
-// assignment.
+// assignment or home register.
 std::optional<std::uint32_t> storage(const Function& function,
                                      const Register& reg) {
     if (reg.kind == RegisterKind::Physical) return reg.id;
-    if (reg.kind == RegisterKind::Virtual &&
-        reg.id < function.virtual_register_assignments.size()) {
-        if (const auto& color = function.virtual_register_assignments[reg.id]) {
-            return color->value;
-        }
+    if (reg.kind == RegisterKind::Virtual) {
+        if (const auto color = storage_register(function, reg.id)) return color->value;
     }
     return std::nullopt;
 }

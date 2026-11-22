@@ -386,6 +386,23 @@ bool rematerialized(const Function& function, std::uint32_t id) {
             function.rematerialized_definitions[id]);
 }
 
+std::optional<PhysicalRegisterId> home_register(const Function& function, std::uint32_t id) {
+    if (id < function.virtual_register_assignments.size() &&
+        function.virtual_register_assignments[id]) {
+        return std::nullopt;
+    }
+    return id < function.virtual_register_homes.size() ? function.virtual_register_homes[id]
+                                                       : std::nullopt;
+}
+
+std::optional<PhysicalRegisterId> storage_register(const Function& function, std::uint32_t id) {
+    if (id < function.virtual_register_assignments.size() &&
+        function.virtual_register_assignments[id]) {
+        return function.virtual_register_assignments[id];
+    }
+    return home_register(function, id);
+}
+
 std::uint32_t next_frame_color(const Function& function) {
     std::uint32_t next = 0;
     for (const auto& slot : function.stack_slots) {
@@ -666,8 +683,10 @@ bool verify(const Function& function, Diagnostics& diagnostics) {
                 function.virtual_register_assignments.size() &&
             function.virtual_register_assignments[slot.spill_for->value]
                 .has_value();
+        // A value that lives in a register of another bank needs no slot.
         const bool rematerialized_spill =
-            slot.spill_for && rematerialized(function, slot.spill_for->value);
+            slot.spill_for && (rematerialized(function, slot.spill_for->value) ||
+                               home_register(function, slot.spill_for->value));
         const bool unused_spill =
             slot.spill_for &&
             slot.spill_for->value < referenced_virtuals.size() &&
@@ -681,9 +700,9 @@ bool verify(const Function& function, Diagnostics& diagnostics) {
               !unused_local) ||
              slot.frame_offset)) {
             ok = fail(diagnostics, slot.location,
-                      "machine stack slot may be elided only for an assigned "
-                      "or rematerialized virtual register, one removed "
-                      "from Machine IR, or a local that nothing addresses");
+                      "machine stack slot may be elided only for an assigned, "
+                      "rematerialized, or register-homed virtual register, one "
+                      "removed from Machine IR, or a local that nothing addresses");
         }
         if (function.frame.finalized && !slot.elided &&
             !slot.frame_offset.has_value()) {

@@ -284,6 +284,7 @@ struct CompilerOptions {
     bool crossjumping{};
     bool register_allocation{};
     bool rematerialize{};
+    bool spill_to_registers{};
     bool optimize_sibling_calls{};
     bool cprop_registers{};
     bool peephole2{};

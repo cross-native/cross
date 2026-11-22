@@ -33,6 +33,16 @@ struct ClassRule {
     std::uint16_t minimum_bits{}, maximum_bits{};
     std::uint16_t register_class{};
 };
+// A value of register class `from` that is at most `bits` wide may live in
+// a register of class `to` as its home (machine::Function::
+// virtual_register_homes): one instruction moves it each way, the move that
+// replaces a reload in `reload_cycles` and the one that replaces a store in
+// `store_cycles`, both weighed like the target's frame accesses.
+struct RegisterTransfer {
+    std::uint16_t from{}, to{};
+    std::uint16_t bits{};
+    std::uint16_t reload_cycles{}, store_cycles{};
+};
 struct CallPreservation {
     std::vector<std::uint16_t> preserved_bits;
     [[nodiscard]] bool preserves(RegisterCandidate candidate, unsigned bits) const;
@@ -43,6 +53,7 @@ struct RegisterFile {
     std::vector<RegisterUnit> units;
     std::vector<RegisterClass> classes;
     std::vector<ClassRule> class_rules;
+    std::vector<RegisterTransfer> transfers;
     std::vector<DenseSet> subsets;
     DenseSet reserved;
     [[nodiscard]] std::optional<std::uint16_t> class_for(

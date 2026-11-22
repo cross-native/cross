@@ -3578,6 +3578,99 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/target/mips/pressure_spills.cmake")
     set_tests_properties(cross_mips_pressure_spills_codegen PROPERTIES
         LABELS "check.compile;arch.mips;backend.native;feature.register_allocation;isa.vr4300;endian.big;opt.O2;opt.Oz")
+    # Values without a register of their own bank in a register of the
+    # other bank (-fspill-to-registers): their results against independent
+    # constants on the host, AArch64, VR4300, R3000, and R4000 o32 in both
+    # byte orders, MIPS32r2, the n64 console profile, and n64 on MIPS64 in
+    # both byte orders, with and without the option; and where the values
+    # live.
+    set(homes_source ${CMAKE_SOURCE_DIR}/test/backend/native/register_homes.x)
+    foreach(homes_case "O0|-O0" "O2|-O2" "O3|-O3" "Os|-Os" "frame|-O2;-fno-spill-to-registers")
+        string(REPLACE "|" ";" homes_fields "${homes_case}")
+        list(GET homes_fields 0 homes_name)
+        list(SUBLIST homes_fields 1 -1 homes_flags)
+        list(GET homes_flags 0 homes_level)
+        string(REPLACE "-" "" homes_level "${homes_level}")
+        string(REPLACE ";" " " homes_spaced "${homes_flags}")
+        add_test(NAME cross_runtime_register_homes_${homes_name}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                -DSOURCE=${homes_source}
+                -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-register-homes-${homes_name}
+                -DENTRY=test_entry -DEXPECTED=0 "-DCC_FLAGS=${homes_flags};-fno-eval-calls"
+                -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+        set_tests_properties(cross_runtime_register_homes_${homes_name} PROPERTIES
+            LABELS "check.runtime;arch.x86_64;backend.native;feature.register_allocation;opt.${homes_level}")
+        add_test(NAME cross_runtime_register_homes_aarch64_${homes_name}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>
+                -DSOURCE=${homes_source}
+                -DOPT_LEVEL=-${homes_level} "-DFLAGS=${homes_spaced} -fno-eval-calls -mstrict-align"
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-register-homes-aarch64-${homes_name}
+                -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+        set_tests_properties(cross_runtime_register_homes_aarch64_${homes_name} PROPERTIES
+            LABELS "check.runtime;arch.aarch64;backend.native;feature.register_allocation;endian.little;opt.${homes_level}")
+        add_test(NAME cross_runtime_register_homes_mips_${homes_name}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${homes_source}
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-register-homes-mips-${homes_name}
+                -DEXPECTED=P "-DCC_FLAGS=${homes_flags};-fno-eval-calls"
+                "-DMIPS_CPUS=vr4300;r3000;r4000"
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_runtime_register_homes_mips_${homes_name} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.register_allocation;profile.o32;isa.vr4300;isa.r3000;isa.r4000;endian.big;endian.little;opt.${homes_level}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
+    add_test(NAME cross_runtime_register_homes_mips32r2
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${homes_source}
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-register-homes-mips32r2
+            -DMIPS_CPUS=mips32r2 -DQEMU_CPU=MIPS64R2-generic
+            -DEXPECTED=P "-DCC_FLAGS=-O2;-fno-eval-calls"
+            -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+    set_tests_properties(cross_runtime_register_homes_mips32r2 PROPERTIES
+        LABELS "check.runtime;arch.mips;backend.native;feature.register_allocation;profile.o32;isa.mips32r2;endian.big;endian.little;opt.O2"
+        SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    add_test(NAME cross_runtime_register_homes_console
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${homes_source}
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-register-homes-console
+            -DMIPS_CPUS=vr4300 -DMIPS_ENDIANS=b -DMIPS_SINGLE_CASE=ON
+            -DEXPECTED=P "-DCC_FLAGS=-O2;-fno-eval-calls;-mprofile=n64"
+            -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+    set_tests_properties(cross_runtime_register_homes_console PROPERTIES
+        LABELS "check.runtime;arch.mips;backend.native;feature.register_allocation;profile.n64;profile.o32;isa.vr4300;endian.big;opt.O2"
+        SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    foreach(homes_endian big little)
+        add_test(NAME cross_runtime_register_homes_n64_${homes_endian}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${homes_source}
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_n64_entry_start.s
+                -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-register-homes-n64-${homes_endian}
+                -DN64_ENDIAN=${homes_endian}
+                "-DEXTRA_FLAGS=-O2 -fno-eval-calls"
+                -P "${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake")
+        set_tests_properties(cross_runtime_register_homes_n64_${homes_endian} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.register_allocation;isa.mips64;profile.n64;endian.${homes_endian};opt.O2"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
+    add_test(NAME cross_mips_register_homes_codegen
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${homes_source}
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-register-homes
+                -P "${CMAKE_SOURCE_DIR}/test/target/mips/register_homes.cmake")
+    set_tests_properties(cross_mips_register_homes_codegen PROPERTIES
+        LABELS "check.compile;arch.mips;backend.native;feature.register_allocation;profile.o32;profile.n64;isa.vr4300;isa.r3000;isa.r4000;isa.mips64;endian.big;opt.O2")
     # Loops that keep more values across calls than s0-s7 and fp hold: their
     # results against an independent C reference and canaries in s1-s7 and
     # fp at each level on R3000 and VR4300 o32 in both byte orders, MIPS32r2,

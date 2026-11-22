@@ -91,16 +91,41 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
         return result;
     };
     std::vector<std::optional<RegisterCandidate>> virtual_colors(function.virtual_registers.size());
+    // The registers of another class that values without a color live in,
+    // each one a transfer of the register file reaches from the value's
+    // class and width (color_home_registers).
+    std::vector<std::optional<RegisterCandidate>> home_colors(function.virtual_registers.size());
     for (std::size_t id = 0; id < function.virtual_registers.size(); ++id) {
-        if (id >= function.virtual_register_assignments.size() || !function.virtual_register_assignments[id]) continue;
         const auto cls = file.class_for(function.virtual_register_classes[id], function.virtual_registers[id].bits);
+        if (const auto home = machine::home_register(function, static_cast<std::uint32_t>(id))) {
+            const auto reaches = [&](const RegisterTransfer& transfer) {
+                if (!cls || transfer.from != *cls || function.virtual_registers[id].bits > transfer.bits ||
+                    transfer.to >= file.classes.size()) return false;
+                const auto& order = file.classes[transfer.to].order;
+                return std::any_of(order.begin(), order.end(), [&](RegisterCandidate candidate) {
+                    return candidate.count == 1 && candidate.first == home->value && file.available(candidate);
+                });
+            };
+            if (std::any_of(file.transfers.begin(), file.transfers.end(), reaches)) {
+                home_colors[id] = RegisterCandidate{static_cast<std::uint16_t>(home->value)};
+            } else {
+                fail(function.location, "a home register is outside the transfers of its value's class");
+            }
+        }
+        if (id >= function.virtual_register_assignments.size() || !function.virtual_register_assignments[id]) continue;
         if (cls) for (auto candidate : file.classes[*cls].order) {
             if (candidate.first == function.virtual_register_assignments[id]->value) virtual_colors[id] = candidate;
         }
     }
-    const auto assigned = [&](Register reg) -> std::optional<RegisterCandidate> {
+    // `colored` gives a value's color, and `assigned` also the home register
+    // of a value without one, which interference and clobbers concern alike.
+    const auto colored = [&](Register reg) -> std::optional<RegisterCandidate> {
         if (reg.kind == RegisterKind::Physical) return physical_candidate(reg);
         return reg.id < virtual_colors.size() ? virtual_colors[reg.id] : std::nullopt;
+    };
+    const auto assigned = [&](Register reg) -> std::optional<RegisterCandidate> {
+        if (const auto color = colored(reg)) return color;
+        return reg.kind == RegisterKind::Virtual && reg.id < home_colors.size() ? home_colors[reg.id] : std::nullopt;
     };
     const auto overlap = [&](Register left, Register right) {
         const auto a = assigned(left), b = assigned(right);
@@ -111,7 +136,7 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
         return std::nullopt;
     };
     const auto colored_id = [&](Register reg) -> std::optional<std::size_t> {
-        if (reg.kind == RegisterKind::Virtual && virtual_colors[reg.id]) return reg.id;
+        if (reg.kind == RegisterKind::Virtual && (virtual_colors[reg.id] || home_colors[reg.id])) return reg.id;
         return std::nullopt;
     };
     const auto live = verification_liveness(function, function.virtual_registers.size(), colored_id, is_phi);
@@ -173,7 +198,8 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
                 const auto check_set = [&](const LiveSet& values) {
                     std::vector<std::optional<std::uint32_t>> occupied(file.units.size());
                     values.each([&](std::size_t id) {
-                        if (const auto color = virtual_colors[id]) file.each_unit(*color, [&](unsigned unit) {
+                        const auto color = virtual_colors[id] ? virtual_colors[id] : home_colors[id];
+                        if (color) file.each_unit(*color, [&](unsigned unit) {
                             if (occupied[unit] && group(*occupied[unit]) != group(static_cast<std::uint32_t>(id))) {
                                 fail(instruction.location, "live values share storage");
                             }
@@ -186,10 +212,11 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
                 for (const auto* registers : {&instruction.uses, &instruction.defs}) {
                     for (auto reg : *registers) {
                         if (reg.kind != RegisterKind::Virtual) continue;
-                        const auto color = assigned(reg);
+                        const auto color = colored(reg);
                         const bool has_assignment = reg.id < function.virtual_register_assignments.size() && function.virtual_register_assignments[reg.id];
                         const bool homed_value = (policy.implicit_spills || is_phi(instruction)) &&
-                            reg.id < home_bits.size() && home_bits[reg.id] != 0 && home_bits[reg.id] >= reg.mode.bits;
+                            ((reg.id < home_bits.size() && home_bits[reg.id] != 0 && home_bits[reg.id] >= reg.mode.bits) ||
+                             home_colors[reg.id]);
                         const bool formed = machine::rematerialized(function, reg.id);
                         if (!has_assignment && (homed_value || (policy.implicit_spills && (formed || (policy.registerless && policy.registerless(reg)))))) continue;
                         if (!color || !file.available(*color)) {
@@ -306,7 +333,9 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
                     const auto& operands = constraint.role == Constraint::Role::Def ? instruction.defs : instruction.uses;
                     if (constraint.index >= operands.size()) { fail(instruction.location, "constraint index is out of range"); continue; }
                     const auto value = operands[constraint.index];
-                    const auto color = assigned(value);
+                    // A value without a color meets its constraints in the
+                    // register it is moved into.
+                    const auto color = colored(value);
                     if (!color) continue;
                     switch (constraint.kind) {
                     case Constraint::Kind::Fixed:

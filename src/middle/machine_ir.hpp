@@ -499,6 +499,12 @@ struct Function {
     // register and then emits nothing, so that it needs no home either.
     // Registers past the end of the table are not formed again.
     std::vector<bool> rematerialized_definitions;
+    // A target may give a virtual register without a color a register of
+    // another bank as its home in place of a frame slot: a read moves the
+    // home's bits into a register of the value's own bank and a definition
+    // moves them back, where a frame home would be loaded and stored.
+    // Registers past the end of the table have no such home.
+    std::vector<std::optional<PhysicalRegisterId>> virtual_register_homes;
     // Physical storage this function must preserve: allocator colors from
     // its ABI-preserved set plus bridge saves required by stronger caller
     // contracts. The target frame lowerer owns the slots and unwind records.
@@ -539,6 +545,15 @@ void for_each_instruction(const Function& function, Visitor&& visitor) {
 // Whether the uses of a virtual register without a color form it again, from
 // an immediate or its definition, instead of reading a home.
 [[nodiscard]] bool rematerialized(const Function& function, std::uint32_t id);
+
+// The register of another bank that a virtual register without a color has
+// as its home (Function::virtual_register_homes).
+[[nodiscard]] std::optional<PhysicalRegisterId> home_register(const Function& function,
+                                                              std::uint32_t id);
+// The register that holds a virtual register's bits wherever it lives: its
+// color, or else its home register.
+[[nodiscard]] std::optional<PhysicalRegisterId> storage_register(const Function& function,
+                                                                 std::uint32_t id);
 
 // The first frame color above every color the function's slots use.
 [[nodiscard]] std::uint32_t next_frame_color(const Function& function);

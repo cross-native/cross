@@ -55,6 +55,7 @@ optimization "O0" {
     f.crossjumping = false;
     f.register-allocation = false;
     f.rematerialize = false;
+    f.spill-to-registers = false;
     f.optimize-sibling-calls = false;
     f.cprop-registers = false;
     f.peephole2 = false;
@@ -112,6 +113,7 @@ optimization "O1" {
     f.inline-limit = 14;
     f.inline-large-function = 1024;
     f.elide-noreturn-saves = true;
+    f.spill-to-registers = true;
     f.shrink-wrap = true;
     f.shrink-wrap-separate = true;
     f.stack-reuse = "all";

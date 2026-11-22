@@ -539,21 +539,79 @@ DenseSet mark_call_splits(machine::Function& function, const AllocationProblem& 
     for (std::size_t i = 0; i < count; ++i) {
         const auto id = order.empty() ? static_cast<std::uint32_t>(i) : order[i];
         const auto assigned = function.virtual_register_assignments[id];
-        if (!assigned) continue;
         const auto& value = problem.values[id];
-        const auto color = std::find_if(value.candidates.begin(), value.candidates.end(), [&](auto candidate) {
-            return candidate.first == assigned->value;
-        });
-        if (color == value.candidates.end()) continue;
+        RegisterCandidate color;
+        if (assigned) {
+            const auto found = std::find_if(value.candidates.begin(), value.candidates.end(), [&](auto candidate) {
+                return candidate.first == assigned->value;
+            });
+            if (found == value.candidates.end()) continue;
+            color = *found;
+        } else if (const auto home = machine::home_register(function, id)) {
+            color = RegisterCandidate{static_cast<std::uint16_t>(home->value)};
+        } else {
+            continue;
+        }
         for (auto call_index : value.calls) {
             const auto& call = problem.calls[call_index];
-            if (call.preservation.preserves(*color, function.virtual_registers[id].bits)) continue;
+            if (call.preservation.preserves(color, function.virtual_registers[id].bits)) continue;
             function.blocks[call.block].instructions[call.instruction].live_across_call.push_back(
                 Register::virtual_register({id}, function.virtual_registers[id]));
             homes.insert(id);
         }
     }
     return homes;
+}
+
+std::size_t color_home_registers(machine::Function& function, const RegisterFile& file,
+    const AllocationProblem& problem, const HomeRegisterPolicy& policy) {
+    const auto count = static_cast<std::uint32_t>(problem.values.size());
+    auto& homes = function.virtual_register_homes;
+    homes.assign(function.virtual_registers.size(), std::nullopt);
+    std::vector<std::pair<std::uint64_t, std::uint32_t>> pending;
+    for (std::uint32_t id = 0; id < count; ++id) {
+        const auto& value = problem.values[id];
+        if (!value.active || function.virtual_register_assignments[id]) continue;
+        if (const auto frame = policy.frame_cost(id)) pending.emplace_back(*frame, id);
+    }
+    std::stable_sort(pending.begin(), pending.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+    // The register a neighbor holds as its color or its home.
+    const auto held = [&](std::uint32_t other) -> std::optional<RegisterCandidate> {
+        if (const auto color = function.virtual_register_assignments[other]) {
+            for (auto candidate : problem.values[other].candidates) if (candidate.first == color->value) return candidate;
+            return RegisterCandidate{static_cast<std::uint16_t>(color->value)};
+        }
+        if (const auto home = homes[other]) return RegisterCandidate{static_cast<std::uint16_t>(home->value)};
+        return std::nullopt;
+    };
+    std::size_t taken = 0;
+    for (const auto& [frame, id] : pending) {
+        const auto& value = problem.values[id];
+        const auto bits = function.virtual_registers[id].bits;
+        const auto cls = file.class_for(function.virtual_register_classes[id], bits);
+        if (!cls) continue;
+        std::optional<std::pair<RegisterCandidate, std::uint64_t>> best;
+        for (const auto& transfer : file.transfers) {
+            if (transfer.from != *cls || bits > transfer.bits || transfer.to >= file.classes.size()) continue;
+            for (const auto candidate : file.classes[transfer.to].order) {
+                if (candidate.count != 1 || !file.available(candidate) ||
+                    file.intersects(value.forbidden, candidate) ||
+                    std::any_of(value.neighbors.begin(), value.neighbors.end(), [&](auto other) {
+                        const auto holds = held(other);
+                        return holds && file.overlaps(*holds, candidate);
+                    })) {
+                    continue;
+                }
+                const auto cost = policy.register_cost(id, candidate, transfer);
+                if (cost && *cost < frame && (!best || *cost < best->second)) best.emplace(candidate, *cost);
+            }
+        }
+        if (!best) continue;
+        homes[id] = machine::PhysicalRegisterId{best->first.first};
+        if (policy.taken) policy.taken(id, best->first);
+        ++taken;
+    }
+    return taken;
 }
 
 void color_home_slots(machine::Function& function, const machine::Function& memory,

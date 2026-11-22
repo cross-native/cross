@@ -96,8 +96,31 @@ struct AllocationResult {
     const RegisterFile& file, const CallPreservation& own, const AllocationPolicy& policy,
     Diagnostics& diagnostics);
 
+// The values whose color, or home register (color_home_registers), a call
+// they cross changes, which the call then lists as live across it.
 [[nodiscard]] DenseSet mark_call_splits(machine::Function& function,
     const AllocationProblem& problem, std::span<const std::uint32_t> order = {});
+
+// What a value without a color costs in the target's weighted cycles: in its
+// frame home, or no value when it keeps that home; and with `home`, one
+// register of another class that `transfer` reaches, as its home, or no
+// value when it may not live there. `taken` learns each home chosen.
+struct HomeRegisterPolicy {
+    std::function<std::optional<std::uint64_t>(std::uint32_t)> frame_cost;
+    std::function<std::optional<std::uint64_t>(std::uint32_t, RegisterCandidate,
+                                               const RegisterTransfer&)> register_cost;
+    std::function<void(std::uint32_t, RegisterCandidate)> taken;
+};
+
+// Gives values without a color a register of another class as their home
+// (GCC's spill classes), where the register file declares a transfer for
+// their class and width, the register is free over their whole range (no
+// neighbor holds it as a color or a home, and the problem does not forbid
+// it), and it costs less than their frame home. The values whose frame
+// homes cost most choose first, each taking its cheapest register. Returns
+// how many took one.
+std::size_t color_home_registers(machine::Function& function, const RegisterFile& file,
+    const AllocationProblem& problem, const HomeRegisterPolicy& policy);
 
 // With `phi_copies_by_value`, the target orders the PHI copies of each edge
 // by value, so that a PHI's result shares no cell with a value that another

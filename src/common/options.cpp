@@ -730,6 +730,9 @@ std::span<const OptionDefinition> common_option_definitions() {
         {"f.rematerialize", {}, OptionValueKind::Boolean, false, {}, 0, 0,
          OptionCategory::Optimization, true, OptionImplementation::Partial,
          "rematerialize cheap values instead of retaining spill homes"},
+        {"f.spill-to-registers", {}, OptionValueKind::Boolean, false, {}, 0, 0,
+         OptionCategory::Optimization, true, OptionImplementation::Partial,
+         "home values that get no register of their bank in free registers of another bank (MIPS)"},
         {"f.optimize-sibling-calls", {}, OptionValueKind::Boolean, false, {},
          0, 0, OptionCategory::Optimization, true,
          OptionImplementation::Partial,
@@ -1258,6 +1261,7 @@ bool resolve_registered_options(
     options.register_allocation =
         resolved_bool(options, "f.register-allocation");
     options.rematerialize = resolved_bool(options, "f.rematerialize");
+    options.spill_to_registers = resolved_bool(options, "f.spill-to-registers");
     options.optimize_sibling_calls =
         resolved_bool(options, "f.optimize-sibling-calls");
     options.cprop_registers =
