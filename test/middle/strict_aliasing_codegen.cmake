@@ -101,7 +101,8 @@ foreach(variant strict loose)
     string(FIND "${assembly}" "\nscheduled:\n" start)
     string(SUBSTRING "${assembly}" ${start} -1 text)
     string(FIND "${text}" "\tlw\t" load)
-    string(FIND "${text}" "\tswc1\t" store)
+    string(REGEX MATCH "\t(sw|swc1)\t" store_instruction "${text}")
+    string(FIND "${text}" "${store_instruction}" store)
     if(load EQUAL -1 OR store EQUAL -1 OR
        (variant STREQUAL "strict" AND NOT load LESS store) OR
        (variant STREQUAL "loose" AND NOT store LESS load))

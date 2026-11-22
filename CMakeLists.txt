@@ -7957,6 +7957,76 @@ if(BUILD_TESTING)
     # Floating constant folding, constant-object reads, memory value
     # forwarding, conditional replacement, shared store addresses, and one
     # qualified bool condition that selects and branches share.
+    add_test(NAME cross_address_merge_dispatch_codegen
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/address_merge_dispatch.x
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/address-merge-dispatch
+            -P "${CMAKE_SOURCE_DIR}/test/middle/address_merge_dispatch.cmake")
+    set_tests_properties(cross_address_merge_dispatch_codegen PROPERTIES
+        LABELS "check.codegen;arch.mips;backend.native;middle;feature.optimization;feature.memory;feature.switch;profile.o32;profile.n64;opt.O2")
+    add_test(NAME cross_address_identity_codegen
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/address_identity.x
+            -DMODEL=${CMAKE_SOURCE_DIR}/test/middle/address_identity.xm
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/address-identity-codegen
+            -P "${CMAKE_SOURCE_DIR}/test/middle/address_identity_codegen.cmake")
+    set_tests_properties(cross_address_identity_codegen PROPERTIES
+        LABELS "check.compile;arch.mips;backend.native;middle;feature.optimization;feature.memory;feature.floating;profile.o32;profile.n64;opt.O2")
+    foreach(mode O0 O2 O2-no-strict-aliasing)
+        string(REGEX MATCH "^O[0-9]" level "${mode}")
+        set(flags "-${level};-fno-eval-calls")
+        set(aliasing strict-aliasing)
+        if(mode STREQUAL "O2-no-strict-aliasing")
+            set(aliasing no-strict-aliasing)
+            list(APPEND flags -fno-strict-aliasing)
+        endif()
+        add_test(NAME cross_address_identity_host_${mode}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/address_identity.x
+                -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/address-identity-host-${mode}
+                -DENTRY=test_entry -DEXPECTED=0 "-DCC_FLAGS=${flags}"
+                -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+        set_tests_properties(cross_address_identity_host_${mode} PROPERTIES
+            LABELS "check.runtime;arch.x86_64;backend.native;middle;feature.optimization;feature.memory;feature.floating;opt.${level}")
+        foreach(profile vr4300-o32 n64 r3000-o32 vr4300-x64 stored-bits64)
+            foreach(endian b l)
+                set(address_cpu vr4300)
+                if(profile STREQUAL "r3000-o32")
+                    set(address_cpu r3000)
+                endif()
+                set(address_arch mips)
+                if(endian STREQUAL "l")
+                    set(address_arch mipsel)
+                endif()
+                add_test(NAME cross_address_identity_${profile}_${endian}_${mode}
+                    COMMAND "${CMAKE_COMMAND}"
+                        -DCC=$<TARGET_FILE:cross_cc>
+                        -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/address_identity.x
+                        -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/address-identity-${profile}-${endian}-${mode}
+                        -DMIPS_CPUS=${address_cpu} -DMIPS_ENDIANS=${endian}
+                        -DMIPS_SINGLE_CASE=ON -DEXPECTED=P "-DCC_FLAGS=${flags};--model=${CMAKE_SOURCE_DIR}/test/middle/address_identity.xm;-mprofile=${profile};-target;${address_arch}-unknown-elf"
+                        -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+                set_tests_properties(cross_address_identity_${profile}_${endian}_${mode} PROPERTIES
+                    LABELS "check.runtime;arch.mips;backend.native;middle;feature.optimization;feature.memory;feature.floating;profile.${profile};endian.${endian};opt.${level}"
+                    SKIP_REGULAR_EXPRESSION "skipping MIPS")
+            endforeach()
+        endforeach()
+        add_test(NAME cross_address_identity_aarch64_${mode}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/address_identity.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/address-identity-aarch64-${mode}
+                -DOPT_LEVEL=-${level} "-DFLAGS=-fno-eval-calls -mstrict-align -f${aliasing}"
+                -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+        set_tests_properties(cross_address_identity_aarch64_${mode} PROPERTIES
+            LABELS "check.runtime;arch.aarch64;backend.native;middle;feature.optimization;feature.memory;feature.floating;opt.${level}")
+    endforeach()
+
     add_test(NAME cross_mir_folding_codegen
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>

@@ -11057,35 +11057,87 @@ private:
         };
 
         bool changed = false;
-        // Floating constants that only stores read.
+        // Floating constants and GPR-carried parameters that only stores read.
+        const auto layout = own_interface_layout(function);
         survey();
         std::vector<unsigned> stored(function.virtual_registers.size());
+        std::vector<bool> volatile_store(stored.size());
         for (const auto& block : function.blocks) {
             for (const auto& value : block.instructions) {
                 if (const auto index = stored_value(value)) {
                     if (const auto id = virtual_id(value.uses[*index])) {
                         ++stored[*id];
+                        // Volatile accesses deliberately have no alias facts.
+                        volatile_store[*id] = volatile_store[*id] || !value.memory;
                     }
                 }
             }
         }
+        struct StoredPiece {
+            machine::Register value;
+            unsigned offset{};
+            machine::Instruction capture;
+        };
+        std::vector<std::vector<StoredPiece>> split(stored.size());
         std::vector<std::optional<machine::Register>> retyped(
             function.virtual_registers.size());
         for (auto& block : function.blocks) {
             for (auto& value : block.instructions) {
                 if (value.kind != machine::InstructionKind::Target ||
-                    decode_opcode(value.opcode) != Opcode::Fconstant ||
                     value.defs.size() != 1 || value.operands.empty() ||
-                    !floating(value.defs.front()) ||
-                    !whole(value.defs.front())) {
+                    !floating(value.defs.front())) {
                     continue;
                 }
                 const auto id = value.defs.front().id;
                 if (uses[id] == 0 || stored[id] != uses[id]) continue;
+                const auto opcode = decode_opcode(value.opcode);
+                if (opcode == Opcode::Fconstant) {
+                    if (!whole(value.defs.front())) continue;
+                } else if (opcode == Opcode::Fparameter) {
+                    const auto* index = std::get_if<machine::ImmediateOperand>(
+                        &value.operands.front());
+                    const auto bits = value.defs.front().mode.bits;
+                    if (!layout || !index || value.input_projection ||
+                        value.parameter_byte_offset || value.parameter_address ||
+                        value.parameter_memory || (bits != 32 && bits != 64) ||
+                        index->value >= layout->call.arguments.size()) continue;
+                    const auto& assignment = layout->call.arguments[index->value];
+                    if (assignment.indirect || assignment.pieces.empty() ||
+                        std::any_of(assignment.pieces.begin(), assignment.pieces.end(),
+                            [&](const ValuePiece& piece) {
+                                return piece.location.kind != LocationKind::Register ||
+                                    !gpr_id(piece.location.reg) ||
+                                    piece.carrier_bits > subtarget_.integer_register_bits() ||
+                                    piece.value_bits != (assignment.pieces.size() == 1 ? bits : 32U);
+                            })) continue;
+                    if (assignment.pieces.size() > 1) {
+                        if (bits != 64 || assignment.pieces.size() != 2 || volatile_store[id])
+                            continue;
+                        const auto order = subtarget_.target().data_layout.byte_order;
+                        const auto [low, high] = doubleword_words(assignment.pieces, order);
+                        if (!low || !high) continue;
+                        for (const auto& piece : assignment.pieces) {
+                            const auto begin = effective_piece_offset(piece, bits, order);
+                            const auto reg = create_integer_temporary(
+                                function, machine::i32, value.location, "stored.word");
+                            auto capture = value;
+                            capture.opcode = Opcode::Parameter;
+                            capture.defs = {reg};
+                            capture.input_projection = machine::ValueProjection{
+                                static_cast<std::uint16_t>(begin), 32};
+                            const auto offset = (order == ByteOrder::Little ? begin : 32U - begin) / 8U;
+                            split[id].push_back({reg, offset, std::move(capture)});
+                        }
+                        changed = true;
+                        continue;
+                    }
+                    if (pair(value.defs.front())) continue;
+                } else continue;
                 const auto replacement = create_integer_temporary(
                     function, value.defs.front().mode, value.location,
-                    "stored.constant");
-                value.opcode = Opcode::Constant;
+                    "stored.bits");
+                value.opcode = opcode == Opcode::Fconstant
+                    ? Opcode::Constant : Opcode::Parameter;
                 value.defs = {replacement};
                 retyped[id] = replacement;
                 changed = true;
@@ -11093,14 +11145,48 @@ private:
         }
         if (changed) {
             for (auto& block : function.blocks) {
+                std::vector<machine::Instruction> rewritten;
                 for (auto& value : block.instructions) {
+                    const auto def = value.defs.size() == 1
+                        ? virtual_id(value.defs.front()) : std::nullopt;
+                    if (def && *def < split.size() && !split[*def].empty()) {
+                        for (const auto& piece : split[*def]) rewritten.push_back(piece.capture);
+                        continue;
+                    }
                     const auto index = stored_value(value);
-                    if (!index) continue;
-                    const auto id = virtual_id(value.uses[*index]);
-                    if (!id || *id >= retyped.size() || !retyped[*id]) continue;
-                    value.opcode = *other_bank(decode_opcode(value.opcode));
-                    replace_use(value, *index, *retyped[*id]);
+                    const auto id = index ? virtual_id(value.uses[*index]) : std::nullopt;
+                    if (id && *id < split.size() && !split[*id].empty()) {
+                        for (const auto& piece : split[*id]) {
+                            auto store = value;
+                            store.opcode = *other_bank(decode_opcode(value.opcode));
+                            replace_use(store, *index, piece.value);
+                            if (auto* slot = std::get_if<machine::StackSlotOperand>(&store.operands.front())) {
+                                slot->offset += static_cast<std::int32_t>(piece.offset);
+                                slot->mode = machine::i32;
+                            } else if (auto* symbol = std::get_if<machine::SymbolOperand>(&store.operands.front())) {
+                                symbol->addend += piece.offset;
+                            } else if (auto* low = std::get_if<machine::SymbolOperand>(&store.operands.back())) {
+                                low->addend += piece.offset;
+                            } else if (auto* offset = std::get_if<machine::ImmediateOperand>(&store.operands.back())) {
+                                offset->value += piece.offset;
+                            } else {
+                                store.operands.push_back(immediate_operand(piece.offset, 0, machine::i32));
+                            }
+                            if (store.memory) {
+                                store.memory->address.offset += static_cast<std::int64_t>(piece.offset);
+                                store.memory->size = 4;
+                            }
+                            rewritten.push_back(std::move(store));
+                        }
+                        continue;
+                    }
+                    if (id && *id < retyped.size() && retyped[*id]) {
+                        value.opcode = *other_bank(decode_opcode(value.opcode));
+                        replace_use(value, *index, *retyped[*id]);
+                    }
+                    rewritten.push_back(std::move(value));
                 }
+                block.instructions = std::move(rewritten);
             }
         }
 
@@ -18275,7 +18361,7 @@ private:
             }
             return;
         }
-        materialize_symbol_address(destination, assembly_symbol(symbol.name));
+        materialize_symbol_address(destination, symbol_expression(symbol));
     }
 
     // Loads the GOT entry of a symbol into `destination` and returns the
@@ -19195,8 +19281,11 @@ private:
             return projections && std::all_of(targets.begin(), targets.end(),
                 [&](auto value) { return assigned_gpr(function, value).has_value(); });
         }
-        if (!pointer && is_floating(hir_, entity.parameters[index].type)) {
-            if (targets.size() != 1 || !assigned_fpr(function, targets.front()))
+        if (!pointer && is_floating(hir_, entity.parameters[index].type) &&
+            targets.size() == 1 &&
+            function.virtual_register_classes[targets.front().id] ==
+                machine::VirtualRegisterClass::Floating) {
+            if (!assigned_fpr(function, targets.front()))
                 return false;
             if (type_bits(hir_, entity.parameters[index].type) == 64 &&
                 subtarget_.has_feature(Feature::Mips3) &&
@@ -21600,7 +21689,7 @@ private:
         }
         if (direct_parameter_capture(function, index)) {
             const auto& piece = assignment.pieces.front();
-            if (is_floating(hir_, parameter.type)) {
+            if (value.opcode == Opcode::Fparameter) {
                 const auto destination = assigned_fpr(function, target);
                 if (!destination) return;
                 if (assignment.pieces.size() == 2) {
@@ -21632,7 +21721,8 @@ private:
                 const auto bits = type_bits(hir_, parameter.type);
                 const bool sign = is_signed_integer(hir_, parameter.type) ||
                     is_address_value(hir_, parameter.type);
-                if (!abi_supplies_canonical(piece, bits, sign)) {
+                if (!is_floating(hir_, parameter.type) &&
+                    !abi_supplies_canonical(piece, bits, sign)) {
                     canonicalize_integer_value(*destination, bits, sign);
                 }
                 return;
@@ -21784,7 +21874,7 @@ private:
         }
         if (bits > 32 && !subtarget_.has_feature(Feature::Mips3)) {
             // The pair was written above, including floating bit transport.
-        } else if (is_floating(hir_, parameter.type)) {
+        } else if (value.opcode == Opcode::Fparameter) {
             if (const auto destination = assigned_fpr(function, target)) {
                 move_gpr_to_fpr("t0", *destination, target.mode.bits);
             } else {

@@ -12539,6 +12539,209 @@ void factor_common_select_addends(ManagedFunction& function) {
     }
 }
 
+std::optional<UInt128> folded_integer_constant(
+    const ManagedFunction& function, const hir::Module& hir_module,
+    ValueId id);
+
+// Constant address identity is independent of the record path. Keep the
+// result type when replacing a merge; access classes and record paths
+// belong to the memory operation, not to this identity.
+std::optional<std::pair<ValueId, UInt128>> constant_address_offset(
+    const ManagedFunction& function, const hir::Module& module,
+    const TargetInfo& target, ValueId id) {
+    const auto& result = module.type(function.values[id.value].type);
+    if (result.kind != hir::Type::Kind::Pointer) return std::nullopt;
+    const auto bits = type_bits(module, function.values[id.value].type);
+    UInt128 offset;
+    for (;;) {
+        const auto& address = function.values[id.value];
+        if (address.kind == ValueKind::Cast &&
+            address.cast == CastOperation::Reinterpret &&
+            address.operands.size() == 1) {
+            const auto& source = module.type(function.values[address.operands[0].value].type);
+            if (source.kind == hir::Type::Kind::Pointer &&
+                source.address_space == result.address_space &&
+                type_bits(module, function.values[address.operands[0].value].type) == bits) {
+                id = address.operands[0];
+                continue;
+            }
+        }
+        if (address.kind != ValueKind::IndexedAddress || address.operands.size() != 2)
+            return std::pair{id, mask_to(offset, bits)};
+        const auto& pointer = module.type(address.type);
+        const auto index = folded_integer_constant(function, module, address.operands[1]);
+        if (!index || !pointer.pointee)
+            return std::pair{id, mask_to(offset, bits)};
+        offset = add(offset, multiply(*index, UInt128{storage_size(module, *pointer.pointee, target)}));
+        id = address.operands[0];
+    }
+}
+
+// Drop obsolete address paths before CFG cleanup. Other dead computations
+// keep the ordinary DCE position in the pipeline.
+void remove_dead_address_values(ManagedFunction& function,
+                                const hir::Module& module) {
+    const UseLists uses(function);
+    std::vector<std::size_t> counts(function.values.size());
+    std::vector<ValueId> pending;
+    const auto removable = [&](ValueId id) {
+        const auto& value = function.values[id.value];
+        return value.kind == ValueKind::ConstantInteger ||
+               value.kind == ValueKind::GlobalAddress ||
+               value.kind == ValueKind::SlotAddress ||
+               value.kind == ValueKind::IndexedAddress ||
+               (value.kind == ValueKind::Cast && value.cast == CastOperation::Reinterpret &&
+                pointer_type(module, value.type) &&
+                pointer_type(module, function.values[value.operands.front().value].type));
+    };
+    for (const auto& value : function.values) {
+        counts[value.id.value] = uses.uses(value.id).size();
+        if (counts[value.id.value] == 0 && removable(value.id)) pending.push_back(value.id);
+    }
+    std::unordered_set<std::uint32_t> removed;
+    while (!pending.empty()) {
+        const auto id = pending.back();
+        pending.pop_back();
+        removed.insert(id.value);
+        for (const auto operand : function.values[id.value].operands) {
+            if (--counts[operand.value] == 0 && removable(operand)) pending.push_back(operand);
+        }
+    }
+    remove_replaced_values(function, removed);
+}
+
+// Fold only merges made trivial by constant-address identity. A new PHI
+// address belongs in its own block, never above the branch that reaches it.
+bool fold_constant_address_merges(ManagedFunction& function,
+                                 hir::Module& module,
+                                 const TargetInfo& target) {
+    std::vector<std::pair<BlockId, ValueId>> candidates;
+    for (const auto& block : function.blocks) {
+        for (const auto id : block.values) {
+            const auto& value = function.values[id.value];
+            if ((value.kind == ValueKind::Phi || value.kind == ValueKind::Select) &&
+                pointer_type(module, value.type)) {
+                candidates.emplace_back(block.id, id);
+            }
+        }
+    }
+    if (candidates.empty()) return false;
+
+    const DominatorTree dominators(function);
+    const auto reachable = mir_reachable_blocks(function);
+    std::vector<BlockId> definitions(function.values.size());
+    for (const auto& block : function.blocks) {
+        for (const auto id : block.values) definitions[id.value] = block.id;
+    }
+    const auto dominates_block = [&](ValueId id, BlockId block) {
+        return definitions[id.value] == block
+            ? function.values[id.value].kind == ValueKind::Phi
+            : dominators.dominates(definitions[id.value], block);
+    };
+    const auto same_root = [&](ValueId first, ValueId second) {
+        if (first == second) return true;
+        const auto& left = function.values[first.value];
+        const auto& right = function.values[second.value];
+        if (left.kind != right.kind || left.type != right.type) return false;
+        return (left.kind == ValueKind::GlobalAddress && left.object == right.object) ||
+               (left.kind == ValueKind::SlotAddress && left.slot == right.slot);
+    };
+    ValueReplacements replacements;
+    std::unordered_set<std::uint32_t> removed;
+    bool changed;
+    do {
+        changed = false;
+        for (const auto& [block, id] : candidates) {
+            if (!reachable[block.value] || removed.contains(id.value)) continue;
+            const auto source = function.values[id.value];
+            std::vector<ValueId> inputs;
+            if (source.kind == ValueKind::Select) {
+                inputs = {source.operands[1], source.operands[2]};
+            } else {
+                for (const auto& incoming : source.incoming) {
+                    if (incoming.value != id) inputs.push_back(incoming.value);
+                }
+            }
+            if (inputs.empty() || std::any_of(inputs.begin(), inputs.end(), [&](ValueId input) {
+                    return removed.contains(input.value);
+                })) continue;
+            const auto address = constant_address_offset(function, module, target, inputs.front());
+            if (!address || address->first == id || removed.contains(address->first.value)) continue;
+            const auto [base, offset] = *address;
+            if (!std::all_of(inputs.begin(), inputs.end(), [&](ValueId input) {
+                    const auto other = constant_address_offset(function, module, target, input);
+                    return other && !removed.contains(other->first.value) &&
+                           other->second == offset && same_root(base, other->first);
+                })) continue;
+
+            auto kept = inputs.front();
+            if (source.kind == ValueKind::Phi) {
+                const auto existing = std::find_if(inputs.begin(), inputs.end(), [&](ValueId input) {
+                    return dominates_block(input, block);
+                });
+                if (existing != inputs.end()) {
+                    kept = *existing;
+                } else {
+                    const auto& root = function.values[base.value];
+                    const bool available = dominates_block(base, block);
+                    if (!available && root.kind != ValueKind::GlobalAddress &&
+                        root.kind != ValueKind::SlotAddress) continue;
+                    std::vector<ValueId> added;
+                    const auto append = [&](ManagedValue value) {
+                        value.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
+                        value.location = source.location;
+                        value.inline_site = source.inline_site;
+                        added.push_back(value.id);
+                        definitions.push_back(block);
+                        function.values.push_back(std::move(value));
+                        return added.back();
+                    };
+                    auto origin = base;
+                    if (!available) origin = append(root);
+                    kept = origin;
+                    if (offset != UInt128{} || function.values[origin.value].type != source.type) {
+                        const auto byte_type = module.pointer_to(*module.builtin(BuiltinType::U8),
+                                                                 module.type(source.type).address_space);
+                        ManagedValue cast;
+                        cast.kind = ValueKind::Cast;
+                        cast.cast = CastOperation::Reinterpret;
+                        cast.type = byte_type;
+                        cast.operands = {origin};
+                        const auto bytes = append(cast);
+                        ManagedValue index;
+                        index.kind = ValueKind::ConstantInteger;
+                        index.type = *module.builtin(BuiltinType::Iptr);
+                        index.integer = offset.low;
+                        index.integer_high = offset.high;
+                        const auto displacement = append(index);
+                        ManagedValue indexed;
+                        indexed.kind = ValueKind::IndexedAddress;
+                        indexed.type = byte_type;
+                        indexed.operands = {bytes, displacement};
+                        const auto address_id = append(indexed);
+                        cast.type = source.type;
+                        cast.operands = {address_id};
+                        kept = append(cast);
+                    }
+                    auto& values = function.blocks[block.value].values;
+                    const auto where = std::find_if(values.begin(), values.end(), [&](ValueId value) {
+                        return function.values[value.value].kind != ValueKind::Phi;
+                    });
+                    values.insert(where, added.begin(), added.end());
+                }
+            }
+            replacements.add(id, kept);
+            removed.insert(id.value);
+            changed = true;
+        }
+        // Revisit enclosing merges after their inputs and address paths see
+        // this round's replacements, including nested diamonds and loops.
+        replacements.apply(function);
+    } while (changed);
+    remove_replaced_values(function, removed);
+    return !removed.empty();
+}
+
 // Operands that are constants count by their value, as one constant in each
 // block that uses it is the same operand everywhere.
 std::optional<std::string> redundant_expression_key(
@@ -12631,8 +12834,9 @@ bool shared_across_blocks(const ManagedFunction& function, const hir::Module& hi
 // allows. An operation that may raise a trapped floating exception runs
 // wherever a `strict` source runs it.
 void eliminate_fully_redundant_expressions(
-    ManagedFunction& function, const hir::Module& hir_module,
-    const Subtarget& subtarget, const floating::Environment& environment) {
+    ManagedFunction& function, hir::Module& hir_module,
+    const Subtarget& subtarget, const CompilerOptions& options) {
+    const auto& environment = options.floating_environment;
     const auto shared = [&](const ManagedValue& value) {
         return shared_across_blocks(function, hir_module, subtarget, value);
     };
@@ -12684,6 +12888,10 @@ void eliminate_fully_redundant_expressions(
     }
     replacements.apply(function);
     remove_replaced_values(function, removed);
+    if (fold_constant_address_merges(function, hir_module, subtarget.target())) {
+        if (options.tree_copy_prop) propagate_trivial_copies(function);
+        if (options.tree_dce) remove_dead_address_values(function, hir_module);
+    }
 }
 
 bool constant_integer(const ManagedValue& value, UInt128 expected) {
@@ -12865,35 +13073,6 @@ void simplify_integer_operations(ManagedFunction& function,
         }
         return id;
     };
-    // The base and byte offset of an address that adds constant indices to
-    // a base through pointer reinterpretations.
-    const auto address_offset = [&](ValueId id)
-        -> std::optional<std::pair<ValueId, UInt128>> {
-        UInt128 offset;
-        for (;;) {
-            const auto& address = function.values[id.value];
-            if (address.kind == ValueKind::Cast &&
-                address.cast == CastOperation::Reinterpret &&
-                address.operands.size() == 1 &&
-                hir_module.type(function.values[address.operands[0].value].type)
-                        .kind == hir::Type::Kind::Pointer) {
-                id = address.operands[0];
-                continue;
-            }
-            if (address.kind != ValueKind::IndexedAddress ||
-                address.operands.size() != 2) {
-                return std::pair{id, offset};
-            }
-            const auto index =
-                folded_integer_constant(function, hir_module, address.operands[1]);
-            const auto& pointer = hir_module.type(address.type);
-            if (!index || !pointer.pointee) return std::nullopt;
-            offset = add(offset, multiply(*index, UInt128{storage_size(
-                                                      hir_module, *pointer.pointee,
-                                                      target)}));
-            id = address.operands[0];
-        }
-    };
     const auto boolean = [&](hir::TypeId type) {
         return hir_module.type(type).kind == hir::Type::Kind::Builtin &&
                hir_module.type(type).builtin == BuiltinType::Bool;
@@ -12933,8 +13112,8 @@ void simplify_integer_operations(ManagedFunction& function,
         if ((value.binary == BinaryOperation::Equal ||
              value.binary == BinaryOperation::NotEqual) &&
             hir_module.type(left.type).kind == hir::Type::Kind::Pointer) {
-            const auto first = address_offset(left_id);
-            const auto second = address_offset(right_id);
+            const auto first = constant_address_offset(function, hir_module, target, left_id);
+            const auto second = constant_address_offset(function, hir_module, target, right_id);
             if (first && second && first->first == second->first) {
                 const auto bits = type_bits(hir_module, left.type);
                 const bool equal = mask_to(first->second, bits) ==
@@ -27857,7 +28036,7 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
                 eliminate_fully_redundant_expressions(
                     function, hir_module, subtarget,
-                    options.floating_environment);
+                    options);
                 return PassResult::changed_values();
             });
         pipeline.add(
@@ -27872,7 +28051,7 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
                 // them before threading needs the shared predicate.
                 eliminate_fully_redundant_expressions(
                     function, hir_module, subtarget,
-                    options.floating_environment);
+                    options);
                 return PassResult::changed_values();
             });
     }
@@ -27959,7 +28138,7 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
                 eliminate_fully_redundant_expressions(
                     function, hir_module, subtarget,
-                    options.floating_environment);
+                    options);
                 return PassResult::changed_values();
             });
         pipeline.add(
@@ -28172,7 +28351,7 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
                 eliminate_fully_redundant_expressions(
                     function, hir_module, subtarget,
-                    options.floating_environment);
+                    options);
                 return PassResult::changed_values();
             });
         // Peeled and unrolled copies access memory at constant offsets, and
@@ -28188,7 +28367,7 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
                 }
                 eliminate_fully_redundant_expressions(
                     function, hir_module, subtarget,
-                    options.floating_environment);
+                    options);
                 return PassResult::changed_values();
             });
     }
@@ -28221,7 +28400,7 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
                     // The widened operand is often extended already.
                     eliminate_fully_redundant_expressions(
                         function, hir_module, subtarget,
-                        options.floating_environment);
+                        options);
                 }
                 if (options.tree_copy_prop) {
                     propagate_trivial_copies(function);
@@ -28352,7 +28531,7 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
                 if (options.tree_fre) {
                     eliminate_fully_redundant_expressions(
                         function, hir_module, subtarget,
-                        options.floating_environment);
+                        options);
                 }
                 return PassResult::changed_values();
             });
@@ -28370,7 +28549,7 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
                 if (options.tree_fre) {
                     eliminate_fully_redundant_expressions(
                         function, hir_module, subtarget,
-                        options.floating_environment);
+                        options);
                 }
                 return PassResult::changed_values();
             });
@@ -28388,7 +28567,7 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
                         break;
                     }
                     eliminate_fully_redundant_expressions(
-                        function, hir_module, subtarget, options.floating_environment);
+                        function, hir_module, subtarget, options);
                     changed = true;
                 }
                 return changed ? PassResult::changed_values() : PassResult::unchanged();
