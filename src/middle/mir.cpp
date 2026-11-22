@@ -17422,78 +17422,58 @@ struct BlockLiveness {
 };
 
 BlockLiveness block_liveness(const ManagedFunction& function) {
-    // Bit sets per block: the values a block reads before it defines them,
-    // those it defines, and those its successors' phis read on its edges.
-    using Bits = std::vector<std::uint64_t>;
+    // Each read walks backward from its block until it reaches the block
+    // that defines the value, so the work is that of the live sets rather
+    // than of blocks times values (path exploration, as in Brandner et al.,
+    // "Computing Liveness Sets for SSA-Form Programs"). A value is live into
+    // a block that reads it without defining it, or that it is live out of
+    // without defining it, and live out of a block that a successor's phi
+    // reads it from or whose successor it is live into.
     const auto blocks = function.blocks.size();
-    const auto words = (function.values.size() + 63U) / 64U;
-    const auto set = [](Bits& bits, ValueId id) {
-        bits[id.value / 64U] |= std::uint64_t{1} << (id.value % 64U);
-    };
-    const auto clear = [](Bits& bits, ValueId id) {
-        bits[id.value / 64U] &= ~(std::uint64_t{1} << (id.value % 64U));
-    };
-    std::vector<Bits> read(blocks, Bits(words));
-    std::vector<Bits> defined(blocks, Bits(words));
-    std::vector<Bits> edge(blocks, Bits(words));
+    constexpr auto none = std::numeric_limits<std::uint32_t>::max();
+    std::vector<std::uint32_t> defining(function.values.size(), none);
+    std::vector<std::vector<std::uint32_t>> predecessors(blocks);
     for (const auto& block : function.blocks) {
-        auto& reads = read[block.id.value];
-        if (block.terminator.value) set(reads, *block.terminator.value);
-        for (auto id = block.values.rbegin(); id != block.values.rend(); ++id) {
-            const auto& value = function.values[id->value];
-            clear(reads, *id);
-            set(defined[block.id.value], *id);
+        for (const auto id : block.values) defining[id.value] = block.id.value;
+        for (const auto next : block.terminator.successors) {
+            predecessors[next.value].push_back(block.id.value);
+        }
+    }
+    BlockLiveness result;
+    result.live_in.resize(blocks);
+    result.live_out.resize(blocks);
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> entered;
+    const auto enter = [&](std::uint32_t block, std::uint32_t value) {
+        if (result.live_in[block].insert(value).second) entered.emplace_back(block, value);
+    };
+    const auto leave = [&](std::uint32_t block, std::uint32_t value) {
+        if (result.live_out[block].insert(value).second && defining[value] != block) {
+            enter(block, value);
+        }
+    };
+    for (const auto& block : function.blocks) {
+        const auto read = [&](ValueId value) {
+            if (defining[value.value] != block.id.value) enter(block.id.value, value.value);
+        };
+        if (block.terminator.value) read(*block.terminator.value);
+        for (const auto id : block.values) {
+            const auto& value = function.values[id.value];
             if (value.kind == ValueKind::Phi) {
                 for (const auto& incoming : value.incoming) {
-                    set(edge[incoming.predecessor.value], incoming.value);
+                    leave(incoming.predecessor.value, incoming.value.value);
                 }
                 continue;
             }
-            for (const auto operand : value.operands) set(reads, operand);
+            for (const auto operand : value.operands) read(operand);
             for (const auto& argument : value.call_arguments) {
-                if (argument.value) set(reads, *argument.value);
+                if (argument.value) read(*argument.value);
             }
         }
-    }
-    std::vector<Bits> live_in(blocks, Bits(words));
-    std::vector<Bits> live_out(blocks, Bits(words));
-    for (bool changed = true; changed;) {
-        changed = false;
-        for (auto block = function.blocks.rbegin(); block != function.blocks.rend(); ++block) {
-            const auto index = block->id.value;
-            auto out = edge[index];
-            for (const auto next : block->terminator.successors) {
-                for (std::size_t word = 0; word < words; ++word) {
-                    out[word] |= live_in[next.value][word];
-                }
-            }
-            Bits in(words);
-            for (std::size_t word = 0; word < words; ++word) {
-                in[word] = read[index][word] | (out[word] & ~defined[index][word]);
-            }
-            live_out[index] = std::move(out);
-            if (in != live_in[index]) {
-                live_in[index] = std::move(in);
-                changed = true;
-            }
+        while (!entered.empty()) {
+            const auto [at, value] = entered.back();
+            entered.pop_back();
+            for (const auto predecessor : predecessors[at]) leave(predecessor, value);
         }
-    }
-    const auto values = [&](const Bits& bits) {
-        std::unordered_set<std::uint32_t> result;
-        for (std::size_t word = 0; word < words; ++word) {
-            for (auto rest = bits[word]; rest != 0; rest &= rest - 1U) {
-                result.insert(static_cast<std::uint32_t>(word * 64U) +
-                              static_cast<std::uint32_t>(std::countr_zero(rest)));
-            }
-        }
-        return result;
-    };
-    BlockLiveness result;
-    result.live_in.reserve(blocks);
-    result.live_out.reserve(blocks);
-    for (std::size_t index = 0; index < blocks; ++index) {
-        result.live_in.push_back(values(live_in[index]));
-        result.live_out.push_back(values(live_out[index]));
     }
     return result;
 }
