@@ -2974,6 +2974,13 @@ if(BUILD_TESTING)
         -P "${CMAKE_SOURCE_DIR}/test/target/mips/long_calls.cmake")
     set_tests_properties(cross_mips_long_calls PROPERTIES
         LABELS "check.compile;arch.mips;backend.native;feature.calls;opt.O2")
+    add_test(NAME cross_mips_branch_compile_time COMMAND "${CMAKE_COMMAND}"
+        -DCC=$<TARGET_FILE:cross_cc>
+        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-branch-compile-time
+        -P "${CMAKE_SOURCE_DIR}/test/target/mips/branch_compile_time.cmake")
+    set_tests_properties(cross_mips_branch_compile_time PROPERTIES
+        LABELS "check.compile;arch.mips;backend.native;feature.compile_time;feature.control;isa.vr4300;profile.o32;endian.big;opt.O2;opt.Os"
+        TIMEOUT 180)
     add_test(NAME cross_mips_small_data COMMAND "${CMAKE_COMMAND}"
         -DCC=$<TARGET_FILE:cross_cc>
         -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/small_data.x

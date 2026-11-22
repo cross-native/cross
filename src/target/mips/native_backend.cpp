@@ -11777,13 +11777,17 @@ private:
         return changed;
     }
 
-    // The values of each register bank that a region does not read or
-    // write but that are live through it, and the bank's volatile colors.
-    struct RegionPressure {
+    // What scheduling a region needs to know of the code around it.
+    struct RegionContext {
+        // The values of each register bank that the region does not read
+        // or write but that are live through it, and the bank's volatile
+        // colors.
         std::array<unsigned, 4> through{};
         std::array<unsigned, 4> volatile_colors{};
-        // The values live after the region.
-        std::unordered_set<std::uint32_t> live_after;
+        // The region's values that code after it reads.
+        std::vector<std::uint32_t> read_after;
+        // The region's definitions that update a loop PHI, with the PHI.
+        std::unordered_map<std::uint32_t, std::uint32_t> phi_updates;
     };
 
     // How often a block runs relative to the function's entry: eight times
@@ -11855,65 +11859,15 @@ private:
     bool schedule_region(std::vector<machine::Instruction>& instructions,
                          std::size_t begin, std::size_t end,
                          machine::BlockId owner,
-                         const RegionPressure& region_pressure) {
+                         const RegionContext& context) {
         const auto count = end - begin;
         if (count < 2) return false;
 
-        // Phi updates on a loop backedge are distinct SSA names.  Record the
-        // relationship so scheduling cannot move a destructive/coalesced
+        // Phi updates on a loop backedge are distinct SSA names. The
+        // relationship keeps scheduling from moving a destructive/coalesced
         // update ahead of a use of the current iteration's phi value, also
         // when the update reaches its PHI through a later block (a latch).
-        std::unordered_map<std::uint32_t, std::uint32_t>
-            backedge_phi_sources;
-        const auto reaches_owner = [&](machine::BlockId start) {
-            std::vector<machine::BlockId> pending{start};
-            std::unordered_set<std::uint32_t> visited;
-            while (!pending.empty()) {
-                const auto block = pending.back();
-                pending.pop_back();
-                if (block == owner) return true;
-                if (!visited.insert(block.value).second ||
-                    block.value >= current_.blocks.size()) {
-                    continue;
-                }
-                for (const auto successor :
-                     current_.blocks[block.value].successors) {
-                    pending.push_back(successor);
-                }
-            }
-            return false;
-        };
-        if (owner.value < current_.blocks.size()) {
-            for (const auto& block : current_.blocks) {
-                const bool phis = !block.instructions.empty() &&
-                    decode_opcode(block.instructions.front().opcode) ==
-                        Opcode::Phi;
-                if (!phis || !reaches_owner(block.id)) continue;
-                for (const auto& phi : block.instructions) {
-                    if (decode_opcode(phi.opcode) != Opcode::Phi ||
-                        phi.defs.size() != 1 ||
-                        phi.defs.front().kind !=
-                            machine::RegisterKind::Virtual) {
-                        continue;
-                    }
-                    for (std::size_t operand = 0;
-                         operand + 1 < phi.operands.size(); operand += 2) {
-                        const auto* edge =
-                            std::get_if<machine::BlockOperand>(
-                                &phi.operands[operand]);
-                        const auto* source =
-                            std::get_if<machine::RegisterOperand>(
-                                &phi.operands[operand + 1]);
-                        if (edge && source &&
-                            source->value.kind ==
-                                machine::RegisterKind::Virtual) {
-                            backedge_phi_sources.emplace(
-                                source->value.id, phi.defs.front().id);
-                        }
-                    }
-                }
-            }
-        }
+        const auto& backedge_phi_sources = context.phi_updates;
 
         std::unordered_map<std::uint32_t, std::size_t> definition;
         for (std::size_t index = 0; index < count; ++index) {
@@ -11923,11 +11877,43 @@ private:
                 }
             }
         }
+        // The region's virtual registers by dense number, so that what the
+        // schedules track per value costs the region's size rather than the
+        // function's, with each instruction's reads and writes of them (as
+        // often as it names them), their banks, and whether the region
+        // defines them.
+        std::unordered_map<std::uint32_t, std::uint32_t> number;
+        std::vector<std::uint32_t> ids;
+        std::vector<std::vector<std::uint32_t>> reads(count);
+        std::vector<std::vector<std::uint32_t>> writes(count);
+        const auto add_numbered = [&](const std::vector<machine::Register>& values,
+                                      std::vector<std::uint32_t>& numbered) {
+            for (const auto& value : values) {
+                if (value.kind != machine::RegisterKind::Virtual ||
+                    value.id >= current_.virtual_registers.size()) {
+                    continue;
+                }
+                const auto [found, added] = number.try_emplace(
+                    value.id, static_cast<std::uint32_t>(ids.size()));
+                if (added) ids.push_back(value.id);
+                numbered.push_back(found->second);
+            }
+        };
+        for (std::size_t index = 0; index < count; ++index) {
+            add_numbered(instructions[begin + index].uses, reads[index]);
+            add_numbered(instructions[begin + index].defs, writes[index]);
+        }
+        std::vector<std::size_t> banks(ids.size());
+        std::vector<bool> defined(ids.size());
+        for (std::size_t value = 0; value < ids.size(); ++value) {
+            banks[value] = static_cast<std::size_t>(
+                current_.virtual_register_classes[ids[value]]);
+            defined[value] = definition.contains(ids[value]);
+        }
         std::vector<std::vector<std::size_t>> successors(count);
         std::vector<std::size_t> indegree(count);
-        std::vector<std::size_t> remaining_uses(
-            current_.virtual_registers.size());
-        std::vector<bool> region_use(remaining_uses.size());
+        std::vector<std::size_t> remaining_uses(ids.size());
+        std::vector<bool> region_use(ids.size());
         AccessOrder accesses{
             std::span<const machine::Instruction>(instructions.data() + begin,
                                                   count),
@@ -11936,12 +11922,12 @@ private:
             }};
         for (std::size_t index = 0; index < count; ++index) {
             std::unordered_set<std::size_t> dependencies;
+            for (const auto value : reads[index]) {
+                ++remaining_uses[value];
+                region_use[value] = true;
+            }
             for (const auto& value : instructions[begin + index].uses) {
                 if (value.kind != machine::RegisterKind::Virtual) continue;
-                if (value.id < remaining_uses.size()) {
-                    ++remaining_uses[value.id];
-                    region_use[value.id] = true;
-                }
                 const auto found = definition.find(value.id);
                 if (found != definition.end() && found->second != index) {
                     dependencies.insert(found->second);
@@ -11955,36 +11941,13 @@ private:
                 successors[dependency].push_back(index);
             }
         }
-        // A definition consumed after this region remains live when the local
-        // schedule ends.  Account for one sentinel use so pressure scoring
-        // does not incorrectly treat it as a dead temporary.
-        std::vector<bool> external_use(remaining_uses.size());
-        const auto mark_external_uses = [&](const machine::Instruction& value) {
-            for (const auto use : value.uses) {
-                if (use.kind == machine::RegisterKind::Virtual &&
-                    use.id < external_use.size()) {
-                    external_use[use.id] = true;
-                }
+        // A value that code after this region reads remains live when the
+        // local schedule ends. Account for one sentinel use so pressure
+        // scoring does not incorrectly treat it as a dead temporary.
+        for (const auto id : context.read_after) {
+            if (const auto found = number.find(id); found != number.end()) {
+                ++remaining_uses[found->second];
             }
-        };
-        if (latency_schedules_) {
-            // Values live after the region, from liveness.
-            for (const auto id : region_pressure.live_after) {
-                if (id < external_use.size()) external_use[id] = true;
-            }
-        } else {
-            for (std::size_t index = end; index < instructions.size(); ++index) {
-                mark_external_uses(instructions[index]);
-            }
-            for (const auto& block : current_.blocks) {
-                if (block.id == owner) continue;
-                for (const auto& value : block.instructions) {
-                    mark_external_uses(value);
-                }
-            }
-        }
-        for (std::size_t id = 0; id < external_use.size(); ++id) {
-            if (external_use[id]) ++remaining_uses[id];
         }
         const auto initial_remaining_uses = remaining_uses;
         for (const auto& [update_value, phi_value] :
@@ -12102,57 +12065,27 @@ private:
             std::vector<bool> emitted(count);
             std::vector<std::size_t> order;
             order.reserve(count);
-            std::vector<bool> scheduled_live(remaining_uses.size());
+            std::vector<bool> scheduled_live(ids.size());
             std::array<unsigned, 4> scheduled_live_counts{};
-            for (std::size_t id = 0; id < scheduled_live.size(); ++id) {
-                scheduled_live[id] = region_use[id] &&
-                    !definition.contains(static_cast<std::uint32_t>(id));
-                if (!scheduled_live[id] ||
-                    id >= current_.virtual_register_classes.size()) {
-                    continue;
-                }
-                const auto bank = static_cast<std::size_t>(
-                    current_.virtual_register_classes[id]);
-                if (bank < scheduled_live_counts.size()) {
-                    ++scheduled_live_counts[bank];
-                }
+            for (std::size_t value = 0; value < ids.size(); ++value) {
+                scheduled_live[value] = region_use[value] && !defined[value];
+                if (scheduled_live[value]) ++scheduled_live_counts[banks[value]];
             }
             const auto projected_pressure = [&](std::size_t index) {
                 auto projected = scheduled_live_counts;
                 std::unordered_map<std::uint32_t, unsigned> uses;
-                for (const auto use : instructions[begin + index].uses) {
-                    if (use.kind == machine::RegisterKind::Virtual &&
-                        use.id < remaining_uses.size()) {
-                        ++uses[use.id];
+                for (const auto value : reads[index]) ++uses[value];
+                for (const auto [value, consumed] : uses) {
+                    if (scheduled_live[value] &&
+                        remaining_uses[value] <= consumed &&
+                        projected[banks[value]] != 0) {
+                        --projected[banks[value]];
                     }
                 }
-                for (const auto [id, consumed] : uses) {
-                    if (!scheduled_live[id] ||
-                        remaining_uses[id] > consumed ||
-                        id >= current_.virtual_register_classes.size()) {
-                        continue;
+                for (const auto value : writes[index]) {
+                    if (remaining_uses[value] != 0 && !scheduled_live[value]) {
+                        ++projected[banks[value]];
                     }
-                    const auto bank = static_cast<std::size_t>(
-                        current_.virtual_register_classes[id]);
-                    if (bank < projected.size() && projected[bank] != 0) {
-                        --projected[bank];
-                    }
-                }
-                for (const auto definition_value :
-                     instructions[begin + index].defs) {
-                    if (definition_value.kind !=
-                            machine::RegisterKind::Virtual ||
-                        definition_value.id >= remaining_uses.size() ||
-                        remaining_uses[definition_value.id] == 0 ||
-                        scheduled_live[definition_value.id] ||
-                        definition_value.id >=
-                            current_.virtual_register_classes.size()) {
-                        continue;
-                    }
-                    const auto bank = static_cast<std::size_t>(
-                        current_.virtual_register_classes[
-                            definition_value.id]);
-                    if (bank < projected.size()) ++projected[bank];
                 }
                 return projected;
             };
@@ -12270,25 +12203,18 @@ private:
                     if (emitted[index] || indegree[index] != 0) continue;
                     const auto& candidate = instructions[begin + index];
                     int pressure_delta{};
-                    for (const auto definition_value : candidate.defs) {
-                        if (definition_value.kind ==
-                                machine::RegisterKind::Virtual &&
-                            definition_value.id < remaining_uses.size() &&
-                            remaining_uses[definition_value.id] != 0) {
+                    for (const auto value : writes[index]) {
+                        if (remaining_uses[value] != 0) {
                             pressure_delta -=
-                                pressure_weight(definition_value.id, latency);
+                                pressure_weight(ids[value], latency);
                         }
                     }
                     std::unordered_map<std::uint32_t, unsigned> consumed_uses;
-                    for (const auto& use : candidate.uses) {
-                        if (use.kind == machine::RegisterKind::Virtual &&
-                            use.id < remaining_uses.size()) {
-                            ++consumed_uses[use.id];
-                        }
-                    }
-                    for (const auto [id, consumed] : consumed_uses) {
-                        if (remaining_uses[id] <= consumed) {
-                            pressure_delta += pressure_weight(id, latency);
+                    for (const auto value : reads[index]) ++consumed_uses[value];
+                    for (const auto [value, consumed] : consumed_uses) {
+                        if (remaining_uses[value] <= consumed) {
+                            pressure_delta +=
+                                pressure_weight(ids[value], latency);
                         }
                     }
                     // VR4300 has a small allocatable bank and spilling costs more
@@ -12387,42 +12313,22 @@ private:
                         --hilo_write_gap;
                     }
                 }
-                for (const auto& use : instructions[begin + *best].uses) {
-                    if (use.kind == machine::RegisterKind::Virtual &&
-                        use.id < remaining_uses.size() &&
-                        remaining_uses[use.id] != 0) {
-                        --remaining_uses[use.id];
-                        if (remaining_uses[use.id] == 0 &&
-                            scheduled_live[use.id] &&
-                            use.id < current_.virtual_register_classes.size()) {
-                            scheduled_live[use.id] = false;
-                            const auto bank = static_cast<std::size_t>(
-                                current_.virtual_register_classes[use.id]);
-                            if (bank < scheduled_live_counts.size() &&
-                                scheduled_live_counts[bank] != 0) {
-                                --scheduled_live_counts[bank];
-                            }
+                for (const auto value : reads[*best]) {
+                    if (remaining_uses[value] == 0) continue;
+                    --remaining_uses[value];
+                    if (remaining_uses[value] == 0 && scheduled_live[value]) {
+                        scheduled_live[value] = false;
+                        if (scheduled_live_counts[banks[value]] != 0) {
+                            --scheduled_live_counts[banks[value]];
                         }
                     }
                 }
-                for (const auto definition_value :
-                     instructions[begin + *best].defs) {
-                    if (definition_value.kind !=
-                            machine::RegisterKind::Virtual ||
-                        definition_value.id >= remaining_uses.size() ||
-                        remaining_uses[definition_value.id] == 0 ||
-                        scheduled_live[definition_value.id] ||
-                        definition_value.id >=
-                            current_.virtual_register_classes.size()) {
+                for (const auto value : writes[*best]) {
+                    if (remaining_uses[value] == 0 || scheduled_live[value]) {
                         continue;
                     }
-                    scheduled_live[definition_value.id] = true;
-                    const auto bank = static_cast<std::size_t>(
-                        current_.virtual_register_classes[
-                            definition_value.id]);
-                    if (bank < scheduled_live_counts.size()) {
-                        ++scheduled_live_counts[bank];
-                    }
+                    scheduled_live[value] = true;
+                    ++scheduled_live_counts[banks[value]];
                 }
                 for (const auto successor : successors[*best]) {
                     if (indegree[successor] != 0) --indegree[successor];
@@ -12441,21 +12347,14 @@ private:
         const auto measure_pressure = [&](const std::vector<std::size_t>& plan) {
             Pressure pressure;
             auto uses = initial_remaining_uses;
-            std::vector<bool> live(uses.size());
-            for (std::size_t id = 0; id < live.size(); ++id) {
-                live[id] = region_use[id] && !definition.contains(
-                                                   static_cast<std::uint32_t>(id));
+            std::vector<bool> live(ids.size());
+            for (std::size_t value = 0; value < live.size(); ++value) {
+                live[value] = region_use[value] && !defined[value];
             }
             const auto record = [&] {
                 std::array<unsigned, 4> counts{};
-                for (std::size_t id = 0; id < live.size(); ++id) {
-                    if (!live[id] ||
-                        id >= current_.virtual_register_classes.size()) {
-                        continue;
-                    }
-                    const auto bank = static_cast<std::size_t>(
-                        current_.virtual_register_classes[id]);
-                    if (bank < counts.size()) ++counts[bank];
+                for (std::size_t value = 0; value < live.size(); ++value) {
+                    if (live[value]) ++counts[banks[value]];
                 }
                 for (std::size_t bank = 0; bank < counts.size(); ++bank) {
                     pressure.peak[bank] = std::max(pressure.peak[bank],
@@ -12465,22 +12364,13 @@ private:
             };
             record();
             for (const auto relative : plan) {
-                const auto& value = instructions[begin + relative];
-                for (const auto use : value.uses) {
-                    if (use.kind != machine::RegisterKind::Virtual ||
-                        use.id >= uses.size() || uses[use.id] == 0) {
-                        continue;
-                    }
-                    --uses[use.id];
-                    if (uses[use.id] == 0) live[use.id] = false;
+                for (const auto value : reads[relative]) {
+                    if (uses[value] == 0) continue;
+                    --uses[value];
+                    if (uses[value] == 0) live[value] = false;
                 }
-                for (const auto definition_value : value.defs) {
-                    if (definition_value.kind ==
-                            machine::RegisterKind::Virtual &&
-                        definition_value.id < uses.size() &&
-                        uses[definition_value.id] != 0) {
-                        live[definition_value.id] = true;
-                    }
+                for (const auto value : writes[relative]) {
+                    if (uses[value] != 0) live[value] = true;
                 }
                 record();
             }
@@ -12648,12 +12538,12 @@ private:
             // register.
             std::array<unsigned, 4> fitting{};
             for (std::size_t bank = 0; bank < fitting.size(); ++bank) {
-                const auto through = region_pressure.through[bank];
+                const auto through = context.through[bank];
                 const auto headroom =
                     bank == static_cast<std::size_t>(
                                 machine::VirtualRegisterClass::Floating)
                     ? 2U : 3U;
-                const auto colors = region_pressure.volatile_colors[bank];
+                const auto colors = context.volatile_colors[bank];
                 const auto room = colors > headroom ? colors - headroom : 0U;
                 fitting[bank] = std::max(original_pressure.peak[bank],
                                          room > through ? room - through : 0U);
@@ -13368,7 +13258,7 @@ private:
         const auto live_out = virtual_live_out(function);
         const auto weights = block_weights(function);
         // Only speed goals read the pressure of values live through a region.
-        RegionPressure pressure;
+        RegionContext context;
         if (const auto* abi = managed_abi_model(
                 hir_, hir_.function(function.source), subtarget_, options_)) {
             const auto clobbered = [&](std::string_view name) {
@@ -13377,12 +13267,12 @@ private:
                                  name) != abi->call_clobbers.end();
             };
             for (const auto color : allocatable_gprs(function)) {
-                pressure.volatile_colors[static_cast<std::size_t>(
+                context.volatile_colors[static_cast<std::size_t>(
                     machine::VirtualRegisterClass::Integer)] +=
                     clobbered(gpr_name(color));
             }
             for (const auto color : allocatable_fprs()) {
-                pressure.volatile_colors[static_cast<std::size_t>(
+                context.volatile_colors[static_cast<std::size_t>(
                     machine::VirtualRegisterClass::Floating)] +=
                     clobbered(fpr_name(color));
             }
@@ -13395,6 +13285,71 @@ private:
             }
             return static_cast<std::size_t>(function.virtual_register_classes[id]);
         };
+        // A PHI's block reaches the block that defines one of its incoming
+        // values, so it reaches that block back, and the value updates the
+        // PHI around a loop, exactly when the two blocks share a strongly
+        // connected component. For each value, the components of the blocks
+        // whose PHIs it enters, with those PHIs, in block order; like the
+        // register classes that schedule_region reads, they come from the
+        // function being lowered.
+        const auto component = strongly_connected_components(
+            current_.blocks.size(),
+            [&](std::uint32_t block) -> const std::vector<machine::BlockId>& {
+                return current_.blocks[block].successors;
+            });
+        std::unordered_map<std::uint32_t,
+                           std::vector<std::pair<std::uint32_t, std::uint32_t>>>
+            phi_entries;
+        for (const auto& block : current_.blocks) {
+            if (block.instructions.empty() ||
+                decode_opcode(block.instructions.front().opcode) != Opcode::Phi) {
+                continue;
+            }
+            for (const auto& phi : block.instructions) {
+                if (decode_opcode(phi.opcode) != Opcode::Phi ||
+                    phi.defs.size() != 1 ||
+                    phi.defs.front().kind != machine::RegisterKind::Virtual) {
+                    continue;
+                }
+                for (std::size_t operand = 0;
+                     operand + 1 < phi.operands.size(); operand += 2) {
+                    const auto* edge = std::get_if<machine::BlockOperand>(
+                        &phi.operands[operand]);
+                    const auto* source = std::get_if<machine::RegisterOperand>(
+                        &phi.operands[operand + 1]);
+                    if (edge && source &&
+                        source->value.kind == machine::RegisterKind::Virtual) {
+                        phi_entries[source->value.id].push_back(
+                            {component[block.id.value], phi.defs.front().id});
+                    }
+                }
+            }
+        }
+        // Outside the latency pass, a later instruction of a region's block
+        // or an instruction of another block reads a value after the region:
+        // the block that reads each value, or `several`, and the block in
+        // whose remainder the walk below last saw it read.
+        constexpr auto none = std::numeric_limits<std::uint32_t>::max();
+        constexpr auto several = none - 1;
+        std::vector<std::uint32_t> reader;
+        std::vector<std::uint32_t> read_later;
+        if (!latency_schedules_) {
+            reader.assign(function.virtual_registers.size(), none);
+            read_later.assign(reader.size(), none);
+            for (const auto& block : function.blocks) {
+                for (const auto& instruction : block.instructions) {
+                    for (const auto& use : instruction.uses) {
+                        if (use.kind != machine::RegisterKind::Virtual ||
+                            use.id >= reader.size()) {
+                            continue;
+                        }
+                        auto& found = reader[use.id];
+                        found = found == none || found == block.id.value
+                            ? block.id.value : several;
+                    }
+                }
+            }
+        }
         for (auto& block : function.blocks) {
             if (latency_skips(static_cast<std::size_t>(
                     &block - function.blocks.data()))) {
@@ -13416,7 +13371,7 @@ private:
                 begin = end;
             }
             // Live values after each region, from the block's end backward.
-            std::vector<RegionPressure> region_pressure(regions.size(), pressure);
+            std::vector<RegionContext> region_context(regions.size(), context);
             auto live = live_out[block.id.value];
             auto at = block.instructions.size();
             for (std::size_t region = regions.size(); region-- > 0;) {
@@ -13426,6 +13381,12 @@ private:
                     for (const auto& definition : instruction.defs) {
                         if (definition.kind == machine::RegisterKind::Virtual) {
                             live.erase(definition.id);
+                        }
+                    }
+                    for (const auto& use : instruction.uses) {
+                        if (use.kind == machine::RegisterKind::Virtual &&
+                            use.id < read_later.size()) {
+                            read_later[use.id] = block.id.value;
                         }
                     }
                     if (decode_opcode(instruction.opcode) == Opcode::Phi) continue;
@@ -13446,13 +13407,36 @@ private:
                         }
                     }
                 }
+                auto& facts = region_context[region];
                 for (const auto id : live) {
                     if (touched.contains(id)) continue;
-                    if (const auto bank = bank_of(id)) {
-                        ++region_pressure[region].through[*bank];
+                    if (const auto bank = bank_of(id)) ++facts.through[*bank];
+                }
+                for (const auto id : touched) {
+                    const bool read = latency_schedules_
+                        ? live.contains(id)
+                        : id < reader.size() &&
+                              (read_later[id] == block.id.value ||
+                               (reader[id] != none &&
+                                reader[id] != block.id.value));
+                    if (read) facts.read_after.push_back(id);
+                }
+                if (block.id.value >= current_.blocks.size()) continue;
+                for (auto index = first; index < last; ++index) {
+                    for (const auto& value : block.instructions[index].defs) {
+                        if (value.kind != machine::RegisterKind::Virtual) {
+                            continue;
+                        }
+                        const auto found = phi_entries.find(value.id);
+                        if (found == phi_entries.end()) continue;
+                        for (const auto& [entry, phi] : found->second) {
+                            if (entry == component[block.id.value]) {
+                                facts.phi_updates.emplace(value.id, phi);
+                                break;
+                            }
+                        }
                     }
                 }
-                if (latency_schedules_) region_pressure[region].live_after = live;
             }
             region_weight_ = block.id.value < weights.size()
                 ? weights[block.id.value] : 1U;
@@ -13460,7 +13444,7 @@ private:
                 changed = schedule_region(block.instructions,
                                           regions[region].first,
                                           regions[region].second, block.id,
-                                          region_pressure[region]) ||
+                                          region_context[region]) ||
                     changed;
             }
         }
