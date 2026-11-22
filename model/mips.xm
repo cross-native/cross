@@ -1606,9 +1606,11 @@ cpu "vr4181" {
 }
 
 # The NEC VR4300 of the Nintendo 64. A multicycle operation stalls the
-# whole pipeline, so its issue cost equals its latency. FPU transfers pass
-# their results to the next instruction, and the condition of a compare
-# reaches a branch that reads it one cycle late, through an interlock.
+# whole pipeline, so its issue cost equals its latency. The result of a
+# load reaches the next instruction one cycle late, through an interlock,
+# FPU transfers pass their results to the next instruction, and the
+# condition of a compare reaches a branch that reads it one cycle late,
+# through an interlock.
 cpu "vr4300" {
     architecture = "mips";
     # NEC VR4300 User's Manual, U10504EJ7V0UM00, 11.2.
@@ -1618,6 +1620,22 @@ cpu "vr4300" {
     features = ["mips3", "hard-float", "fp32", "llsc", "branch-likely",
                 "load-interlocks", "fpu-transfer-interlocks",
                 "fpu-compare-interlocks"];
+    # NEC VR4300 User's Manual, U10504EJ7V0UM00, 4.3, 4.6.5, and 7.5.6.
+    instruction "lb" { latency = 2; }
+    instruction "lbu" { latency = 2; }
+    instruction "lh" { latency = 2; }
+    instruction "lhu" { latency = 2; }
+    instruction "lw" { latency = 2; }
+    instruction "lwu" { latency = 2; }
+    instruction "lwl" { latency = 2; }
+    instruction "lwr" { latency = 2; }
+    instruction "ld" { latency = 2; }
+    instruction "ldl" { latency = 2; }
+    instruction "ldr" { latency = 2; }
+    instruction "ll" { latency = 2; }
+    instruction "lld" { latency = 2; }
+    instruction "lwc1" { latency = 2; }
+    instruction "ldc1" { latency = 2; }
     instruction "mult" { latency = 5; issue = 5; }
     instruction "multu" { latency = 5; issue = 5; }
     instruction "dmult" { latency = 8; issue = 8; }

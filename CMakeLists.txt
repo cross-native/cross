@@ -2153,6 +2153,30 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/target/mips/hazard_schedule.cmake")
     set_tests_properties(cross_mips_hazard_schedule_codegen PROPERTIES
         LABELS "check.codegen;arch.mips;backend.native;feature.optimization;feature.floating;feature.errata;profile.n64;profile.o32;isa.vr4300;endian.big;opt.O2")
+    # A load's first reader follows it one instruction later on the VR4300,
+    # whose loads take two cycles, and never next on the R3000, which does
+    # not interlock them. Results at -O2 and -O3, and the order at -O2.
+    foreach(load_level O2 O3)
+        add_test(NAME cross_mips_load_latency_runtime_${load_level}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/load_latency.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-load-latency-${load_level}
+                -DEXPECTED=P "-DCC_FLAGS=-${load_level};-fno-eval-calls"
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_mips_load_latency_runtime_${load_level} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.optimization;feature.model;profile.o32;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${load_level}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
+    add_test(NAME cross_mips_load_latency_codegen
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/load_latency.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-load-latency/codegen
+                -P "${CMAKE_SOURCE_DIR}/test/target/mips/load_latency.cmake")
+    set_tests_properties(cross_mips_load_latency_codegen PROPERTIES
+        LABELS "check.codegen;arch.mips;backend.native;feature.optimization;feature.model;feature.delay_slots;profile.o32;isa.vr4300;isa.r3000;endian.big;opt.O2")
     # A pointer that steps past the byte it reads keeps one register: the
     # scheduler places the step after the load through the old pointer.
     # Results at -O2 and -O3, and the order at -O2.

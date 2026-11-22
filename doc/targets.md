@@ -521,10 +521,10 @@ object to it.
 
 The `r2000`, `r3000`, `r6000`, `r4000`, `r4400`, `r4600`, and `vr4300`
 entries give those CPUs' multiply and divide cycle counts, all but `r4000`
-and `r4400` also their floating-point ones, and `r2000`, `r3000`, and
-`r4600` their load latency; the `isa-` entries schedule loads of MIPS I,
-MIPS II, and MIPS32 CPUs as four-cycle operations, and the other CPUs take
-their costs from the entries they inherit. `cc --print-costs` shows the
+and `r4400` also their floating-point ones, and `r2000`, `r3000`, `r4600`,
+and `vr4300` their load latency; the `isa-` entries schedule loads of MIPS
+I, MIPS II, and MIPS32 CPUs as four-cycle operations, and the other CPUs
+take their costs from the entries they inherit. `cc --print-costs` shows the
 costs in effect. A CPU enables the features it implies, and `-m`/`-mno-`
 options adjust them:
 

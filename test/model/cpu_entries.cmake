@@ -73,6 +73,10 @@ expect(print-costs "${stdout}"
     "\ndiv  latency: 37  issue: 37  available: yes\n"
     "\ncvt[.]d[.]s  latency: 1  issue: 1  available: yes\n"
     "\nc[.]lt[.]s  latency: 2  issue: 1  available: yes\n"
+    "\nlw  latency: 2  issue: 1  available: yes\n"
+    "\nld  latency: 2  issue: 1  available: yes\n"
+    "\nlwc1  latency: 2  issue: 1  available: yes\n"
+    "\nldc1  latency: 2  issue: 1  available: yes\n"
     "\naddu  latency: 1  issue: 1  available: yes\n"
     "\ntlbp  latency: 1  issue: 1  available: yes\n")
 string(REGEX REPLACE "\n$" "" cost_lines "${stdout}")

@@ -6,8 +6,9 @@
 #   -ffp-exception-behavior=strict, the load of an object's element runs
 #   before the addition that precedes it in the source, and the load through
 #   a pointer after it; under maytrap and the default ignore, both before;
-# - each copy into the local loads all three coordinates before it stores
-#   one, as the calls that reach the local do not keep its address;
+# - each copy into the local loads a coordinate before it stores the one
+#   before it, as the calls that reach the local do not keep its address,
+#   so that no store waits for its load;
 # - relative's differences after the call wait on at most one load.
 
 foreach(required CC SOURCE OUTPUT)
@@ -114,8 +115,8 @@ foreach(config "n64|-mprofile=n64;-ffp-exception-behavior=strict"
         function_body(${name} ${symbol} body)
         string(REGEX MATCHALL "\t(lwc1|swc1)\t" accesses "${body}")
         string(REPLACE "\t" "" accesses "${accesses}")
-        if(NOT accesses MATCHES "^lwc1;lwc1;lwc1;swc1;swc1;swc1$")
-            message(FATAL_ERROR "${name} ${symbol} does not load the coordinates before storing them: ${accesses}\n${body}")
+        if(NOT accesses MATCHES "^lwc1;lwc1;swc1;lwc1;swc1;swc1$")
+            message(FATAL_ERROR "${name} ${symbol} does not load each coordinate before storing the one before it: ${accesses}\n${body}")
         endif()
     endforeach()
 

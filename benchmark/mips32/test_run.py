@@ -89,7 +89,7 @@ def test_print_costs_model_prices_latency_and_loops() -> None:
 
     costs = driver.parse_print_costs(
         "cpu: vr4300  tune: vr4300  issue_width: 1\n"
-        "lw  latency: 3  issue: 1  available: yes\n"
+        "lw  latency: 2  issue: 1  available: yes\n"
         "addu  latency: 1  issue: 1  available: yes\n"
         "mult  latency: 5  issue: 5  available: yes\n"
     )
@@ -104,10 +104,10 @@ def test_print_costs_model_prices_latency_and_loops() -> None:
         "mtc1", ("$8",), ("$f6",)
     )
     straight = driver.HotBlock(0x80100000, 3, 1)
-    # lw issues at 0 and is ready at 3; addu waits for it, then jr follows.
+    # lw issues at 0 and is ready at 2; addu waits for it, then jr follows.
     assert driver.model_block_cycles(
         straight, ("lw\t$2, 0x0($4)", "addu\t$3, $2, $2", "jr\t$ra"), costs, TARGET
-    ) == pytest.approx(5.0)
+    ) == pytest.approx(4.0)
     loop = driver.HotBlock(0x80100020, 4, 1)
     body = (
         "mult\t$14, $4",

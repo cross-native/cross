@@ -69,7 +69,8 @@ included; runner, startup, and wrapper code are excluded by link-map origin.
 The first price is LLVM-MCA's dependency/resource simulation with LLVM's generic
 one-wide MIPS3 model, which is not a VR4300. The second is an in-order model of
 the CPU entry that `--cost-cpu` names (default `vr4300`), described below,
-whose table has the VR4300's multiply, divide, and floating-point latencies.
+whose table has the VR4300's load, multiply, divide, and floating-point
+latencies.
 Prefer the second for VR4300 comparisons. Neither models caches, TLBs, or
 dependencies between blocks, and LLVM-MCA's repetition of every block can
 overstate dependencies for calls and other blocks that are not self-loops, so

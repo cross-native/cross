@@ -5,13 +5,13 @@
 # the R4000, which interlocks neither FPU compares nor transfers, an integer
 # update runs between a fused floating compare and its branch, also past
 # products that may trap, and a sign flip ends away from the compare that
-# reads it; under -mfix4300, a load separates two floating multiplies.
-# -fno-schedule-insns2 leaves the NOPs. The VR4300 of the n64 profile
-# interlocks both, so no NOP follows a compare or a transfer, but its
-# compare's condition reaches the branch a cycle late, so the update still
-# runs between them. A comparison's 0 or 1 takes no jump: a likely branch
-# clears a 1 that separates it from the compare, and without branch-likely
-# forms (R3000) the branch's slot sets the 1.
+# reads it; under -mfix4300 tuned for the R4000, a load separates two
+# floating multiplies. -fno-schedule-insns2 leaves the NOPs. The VR4300 of
+# the n64 profile interlocks both, so no NOP follows a compare or a
+# transfer, but its compare's condition reaches the branch a cycle late, so
+# the update still runs between them. A comparison's 0 or 1 takes no jump:
+# a likely branch clears a 1 that separates it from the compare, and
+# without branch-likely forms (R3000) the branch's slot sets the 1.
 
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
@@ -92,14 +92,22 @@ foreach(function count_products near_zero)
 endforeach()
 
 # Without -fstrict-aliasing the products' loads stay after the store of
-# the other type, so only scheduling after allocation separates them.
-compile_function(cross "${fix4300} -fno-strict-aliasing" cross_z cross)
-compile_function(cross-off "${fix4300} ${off} -fno-strict-aliasing" cross_z cross_off)
+# the other type. Tuned for the R4000, whose loads take three cycles, the
+# scheduler before allocation loads all four operands first, so only
+# scheduling after allocation separates the products. Tuned for the
+# VR4300, whose loads take two, that order saves too little for a fourth
+# floating register, and the second product's loads separate the two.
+compile_function(cross "${fix4300} -mtune=r4000 -fno-strict-aliasing" cross_z cross)
+compile_function(cross-off "${fix4300} -mtune=r4000 ${off} -fno-strict-aliasing"
+                 cross_z cross_off)
+compile_function(cross-vr4300 "${fix4300} -fno-strict-aliasing" cross_z cross_vr4300)
 if(cross MATCHES "\tmul\\.s\t[^\n]*\n\tnop\n\tmul\\.s\t" OR
-   NOT cross_off MATCHES "\tmul\\.s\t[^\n]*\n\tnop\n\tmul\\.s\t")
+   NOT cross_off MATCHES "\tmul\\.s\t[^\n]*\n\tnop\n\tmul\\.s\t" OR
+   cross_vr4300 MATCHES "\tmul\\.s\t[^\n]*\n\tnop\n\tmul\\.s\t")
     message(FATAL_ERROR
         "the multiplies of cross_z were next to each other, or "
-        "-fno-schedule-insns2 was ignored\n${cross}\nwithout:\n${cross_off}")
+        "-fno-schedule-insns2 was ignored\n${cross}\nwithout:\n${cross_off}\n"
+        "VR4300:\n${cross_vr4300}")
 endif()
 
 compile_function(bits "${n64}" compare_bits bits)

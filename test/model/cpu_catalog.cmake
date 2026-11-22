@@ -338,7 +338,7 @@ endfunction()
 foreach(cpu mips1 generic mips2 mips32 mips32r2 allegrex r3900 4kc 24kf)
     cost(mips-unknown-elf ${cpu} "lw  latency: 4  issue: 1")
 endforeach()
-foreach(cpu mips3 mips4 mips5 mips64 mips64r2 vr4300 r10000 octeon)
+foreach(cpu mips3 mips4 mips5 mips64 mips64r2 r10000 octeon)
     cost(mips-unknown-elf ${cpu} "lw  latency: 3  issue: 1")
 endforeach()
 cost(mips-unknown-elf r3000 "lw  latency: 2  issue: 1"
@@ -351,8 +351,8 @@ cost(mips-unknown-elf r4400 "mult  latency: 10  issue: 10"
     "div  latency: 69  issue: 69")
 cost(mips-unknown-elf orion "lw  latency: 2  issue: 1"
     "dmult  latency: 12  issue: 12" "sqrt[.]d  latency: 60  issue: 1")
-cost(mips-unknown-elf r4300 "mult  latency: 5  issue: 5"
-    "div[.]d  latency: 58  issue: 58")
+cost(mips-unknown-elf r4300 "lw  latency: 2  issue: 1"
+    "mult  latency: 5  issue: 5" "div[.]d  latency: 58  issue: 58")
 
 # `.set arch=` takes the ISA level of a MIPS64 Release 2 CPU.
 set(checked 0)
