@@ -2295,11 +2295,7 @@ private:
     // allocate stack dynamically.
     void place_call_arguments(const mir::ManagedValue& value,
                               machine::Instruction& call) {
-        if (pic_ != PicModel::None || value.slot ||
-            std::any_of(source_->values.begin(), source_->values.end(),
-                        [](const mir::ManagedValue& item) {
-                            return item.kind == mir::ValueKind::DynamicAlloca;
-                        }) ||
+        if (pic_ != PicModel::None || value.slot || dynamic_alloca_ ||
             (value.callee && hir_.function(*value.callee).naked) ||
             call.operands.size() != value.call_arguments.size() + 1) {
             return;
@@ -6803,6 +6799,12 @@ private:
         // call. Stable colors need no traffic; volatile colors retain their
         // existing spill home for one store/reload pair around that call.
         const auto call_live_homes = native::mark_call_splits(function, problem);
+        // Each value's home slots.
+        std::vector<std::vector<std::size_t>> homes(count);
+        for (std::size_t slot = 0; slot < function.stack_slots.size(); ++slot) {
+            const auto& owner = function.stack_slots[slot].spill_for;
+            if (owner && owner->value < count) homes[owner->value].push_back(slot);
+        }
         // A value that its reads form again needs no home. Nor does one
         // that calls split and one instruction forms: it is formed again
         // after each call that changes its register instead of stored before
@@ -6825,11 +6827,9 @@ private:
                     function.rematerialized_definitions.resize(count);
                     function.rematerialized_definitions[*id] = true;
                 }
-                for (auto& slot : function.stack_slots) {
-                    if (slot.spill_for && slot.spill_for->value == *id) {
-                        slot.elided = true;
-                        slot.frame_offset.reset();
-                    }
+                for (const auto slot : homes[*id]) {
+                    function.stack_slots[slot].elided = true;
+                    function.stack_slots[slot].frame_offset.reset();
                 }
                 changed = true;
             }
@@ -6941,17 +6941,12 @@ private:
             const auto assignment =
                 function.virtual_register_assignments[id];
             if (!assignment) continue;
-            for (auto& slot : function.stack_slots) {
-                if (slot.spill_for && slot.spill_for->value == id) {
-                    if (!call_live_homes.contains(
-                            static_cast<std::uint32_t>(id)) &&
-                        !word_homes.contains(
-                            static_cast<std::uint32_t>(id))) {
-                        slot.elided = true;
-                        slot.frame_offset.reset();
-                    }
-                    break;
-                }
+            if (!homes[id].empty() &&
+                !call_live_homes.contains(static_cast<std::uint32_t>(id)) &&
+                !word_homes.contains(static_cast<std::uint32_t>(id))) {
+                auto& slot = function.stack_slots[homes[id].front()];
+                slot.elided = true;
+                slot.frame_offset.reset();
             }
             preserve_storage(*assignment);
             // MIPS I saves FPRs by words, so a double's odd register needs
@@ -16281,6 +16276,11 @@ private:
     machine::Function lower_function(const mir::ManagedFunction& source) {
         current_ = {};
         source_ = &source;
+        dynamic_alloca_ = std::any_of(
+            source.values.begin(), source.values.end(),
+            [](const mir::ManagedValue& value) {
+                return value.kind == mir::ValueKind::DynamicAlloca;
+            });
         const auto& entity = hir_.function(source.source);
         traps_in_place_ = trap_order(options_, entity);
         current_.source = source.source;
@@ -16412,6 +16412,8 @@ private:
     machine::Module result_;
     machine::Function current_;
     const mir::ManagedFunction* source_{};
+    // Whether the source function allocates stack dynamically.
+    bool dynamic_alloca_{};
     // Numbers the selected instructions for -g's variable bindings.
     native::DebugBindingSelection* debug_selection_{};
     std::vector<std::optional<machine::VirtualRegisterId>> value_registers_;
@@ -16599,6 +16601,9 @@ public:
                 hir_.function(function.source).naked) {
                 continue;
             }
+            dynamic_stack_ = false;
+            index_layout(function);
+            index_spill_homes(function);
             active_signature_ = classify_entity(
                 hir_.function(function.source), function.location, {}, true);
             if (!active_signature_) continue;
@@ -18617,49 +18622,99 @@ private:
         return label_prefix(function) + ".bb." + std::to_string(block.value);
     }
 
+    // Records where each block of the function's layout stands in it, and
+    // the places of the blocks that the emitted layout keeps: reachable
+    // ones that it does not omit. The emitter keeps them current as it
+    // moves blocks (place_jump_targets) and omits them (skip_layout).
+    void index_layout(const machine::Function& function) {
+        layout_positions_.assign(function.blocks.size(), function.layout.size());
+        kept_layout_.clear();
+        for (std::size_t at = 0; at < function.layout.size(); ++at) {
+            const auto* block = find_block(function, function.layout[at]);
+            if (!block) continue;
+            layout_positions_[block->id.value] = at;
+            if (block->reachable && !skipped_layout_.contains(block->id.value)) {
+                kept_layout_.insert(at);
+            }
+        }
+    }
+
+    // Omits a block from the emitted layout, or keeps it again.
+    void skip_layout(const machine::Function& function, machine::BlockId block,
+                     bool skipped) {
+        if (skipped ? !skipped_layout_.insert(block.value).second
+                    : skipped_layout_.erase(block.value) == 0) {
+            return;
+        }
+        const auto at = layout_position(function, block);
+        if (at == function.layout.end() || !find_block(function, block)->reachable) {
+            return;
+        }
+        const auto place = static_cast<std::size_t>(at - function.layout.begin());
+        if (skipped) {
+            kept_layout_.erase(place);
+        } else {
+            kept_layout_.insert(place);
+        }
+    }
+
+    // Records the first home slot of each virtual register (spill_slot);
+    // the emitter adds slots but no homes.
+    void index_spill_homes(const machine::Function& function) {
+        spill_homes_.assign(function.virtual_registers.size(), std::nullopt);
+        for (std::size_t slot = function.stack_slots.size(); slot-- > 0;) {
+            const auto& owner = function.stack_slots[slot].spill_for;
+            if (owner && owner->value < spill_homes_.size()) {
+                spill_homes_[owner->value] = slot;
+            }
+        }
+    }
+
+    // A block's place in the function's layout, or the layout's end.
+    std::vector<machine::BlockId>::const_iterator layout_position(
+        const machine::Function& function, machine::BlockId block) const {
+        return block.value < layout_positions_.size()
+            ? function.layout.begin() +
+                  static_cast<std::ptrdiff_t>(layout_positions_[block.value])
+            : function.layout.end();
+    }
+
     // Neighbors in the emitted layout, which omits dead and skipped blocks;
     // the hot and cold parts of a split function have none in the other.
     std::optional<machine::BlockId> layout_successor(
         const machine::Function& function,
         machine::BlockId block) const {
-        auto found = std::find(function.layout.begin(),
-                               function.layout.end(), block);
+        const auto found = layout_position(function, block);
         if (found == function.layout.end()) return std::nullopt;
-        const bool cold = find_block(function, block)->cold;
-        while (++found != function.layout.end()) {
-            const auto* candidate = find_block(function, *found);
-            if (candidate && candidate->reachable &&
-                !skipped_layout_.contains(found->value)) {
-                if (candidate->cold != cold) break;
-                return *found;
-            }
+        const auto next = kept_layout_.upper_bound(
+            static_cast<std::size_t>(found - function.layout.begin()));
+        if (next == kept_layout_.end() ||
+            find_block(function, function.layout[*next])->cold !=
+                find_block(function, block)->cold) {
+            return std::nullopt;
         }
-        return std::nullopt;
+        return function.layout[*next];
     }
 
     std::optional<machine::BlockId> layout_predecessor(
         const machine::Function& function,
         machine::BlockId block) const {
-        auto found = std::find(function.layout.begin(),
-                               function.layout.end(), block);
+        const auto found = layout_position(function, block);
         if (found == function.layout.end()) return std::nullopt;
-        const bool cold = find_block(function, block)->cold;
-        while (found != function.layout.begin()) {
-            --found;
-            const auto* candidate = find_block(function, *found);
-            if (candidate && candidate->reachable &&
-                !skipped_layout_.contains(found->value)) {
-                if (candidate->cold != cold) break;
-                return *found;
-            }
+        auto previous = kept_layout_.lower_bound(
+            static_cast<std::size_t>(found - function.layout.begin()));
+        if (previous == kept_layout_.begin()) return std::nullopt;
+        --previous;
+        if (find_block(function, function.layout[*previous])->cold !=
+            find_block(function, block)->cold) {
+            return std::nullopt;
         }
-        return std::nullopt;
+        return function.layout[*previous];
     }
 
     bool last_in_layout(const machine::Function& function,
                         machine::BlockId block) const {
-        return std::find(function.layout.begin(), function.layout.end(),
-                         block) != function.layout.end() &&
+        return layout_position(function, block) != function.layout.end() &&
             !skipped_layout_.contains(block.value) &&
             !layout_successor(function, block);
     }
@@ -18764,12 +18819,8 @@ private:
     bool edge_has_phi_copies(const machine::Function& function,
                              machine::BlockId predecessor,
                              machine::BlockId successor) const {
-        const auto found = std::find_if(
-            function.blocks.begin(), function.blocks.end(),
-            [&](const machine::Block& candidate) {
-                return candidate.id == successor;
-            });
-        if (found == function.blocks.end()) return false;
+        const auto* found = find_block(function, successor);
+        if (!found) return false;
         for (const auto& phi : found->instructions) {
             if (phi.kind != machine::InstructionKind::Target ||
                 phi.opcode != Opcode::Phi || phi.defs.empty()) {
@@ -18805,12 +18856,8 @@ private:
         const machine::Function& function,
         machine::BlockId predecessor,
         machine::BlockId successor) const {
-        const auto found = std::find_if(
-            function.blocks.begin(), function.blocks.end(),
-            [&](const machine::Block& candidate) {
-                return candidate.id == successor;
-            });
-        if (found == function.blocks.end()) return std::nullopt;
+        const auto* found = find_block(function, successor);
+        if (!found) return std::nullopt;
         std::optional<AssignedPhiCopy> result;
         for (const auto& phi : found->instructions) {
             if (phi.kind != machine::InstructionKind::Target ||
@@ -18855,13 +18902,11 @@ private:
     const machine::StackSlot* spill_slot(
         const machine::Function& function,
         machine::Register value) const {
-        if (value.kind != machine::RegisterKind::Virtual) return nullptr;
-        const auto found = std::find_if(
-            function.stack_slots.begin(), function.stack_slots.end(),
-            [&](const machine::StackSlot& slot) {
-                return slot.spill_for && slot.spill_for->value == value.id;
-            });
-        return found == function.stack_slots.end() ? nullptr : &*found;
+        if (value.kind != machine::RegisterKind::Virtual ||
+            value.id >= spill_homes_.size() || !spill_homes_[value.id]) {
+            return nullptr;
+        }
+        return &function.stack_slots[*spill_homes_[value.id]];
     }
 
     const machine::StackSlot* named_slot(
@@ -22516,7 +22561,7 @@ private:
     bool can_emit_tail_call(const machine::Function& function,
                             const machine::Instruction& call,
                             const machine::Instruction& result) {
-        if (has_dynamic_stack(function) ||
+        if (dynamic_stack_ ||
             (!options_.optimize_sibling_calls && !call.must_tail) ||
             !active_signature_ ||
             !call.direct_callee || call.operands.empty() ||
@@ -22926,7 +22971,7 @@ private:
             }
         }
         const machine::StackSlot* dynamic_mark = nullptr;
-        if (has_dynamic_stack(function)) {
+        if (dynamic_stack_) {
             for (const auto& slot : function.stack_slots) {
                 if (slot.name == "$dynamic.call.sp") dynamic_mark = &slot;
             }
@@ -23447,10 +23492,8 @@ private:
             function.frame.prologue_block == successor) {
             return nullptr;
         }
-        const auto block = std::find_if(
-            function.blocks.begin(), function.blocks.end(),
-            [&](const machine::Block& value) { return value.id == successor; });
-        if (block == function.blocks.end() || block->instructions.empty()) {
+        const auto* block = find_block(function, successor);
+        if (!block || block->instructions.empty()) {
             return nullptr;
         }
         const auto& value = block->instructions.back();
@@ -23662,7 +23705,7 @@ private:
             (candidate.has_side_effects && !slot_store(function, candidate)) ||
             (!single_delay_slot_instruction(function, candidate) &&
              !slot_store(function, candidate)) ||
-            has_dynamic_stack(function)) {
+            dynamic_stack_) {
             return false;
         }
         // A body store can follow register-only argument placement at a
@@ -24976,12 +25019,8 @@ private:
                 continue;
             }
             const auto predecessor_id = block.predecessors.front();
-            const auto predecessor = std::find_if(
-                function.blocks.begin(), function.blocks.end(),
-                [&](const machine::Block& value) {
-                    return value.id == predecessor_id;
-                });
-            if (predecessor == function.blocks.end() ||
+            const auto* predecessor = find_block(function, predecessor_id);
+            if (!predecessor ||
                 predecessor->id == block.id ||
                 predecessor->instructions.empty() ||
                 predecessor->instructions.back().kind !=
@@ -25555,7 +25594,7 @@ private:
     // its header's branch-likely slot absorbs keeps the place before the
     // header that the layout gave it. No fallthrough is lost, since the
     // chain's last block and the jumping block both end in a transfer.
-    bool place_jump_targets(machine::Function& function) const {
+    bool place_jump_targets(machine::Function& function) {
         if (!options_.reorder_blocks) return false;
         // Whether `block` ends with a branch that may fall into `next`.
         const auto falls_into = [&](machine::BlockId block,
@@ -25628,6 +25667,7 @@ private:
                 const auto at = std::find(function.layout.begin(),
                                           function.layout.end(), source);
                 function.layout.insert(at + 1, run.begin(), run.end());
+                index_layout(function);
                 moved = true;
                 changed = true;
                 break;
@@ -25717,12 +25757,11 @@ private:
         }
     }
 
-    const machine::Block* find_block(const machine::Function& function,
-                                     machine::BlockId id) const {
-        const auto found = std::find_if(
-            function.blocks.begin(), function.blocks.end(),
-            [&](const machine::Block& block) { return block.id == id; });
-        return found == function.blocks.end() ? nullptr : &*found;
+    // Blocks are numbered by their place in the function.
+    static const machine::Block* find_block(const machine::Function& function,
+                                            machine::BlockId id) {
+        return id.value < function.blocks.size() ? &function.blocks[id.value]
+                                                 : nullptr;
     }
 
     bool labeled_block(const machine::Function& function,
@@ -25924,9 +25963,9 @@ private:
                 !forwarded || forwarded->target != other) {
                 continue;
             }
-            skipped_layout_.insert(arm->id.value);
+            skip_layout(function, arm->id, true);
             if (delay_slot_plan(function, *source)) {
-                skipped_layout_.erase(arm->id.value);
+                skip_layout(function, arm->id, false);
             }
         }
     }
@@ -25962,12 +26001,8 @@ private:
         std::unordered_set<std::uint32_t> visited;
         auto current = source;
         while (visited.insert(current.value).second) {
-            const auto block = std::find_if(
-                function.blocks.begin(), function.blocks.end(),
-                [&](const machine::Block& candidate) {
-                    return candidate.id == current;
-                });
-            if (block == function.blocks.end() ||
+            const auto* block = find_block(function, current);
+            if (!block ||
                 block->instructions.empty()) {
                 return true;
             }
@@ -25988,12 +26023,8 @@ private:
             const auto previous_layout = layout_predecessor(function, current);
             if (!previous_layout) return true;
             const auto previous_id = *previous_layout;
-            const auto previous = std::find_if(
-                function.blocks.begin(), function.blocks.end(),
-                [&](const machine::Block& candidate) {
-                    return candidate.id == previous_id;
-                });
-            if (previous == function.blocks.end() ||
+            const auto* previous = find_block(function, previous_id);
+            if (!previous ||
                 previous->instructions.empty()) {
                 return true;
             }
@@ -26018,6 +26049,17 @@ private:
         successor_delay_entries_.clear();
         forwarded_blocks_.clear();
         if (!options_.schedule_insns2) return;
+        // The blocks with an edge to each block.
+        std::vector<std::vector<machine::BlockId>> sources(function.blocks.size());
+        for (const auto& source : function.blocks) {
+            for (const auto successor : source.successors) {
+                if (successor.value < sources.size() &&
+                    (sources[successor.value].empty() ||
+                     sources[successor.value].back() != source.id)) {
+                    sources[successor.value].push_back(source.id);
+                }
+            }
+        }
 
         const auto hilo_delay_safe = [&](machine::BlockId source) {
             return hilo_writer_fits_slot(function, source);
@@ -26047,12 +26089,8 @@ private:
                 function.frame.prologue_block == target) {
                 return;
             }
-            const auto successor = std::find_if(
-                function.blocks.begin(), function.blocks.end(),
-                [&](const machine::Block& block) {
-                    return block.id == target;
-                });
-            if (successor == function.blocks.end()) return;
+            const auto* successor = find_block(function, target);
+            if (!successor) return;
 
             std::optional<std::size_t> candidate_index;
             bool fused_compare = false;
@@ -26186,12 +26224,7 @@ private:
                 if (!unfilled && selects_branch_likely() &&
                     !single_assigned_gpr_phi_copy(function, source.id, copied) &&
                     target != function.entry && !labeled_block(function, target) &&
-                    std::count_if(function.blocks.begin(), function.blocks.end(),
-                                  [&](const auto& block) {
-                                      return std::find(block.successors.begin(),
-                                                       block.successors.end(),
-                                                       target) != block.successors.end();
-                                  }) == 1) {
+                    sources[target.value].size() == 1) {
                     plan_edge(source, target, false, false, {}, true);
                 }
                 continue;
@@ -26254,15 +26287,10 @@ private:
             }
             bool has_predecessor = false;
             bool every_predecessor_planned = true;
-            for (const auto& source : function.blocks) {
-                if (std::find(source.successors.begin(),
-                              source.successors.end(), entry.successor) ==
-                    source.successors.end()) {
-                    continue;
-                }
+            for (const auto source : sources[entry.successor.value]) {
                 has_predecessor = true;
                 const auto planned = edge_delay_entries_.find(
-                    edge_key(source.id, entry.successor));
+                    edge_key(source, entry.successor));
                 if (planned == edge_delay_entries_.end() ||
                     planned->second.successor != entry.successor ||
                     planned->second.instruction != entry.instruction ||
@@ -26381,6 +26409,9 @@ private:
     std::optional<StoredHome> stored_home_;
     std::unordered_set<std::uint32_t> emitted_patch_cells_;
     std::optional<ActiveSignature> active_signature_;
+    // Whether the function the emitter prepares or emits changes its stack
+    // pointer (has_dynamic_stack), which the checks of each call read.
+    bool dynamic_stack_{};
     std::uint32_t frame_size_{};
     // The stack the function being emitted uses.
     mir::StackUsage stack_usage_;
@@ -26484,6 +26515,13 @@ private:
     std::unordered_set<std::uint32_t> forwarded_blocks_;
     // Blocks the emitted layout omits.
     std::unordered_set<std::uint32_t> skipped_layout_;
+    // Each block's place in the layout, by block, and the places the
+    // emitted layout keeps (index_layout).
+    std::vector<std::size_t> layout_positions_;
+    std::set<std::size_t> kept_layout_;
+    // Each virtual register's first home slot, by register
+    // (index_spill_homes).
+    std::vector<std::optional<std::size_t>> spill_homes_;
     // Delay-slot instructions taken from the block that falls into a branch.
     struct CrossBlockDelay {
         machine::BlockId source;
@@ -27418,10 +27456,8 @@ void AssemblyEmitter::emit_phi_edge_copies(
     const machine::Function& function, machine::BlockId predecessor,
     machine::BlockId successor, std::string_view jump,
     std::string_view jump_opcode) {
-    const auto found = std::find_if(
-        function.blocks.begin(), function.blocks.end(),
-        [&](const machine::Block& block) { return block.id == successor; });
-    if (found == function.blocks.end()) return;
+    const auto* found = find_block(function, successor);
+    if (!found) return;
     struct Copy {
         machine::Register source;
         machine::Register target;
@@ -28856,12 +28892,8 @@ void AssemblyEmitter::emit_successor_delay_branch(
     const auto planned =
         edge_delay_entries_.find(edge_key(predecessor, successor));
     if (planned != edge_delay_entries_.end()) {
-        const auto block = std::find_if(
-            function.blocks.begin(), function.blocks.end(),
-            [&](const machine::Block& candidate) {
-                return candidate.id == planned->second.successor;
-            });
-        if (block != function.blocks.end() &&
+        const auto* block = find_block(function, planned->second.successor);
+        if (block &&
             planned->second.instruction < block->instructions.size()) {
             instruction("b", planned->second.resume_label);
             const auto& candidate =
@@ -29036,12 +29068,8 @@ void AssemblyEmitter::emit_terminator(
             ? edge_delay_entries_.find(edge_key(predecessor, *taken_edge))
             : edge_delay_entries_.end();
         if (planned != edge_delay_entries_.end()) {
-            const auto successor = std::find_if(
-                function.blocks.begin(), function.blocks.end(),
-                [&](const machine::Block& block) {
-                    return block.id == planned->second.successor;
-                });
-            if (successor != function.blocks.end() &&
+            const auto* successor = find_block(function, planned->second.successor);
+            if (successor &&
                 planned->second.instruction <
                     successor->instructions.size()) {
                 taken_delay = &planned->second;
@@ -29457,12 +29485,8 @@ void AssemblyEmitter::emit_terminator(
             const auto* successor =
                 std::get_if<machine::BlockOperand>(&value.operands[index]);
             if (!successor) continue;
-            const auto found = std::find_if(
-                function.blocks.begin(), function.blocks.end(),
-                [&](const machine::Block& block) {
-                    return block.id == successor->target;
-                });
-            if (found != function.blocks.end() &&
+            const auto* found = find_block(function, successor->target);
+            if (found &&
                 std::any_of(found->instructions.begin(),
                             found->instructions.end(),
                             [](const machine::Instruction& instruction) {
@@ -29493,6 +29517,7 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
     frame_active_ = true;
     label_parts_.clear();
     emitting_cold_ = false;
+    dynamic_stack_ = has_dynamic_stack(function);
     active_signature_ = classify_entity(entity, function.location, {}, true);
     if (!active_signature_) return;
     anchor_ = {};
@@ -29509,6 +29534,8 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
     short_loop_branch_.reset();
     pending_hazards_.clear();
     call_return_countdown_ = 0;
+    index_layout(function);
+    index_spill_homes(function);
     split_conditional_moves(function);
     formed_definitions_.clear();
     for (const auto& block : function.blocks) {
@@ -29823,6 +29850,7 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
     // their neighbors' plans; replan until the skipped blocks are exactly
     // the forwarded ones, or else keep every block in the layout.
     skipped_layout_.clear();
+    index_layout(function);
     lead_branch_targets(function);
     compute_physical_liveness(function);
     // Jump targets that the skipped blocks leave without a fallthrough
@@ -29843,6 +29871,7 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
             }
             if (round >= 3) skipped_layout_.clear();
             else skipped_layout_ = forwarded_blocks_;
+            index_layout(function);
         }
         if (placement >= 2 || !place_jump_targets(function)) break;
     }
@@ -29928,10 +29957,8 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
     };
 
     for (const auto block_id : function.layout) {
-        const auto found = std::find_if(
-            function.blocks.begin(), function.blocks.end(),
-            [&](const machine::Block& block) { return block.id == block_id; });
-        if (found == function.blocks.end() || !found->reachable ||
+        const auto* found = find_block(function, block_id);
+        if (!found || !found->reachable ||
             elided_returns_.contains(found->id.value) ||
             forwarded_blocks_.contains(found->id.value) ||
             skipped_layout_.contains(found->id.value)) {
@@ -30199,11 +30226,7 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
                     delay = &moved_delay;
                 } else if (taken != cross_block_delays_.end() &&
                            index + 1 == found->instructions.size()) {
-                    const auto source = std::find_if(
-                        function.blocks.begin(), function.blocks.end(),
-                        [&](const machine::Block& block) {
-                            return block.id == taken->second.source;
-                        });
+                    const auto* source = find_block(function, taken->second.source);
                     moved_delay = moved_delay_instruction(
                         source->instructions[taken->second.instruction],
                         taken->second.displacement);
@@ -30275,10 +30298,8 @@ void AssemblyEmitter::describe_homes(const machine::Function& function) {
             debug_->slot_home(index, slot.name, base, *slot.frame_offset);
         }
     }
-    const auto entry = std::find_if(
-        function.blocks.begin(), function.blocks.end(),
-        [&](const machine::Block& block) { return block.id == function.entry; });
-    if (entry == function.blocks.end()) return;
+    const auto* entry = find_block(function, function.entry);
+    if (!entry) return;
     for (const auto& instruction : entry->instructions) {
         if (instruction.kind != machine::InstructionKind::Target ||
             (instruction.opcode != Opcode::Parameter &&
