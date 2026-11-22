@@ -559,17 +559,22 @@ keeps its order with the other such operations and with loads.
 
 From `-O1` (`-fspill-to-registers`), a value that gets no register of its
 own bank lives in a free register of the other bank instead of a frame
-slot when moving it there and back costs fewer cycles of the `-mtune` CPU,
-counting the NOP of a transfer that the CPU does not interlock, than
-reloading and storing the slot: an `f32` or an integer of up to 32 bits
-through `mtc1` and `mfc1`, and an `f64` or a 64-bit integer through
-`dmtc1` and `dmfc1` where both banks hold doublewords; an FR=0 `f64` keeps
-its slot. A load of a floating value into such a general register and a
-store from it use `lw`/`ld` and `sw`/`sd`. A register that a call changes
-is stored and reloaded around the call, and a preserved one is saved. An
-integer lives in a floating register only in a function that has floating
-values, so code without them never uses the FPU. Entry parameters keep
-their frame slots.
+slot when moving it there and back costs fewer cycles of the `-mtune` CPU
+than storing the slot and reloading it, a reload counting as the load and
+one cycle of load delay: an `f32` or an integer of up to 32 bits through
+`mtc1` and `mfc1`, and an `f64` or a 64-bit integer through `dmtc1` and
+`dmfc1` where both banks hold doublewords; an FR=0 `f64` keeps its slot.
+A transfer counts the NOP after it on a CPU that does not interlock
+transfers, so the R3000, the R4000, and other such CPUs keep the slot, as
+do `-Os` and `-Oz`, which count instructions. A load of a floating value
+into such a general register and a store from it use `lw`/`ld` and
+`sw`/`sd`. A register that a call changes is stored and reloaded around
+the call, and a preserved one is saved. A function whose callers keep
+across calls to it what its body leaves unchanged (`-fipa-ra`) takes only
+registers that it saves or changes anyway. Every other value keeps the
+register that it has with `-fno-spill-to-registers`. An integer lives in a
+floating register only in a function that has floating values, so code
+without them never uses the FPU. Entry parameters keep their frame slots.
 
 Code with 64-bit addresses (`n64`, and `x64` on `mips64` triples) produces
 ELF64 objects that assume a 64-bit FPU; the other ABIs produce ELF32, even on

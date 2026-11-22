@@ -94,7 +94,7 @@ global u32 home_words[64];
 [[noinline, runtime_only, weak]] global f32 nudge(in f32 value) { return value + 1.0f32; }
 
 // Sixteen invariants live across the call in each row, more than the
-// preserved floating registers hold, and each is read twice per row.
+// preserved floating registers hold, and each is read three times per row.
 [[noinline, runtime_only]] global f32 across_calls(in i32 rows) {
     f32 a0 = home_samples[40];
     f32 a1 = home_samples[41];
@@ -119,6 +119,8 @@ global u32 home_words[64];
         total += (a8 * a9 + a10 * a11) + (a12 * a13 + a14 * a15);
         total += (a0 * a15 + a1 * a14) + (a2 * a13 + a3 * a12);
         total += (a4 * a11 + a5 * a10) + (a6 * a9 + a7 * a8);
+        total += (a0 * a8 + a1 * a9) + (a2 * a10 + a3 * a11);
+        total += (a4 * a12 + a5 * a13) + (a6 * a14 + a7 * a15);
     }
     return total;
 }
@@ -260,6 +262,46 @@ global u32 home_words[64];
              a16 ^ a17 ^ a18 ^ a19) ^ sum) + (bias != 0.0f32 ? 5u32 : 0u32);
 }
 
+// Only direct calls reach private_rows, so a call to it keeps every
+// register that its body leaves unchanged (-fipa-ra): its factors take
+// home registers only among those it saves or changes anyway, and the
+// words of keeps_words stay where they would without home registers.
+[[noinline, runtime_only]] f32 private_rows(in i32 rows) {
+    f32 k0 = home_factors[3];
+    f32 k1 = home_factors[4];
+    f32 k2 = home_factors[5];
+    f32 total = 0.0f32;
+    for (i32 r = 0; r < rows; ++r) {
+        i32 at = r * 16;
+        f32 d0 = home_samples[at] - home_samples[at + 1];
+        f32 d1 = home_samples[at + 2] - home_samples[at + 3];
+        f32 d2 = home_samples[at + 4] - home_samples[at + 5];
+        f32 d3 = home_samples[at + 6] - home_samples[at + 7];
+        f32 d4 = home_samples[at + 8] - home_samples[at + 9];
+        f32 d5 = home_samples[at + 10] - home_samples[at + 11];
+        f32 d6 = home_samples[at + 12] - home_samples[at + 13];
+        f32 d7 = home_samples[at + 14] - home_samples[at + 15];
+        f32 term = 0.0f32;
+        if (k0 != 0.0f32) term += k0 * ((d0 * d1 + d2 * d3) + d4 * d5);
+        if (k1 != 0.0f32) term += k1 * ((d2 * d5 + d0 * d7) + d1 * d6);
+        if (k2 != 0.0f32) term += k2 * ((d4 * d7 + d3 * d6) + d0 * d2);
+        total += term;
+    }
+    return total;
+}
+
+[[noinline, runtime_only]] global f32 keeps_words(in i32 rows) {
+    u32 w0 = home_words[20];
+    u32 w1 = home_words[21];
+    u32 w2 = home_words[22];
+    u32 w3 = home_words[23];
+    u32 w4 = home_words[24];
+    u32 w5 = home_words[25];
+    f32 total = private_rows(rows);
+    u32 mix = ((w0 + w1 * 3u32) ^ (w2 + w3 * 5u32)) + (w4 ^ w5);
+    return total + (f32)(i32)(mix & 1023u32);
+}
+
 [[noinline, runtime_only]] global u32 test_entry() {
     for (i32 i = 0; i < 128; ++i) {
         home_samples[i] = (f32)((i * 7 + 3) % 11) - 5.0f32;
@@ -282,10 +324,11 @@ global u32 home_words[64];
     if (scaled_rows(6) != -495.0f32) ++errors;
     if (last_row(6) != 451.0f32) ++errors;
     if (carried(6) != 735.0f32) ++errors;
-    if (across_calls(5) != -295.0f32) ++errors;
+    if (across_calls(5) != -180.0f32) ++errors;
     if (wide_rows(7) != -1173.0) ++errors;
     if (wide_many(5) != -123.0) ++errors;
     if (word_mix(9u32) != 0xbbc7670bu32) ++errors;
+    if (keeps_words(6) != -93.0f32) ++errors;
     return errors;
 }
 

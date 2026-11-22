@@ -7,14 +7,16 @@
 #   GPRs with MTC1 and loads none from the frame, which it does with
 #   -fno-spill-to-registers; across_calls keeps invariants in preserved
 #   GPRs and in volatile ones that it reloads after its call; word_mix
-#   keeps integers in FPRs; and wide_rows keeps its FR=0 doubles in frame
-#   homes;
+#   keeps integers in FPRs; wide_rows keeps its FR=0 doubles in frame
+#   homes; private_rows, whose callers keep what its body leaves unchanged,
+#   keeps a factor in a GPR that it saves; and every function has the
+#   colors that it has with -fno-spill-to-registers, apart from the values
+#   in home registers;
 # - under n64 on MIPS64, whose FPRs and GPRs both hold doublewords,
 #   wide_many moves its doubles from GPRs with DMTC1;
-# - on the R4000, which does not interlock transfers, the instruction after
-#   a transfer does not read the register it writes;
-# - on the R3000, where a transfer and its NOP cost what a reload does,
-#   scaled_rows reloads its factors from the frame.
+# - on the R4000 and the R3000, which do not interlock transfers, a
+#   transfer and its NOP cost what a reload does, and scaled_rows reloads
+#   its factors from the frame.
 
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
@@ -72,10 +74,36 @@ if(NOT body MATCHES "${frame_reload}" OR body MATCHES "\n\td?mtc1\t[$][a-y]")
     message(FATAL_ERROR "o32 wide_rows moves an FR=0 double through GPRs\n${body}")
 endif()
 
+function_body(o32 __cross_group_private_rows body)
+if(NOT body MATCHES "\n\tmtc1\t[$](s[0-7]|fp),[$]f[024]\n")
+    message(FATAL_ERROR "o32 private_rows keeps no factor in a preserved GPR\n${body}")
+endif()
+
 compile(o32-frame -mprofile=vr4300-o32 -fno-spill-to-registers)
 function_body(o32-frame scaled_rows body)
 if(NOT body MATCHES "${frame_reload}" OR body MATCHES "${gpr_transfer}")
     message(FATAL_ERROR "-fno-spill-to-registers scaled_rows has no frame homes\n${body}")
+endif()
+
+# The values and colors that the allocation dump lists, home registers
+# left out.
+function(colors name result)
+    execute_process(
+        COMMAND "${CC}" -S -O2 -fno-eval-calls ${ARGN} --print-machine-after=allocate-registers
+                "${SOURCE}" -o "${OUTPUT}.${name}.s"
+        RESULT_VARIABLE status OUTPUT_VARIABLE stdout ERROR_VARIABLE dump)
+    if(NOT status EQUAL 0)
+        message(FATAL_ERROR "${name} compilation failed\n${stdout}\n${dump}")
+    endif()
+    string(REGEX MATCHALL "\n(function [^\n]+|  %[0-9]+:[a-z0-9]+ (integer|floating|memory)[^\n]*)"
+           lines "${dump}")
+    string(REGEX REPLACE " home [$][a-z0-9]+" "" lines "${lines}")
+    set(${result} "${lines}" PARENT_SCOPE)
+endfunction()
+colors(o32-colors homes -mprofile=vr4300-o32)
+colors(o32-frame-colors frames -mprofile=vr4300-o32 -fno-spill-to-registers)
+if(NOT homes STREQUAL frames)
+    message(FATAL_ERROR "o32 home registers change colors")
 endif()
 
 # n64 code names GPRs by number.
@@ -87,31 +115,10 @@ if(body MATCHES "${frame_reload}" OR
 endif()
 
 compile(r4000 -target mips-unknown-elf -mabi=o32 -march=r4000)
-file(READ "${OUTPUT}.r4000.s" assembly)
-string(REGEX MATCHALL "\n\tmtc1\t[$][a-y][a-z0-9]*,[$]f[0-9]+\n\t[^\n]*" transfers "${assembly}")
-if(NOT transfers)
-    message(FATAL_ERROR "r4000 moves no value from a GPR home\n${assembly}")
-endif()
-foreach(transfer IN LISTS transfers)
-    string(REGEX MATCH "mtc1\t[$][a-z0-9]+,[$]f([0-9]+)\n" ignored "${transfer}")
-    set(written "${CMAKE_MATCH_1}")
-    string(REGEX REPLACE "^\n\t[^\n]*" "" next "${transfer}")
-    if(next MATCHES "[$]f${written}([^0-9]|$)")
-        message(FATAL_ERROR "r4000 names $f${written} right after its transfer\n${transfer}")
-    endif()
-endforeach()
-string(REGEX MATCHALL "\n\tmfc1\t[$][a-z0-9]+,[$]f[0-9]+\n\t[^\n]*" transfers "${assembly}")
-foreach(transfer IN LISTS transfers)
-    string(REGEX MATCH "mfc1\t[$]([a-z0-9]+)," ignored "${transfer}")
-    set(written "${CMAKE_MATCH_1}")
-    string(REGEX REPLACE "^\n\t[^\n]*" "" next "${transfer}")
-    if(next MATCHES "[$]${written}([^a-z0-9]|$)")
-        message(FATAL_ERROR "r4000 names $${written} right after its transfer\n${transfer}")
-    endif()
-endforeach()
-
 compile(r3000 -mprofile=r3000-o32)
-function_body(r3000 scaled_rows body)
-if(NOT body MATCHES "${frame_reload}")
-    message(FATAL_ERROR "r3000 scaled_rows keeps its factors out of the frame\n${body}")
-endif()
+foreach(cpu r4000 r3000)
+    function_body(${cpu} scaled_rows body)
+    if(NOT body MATCHES "${frame_reload}" OR body MATCHES "${gpr_transfer}")
+        message(FATAL_ERROR "${cpu} scaled_rows keeps its factors out of the frame\n${body}")
+    endif()
+endforeach()

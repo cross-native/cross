@@ -4812,10 +4812,12 @@ private:
         return file;
     }
 
-    // What a move between the banks costs in place of a frame access, in
-    // the cycles of frame_cycles: its issue cycles, and in place of a
-    // reload also the cycles its reader then waits for the result, a NOP
-    // where the CPU does not interlock transfers. A size goal counts the
+    // What a move between the banks costs in place of a frame access: its
+    // issue cycles, and in place of a reload also the cycles its reader then
+    // waits for the result, a NOP where the CPU does not interlock
+    // transfers. A reload itself costs what the colorings charge a frame
+    // access, the access and its reader's load delay (frame_access_cycles),
+    // and a store its issue cycles (store_cycles). A size goal counts the
     // instruction.
     std::uint16_t transfer_cycles(Instruction move, bool reload) const {
         if (options_.optimize_for == OptimizationGoal::Size ||
@@ -4830,19 +4832,13 @@ private:
         return static_cast<std::uint16_t>(issue + wait);
     }
 
-    // The same for the frame access itself: a load's issue cycles and the
-    // cycles its reader waits, which include the load delay of a CPU
-    // without load interlocks, and a store's issue cycles.
-    std::uint16_t frame_cycles(Instruction access, bool reload) const {
+    std::uint16_t store_cycles(Instruction store) const {
         if (options_.optimize_for == OptimizationGoal::Size ||
             options_.optimize_for == OptimizationGoal::MinimumSize) {
             return 1;
         }
-        const auto& cost = subtarget_.instruction_cost(access);
-        const unsigned issue = std::max(1U, static_cast<unsigned>(cost.issue));
-        if (!reload) return static_cast<std::uint16_t>(issue);
         return static_cast<std::uint16_t>(
-            issue + std::max(1U, static_cast<unsigned>(cost.latency)) - 1U);
+            std::max(1U, static_cast<unsigned>(subtarget_.instruction_cost(store).issue)));
     }
 
     // Odd FPRs take values where the FPU register model names odd single
@@ -6806,7 +6802,9 @@ private:
             // function with registry forms keep theirs. A value that a call
             // or return reads or writes avoids the registers its ABI pieces
             // travel in, which that boundary moves without reading the home
-            // first.
+            // first. A function whose callers read its exact clobbers takes
+            // only registers it preserves or changes anyway, so that its
+            // home registers change nothing more for its callers.
             const bool registry_forms = std::any_of(
                 function.blocks.begin(), function.blocks.end(), [](const machine::Block& block) {
                     return std::any_of(block.instructions.begin(), block.instructions.end(),
@@ -6875,17 +6873,20 @@ private:
                     const bool floating = function.virtual_register_classes[id] ==
                         machine::VirtualRegisterClass::Floating;
                     const bool wide = function.virtual_registers[id].bits > 32;
-                    const auto load = floating ? (wide ? Instruction::Ldc1 : Instruction::Lwc1)
-                                               : (wide ? Instruction::Ld : Instruction::Lw);
                     const auto store = floating ? (wide ? Instruction::Sdc1 : Instruction::Swc1)
                                                 : (wide ? Instruction::Sd : Instruction::Sw);
-                    return reads[id] * frame_cycles(load, true) + writes[id] * frame_cycles(store, false);
+                    return reads[id] * access_cycles + writes[id] * store_cycles(store);
                 };
+                const bool exact_clobbers = private_clobbers(entity);
+                const auto changed_anyway = exact_clobbers
+                    ? clobbered_registers(function, false) : std::unordered_set<std::uint32_t>{};
                 homes.register_cost = [&](std::uint32_t id, native::RegisterCandidate home,
                                           const native::RegisterTransfer& transfer)
                     -> std::optional<std::uint64_t> {
                     if (std::find(boundary[id].begin(), boundary[id].end(), home.first) !=
-                        boundary[id].end()) {
+                            boundary[id].end() ||
+                        (exact_clobbers && !preserved({home.first}) &&
+                         !changed_anyway.contains(home.first))) {
                         return std::nullopt;
                     }
                     // A split reloads the home register from its cell, which
@@ -6894,10 +6895,9 @@ private:
                     const bool wide = function.virtual_registers[id].bits > 32;
                     const auto [reloads, stores] = split_accesses(id, home);
                     auto cost = reads[id] * transfer.reload_cycles + writes[id] * transfer.store_cycles +
-                        reloads * frame_cycles(fpr_home ? (wide ? Instruction::Ldc1 : Instruction::Lwc1)
-                                                        : (wide ? Instruction::Ld : Instruction::Lw), true) +
-                        stores * frame_cycles(fpr_home ? (wide ? Instruction::Sdc1 : Instruction::Swc1)
-                                                       : (wide ? Instruction::Sd : Instruction::Sw), false);
+                        reloads * access_cycles +
+                        stores * store_cycles(fpr_home ? (wide ? Instruction::Sdc1 : Instruction::Swc1)
+                                                       : (wide ? Instruction::Sd : Instruction::Sw));
                     const machine::PhysicalRegisterId physical{home.first};
                     if (costs_save(physical) &&
                         !saves_held.contains(save_register_identity(physical).value)) {
@@ -13296,18 +13296,22 @@ private:
     // incoming value on each edge), and for each value that calls split, a
     // store in each block and a load after each call that does not keep it
     // in its home.
+    //
+    // Colorings are compared as without home registers: a value with one
+    // counts as uncolored, and the splits and stores of its home register
+    // count nothing, so home registers, which replace frame homes only where
+    // that costs less (native::color_home_registers), never change which
+    // coloring or schedule wins.
     std::uint64_t frame_accesses(
         const machine::Function& function,
         const std::vector<std::uint64_t>& weights) const {
         const auto layout = own_interface_layout(function);
-        // A home register moves its value instead (weighted_moves).
         const auto uncolored = [&](const machine::Register& value) {
             return value.kind == machine::RegisterKind::Virtual &&
                 value.id < function.virtual_register_assignments.size() &&
                 function.virtual_register_classes[value.id] !=
                     machine::VirtualRegisterClass::Memory &&
-                !function.virtual_register_assignments[value.id] &&
-                !machine::home_register(function, value.id);
+                !function.virtual_register_assignments[value.id];
         };
         std::uint64_t accesses{};
         const auto stored = stored_homes(function);
@@ -13320,7 +13324,10 @@ private:
             for (std::size_t index = 0; index < block.instructions.size();
                  ++index) {
                 const auto& instruction = block.instructions[index];
-                if (home_store_value(function, instruction)) accesses += weight;
+                if (const auto stored_value = home_store_value(function, instruction)) {
+                    if (machine::home_register(function, *stored_value)) continue;
+                    accesses += weight;
+                }
                 if (decode_opcode(instruction.opcode) != Opcode::Phi) {
                     for (const auto* list :
                          {&instruction.defs, &instruction.uses}) {
@@ -13335,6 +13342,7 @@ private:
                     if (!instruction.live_across_call.empty()) {
                         const auto kept = kept_in_home(function, block, index);
                         for (const auto value : instruction.live_across_call) {
+                            if (machine::home_register(function, value.id)) continue;
                             accesses += weight *
                                 ((split.insert(value.id).second ? 1U : 0U) +
                                  (kept.contains(value.id) ? 0U : 1U));
@@ -13361,11 +13369,9 @@ private:
     }
 
     // The moves between registers that an allocation's register copies and
-    // PHIs whose incoming values have other colors cost, and those between
-    // a home register and the value's own bank, each weighted by `weights`
-    // of the block where it runs, by default how often it runs. A value
-    // without a color or a home register moves through its frame home
-    // (frame_accesses).
+    // PHIs whose incoming values have other colors cost, each weighted by
+    // `weights` of the block where it runs, by default how often it runs.
+    // A value without a color moves through its home (frame_accesses).
     static std::uint64_t weighted_moves(
         const machine::Function& function,
         const std::vector<std::uint64_t>& weights) {
@@ -13385,10 +13391,6 @@ private:
             const auto target = color(to);
             return source && target && *source != *target;
         };
-        const auto homed = [&](const machine::Register& value) -> std::uint64_t {
-            return value.kind == machine::RegisterKind::Virtual &&
-                machine::home_register(function, value.id) ? 1U : 0U;
-        };
         std::uint64_t moves{};
         for (const auto& block : function.blocks) {
             for (const auto& instruction : block.instructions) {
@@ -13400,23 +13402,14 @@ private:
                             &instruction.operands[index]);
                         const auto* value = std::get_if<machine::RegisterOperand>(
                             &instruction.operands[index + 1]);
-                        if (!from || !value || from->target.value >= weights.size()) continue;
-                        if (moves_between(value->value, instruction.defs.front())) {
+                        if (from && value &&
+                            moves_between(value->value,
+                                          instruction.defs.front()) &&
+                            from->target.value < weights.size()) {
                             moves += weights[from->target.value];
                         }
-                        if (!same_home_register(function, value->value, instruction.defs.front())) {
-                            moves += weights[from->target.value] *
-                                (homed(value->value) + homed(instruction.defs.front()));
-                        }
                     }
-                    continue;
-                }
-                if (block.id.value < weights.size()) {
-                    for (const auto* list : {&instruction.defs, &instruction.uses}) {
-                        for (const auto& value : *list) moves += weights[block.id.value] * homed(value);
-                    }
-                }
-                if (instruction.kind == machine::InstructionKind::Copy &&
+                } else if (instruction.kind == machine::InstructionKind::Copy &&
                            instruction.defs.size() == 1 &&
                            instruction.uses.size() == 1 &&
                            moves_between(instruction.uses.front(),
@@ -13444,6 +13437,42 @@ private:
         return weighted_moves(function, block_weights(function));
     }
 
+    // The registers an allocation saves, less those that only home
+    // registers use, as frame_accesses compares colorings: without home
+    // registers. The others hold colors, are written by instructions, or
+    // keep the Release 6 condition.
+    std::size_t coloring_saves(const machine::Function& function) const {
+        std::unordered_set<std::uint32_t> colors, homes;
+        for (std::uint32_t id = 0; id < function.virtual_register_assignments.size(); ++id) {
+            if (const auto color = function.virtual_register_assignments[id]) {
+                colors.insert(save_register_identity(*color).value);
+                if (color->value >= fpr_physical_base &&
+                    occupies_fpr_pair(subtarget_, function.virtual_registers[id].bits) &&
+                    !subtarget_.has_feature(Feature::Mips2)) {
+                    colors.insert(color->value + 1U);
+                }
+            } else if (const auto home = machine::home_register(function, id)) {
+                homes.insert(save_register_identity(*home).value);
+            }
+        }
+        if (homes.empty()) return function.callee_saved_registers.size();
+        machine::for_each_instruction(function, [&](const machine::Instruction& value) {
+            for (const auto& clobber : value.clobbers) {
+                if (clobber.kind == machine::RegisterKind::Physical) {
+                    colors.insert(save_register_identity({clobber.id}).value);
+                }
+            }
+        });
+        if (writes_release6_condition(subtarget_, function)) {
+            colors.insert(save_register_identity(release6_condition_register(subtarget_)).value);
+        }
+        return static_cast<std::size_t>(std::count_if(
+            function.callee_saved_registers.begin(), function.callee_saved_registers.end(),
+            [&](machine::PhysicalRegisterId saved) {
+                return !homes.contains(saved.value) || colors.contains(saved.value);
+            }));
+    }
+
     // Allocates the scheduled function, and when loop constants were also
     // hoisted into the headroom, the function hoisted below it, scheduled
     // the same way, keeping the headroom when the frame accesses, moves,
@@ -13469,14 +13498,13 @@ private:
         };
         const auto cost = [&](const machine::Function& value) {
             return preserved_register_cycles * allocation_unit() *
-                       value.callee_saved_registers.size() +
+                       coloring_saves(value) +
                    weighted_moves(value, allocation_weights(value)) +
                    frame_access_cycles * accesses(value);
         };
         const bool keep = size
             ? accesses(hoisted) <= accesses(function) &&
-                  hoisted.callee_saved_registers.size() <=
-                      function.callee_saved_registers.size() &&
+                  coloring_saves(hoisted) <= coloring_saves(function) &&
                   weighted_moves(hoisted) <= weighted_moves(function)
             : cost(hoisted) < cost(function) + headroom_gain_;
         if (keep) function = std::move(hoisted);
@@ -13516,9 +13544,8 @@ private:
         // or move, and no further preserved register beyond what the cycles
         // saved by orders that load before a store repay, weighted by how
         // often their blocks run.
-        const auto saves = [](const machine::Function& value) {
-            return preserved_register_cycles *
-                value.callee_saved_registers.size();
+        const auto saves = [&](const machine::Function& value) {
+            return preserved_register_cycles * coloring_saves(value);
         };
         const auto costs_more = [&](const machine::Function& value,
                                     std::uint64_t repaid) {
@@ -16397,13 +16424,35 @@ private:
                                                phi_instruction) || changed;
     }
 
+    // Whether the callers of a function read its exact clobbers
+    // (record_private_clobbers).
+    bool private_clobbers(const hir::Function& entity) const {
+        return options_.ipa_ra && options_.private_abi && summarized(entity) &&
+            subtarget_.has_feature(Feature::Mips3);
+    }
+
     void record_private_clobbers(const machine::Function& function) {
         const auto& entity = hir_.function(function.source);
-        if (!options_.ipa_ra || !options_.private_abi || !summarized(entity) ||
-            !subtarget_.has_feature(Feature::Mips3)) {
-            return;
-        }
+        if (!private_clobbers(entity)) return;
+        const auto clobbered = clobbered_registers(function, true);
+        std::vector<machine::PhysicalRegisterId> summary;
+        summary.reserve(clobbered.size());
+        for (const auto id : clobbered) summary.push_back({id});
+        std::sort(summary.begin(), summary.end(),
+                  [](machine::PhysicalRegisterId left,
+                     machine::PhysicalRegisterId right) {
+                      return left.value < right.value;
+                  });
+        private_clobbers_.insert_or_assign(entity.id.value,
+                                            std::move(summary));
+        record_private_kept_bits(function);
+    }
 
+    // The registers that a function changes for its callers, with or
+    // without its home registers.
+    std::unordered_set<std::uint32_t> clobbered_registers(
+        const machine::Function& function, bool homes) const {
+        const auto& entity = hir_.function(function.source);
         // With paired FPRs a frame saves an even FPR as a doubleword,
         // which keeps its odd partner too.
         std::unordered_set<std::uint32_t> preserved;
@@ -16439,7 +16488,7 @@ private:
              function.virtual_register_assignments) {
             if (assignment) append(*assignment);
         }
-        for (std::uint32_t id = 0; id < function.virtual_register_homes.size(); ++id) {
+        for (std::uint32_t id = 0; homes && id < function.virtual_register_homes.size(); ++id) {
             if (const auto home = machine::home_register(function, id)) append(*home);
         }
         for (const auto& block : function.blocks) {
@@ -16482,17 +16531,11 @@ private:
                 }
             }
         }
+        return clobbered;
+    }
 
-        std::vector<machine::PhysicalRegisterId> summary;
-        summary.reserve(clobbered.size());
-        for (const auto id : clobbered) summary.push_back({id});
-        std::sort(summary.begin(), summary.end(),
-                  [](machine::PhysicalRegisterId left,
-                     machine::PhysicalRegisterId right) {
-                      return left.value < right.value;
-                  });
-        private_clobbers_.insert_or_assign(entity.id.value,
-                                            std::move(summary));
+    void record_private_kept_bits(const machine::Function& function) {
+        const auto& entity = hir_.function(function.source);
 
         // A planned function keeps the GPRs outside its summary only as far
         // as its callees do (an o32 callee keeps their low words), the ones
