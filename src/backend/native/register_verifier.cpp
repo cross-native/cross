@@ -115,6 +115,15 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
         return std::nullopt;
     };
     const auto live = verification_liveness(function, function.virtual_registers.size(), colored_id, is_phi);
+    // Each value's first home slot, and the bits of its widest live home.
+    std::vector<std::optional<std::size_t>> first_home(function.virtual_registers.size());
+    std::vector<std::uint64_t> home_bits(function.virtual_registers.size());
+    for (std::size_t slot = 0; slot < function.stack_slots.size(); ++slot) {
+        const auto& home = function.stack_slots[slot];
+        if (!home.spill_for || home.spill_for->value >= first_home.size()) continue;
+        if (!first_home[home.spill_for->value]) first_home[home.spill_for->value] = slot;
+        if (!home.elided) home_bits[home.spill_for->value] = std::max<std::uint64_t>(home_bits[home.spill_for->value], home.size * 8U);
+    }
     machine::Function physical_function;
     for (const auto& source : function.blocks) {
         machine::Block block; block.id = source.id; block.successors = source.successors;
@@ -180,9 +189,7 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
                         const auto color = assigned(reg);
                         const bool has_assignment = reg.id < function.virtual_register_assignments.size() && function.virtual_register_assignments[reg.id];
                         const bool homed_value = (policy.implicit_spills || is_phi(instruction)) &&
-                            std::any_of(function.stack_slots.begin(), function.stack_slots.end(), [&](const auto& slot) {
-                                return !slot.elided && slot.spill_for == machine::VirtualRegisterId{reg.id} && slot.size * 8U >= reg.mode.bits;
-                            });
+                            reg.id < home_bits.size() && home_bits[reg.id] != 0 && home_bits[reg.id] >= reg.mode.bits;
                         const bool formed = machine::rematerialized(function, reg.id);
                         if (!has_assignment && (homed_value || (policy.implicit_spills && (formed || (policy.registerless && policy.registerless(reg)))))) continue;
                         if (!color || !file.available(*color)) {
@@ -240,8 +247,9 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
                                       instruction.live_across_call.end(), reg) == instruction.live_across_call.end()) {
                             fail(instruction.location, "call-clobbered live value is not split");
                         } else if (!preservation.preserves(*color, reg.mode.bits)) {
-                            const auto owner = std::find_if(function.stack_slots.begin(), function.stack_slots.end(),
-                                [&](const auto& slot) { return slot.spill_for == machine::VirtualRegisterId{static_cast<std::uint32_t>(id)}; });
+                            const auto owner = first_home[id]
+                                ? function.stack_slots.begin() + static_cast<std::ptrdiff_t>(*first_home[id])
+                                : function.stack_slots.end();
                             if (policy.implicit_spills) {
                                 // A value formed again after the call needs no home.
                                 if (!machine::rematerialized(function, static_cast<std::uint32_t>(id)) &&

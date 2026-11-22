@@ -527,6 +527,14 @@ bool crossjump_allocated_tails(machine::Function& function,
     // match another predecessor, and retain dense block identities.
     for (;;) {
         bool merged = false;
+        // Only blocks with the same successors share a tail: the blocks of
+        // each successor list, in order.
+        std::map<std::vector<std::uint32_t>, std::vector<std::size_t>> peers;
+        for (std::size_t b = 0; b < function.blocks.size(); ++b) {
+            std::vector<std::uint32_t> key;
+            for (const auto successor : function.blocks[b].successors) key.push_back(successor.value);
+            peers[std::move(key)].push_back(b);
+        }
         for (std::size_t a = 0; a < function.blocks.size() && !merged; ++a) {
             const auto& left = function.blocks[a];
             if (!left.reachable || left.instructions.empty()) continue;
@@ -534,10 +542,13 @@ bool crossjump_allocated_tails(machine::Function& function,
             if (kind != machine::InstructionKind::Branch &&
                 kind != machine::InstructionKind::ConditionalBranch &&
                 kind != machine::InstructionKind::Return) continue;
-            for (std::size_t b = a + 1; b < function.blocks.size(); ++b) {
+            std::vector<std::uint32_t> key;
+            for (const auto successor : left.successors) key.push_back(successor.value);
+            const auto& group = peers.at(key);
+            for (auto peer = std::upper_bound(group.begin(), group.end(), a); peer != group.end(); ++peer) {
+                const auto b = *peer;
                 const auto& right = function.blocks[b];
                 if (!right.reachable || right.instructions.empty() ||
-                    left.successors != right.successors ||
                     std::find(left.successors.begin(), left.successors.end(), right.id) != left.successors.end() ||
                     std::find(right.successors.begin(), right.successors.end(), left.id) != right.successors.end()) continue;
                 // One shared outgoing edge must perform the same PHI copies
