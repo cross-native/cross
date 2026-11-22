@@ -2153,6 +2153,30 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/target/mips/hazard_schedule.cmake")
     set_tests_properties(cross_mips_hazard_schedule_codegen PROPERTIES
         LABELS "check.codegen;arch.mips;backend.native;feature.optimization;feature.floating;feature.errata;profile.n64;profile.o32;isa.vr4300;endian.big;opt.O2")
+    # A pointer that steps past the byte it reads keeps one register: the
+    # scheduler places the step after the load through the old pointer.
+    # Results at -O2 and -O3, and the order at -O2.
+    foreach(phi_level O2 O3)
+        add_test(NAME cross_mips_phi_updates_runtime_${phi_level}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/phi_updates.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-phi-updates-${phi_level}
+                -DEXPECTED=P "-DCC_FLAGS=-${phi_level};-fno-eval-calls"
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_mips_phi_updates_runtime_${phi_level} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.optimization;feature.register_allocation;profile.o32;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${phi_level}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
+    add_test(NAME cross_mips_phi_updates_codegen
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/phi_updates.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-phi-updates/codegen
+                -P "${CMAKE_SOURCE_DIR}/test/target/mips/phi_updates.cmake")
+    set_tests_properties(cross_mips_phi_updates_codegen PROPERTIES
+        LABELS "check.codegen;arch.mips;backend.native;feature.optimization;feature.register_allocation;profile.o32;profile.n64;isa.vr4300;isa.r3000;endian.big;opt.O2")
     foreach(level O2 O3 Oz no-schedule)
         set(flags -${level})
         if(level STREQUAL no-schedule)

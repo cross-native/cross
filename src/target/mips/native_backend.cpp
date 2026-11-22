@@ -12086,8 +12086,8 @@ private:
         std::array<unsigned, 4> volatile_colors{};
         // The region's values that code after it reads.
         std::vector<std::uint32_t> read_after;
-        // The region's definitions that update a loop PHI, with the PHI.
-        std::unordered_map<std::uint32_t, std::uint32_t> phi_updates;
+        // The region's definitions that update a loop PHI, with each PHI.
+        std::unordered_multimap<std::uint32_t, std::uint32_t> phi_updates;
     };
 
     // How often a block runs relative to the function's entry: eight times
@@ -12164,8 +12164,9 @@ private:
         if (count < 2) return false;
 
         // Phi updates on a loop backedge are distinct SSA names. The
-        // relationship keeps scheduling from moving a destructive/coalesced
-        // update ahead of a use of the current iteration's phi value, also
+        // relationship keeps scheduling from placing a destructive/coalesced
+        // update ahead of a use of the current iteration's phi value that
+        // does not depend on it, wherever selection placed the two, also
         // when the update reaches its PHI through a later block (a latch).
         const auto& backedge_phi_sources = context.phi_updates;
 
@@ -12250,38 +12251,84 @@ private:
             }
         }
         const auto initial_remaining_uses = remaining_uses;
-        for (const auto& [update_value, phi_value] :
-             backedge_phi_sources) {
+        // Whether `to` depends on `from`, through the edges so far.
+        const auto reaches = [&](std::size_t from, std::size_t to) {
+            std::vector<bool> seen(count);
+            std::vector<std::size_t> pending{from};
+            seen[from] = true;
+            while (!pending.empty()) {
+                const auto node = pending.back();
+                pending.pop_back();
+                if (node == to) return true;
+                for (const auto successor : successors[node]) {
+                    if (!seen[successor]) {
+                        seen[successor] = true;
+                        pending.push_back(successor);
+                    }
+                }
+            }
+            return false;
+        };
+        // The region's updates in order, each with its PHIs by number, so
+        // that where reads and updates form a cycle the first updates keep
+        // their order.
+        std::vector<std::pair<std::size_t, std::uint32_t>> updates;
+        for (const auto& [update_value, phi_value] : backedge_phi_sources) {
             const auto update = definition.find(update_value);
-            if (update == definition.end()) continue;
-            for (std::size_t index = 0; index < update->second; ++index) {
-                const bool uses_phi = std::any_of(
-                    instructions[begin + index].uses.begin(),
-                    instructions[begin + index].uses.end(),
-                    [&](machine::Register use) {
-                        return use.kind == machine::RegisterKind::Virtual &&
-                               use.id == phi_value;
-                    });
+            if (update != definition.end()) {
+                updates.emplace_back(update->second, phi_value);
+            }
+        }
+        std::sort(updates.begin(), updates.end());
+        for (const auto& [update, phi_value] : updates) {
+            for (std::size_t index = 0; index < count; ++index) {
+                const bool uses_phi = index != update &&
+                    std::any_of(
+                        instructions[begin + index].uses.begin(),
+                        instructions[begin + index].uses.end(),
+                        [&](machine::Register use) {
+                            return use.kind == machine::RegisterKind::Virtual &&
+                                   use.id == phi_value;
+                        });
                 if (!uses_phi ||
                     std::find(successors[index].begin(),
-                              successors[index].end(), update->second) !=
-                        successors[index].end()) {
+                              successors[index].end(), update) !=
+                        successors[index].end() ||
+                    reaches(update, index)) {
                     continue;
                 }
-                successors[index].push_back(update->second);
-                ++indegree[update->second];
+                successors[index].push_back(update);
+                ++indegree[update];
             }
         }
 
+        // Heights from the last nodes of the dependence order back, as a
+        // use may now precede an update that selection placed before it.
+        std::vector<std::size_t> dependence_order;
+        dependence_order.reserve(count);
+        {
+            auto waiting = indegree;
+            for (std::size_t index = 0; index < count; ++index) {
+                if (waiting[index] == 0) dependence_order.push_back(index);
+            }
+            for (std::size_t at = 0; at < dependence_order.size(); ++at) {
+                for (const auto successor : successors[dependence_order[at]]) {
+                    if (--waiting[successor] == 0) {
+                        dependence_order.push_back(successor);
+                    }
+                }
+            }
+        }
         std::vector<unsigned> critical_height(count);
-        for (std::size_t index = count; index-- > 0;) {
+        for (auto node = dependence_order.rbegin();
+             node != dependence_order.rend(); ++node) {
             unsigned successor_height{};
-            for (const auto successor : successors[index]) {
+            for (const auto successor : successors[*node]) {
                 successor_height = std::max(
                     successor_height, critical_height[successor]);
             }
-            critical_height[index] =
-                estimated_latency(instructions[begin + index]) +
+            critical_height[*node] =
+                estimated_latency(instructions[begin + *node]) +
                 successor_height;
         }
 
@@ -13644,6 +13691,8 @@ private:
         std::unordered_map<std::uint32_t,
                            std::vector<std::pair<std::uint32_t, std::uint32_t>>>
             phi_entries;
+        // The component of each PHI's block, by the PHI's value.
+        std::unordered_map<std::uint32_t, std::uint32_t> phi_components;
         for (const auto& block : current_.blocks) {
             if (block.instructions.empty() ||
                 decode_opcode(block.instructions.front().opcode) != Opcode::Phi) {
@@ -13655,6 +13704,8 @@ private:
                     phi.defs.front().kind != machine::RegisterKind::Virtual) {
                     continue;
                 }
+                phi_components.emplace(phi.defs.front().id,
+                                       component[block.id.value]);
                 for (std::size_t operand = 0;
                      operand + 1 < phi.operands.size(); operand += 2) {
                     const auto* edge = std::get_if<machine::BlockOperand>(
@@ -13669,6 +13720,49 @@ private:
                 }
             }
         }
+        // The loop PHIs that each loop PHI feeds: those of its component
+        // that it enters, or that a value computed from it enters.
+        std::unordered_map<std::uint32_t, std::vector<std::uint32_t>> feeds;
+        for (const auto& block : current_.blocks) {
+            for (const auto& instruction : block.instructions) {
+                const bool phi = decode_opcode(instruction.opcode) == Opcode::Phi;
+                for (const auto& value : instruction.defs) {
+                    if (value.kind != machine::RegisterKind::Virtual) continue;
+                    const auto entered = phi_entries.find(value.id);
+                    if (entered == phi_entries.end()) continue;
+                    const auto feed = [&](std::uint32_t from) {
+                        const auto found = phi_components.find(from);
+                        if (found == phi_components.end()) return;
+                        for (const auto& [entry, target] : entered->second) {
+                            if (entry == found->second) feeds[from].push_back(target);
+                        }
+                    };
+                    if (phi) {
+                        feed(value.id);
+                        continue;
+                    }
+                    for (const auto& use : instruction.uses) {
+                        if (use.kind == machine::RegisterKind::Virtual) feed(use.id);
+                    }
+                }
+            }
+        }
+        // Whether a loop PHI feeds another, through any number of PHIs.
+        const auto feeds_back = [&](std::uint32_t from, std::uint32_t to) {
+            std::unordered_set<std::uint32_t> seen{from};
+            std::vector<std::uint32_t> pending{from};
+            while (!pending.empty()) {
+                const auto phi = pending.back();
+                pending.pop_back();
+                if (phi == to) return true;
+                const auto found = feeds.find(phi);
+                if (found == feeds.end()) continue;
+                for (const auto next : found->second) {
+                    if (seen.insert(next).second) pending.push_back(next);
+                }
+            }
+            return false;
+        };
         // Outside the latency pass, a later instruction of a region's block
         // or an instruction of another block reads a value after the region:
         // the block that reads each value, or `several`, and the block in
@@ -13767,16 +13861,43 @@ private:
                 }
                 if (block.id.value >= current_.blocks.size()) continue;
                 for (auto index = first; index < last; ++index) {
-                    for (const auto& value : block.instructions[index].defs) {
+                    const auto& instruction = block.instructions[index];
+                    for (const auto& value : instruction.defs) {
                         if (value.kind != machine::RegisterKind::Virtual) {
                             continue;
                         }
                         const auto found = phi_entries.find(value.id);
                         if (found == phi_entries.end()) continue;
+                        const auto add = [&](std::uint32_t phi) {
+                            const auto [first_entry, last_entry] =
+                                facts.phi_updates.equal_range(value.id);
+                            if (std::none_of(first_entry, last_entry,
+                                             [&](const auto& entry) {
+                                                 return entry.second == phi;
+                                             })) {
+                                facts.phi_updates.emplace(value.id, phi);
+                            }
+                        };
+                        std::vector<std::uint32_t> entered;
                         for (const auto& [entry, phi] : found->second) {
                             if (entry == component[block.id.value]) {
-                                facts.phi_updates.emplace(value.id, phi);
-                                break;
+                                add(phi);
+                                entered.push_back(phi);
+                            }
+                        }
+                        // An update also takes the place of a loop PHI it
+                        // reads that the PHIs it enters feed back, as the
+                        // next value of one variable around the loop.
+                        for (const auto& use : instruction.uses) {
+                            if (use.kind != machine::RegisterKind::Virtual ||
+                                !phi_components.contains(use.id)) {
+                                continue;
+                            }
+                            if (std::any_of(entered.begin(), entered.end(),
+                                            [&](std::uint32_t phi) {
+                                                return feeds_back(phi, use.id);
+                                            })) {
+                                add(use.id);
                             }
                         }
                     }
