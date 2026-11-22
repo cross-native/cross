@@ -5,8 +5,10 @@
 # own bank at -O2:
 # - on the VR4300 under o32, scaled_rows reads its invariant factors from
 #   GPRs with MTC1 and loads none from the frame, which it does with
-#   -fno-spill-to-registers; word_mix keeps integers in FPRs; and
-#   wide_rows keeps its FR=0 doubles in frame homes;
+#   -fno-spill-to-registers; across_calls keeps invariants in preserved
+#   GPRs and in volatile ones that it reloads after its call; word_mix
+#   keeps integers in FPRs; and wide_rows keeps its FR=0 doubles in frame
+#   homes;
 # - under n64 on MIPS64, whose FPRs and GPRs both hold doublewords,
 #   wide_many moves its doubles from GPRs with DMTC1;
 # - on the R4000, which does not interlock transfers, the instruction after
@@ -50,6 +52,15 @@ compile(o32 -mprofile=vr4300-o32)
 function_body(o32 scaled_rows body)
 if(body MATCHES "${frame_reload}" OR NOT body MATCHES "${gpr_transfer}")
     message(FATAL_ERROR "o32 scaled_rows reloads its factors from the frame\n${body}")
+endif()
+# Across the call in its loop, across_calls keeps invariants in preserved
+# GPRs and in volatile ones, which it reloads from their cells after the
+# call.
+function_body(o32 across_calls body)
+if(NOT body MATCHES "\n\tmtc1\t[$](s[0-7]|fp),[$]f[024]\n" OR
+   NOT body MATCHES "\n\tmtc1\t[$](v[01]|a[0-3]|t[4-9]),[$]f[024]\n" OR
+   NOT body MATCHES "\n\tlw\t[$](v[01]|a[0-3]|t[4-9]),[0-9]+[(][$]sp[)]\n")
+    message(FATAL_ERROR "o32 across_calls lacks a preserved or a split volatile GPR home\n${body}")
 endif()
 function_body(o32 word_mix body)
 if(NOT body MATCHES "\n\tmfc1\t[$]t[0-9],[$]f[0-9]+\n" OR

@@ -6391,7 +6391,8 @@ private:
                 length(count), stores(count),
                 defined(count, std::numeric_limits<std::uint64_t>::max());
             // The weighted loads (`reads`) and stores (`writes`) among a
-            // value's frame accesses.
+            // value's frame accesses, where a read by the instruction after
+            // its definition takes the register that the store left it in.
             std::vector<std::uint64_t> reads(count), writes(count);
             // When an argument arrives in t0 or t1, which captures use as
             // scratches, one parameter capture without a color sends every
@@ -6530,10 +6531,17 @@ private:
                             capture[*id] = capture[*id] || captures;
                         }
                     }
+                    const auto previous = std::next(item);
+                    const auto defined_before = [&](machine::Register value) {
+                        return previous != block.instructions.rend() &&
+                            previous->opcode != Opcode::Phi &&
+                            std::find(previous->defs.begin(), previous->defs.end(), value) !=
+                                previous->defs.end();
+                    };
                     for (std::size_t index = 0; index < item->uses.size(); ++index) {
                         if (const auto id = virtual_id(item->uses[index])) {
                             accesses[*id] += weight;
-                            reads[*id] += weight;
+                            if (!defined_before(item->uses[index])) reads[*id] += weight;
                             formed[*id] += weight *
                                 (index == 0 && high_part[*id] &&
                                  displacement_access(*item, subtarget_) ? 1U : formation[*id]);
@@ -6561,7 +6569,7 @@ private:
             // call that changes the color, unless the block's next call
             // also changes it before anything reads the value, and a store
             // in each block with such a call, or one where it is defined.
-            const auto split_cost = [&](std::uint32_t id, native::RegisterCandidate color) {
+            const auto split_accesses = [&](std::uint32_t id, native::RegisterCandidate color) {
                 const auto bits = function.virtual_registers[id].bits;
                 const auto changes = [&](std::size_t call) {
                     return !problem.calls[call].preservation.preserves(color, bits);
@@ -6576,7 +6584,11 @@ private:
                         last_block = crossing.block;
                     }
                 }
-                return reloads + std::min(stored, defined[id]);
+                return std::pair{reloads, std::min(stored, defined[id])};
+            };
+            const auto split_cost = [&](std::uint32_t id, native::RegisterCandidate color) {
+                const auto [reloads, stores] = split_accesses(id, color);
+                return reloads + stores;
             };
             policy.split_cost = split_cost;
             spill_weight.resize(count);
@@ -6876,8 +6888,16 @@ private:
                         boundary[id].end()) {
                         return std::nullopt;
                     }
+                    // A split reloads the home register from its cell, which
+                    // its reader then moves again.
+                    const bool fpr_home = home.first >= fpr_physical_base;
+                    const bool wide = function.virtual_registers[id].bits > 32;
+                    const auto [reloads, stores] = split_accesses(id, home);
                     auto cost = reads[id] * transfer.reload_cycles + writes[id] * transfer.store_cycles +
-                        access_cycles * split_cost(id, home);
+                        reloads * frame_cycles(fpr_home ? (wide ? Instruction::Ldc1 : Instruction::Lwc1)
+                                                        : (wide ? Instruction::Ld : Instruction::Lw), true) +
+                        stores * frame_cycles(fpr_home ? (wide ? Instruction::Sdc1 : Instruction::Swc1)
+                                                       : (wide ? Instruction::Sd : Instruction::Sw), false);
                     const machine::PhysicalRegisterId physical{home.first};
                     if (costs_save(physical) &&
                         !saves_held.contains(save_register_identity(physical).value)) {
