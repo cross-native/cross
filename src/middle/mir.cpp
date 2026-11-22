@@ -27201,6 +27201,25 @@ bool fold_constants(ManagedFunction& function,
             value.kind = ValueKind::ConstantInteger;
             value.operands.clear();
             changed = true;
+        } else if (value.kind == ValueKind::Select &&
+                   value.operands.size() == 3) {
+            const auto& condition = function.values[value.operands[0].value];
+            if (condition.kind != ValueKind::ConstantInteger) continue;
+            const auto selected = value.operands[
+                condition.integer || condition.integer_high ? 1 : 2];
+            const auto& operand = function.values[selected.value];
+            if (operand.kind == ValueKind::ConstantInteger ||
+                operand.kind == ValueKind::ConstantFloating) {
+                value.kind = operand.kind;
+                value.integer = operand.integer;
+                value.integer_high = operand.integer_high;
+                value.operands.clear();
+            } else {
+                value.kind = ValueKind::Cast;
+                value.cast = CastOperation::Reinterpret;
+                value.operands = {selected};
+            }
+            changed = true;
         } else if (value.kind == ValueKind::Intrinsic &&
                    bit_intrinsic_operation(value.intrinsic) &&
                    value.operands.size() == 1) {
@@ -28006,6 +28025,10 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
                 const bool changed = fold_constant_branches(function);
                 if (changed && options.tree_copy_prop) {
                     propagate_trivial_copies(function);
+                    // Removing an edge makes single-input PHIs constant.
+                    (void)fold_constants(function, hir_module,
+                                         options.floating_environment,
+                                         subtarget.nan_encoding());
                 }
                 return changed ? PassResult::changed_cfg()
                                : PassResult::unchanged();

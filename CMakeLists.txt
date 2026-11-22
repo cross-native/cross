@@ -8177,7 +8177,7 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/middle/mir_folding_codegen.cmake")
     set_tests_properties(cross_mir_folding_codegen PROPERTIES
         LABELS "check.compile;arch.x86_64;arch.mips;middle;backend.native;feature.optimization;feature.floating;feature.model;isa.vr4300;opt.O2")
-    foreach(folding_test floating_folding floating_folding_wide memory_forwarding capture_availability
+    foreach(folding_test floating_folding floating_folding_wide memory_forwarding capture_availability constant_branch_folding
                          conditional_replacement shared_conditions)
         string(REPLACE "_" "-" folding_name "${folding_test}")
         set(folding_aarch64_modes "")
@@ -8203,6 +8203,12 @@ if(BUILD_TESTING)
             set(folding_aarch64_modes O2 O3)
             set(folding_cpus vr4300)
             set(folding_labels "feature.pointer;feature.memory;feature.floating")
+        elseif(folding_test STREQUAL "constant_branch_folding")
+            set(folding_modes O0 O1 O2 O3 O2-no-tree-ccp O2-no-tree-fre)
+            set(folding_mips_modes O1 O2 O2-no-tree-ccp)
+            set(folding_aarch64_modes O1 O2 O2-no-tree-ccp)
+            set(folding_cpus vr4300)
+            set(folding_labels "feature.floating;feature.control")
         elseif(folding_test STREQUAL "shared_conditions")
             set(folding_modes O0 O1 O2 Os)
             set(folding_mips_modes O0 O1 O2 Os)
@@ -8814,6 +8820,14 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/middle/shifted_loads_codegen.cmake")
     set_tests_properties(cross_shifted_loads_codegen PROPERTIES
         LABELS "check.compile;arch.x86_64;arch.mips;arch.aarch64;middle;backend.native;feature.optimization;feature.memory;isa.vr4300;isa.mips32r2;endian.big;endian.little;opt.O2")
+    add_test(NAME cross_constant_branch_folding_codegen
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/constant_branch_folding.x
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/constant-branch-folding-codegen
+            -P "${CMAKE_SOURCE_DIR}/test/middle/constant_branch_folding_codegen.cmake")
+    set_tests_properties(cross_constant_branch_folding_codegen PROPERTIES
+        LABELS "check.compile;arch.x86_64;arch.aarch64;arch.mips;middle;backend.native;feature.optimization;feature.floating;feature.control;isa.vr4300;opt.O2")
     add_test(NAME cross_capture_availability_codegen
         COMMAND "${CMAKE_COMMAND}"
             -DCC=$<TARGET_FILE:cross_cc>
