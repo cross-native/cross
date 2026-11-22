@@ -10458,7 +10458,7 @@ std::size_t inline_cost(const ManagedFunction& function, const hir::Module& hir_
                        value.kind != ValueKind::LifetimeEnd) {
                 if (access) {
                     std::erase_if(state.available, [&](const auto& earlier) {
-                        return may_read_written(*access, earlier.first);
+                        return accesses.may_read_written(*access, earlier.first);
                     });
                     if (!value.operands.empty())
                         state.available.emplace_back(*access,

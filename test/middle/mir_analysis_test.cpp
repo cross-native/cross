@@ -737,7 +737,7 @@ bool type_class_checks() {
     constexpr std::uint16_t f32_class = 1U << 6U;
     const auto at = [](Base base, std::uint32_t id, std::int64_t offset, std::uint16_t classes,
                        std::optional<ValueId> index = std::nullopt) {
-        MemoryAccess access{{base, id, index, index ? 4U : 0U, offset}, 4, classes};
+        MemoryAccess access{{base, id, index, index ? 4U : 0U, offset}, 4, classes, nullptr, std::nullopt};
         access.address.escaped = base == Base::Slot;
         return access;
     };
@@ -766,11 +766,116 @@ bool type_class_checks() {
     return ok;
 }
 
+bool capture_context_checks() {
+    using namespace cross;
+    using namespace cross::mir;
+    auto module = transform_hir();
+    hir::Type pointer;
+    pointer.kind = hir::Type::Kind::Pointer;
+    pointer.pointee = hir::TypeId{3};
+    module.types.push_back(pointer);
+    pointer.pointee = hir::TypeId{4};
+    module.types.push_back(pointer);
+    auto function = loop_function();
+    function.blocks.resize(3);
+    function.values.resize(16);
+    function.slots.resize(1);
+    function.slots[0].id = {0};
+    function.slots[0].type = {3};
+    function.slots[0].address_taken = true;
+    for (std::uint32_t index = 0; index < function.values.size(); ++index) {
+        function.values[index] = {};
+        function.values[index].id = {index};
+        function.values[index].type = {3};
+    }
+    auto& values = function.values;
+    values[0].kind = ValueKind::Parameter;
+    values[0].type = {5};
+    values[1].kind = ValueKind::PointerLoad;
+    values[1].type = {4};
+    values[1].operands = {{0}};
+    values[2].kind = ValueKind::SlotAddress;
+    values[2].slot = SlotId{0};
+    values[2].type = {4};
+    values[3].kind = ValueKind::ConstantInteger;
+    values[4].kind = ValueKind::PointerStore;
+    values[4].operands = {{2}, {3}};
+    values[5].kind = ValueKind::PointerLoad;
+    values[5].operands = {{1}};
+    values[6].kind = ValueKind::Phi;
+    values[6].type = {4};
+    values[6].incoming = {{{0}, {2}}};
+    values[7] = values[5]; values[7].id = {7};
+    values[8].kind = ValueKind::Call;
+    values[9].kind = ValueKind::Call;
+    values[10].kind = ValueKind::Call;
+    values[10].type = {4};
+    values[11].kind = ValueKind::PointerLoad;
+    values[11].operands = {{10}};
+    values[12].kind = ValueKind::PointerLoad;
+    values[12].operands = {{6}};
+    values[13].kind = ValueKind::Call;
+    CallArgument argument;
+    argument.value = ValueId{6};
+    values[13].call_arguments = {argument};
+    values[13].operands = {{6}};
+    values[14] = values[5]; values[14].id = {14};
+    values[15].kind = ValueKind::PointerLoad;
+    values[15].operands = {{0}};
+    values[15].type = {4};
+    function.blocks[0].values = {{0}, {1}, {2}, {3}, {10}, {4}, {5}, {11}, {8}, {15}};
+    function.blocks[0].predecessors = {};
+    function.blocks[0].terminator = {TerminatorKind::Branch, {}, {}, {{1}}, {}};
+    function.blocks[1].values = {{6}, {12}, {14}, {13}};
+    function.blocks[1].predecessors = {{0}};
+    function.blocks[1].terminator = {TerminatorKind::Branch, {}, {}, {{2}}, {}};
+    function.blocks[2].values = {{7}, {9}};
+    function.blocks[2].predecessors = {{1}};
+    function.blocks[2].terminator = {TerminatorKind::Return, {}, {}, {}, {}};
+    const TargetInfo target;
+    const AccessAnalysis analysis(function, module, target);
+    const auto store = *analysis.access(values[4]);
+    const auto load = [&](unsigned id) { return *analysis.access(values[id]); };
+    bool ok = true;
+    ok &= expect(!analysis.may_alias(store, load(5)) && !analysis.may_alias(store, load(11)),
+                 "loaded and returned pointers cannot reach an uncaptured local");
+    ok &= expect(!analysis.may_alias(store, load(14)),
+                 "a pointer PHI does not itself capture its incoming address");
+    ok &= expect(analysis.may_alias(store, load(12)),
+                 "a pointer derived through a PHI still aliases its local");
+    ok &= expect(analysis.may_alias(store, load(7)),
+                 "a capturing use of a PHI publishes its local origin");
+    ok &= expect(load(5) == load(7), "query context is not location identity");
+    ok &= expect(!analysis.call_may_write(values[8], store) &&
+                     analysis.call_may_write(values[9], store),
+                 "unknown calls reach a local only after capture");
+    GroupEffects effects(1);
+    effects[0].known = true;
+    effects[0].writes_through = {true};
+    effects[0].captures = {false};
+    values[13].callee = hir::FunctionId{0};
+    const AccessAnalysis noncapturing(function, module, target, &effects);
+    ok &= expect(noncapturing.call_may_write(values[13], *noncapturing.access(values[12])),
+                 "a noncapturing call can write through a merged local pointer");
+    ok &= expect(!noncapturing.may_alias(*noncapturing.access(values[4]),
+                                        *noncapturing.access(values[7])),
+                 "a noncapturing call through a PHI does not publish its local origin");
+    values[13].callee.reset();
+    function.blocks[2].terminator = {TerminatorKind::Branch, {}, {}, {{0}}, {}};
+    function.blocks[0].predecessors = {{2}};
+    const AccessAnalysis loop_analysis(function, module, target);
+    ok &= expect(loop_analysis.may_alias(*loop_analysis.access(values[4]),
+                                        *loop_analysis.access(values[5])),
+                 "a loop carries capture back to its header");
+    return ok;
+}
+
 int main() {
     using namespace cross::mir;
     bool ok = local_pointer_analysis_checks();
     ok &= integer_distance_checks();
     ok &= type_class_checks();
+    ok &= capture_context_checks();
     auto function = loop_function();
 
     UseLists uses(function);

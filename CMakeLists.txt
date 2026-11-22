@@ -7966,7 +7966,7 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/middle/mir_folding_codegen.cmake")
     set_tests_properties(cross_mir_folding_codegen PROPERTIES
         LABELS "check.compile;arch.x86_64;arch.mips;middle;backend.native;feature.optimization;feature.floating;feature.model;isa.vr4300;opt.O2")
-    foreach(folding_test floating_folding floating_folding_wide memory_forwarding
+    foreach(folding_test floating_folding floating_folding_wide memory_forwarding capture_availability
                          conditional_replacement shared_conditions)
         string(REPLACE "_" "-" folding_name "${folding_test}")
         set(folding_aarch64_modes "")
@@ -7986,6 +7986,12 @@ if(BUILD_TESTING)
             set(folding_mips_modes O2 O2-no-tree-fre O2-no-ivopts)
             set(folding_cpus vr4300 r3000)
             set(folding_labels "feature.pointer;feature.object")
+        elseif(folding_test STREQUAL "capture_availability")
+            set(folding_modes O0 O2 O3 O2-no-tree-fre)
+            set(folding_mips_modes O2 O3 O2-no-tree-fre)
+            set(folding_aarch64_modes O2 O3)
+            set(folding_cpus vr4300)
+            set(folding_labels "feature.pointer;feature.memory;feature.floating")
         elseif(folding_test STREQUAL "shared_conditions")
             set(folding_modes O0 O1 O2 Os)
             set(folding_mips_modes O0 O1 O2 Os)
@@ -8597,6 +8603,14 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/middle/shifted_loads_codegen.cmake")
     set_tests_properties(cross_shifted_loads_codegen PROPERTIES
         LABELS "check.compile;arch.x86_64;arch.mips;arch.aarch64;middle;backend.native;feature.optimization;feature.memory;isa.vr4300;isa.mips32r2;endian.big;endian.little;opt.O2")
+    add_test(NAME cross_capture_availability_codegen
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/capture_availability.x
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/capture-availability-codegen
+            -P "${CMAKE_SOURCE_DIR}/test/middle/capture_availability_codegen.cmake")
+    set_tests_properties(cross_capture_availability_codegen PROPERTIES
+        LABELS "check.compile;arch.mips;middle;backend.native;feature.optimization;feature.pointer;feature.memory;feature.floating;isa.vr4300;opt.O2")
     add_test(NAME cross_strict_aliasing_codegen
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>

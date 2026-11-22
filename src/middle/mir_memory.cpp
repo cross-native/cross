@@ -36,8 +36,9 @@ bool may_alias(const MemoryAccess& left, const MemoryAccess& right) {
            y_begin < x_begin + static_cast<__int128>(left.size);
 }
 
-bool may_read_written(const MemoryAccess& store, const MemoryAccess& load) {
-    if (!may_alias(store, load)) return false;
+namespace {
+
+bool compatible_access_types(const MemoryAccess& store, const MemoryAccess& load) {
     const auto& x = store.address;
     const auto& y = load.address;
     if (x.base != MemoryAddress::Base::Value && y.base != MemoryAddress::Base::Value) return true;
@@ -47,6 +48,12 @@ bool may_read_written(const MemoryAccess& store, const MemoryAccess& load) {
         return false;
     }
     return !store.sharing || !load.sharing || store.sharing->shares(load.sharing->record);
+}
+
+} // namespace
+
+bool may_read_written(const MemoryAccess& store, const MemoryAccess& load) {
+    return may_alias(store, load) && compatible_access_types(store, load);
 }
 
 namespace {
@@ -374,23 +381,25 @@ AccessAnalysis::AccessAnalysis(const ManagedFunction& function,
     // A slot whose address only reaches the loads and stores that decompose
     // to it, through address arithmetic, is out of reach of other pointers.
     std::vector<std::optional<std::uint32_t>> pointee(function.values.size());
-    for (bool changed = true; changed;) {
-        changed = false;
-        for (const auto& value : function.values) {
-            if (pointee[value.id.value]) continue;
-            std::optional<std::uint32_t> slot;
-            if (value.kind == ValueKind::SlotAddress && value.slot) {
-                slot = value.slot->value;
-            } else if ((value.kind == ValueKind::IndexedAddress ||
-                        (value.kind == ValueKind::Cast &&
-                         value.cast == CastOperation::Reinterpret)) &&
-                       !value.operands.empty()) {
-                slot = pointee[value.operands[0].value];
-            }
-            if (slot) {
-                pointee[value.id.value] = slot;
-                changed = true;
-            }
+    std::vector<std::vector<ValueId>> address_users(function.values.size());
+    std::vector<ValueId> addresses;
+    for (const auto& value : function.values) {
+        if (value.kind == ValueKind::SlotAddress && value.slot) {
+            pointee[value.id.value] = value.slot->value;
+            addresses.push_back(value.id);
+        } else if ((value.kind == ValueKind::IndexedAddress ||
+                    (value.kind == ValueKind::Cast && value.cast == CastOperation::Reinterpret)) &&
+                   !value.operands.empty()) {
+            address_users[value.operands[0].value].push_back(value.id);
+        }
+    }
+    while (!addresses.empty()) {
+        const auto id = addresses.back();
+        addresses.pop_back();
+        for (const auto user : address_users[id.value]) {
+            if (pointee[user.value]) continue;
+            pointee[user.value] = pointee[id.value];
+            addresses.push_back(user);
         }
     }
     // With the group's effects, comparing an address or passing it to a
@@ -467,6 +476,174 @@ AccessAnalysis::AccessAnalysis(const ManagedFunction& function,
         escaped_[slot] = escaped_[storage_[slot]];
     }
     slot_of_ = std::move(pointee);
+    analyze_captures();
+}
+
+void AccessAnalysis::analyze_captures() {
+    capture_bit_.resize(function_.slots.size());
+    unsigned bits = 0;
+    for (const auto& slot : function_.slots) {
+        const auto root = storage_.empty() ? slot.id.value : storage_[slot.id.value];
+        if (capture_bit_[root] || !escaped_[root] || slot.result || slot.source_parameter ||
+            slot.is_volatile || slot.physical_location || slot.live_on_return) continue;
+        if (bits < 64) capture_bit_[root] = std::uint64_t{1} << bits++;
+    }
+    if (!storage_.empty())
+        for (std::size_t slot = 0; slot < storage_.size(); ++slot)
+            capture_bit_[slot] = capture_bit_[storage_[slot]];
+
+    // Origins flow through pointer-preserving SSA operations. A merged
+    // pointer is captured at its capturing user, not at the merge itself.
+    std::vector<std::vector<ValueId>> users(function_.values.size());
+    const auto pointer = [&](ValueId id) {
+        return module_.type(function_.values[id.value].type).kind == hir::Type::Kind::Pointer;
+    };
+    const auto forwards = [&](const ManagedValue& value, std::size_t operand) {
+        return (value.kind == ValueKind::IndexedAddress && operand == 0) ||
+               (value.kind == ValueKind::Cast && value.cast == CastOperation::Reinterpret &&
+                pointer(value.id) && pointer(value.operands[operand])) ||
+               (value.kind == ValueKind::Select && operand != 0 && pointer(value.id));
+    };
+    for (const auto& value : function_.values) {
+        for (std::size_t index = 0; index < value.operands.size(); ++index)
+            if (forwards(value, index)) users[value.operands[index].value].push_back(value.id);
+        if (value.kind == ValueKind::Phi && pointer(value.id))
+            for (const auto& incoming : value.incoming)
+                users[incoming.value.value].push_back(value.id);
+    }
+    std::vector<std::uint64_t> origins(function_.values.size());
+    local_derived_.resize(function_.values.size());
+    std::vector<ValueId> work;
+    std::vector<bool> queued(function_.values.size());
+    for (const auto& value : function_.values) {
+        const bool incoming_storage = value.kind == ValueKind::Parameter &&
+            (value.parameter_address || value.parameter_memory || value.parameter_byte_offset);
+        if (!incoming_storage && (value.kind != ValueKind::SlotAddress || !value.slot)) continue;
+        if (value.slot) origins[value.id.value] = capture_bit_[value.slot->value];
+        local_derived_[value.id.value] = true;
+        work.push_back(value.id);
+        queued[value.id.value] = true;
+    }
+    while (!work.empty()) {
+        const auto id = work.back();
+        work.pop_back();
+        queued[id.value] = false;
+        for (const auto user : users[id.value]) {
+            const auto next = origins[user.value] | origins[id.value];
+            if (next == origins[user.value] && local_derived_[user.value]) continue;
+            origins[user.value] = next;
+            local_derived_[user.value] = true;
+            if (!queued[user.value]) {
+                queued[user.value] = true;
+                work.push_back(user);
+            }
+        }
+    }
+    std::vector<std::uint64_t> captures(function_.values.size());
+    for (const auto& value : function_.values) {
+        auto& mask = captures[value.id.value];
+        const bool access = value.kind == ValueKind::PointerLoad ||
+                            value.kind == ValueKind::IndexedLoad ||
+                            value.kind == ValueKind::PointerStore;
+        const bool compared = value.kind == ValueKind::Binary &&
+                              value.binary >= BinaryOperation::Equal;
+        for (std::size_t index = 0; index < value.operands.size(); ++index) {
+            if (forwards(value, index) || (access && index == 0) || compared) continue;
+            const auto operand = value.operands[index];
+            if (value.kind == ValueKind::Call &&
+                std::any_of(value.call_arguments.begin(), value.call_arguments.end(),
+                            [&](const CallArgument& argument) { return argument.value == operand; }))
+                continue;
+            mask |= origins[operand.value];
+        }
+        const auto* callee = callee_effects(value);
+        for (std::size_t index = 0; index < value.call_arguments.size(); ++index) {
+            const auto& argument = value.call_arguments[index];
+            if (argument.value && (!callee || index >= callee->captures.size() || callee->captures[index]))
+                mask |= origins[argument.value->value];
+            if (argument.cell) mask |= capture_bit_[argument.cell->value];
+        }
+        if (value.kind != ValueKind::Phi)
+            for (const auto& incoming : value.incoming) mask |= origins[incoming.value.value];
+    }
+
+    // Condense cycles once. Every capture in a cycle reaches its header;
+    // outside cycles a block's captures reach only later instructions.
+    const auto component = strongly_connected_components(function_.blocks.size(),
+        [&](std::uint32_t block) -> const auto& {
+            return function_.blocks[block].terminator.successors;
+        });
+    const auto count = component.empty() ? 0U : *std::max_element(component.begin(), component.end()) + 1U;
+    std::vector<std::vector<BlockId>> members(count);
+    std::vector<std::uint64_t> generated(count), entering(count);
+    std::vector<bool> cyclic(count);
+    for (const auto& block : function_.blocks) {
+        const auto part = component[block.id.value];
+        members[part].push_back(block.id);
+        for (const auto id : block.values) generated[part] |= captures[id.value];
+        if (block.terminator.value) generated[part] |= origins[block.terminator.value->value];
+        for (const auto successor : block.terminator.successors)
+            if (successor == block.id) cyclic[part] = true;
+    }
+    // Tarjan numbers components in reverse topological order.
+    for (auto part = count; part-- > 0;) {
+        cyclic[part] = cyclic[part] || members[part].size() > 1;
+        const auto out = entering[part] | generated[part];
+        for (const auto block : members[part])
+            for (const auto successor : function_.blocks[block.value].terminator.successors)
+                if (component[successor.value] != part) entering[component[successor.value]] |= out;
+    }
+    // Nonlocal re-entry can bypass the first return of a capture.
+    const auto marked = [](const FunctionDecl* declaration) {
+        return declaration && declaration->attribute("returns_twice");
+    };
+    const bool reentry = std::any_of(function_.values.begin(), function_.values.end(),
+        [&](const ManagedValue& value) {
+            if (value.kind != ValueKind::Call || !value.callee) return false;
+            const auto& callee = module_.function(*value.callee);
+            return marked(callee.definition) ||
+                   std::any_of(callee.declarations.begin(), callee.declarations.end(), marked);
+        });
+    if (reentry || !function_.labels.empty()) {
+        std::fill(entering.begin(), entering.end(), ~std::uint64_t{});
+    }
+    captured_at_.resize(function_.values.size());
+    for (const auto& block : function_.blocks) {
+        const auto part = component[block.id.value];
+        auto mask = entering[part] | (cyclic[part] ? generated[part] : 0);
+        for (const auto id : block.values) {
+            mask |= captures[id.value];
+            captured_at_[id.value] = mask;
+        }
+    }
+}
+
+bool AccessAnalysis::captured(std::uint32_t slot, std::optional<ValueId> point) const {
+    if (!escaped_[slot]) return false;
+    if (!point || point->value >= captured_at_.size() || !capture_bit_[slot]) return true;
+    return (captured_at_[point->value] & capture_bit_[slot]) != 0;
+}
+
+bool AccessAnalysis::may_alias(const MemoryAccess& left, const MemoryAccess& right) const {
+    const auto& x = left.address;
+    const auto& y = right.address;
+    if ((x.base == MemoryAddress::Base::Slot && y.base == MemoryAddress::Base::Value) ||
+        (y.base == MemoryAddress::Base::Slot && x.base == MemoryAddress::Base::Value)) {
+        const auto& slot = x.base == MemoryAddress::Base::Slot ? x : y;
+        const auto& pointer = x.base == MemoryAddress::Base::Value ? left : right;
+        if (slot.own && !pointer.address.incoming) {
+            // Decomposition can stop at a merge or complex address. Such a
+            // pointer may still derive from a local without capturing it.
+            if (pointer.address.id < local_derived_.size() && local_derived_[pointer.address.id])
+                return true;
+            if (!captured(slot.id, pointer.point)) return false;
+        }
+    }
+    return mir::may_alias(left, right);
+}
+
+bool AccessAnalysis::may_read_written(const MemoryAccess& store, const MemoryAccess& load) const {
+    return may_alias(store, load) && compatible_access_types(store, load);
 }
 
 const FunctionEffects* AccessAnalysis::callee_effects(const ManagedValue& call) const {
@@ -488,19 +665,26 @@ bool AccessAnalysis::call_may_write(const ManagedValue& call,
     };
     if (at.base == MemoryAddress::Base::Slot) {
         // The call stores its record result and its out and inout cells.
-        if (call.slot && call.slot->value == at.id) return true;
+        const auto root = [&](SlotId slot) { return storage_.empty() ? slot.value : storage_[slot.value]; };
+        if (call.slot && root(*call.slot) == at.id) return true;
         for (const auto& argument : call.call_arguments) {
-            if (argument.cell && argument.cell->value == at.id) return true;
+            if (argument.cell && root(*argument.cell) == at.id) return true;
         }
         // Only a call it is passed to reaches a slot whose address does not
         // escape.
-        if (!at.escaped) {
+        if (!captured(at.id, call.id)) {
             for (std::size_t index = 0; index < call.call_arguments.size(); ++index) {
                 const auto& argument = call.call_arguments[index];
-                if (argument.value && slot_of_[argument.value->value] == at.id &&
-                    writes(index)) {
-                    return true;
+                if (!argument.value || !writes(index)) continue;
+                auto target = sized(decompose(*argument.value), function_.slots[at.id].type);
+                if (!target) return true;
+                target->point = call.id;
+                if (target->address.base != MemoryAddress::Base::Value) {
+                    target->address.offset = 0;
+                    target->address.index.reset();
+                    target->address.scale = 0;
                 }
+                if (may_alias(access, *target)) return true;
             }
             return false;
         }
@@ -511,12 +695,9 @@ bool AccessAnalysis::call_may_write(const ManagedValue& call,
         if (!argument.value || !writes(index)) continue;
         // The call may write anywhere in the object the argument points into.
         if (const auto slot = slot_of_[argument.value->value]) {
-            if (at.base == MemoryAddress::Base::Slot ? *slot == at.id
-                : at.base == MemoryAddress::Base::Value
-                    ? escaped_[*slot] && !(!function_.slots[*slot].result && at.incoming)
-                    : false) {
-                return true;
-            }
+            const auto whole = sized({MemoryAddress::Base::Slot, *slot, std::nullopt, 0, 0},
+                                     function_.slots[*slot].type);
+            if (!whole || may_alias(*whole, access)) return true;
             continue;
         }
         const auto target = decompose(*argument.value);
@@ -528,7 +709,7 @@ bool AccessAnalysis::call_may_write(const ManagedValue& call,
             continue;
         }
         if (at.base != MemoryAddress::Base::Slot ||
-            (at.escaped && !(at.own && target.incoming))) {
+            (captured(at.id, call.id) && !(at.own && target.incoming))) {
             return true;
         }
     }
@@ -540,6 +721,7 @@ std::optional<MemoryAccess> AccessAnalysis::access(
     if (value.is_volatile_access) return std::nullopt;
     const auto classed = [&](std::optional<MemoryAccess> access) {
         if (access) {
+            access->point = value.id;
             access->type_classes = value.type_classes;
             if (value.access_record) access->sharing = &module_.record_sharing(*value.access_record);
         }
@@ -605,7 +787,7 @@ std::optional<MemoryAccess> AccessAnalysis::sized(MemoryAddress address,
         address.own = !function_.slots[address.id].result;
         if (!storage_.empty()) address.id = storage_[address.id];
     }
-    return MemoryAccess{address, *size};
+    return MemoryAccess{address, *size, 0, nullptr, std::nullopt};
 }
 
 std::uint64_t AccessAnalysis::stride(hir::TypeId pointer) const {

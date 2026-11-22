@@ -110,7 +110,12 @@ struct MemoryAccess {
     std::uint64_t size{};
     std::uint16_t type_classes{};
     const hir::RecordSharing* sharing{};
-    friend bool operator==(const MemoryAccess&, const MemoryAccess&) = default;
+    // Query context is not part of a location's identity.
+    std::optional<ValueId> point;
+    friend bool operator==(const MemoryAccess& left, const MemoryAccess& right) {
+        return left.address == right.address && left.size == right.size &&
+               left.type_classes == right.type_classes && left.sharing == right.sharing;
+    }
 };
 
 // Whether two accesses of one function can touch a common byte. Distinct
@@ -153,13 +158,9 @@ public:
         const ManagedValue& value) const;
     [[nodiscard]] MemoryAddress decompose(ValueId id) const;
     [[nodiscard]] bool may_alias(const MemoryAccess& left,
-                                 const MemoryAccess& right) const {
-        return mir::may_alias(left, right);
-    }
+                                 const MemoryAccess& right) const;
     [[nodiscard]] bool may_read_written(const MemoryAccess& store,
-                                        const MemoryAccess& load) const {
-        return mir::may_read_written(store, load);
-    }
+                                        const MemoryAccess& load) const;
     // Whether the slot's address may reach more than the loads and stores
     // that address it through address arithmetic.
     [[nodiscard]] bool addressed(SlotId slot) const { return addressed_[slot.value]; }
@@ -189,6 +190,8 @@ private:
 
     // The effects of a direct call's callee, when the group knows them.
     const FunctionEffects* callee_effects(const ManagedValue& call) const;
+    void analyze_captures();
+    bool captured(std::uint32_t slot, std::optional<ValueId> point) const;
 
     const ManagedFunction& function_;
     const hir::Module& module_;
@@ -199,6 +202,11 @@ private:
     std::vector<std::uint32_t> storage_;
     // The slot each value points into, through address arithmetic.
     std::vector<std::optional<std::uint32_t>> slot_of_;
+    // At most 64 escaping storage roots get flow-sensitive facts. Others
+    // retain the whole-function answer, bounding time and space linearly.
+    std::vector<std::uint64_t> capture_bit_;
+    std::vector<std::uint64_t> captured_at_;
+    std::vector<bool> local_derived_;
 };
 
 // Which slots may share frame storage under -fstack-reuse. Each slot of a
