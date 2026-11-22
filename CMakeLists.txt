@@ -1910,6 +1910,13 @@ if(BUILD_TESTING)
     target_link_libraries(cross_mir_analysis_test PRIVATE cross_middle)
     cross_component(cross_mir_analysis_test)
 
+    add_executable(cross_threaded_lifetimes_test test/middle/threaded_lifetimes_test.cpp)
+    target_link_libraries(cross_threaded_lifetimes_test PRIVATE cross_middle)
+    cross_component(cross_threaded_lifetimes_test)
+    add_test(NAME cross_threaded_lifetimes COMMAND $<TARGET_FILE:cross_threaded_lifetimes_test>)
+    set_tests_properties(cross_threaded_lifetimes PROPERTIES
+        LABELS "check.unit;middle;feature.frame;feature.optimization")
+
     add_executable(cross_forwarding_blocks_test test/middle/forwarding_blocks_test.cpp)
     target_link_libraries(cross_forwarding_blocks_test PRIVATE cross_middle)
     cross_component(cross_forwarding_blocks_test)
@@ -8939,6 +8946,56 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.mips;backend.native;middle;feature.optimization;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${thread_level}"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endforeach()
+    # Lifetime operations travel with a threaded path; all stack-reuse
+    # modes retain overlapping, sibling, and jump-bypassed objects.
+    foreach(lifetime_mode O0 Og O2 O2-none O2-no-thread)
+        if(lifetime_mode STREQUAL "O2-none")
+            set(lifetime_flags "-O2;-fstack-reuse=none")
+        elseif(lifetime_mode STREQUAL "O2-no-thread")
+            set(lifetime_flags "-O2;-fno-thread-jumps")
+        else()
+            set(lifetime_flags "-${lifetime_mode}")
+        endif()
+        string(REPLACE ";" " " lifetime_space_flags "${lifetime_flags}")
+        add_test(NAME cross_runtime_threaded_lifetimes_host_${lifetime_mode}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/threaded_lifetimes.x
+                -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/threaded-lifetimes-host-${lifetime_mode}
+                -DENTRY=test_entry -DEXPECTED=0 "-DCC_FLAGS=${lifetime_flags};-fno-eval-calls"
+                -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+        set_tests_properties(cross_runtime_threaded_lifetimes_host_${lifetime_mode} PROPERTIES
+            LABELS "check.runtime;arch.x86_64;backend.native;middle;feature.frame;feature.optimization")
+        add_test(NAME cross_runtime_threaded_lifetimes_aarch64_${lifetime_mode}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/threaded_lifetimes.x
+                "-DFLAGS=${lifetime_space_flags} -fno-eval-calls -mstrict-align"
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/threaded-lifetimes-aarch64-${lifetime_mode}
+                -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+        set_tests_properties(cross_runtime_threaded_lifetimes_aarch64_${lifetime_mode} PROPERTIES
+            LABELS "check.runtime;arch.aarch64;backend.native;middle;feature.frame;feature.optimization;endian.little")
+        add_test(NAME cross_runtime_threaded_lifetimes_mips_${lifetime_mode}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/threaded_lifetimes.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DMIPS_CPUS=vr4300 "-DMIPS_ENDIANS=b;l"
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/threaded-lifetimes-mips-${lifetime_mode}
+                -DEXPECTED=P "-DCC_FLAGS=${lifetime_flags};-fno-eval-calls"
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_runtime_threaded_lifetimes_mips_${lifetime_mode} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;middle;feature.frame;feature.optimization;profile.o32;isa.vr4300;endian.big;endian.little"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
+    add_test(NAME cross_threaded_lifetimes_codegen
+        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/threaded_lifetimes.x
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/threaded-lifetimes-codegen
+            -P "${CMAKE_SOURCE_DIR}/test/middle/threaded_lifetimes.cmake")
+    set_tests_properties(cross_threaded_lifetimes_codegen PROPERTIES
+        LABELS "check.compile;arch.mips;arch.x86_64;arch.aarch64;middle;backend.native;feature.frame;feature.optimization;isa.vr4300;opt.O2")
     # Loop phis that exchange and rotate 64-bit values, word pairs before
     # MIPS III and single registers from it.
     foreach(pair_level O1 O2 Os)

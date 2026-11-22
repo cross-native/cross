@@ -385,7 +385,8 @@ SlotConflicts slot_conflicts(const ManagedFunction& function, const hir::Module&
         }
         names(value, live);
     };
-    // Backward: named later, after the lifetime starts.
+    // Backward: named later, after the lifetime starts. Each start cuts the
+    // propagation on its path, including starts duplicated by threading.
     const auto backward = [&](const ManagedValue& value, SlotSet& live) {
         if (value.kind == ValueKind::LifetimeStart && value.slot) {
             if (const auto slot = position[value.slot->value]) live.erase(*slot);

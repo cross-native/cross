@@ -1122,7 +1122,7 @@ private:
     }
 
     // Whether the block's values may be copied onto a path: no call,
-    // atomic, volatile access, stack or lifetime operation, machine
+    // atomic, volatile access, dynamic-stack operation, machine
     // instruction, or other value with an identity of its own, and no
     // effect from another block.
     bool duplicable(const ManagedBlock& block) const {
@@ -1155,6 +1155,8 @@ private:
             case ValueKind::IndexedLoad:
             case ValueKind::GlobalLoad:
             case ValueKind::GlobalStore:
+            case ValueKind::LifetimeStart:
+            case ValueKind::LifetimeEnd:
                 break;
             case ValueKind::Intrinsic:
                 if (value.intrinsic == IntrinsicOperation::Expect ||
@@ -1208,8 +1210,10 @@ private:
 
     // The operations that copies of the path's blocks keep: stores and the
     // operations whose values a later block, a phi of the target, or another
-    // kept operation reads. The conditions of the decided branches, and what
-    // only they read, are not copied.
+    // kept operation reads. Lifetime markers are effects too: each copy must
+    // start and end the same objects as its original on that path. The
+    // conditions of the decided branches, and what only they read, are not
+    // copied.
     KeptValues kept_values(const ThreadPath& path, const UseLists& uses) const {
         std::unordered_set<std::uint32_t> blocks;
         for (const auto block : path.blocks) blocks.insert(block.value);

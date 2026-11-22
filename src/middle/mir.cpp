@@ -27864,10 +27864,16 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
             PassId::MemoryValueForwarding,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
                 const auto room = call_register_room(function, hir_module, subtarget, options);
-                return forward_memory_values(function, hir_module,
-                                             subtarget.target(), group_effects, &room)
-                    ? PassResult::changed_values()
-                    : PassResult::unchanged();
+                if (!forward_memory_values(function, hir_module,
+                                           subtarget.target(), group_effects, &room)) {
+                    return PassResult::unchanged();
+                }
+                // Forwarded loads can make later tests identical. Number
+                // them before threading needs the shared predicate.
+                eliminate_fully_redundant_expressions(
+                    function, hir_module, subtarget,
+                    options.floating_environment);
+                return PassResult::changed_values();
             });
     }
     if (options.tree_ccp) {
