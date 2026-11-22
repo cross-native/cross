@@ -12829,10 +12829,9 @@ bool shared_across_blocks(const ManagedFunction& function, const hir::Module& hi
                ValueKind::ConstantInteger;
 }
 
-// Value numbering over the dominator tree: an expression is replaced by an
-// equal one that dominates it, across blocks when shared_across_blocks
-// allows. An operation that may raise a trapped floating exception runs
-// wherever a `strict` source runs it.
+// Value numbering reuses a dominating expression or joins results available
+// on every predecessor after PHI translation. shared_across_blocks keeps
+// rematerialized values local. Operations that may trap stay in place.
 void eliminate_fully_redundant_expressions(
     ManagedFunction& function, hir::Module& hir_module,
     const Subtarget& subtarget, const CompilerOptions& options) {
@@ -12841,22 +12840,69 @@ void eliminate_fully_redundant_expressions(
         return shared_across_blocks(function, hir_module, subtarget, value);
     };
     const DominatorTree dominators(function);
+    const UseLists uses(function);
+    std::vector<std::optional<BlockId>> owner;
+    for (const auto& value : function.values)
+        owner.push_back(uses.definition_block(value.id));
     std::unordered_set<std::uint32_t> removed;
     ValueReplacements replacements;
-    std::unordered_map<std::string, ValueId> available;
+    std::unordered_map<std::string, std::vector<ValueId>> available;
+    // Keep definitions after leaving their dominator scope so a join can
+    // find an expression on each edge. Search at most 64 definitions and
+    // edges per expression; larger joins retain the dominating-only rule.
+    std::unordered_map<std::string, std::vector<ValueId>> definitions;
+    std::vector<BlockId> order;
+    std::vector<bool> visited(function.blocks.size());
+    std::vector<std::pair<BlockId, std::size_t>> walk{{function.entry, 0}};
+    visited[function.entry.value] = true;
+    while (!walk.empty()) {
+        auto& [block, next] = walk.back();
+        const auto& successors = function.blocks[block.value].terminator.successors;
+        if (next == successors.size()) {
+            order.push_back(block);
+            walk.pop_back();
+        } else {
+            const auto successor = successors[next++];
+            if (visited[successor.value]) continue;
+            visited[successor.value] = true;
+            walk.push_back({successor, 0});
+        }
+    }
+    std::reverse(order.begin(), order.end());
+    std::vector<std::size_t> rank(function.blocks.size());
+    for (std::size_t index = 0; index < order.size(); ++index)
+        rank[order[index].value] = index;
     std::vector<std::vector<std::string>> scopes;
     std::vector<std::pair<BlockId, bool>> pending{{function.entry, false}};
     while (!pending.empty()) {
         const auto [block_id, leaving] = pending.back();
         pending.pop_back();
         if (leaving) {
-            for (const auto& key : scopes.back()) available.erase(key);
+            for (const auto& key : scopes.back()) {
+                auto& stack = available.at(key);
+                stack.pop_back();
+                if (stack.empty()) available.erase(key);
+            }
             scopes.pop_back();
             continue;
         }
         pending.push_back({block_id, true});
         scopes.emplace_back();
         std::unordered_map<std::string, ValueId> local;
+        const auto phi_key = [&](const ManagedValue& phi) {
+            std::vector<std::pair<std::uint32_t, std::uint32_t>> edges;
+            for (const auto& edge : phi.incoming)
+                edges.emplace_back(edge.predecessor.value,
+                                   replacements.resolve(edge.value).value);
+            std::sort(edges.begin(), edges.end());
+            return std::pair{phi.type.value, std::move(edges)};
+        };
+        std::map<decltype(phi_key(ManagedValue{})), ValueId> joined;
+        for (const auto id : function.blocks[block_id.value].values) {
+            const auto& value = function.values[id.value];
+            if (value.kind == ValueKind::Phi) joined.emplace(phi_key(value), id);
+        }
+        std::vector<ValueId> phis;
         for (const auto id : function.blocks[block_id.value].values) {
             auto& value = function.values[id.value];
             replacements.rewrite(value);
@@ -12865,9 +12911,8 @@ void eliminate_fully_redundant_expressions(
             }
             const auto key = redundant_expression_key(function, value);
             if (!key) continue;
-            if (const auto found = available.find(*key);
-                found != available.end()) {
-                replacements.add(id, found->second);
+            if (const auto found = available.find(*key); found != available.end()) {
+                replacements.add(id, found->second.back());
                 removed.insert(id.value);
                 continue;
             }
@@ -12879,12 +12924,79 @@ void eliminate_fully_redundant_expressions(
                 }
                 continue;
             }
-            available.emplace(*key, id);
+            const auto& predecessors = function.blocks[block_id.value].predecessors;
+            ManagedValue phi;
+            phi.kind = ValueKind::Phi;
+            phi.type = value.type;
+            phi.location = value.location;
+            phi.inline_site = value.inline_site;
+            if (predecessors.size() >= 2 && predecessors.size() <= 64) {
+                for (const auto predecessor : predecessors) {
+                    auto translated = value;
+                    bool valid = true;
+                    for (auto& operand : translated.operands) {
+                        const auto& source = function.values[operand.value];
+                        if (source.kind == ValueKind::Phi && owner[operand.value] == block_id) {
+                            const auto incoming = std::find_if(source.incoming.begin(), source.incoming.end(),
+                                [&](const PhiIncoming& edge) { return edge.predecessor == predecessor; });
+                            if (incoming == source.incoming.end()) { valid = false; break; }
+                            operand = replacements.resolve(incoming->value);
+                        } else if (source.kind != ValueKind::ConstantInteger &&
+                                   source.kind != ValueKind::ConstantFloating &&
+                                   (!owner[operand.value] ||
+                                    !dominators.dominates(*owner[operand.value], predecessor))) {
+                            valid = false;
+                            break;
+                        }
+                    }
+                    const auto edge_key = valid ? redundant_expression_key(function, translated) : std::nullopt;
+                    const auto found = edge_key ? definitions.find(*edge_key) : definitions.end();
+                    std::optional<ValueId> incoming;
+                    if (found != definitions.end()) {
+                        const auto& candidates = found->second;
+                        for (std::size_t count = 0; count < candidates.size() && count < 64; ++count) {
+                            const auto candidate = replacements.resolve(candidates[candidates.size() - 1 - count]);
+                            if (owner[candidate.value] &&
+                                dominators.dominates(*owner[candidate.value], predecessor)) {
+                                incoming = candidate;
+                                break;
+                            }
+                        }
+                    }
+                    if (!incoming) { phi.incoming.clear(); break; }
+                    phi.incoming.push_back({predecessor, *incoming});
+                }
+            }
+            auto result = id;
+            phi.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
+            if (!phi.incoming.empty()) {
+                const auto signature = phi_key(phi);
+                const auto existing = joined.find(signature);
+                if (existing != joined.end()) {
+                    result = existing->second;
+                } else {
+                    result = phi.id;
+                    function.values.push_back(std::move(phi));
+                    owner.push_back(block_id);
+                    phis.push_back(result);
+                    joined.emplace(signature, result);
+                }
+                if (result != id) {
+                    replacements.add(id, result);
+                    removed.insert(id.value);
+                }
+            }
+            available[*key].push_back(result);
+            definitions[*key].push_back(result);
             scopes.back().push_back(*key);
         }
-        for (const auto child : dominators.children(block_id)) {
-            pending.push_back({child, false});
-        }
+        auto& values = function.blocks[block_id.value].values;
+        values.insert(values.begin(), phis.begin(), phis.end());
+        auto children = dominators.children(block_id);
+        std::sort(children.begin(), children.end(), [&](BlockId left, BlockId right) {
+            return rank[left.value] > rank[right.value];
+        });
+        for (const auto child : children) pending.push_back({child, false});
     }
     replacements.apply(function);
     remove_replaced_values(function, removed);

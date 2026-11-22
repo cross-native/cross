@@ -8177,7 +8177,7 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/middle/mir_folding_codegen.cmake")
     set_tests_properties(cross_mir_folding_codegen PROPERTIES
         LABELS "check.compile;arch.x86_64;arch.mips;middle;backend.native;feature.optimization;feature.floating;feature.model;isa.vr4300;opt.O2")
-    foreach(folding_test floating_folding floating_folding_wide memory_forwarding capture_availability constant_branch_folding
+    foreach(folding_test floating_folding floating_folding_wide memory_forwarding capture_availability constant_branch_folding join_availability
                          conditional_replacement shared_conditions)
         string(REPLACE "_" "-" folding_name "${folding_test}")
         set(folding_aarch64_modes "")
@@ -8197,7 +8197,7 @@ if(BUILD_TESTING)
             set(folding_mips_modes O2 O2-no-tree-fre O2-no-ivopts)
             set(folding_cpus vr4300 r3000)
             set(folding_labels "feature.pointer;feature.object")
-        elseif(folding_test STREQUAL "capture_availability")
+        elseif(folding_test STREQUAL "capture_availability" OR folding_test STREQUAL "join_availability")
             set(folding_modes O0 O2 O3 O2-no-tree-fre)
             set(folding_mips_modes O2 O3 O2-no-tree-fre)
             set(folding_aarch64_modes O2 O3)
@@ -8828,6 +8828,26 @@ if(BUILD_TESTING)
             -P "${CMAKE_SOURCE_DIR}/test/middle/constant_branch_folding_codegen.cmake")
     set_tests_properties(cross_constant_branch_folding_codegen PROPERTIES
         LABELS "check.compile;arch.x86_64;arch.aarch64;arch.mips;middle;backend.native;feature.optimization;feature.floating;feature.control;isa.vr4300;opt.O2")
+    add_test(NAME cross_join_availability_codegen
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/join_availability.x
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/join-availability-codegen
+            -P "${CMAKE_SOURCE_DIR}/test/middle/join_availability_codegen.cmake")
+    set_tests_properties(cross_join_availability_codegen PROPERTIES
+        LABELS "check.compile;arch.mips;arch.aarch64;middle;backend.native;feature.optimization;feature.memory;feature.control;isa.vr4300;opt.O2")
+    add_test(NAME cross_join_availability_n64
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/join_availability.x
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+            "-DCC_FLAGS=-O2;-mprofile=n64;-fno-eval-calls"
+            -DMIPS_CPUS=vr4300 -DMIPS_ENDIANS=b -DEXPECTED=P
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/join-availability-n64
+            -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+    set_tests_properties(cross_join_availability_n64 PROPERTIES
+        LABELS "check.runtime;arch.mips;backend.native;middle;feature.optimization;feature.memory;feature.control;profile.n64;isa.vr4300;endian.big;opt.O2"
+        SKIP_REGULAR_EXPRESSION "skipping MIPS")
     add_test(NAME cross_capture_availability_codegen
         COMMAND "${CMAKE_COMMAND}"
             -DCC=$<TARGET_FILE:cross_cc>
