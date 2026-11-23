@@ -3408,6 +3408,11 @@ namespace {
 
 using WideOffset = __int128;
 
+// The runs that a placement keeps of one record, and the pairs of runs that
+// a query through one union compares, before they merge or meet anywhere.
+constexpr std::size_t maximum_runs = 64;
+constexpr std::size_t maximum_run_pairs = 256;
+
 WideOffset last_offset(const OffsetRun& run) {
     return static_cast<WideOffset>(run.start) +
            static_cast<WideOffset>(run.count - 1) * static_cast<WideOffset>(run.stride);
@@ -3435,7 +3440,10 @@ void add_repeated(std::vector<OffsetRun>& runs, const OffsetRun& run, std::int64
         runs.push_back({start, stride, count});
     } else if (run.stride * run.count == stride) {
         runs.push_back({start, run.stride, run.count * count});
-    } else if (run.count <= 8) {
+    } else if (count <= run.count && count <= maximum_runs) {
+        for (std::uint64_t at = 0; at < count; ++at)
+            runs.push_back({start + static_cast<std::int64_t>(at * stride), run.stride, run.count});
+    } else if (run.count <= maximum_runs) {
         for (std::uint64_t at = 0; at < run.count; ++at)
             runs.push_back({start + static_cast<std::int64_t>(at * run.stride), stride, count});
     } else {
@@ -3463,15 +3471,33 @@ OffsetRun cover(const std::vector<OffsetRun>& runs) {
             static_cast<std::uint64_t>((high - low) / static_cast<WideOffset>(step)) + 1};
 }
 
-// The offsets `b - a` for `a` of `from` and `b` of `to`, or a run that
-// holds them.
-OffsetRun difference(const OffsetRun& from, const OffsetRun& to) {
-    if (from.count == 1) return {to.start - from.start, to.stride, to.count};
-    const auto low = static_cast<std::int64_t>(to.start - last_offset(from));
-    if (to.count == 1) return {low, from.stride, from.count};
+// Whether some `b - a`, for `a` an offset of `from` and `b` one of `to`,
+// lies strictly between `low` and `high`: exact over the offsets of the
+// shorter run when it has few, else over a run that holds them all.
+bool difference_hits(const OffsetRun& from, const OffsetRun& to, WideOffset low,
+                     WideOffset high) {
+    if (std::min(from.count, to.count) <= maximum_runs) {
+        if (from.count <= to.count) {
+            for (std::uint64_t at = 0; at < from.count; ++at) {
+                const auto offset = static_cast<WideOffset>(from.start) +
+                                    static_cast<WideOffset>(at) * from.stride;
+                if (hits(to, low + offset, high + offset)) return true;
+            }
+        } else {
+            for (std::uint64_t at = 0; at < to.count; ++at) {
+                const auto offset = static_cast<WideOffset>(to.start) +
+                                    static_cast<WideOffset>(at) * to.stride;
+                if (hits(from, offset - high, offset - low)) return true;
+            }
+        }
+        return false;
+    }
+    const auto first = static_cast<WideOffset>(to.start) - last_offset(from);
     const auto step = std::gcd(from.stride, to.stride);
-    const auto span = static_cast<std::uint64_t>(last_offset(to) - from.start - low);
-    return {low, step, span / step + 1};
+    const auto span = last_offset(to) - from.start - first;
+    return hits({static_cast<std::int64_t>(first), step,
+                 static_cast<std::uint64_t>(span / static_cast<WideOffset>(step)) + 1},
+                low, high);
 }
 
 bool any_hits(const std::vector<OffsetRun>& runs, WideOffset low, WideOffset high) {
@@ -3515,7 +3541,14 @@ const RecordPlacement& Module::record_placement(RecordId id, const TargetInfo& t
     placement->size = record.size;
     placement->loose = loose;
     for (auto& [other, runs] : held) {
-        if (runs.size() > 16) runs.assign(1, cover(runs));
+        // The members of a union often repeat one layout.
+        std::sort(runs.begin(), runs.end(), [](const OffsetRun& left, const OffsetRun& right) {
+            return left.start != right.start ? left.start < right.start
+                 : left.stride != right.stride ? left.stride < right.stride
+                 : left.count < right.count;
+        });
+        runs.erase(std::unique(runs.begin(), runs.end()), runs.end());
+        if (runs.size() > maximum_runs) runs.assign(1, cover(runs));
         placement->held.emplace_back(other, std::move(runs));
     }
     record_placements[id.value] = placement;
@@ -3583,9 +3616,10 @@ bool records_may_meet(const RecordSharing& left, std::uint64_t left_offset, std:
         const auto* lefts = holder->offsets(left.record);
         const auto* rights = holder->offsets(right.record);
         if (!lefts || !rights) continue;
+        if (lefts->size() * rights->size() > maximum_run_pairs) return true;
         for (const auto& from : *lefts) {
             for (const auto& to : *rights) {
-                if (hits(difference(from, to), low, high)) return true;
+                if (difference_hits(from, to, low, high)) return true;
             }
         }
     }

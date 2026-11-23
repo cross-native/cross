@@ -178,8 +178,8 @@ struct OffsetRun {
 
 // Where an object of `record` holds objects of records, itself included,
 // as members and array elements at any depth: the offsets of each, by
-// record id in order. Long lists merge into runs that cover them. `loose`
-// marks a record that is or holds a may_alias type at some depth.
+// record id in order. A long list merges into one run that covers it.
+// `loose` marks a record that is or holds a may_alias type at some depth.
 struct RecordPlacement {
     RecordId record;
     std::uint64_t size{};

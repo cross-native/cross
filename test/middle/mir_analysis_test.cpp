@@ -811,6 +811,20 @@ bool placement_checks() {
                  "union members should meet where the union overlaps them");
     ok &= expect(hir::records_may_meet(inners, 0, 4, outers, 24, 4),
                  "bytes outside a record should meet anything");
+    // One member of a union holds three 432-byte `arm`s, another 27
+    // 12-byte `point`s 20 bytes apart from 104: an arm's bytes at 168 are
+    // the bytes at 4 of the fourth point, and those at 172 the bytes at 0
+    // of the 26th; no arm's bytes at 168 are a point's at 0.
+    hir::RecordPlacement point{{4}, 12, false, {{4, Runs{{0, 0, 1}}}}};
+    hir::RecordPlacement arm{{5}, 432, false, {{5, Runs{{0, 0, 1}}}}};
+    hir::RecordPlacement lanes{{6}, 1296, false,
+        {{4, Runs{{104, 20, 27}}}, {5, Runs{{0, 432, 3}}}, {6, Runs{{0, 0, 1}}}}};
+    const hir::RecordSharing points{{4}, {4, 5, 6}, &point, {&lanes}};
+    const hir::RecordSharing arms{{5}, {4, 5, 6}, &arm, {&lanes}};
+    ok &= expect(hir::records_may_meet(arms, 168, 4, points, 4, 4) &&
+                     hir::records_may_meet(arms, 172, 4, points, 0, 4) &&
+                     !hir::records_may_meet(arms, 168, 4, points, 0, 4),
+                 "records in two arrays of one union should meet only where elements overlap");
     // Two `outer` objects from the start of a defined array.
     const hir::DefinedRecords outers_defined{&outer, 2, 24};
     ok &= expect(hir::record_meets_defined(inners, 4, 4, outers_defined, 40, 4) &&
