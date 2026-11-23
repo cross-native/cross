@@ -559,6 +559,15 @@ instruction is not a load and uses neither `$ra` nor `$sp`.
 Under a profile that traps floating exceptions, an operation that may trap
 keeps its order with the other such operations and with loads.
 
+MIPS scalar allocation can use `t0`–`t3` when the function's classified
+parameters and results and each call's classified arguments and results leave
+those channels unused. This includes private interfaces and variadic calls.
+Unknown interfaces reserve the channels. Expansions that use these registers
+as temporary storage clobber them, including entry capture, return placement,
+and call setup and result capture. Naked bodies, register bindings, and
+registry instructions retain their separate allocation constraints. Allocation
+retries with fewer scratch colors when it cannot color every required value.
+
 From `-O1` (`-fspill-to-registers`), a value that gets no register of its
 own bank lives in a free register of the other bank instead of a frame
 slot when moving it there and back costs fewer cycles of the `-mtune` CPU

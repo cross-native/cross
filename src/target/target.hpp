@@ -788,6 +788,8 @@ struct VectorOperationCostQuery {
 // Function facts that affect the target's allocation palette before selection.
 struct RegisterPressureQuery {
     std::vector<const AbiEntry*> interfaces;
+    // Target-classified boundary channels; absent means unknown transport.
+    std::optional<std::vector<std::string_view>> interface_registers;
     unsigned integer_bits{};
     unsigned floating_bits{};
     bool constrained{};

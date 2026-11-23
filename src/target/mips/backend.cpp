@@ -383,6 +383,10 @@ public:
         return result;
     }
 
+    mir::InterfaceRegisters interface_registers() const override {
+        return mips::interface_registers;
+    }
+
     bool prepare_managed(mir::ManagedModule& managed_module,
                          hir::Module& hir_module,
                          const Subtarget& subtarget,

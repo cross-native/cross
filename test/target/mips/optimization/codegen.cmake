@@ -1464,7 +1464,7 @@ if(size_rows MATCHES "[\t ]sll[\t ]" OR
 endif()
 # Under o32 the allocator colors t2 and t3 before preserved registers, and
 # keeps every value live across a rotation, whose expansion writes them, out
-# of them; the Cross ABI, which passes arguments in them, keeps them free.
+# of them. A Cross signature with three arguments leaves them free to color.
 function_body("${OUTPUT}.enabled.s" mips_scratch_pressure scratch_pressure)
 function_body("${OUTPUT}.enabled.s" mips_scratch_rotations scratch_rotations)
 function_body("${OUTPUT}.enabled.s" mips_scratch_cross
@@ -1478,10 +1478,11 @@ list(LENGTH rotation_saves rotation_save_count)
 if(NOT scratch_pressure MATCHES "[$]t2[,\n]" OR
    NOT scratch_pressure MATCHES "[$]t3[,\n]" OR
    NOT pressure_save_count LESS rotation_save_count OR
-   scratch_pressure_cross MATCHES "[$]t[23][,\n]")
+   NOT scratch_pressure_cross MATCHES "[$]t2[,\n]" OR
+   NOT scratch_pressure_cross MATCHES "[$]t3[,\n]")
     message(FATAL_ERROR
         "o32 allocation did not color t2 and t3 before preserved registers, "
-        "or a rotation or the Cross ABI did not keep them free\n"
+        "or a rotation clobber or classified Cross palette was incorrect\n"
         "o32:\n${scratch_pressure}\nrotations:\n${scratch_rotations}\n"
         "Cross ABI:\n${scratch_pressure_cross}")
 endif()
@@ -1847,3 +1848,10 @@ if(division_wait MATCHES "\tdivu\t[^\n]*\n\tmflo\t" OR
         "-fno-schedule-insns was ignored\n"
         "scheduled:\n${division_wait}\nunscheduled:\n${division_wait_unscheduled}")
 endif()
+
+function_body("${OUTPUT}.enabled.s" mips_scratch_call_pair scratch_pair_body)
+foreach(scratch t0 t1 t2 t3)
+    if(NOT scratch_pair_body MATCHES "[$]${scratch}[,\n]")
+        message(FATAL_ERROR "two-argument Cross call prevented ${scratch} coloring\n${scratch_pair_body}")
+    endif()
+endforeach()

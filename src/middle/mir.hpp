@@ -420,7 +420,13 @@ struct ManagedLabel {
     BlockId block;
 };
 
+struct ManagedFunction;
+using InterfaceRegisters = std::optional<std::vector<std::string_view>> (*)(
+    const ManagedFunction&, const hir::Module&, const Subtarget&, const CompilerOptions&);
+
 struct ManagedFunction {
+    // Target ABI service for pressure queries, retained by function copies.
+    InterfaceRegisters interface_registers{};
     hir::FunctionId source;
     SourceLocation location;
     hir::TypeId result_type;

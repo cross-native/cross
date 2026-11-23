@@ -35,6 +35,12 @@ enum class PicModel : std::uint8_t { None, Pic, Executable };
 [[nodiscard]] PicModel pic_model(const Subtarget& subtarget,
                                  const CompilerOptions& options);
 
+// Classified channels for the pressure model; unknown boundaries reserve
+// every scratch channel.
+[[nodiscard]] std::optional<std::vector<std::string_view>> interface_registers(
+    const mir::ManagedFunction& function, const hir::Module& module,
+    const Subtarget& subtarget, const CompilerOptions& options);
+
 // Resolve record parameter storage with the same ABI plan as selection.
 bool lower_record_parameter_storage(mir::ManagedFunction& function, hir::Module& module,
                                      const Subtarget& subtarget, const CompilerOptions& options);

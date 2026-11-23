@@ -9560,6 +9560,45 @@ if(BUILD_TESTING)
     endforeach()
     # Values live across a call whose ABI preserves t0/t1 stay out of the
     # registers that compose its result.
+    foreach(transport_level O2 O3)
+        foreach(transport_case "vr4300|vr4300||R4000|u64|x64|1"
+                               "r3000|r3000||R4000|u32|x32|0"
+                               "n64|vr4300|-mprofile=n64|R4000|u64|x64|1"
+                               "mips32r2|mips32r2||24Kf|u32|x32|1"
+                               "x32|mips32r2|-mabi=x32|24Kf|u32|x32|1")
+            string(REPLACE "|" ";" transport_fields "${transport_case}")
+            list(GET transport_fields 0 transport_name)
+            list(GET transport_fields 1 transport_cpu)
+            list(GET transport_fields 2 transport_flags)
+            list(GET transport_fields 3 transport_qemu)
+            list(GET transport_fields 4 transport_gp)
+            list(GET transport_fields 5 transport_abi)
+            list(GET transport_fields 6 transport_ll)
+            add_test(NAME cross_runtime_mips_scratch_transport_${transport_name}_${transport_level}
+                COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/scratch_transport.x
+                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                    -DMIPS_CPUS=${transport_cpu} "-DMIPS_ENDIANS=b;l"
+                    -DQEMU_CPU=${transport_qemu} -DEXPECTED=P
+                    "-DCC_FLAGS=-${transport_level};-fno-eval-calls;${transport_flags};-DGP=${transport_gp};-DCROSS_WORD64=$<STREQUAL:${transport_gp},u64>;-DHAS_LL=${transport_ll}"
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/scratch-transport-${transport_name}-${transport_level}
+                    -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+            set_tests_properties(cross_runtime_mips_scratch_transport_${transport_name}_${transport_level}
+                PROPERTIES LABELS "check.runtime;arch.mips;backend.native;feature.register_allocation;feature.abi;isa.${transport_cpu};endian.big;endian.little;opt.${transport_level}"
+                SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        endforeach()
+        add_test(NAME cross_runtime_mips_scratch_transport_mips64_${transport_level}
+            COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/scratch_transport.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_n64_entry_start.s
+                -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld
+                "-DEXTRA_FLAGS=-${transport_level} -fno-eval-calls -DGP=u64 -DCROSS_WORD64=1"
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/scratch-transport-mips64-${transport_level}
+                -P "${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake")
+        set_tests_properties(cross_runtime_mips_scratch_transport_mips64_${transport_level}
+            PROPERTIES LABELS "check.runtime;arch.mips;backend.native;feature.register_allocation;feature.abi;isa.mips64;profile.n64;endian.big;opt.${transport_level}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
     add_test(NAME cross_runtime_mips_low_scratch_calls
         COMMAND "${CMAKE_COMMAND}"
             -DCC=$<TARGET_FILE:cross_cc>

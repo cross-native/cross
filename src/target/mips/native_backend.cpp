@@ -1085,12 +1085,17 @@ bool layout_uses_register(const SignatureLayout& layout, std::string_view name) 
             return piece.location.kind == LocationKind::Register && piece.location.reg == name;
         });
     };
-    return std::any_of(layout.call.arguments.begin(), layout.call.arguments.end(),
+    return std::any_of(layout.call.implicit_register_values.begin(),
+                       layout.call.implicit_register_values.end(),
+                       [&](const AbiImplicitRegisterValue& value) { return value.reg == name; }) ||
+           std::any_of(layout.call.arguments.begin(), layout.call.arguments.end(),
                        [&](const ArgumentAssignment& argument) {
                            return in(argument.pieces) || in(argument.shadows);
                        }) ||
            std::any_of(layout.results.begin(), layout.results.end(),
-                       [&](const ReturnAssignment& result) { return in(result.pieces); });
+                       [&](const ReturnAssignment& result) {
+                           return in(result.pieces) || result.indirect_result_reg == name;
+                       });
 }
 
 const AbiEntry* managed_abi_model(const hir::Module& module,
@@ -1282,6 +1287,54 @@ classify_call_site(const hir::Module& module, const Subtarget& subtarget,
         apply_dynamic_plan(module, module.function(*call.direct_callee), classified.layout);
     }
     return std::pair{abi, std::move(classified.layout)};
+}
+
+constexpr std::array<std::string_view, 4> scratch_register_names{"t0", "t1", "t2", "t3"};
+
+unsigned layout_scratch_mask(const SignatureLayout& layout) {
+    unsigned mask = 0;
+    for (unsigned i = 0; i < scratch_register_names.size(); ++i) {
+        if (layout_uses_register(layout, scratch_register_names[i])) mask |= 1U << i;
+    }
+    return mask;
+}
+
+unsigned own_scratch_mask(const hir::Module& module, const hir::Function& entity,
+                          const Subtarget& subtarget, const CompilerOptions& options) {
+    const auto* abi = managed_abi_model(module, entity, subtarget, options);
+    const auto layout = abi ? classify_managed_interface(module, entity, subtarget, *abi)
+                            : std::nullopt;
+    if (!layout) return 15U;
+    auto mask = layout_scratch_mask(*layout);
+    // Unnamed incoming arguments have no fixed types. Their register-save
+    // and home banks can carry any remaining argument channel.
+    if (entity.variadic) for (const auto& bank : abi->banks) {
+        if (bank.canonical_name != abi->variadic_home_bank &&
+            std::find(abi->variadic_save_banks.begin(), abi->variadic_save_banks.end(),
+                      bank.canonical_name) == abi->variadic_save_banks.end()) continue;
+        for (unsigned i = 0; i < 4; ++i) {
+            if (std::find(bank.arguments.begin(), bank.arguments.end(),
+                          scratch_register_names[i]) != bank.arguments.end()) mask |= 1U << i;
+        }
+    }
+    for (const auto& name : entity.dynamic_outputs) {
+        for (unsigned i = 0; i < 4; ++i) if (name == scratch_register_names[i]) mask |= 1U << i;
+    }
+    return mask;
+}
+
+unsigned call_scratch_mask(const hir::Module& module, const Subtarget& subtarget,
+                           const CompilerOptions& options, const machine::Instruction& call) {
+    const auto site = classify_call_site(module, subtarget, options, call);
+    if (!site) return 15U;
+    auto mask = layout_scratch_mask(site->second);
+    if (call.direct_callee) {
+        const auto& entity = module.function(*call.direct_callee);
+        for (const auto& name : entity.dynamic_outputs) {
+            for (unsigned i = 0; i < 4; ++i) if (name == scratch_register_names[i]) mask |= 1U << i;
+        }
+    }
+    return mask;
 }
 
 unsigned effective_piece_offset(const ValuePiece& piece,
@@ -4702,13 +4755,11 @@ private:
             integer_colors.push_back({12});
             integer_colors.push_back({13});
         }
-        if (scratch_colors_) {
-            integer_colors.push_back({10});
-            integer_colors.push_back({11});
+        if (scratch_colors_) for (unsigned i : {2U, 3U}) {
+            if ((scratch_channels_ & (1U << i)) != 0) integer_colors.push_back({8U + i});
         }
-        if (low_scratch_colors_) {
-            integer_colors.push_back({8});
-            integer_colors.push_back({9});
+        if (low_scratch_colors_) for (unsigned i : {0U, 1U}) {
+            if ((scratch_channels_ & (1U << i)) != 0) integer_colors.push_back({8U + i});
         }
         // A planned function takes the s-registers it changes freely before
         // those it keeps for its callers.
@@ -4911,7 +4962,8 @@ private:
     // An INS result never holds its field (allocation_constraints), so INS
     // works in its result.
     static bool uses_scratch_colors(const machine::Instruction& value) {
-        if (value.kind == machine::InstructionKind::Return) return true;
+        if (value.kind == machine::InstructionKind::Return ||
+            value.kind == machine::InstructionKind::Call) return true;
         if (value.kind != machine::InstructionKind::Target) return false;
         switch (decode_opcode(value.opcode)) {
         case Opcode::AggregateIndexedLoad:
@@ -4937,44 +4989,25 @@ private:
         }
     }
 
-    // A function may color t2 and t3 when no ABI it uses carries values in
-    // them, and neither a registry instruction nor a hard-bound object
-    // names registers of its own: then only the expansions above write
-    // them, and those clobber them.
-    bool scratch_colors_eligible(const machine::Function& function) const {
-        const auto carries = [](const AbiEntry* abi) {
-            if (!abi) return true;
-            for (const auto& bank : abi->banks) {
-                for (const auto* registers : {&bank.arguments, &bank.results}) {
-                    for (const auto& name : *registers) {
-                        if (name == "t2" || name == "t3") return true;
-                    }
-                }
-            }
-            return false;
-        };
-        bool eligible = options_.register_allocation && !naked_ &&
-            hard_slots_.empty() &&
-            !carries(managed_abi_model(hir_, hir_.function(function.source),
-                                       subtarget_, options_));
-        for (const auto& block : function.blocks) {
-            for (const auto& value : block.instructions) {
-                if (!eligible) break;
-                if (decode_opcode(value.opcode) == Opcode::Machine) {
-                    eligible = false;
-                } else if (value.kind == machine::InstructionKind::Call) {
-                    const auto signature = hir::call_signature(
-                        hir_, value.direct_callee, value.call_signature);
-                    const auto* abi = value.direct_callee
-                        ? managed_abi_model(
-                              hir_, hir_.function(*value.direct_callee),
-                              subtarget_, options_)
-                        : signature ? abi_model(signature->abi) : nullptr;
-                    eligible = !carries(abi);
-                }
+    unsigned scratch_boundary_mask(const machine::Function& function) const {
+        auto mask = own_scratch_mask(hir_, hir_.function(function.source), subtarget_, options_);
+        for (const auto& block : function.blocks) for (const auto& value : block.instructions) {
+            if (value.kind == machine::InstructionKind::Call) {
+                mask |= call_scratch_mask(hir_, subtarget_, options_, value);
             }
         }
-        return eligible;
+        return mask;
+    }
+
+    // Only classified transport reserves scratch colors at a boundary.
+    bool scratch_colors_eligible(const machine::Function& function) const {
+        scratch_channels_ = 0;
+        if (!options_.register_allocation || naked_ || !hard_slots_.empty()) return false;
+        for (const auto& block : function.blocks) for (const auto& value : block.instructions) {
+            if (decode_opcode(value.opcode) == Opcode::Machine) return false;
+        }
+        scratch_channels_ = ~scratch_boundary_mask(function) & 15U;
+        return scratch_channels_ != 0;
     }
 
     // Whether a value takes a register when allocation succeeds.
@@ -5076,41 +5109,8 @@ private:
         }
     }
 
-    // t0 and t1 also take values where no ABI the function uses carries
-    // values in them and the function is not position-independent; every
-    // instruction whose expansion may use them as scratches clobbers them,
-    // and calls take no operand in them.
-    bool low_scratch_colors_eligible(const machine::Function& function) const {
-        const auto carries = [](const AbiEntry* abi) {
-            if (!abi) return true;
-            for (const auto& bank : abi->banks) {
-                for (const auto* registers : {&bank.arguments, &bank.results}) {
-                    for (const auto& name : *registers) {
-                        if (name == "t0" || name == "t1") return true;
-                    }
-                }
-            }
-            return false;
-        };
-        if (pic_ != PicModel::None ||
-            carries(managed_abi_model(hir_, hir_.function(function.source),
-                                      subtarget_, options_))) {
-            return false;
-        }
-        for (const auto& block : function.blocks) {
-            for (const auto& value : block.instructions) {
-                if (value.kind != machine::InstructionKind::Call) continue;
-                const auto signature = hir::call_signature(
-                    hir_, value.direct_callee, value.call_signature);
-                const auto* abi = value.direct_callee
-                    ? managed_abi_model(
-                          hir_, hir_.function(*value.direct_callee),
-                          subtarget_, options_)
-                    : signature ? abi_model(signature->abi) : nullptr;
-                if (carries(abi)) return false;
-            }
-        }
-        return true;
+    bool low_scratch_colors_eligible(const machine::Function&) const {
+        return (scratch_channels_ & 3U) != 0;
     }
 
     native::InstructionConstraints allocation_constraints(const machine::Function& function,
@@ -5151,7 +5151,7 @@ private:
         const auto first = low ? 8U : 10U;
         for (auto& block : function.blocks) for (auto& instruction : block.instructions) {
             const bool clobbers = low
-                ? instruction.kind != machine::InstructionKind::Call && !keeps_low_scratches(function, instruction)
+                ? !keeps_low_scratches(function, instruction)
                 : uses_scratch_colors(instruction);
             if (!clobbers) continue;
             for (auto id : {first, first + 1U}) {
@@ -5690,19 +5690,21 @@ private:
                 }
             }
         }
-        if (low_scratch_colors_) for (const auto& call : problem.calls) {
-            const auto& block = function.blocks[call.block];
-            const auto& instruction = block.instructions[call.instruction];
-            for (const auto* registers : {&instruction.uses, &instruction.defs}) {
-                for (const auto& value : *registers) if (const auto id = virtual_id(value)) {
-                    problem.values[*id].forbidden.insert(8U);
-                    problem.values[*id].forbidden.insert(9U);
+        // Argument setup and result capture use the scratches independently
+        // of the callee's own clobbers, including in exact private summaries.
+        for (unsigned scratch = 8U; scratch < 12U; ++scratch) {
+            if (scratch < 10U ? !low_scratch_colors_ : !scratch_colors_) continue;
+            for (const auto& call : problem.calls) {
+                const auto& instruction = function.blocks[call.block].instructions[call.instruction];
+                for (const auto* registers : {&instruction.uses, &instruction.defs}) {
+                    for (const auto& value : *registers) if (const auto id = virtual_id(value)) {
+                        problem.values[*id].forbidden.insert(scratch);
+                    }
                 }
             }
-        }
-        if (low_scratch_colors_) for (auto& value : problem.values) if (!value.calls.empty()) {
-            value.forbidden.insert(8U);
-            value.forbidden.insert(9U);
+            for (auto& value : problem.values) if (!value.calls.empty()) {
+                value.forbidden.insert(scratch);
+            }
         }
         // An FR=0 double in an even color also occupies the odd register
         // above it.
@@ -17487,6 +17489,7 @@ private:
     bool naked_{};
     // The allocation may color t2 and t3, which the instructions whose
     // expansions use them as scratches clobber.
+    mutable unsigned scratch_channels_{};
     bool scratch_colors_{};
     bool low_scratch_colors_{};
     // The function's values may take odd FPRs (permits_odd_fpr_colors).
@@ -31648,6 +31651,26 @@ void AssemblyEmitter::describe_homes(const machine::Function& function) {
 }
 
 } // namespace
+
+std::optional<std::vector<std::string_view>> interface_registers(
+    const mir::ManagedFunction& function, const hir::Module& module,
+                                const Subtarget& subtarget, const CompilerOptions& options) {
+    auto mask = own_scratch_mask(module, module.function(function.source), subtarget, options);
+    for (const auto& block : function.blocks) for (const auto id : block.values) {
+        const auto& value = function.values[id.value];
+        if (value.kind != mir::ValueKind::Call) continue;
+        machine::Instruction call;
+        call.direct_callee = value.callee;
+        call.call_signature = value.call_signature;
+        for (const auto& argument : value.call_arguments) call.call_argument_types.push_back(argument.type);
+        mask |= call_scratch_mask(module, subtarget, options, call);
+    }
+    std::vector<std::string_view> result;
+    for (unsigned i = 0; i < scratch_register_names.size(); ++i) if ((mask & (1U << i)) != 0) {
+        result.push_back(scratch_register_names[i]);
+    }
+    return result;
+}
 
 bool lower_record_parameter_storage(mir::ManagedFunction& function, hir::Module& module,
                                      const Subtarget& subtarget, const CompilerOptions& options) {

@@ -23112,6 +23112,8 @@ RegisterPressureQuery loop_register_query(
     const ManagedFunction& function, const hir::Module& module,
     const Subtarget& subtarget, const CompilerOptions& options) {
     RegisterPressureQuery query;
+    if (function.interface_registers)
+        query.interface_registers = function.interface_registers(function, module, subtarget, options);
     const auto& entity = module.function(function.source);
     query.interfaces.push_back(find_abi(subtarget.target(), entity.abi));
     query.constrained = entity.naked;

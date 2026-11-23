@@ -47,6 +47,11 @@ public:
         const hir::Module& hir_module, const Subtarget& subtarget,
         Diagnostics& diagnostics) const = 0;
 
+    // The target's classified boundary channels for MIR pressure queries.
+    [[nodiscard]] virtual mir::InterfaceRegisters interface_registers() const {
+        return nullptr;
+    }
+
     // The instructions that a call of `callee` spends passing its arguments
     // and result through the interface the target gives the callee, counted
     // as transport_instructions counts them; none when the target does not

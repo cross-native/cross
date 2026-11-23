@@ -1212,7 +1212,7 @@ global u32 mips_scratch_rotations(in u32 a, in u32 b, in u32 c) {
            v12 ^ v13;
 }
 
-// The Cross ABI passes arguments in t2 and t3, so they stay free.
+// Three integer parameters leave the Cross ABI's t0-t3 channels unused.
 [[abi("x32"), noinline]]
 global u32 mips_scratch_cross(in u32 a, in u32 b, in u32 c) {
     u32 v0 = a;
@@ -1537,4 +1537,52 @@ global u32 mips_digit_wait(in u8 *text, in u32 value) {
 // A division whose MFLO waits for the divide, beside independent work.
 global u32 mips_division_wait(in u32 a, in u32 b, in u32 c) {
     return a / b + c * 3u32;
+}
+
+// The call leaves all four scratch channels unused. Its argument count,
+// rather than the carrier bank's capacity, controls the following loop.
+[[abi("x32"), noinline]]
+global u32 scratch_pair(in u32 a, in u32 b) {
+    return a * 17u32 + b;
+}
+
+[[noinline]]
+global u32 mips_scratch_call_pair(in const u32 *words, in u32 count) {
+    u32 r = scratch_pair(count, words[0]);
+    u32 p0 = words[0];
+    u32 p1 = words[1];
+    u32 p2 = words[2];
+    u32 p3 = words[3];
+    u32 p4 = words[4];
+    u32 p5 = words[5];
+    u32 p6 = words[6];
+    u32 p7 = words[7];
+    u32 p8 = words[8];
+    u32 p9 = words[9];
+    u32 p10 = words[10];
+    u32 p11 = words[11];
+    u32 p12 = words[12];
+    u32 p13 = words[13];
+    u32 p14 = words[14];
+    u32 p15 = words[15];
+    for (u32 k = 0u32; k < count; ++k) {
+        p0 = (p0 ^ (r + 0u32)) + p1;
+        p1 = (p1 ^ (r + 13u32)) + p2;
+        p2 = (p2 ^ (r + 26u32)) + p3;
+        p3 = (p3 ^ (r + 39u32)) + p4;
+        p4 = (p4 ^ (r + 52u32)) + p5;
+        p5 = (p5 ^ (r + 65u32)) + p6;
+        p6 = (p6 ^ (r + 78u32)) + p7;
+        p7 = (p7 ^ (r + 91u32)) + p8;
+        p8 = (p8 ^ (r + 104u32)) + p9;
+        p9 = (p9 ^ (r + 117u32)) + p10;
+        p10 = (p10 ^ (r + 130u32)) + p11;
+        p11 = (p11 ^ (r + 143u32)) + p12;
+        p12 = (p12 ^ (r + 156u32)) + p13;
+        p13 = (p13 ^ (r + 169u32)) + p14;
+        p14 = (p14 ^ (r + 182u32)) + p15;
+        p15 = (p15 ^ (r + 195u32)) + p0;
+        r ^= p15;
+    }
+    return r + p0 + p1 + p2 + p3 + p4 + p5 + p6 + p7 + p8 + p9 + p10 + p11 + p12 + p13 + p14 + p15;
 }

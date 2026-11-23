@@ -1599,6 +1599,8 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         auto managed_mir = mir::lower_managed(
             hir_module, *subtarget, group_options, diagnostics);
         if (diagnostics.errors() != 0) return false;
+        for (auto& function : managed_mir.functions)
+            function.interface_registers = backend->interface_registers();
         // The inliner reads call counts from the profile.
         managed_mir.sample_profile = sample_profile;
         mir::optimize(

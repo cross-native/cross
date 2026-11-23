@@ -266,6 +266,8 @@ private:
         const auto describe = target_.cost_model.register_pressure;
         if (!describe) return {8, 0};
         RegisterPressureQuery query;
+        if (function_.interface_registers)
+            query.interface_registers = function_.interface_registers(function_, module_, subtarget_, options_);
         query.interfaces.push_back(
             find_abi(target_, module_.function(function_.source).abi));
         const auto model = describe(subtarget_, options_, query);

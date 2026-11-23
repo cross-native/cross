@@ -104,19 +104,12 @@ RegisterPressureModel register_pressure(
         integer.registers.insert(integer.registers.end(),
                                  ordinary.begin(), ordinary.end());
         const auto carries = [&](std::string_view name) {
-            return std::any_of(query.interfaces.begin(), query.interfaces.end(),
-                [&](const AbiEntry* abi) {
-                    return !abi || abi_carries_register(
-                        subtarget.target(), *abi, name);
-                });
+            return !query.interface_registers ||
+                std::find(query.interface_registers->begin(), query.interface_registers->end(),
+                          name) != query.interface_registers->end();
         };
-        if (!query.constrained && !carries("t2") && !carries("t3")) {
-            integer.registers.insert(integer.registers.end(), {"t2", "t3"});
-            if (!options.position_independent &&
-                !subtarget.has_feature(Feature::AbiCalls) &&
-                !carries("t0") && !carries("t1")) {
-                integer.registers.insert(integer.registers.end(), {"t0", "t1"});
-            }
+        if (!query.constrained) for (const auto name : {"t2", "t3", "t0", "t1"}) {
+            if (!carries(name)) integer.registers.push_back(name);
         }
     }
     auto& floating = result.floating;
