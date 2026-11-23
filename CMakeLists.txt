@@ -9580,7 +9580,7 @@ if(BUILD_TESTING)
                     -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
                     -DMIPS_CPUS=${transport_cpu} "-DMIPS_ENDIANS=b;l"
                     -DQEMU_CPU=${transport_qemu} -DEXPECTED=P
-                    "-DCC_FLAGS=-${transport_level};-fno-eval-calls;${transport_flags};-DGP=${transport_gp};-DCROSS_WORD64=$<STREQUAL:${transport_gp},u64>;-DHAS_LL=${transport_ll}"
+                    "-DCC_FLAGS=-${transport_level};-fno-eval-calls;-mno-rotate;${transport_flags};-DGP=${transport_gp};-DCROSS_WORD64=$<STREQUAL:${transport_gp},u64>;-DHAS_LL=${transport_ll}"
                     -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/scratch-transport-${transport_name}-${transport_level}
                     -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
             set_tests_properties(cross_runtime_mips_scratch_transport_${transport_name}_${transport_level}
@@ -9592,7 +9592,7 @@ if(BUILD_TESTING)
                 -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/scratch_transport.x
                 -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_n64_entry_start.s
                 -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld
-                "-DEXTRA_FLAGS=-${transport_level} -fno-eval-calls -DGP=u64 -DCROSS_WORD64=1"
+                "-DEXTRA_FLAGS=-${transport_level} -fno-eval-calls -mno-rotate -DGP=u64 -DCROSS_WORD64=1"
                 -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/scratch-transport-mips64-${transport_level}
                 -P "${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake")
         set_tests_properties(cross_runtime_mips_scratch_transport_mips64_${transport_level}

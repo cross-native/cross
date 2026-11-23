@@ -66,7 +66,8 @@ if(NOT ARCH STREQUAL "mips")
     expect_unrolled("${cisc}" pressure_float_14 TRUE)
 endif()
 if(ARCH STREQUAL "mips")
-    # The Cross ABI carries values in t0-t3, withholding those scratch colors.
+    # These Cross signatures leave t0-t3 unused, matching the o32 budget.
     compile(cross_abi -mabi=x32)
-    expect_unrolled("${cross_abi}" pressure_18 FALSE)
+    expect_unrolled("${cross_abi}" pressure_18 TRUE)
+    expect_unrolled("${cross_abi}" pressure_22 FALSE)
 endif()

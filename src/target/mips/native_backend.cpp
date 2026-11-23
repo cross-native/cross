@@ -5096,6 +5096,11 @@ private:
         case Opcode::MoveFromLo:
         case Opcode::MoveFromHi:
             return true;
+        case Opcode::Fconstant: {
+            const auto* immediate = value.operands.size() == 1
+                ? std::get_if<machine::ImmediateOperand>(&value.operands.front()) : nullptr;
+            return immediate && immediate->value == 0 && immediate->high == 0;
+        }
         case Opcode::Constant:
             return value.defs.size() == 1 && value.defs.front().mode.bits <= 32;
         case Opcode::GlobalAddress: {
@@ -6678,7 +6683,12 @@ private:
             // color, or in one that its calls split, is formed again where
             // it is read when that costs no more than its frame accesses.
             // Those reads need the scratches, which their trial colors.
-            for (std::uint32_t id = 0; id < count && !scratch_colors_; ++id) {
+            const bool colored_scratch = scratch_colors_ && std::any_of(
+                function.virtual_register_assignments.begin(),
+                function.virtual_register_assignments.end(), [](const auto& color) {
+                    return color && color->value >= 8U && color->value <= 11U;
+                });
+            for (std::uint32_t id = 0; id < count && !colored_scratch; ++id) {
                 if (!formation[id] || !problem.values[id].active) continue;
                 const auto color = function.virtual_register_assignments[id];
                 const auto& candidates = problem.values[id].candidates;
