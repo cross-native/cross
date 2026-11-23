@@ -3500,6 +3500,12 @@ bool difference_hits(const OffsetRun& from, const OffsetRun& to, WideOffset low,
                 low, high);
 }
 
+// An array of these may hold objects of any type, as an arena does.
+bool byte_type(const Type& type) {
+    return type.kind == Type::Kind::Builtin &&
+           (type.builtin == BuiltinType::I8 || type.builtin == BuiltinType::U8);
+}
+
 bool any_hits(const std::vector<OffsetRun>& runs, WideOffset low, WideOffset high) {
     return std::any_of(runs.begin(), runs.end(),
                        [&](const OffsetRun& run) { return hits(run, low, high); });
@@ -3518,14 +3524,17 @@ const RecordPlacement& Module::record_placement(RecordId id, const TargetInfo& t
         // Nested arrays hold their innermost elements one after another.
         auto element = member.type;
         std::uint64_t count = 1;
+        bool array = false;
         for (;;) {
             const auto& type = this->type(element);
             loose = loose || type.may_alias;
             if ((type.kind != Type::Kind::Array && type.kind != Type::Kind::Vector) || !type.element) break;
+            array = array || type.kind == Type::Kind::Array;
             count *= type.lanes;
             element = *type.element;
         }
         const auto& type = this->type(element);
+        loose = loose || (array && byte_type(type));
         if (type.kind != Type::Kind::Record || !type.record) continue;
         const auto& inner = record_placement(*type.record, target);
         loose = loose || inner.loose;
@@ -3561,11 +3570,13 @@ std::optional<DefinedRecords> Module::defined_records(TypeId id, const TargetInf
     }
     std::optional<DefinedRecords> result = DefinedRecords{};
     std::uint64_t count = 1;
+    bool array = false;
     for (auto element = id;;) {
         const auto& type = this->type(element);
-        if (type.may_alias) {
+        if (type.may_alias || (array && byte_type(type))) {
             result.reset();
         } else if ((type.kind == Type::Kind::Array || type.kind == Type::Kind::Vector) && type.element) {
+            array = array || type.kind == Type::Kind::Array;
             count *= type.lanes;
             element = *type.element;
             continue;

@@ -216,6 +216,37 @@ global struct tower *kept_tower;
     return kept_pair->second;
 }
 
+// An array of byte type may hold objects of any type, as an arena does: a
+// record placed in a defined one overlaps those that pointers reach, by its
+// folded address, through a callee's byte stores, or in a local buffer.
+[[aligned(8)]] static u8 arena[32];
+
+[[noinline]] global i32 arena_meet(in struct pair *p) {
+    struct pair *head = (struct pair *)&arena[8];
+    head->second = 1;
+    p->second = 2;
+    return head->second;
+}
+
+[[noinline]] static void clear_arena() {
+    for (u32 i = 0u32; i < 32u32; ++i) arena[i] = 0u8;
+}
+
+[[noinline]] global i32 arena_cleared(in struct pair *p) {
+    p->first = 3;
+    clear_arena();
+    return p->first;
+}
+
+[[noinline]] global i32 buffer_meet() {
+    [[aligned(8)]] u8 buffer[16];
+    struct pair *head = (struct pair *)&buffer[0];
+    head->first = 4;
+    keep(head);
+    kept_pair->first = 5;
+    return head->first;
+}
+
 #if defined(FIXED_GAUGE)
 // A fixed-address object is no defined object: it may lie in any record.
 i32 fixed_level [[address(FIXED_GAUGE + 4)]];
@@ -306,6 +337,9 @@ global u32 test_entry() {
     kept_tower = &towered;
     if (local_apart() != 300) return 17u32;
     if (local_meet() != 7) return 18u32;
+    if (arena_meet((struct pair *)&arena[8]) != 2) return 23u32;
+    if (arena_cleared((struct pair *)&arena[16]) != 0) return 24u32;
+    if (buffer_meet() != 5) return 25u32;
 
 #if defined(FIXED_GAUGE)
     struct gauge *placed = (struct gauge *)(uptr)FIXED_GAUGE;

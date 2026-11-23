@@ -179,7 +179,8 @@ struct OffsetRun {
 // Where an object of `record` holds objects of records, itself included,
 // as members and array elements at any depth: the offsets of each, by
 // record id in order. A long list merges into one run that covers it.
-// `loose` marks a record that is or holds a may_alias type at some depth.
+// `loose` marks a record that is or holds a may_alias type or an array of
+// byte type at some depth, whose objects may hold objects of any type.
 struct RecordPlacement {
     RecordId record;
     std::uint64_t size{};
@@ -415,7 +416,8 @@ public:
     [[nodiscard]] const RecordPlacement& record_placement(RecordId record,
                                                           const TargetInfo& target) const;
     // The records that an object of `type` holds, for an object that a
-    // definition names; none for a type that is or holds a may_alias type.
+    // definition names; none for a type that is or holds a may_alias type
+    // or an array of byte type.
     [[nodiscard]] std::optional<DefinedRecords> defined_records(TypeId type,
                                                                 const TargetInfo& target) const;
     [[nodiscard]] const Function& function(FunctionId id) const {
