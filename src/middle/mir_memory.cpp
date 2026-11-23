@@ -716,6 +716,29 @@ bool AccessAnalysis::call_may_write(const ManagedValue& call,
     return false;
 }
 
+bool AccessAnalysis::call_may_read(const ManagedValue& call,
+                                   const MemoryAccess& access) const {
+    const auto& at = access.address;
+    if (at.base != MemoryAddress::Base::Slot || captured(at.id, call.id)) return true;
+    const auto root = [&](SlotId slot) { return storage_.empty() ? slot.value : storage_[slot.value]; };
+    if (call.slot && root(*call.slot) == at.id) return true;
+    for (const auto& argument : call.call_arguments) {
+        if (argument.cell && root(*argument.cell) == at.id) return true;
+        if (!argument.value) continue;
+        // The call may read anywhere in the object the argument points into.
+        auto target = sized(decompose(*argument.value), function_.slots[at.id].type);
+        if (!target) return true;
+        target->point = call.id;
+        if (target->address.base != MemoryAddress::Base::Value) {
+            target->address.offset = 0;
+            target->address.index.reset();
+            target->address.scale = 0;
+        }
+        if (may_alias(access, *target)) return true;
+    }
+    return false;
+}
+
 std::optional<MemoryAccess> AccessAnalysis::access(
     const ManagedValue& value) const {
     if (value.is_volatile_access) return std::nullopt;
@@ -1377,6 +1400,8 @@ bool forward_memory_values(ManagedFunction& function,
         }
     }
     bool inserted = false;
+    std::optional<DominatorTree> dominators;
+    std::optional<std::vector<std::optional<BlockId>>> defined;
     for (unsigned round = 0; round < 4; ++round) {
         bool added = false;
         for (const auto id : order) {
@@ -1433,6 +1458,127 @@ bool forward_memory_values(ManagedFunction& function,
                 auto& values = function.blocks[id.value].values;
                 values.insert(values.begin(), phi_id);
                 joined[id.value].push_back({candidate.access, phi_id, typed, pathed});
+                added = true;
+            }
+            // A slot location that all predecessors but one leave known,
+            // where that one branches only here and closes no cycle, becomes
+            // known there too through a load at its end (no load of a slot
+            // faults), when a load of this block reads it before anything
+            // may write it: that load then runs on that edge only.
+            std::vector<ValueId> served;
+            std::vector<ValueId> writers;
+            for (const auto value_id : block.values) {
+                const auto& value = function.values[value_id.value];
+                if (!value.effect_input && !value.effect_output) continue;
+                const auto& access = accesses[value_id.value];
+                if ((value.kind == ValueKind::Load || value.kind == ValueKind::PointerLoad) &&
+                    access && access->address.base == Address::Base::Slot &&
+                    !access->address.index && !value.partial_update_read && !value.copy_out_read &&
+                    std::none_of(writers.begin(), writers.end(), [&](ValueId writer) {
+                        const auto& other = function.values[writer.value];
+                        const auto& written = accesses[writer.value];
+                        if (store_kind(other.kind) && written) return analysis.may_alias(*written, *access);
+                        if (other.kind == ValueKind::Call) return analysis.call_may_write(other, *access);
+                        if ((other.kind == ValueKind::LifetimeStart ||
+                             other.kind == ValueKind::LifetimeEnd) && other.slot) {
+                            return analysis.may_touch(*other.slot, *access);
+                        }
+                        return true;
+                    })) {
+                    served.push_back(value_id);
+                }
+                if (!load_kind(value.kind) || !access) writers.push_back(value_id);
+            }
+            for (const auto load : served) {
+                const auto access = *accesses[load.value];
+                const auto type = function.values[load.value].type;
+                if (std::any_of(joined[id.value].begin(), joined[id.value].end(),
+                                [&](const Available& phi) {
+                                    return same_bytes(phi.access, access);
+                                })) {
+                    continue;
+                }
+                const auto known = [&](BlockId predecessor) {
+                    const auto& state = *exits[predecessor.value];
+                    return std::find_if(state.begin(), state.end(), [&](const Available& entry) {
+                        return serves(entry, access) &&
+                               function.values[entry.value.value].type == type;
+                    });
+                };
+                std::optional<BlockId> missing;
+                bool several = false;
+                for (const auto predecessor : block.predecessors) {
+                    if (known(predecessor) != exits[predecessor.value]->end()) continue;
+                    several = several || missing.has_value();
+                    missing = predecessor;
+                }
+                if (!missing || several ||
+                    function.blocks[missing->value].terminator.successors.size() != 1) {
+                    continue;
+                }
+                if (!dominators) dominators.emplace(function);
+                if (dominators->dominates(id, *missing)) continue;
+                // The load's address, unless it has none, must reach the end
+                // of that predecessor.
+                if (!defined) {
+                    defined.emplace(function.values.size());
+                    for (const auto& owner : function.blocks)
+                        for (const auto value_id : owner.values) (*defined)[value_id.value] = owner.id;
+                }
+                // An address that this block forms is formed again before
+                // the load.
+                std::optional<ValueId> address;
+                if (function.values[load.value].kind == ValueKind::PointerLoad) {
+                    address = form_address_again(
+                        function, function.values[load.value].operands.front(), *missing,
+                        function.blocks[missing->value].values.size(),
+                        [&](ValueId value) { return (*defined)[value.value] != id; });
+                    if (!address) continue;
+                }
+                auto copy = function.values[load.value];
+                copy.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
+                if (address) copy.operands.front() = *address;
+                auto& predecessor = function.blocks[missing->value];
+                ManagedEffect output;
+                output.id = EffectId{static_cast<std::uint32_t>(function.effects.size())};
+                output.location = copy.location;
+                output.kind = EffectKind::Operation;
+                output.input = predecessor.terminator.effect;
+                output.operation = copy.id;
+                copy.effect_input = predecessor.terminator.effect;
+                copy.effect_output = output.id;
+                predecessor.values.push_back(copy.id);
+                predecessor.terminator.effect = output.id;
+                for (auto& incoming : function.effects[block.effect.value].incoming) {
+                    if (incoming.predecessor == *missing) incoming.effect = output.id;
+                }
+                const auto copy_id = copy.id;
+                function.values.push_back(std::move(copy));
+                function.effects.push_back(std::move(output));
+                accesses.resize(function.values.size());
+                accesses[copy_id.value] = analysis.access(function.values[copy_id.value]);
+                ManagedValue phi;
+                phi.kind = ValueKind::Phi;
+                phi.type = type;
+                phi.location = block.location;
+                bool typed = false;
+                bool pathed = false;
+                for (const auto predecessor_id : block.predecessors) {
+                    if (predecessor_id == *missing) {
+                        phi.incoming.push_back({predecessor_id, copy_id});
+                        continue;
+                    }
+                    const auto found = known(predecessor_id);
+                    typed = typed || found->typed;
+                    pathed = pathed || found->pathed;
+                    phi.incoming.push_back({predecessor_id, found->value});
+                }
+                phi.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
+                const auto phi_id = phi.id;
+                function.values.push_back(std::move(phi));
+                auto& values = function.blocks[id.value].values;
+                values.insert(values.begin(), phi_id);
+                joined[id.value].push_back({access, phi_id, typed, pathed});
                 added = true;
             }
         }
@@ -1717,6 +1863,107 @@ std::unordered_map<std::uint32_t, LoadPlacement> invariant_loop_loads(
     return result;
 }
 
+std::optional<ValueId> form_address_again(ManagedFunction& function, ValueId address,
+                                          BlockId block, std::size_t position,
+                                          const std::function<bool(ValueId)>& reaches) {
+    // Operands before the values that read them.
+    std::vector<ValueId> formation;
+    for (std::vector<std::pair<ValueId, bool>> pending{{address, false}}; !pending.empty();) {
+        const auto [at, ready] = pending.back();
+        pending.pop_back();
+        if (reaches(at) || std::find(formation.begin(), formation.end(), at) != formation.end())
+            continue;
+        const auto& step = function.values[at.value];
+        if (ready || step.kind == ValueKind::ConstantInteger || step.kind == ValueKind::SlotAddress) {
+            formation.push_back(at);
+            continue;
+        }
+        if ((step.kind != ValueKind::Cast || step.cast != CastOperation::Reinterpret) &&
+            (step.kind != ValueKind::IndexedAddress || step.operands.size() != 2 ||
+             function.values[step.operands[1].value].kind != ValueKind::ConstantInteger)) {
+            return std::nullopt;
+        }
+        pending.push_back({at, true});
+        for (const auto operand : step.operands) pending.push_back({operand, false});
+    }
+    ValueReplacements formed;
+    for (const auto step : formation) {
+        auto again = function.values[step.value];
+        formed.rewrite(again);
+        // One that the block already forms before the position serves.
+        auto& values = function.blocks[block.value].values;
+        const auto same = std::find_if(
+            values.begin(), values.begin() + static_cast<std::ptrdiff_t>(position),
+            [&](ValueId id) {
+                const auto& other = function.values[id.value];
+                return other.kind == again.kind && other.type == again.type &&
+                       other.slot == again.slot && other.cast == again.cast &&
+                       other.integer == again.integer &&
+                       other.integer_high == again.integer_high &&
+                       other.operands == again.operands;
+            });
+        if (same != values.begin() + static_cast<std::ptrdiff_t>(position)) {
+            formed.add(step, *same);
+            continue;
+        }
+        again.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
+        formed.add(step, again.id);
+        values.insert(values.begin() + static_cast<std::ptrdiff_t>(position++), again.id);
+        function.values.push_back(std::move(again));
+    }
+    return formed.resolve(address);
+}
+
+namespace {
+
+// Makes what follows effect `from` in `block`'s chain follow `to`.
+void reroute_effect(ManagedFunction& function, BlockId block, EffectId from, EffectId to) {
+    auto& owner = function.blocks[block.value];
+    for (const auto id : owner.values) {
+        auto& next = function.values[id.value];
+        if (next.effect_input == from) {
+            next.effect_input = to;
+            function.effects[next.effect_output->value].input = to;
+            return;
+        }
+    }
+    owner.terminator.effect = to;
+    for (const auto successor : owner.terminator.successors) {
+        auto& entry = function.effects[function.blocks[successor.value].effect.value];
+        for (auto& incoming : entry.incoming) {
+            if (incoming.predecessor == block) incoming.effect = to;
+        }
+    }
+}
+
+} // namespace
+
+void take_from_block(ManagedFunction& function, ValueId id, BlockId block) {
+    const auto& value = function.values[id.value];
+    if (value.effect_input && value.effect_output)
+        reroute_effect(function, block, *value.effect_output, *value.effect_input);
+    auto& values = function.blocks[block.value].values;
+    values.erase(std::find(values.begin(), values.end(), id));
+}
+
+void move_to_block_start(ManagedFunction& function, ValueId id, BlockId from, BlockId to) {
+    take_from_block(function, id, from);
+    auto& value = function.values[id.value];
+    if (value.effect_input && value.effect_output) {
+        const auto output = *value.effect_output;
+        const auto entry = function.blocks[to.value].effect;
+        reroute_effect(function, to, entry, output);
+        value.effect_input = entry;
+        function.effects[output.value].input = entry;
+    }
+    auto& into = function.blocks[to.value].values;
+    into.insert(std::find_if(into.begin(), into.end(),
+                             [&](ValueId other) {
+                                 return function.values[other.value].kind != ValueKind::Phi;
+                             }),
+                id);
+}
+
 bool sink_code(ManagedFunction& function, const hir::Module& hir_module,
                const TargetInfo& target, const floating::Environment& environment,
                const GroupEffects* effects) {
@@ -1724,27 +1971,7 @@ bool sink_code(ManagedFunction& function, const hir::Module& hir_module,
     const DominatorTree dominators(function);
     // A cycle without a header that dominates it escapes the loop forest:
     // such a function keeps its code.
-    {
-        std::vector<std::uint8_t> state(count);
-        std::vector<std::pair<BlockId, std::size_t>> stack{{function.entry, 0}};
-        state[function.entry.value] = 1;
-        while (!stack.empty()) {
-            const auto block = stack.back().first;
-            const auto& successors = function.blocks[block.value].terminator.successors;
-            if (stack.back().second == successors.size()) {
-                state[block.value] = 2;
-                stack.pop_back();
-                continue;
-            }
-            const auto successor = successors[stack.back().second++];
-            if (state[successor.value] == 1 && !dominators.dominates(successor, block))
-                return false;
-            if (state[successor.value] == 0) {
-                state[successor.value] = 1;
-                stack.push_back({successor, 0});
-            }
-        }
-    }
+    if (!reducible_control_flow(function, dominators)) return false;
     const LoopForest forest(function, dominators);
     const UseLists uses(function);
     const AccessAnalysis analysis(function, hir_module, target, effects);
@@ -1869,25 +2096,6 @@ bool sink_code(ManagedFunction& function, const hir::Module& hir_module,
         }
         return true;
     };
-    // Makes what follows effect `from` in `block`'s chain follow `to`.
-    const auto reroute = [&](BlockId block, EffectId from, EffectId to) {
-        auto& owner = function.blocks[block.value];
-        for (const auto id : owner.values) {
-            auto& next = function.values[id.value];
-            if (next.effect_input == from) {
-                next.effect_input = to;
-                function.effects[next.effect_output->value].input = to;
-                return;
-            }
-        }
-        owner.terminator.effect = to;
-        for (const auto successor : owner.terminator.successors) {
-            auto& entry = function.effects[function.blocks[successor.value].effect.value];
-            for (auto& incoming : entry.incoming) {
-                if (incoming.predecessor == block) incoming.effect = to;
-            }
-        }
-    };
     const auto movable = [&](const ManagedValue& value) {
         const auto kind = hir_module.type(value.type).kind;
         if (kind == hir::Type::Kind::Record || kind == hir::Type::Kind::Array) return false;
@@ -1966,23 +2174,7 @@ bool sink_code(ManagedFunction& function, const hir::Module& hir_module,
                 if (!covers(at, *deepest)) break;
                 if (!labeled[at.value] && !empty_latch(at)) best = at;
             }
-            if (access) {
-                const auto input = *value.effect_input;
-                const auto output = *value.effect_output;
-                reroute(from, output, input);
-                const auto entry = function.blocks[best.value].effect;
-                reroute(best, entry, output);
-                value.effect_input = entry;
-                function.effects[output.value].input = entry;
-            }
-            values.erase(values.begin() + static_cast<std::ptrdiff_t>(index));
-            auto& into = function.blocks[best.value].values;
-            into.insert(std::find_if(into.begin(), into.end(),
-                                     [&](ValueId other) {
-                                         return function.values[other.value].kind !=
-                                                ValueKind::Phi;
-                                     }),
-                        id);
+            move_to_block_start(function, id, from, best);
             block_of[id.value] = best;
             moved[id.value] = true;
             changed = true;

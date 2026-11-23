@@ -243,6 +243,25 @@ void compact_managed_values(ManagedFunction& function);
 void remove_effectful_values(ManagedFunction& function,
                              const std::unordered_set<std::uint32_t>& removed);
 
+// Removes value `id` from `block`, joining the block's effect chain around
+// it when it is effectful.
+void take_from_block(ManagedFunction& function, ValueId id, BlockId block);
+
+// Moves value `id` from block `from` to the start of block `to`, after its
+// phis; an effectful value leaves the effect chain of `from` and starts
+// that of `to`.
+void move_to_block_start(ManagedFunction& function, ValueId id, BlockId from, BlockId to);
+
+// Forms `address` again at `position` of `block`, from the values that
+// `reaches` accepts there: copies, operands first, of the slot addresses,
+// integer constants, reinterpretations, and constant-index addresses of its
+// computation that it rejects, unless the block forms the same before the
+// position. Returns the address there, or nothing, with the function
+// unchanged, when another operation forms part of it.
+[[nodiscard]] std::optional<ValueId> form_address_again(
+    ManagedFunction& function, ValueId address, BlockId block, std::size_t position,
+    const std::function<bool(ValueId)>& reaches);
+
 // The registers that values a forwarded load would keep alive across a call
 // may take: by call, how many more of each bank, integer and floating, the
 // registers it preserves hold beside the values already live across it;
@@ -257,6 +276,10 @@ struct CallRegisterRoom {
 // that may change it, with that value. With the group's effects, a call
 // changes only what its callee may write; with `room`, the values of each
 // bank that stay known across a call fit what the call leaves room for.
+// Where all predecessors of a join but one know a slot location that a load
+// of the join reads before anything may change it, and that one branches
+// only to the join and closes no cycle, a load at its end makes the location
+// known on every edge: the join's load runs on that edge only.
 [[nodiscard]] bool forward_memory_values(ManagedFunction& function,
                                          const hir::Module& hir_module,
                                          const TargetInfo& target,

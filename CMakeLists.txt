@@ -8904,6 +8904,76 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/middle/code_sinking_codegen.cmake")
     set_tests_properties(cross_code_sinking_codegen PROPERTIES
         LABELS "check.compile;arch.x86_64;arch.aarch64;arch.mips;middle;backend.native;feature.optimization;feature.memory;isa.vr4300;opt.O1;opt.O2;opt.Os")
+    # Stores to locals move to the paths that may read them (-ftree-sink).
+    foreach(store_mode O1 O2 O3 Os O2-no-tree-sink O2-no-tree-dse)
+        string(REGEX MATCH "^O[0-9s]" store_level "${store_mode}")
+        if(store_mode MATCHES "^O[0-9s]-no-(.*)$")
+            set(store_flags "-${store_level};-fno-${CMAKE_MATCH_1}")
+            set(store_aarch64_flags "-fno-${CMAKE_MATCH_1}")
+        else()
+            set(store_flags "-${store_mode}")
+            set(store_aarch64_flags "")
+        endif()
+        add_test(NAME cross_runtime_store_sinking_${store_mode}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/store_sinking.x
+                -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-store-sinking-${store_mode}
+                -DENTRY=test_entry -DEXPECTED=0 "-DCC_FLAGS=${store_flags};-fno-eval-calls"
+                -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+        set_tests_properties(cross_runtime_store_sinking_${store_mode} PROPERTIES
+            LABELS "check.runtime;arch.x86_64;backend.native;middle;feature.optimization;feature.memory;feature.floating;opt.${store_level}")
+        add_test(NAME cross_runtime_store_sinking_mips_${store_mode}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/store_sinking.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-store-sinking-mips-${store_mode}
+                -DEXPECTED=P "-DCC_FLAGS=${store_flags};-fno-eval-calls"
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_runtime_store_sinking_mips_${store_mode} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;middle;feature.optimization;feature.memory;feature.floating;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${store_level}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        add_test(NAME cross_runtime_store_sinking_aarch64_${store_mode}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DAS=$<TARGET_FILE:cross_as>
+                -DLD=$<TARGET_FILE:cross_ld>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/store_sinking.x
+                -DOPT_LEVEL=-${store_level}
+                "-DFLAGS=-fno-eval-calls -mstrict-align ${store_aarch64_flags}"
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-store-sinking-aarch64-${store_mode}
+                -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+        set_tests_properties(cross_runtime_store_sinking_aarch64_${store_mode} PROPERTIES
+            LABELS "check.runtime;arch.aarch64;backend.native;middle;feature.optimization;feature.memory;feature.floating;endian.little;opt.${store_level}")
+    endforeach()
+    # MIPS64 under the n64 ABI.
+    foreach(store_endian big little)
+        set(name cross_runtime_store_sinking_mips_n64_${store_endian}_O2)
+        add_test(NAME ${name}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/store_sinking.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_n64_entry_start.s
+                -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-store-sinking-mips-n64-${store_endian}
+                -DN64_ENDIAN=${store_endian}
+                "-DEXTRA_FLAGS=-O2 -fno-eval-calls"
+                -P "${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake")
+        set_tests_properties(${name} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;middle;feature.optimization;feature.memory;feature.floating;isa.mips64;profile.n64;endian.${store_endian};opt.O2"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
+    add_test(NAME cross_store_sinking_codegen
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/store_sinking.x
+                -DMODEL=${CMAKE_SOURCE_DIR}/test/middle/floating_environment/environments.xm
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/store-sinking-codegen
+                -P "${CMAKE_SOURCE_DIR}/test/middle/store_sinking_codegen.cmake")
+    set_tests_properties(cross_store_sinking_codegen PROPERTIES
+        LABELS "check.compile;arch.x86_64;arch.aarch64;arch.mips;middle;backend.native;feature.optimization;feature.memory;feature.floating;feature.model;isa.vr4300;opt.O2;opt.O3")
     add_test(NAME cross_load_motion_codegen
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>

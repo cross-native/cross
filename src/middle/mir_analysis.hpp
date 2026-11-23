@@ -169,6 +169,12 @@ public:
     // Whether `call` may write a byte of `access`.
     [[nodiscard]] bool call_may_write(const ManagedValue& call,
                                       const MemoryAccess& access) const;
+    // Whether `call` may read a byte of `access`. The group's effects say
+    // nothing of reads: a call reaches a slot that no pointer has captured
+    // where it runs only through its arguments, argument cells, and result
+    // slot, and any other memory always.
+    [[nodiscard]] bool call_may_read(const ManagedValue& call,
+                                     const MemoryAccess& access) const;
     // Whether `access` may touch a byte of the slot, as the start or end of
     // the slot's lifetime writes all of them.
     [[nodiscard]] bool may_touch(SlotId slot, const MemoryAccess& access) const;
@@ -208,6 +214,10 @@ private:
     std::vector<std::uint64_t> captured_at_;
     std::vector<bool> local_derived_;
 };
+
+// Whether a declaration of the function marks it returns_twice: a call of
+// it may return again after the function that made the call went on.
+[[nodiscard]] bool returns_twice(const hir::Function& function);
 
 // Which slots may share frame storage under -fstack-reuse. Each slot of a
 // function that may share has a `conflicts` list of the others it may not
@@ -319,6 +329,11 @@ private:
     Dominance dominance_;
     std::vector<std::vector<BlockId>> children_;
 };
+
+// Whether every cycle of the function has a header that dominates it, so
+// that the loop forest holds them all.
+[[nodiscard]] bool reducible_control_flow(const ManagedFunction& function,
+                                          const DominatorTree& dominators);
 
 // A natural loop is formed by one or more backedges to the same dominating
 // header. `preheader` is present only when the outside edge is a dedicated

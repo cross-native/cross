@@ -300,6 +300,8 @@ private:
     std::vector<std::uint64_t> words_;
 };
 
+} // namespace
+
 bool returns_twice(const hir::Function& function) {
     const auto marked = [](const FunctionDecl* declaration) {
         return declaration && declaration->attribute("returns_twice");
@@ -307,8 +309,6 @@ bool returns_twice(const hir::Function& function) {
     return marked(function.definition) ||
            std::any_of(function.declarations.begin(), function.declarations.end(), marked);
 }
-
-} // namespace
 
 SlotConflicts slot_conflicts(const ManagedFunction& function, const hir::Module& module,
                              StackReuse reuse) {
@@ -671,6 +671,31 @@ std::optional<BlockId> DominatorTree::immediate_dominator(
 const std::vector<BlockId>& DominatorTree::children(BlockId block) const {
     return block.value < children_.size() ? children_[block.value]
                                           : empty_children;
+}
+
+bool reducible_control_flow(const ManagedFunction& function,
+                            const DominatorTree& dominators) {
+    // A depth-first walk enters each cycle at a block it is still visiting,
+    // which must dominate the block that closes the cycle.
+    std::vector<std::uint8_t> state(function.blocks.size());
+    std::vector<std::pair<BlockId, std::size_t>> stack{{function.entry, 0}};
+    state[function.entry.value] = 1;
+    while (!stack.empty()) {
+        const auto block = stack.back().first;
+        const auto& successors = function.blocks[block.value].terminator.successors;
+        if (stack.back().second == successors.size()) {
+            state[block.value] = 2;
+            stack.pop_back();
+            continue;
+        }
+        const auto successor = successors[stack.back().second++];
+        if (state[successor.value] == 1 && !dominators.dominates(successor, block)) return false;
+        if (state[successor.value] == 0) {
+            state[successor.value] = 1;
+            stack.push_back({successor, 0});
+        }
+    }
+    return true;
 }
 
 LoopForest::LoopForest(const ManagedFunction& function,

@@ -18212,6 +18212,543 @@ bool hoist_successor_expressions(ManagedFunction& function, const hir::Module& h
     return changed;
 }
 
+// Whether a value that a store reads still fits the target's registers when
+// it lives from a point of a block, before the value at position `from`, to
+// the end of the block, as when the store leaves the block: RegisterBudget's
+// colors less scratch hold the values live at each point that the block's
+// innermost loop reads or defines (the others can wait outside the loop), a
+// reinterpretation within a bank sharing its operand's register. A stored
+// constant is formed again where the store lands.
+class StoreValueRoom {
+public:
+    StoreValueRoom(const ManagedFunction& function, const hir::Module& module,
+                   const Subtarget& subtarget, const CompilerOptions& options,
+                   const LoopForest& forest)
+        : function_(function), module_(module), forest_(forest),
+          budget_(function, module, subtarget, options),
+          liveness_(budget_.modeled() ? block_liveness(function) : BlockLiveness{}),
+          capacity_(budget_.capacity()), extended_(function.blocks.size()) {}
+
+    [[nodiscard]] bool fits(BlockId block, std::size_t from, ValueId stored) const {
+        const auto kind = function_.values[stored.value].kind;
+        if (!budget_.modeled() || kind == ValueKind::ConstantInteger ||
+            kind == ValueKind::ConstantFloating) {
+            return true;
+        }
+        const auto& owner = function_.blocks[block.value];
+        std::unordered_set<std::uint32_t> alive;
+        std::array<unsigned, 2> held{};
+        const auto change = [&](std::uint32_t id, bool add) {
+            const auto units = budget_.weight(ValueId{id});
+            for (unsigned bank = 0; bank < held.size(); ++bank)
+                held[bank] = add ? held[bank] + units[bank] : held[bank] - units[bank];
+        };
+        const auto* active = active_values(block);
+        const auto read = [&](ValueId operand) {
+            const auto holder = root(operand.value);
+            if (active && !active->contains(holder)) return;
+            if (alive.insert(holder).second) change(holder, true);
+        };
+        if (block.value < liveness_.live_out.size()) {
+            for (const auto id : liveness_.live_out[block.value]) read(ValueId{id});
+        }
+        for (const auto id : extended_[block.value]) read(ValueId{id});
+        if (owner.terminator.value) read(*owner.terminator.value);
+        const auto value = root(stored.value);
+        if (alive.contains(value)) return true;
+        auto peak = held;
+        // Back to `from`, or to a later read of the value, before which it
+        // is live already.
+        for (auto at = owner.values.size(); at-- > from;) {
+            const auto& other = function_.values[owner.values[at].value];
+            const auto defined = root(other.id.value);
+            if (alive.erase(defined) != 0) change(defined, false);
+            if (other.kind != ValueKind::Phi) {
+                for (const auto operand : other.operands) read(operand);
+                for (const auto& argument : other.call_arguments)
+                    if (argument.value) read(*argument.value);
+            }
+            if (alive.contains(value)) break;
+            for (unsigned bank = 0; bank < peak.size(); ++bank)
+                peak[bank] = std::max(peak[bank], held[bank]);
+        }
+        const auto units = budget_.weight(ValueId{value});
+        for (unsigned bank = 0; bank < peak.size(); ++bank) {
+            if (units[bank] != 0 && peak[bank] + units[bank] > capacity_[bank]) return false;
+        }
+        return true;
+    }
+
+    // The value now lives to the end of the block.
+    void extend(BlockId block, ValueId stored) { extended_[block.value].insert(stored.value); }
+
+private:
+    // The values, by root, that the block's innermost loop reads or defines,
+    // or nothing outside loops.
+    const std::unordered_set<std::uint32_t>* active_values(BlockId block) const {
+        const auto loop = forest_.innermost_loop(block);
+        if (!loop) return nullptr;
+        auto [found, added] = active_.try_emplace(*loop);
+        if (added) {
+            for (const auto member : forest_.loops()[*loop].blocks) {
+                const auto& owner = function_.blocks[member];
+                if (owner.terminator.value) found->second.insert(root(owner.terminator.value->value));
+                for (const auto id : owner.values) {
+                    const auto& value = function_.values[id.value];
+                    found->second.insert(root(id.value));
+                    for (const auto operand : value.operands) found->second.insert(root(operand.value));
+                    for (const auto& argument : value.call_arguments)
+                        if (argument.value) found->second.insert(root(argument.value->value));
+                    for (const auto& incoming : value.incoming)
+                        found->second.insert(root(incoming.value.value));
+                }
+            }
+        }
+        return &found->second;
+    }
+
+    std::uint32_t root(std::uint32_t id) const {
+        for (;;) {
+            const auto& value = function_.values[id];
+            if (value.kind != ValueKind::Cast || value.cast != CastOperation::Reinterpret) return id;
+            const auto source = value.operands.front().value;
+            if (floating_type(module_, value.type) !=
+                    floating_type(module_, function_.values[source].type) ||
+                budget_.weight(ValueId{id}) != budget_.weight(ValueId{source})) {
+                return id;
+            }
+            id = source;
+        }
+    }
+
+    const ManagedFunction& function_;
+    const hir::Module& module_;
+    const LoopForest& forest_;
+    RegisterBudget budget_;
+    BlockLiveness liveness_;
+    std::array<unsigned, 2> capacity_;
+    std::vector<std::unordered_set<std::uint32_t>> extended_;
+    mutable std::unordered_map<std::size_t, std::unordered_set<std::uint32_t>> active_;
+};
+
+// GCC's store sinking (tree-ssa-sink.cc), as partial dead-store
+// elimination: a non-volatile store of a scalar or vector to a slot at a
+// constant offset moves to the start of the one successor of its block from
+// which its bytes may still be read, when that successor has no other
+// predecessor and another successor leaves them unread. A path reads them
+// when, before a store covers them, the slot's lifetime starts or ends, or
+// the function returns, it reaches a load that may read them, a call that
+// may (AccessAnalysis::call_may_read), any other effect, a patch value, or a
+// floating operation that may raise a trap the environment enables; under
+// -ftree-dse, a store that no path reads goes. A store moves only past
+// operations that neither read its bytes nor may write them, and past no
+// call, so that its value lives across none, and only while that value fits
+// the target's registers where it now lives longer (StoreValueRoom). Back
+// edges, labeled blocks, and empty latches receive no stores; a function
+// with an irreducible cycle or a returns_twice call keeps its stores. First,
+// as GCC's sink_common_stores_to_bb, when every predecessor of a join
+// branches only there and its last effect, past loads that cannot read its
+// bytes, is such a store of the same type to the same bytes, one store of
+// their values (a phi, unless they agree) at the start of the join replaces
+// them, when it can then leave the join as above and their values fit the
+// registers to the ends of their blocks. Returns whether a store moved or
+// went.
+bool sink_partially_dead_stores(ManagedFunction& function, const hir::Module& hir_module,
+                                const Subtarget& subtarget, const CompilerOptions& options,
+                                const GroupEffects* effects) {
+    const auto count = function.blocks.size();
+    if (std::any_of(function.values.begin(), function.values.end(), [&](const ManagedValue& value) {
+            return value.kind == ValueKind::Call && value.callee &&
+                   returns_twice(hir_module.function(*value.callee));
+        })) {
+        return false;
+    }
+    const DominatorTree dominators(function);
+    if (!reducible_control_flow(function, dominators)) return false;
+    const AccessAnalysis analysis(function, hir_module, subtarget.target(), effects);
+    const auto load = [](ValueKind kind) {
+        return kind == ValueKind::Load || kind == ValueKind::GlobalLoad ||
+               kind == ValueKind::PointerLoad || kind == ValueKind::IndexedLoad;
+    };
+    const auto store = [](ValueKind kind) {
+        return kind == ValueKind::Store || kind == ValueKind::GlobalStore ||
+               kind == ValueKind::PointerStore;
+    };
+    std::vector<std::optional<MemoryAccess>> accesses(function.values.size());
+    for (const auto& value : function.values) {
+        if (load(value.kind) || store(value.kind)) accesses[value.id.value] = analysis.access(value);
+    }
+    // The bytes that the candidate stores write, and each candidate's.
+    std::vector<MemoryAccess> locations;
+    std::vector<std::optional<std::size_t>> location(function.values.size());
+    for (const auto& block : function.blocks) {
+        for (const auto id : block.values) {
+            const auto& value = function.values[id.value];
+            const auto& access = accesses[id.value];
+            if ((value.kind != ValueKind::Store && value.kind != ValueKind::PointerStore) ||
+                !access || access->address.base != MemoryAddress::Base::Slot ||
+                access->address.index) {
+                continue;
+            }
+            const auto& slot = function.slots[access->address.id];
+            const auto kind = hir_module.type(function.values[value.operands.back().value].type).kind;
+            if (slot.live_on_return || slot.result || kind == hir::Type::Kind::Record ||
+                kind == hir::Type::Kind::Array) {
+                continue;
+            }
+            auto found = std::find(locations.begin(), locations.end(), *access);
+            if (found == locations.end()) found = locations.insert(locations.end(), *access);
+            location[id.value] = static_cast<std::size_t>(found - locations.begin());
+        }
+    }
+    if (locations.empty()) return false;
+
+    // What an operation does to the bytes of `at`: reads them, ends them (a
+    // store covers them, or the slot's lifetime starts or ends), or neither.
+    enum class Event : std::uint8_t { None, Read, End };
+    const auto& environment = options.floating_environment;
+    const auto event = [&](const ManagedValue& value, const MemoryAccess& at) {
+        const auto& access = accesses[value.id.value];
+        if (load(value.kind)) {
+            return !access || analysis.may_read_written(at, *access) ? Event::Read : Event::None;
+        }
+        if (store(value.kind)) {
+            const bool covers =
+                access && access->address.base == MemoryAddress::Base::Slot &&
+                access->address.id == at.address.id && !access->address.index &&
+                access->address.offset <= at.address.offset &&
+                access->address.offset + static_cast<std::int64_t>(access->size) >=
+                    at.address.offset + static_cast<std::int64_t>(at.size);
+            return covers ? Event::End : Event::None;
+        }
+        if ((value.kind == ValueKind::LifetimeStart || value.kind == ValueKind::LifetimeEnd) &&
+            value.slot) {
+            return value.slot->value == at.address.id ? Event::End : Event::None;
+        }
+        if (value.kind == ValueKind::Call) {
+            return analysis.call_may_read(value, at) ? Event::Read : Event::None;
+        }
+        // Atomics, volatile accesses, machine instructions, and the other
+        // effects may read anything, and a trap sees memory as it is.
+        return is_effectful_value(value) || value.kind == ValueKind::PatchValue ||
+                       traps_in_place(value, function, hir_module, environment)
+                   ? Event::Read
+                   : Event::None;
+    };
+    const auto ending = [](const ManagedTerminator& terminator) {
+        switch (terminator.kind) {
+        case TerminatorKind::Return: return terminator.in_memory ? Event::Read : Event::End;
+        case TerminatorKind::Unreachable: return Event::End;
+        case TerminatorKind::Trap: return Event::Read;
+        default: return Event::None;
+        }
+    };
+    // For each block, the locations that a path from its start may read,
+    // 64 to a word. Moving a store later on its paths, or removing one that
+    // no path reads, leaves these facts true for the other locations.
+    const auto words = (locations.size() + 63) / 64;
+    std::vector<std::uint64_t> reads(count * words), ends(count * words), live(count * words);
+    for (const auto& block : function.blocks) {
+        for (std::size_t word = 0; word < words; ++word) {
+            const auto first = word * 64;
+            const auto size = std::min<std::size_t>(64, locations.size() - first);
+            auto open = size == 64 ? ~std::uint64_t{0} : (std::uint64_t{1} << size) - 1U;
+            std::uint64_t read = 0;
+            std::uint64_t end = 0;
+            const auto decide = [&](const auto& classify) {
+                for (auto bits = open; bits != 0; bits &= bits - 1U) {
+                    const auto bit = static_cast<unsigned>(std::countr_zero(bits));
+                    const auto happens = classify(locations[first + bit]);
+                    if (happens == Event::Read) read |= std::uint64_t{1} << bit;
+                    if (happens == Event::End) end |= std::uint64_t{1} << bit;
+                }
+                open &= ~(read | end);
+            };
+            for (const auto id : block.values) {
+                if (open == 0) break;
+                const auto& value = function.values[id.value];
+                if (!is_effectful_value(value) && value.kind != ValueKind::PatchValue &&
+                    !traps_in_place(value, function, hir_module, environment)) {
+                    continue;
+                }
+                decide([&](const MemoryAccess& at) { return event(value, at); });
+            }
+            if (open != 0) decide([&](const MemoryAccess&) { return ending(block.terminator); });
+            reads[block.id.value * words + word] = read;
+            ends[block.id.value * words + word] = end;
+        }
+    }
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (auto block = count; block-- > 0;) {
+            for (std::size_t word = 0; word < words; ++word) {
+                std::uint64_t out = 0;
+                for (const auto successor : function.blocks[block].terminator.successors)
+                    out |= live[successor.value * words + word];
+                const auto index = block * words + word;
+                const auto in = reads[index] | (out & ~ends[index]);
+                if (in != live[index]) {
+                    live[index] = in;
+                    changed = true;
+                }
+            }
+        }
+    }
+    const auto live_into = [&](BlockId block, std::size_t index) {
+        return ((live[block.value * words + index / 64] >> (index % 64)) & 1U) != 0;
+    };
+
+    const LoopForest forest(function, dominators);
+    StoreValueRoom room(function, hir_module, subtarget, options, forest);
+    std::vector<bool> labeled(count);
+    for (const auto& label : function.labels) labeled[label.block.value] = true;
+    // An empty block that branches back to a block that dominates it: a
+    // store there would cost a jump in each pass of its loop.
+    const auto empty_latch = [&](BlockId id) {
+        const auto& block = function.blocks[id.value];
+        return block.terminator.kind == TerminatorKind::Branch &&
+               block.terminator.successors.size() == 1 &&
+               dominators.dominates(block.terminator.successors.front(), id) &&
+               std::all_of(block.values.begin(), block.values.end(), [&](ValueId value) {
+                   return function.values[value.value].kind == ValueKind::Phi;
+               });
+    };
+    std::unordered_set<std::uint32_t> removed;
+    enum class Fate : std::uint8_t { Stays, Goes, Moves };
+    // Where a store of `stored` to location `index` that runs before the
+    // value at position `from` of `block` goes: it moves to the one
+    // successor it may reach that may read its bytes, goes when no path
+    // reads them, or stays.
+    const auto fate = [&](BlockId block, std::size_t from, std::size_t index,
+                          ValueId stored) -> std::pair<Fate, std::optional<BlockId>> {
+        const auto& at = locations[index];
+        const auto& values = function.blocks[block.value].values;
+        for (auto next = from; next < values.size(); ++next) {
+            if (removed.contains(values[next].value)) continue;
+            const auto& value = function.values[values[next].value];
+            const auto happens = event(value, at);
+            const auto& access = accesses[value.id.value];
+            if (happens == Event::End) return {Fate::Goes, std::nullopt};
+            if (happens == Event::Read || value.kind == ValueKind::Call ||
+                (store(value.kind) && (!access || analysis.may_alias(*access, at)))) {
+                return {Fate::Stays, std::nullopt};
+            }
+        }
+        const auto& terminator = function.blocks[block.value].terminator;
+        const auto happens = ending(terminator);
+        if (happens == Event::End) return {Fate::Goes, std::nullopt};
+        if (happens == Event::Read || terminator.kind == TerminatorKind::IndirectBranch)
+            return {Fate::Stays, std::nullopt};
+        std::optional<BlockId> target;
+        bool unread = false;
+        bool several = false;
+        for (const auto successor : terminator.successors) {
+            if (!live_into(successor, index)) {
+                unread = true;
+            } else {
+                several = several || target.has_value();
+                target = successor;
+            }
+        }
+        if (!target) return {Fate::Goes, std::nullopt};
+        if (several || !unread || function.blocks[target->value].predecessors.size() != 1 ||
+            dominators.dominates(*target, block) || labeled[target->value] ||
+            empty_latch(*target) || !room.fits(block, from, stored)) {
+            return {Fate::Stays, std::nullopt};
+        }
+        return {Fate::Moves, target};
+    };
+
+    // Common stores at joins.
+    std::vector<std::optional<BlockId>> defined(function.values.size());
+    for (const auto& block : function.blocks)
+        for (const auto id : block.values) defined[id.value] = block.id;
+    // The last candidate store of `block` that the loads after it, which
+    // cannot read its bytes, and no other effect or operation that may trap
+    // follow.
+    const auto last_store = [&](BlockId block) -> std::optional<ValueId> {
+        std::vector<ValueId> loads;
+        for (auto effect = function.blocks[block.value].terminator.effect;;) {
+            const auto& at = function.effects[effect.value];
+            if (at.kind != EffectKind::Operation) return std::nullopt;
+            const auto& value = function.values[at.operation->value];
+            if (value.id.value < location.size() && location[value.id.value]) {
+                const auto& written = locations[*location[value.id.value]];
+                const auto& values = function.blocks[block.value].values;
+                if (std::any_of(loads.begin(), loads.end(),
+                                [&](ValueId other) {
+                                    const auto& read = accesses[other.value];
+                                    return !read || analysis.may_read_written(written, *read);
+                                }) ||
+                    std::any_of(std::find(values.begin(), values.end(), value.id), values.end(),
+                                [&](ValueId other) {
+                                    return traps_in_place(function.values[other.value], function,
+                                                          hir_module, environment);
+                                })) {
+                    return std::nullopt;
+                }
+                return value.id;
+            }
+            if (!load(value.kind)) return std::nullopt;
+            loads.push_back(value.id);
+            effect = *at.input;
+        }
+    };
+    bool changed = false;
+    for (auto& join : function.blocks) {
+        if (join.predecessors.size() < 2 || labeled[join.id.value] ||
+            !dominators.reachable(join.id)) {
+            continue;
+        }
+        for (;;) {
+            std::vector<ValueId> stores;
+            for (const auto predecessor : join.predecessors) {
+                if (function.blocks[predecessor.value].terminator.successors.size() != 1 ||
+                    !dominators.reachable(predecessor)) {
+                    break;
+                }
+                const auto found = last_store(predecessor);
+                if (!found) break;
+                stores.push_back(*found);
+            }
+            if (stores.size() != join.predecessors.size()) break;
+            const auto kept = stores.front();
+            const auto index = *location[kept.value];
+            const auto type = function.values[function.values[kept.value].operands.back().value].type;
+            // The merged store goes before the join's first effect or
+            // operation that may trap, after the addresses of the stores
+            // merged before it.
+            const auto start = static_cast<std::size_t>(
+                std::find_if(join.values.begin(), join.values.end(),
+                             [&](ValueId id) {
+                                 const auto& value = function.values[id.value];
+                                 return is_effectful_value(value) ||
+                                        traps_in_place(value, function, hir_module, environment);
+                             }) -
+                join.values.begin());
+            bool mergeable = fate(join.id, start, index, function.values[kept.value].operands.back())
+                                 .first == Fate::Moves;
+            for (std::size_t position = 0; position < stores.size() && mergeable; ++position) {
+                const auto& value = function.values[stores[position].value];
+                const auto& values = function.blocks[join.predecessors[position].value].values;
+                mergeable =
+                    value.kind == function.values[kept.value].kind &&
+                    location[value.id.value] == index &&
+                    function.values[value.operands.back().value].type == type &&
+                    room.fits(join.predecessors[position],
+                              static_cast<std::size_t>(std::find(values.begin(), values.end(),
+                                                                 value.id) -
+                                                       values.begin()) + 1,
+                              value.operands.back());
+            }
+            if (!mergeable) break;
+            // The first store moves to the join, whose phi, unless the
+            // stores agree, gives it each predecessor's value; the others go.
+            // A pointer store's address is formed again where it is not
+            // formed above the join.
+            std::optional<ValueId> formed;
+            const auto before = join.values.size();
+            if (function.values[kept.value].kind == ValueKind::PointerStore) {
+                formed = form_address_again(
+                    function, function.values[kept.value].operands.front(), join.id, start,
+                    [&](ValueId value) {
+                        return value.value < defined.size() && defined[value.value] &&
+                               *defined[value.value] != join.id &&
+                               dominators.dominates(*defined[value.value], join.id);
+                    });
+                if (!formed) break;
+            }
+            for (std::size_t position = 0; position < stores.size(); ++position) {
+                room.extend(join.predecessors[position],
+                            function.values[stores[position].value].operands.back());
+            }
+            move_to_block_start(function, kept, join.predecessors.front(), join.id);
+            join.values.erase(std::find(join.values.begin(), join.values.end(), kept));
+            join.values.insert(
+                join.values.begin() + static_cast<std::ptrdiff_t>(start + join.values.size() - before),
+                kept);
+            if (formed) function.values[kept.value].operands.front() = *formed;
+            ManagedValue phi;
+            phi.kind = ValueKind::Phi;
+            phi.type = type;
+            phi.location = join.location;
+            for (std::size_t position = 0; position < stores.size(); ++position) {
+                phi.incoming.push_back({join.predecessors[position],
+                                        function.values[stores[position].value].operands.back()});
+            }
+            if (std::any_of(phi.incoming.begin(), phi.incoming.end(), [&](const PhiIncoming& incoming) {
+                    return incoming.value != phi.incoming.front().value;
+                })) {
+                phi.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
+                function.values[kept.value].operands.back() = phi.id;
+                function.values.push_back(std::move(phi));
+                join.values.insert(join.values.begin(), function.values.back().id);
+            }
+            for (std::size_t position = 1; position < stores.size(); ++position) {
+                take_from_block(function, stores[position], join.predecessors[position]);
+                removed.insert(stores[position].value);
+            }
+            defined.resize(function.values.size());
+            changed = true;
+        }
+    }
+
+    // Parents before children: a store that moves to a child moves on from
+    // there.
+    std::vector<BlockId> order;
+    for (std::vector<BlockId> pending{function.entry}; !pending.empty();) {
+        const auto block = pending.back();
+        pending.pop_back();
+        order.push_back(block);
+        const auto& children = dominators.children(block);
+        pending.insert(pending.end(), children.rbegin(), children.rend());
+    }
+    for (const auto from : order) {
+        for (auto position = function.blocks[from.value].values.size(); position-- > 0;) {
+            const auto id = function.blocks[from.value].values[position];
+            if (id.value >= location.size() || !location[id.value] || removed.contains(id.value))
+                continue;
+            const auto stored = function.values[id.value].operands.back();
+            const auto [what, target] = fate(from, position + 1, *location[id.value], stored);
+            if (what == Fate::Moves) {
+                room.extend(from, stored);
+                move_to_block_start(function, id, from, *target);
+                // A stored constant is formed again before the store, unless
+                // the block forms it already, so that it does not live from
+                // where it was formed.
+                const auto constant = function.values[stored.value];
+                if (constant.kind == ValueKind::ConstantInteger ||
+                    constant.kind == ValueKind::ConstantFloating) {
+                    auto& values = function.blocks[target->value].values;
+                    const auto at = std::find(values.begin(), values.end(), id);
+                    const auto same = std::find_if(values.begin(), at, [&](ValueId other) {
+                        const auto& value = function.values[other.value];
+                        return value.kind == constant.kind && value.type == constant.type &&
+                               value.integer == constant.integer &&
+                               value.integer_high == constant.integer_high;
+                    });
+                    if (same != at) {
+                        function.values[id.value].operands.back() = *same;
+                    } else {
+                        auto again = constant;
+                        again.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
+                        values.insert(at, again.id);
+                        function.values[id.value].operands.back() = again.id;
+                        function.values.push_back(std::move(again));
+                    }
+                }
+                changed = true;
+            } else if (what == Fate::Goes && options.tree_dse) {
+                // A store that no path reads is dead-store elimination's.
+                removed.insert(id.value);
+                changed = true;
+            }
+        }
+    }
+    remove_effectful_values(function, removed);
+    return changed;
+}
+
 // The ABIs of the calls in `blocks`, null where unknown.
 std::vector<const AbiEntry*> loop_call_abis(const ManagedFunction& function,
                                             const hir::Module& module,
@@ -29026,8 +29563,17 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
             });
     }
     // Values move toward their uses once the CFG cleanup has removed the
-    // forwarding blocks that code moved into them would keep.
+    // forwarding blocks that code moved into them would keep; stores first,
+    // so that a value only a moved store reads can follow it.
     if (options.tree_sink) {
+        pipeline.add(
+            PassId::CodeSinking,
+            [&](ManagedFunction& function, FunctionAnalysisManager&) {
+                return sink_partially_dead_stores(function, hir_module, subtarget, options,
+                                                  group_effects)
+                    ? PassResult::changed_values()
+                    : PassResult::unchanged();
+            });
         pipeline.add(
             PassId::CodeSinking,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
