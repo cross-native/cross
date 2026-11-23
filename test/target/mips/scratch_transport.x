@@ -56,6 +56,19 @@ typedef u32 (*pair_call)(in u32 a, in u32 b) [[abi(CROSS_ABI)]];
 [[noinline, runtime_only]] static pair_call pick(in u32 a) {
     sink = a; return two;
 }
+[[abi(CROSS_ABI), noinline, runtime_only]]
+global u64 wide_five(in u64 a, in u64 b, in u64 c, in u64 d, in u64 e) {
+    sink = (u32)b;
+    return (a ^ b) + c + d + e;
+}
+typedef u64 (*wide_call)(in u64 a, in u64 b, in u64 c, in u64 d, in u64 e) [[abi(CROSS_ABI)]];
+[[noinline, runtime_only]] static wide_call pick_wide(in u32 seed) {
+    sink = seed; return wide_five;
+}
+[[noinline, runtime_only]] static u64 partial_channels(in wide_call fn, in u64 a) {
+    return fn(a, 0x123456789abcdef0u64, 0x100000001u64,
+              0x700000009u64, 0x200000003u64) ^ a;
+}
 [[noinline, runtime_only]] static u32 planned(in u32 a, in u32 b,
                                            in u32 c, in u32 d, in u32 e) {
     return two(a, b) + c * 5u32 + d * 7u32 + e * 11u32;
@@ -830,6 +843,91 @@ static u32 pressure_indirect(in u32 seed, in u32 rounds) {
 }
 
 [[noinline, runtime_only]]
+static u32 pressure_widecall(in u32 seed, in u32 rounds) {
+    u32 v0 = input_words[0] + seed * 1u32;
+    u32 v1 = input_words[1] + seed * 3u32;
+    u32 v2 = input_words[2] + seed * 5u32;
+    u32 v3 = input_words[3] + seed * 7u32;
+    u32 v4 = input_words[4] + seed * 9u32;
+    u32 v5 = input_words[5] + seed * 11u32;
+    u32 v6 = input_words[6] + seed * 13u32;
+    u32 v7 = input_words[7] + seed * 15u32;
+    u32 v8 = input_words[8] + seed * 17u32;
+    u32 v9 = input_words[9] + seed * 19u32;
+    u32 v10 = input_words[10] + seed * 21u32;
+    u32 v11 = input_words[11] + seed * 23u32;
+    u32 v12 = input_words[12] + seed * 25u32;
+    u32 v13 = input_words[13] + seed * 27u32;
+    u32 v14 = input_words[14] + seed * 29u32;
+    u32 v15 = input_words[15] + seed * 31u32;
+    u32 r = seed;
+    for (u32 n = 0u32; n < rounds; ++n) {
+        r = (u32)wide_five((u64)r, 0x123456789abcdef0u64, (u64)n, (u64)v3, (u64)v4);
+        v0 = (v0 ^ (r + 0u32)) + v1;
+        v1 = (v1 ^ (r + 13u32)) + v2;
+        v2 = (v2 ^ (r + 26u32)) + v3;
+        v3 = (v3 ^ (r + 39u32)) + v4;
+        v4 = (v4 ^ (r + 52u32)) + v5;
+        v5 = (v5 ^ (r + 65u32)) + v6;
+        v6 = (v6 ^ (r + 78u32)) + v7;
+        v7 = (v7 ^ (r + 91u32)) + v8;
+        v8 = (v8 ^ (r + 104u32)) + v9;
+        v9 = (v9 ^ (r + 117u32)) + v10;
+        v10 = (v10 ^ (r + 130u32)) + v11;
+        v11 = (v11 ^ (r + 143u32)) + v12;
+        v12 = (v12 ^ (r + 156u32)) + v13;
+        v13 = (v13 ^ (r + 169u32)) + v14;
+        v14 = (v14 ^ (r + 182u32)) + v15;
+        v15 = (v15 ^ (r + 195u32)) + v0;
+        r ^= v15;
+    }
+    return r + v0 + v1 + v2 + v3 + v4 + v5 + v6 + v7 + v8 + v9 + v10 + v11 + v12 + v13 + v14 + v15;
+}
+
+[[noinline, runtime_only]]
+static u32 pressure_wideindirect(in u32 seed, in u32 rounds) {
+    wide_call fnwide = pick_wide(seed);
+    u32 v0 = input_words[0] + seed * 1u32;
+    u32 v1 = input_words[1] + seed * 3u32;
+    u32 v2 = input_words[2] + seed * 5u32;
+    u32 v3 = input_words[3] + seed * 7u32;
+    u32 v4 = input_words[4] + seed * 9u32;
+    u32 v5 = input_words[5] + seed * 11u32;
+    u32 v6 = input_words[6] + seed * 13u32;
+    u32 v7 = input_words[7] + seed * 15u32;
+    u32 v8 = input_words[8] + seed * 17u32;
+    u32 v9 = input_words[9] + seed * 19u32;
+    u32 v10 = input_words[10] + seed * 21u32;
+    u32 v11 = input_words[11] + seed * 23u32;
+    u32 v12 = input_words[12] + seed * 25u32;
+    u32 v13 = input_words[13] + seed * 27u32;
+    u32 v14 = input_words[14] + seed * 29u32;
+    u32 v15 = input_words[15] + seed * 31u32;
+    u32 r = seed;
+    for (u32 n = 0u32; n < rounds; ++n) {
+        r = (u32)partial_channels(fnwide, (u64)r);
+        v0 = (v0 ^ (r + 0u32)) + v1;
+        v1 = (v1 ^ (r + 13u32)) + v2;
+        v2 = (v2 ^ (r + 26u32)) + v3;
+        v3 = (v3 ^ (r + 39u32)) + v4;
+        v4 = (v4 ^ (r + 52u32)) + v5;
+        v5 = (v5 ^ (r + 65u32)) + v6;
+        v6 = (v6 ^ (r + 78u32)) + v7;
+        v7 = (v7 ^ (r + 91u32)) + v8;
+        v8 = (v8 ^ (r + 104u32)) + v9;
+        v9 = (v9 ^ (r + 117u32)) + v10;
+        v10 = (v10 ^ (r + 130u32)) + v11;
+        v11 = (v11 ^ (r + 143u32)) + v12;
+        v12 = (v12 ^ (r + 156u32)) + v13;
+        v13 = (v13 ^ (r + 169u32)) + v14;
+        v14 = (v14 ^ (r + 182u32)) + v15;
+        v15 = (v15 ^ (r + 195u32)) + v0;
+        r ^= v15;
+    }
+    return r + v0 + v1 + v2 + v3 + v4 + v5 + v6 + v7 + v8 + v9 + v10 + v11 + v12 + v13 + v14 + v15;
+}
+
+[[noinline, runtime_only]]
 static u32 pressure_planned(in u32 seed, in u32 rounds) {
     u32 v0 = input_words[0] + seed * 1u32;
     u32 v1 = input_words[1] + seed * 3u32;
@@ -940,9 +1038,15 @@ global u32 test_entry() {
     if (pressure_indirect(1u32, 7u32) != 494123018u32) return 52u32;
     if (pressure_indirect(12345u32, 7u32) != 2716242034u32) return 53u32;
     if (pressure_indirect(2166572391u32, 7u32) != 2835233532u32) return 54u32;
-    if (pressure_planned(1u32, 7u32) != 770547272u32) return 55u32;
-    if (pressure_planned(12345u32, 7u32) != 3889308248u32) return 56u32;
-    if (pressure_planned(2166572391u32, 7u32) != 563211776u32) return 57u32;
+    if (pressure_widecall(1u32, 7u32) != 616764177u32) return 55u32;
+    if (pressure_widecall(12345u32, 7u32) != 147566873u32) return 56u32;
+    if (pressure_widecall(2166572391u32, 7u32) != 1857200359u32) return 57u32;
+    if (pressure_wideindirect(1u32, 7u32) != 3485933952u32) return 58u32;
+    if (pressure_wideindirect(12345u32, 7u32) != 3109594376u32) return 59u32;
+    if (pressure_wideindirect(2166572391u32, 7u32) != 725890010u32) return 60u32;
+    if (pressure_planned(1u32, 7u32) != 770547272u32) return 61u32;
+    if (pressure_planned(12345u32, 7u32) != 3889308248u32) return 62u32;
+    if (pressure_planned(2166572391u32, 7u32) != 563211776u32) return 63u32;
     if (incoming(3u32, 4u32, 7u32, 11u32, 13u32, 17u32, 19u32, 23u32) != 1001841307u32) return 99u32;
     return 0u32;
 }

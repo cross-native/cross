@@ -5155,6 +5155,7 @@ private:
                 : uses_scratch_colors(instruction);
             if (!clobbers) continue;
             for (auto id : {first, first + 1U}) {
+                if ((scratch_channels_ & (1U << (id - 8U))) == 0) continue;
                 const auto scratch = machine::Register::physical_register({id}, mode);
                 if (std::find(instruction.clobbers.begin(), instruction.clobbers.end(), scratch) == instruction.clobbers.end()) {
                     instruction.clobbers.push_back(scratch);
