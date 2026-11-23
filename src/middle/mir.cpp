@@ -13158,9 +13158,52 @@ void narrow_converted_tests(ManagedFunction& function, const hir::Module& hir_mo
     }
 }
 
-// Reassociate only constants of identical integer bitwise operations.
-// Shared inner values and constants keep their definitions for other users.
-bool fold_bitwise_constant_chains(ManagedFunction& function,
+struct FactoredBitwiseConstant {
+    BinaryOperation operation;
+    ValueId variable;
+    UInt128 constant;
+};
+
+// Factor (x & c1) | (x & c2), or its AND/OR dual. Like GCC match.pd
+// and LLVM tryFactorization, folding the constants adds no operation.
+std::optional<FactoredBitwiseConstant> factored_bitwise_constant(
+    const ManagedFunction& function, const hir::Module& module,
+    BinaryOperation operation, ValueId left_id, ValueId right_id) {
+    if (operation != BinaryOperation::BitOr &&
+        operation != BinaryOperation::BitAnd) return std::nullopt;
+    const auto inner = operation == BinaryOperation::BitOr
+        ? BinaryOperation::BitAnd : BinaryOperation::BitOr;
+    const auto& left = function.values[left_id.value];
+    const auto& right = function.values[right_id.value];
+    if (left.kind != ValueKind::Binary || right.kind != ValueKind::Binary ||
+        left.binary != inner || right.binary != inner ||
+        left.operands.size() != 2 || right.operands.size() != 2 ||
+        left.type != right.type || !integer_type(module, left.type)) {
+        return std::nullopt;
+    }
+    for (const unsigned a : {0U, 1U}) {
+        for (const unsigned b : {0U, 1U}) {
+            const auto& c1 = function.values[left.operands[a].value];
+            const auto& c2 = function.values[right.operands[b].value];
+            const auto variable = left.operands[1U - a];
+            if (variable != right.operands[1U - b] ||
+                function.values[variable.value].type != left.type ||
+                c1.type != left.type || c2.type != left.type ||
+                c1.kind != ValueKind::ConstantInteger ||
+                c2.kind != ValueKind::ConstantInteger) continue;
+            return FactoredBitwiseConstant{inner, variable,
+                *fold_integer_binary(operation,
+                    UInt128{c1.integer, c1.integer_high},
+                    UInt128{c2.integer, c2.integer_high},
+                    type_bits(module, left.type))};
+        }
+    }
+    return std::nullopt;
+}
+
+// Fold constant chains and distributive bitwise pairs. Shared inner values
+// and constants keep their definitions for other users.
+bool fold_bitwise_constants(ManagedFunction& function,
                                   const hir::Module& module) {
     bool changed = false;
     for (auto& block : function.blocks) {
@@ -13172,6 +13215,25 @@ bool fold_bitwise_constant_chains(ManagedFunction& function,
                 (value.binary != BinaryOperation::BitAnd &&
                  value.binary != BinaryOperation::BitOr &&
                  value.binary != BinaryOperation::BitXor)) continue;
+            if (const auto factored = factored_bitwise_constant(
+                    function, module, value.binary,
+                    value.operands[0], value.operands[1]);
+                factored && function.values[factored->variable.value].type == value.type) {
+                ManagedValue constant;
+                constant.id = {static_cast<std::uint32_t>(function.values.size())};
+                constant.type = value.type;
+                constant.location = value.location;
+                constant.inline_site = value.inline_site;
+                make_integer_constant(constant, factored->constant);
+                const auto constant_id = constant.id;
+                function.values.push_back(std::move(constant));
+                function.values[id.value].binary = factored->operation;
+                function.values[id.value].operands = {factored->variable, constant_id};
+                block.values.insert(block.values.begin() +
+                    static_cast<std::ptrdiff_t>(position), constant_id);
+                changed = true;
+                continue;
+            }
             for (const unsigned side : {0U, 1U}) {
                 const auto& outer = function.values[value.operands[side].value];
                 const auto& inner = function.values[value.operands[1U - side].value];
@@ -13242,7 +13304,7 @@ void simplify_integer_operations(ManagedFunction& function,
                hir_module.type(type).builtin == BuiltinType::Bool;
     };
     narrow_converted_tests(function, hir_module);
-    (void)fold_bitwise_constant_chains(function, hir_module);
+    (void)fold_bitwise_constants(function, hir_module);
     for (auto& value : function.values) {
         replacements.rewrite(value);
         // The negation of a negated `bool` is the `bool`.
@@ -17139,6 +17201,20 @@ bool combine_branch_conditions(
         const auto bitwise = conditions ? combined_bitwise_test(
             function, first_test, second_test, side == 0)
             : std::nullopt;
+        const auto factored = bitwise ? factored_bitwise_constant(
+            function, hir_module, *bitwise,
+            first_test->tested, second_test->tested) : std::nullopt;
+        // A factored mask replaces the second operand's operation only if
+        // that operation and its comparison will actually become dead.
+        bool replaces_comparisons = false;
+        bool replaces_second = false;
+        if (bitwise && options.tree_dce) {
+            const UseLists uses(function);
+            replaces_comparisons = uses.uses(*owner.terminator.value).size() == 1 &&
+                uses.uses(*inner.terminator.value).size() == 1;
+            replaces_second = factored && replaces_comparisons &&
+                uses.uses(second_test->tested).size() == 1;
+        }
         unsigned cost = cost_scale;
         // The second block's work besides its comparison and constants.
         unsigned other_cost = 0;
@@ -17165,14 +17241,15 @@ bool combine_branch_conditions(
                 if_conversion_cost(value, hir_module, options);
             cost += value_cost;
             if (id != *inner.terminator.value &&
-                value.kind != ValueKind::ConstantInteger) {
+                value.kind != ValueKind::ConstantInteger &&
+                !(replaces_second && id == second_test->tested)) {
                 other_cost += value_cost;
             }
         }
         if (!speculatable) continue;
-        // A bitwise sign/zero test needs no select. Otherwise a target
-        // without branchless selects rarely removes the second branch.
-        const bool branchless = bitwise ||
+        // Without a branchless select, the combined condition rarely
+        // becomes one branch. Keep the target's normal speculation budget.
+        const bool branchless =
             subtarget.select_cost({32, false, false}).has_value();
         unsigned limit = branchless || options.if_conversion_limit_explicit
             ? options.if_conversion_limit * cost_scale : 0U;
@@ -17182,10 +17259,12 @@ bool combine_branch_conditions(
             limit = std::max(limit,
                              options.if_conversion_memory_limit * cost_scale);
         }
-        // Range and bitwise tests pay with the branch they remove; only
-        // the second block's other work spends the speculation budget.
-        if ((range_test || bitwise) ? other_cost > (conditions ? limit : 0U)
-                       : cost > limit) {
+        // A bitwise test pays with the removed branch only when its
+        // operands need no extra work, after factoring a common mask.
+        // Otherwise charge the entire combination to the normal budget.
+        const bool cheap_bitwise = replaces_comparisons && other_cost == 0;
+        if (range_test ? other_cost > (conditions ? limit : 0U)
+                       : !cheap_bitwise && cost > limit) {
             continue;
         }
 
@@ -17204,8 +17283,21 @@ bool combine_branch_conditions(
             bits.id = {static_cast<std::uint32_t>(function.values.size())};
             bits.type = function.values[first_test->tested.value].type;
             bits.kind = ValueKind::Binary;
-            bits.binary = *bitwise;
+            bits.binary = factored ? factored->operation : *bitwise;
             bits.operands = {first_test->tested, second_test->tested};
+            if (factored) {
+                ManagedValue mask;
+                mask.id = bits.id;
+                mask.type = bits.type;
+                mask.location = inner.terminator.location;
+                mask.inline_site = inner.terminator.inline_site;
+                make_integer_constant(mask, factored->constant);
+                const auto mask_id = mask.id;
+                function.values.push_back(std::move(mask));
+                emitted.push_back(mask_id);
+                bits.id = {static_cast<std::uint32_t>(function.values.size())};
+                bits.operands = {factored->variable, mask_id};
+            }
             bits.location = inner.terminator.location;
             bits.inline_site = inner.terminator.inline_site;
             const auto bits_id = bits.id;

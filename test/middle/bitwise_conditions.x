@@ -496,8 +496,130 @@ struct Flags { u32 bits; };
     }
     return total;
 }
+// Common-value masks must fold before branch-combining profitability.
+[[noinline]] global bool selected_flags(in u32 bits) {
+    outcome = 0;
+    if ((bits & 0x8000u32) || (bits & 0x4000u32) || (bits & 16u32)) outcome = 1;
+    return outcome != 0;
+}
+[[noinline]] global bool selected_value(in u32 bits) {
+    return (bits & 0x8000u32) != 0u32 || (bits & 16u32) != 0u32;
+}
+[[noinline]] global bool absent_flags(in u32 bits) {
+    outcome = 0;
+    if ((bits & 0x8000u32) == 0u32 && (bits & 16u32) == 0u32) outcome = 1;
+    return outcome != 0;
+}
+[[noinline]] global bool separate_flags(in u32 a, in u32 b) {
+    outcome = 0;
+    if ((a & 0x8000u32) || (b & 16u32)) outcome = 1;
+    return outcome != 0;
+}
+[[noinline]] global u8 mask_union_u8(in u8 x) {
+    return (x & 0x55u8) | (0xaau8 & x);
+}
+[[noinline]] global u8 mask_intersection_u8(in u8 x) {
+    return (0xfeu8 | x) & (x | 0xfdu8);
+}
+[[noinline]] global u8 mask_shared_u8(in u8 x) {
+    const u8 first = x & 0x55u8;
+    const u8 second = x & 0xaau8;
+    const u8 combined = first | second;
+    return (combined + first) ^ second;
+}
+[[noinline]] global u16 mask_union_u16(in u16 x) {
+    return (x & 0x5555u16) | (0xaaaau16 & x);
+}
+[[noinline]] global u16 mask_intersection_u16(in u16 x) {
+    return (0xfffeu16 | x) & (x | 0xfffdu16);
+}
+[[noinline]] global u16 mask_shared_u16(in u16 x) {
+    const u16 first = x & 0x5555u16;
+    const u16 second = x & 0xaaaau16;
+    const u16 combined = first | second;
+    return (combined + first) ^ second;
+}
+[[noinline]] global u32 mask_union_u32(in u32 x) {
+    return (x & 0x55555555u32) | (0xaaaaaaaau32 & x);
+}
+[[noinline]] global u32 mask_intersection_u32(in u32 x) {
+    return (0xfffffffeu32 | x) & (x | 0xfffffffdu32);
+}
+[[noinline]] global u32 mask_shared_u32(in u32 x) {
+    const u32 first = x & 0x55555555u32;
+    const u32 second = x & 0xaaaaaaaau32;
+    const u32 combined = first | second;
+    return (combined + first) ^ second;
+}
+[[noinline]] global u64 mask_union_u64(in u64 x) {
+    return (x & 0x5555555555555555u64) | (0xaaaaaaaaaaaaaaaau64 & x);
+}
+[[noinline]] global u64 mask_intersection_u64(in u64 x) {
+    return (0xfffffffffffffffeu64 | x) & (x | 0xfffffffffffffffdu64);
+}
+[[noinline]] global u64 mask_shared_u64(in u64 x) {
+    const u64 first = x & 0x5555555555555555u64;
+    const u64 second = x & 0xaaaaaaaaaaaaaaaau64;
+    const u64 combined = first | second;
+    return (combined + first) ^ second;
+}
+[[noinline]] global u128 mask_union_u128(in u128 x) {
+    return (x & 0x55555555555555555555555555555555u128) | (0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaau128 & x);
+}
+[[noinline]] global u128 mask_intersection_u128(in u128 x) {
+    return (0xfffffffffffffffffffffffffffffffeu128 | x) & (x | 0xfffffffffffffffffffffffffffffffdu128);
+}
+[[noinline]] global u128 mask_shared_u128(in u128 x) {
+    const u128 first = x & 0x55555555555555555555555555555555u128;
+    const u128 second = x & 0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaau128;
+    const u128 combined = first | second;
+    return (combined + first) ^ second;
+}
 global u32 test_entry() {
     u32 failures = 0;
+    for (u32 choice = 0; choice < 8; ++choice) {
+        const u32 flags = ((choice & 1u32) << 15) | ((choice & 2u32) << 13) |
+                          ((choice & 4u32) << 2) | 0x201u32;
+        if (selected_flags(flags) != (choice != 0u32)) ++failures;
+        if (selected_value(flags) != ((flags & 0x8010u32) != 0u32)) ++failures;
+        if (absent_flags(flags) != ((flags & 0x8010u32) == 0u32)) ++failures;
+        if (separate_flags(flags, flags) != ((flags & 0x8010u32) != 0u32)) ++failures;
+    }
+    u8 masks_u8[7] = { 0x0u8, 0x1u8, 0x80u8, 0x7fu8, 0xffu8, 0x55u8, 0xaau8 };
+    for (u32 i = 0; i < 7; ++i) {
+        const u8 x = masks_u8[i];
+        if (mask_union_u8(x) != x) ++failures;
+        if (mask_intersection_u8(x) != (x | 0xfcu8)) ++failures;
+        if (mask_shared_u8(x) != (u8)((x + (x & 0x55u8)) ^ (x & 0xaau8))) ++failures;
+    }
+    u16 masks_u16[7] = { 0x0u16, 0x1u16, 0x8000u16, 0x7fffu16, 0xffffu16, 0x5555u16, 0xaaaau16 };
+    for (u32 i = 0; i < 7; ++i) {
+        const u16 x = masks_u16[i];
+        if (mask_union_u16(x) != x) ++failures;
+        if (mask_intersection_u16(x) != (x | 0xfffcu16)) ++failures;
+        if (mask_shared_u16(x) != (u16)((x + (x & 0x5555u16)) ^ (x & 0xaaaau16))) ++failures;
+    }
+    u32 masks_u32[7] = { 0x0u32, 0x1u32, 0x80000000u32, 0x7fffffffu32, 0xffffffffu32, 0x55555555u32, 0xaaaaaaaau32 };
+    for (u32 i = 0; i < 7; ++i) {
+        const u32 x = masks_u32[i];
+        if (mask_union_u32(x) != x) ++failures;
+        if (mask_intersection_u32(x) != (x | 0xfffffffcu32)) ++failures;
+        if (mask_shared_u32(x) != (u32)((x + (x & 0x55555555u32)) ^ (x & 0xaaaaaaaau32))) ++failures;
+    }
+    u64 masks_u64[7] = { 0x0u64, 0x1u64, 0x8000000000000000u64, 0x7fffffffffffffffu64, 0xffffffffffffffffu64, 0x5555555555555555u64, 0xaaaaaaaaaaaaaaaau64 };
+    for (u32 i = 0; i < 7; ++i) {
+        const u64 x = masks_u64[i];
+        if (mask_union_u64(x) != x) ++failures;
+        if (mask_intersection_u64(x) != (x | 0xfffffffffffffffcu64)) ++failures;
+        if (mask_shared_u64(x) != (u64)((x + (x & 0x5555555555555555u64)) ^ (x & 0xaaaaaaaaaaaaaaaau64))) ++failures;
+    }
+    u128 masks_u128[7] = { 0x0u128, 0x1u128, 0x80000000000000000000000000000000u128, 0x7fffffffffffffffffffffffffffffffu128, 0xffffffffffffffffffffffffffffffffu128, 0x55555555555555555555555555555555u128, 0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaau128 };
+    for (u32 i = 0; i < 7; ++i) {
+        const u128 x = masks_u128[i];
+        if (mask_union_u128(x) != x) ++failures;
+        if (mask_intersection_u128(x) != (x | 0xfffffffffffffffffffffffffffffffcu128)) ++failures;
+        if (mask_shared_u128(x) != (u128)((x + (x & 0x55555555555555555555555555555555u128)) ^ (x & 0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaau128))) ++failures;
+    }
     failures += check_i8();
     failures += check_i16();
     failures += check_i32();
