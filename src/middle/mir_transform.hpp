@@ -333,18 +333,33 @@ enum class LoadPlacement : std::uint8_t {
 
 // The non-volatile scalar loads of LOOP whose bytes no operation of the loop
 // may write: no store that may overlap them, lifetime marker of their slot,
-// call that may write them (AccessAnalysis::call_may_write), atomic,
-// volatile access, machine instruction, or other effect (which reach no slot
-// whose address is not taken). A load
-// that may fault qualifies when it runs in the first pass, before a latch
-// or an exit is reached and after no inner loop, call or other effect that
-// may not return, or floating operation that may raise a trap `environment`
-// enables.
+// call whose writes they may read (AccessAnalysis::may_read_call_written),
+// atomic, volatile access, machine instruction, or other effect (which reach
+// no slot whose address is not taken), placed by loop_load_placement.
 [[nodiscard]] std::unordered_map<std::uint32_t, LoadPlacement> invariant_loop_loads(
     const ManagedFunction& function, const hir::Module& hir_module,
     const TargetInfo& target, const floating::Environment& environment,
     const CanonicalLoop& loop, const DominatorTree& dominators,
     const AccessAnalysis& analysis);
+
+// Whether `access` reads bytes at a constant place within a slot or an
+// object that the compilation group defines, which cannot fault.
+[[nodiscard]] bool faultless_access(const ManagedFunction& function,
+                                    const hir::Module& hir_module,
+                                    const TargetInfo& target, const MemoryAccess& access);
+
+// Where a load of `access` at `position` of `block`, a block of LOOP, may run
+// once before the loop instead: anywhere when its bytes cannot fault
+// (faultless_access); otherwise when the loop's first pass runs it before a
+// latch or an exit, except the header's first test (Entered), and after no
+// inner loop, call or other effect that may not return, or floating
+// operation that may raise a trap `environment` enables.
+[[nodiscard]] std::optional<LoadPlacement> loop_load_placement(
+    const ManagedFunction& function, const hir::Module& hir_module,
+    const TargetInfo& target, const floating::Environment& environment,
+    const CanonicalLoop& loop, const DominatorTree& dominators,
+    const AccessAnalysis& analysis, BlockId block, std::size_t position,
+    const MemoryAccess& access);
 
 // The initial bytes of the const objects defined in the compilation group
 // whose contents no store, loader, or patcher may change.

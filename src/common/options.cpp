@@ -591,6 +591,10 @@ std::span<const OptionDefinition> common_option_definitions() {
         {"f.tree-fre", {}, OptionValueKind::Boolean, false, {}, 0, 0,
          OptionCategory::Optimization, true, OptionImplementation::Implemented,
          "redundant expression and load elimination over the dominator tree"},
+        {"f.tree-pre", {}, OptionValueKind::Boolean, false, {}, 0, 0,
+         OptionCategory::Optimization, true, OptionImplementation::Partial,
+         "keep loop-invariant loads that only some paths of a loop may write "
+         "in registers, loading them again after those paths"},
         {"f.tree-sra", {}, OptionValueKind::Boolean, false, {}, 0, 0,
          OptionCategory::Optimization, true, OptionImplementation::Partial,
          "copy records in register-wide units instead of through temporaries"},
@@ -1209,6 +1213,7 @@ bool resolve_registered_options(
     options.tree_dce = resolved_bool(options, "f.tree-dce");
     options.tree_dse = resolved_bool(options, "f.tree-dse");
     options.tree_fre = resolved_bool(options, "f.tree-fre");
+    options.tree_pre = resolved_bool(options, "f.tree-pre");
     options.tree_sra = resolved_bool(options, "f.tree-sra");
     options.tree_tail_merge =
         resolved_bool(options, "f.tree-tail-merge");

@@ -180,4 +180,32 @@ std::vector<std::uint64_t> sample_block_counts(const ManagedModule& module,
         known);
 }
 
+std::vector<std::uint64_t> block_frequencies(const ManagedModule& module,
+                                             const ManagedFunction& function,
+                                             const hir::Module& hir_module,
+                                             std::uint64_t entry, unsigned iterations) {
+    auto counts = sample_block_counts(module, function, hir_module);
+    if (!counts.empty() && counts[function.entry.value] != 0) return counts;
+    const auto count = function.blocks.size();
+    std::vector<bool> traps(count), calls(count);
+    for (std::size_t index = 0; index < count; ++index) {
+        const auto& block = function.blocks[index];
+        traps[index] = block.terminator.successors.empty() &&
+            (block.terminator.kind == TerminatorKind::Trap ||
+             block.terminator.kind == TerminatorKind::Unreachable);
+        calls[index] = std::any_of(block.values.begin(), block.values.end(), [&](ValueId id) {
+            return function.values[id.value].kind == ValueKind::Call;
+        });
+    }
+    return static_block_frequencies(
+        count, function.entry.value,
+        [&](std::uint32_t block) -> const std::vector<BlockId>& {
+            return function.blocks[block].terminator.successors;
+        },
+        [&](std::uint32_t block) -> const std::vector<BlockId>& {
+            return function.blocks[block].predecessors;
+        },
+        traps, calls, entry, iterations);
+}
+
 } // namespace cross::mir

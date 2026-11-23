@@ -19381,6 +19381,616 @@ bool move_loop_invariants(ManagedFunction& function,
     return cfg_changed;
 }
 
+// Gives the edge from `from` to `to`, which `from` takes once, a block of
+// its own, last in function order, that branches to `to`, whose phis and
+// effect merge then read the new block where they read `from`. Returns the
+// block.
+BlockId insert_edge_block(ManagedFunction& function, BlockId from, BlockId to) {
+    const BlockId id{static_cast<std::uint32_t>(function.blocks.size())};
+    const EffectId effect{static_cast<std::uint32_t>(function.effects.size())};
+    auto& source = function.blocks[from.value];
+    ManagedEffect merge;
+    merge.id = effect;
+    merge.location = source.terminator.location;
+    merge.kind = EffectKind::Phi;
+    merge.incoming = {{from, source.terminator.effect}};
+    ManagedBlock block;
+    block.id = id;
+    block.location = source.terminator.location;
+    block.predecessors = {from};
+    block.effect = effect;
+    block.terminator.kind = TerminatorKind::Branch;
+    block.terminator.location = source.terminator.location;
+    block.terminator.successors = {to};
+    block.terminator.effect = effect;
+    block.terminator.inline_site = source.terminator.inline_site;
+    std::replace(source.terminator.successors.begin(),
+                 source.terminator.successors.end(), to, id);
+    auto& target = function.blocks[to.value];
+    std::replace(target.predecessors.begin(), target.predecessors.end(), from, id);
+    for (auto& incoming : function.effects[target.effect.value].incoming) {
+        if (incoming.predecessor == from) incoming = {id, effect};
+    }
+    for (const auto value : target.values) {
+        for (auto& incoming : function.values[value.value].incoming) {
+            if (incoming.predecessor == from) incoming.predecessor = id;
+        }
+    }
+    function.effects.push_back(std::move(merge));
+    function.blocks.push_back(std::move(block));
+    return id;
+}
+
+// Appends a load of what `prototype` loads to the end of `block_id`, in
+// its effect chain, and returns it.
+ValueId append_reload(ManagedFunction& function, BlockId block_id, ManagedValue prototype) {
+    prototype.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
+    ManagedEffect output;
+    output.id = EffectId{static_cast<std::uint32_t>(function.effects.size())};
+    output.location = prototype.location;
+    output.kind = EffectKind::Operation;
+    output.input = function.blocks[block_id.value].terminator.effect;
+    output.operation = prototype.id;
+    prototype.effect_input = output.input;
+    prototype.effect_output = output.id;
+    auto& block = function.blocks[block_id.value];
+    block.values.push_back(prototype.id);
+    block.terminator.effect = output.id;
+    for (const auto successor : block.terminator.successors) {
+        auto& merge = function.effects[function.blocks[successor.value].effect.value];
+        for (auto& incoming : merge.incoming) {
+            if (incoming.predecessor == block_id) incoming.effect = output.id;
+        }
+    }
+    const auto id = prototype.id;
+    function.values.push_back(std::move(prototype));
+    function.effects.push_back(std::move(output));
+    return id;
+}
+
+// GCC's and LLVM GVN's load PRE for loops (-ftree-pre): a scalar load of a
+// loop whose address the loop does not change, and whose bytes only some
+// of the loop's paths may write, keeps its value in a register across the
+// loop. The location is loaded once in the preheader and again on each
+// edge where a path that may have written it joins paths that have not,
+// and the loop's loads of it read the value that reaches them through
+// phis. The preheader's load needs bytes that cannot fault, or a load of
+// them that the first pass runs before anything that may not return or may
+// trap (loop_load_placement), and, when that load follows the loop's first
+// test, a guard that enters the loop only when the test passes. A load on
+// an edge needs such bytes, or every path from the edge to read them before
+// it leaves the loop, calls, or may trap, or every path to it in the pass
+// to have read them since its last call. No load is added inside an inner
+// loop. A loop with a volatile or atomic access, a machine
+// instruction, a patch value, or a labeled block keeps its loads, and so
+// does a function with an irreducible cycle. A promotion must remove more
+// loads than it adds, by how often their blocks run (block_frequencies),
+// and the value it keeps must fit the target's registers in the loop, and
+// in those that its calls preserve when it lives across one, as
+// loop-invariant motion requires. Returns whether it changed the function.
+bool promote_loop_loads(ManagedFunction& function, const ManagedModule& module,
+                        const hir::Module& hir_module, const Subtarget& subtarget,
+                        const CompilerOptions& options, const GroupEffects* group_effects) {
+    const auto& target = subtarget.target();
+    const auto& environment = options.floating_environment;
+    // The blocks that split edges, each with the block it follows.
+    std::vector<std::pair<BlockId, BlockId>> splits;
+    std::unordered_set<std::uint32_t> done;
+    bool changed = false;
+    for (bool promoted = true; promoted;) {
+        promoted = false;
+        const DominatorTree dominators(function);
+        if (!reducible_control_flow(function, dominators)) break;
+        const LoopForest forest(function, dominators);
+        const AccessAnalysis analysis(function, hir_module, target, group_effects);
+        std::vector<bool> labeled(function.blocks.size());
+        for (const auto& label : function.labels) labeled[label.block.value] = true;
+        std::optional<std::vector<std::uint64_t>> frequencies;
+        const auto& loops = forest.loops();
+        for (std::size_t loop_index = 0; loop_index < loops.size() && !promoted; ++loop_index) {
+            const auto& loop = loops[loop_index];
+            if (!loop.preheader || !done.insert(loop.header.value).second) continue;
+            const auto header = loop.header;
+            const auto preheader = *loop.preheader;
+            const auto inside = [&](BlockId block) { return loop.blocks.contains(block.value); };
+            // The loop's blocks in reverse postorder from the header.
+            std::vector<BlockId> order;
+            {
+                std::vector<bool> seen(function.blocks.size());
+                std::vector<std::pair<BlockId, std::size_t>> stack{{header, 0}};
+                seen[header.value] = true;
+                while (!stack.empty()) {
+                    auto& [block, next] = stack.back();
+                    const auto& successors = function.blocks[block.value].terminator.successors;
+                    if (next == successors.size()) {
+                        order.push_back(block);
+                        stack.pop_back();
+                        continue;
+                    }
+                    const auto successor = successors[next++];
+                    if (inside(successor) && !seen[successor.value]) {
+                        seen[successor.value] = true;
+                        stack.push_back({successor, 0});
+                    }
+                }
+                std::reverse(order.begin(), order.end());
+            }
+            if (order.size() != loop.blocks.size() ||
+                std::any_of(order.begin(), order.end(),
+                            [&](BlockId block) { return labeled[block.value]; })) {
+                continue;
+            }
+            std::unordered_map<std::uint32_t, std::size_t> position;
+            for (std::size_t index = 0; index < order.size(); ++index)
+                position.emplace(order[index].value, index);
+            // The loop's memory operations and the operations that may stop
+            // a pass, by block. Any other effect, but a lifetime marker, may
+            // write anything.
+            struct Event {
+                ValueId value;
+                bool call{};
+                bool stops{};
+                std::optional<MemoryAccess> written;
+            };
+            std::vector<std::vector<Event>> events(order.size());
+            std::vector<ValueId> loads;
+            std::vector<SlotId> lifetimes;
+            bool unknown = false;
+            for (std::size_t index = 0; index < order.size() && !unknown; ++index) {
+                for (const auto id : function.blocks[order[index].value].values) {
+                    const auto& value = function.values[id.value];
+                    if (value.kind == ValueKind::PatchValue) unknown = true;
+                    const bool stops = traps_in_place(value, function, hir_module, environment);
+                    if (!value.effect_input && !value.effect_output) {
+                        if (stops) events[index].push_back({id, false, true, std::nullopt});
+                        continue;
+                    }
+                    if ((value.kind == ValueKind::LifetimeStart ||
+                         value.kind == ValueKind::LifetimeEnd) && value.slot) {
+                        lifetimes.push_back(*value.slot);
+                    } else if (value.kind == ValueKind::Call) {
+                        events[index].push_back({id, true, true, std::nullopt});
+                    } else if (const auto access = analysis.access(value); !access) {
+                        unknown = true;
+                    } else if (value.kind == ValueKind::Store ||
+                               value.kind == ValueKind::GlobalStore ||
+                               value.kind == ValueKind::PointerStore) {
+                        events[index].push_back({id, false, stops, access});
+                    } else {
+                        events[index].push_back({id, false, stops, std::nullopt});
+                        loads.push_back(id);
+                    }
+                }
+            }
+            if (unknown) continue;
+            std::vector<std::optional<BlockId>> defined(function.values.size());
+            for (const auto& block : function.blocks) {
+                for (const auto id : block.values) defined[id.value] = block.id;
+            }
+            const auto predecessors = [&](BlockId block) -> const std::vector<BlockId>& {
+                return function.blocks[block.value].predecessors;
+            };
+            const CanonicalLoop canonical{header, preheader, loop.blocks};
+            // Whether the branches before the loop decide that its first
+            // test continues, or a guard can make it so.
+            const auto& test = function.blocks[header.value].terminator;
+            const bool tested = test.kind == TerminatorKind::ConditionalBranch && test.value &&
+                test.successors.size() == 2 &&
+                inside(test.successors[0]) != inside(test.successors[1]);
+            const bool continues = tested &&
+                first_test_continues(function, hir_module, dominators, preheader, header,
+                                     *test.value, !inside(test.successors[0]));
+            // Whether no loop inside this one holds the edge.
+            const auto outermost_edge = [&](BlockId from, BlockId to) {
+                auto at = forest.innermost_loop(from);
+                while (at && !loops[*at].blocks.contains(to.value)) at = loops[*at].parent;
+                return at == loop_index;
+            };
+            struct Plan {
+                ValueId prototype;
+                // The preheader's load needs a guard that enters the loop
+                // only when its first test passes.
+                bool guarded{};
+                std::unordered_set<std::uint32_t> group;
+                std::unordered_set<std::uint32_t> kills;
+                std::vector<BlockId> phis;
+                std::vector<std::pair<BlockId, BlockId>> reloads;
+                std::unordered_set<std::uint32_t> replaced;
+                bool across_calls{};
+                UInt128 saved;
+            };
+            std::vector<Plan> plans;
+            std::unordered_set<std::uint32_t> grouped;
+            for (const auto first : loads) {
+                if (grouped.contains(first.value)) continue;
+                const auto& load = function.values[first.value];
+                const auto& type = hir_module.type(load.type);
+                const auto access = *analysis.access(load);
+                if ((type.kind != hir::Type::Kind::Pointer &&
+                     (type.kind != hir::Type::Kind::Builtin || type.builtin == BuiltinType::Void)) ||
+                    std::any_of(load.operands.begin(), load.operands.end(), [&](ValueId operand) {
+                        return !defined[operand.value] || inside(*defined[operand.value]);
+                    })) {
+                    continue;
+                }
+                Plan plan;
+                plan.prototype = first;
+                for (const auto id : loads) {
+                    const auto& other = function.values[id.value];
+                    if (other.type == load.type && analysis.access(other) == access) {
+                        grouped.insert(id.value);
+                        plan.group.insert(id.value);
+                    }
+                }
+                for (const auto& block_events : events) {
+                    for (const auto& event : block_events) {
+                        if (event.written && analysis.may_read_written(*event.written, access)) {
+                            plan.kills.insert(event.value.value);
+                        } else if (event.call) {
+                            const auto& call = function.values[event.value.value];
+                            if (analysis.may_read_call_written(call, access))
+                                plan.kills.insert(event.value.value);
+                            else
+                                plan.across_calls = true;
+                        }
+                    }
+                }
+                // Without a write in the loop, loop-invariant motion moves it.
+                if (plan.kills.empty() ||
+                    std::any_of(lifetimes.begin(), lifetimes.end(), [&](SlotId slot) {
+                        return analysis.may_touch(slot, access);
+                    })) {
+                    continue;
+                }
+                const bool mapped = faultless_access(function, hir_module, target, access);
+                // The preheader may load where a load of the group may run
+                // before the loop, as loop-invariant motion places one.
+                std::optional<LoadPlacement> placement;
+                for (const auto id : plan.group) {
+                    const auto block = *defined[id];
+                    const auto& values = function.blocks[block.value].values;
+                    const auto at = std::find(values.begin(), values.end(), ValueId{id});
+                    const auto found = loop_load_placement(
+                        function, hir_module, target, environment, canonical, dominators, analysis,
+                        block, static_cast<std::size_t>(at - values.begin()), access);
+                    if (found && (!placement || *found == LoadPlacement::Preheader)) placement = found;
+                }
+                if (!placement || (*placement == LoadPlacement::Entered && !tested)) continue;
+                plan.guarded = *placement == LoadPlacement::Entered && !continues;
+                // Per block, the location's first and last event (1 a read,
+                // 2 a write, 0 none); whether it is read after the last call
+                // (1) or a call follows the last read (2); and whether it is
+                // read (1) or something may stop the pass (2) first.
+                const auto count = order.size();
+                std::vector<std::uint8_t> first_event(count), last_event(count);
+                std::vector<std::uint8_t> last_check(count), first_check(count);
+                for (std::size_t index = 0; index < count; ++index) {
+                    for (const auto& event : events[index]) {
+                        const bool read = plan.group.contains(event.value.value);
+                        const bool write = plan.kills.contains(event.value.value);
+                        if (read || write) {
+                            if (first_event[index] == 0) first_event[index] = read ? 1 : 2;
+                            last_event[index] = read ? 1 : 2;
+                        }
+                        if (read) last_check[index] = 1;
+                        else if (event.call) last_check[index] = 2;
+                        if (first_check[index] == 0) {
+                            if (read) first_check[index] = 1;
+                            else if (event.stops) first_check[index] = 2;
+                        }
+                    }
+                }
+                // Whether every path from a block's start reads the location
+                // before it leaves the loop or may stop (least fixpoint).
+                std::vector<bool> read_ahead(count);
+                for (bool more = true; more;) {
+                    more = false;
+                    for (std::size_t index = count; index-- > 0;) {
+                        if (read_ahead[index] || first_check[index] == 2) continue;
+                        bool ahead = first_check[index] == 1;
+                        if (!ahead) {
+                            const auto& terminator = function.blocks[order[index].value].terminator;
+                            ahead = (terminator.kind == TerminatorKind::Branch ||
+                                     terminator.kind == TerminatorKind::ConditionalBranch) &&
+                                    std::all_of(terminator.successors.begin(),
+                                                terminator.successors.end(), [&](BlockId next) {
+                                                    return inside(next) &&
+                                                           read_ahead[position.at(next.value)];
+                                                });
+                        }
+                        if (ahead) {
+                            read_ahead[index] = true;
+                            more = true;
+                        }
+                    }
+                }
+                // Whether every path in the pass to a block's end has read
+                // the location since its last call; the preheader's load
+                // starts the first pass (greatest fixpoint).
+                std::vector<bool> fresh(count, true);
+                for (bool more = true; more;) {
+                    more = false;
+                    for (std::size_t index = 0; index < count; ++index) {
+                        if (!fresh[index]) continue;
+                        bool in = true;
+                        for (const auto from : predecessors(order[index])) {
+                            if (from != preheader) in = in && fresh[position.at(from.value)];
+                        }
+                        if (last_check[index] == 2 || (last_check[index] == 0 && !in)) {
+                            fresh[index] = false;
+                            more = true;
+                        }
+                    }
+                }
+                // Whether a load may be added on the edge from `from` to `to`.
+                const auto reloadable = [&](BlockId from, BlockId to) {
+                    const auto& successors = function.blocks[from.value].terminator.successors;
+                    return outermost_edge(from, to) &&
+                           std::count(successors.begin(), successors.end(), to) == 1 &&
+                           (mapped || read_ahead[position.at(to.value)] ||
+                            fresh[position.at(from.value)]);
+                };
+                // Whether the location's value is known at a block's start,
+                // maybe once loads are added on the edges where it is not
+                // (greatest fixpoint), and whether a path from there reads it
+                // before it may be written (least fixpoint).
+                std::vector<bool> known_in(count, true), known_out(count, true);
+                for (bool more = true; more;) {
+                    more = false;
+                    for (std::size_t index = 0; index < count; ++index) {
+                        const auto block = order[index];
+                        const auto& from = predecessors(block);
+                        bool in = true;
+                        if (from.size() == 1 && block != header) {
+                            in = known_out[position.at(from.front().value)];
+                        } else {
+                            bool some = false;
+                            for (const auto predecessor : from) {
+                                const bool ready = predecessor == preheader ||
+                                                   known_out[position.at(predecessor.value)];
+                                some = some || ready;
+                                in = in && (ready || reloadable(predecessor, block));
+                            }
+                            in = in && some;
+                        }
+                        const bool out = last_event[index] == 1 || (last_event[index] == 0 && in);
+                        if (known_in[index] != in || known_out[index] != out) {
+                            known_in[index] = in;
+                            known_out[index] = out;
+                            more = true;
+                        }
+                    }
+                }
+                std::vector<bool> needed(count);
+                for (bool more = true; more;) {
+                    more = false;
+                    for (std::size_t index = count; index-- > 0;) {
+                        if (needed[index] || first_event[index] == 2) continue;
+                        bool need = first_event[index] == 1;
+                        const auto& successors = function.blocks[order[index].value].terminator.successors;
+                        for (const auto next : successors)
+                            need = need || (inside(next) && needed[position.at(next.value)]);
+                        if (need) {
+                            needed[index] = true;
+                            more = true;
+                        }
+                    }
+                }
+                if (!known_in[0] || !needed[0]) continue;
+                // A phi where the value is known and needed; the loads that
+                // a known value reaches; and the edges that load again,
+                // where the value leaves a block unknown.
+                std::vector<bool> leaves(count);
+                for (std::size_t index = 0; index < count; ++index) {
+                    const auto block = order[index];
+                    const auto& from = predecessors(block);
+                    bool current = false;
+                    if (from.size() == 1 && block != header) {
+                        current = leaves[position.at(from.front().value)];
+                    } else if (known_in[index] && needed[index]) {
+                        current = true;
+                        plan.phis.push_back(block);
+                    }
+                    for (const auto& event : events[index]) {
+                        if (plan.kills.contains(event.value.value)) {
+                            current = false;
+                        } else if (plan.group.contains(event.value.value)) {
+                            if (current) plan.replaced.insert(event.value.value);
+                            current = true;
+                        }
+                    }
+                    leaves[index] = current;
+                }
+                bool safe = true;
+                for (const auto block : plan.phis) {
+                    for (const auto predecessor : predecessors(block)) {
+                        if (predecessor == preheader || leaves[position.at(predecessor.value)])
+                            continue;
+                        safe = safe && reloadable(predecessor, block);
+                        plan.reloads.push_back({predecessor, block});
+                    }
+                }
+                if (!safe) continue;
+                // The loads it removes and adds, by how often they run; the
+                // header runs at least as often as any block of the loop
+                // that no inner loop holds (a profile may count its line by
+                // the loop's entries).
+                if (!frequencies)
+                    frequencies = block_frequencies(module, function, hir_module,
+                                                    std::uint64_t{1} << 20, 8U);
+                const auto& runs = *frequencies;
+                auto header_runs = runs[header.value];
+                for (const auto block : order) {
+                    if (forest.innermost_loop(block) == loop_index)
+                        header_runs = std::max(header_runs, runs[block.value]);
+                }
+                const auto frequency = [&](BlockId block) {
+                    return block == header ? header_runs : runs[block.value];
+                };
+                // An edge runs at most as often as its ends, and one that
+                // leaves a loop at most as often as the loop is entered.
+                const auto edge_frequency = [&](BlockId from, BlockId to) {
+                    if (function.blocks[from.value].terminator.successors.size() == 1)
+                        return frequency(from);
+                    auto result = std::min(frequency(from), frequency(to));
+                    std::optional<std::size_t> left;
+                    for (auto at = forest.innermost_loop(from);
+                         at && !loops[*at].blocks.contains(to.value); at = loops[*at].parent) {
+                        left = at;
+                    }
+                    if (left) {
+                        std::uint64_t entries = 0;
+                        for (const auto from : predecessors(loops[*left].header)) {
+                            if (!loops[*left].blocks.contains(from.value)) entries += runs[from.value];
+                        }
+                        result = std::min(result, entries);
+                    }
+                    return result;
+                };
+                UInt128 removed;
+                for (const auto id : plan.replaced)
+                    removed = add(removed, UInt128{frequency(*defined[id])});
+                // The preheader's load, and the test of a guard.
+                UInt128 added{runs[preheader.value] * (plan.guarded ? 2U : 1U)};
+                for (const auto& [from, to] : plan.reloads)
+                    added = add(added, UInt128{edge_frequency(from, to)});
+                if (!(added < removed)) continue;
+                plan.saved = subtract(removed, added);
+                plans.push_back(std::move(plan));
+            }
+            if (plans.empty()) continue;
+            // The most profitable location whose value fits the registers,
+            // first among those that need no guard: a guard needs a header
+            // that loads nothing.
+            std::stable_sort(plans.begin(), plans.end(), [](const Plan& left, const Plan& right) {
+                return left.guarded != right.guarded ? right.guarded : right.saved < left.saved;
+            });
+            const RegisterBudget budget(function, hir_module, subtarget, options);
+            std::array<unsigned, 2> capacity{};
+            std::array<unsigned, 2> preserved{};
+            LoopPressure pressure;
+            if (budget.modeled()) {
+                capacity = budget.capacity();
+                preserved = budget.capacity(loop_call_abis(function, hir_module, target, loop.blocks));
+                const auto balance = std::min(options.risc_cisc_balance, 100U);
+                for (unsigned bank = 0; bank < capacity.size(); ++bank) {
+                    capacity[bank] += capacity[bank] * balance / 100U;
+                    preserved[bank] += preserved[bank] * balance / 100U;
+                }
+                pressure = loop_pressure(function, budget, block_liveness(function), loop.blocks);
+            }
+            auto entry = preheader;
+            const Plan* chosen = nullptr;
+            for (const auto& plan : plans) {
+                const auto units = budget.weight(plan.prototype);
+                bool fits = true;
+                for (unsigned bank = 0; budget.modeled() && bank < units.size(); ++bank) {
+                    if (units[bank] != 1) continue;
+                    fits = fits && pressure.peak[bank] + 1 <= capacity[bank] &&
+                           (!plan.across_calls || pressure.across[bank] + 1 <= preserved[bank]);
+                }
+                if (!fits) continue;
+                if (plan.guarded) {
+                    const auto guard = guard_loop_entry(function, hir_module, environment,
+                                                        canonical, dominators);
+                    if (!guard) continue;
+                    entry = *guard;
+                }
+                chosen = &plan;
+                break;
+            }
+            if (!chosen) continue;
+            const auto& plan = *chosen;
+            auto prototype = function.values[plan.prototype.value];
+            prototype.effect_input.reset();
+            prototype.effect_output.reset();
+            const auto initial = append_reload(function, entry, prototype);
+            std::map<std::pair<std::uint32_t, std::uint32_t>, ValueId> edge_loads;
+            for (const auto& [from, to] : plan.reloads) {
+                auto at = from;
+                if (function.blocks[from.value].terminator.successors.size() != 1) {
+                    at = insert_edge_block(function, from, to);
+                    splits.push_back({at, from});
+                }
+                edge_loads.emplace(std::pair{from.value, to.value},
+                                   append_reload(function, at, prototype));
+            }
+            std::unordered_map<std::uint32_t, ValueId> phis;
+            for (const auto block : plan.phis) {
+                ManagedValue phi;
+                phi.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
+                phi.location = prototype.location;
+                phi.inline_site = prototype.inline_site;
+                phi.type = prototype.type;
+                phi.kind = ValueKind::Phi;
+                phis.emplace(block.value, phi.id);
+                auto& values = function.blocks[block.value].values;
+                values.insert(values.begin(), phi.id);
+                function.values.push_back(std::move(phi));
+            }
+            // The value that leaves each block, as the plan walked them.
+            ValueReplacements replacements;
+            std::unordered_set<std::uint32_t> removed;
+            std::unordered_map<std::uint32_t, std::optional<ValueId>> leaving;
+            for (const auto block : order) {
+                std::optional<ValueId> current;
+                if (const auto found = phis.find(block.value); found != phis.end()) {
+                    current = found->second;
+                } else if (const auto& from = predecessors(block); from.size() == 1) {
+                    current = leaving[from.front().value];
+                }
+                for (const auto id : function.blocks[block.value].values) {
+                    if (plan.kills.contains(id.value)) {
+                        current.reset();
+                    } else if (plan.group.contains(id.value)) {
+                        if (current) {
+                            replacements.add(id, *current);
+                            removed.insert(id.value);
+                        } else {
+                            current = id;
+                        }
+                    }
+                }
+                leaving[block.value] = current;
+            }
+            for (const auto block : plan.phis) {
+                auto& phi = function.values[phis.at(block.value).value];
+                for (const auto from : predecessors(block)) {
+                    // An edge's own block holds the edge's load.
+                    const auto source = from == entry || inside(from)
+                        ? from : predecessors(from).front();
+                    const auto found = edge_loads.find({source.value, block.value});
+                    const auto value = from == entry ? initial
+                        : found != edge_loads.end() ? found->second
+                        : *leaving.at(from.value);
+                    phi.incoming.push_back({from, value});
+                }
+            }
+            replacements.apply(function);
+            remove_effectful_values(function, removed);
+            done.erase(header.value);
+            promoted = true;
+            changed = true;
+        }
+    }
+    // Each edge's block follows the block it leaves, as split_edge places it.
+    if (!splits.empty()) {
+        std::vector<BlockId> order;
+        order.reserve(function.blocks.size());
+        for (std::uint32_t index = 0; index < function.blocks.size(); ++index) {
+            const BlockId block{index};
+            if (std::any_of(splits.begin(), splits.end(),
+                            [&](const auto& split) { return split.first == block; }))
+                continue;
+            order.push_back(block);
+            for (const auto& [inserted, from] : splits)
+                if (from == block) order.push_back(inserted);
+        }
+        reorder_blocks(function, order);
+    }
+    return changed;
+}
+
 struct AffineLoopValue {
     ValueId phi;
     ValueId initial;
@@ -23697,42 +24307,9 @@ void peel_completely(ManagedFunction& function, const hir::Module& hir_module,
     eliminate_unreachable_blocks(function);
 }
 
-// Gives the edge from `from` to `to` a block of its own that branches to
-// `to`, whose phis and effect merge then read the new block where they read
-// `from`. The block follows `from` in function order.
+// insert_edge_block, with the block following `from` in function order.
 void split_edge(ManagedFunction& function, BlockId from, BlockId to) {
-    const BlockId id{static_cast<std::uint32_t>(function.blocks.size())};
-    const EffectId effect{static_cast<std::uint32_t>(function.effects.size())};
-    auto& source = function.blocks[from.value];
-    ManagedEffect merge;
-    merge.id = effect;
-    merge.location = source.terminator.location;
-    merge.kind = EffectKind::Phi;
-    merge.incoming = {{from, source.terminator.effect}};
-    ManagedBlock block;
-    block.id = id;
-    block.location = source.terminator.location;
-    block.predecessors = {from};
-    block.effect = effect;
-    block.terminator.kind = TerminatorKind::Branch;
-    block.terminator.location = source.terminator.location;
-    block.terminator.successors = {to};
-    block.terminator.effect = effect;
-    block.terminator.inline_site = source.terminator.inline_site;
-    std::replace(source.terminator.successors.begin(),
-                 source.terminator.successors.end(), to, id);
-    auto& target = function.blocks[to.value];
-    std::replace(target.predecessors.begin(), target.predecessors.end(), from, id);
-    for (auto& incoming : function.effects[target.effect.value].incoming) {
-        if (incoming.predecessor == from) incoming = {id, effect};
-    }
-    for (const auto value : target.values) {
-        for (auto& incoming : function.values[value.value].incoming) {
-            if (incoming.predecessor == from) incoming.predecessor = id;
-        }
-    }
-    function.effects.push_back(std::move(merge));
-    function.blocks.push_back(std::move(block));
+    const auto id = insert_edge_block(function, from, to);
     std::vector<BlockId> order;
     order.reserve(function.blocks.size());
     for (std::uint32_t index = 0; index < id.value; ++index) {
@@ -29244,6 +29821,18 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
                                                  subtarget, options) ||
                                floating
                     ? PassResult::changed_values()
+                    : PassResult::unchanged();
+            });
+    }
+    // Before loop-invariant motion, which can guard a loop whose header no
+    // longer loads and move the loads that only its body reads.
+    if (options.tree_pre) {
+        pipeline.add(
+            PassId::PartialRedundancyElimination,
+            [&](ManagedFunction& function, FunctionAnalysisManager&) {
+                return promote_loop_loads(function, module, hir_module, subtarget, options,
+                                          group_effects)
+                    ? PassResult::changed_cfg()
                     : PassResult::unchanged();
             });
     }

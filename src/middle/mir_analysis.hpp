@@ -52,6 +52,15 @@ bool copies_cell_only(const ManagedFunction& function, std::uint32_t index,
 bool copies_channels_only(const ManagedFunction& function, hir::FunctionId callee,
                           std::size_t index, bool inout, hir::TypeId type);
 
+// The type classes and the record of the lvalue through which a write
+// stores (MemoryAccess::type_classes and the record of its `sharing`). No
+// classes and no record stand for a write of any kind.
+struct WrittenKind {
+    std::uint16_t type_classes{};
+    std::optional<hir::RecordId> record;
+    friend bool operator==(const WrittenKind&, const WrittenKind&) = default;
+};
+
 // What a call of a function defined in the compilation group may do to the
 // memory its caller sees, summarized from the body over the call graph.
 struct FunctionEffects {
@@ -62,6 +71,9 @@ struct FunctionEffects {
     // memory reached through loaded pointers, and anything an unknown
     // callee or a volatile, atomic, or machine operation may reach.
     bool writes_other{};
+    // The kinds of those writes, without repeats; only the kind of any
+    // write once one may be of any kind.
+    std::vector<WrittenKind> other_kinds;
     // By argument position: it may write the object the pointer points
     // into, and the pointer may outlive the call (stored, returned, or
     // passed where it may be).
@@ -175,6 +187,12 @@ public:
     // slot, and any other memory always.
     [[nodiscard]] bool call_may_read(const ManagedValue& call,
                                      const MemoryAccess& access) const;
+    // Whether a load of `load` after `call` may read a byte that the call
+    // wrote: call_may_write, where the kinds of the callee's writes to
+    // memory its arguments do not reach must meet the load's as
+    // may_read_written requires of a store, unless the load names an object.
+    [[nodiscard]] bool may_read_call_written(const ManagedValue& call,
+                                             const MemoryAccess& load) const;
     // Whether `access` may touch a byte of the slot, as the start or end of
     // the slot's lifetime writes all of them.
     [[nodiscard]] bool may_touch(SlotId slot, const MemoryAccess& access) const;
@@ -196,6 +214,8 @@ private:
 
     // The effects of a direct call's callee, when the group knows them.
     const FunctionEffects* callee_effects(const ManagedValue& call) const;
+    bool call_writes(const ManagedValue& call, const MemoryAccess& access,
+                     bool later_load) const;
     void analyze_captures();
     bool captured(std::uint32_t slot, std::optional<ValueId> point) const;
 

@@ -18,6 +18,7 @@ optimization "O0" {
     f.tree-dce = false;
     f.tree-dse = false;
     f.tree-fre = false;
+    f.tree-pre = false;
     f.tree-sra = false;
     f.tree-tail-merge = false;
     f.tree-sink = false;
@@ -147,6 +148,7 @@ optimization "O2" {
     f.ipa-pure-const = true;
     f.private-abi = true;
     f.tree-sra = true;
+    f.tree-pre = true;
     f.code-hoisting = true;
     f.tree-tail-merge = true;
     f.thread-jumps = true;
@@ -198,6 +200,7 @@ optimization "Os" {
     f.inline-limit = 10;
     f.inline-growth-outside-loops = 10;
     f.inline-hot-limit = 0;
+    f.tree-pre = false;
     f.unroll-loops = false;
     f.peel-loops = false;
     f.if-conversion = false;

@@ -28,6 +28,7 @@ enum class PassId : std::uint8_t {
     SelectFactoring,
     RedundantExpressionElimination,
     MemoryValueForwarding,
+    PartialRedundancyElimination,
     InductionCoalescing,
     UnitInductionExitSelection,
     NativeInductionViewPromotion,

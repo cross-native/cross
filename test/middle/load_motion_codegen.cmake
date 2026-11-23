@@ -88,6 +88,7 @@ endfunction()
 set(mips_load "\t(lw|lwc1)\t")
 compile(mips -O2 -mprofile=vr4300-o32)
 compile(mips_no_licm -O2 -mprofile=vr4300-o32 -fno-move-loop-invariants)
+compile(mips_no_pre -O2 -mprofile=vr4300-o32 -fno-tree-pre)
 compile(mips_size -Os -mprofile=vr4300-o32)
 compile(n64 -O2 -mprofile=n64 -ffp-exception-behavior=strict)
 compile(n64_maytrap -O2 -mprofile=n64 -ffp-exception-behavior=maytrap)
@@ -115,12 +116,22 @@ if(size_body MATCHES "\tblez\t")
 endif()
 expect_loop(mips_size span_total "${mips_load}" 2 "-Os moved other than the count")
 
-# A store to the count, a store through another pointer, a call, and a
-# volatile access keep the count's read, and with it the loop's test and
-# the items pointer, in the loop.
-expect_loop(mips shrinking "${mips_load}" 4 "a read was hoisted past a store to it")
+# A store through another pointer on every pass and a volatile access keep
+# the count's read, and with it the loop's test and the items pointer, in
+# the loop. The count's store, which only flagged items make, and the call,
+# which only some passes make, keep it in a register under -ftree-pre: the
+# store gives it its value, and it is read again after the call; the items
+# pointer, which the count's store cannot write, then leaves. Without
+# -ftree-pre both keep the count's read in the loop.
+expect_loop(mips shrinking "${mips_load}" 2 "the count or the items pointer stayed in the loop")
+expect_loop(mips_no_pre shrinking "${mips_load}" 4 "a read was hoisted past a store to it")
 expect_loop(mips other_pointer "${mips_load}" 4 "a read was hoisted past a store that may alias it")
 expect_loop(mips with_call "${mips_load}" 3 "a read was hoisted past a call")
+function_body(mips with_call call_body)
+if(NOT call_body MATCHES "\tjal\ttrim\n[^\n]*\n\tlw\t[^\n]*,0\\(")
+    message(FATAL_ERROR "the count is not read again after the call\n${call_body}")
+endif()
+expect_loop(mips_no_pre with_call "${mips_load}" 3 "a read was hoisted past a call")
 expect_loop(mips with_volatile "${mips_load}" 4 "a read was hoisted past a volatile access")
 # A read of a local table at a variable index may fault, so it stays after
 # a call that may not return.

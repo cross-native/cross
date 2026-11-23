@@ -246,6 +246,7 @@ struct CompilerOptions {
     bool tree_dce{};
     bool tree_dse{};
     bool tree_fre{};
+    bool tree_pre{};
     bool tree_sra{};
     bool tree_tail_merge{};
     bool tree_sink{};

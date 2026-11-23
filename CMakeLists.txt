@@ -8520,6 +8520,58 @@ if(BUILD_TESTING)
         set_tests_properties(cross_runtime_load_motion_aarch64_${motion_level} PROPERTIES
             LABELS "check.runtime;arch.aarch64;backend.native;middle;feature.optimization;feature.memory;endian.little;opt.${motion_level}")
     endforeach()
+    # Loads that only some paths of a loop may write, which stay in a
+    # register across the loop and load again after those paths.
+    foreach(pre_mode O0 O1 O2 O3 Os O2-no-tree-pre O2-no-strict-aliasing)
+        string(REGEX MATCH "^O[0-9s]" pre_level "${pre_mode}")
+        if(pre_mode MATCHES "^O[0-9s]-no-(.*)$")
+            set(pre_flags "-${pre_level};-fno-${CMAKE_MATCH_1}")
+        else()
+            set(pre_flags "-${pre_mode}")
+        endif()
+        add_test(NAME cross_runtime_load_pre_${pre_mode}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/load_pre.x
+                -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-load-pre-${pre_mode}
+                -DENTRY=test_entry -DEXPECTED=0 "-DCC_FLAGS=${pre_flags};-fno-eval-calls"
+                -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+        set_tests_properties(cross_runtime_load_pre_${pre_mode} PROPERTIES
+            LABELS "check.runtime;arch.x86_64;backend.native;middle;feature.optimization;feature.memory;opt.${pre_level}")
+    endforeach()
+    foreach(pre_mode O2 O3 Os O2-no-tree-pre)
+        string(REGEX MATCH "^O[0-9s]" pre_level "${pre_mode}")
+        if(pre_mode MATCHES "^O[0-9s]-no-(.*)$")
+            set(pre_flags "-${pre_level};-fno-${CMAKE_MATCH_1}")
+        else()
+            set(pre_flags "-${pre_mode}")
+        endif()
+        add_test(NAME cross_runtime_load_pre_mips_${pre_mode}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/load_pre.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-load-pre-mips-${pre_mode}
+                -DEXPECTED=P "-DCC_FLAGS=${pre_flags};-fno-eval-calls"
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_runtime_load_pre_mips_${pre_mode} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;middle;feature.optimization;feature.memory;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${pre_level}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
+    foreach(pre_level O2 O3 Os)
+        add_test(NAME cross_runtime_load_pre_aarch64_${pre_level}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DAS=$<TARGET_FILE:cross_as>
+                -DLD=$<TARGET_FILE:cross_ld>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/load_pre.x
+                -DOPT_LEVEL=-${pre_level} "-DFLAGS=-fno-eval-calls -mstrict-align"
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-load-pre-aarch64-${pre_level}
+                -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+        set_tests_properties(cross_runtime_load_pre_aarch64_${pre_level} PROPERTIES
+            LABELS "check.runtime;arch.aarch64;backend.native;middle;feature.optimization;feature.memory;endian.little;opt.${pre_level}")
+    endforeach()
     # Truncated loads shifted right by whole bytes, which load the selected
     # bytes narrower, at each level and in both byte orders.
     foreach(shifted_level O0 O2 O3)
@@ -8982,6 +9034,14 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/middle/load_motion_codegen.cmake")
     set_tests_properties(cross_load_motion_codegen PROPERTIES
         LABELS "check.compile;arch.x86_64;arch.mips;arch.aarch64;middle;backend.native;feature.optimization;feature.memory;feature.floating;isa.vr4300;profile.n64;opt.O2;opt.Os")
+    add_test(NAME cross_load_pre_codegen
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/load_pre.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/load-pre-codegen
+                -P "${CMAKE_SOURCE_DIR}/test/middle/load_pre_codegen.cmake")
+    set_tests_properties(cross_load_pre_codegen PROPERTIES
+        LABELS "check.compile;arch.x86_64;arch.mips;arch.aarch64;middle;backend.native;feature.optimization;feature.memory;isa.vr4300;opt.O2;opt.Os")
     add_test(NAME cross_shifted_loads_codegen
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>

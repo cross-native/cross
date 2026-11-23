@@ -30,6 +30,8 @@ std::string_view pass_name(PassId pass) {
     case PassId::RedundantExpressionElimination:
         return "redundant-expression-elimination";
     case PassId::MemoryValueForwarding: return "memory-value-forwarding";
+    case PassId::PartialRedundancyElimination:
+        return "partial-redundancy-elimination";
     case PassId::InductionCoalescing: return "induction-coalescing";
     case PassId::UnitInductionExitSelection:
         return "unit-induction-exit-selection";

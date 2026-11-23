@@ -1,0 +1,153 @@
+# Copyright (C) 2026 Cross contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# Which loads of test/middle/load_pre.x stay in their loops under
+# -ftree-pre: a loop's instructions are those from the label that a
+# backward branch targets through that branch and the instruction after it
+# (a MIPS delay slot), the widest such range that holds no return.
+
+foreach(required CC SOURCE OUTPUT)
+    if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
+        message(FATAL_ERROR "${required} must name a path")
+    endif()
+endforeach()
+
+function(compile name)
+    execute_process(
+        COMMAND "${CC}" -S -fno-eval-calls ${ARGN} "${SOURCE}" -o "${OUTPUT}-${name}.s"
+        RESULT_VARIABLE status OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr)
+    if(NOT status EQUAL 0)
+        message(FATAL_ERROR "${name} compilation failed\n${stdout}\n${stderr}")
+    endif()
+endfunction()
+
+function(function_body name symbol variable)
+    file(READ "${OUTPUT}-${name}.s" assembly)
+    string(FIND "${assembly}" "\n${symbol}:" start)
+    if(start EQUAL -1)
+        message(FATAL_ERROR "${name} does not define ${symbol}")
+    endif()
+    string(SUBSTRING "${assembly}" ${start} -1 tail)
+    string(FIND "${tail}" ".size ${symbol}," length)
+    string(SUBSTRING "${tail}" 0 ${length} body)
+    set(${variable} "${body}" PARENT_SCOPE)
+endfunction()
+
+function(last_loop body variable)
+    string(REPLACE "\n" ";" lines "${body}")
+    set(names "")
+    set(positions "")
+    set(best_start -1)
+    set(best_count 0)
+    set(index 0)
+    foreach(line IN LISTS lines)
+        if(line MATCHES "^([^ \t:]+):$")
+            list(APPEND names "${CMAKE_MATCH_1}")
+            list(APPEND positions ${index})
+        elseif(line MATCHES "^[ \t]+[a-z]" AND line MATCHES "[ \t,]([^ \t,]+)$")
+            list(FIND names "${CMAKE_MATCH_1}" found)
+            if(NOT found EQUAL -1)
+                list(GET positions ${found} start)
+                math(EXPR count "${index} - ${start} + 2")
+                list(SUBLIST lines ${start} ${count} range)
+                string(REPLACE ";" "\n" range "${range}")
+                if(count GREATER best_count AND
+                   NOT range MATCHES "\t(jr\t\\$ra|ret|retq)(\n|$)")
+                    set(best_start ${start})
+                    set(best_count ${count})
+                endif()
+            endif()
+        endif()
+        math(EXPR index "${index} + 1")
+    endforeach()
+    if(best_start EQUAL -1)
+        message(FATAL_ERROR "no loop in\n${body}")
+    endif()
+    list(SUBLIST lines ${best_start} ${best_count} loop)
+    string(REPLACE ";" "\n" loop "${loop}")
+    set(${variable} "${loop}" PARENT_SCOPE)
+endfunction()
+
+function(expect_loop name symbol pattern expected why)
+    function_body(${name} ${symbol} body)
+    last_loop("${body}" loop)
+    string(REGEX MATCHALL "${pattern}" matches "${loop}")
+    list(LENGTH matches count)
+    if(NOT count EQUAL expected)
+        message(FATAL_ERROR
+            "${name} ${symbol}: ${why}: ${count} matches of '${pattern}' in the loop, "
+            "expected ${expected}\n${loop}\nfunction:\n${body}")
+    endif()
+endfunction()
+
+function(expect_same first second symbol why)
+    function_body(${first} ${symbol} left)
+    function_body(${second} ${symbol} right)
+    if(NOT left STREQUAL right)
+        message(FATAL_ERROR "${symbol}: ${why}\n${first}:\n${left}\n${second}:\n${right}")
+    endif()
+endfunction()
+
+set(mips_load "\t(lw|lwc1)\t")
+compile(mips -O2 -mprofile=vr4300-o32)
+compile(mips_no_pre -O2 -mprofile=vr4300-o32 -fno-tree-pre)
+compile(mips_size -Os -mprofile=vr4300-o32)
+compile(mips_size_no_pre -Os -mprofile=vr4300-o32 -fno-tree-pre)
+compile(x86 -O2 -target x86_64-unknown-linux-gnu)
+compile(x86_no_pre -O2 -target x86_64-unknown-linux-gnu -fno-tree-pre)
+compile(aarch64 -O2 -target aarch64-none-elf -mstrict-align)
+compile(aarch64_no_pre -O2 -target aarch64-none-elf -mstrict-align -fno-tree-pre)
+
+# The bound of scan_shape is read before the loop and again after the call
+# that matches make; each pass reads only its flag word, and the flags
+# pointer, which the call cannot write, leaves the loop behind a guard.
+expect_loop(mips scan_shape "${mips_load}" 2 "the bound or the flags pointer stayed in the loop")
+expect_loop(mips_no_pre scan_shape "${mips_load}" 3 "-fno-tree-pre kept the bound in a register")
+function_body(mips scan_shape body)
+if(NOT body MATCHES "\tjal\t[^\n]*record\n[^\n]*\n\tlw\t[^\n]*,0\\(")
+    message(FATAL_ERROR "the bound is not read again after the call\n${body}")
+endif()
+foreach(target x86 aarch64)
+    function_body(${target} scan_shape body)
+    if(NOT body MATCHES "\t(call|bl)[ \t][^\n]*record\n(\t[^\n]*\n)?\t(movl\t0\\(%|ldr w[0-9]+, \\[x[0-9]+\\]\n)")
+        message(FATAL_ERROR "${target}: the bound is not read again after the call\n${body}")
+    endif()
+endforeach()
+set(x86_load "\t(mov|cmp)[a-z]*\t-?[0-9]*\\(")
+expect_loop(x86 scan_shape "${x86_load}" 2 "x86-64 reads the bound in each pass")
+expect_loop(x86_no_pre scan_shape "${x86_load}" 3 "-fno-tree-pre kept the bound in a register")
+expect_loop(aarch64 scan_shape "\tldr " 2 "AArch64 reads the bound in each pass")
+expect_loop(aarch64_no_pre scan_shape "\tldr " 3 "-fno-tree-pre kept the bound in a register")
+
+# A store that only some passes make, through a pointer that may hold the
+# bound, and a write in an inner loop, which the outer bound's read follows
+# where the inner loop ends; a bound read twice in each pass.
+expect_loop(mips rare_store "${mips_load}" 3 "the bound stayed in the loop past a rare store")
+expect_loop(mips_no_pre rare_store "${mips_load}" 4 "-fno-tree-pre kept the bound in a register")
+expect_loop(mips inner_writes "${mips_load}" 3 "the bound stayed in the loop past an inner write")
+expect_loop(mips read_twice "${mips_load}" 2 "the bound's reads stayed in the loop")
+
+# A read that only the body makes, through a pointer that a loop that runs
+# zero times never dereferences, is read before the loop only behind the
+# guard that enters the loop when its first test passes, and again after
+# the rare store.
+function_body(mips body_read body)
+string(REPLACE "\n" ";" lines "${body}")
+foreach(line IN LISTS lines)
+    if(line MATCHES "^\tlw\t")
+        message(FATAL_ERROR "body_read reads the pointer before the loop's guard\n${body}")
+    elseif(line MATCHES "^\tb[a-z]*\t")
+        break()
+    endif()
+endforeach()
+string(REGEX MATCHALL "\tlw\t[^\n]*,0\\(\\\$a0\\)" reads "${body}")
+list(LENGTH reads count)
+if(NOT count EQUAL 2)
+    message(FATAL_ERROR "body_read: ${count} reads of the pointer, expected 2\n${body}")
+endif()
+# A write on every pass and a volatile access keep their code; and the size
+# presets do not apply it.
+foreach(symbol every_store every_call with_volatile)
+    expect_same(mips mips_no_pre ${symbol} "-ftree-pre changed a loop it should keep")
+endforeach()
+expect_same(mips_size mips_size_no_pre scan_shape "-Os kept the bound in a register")

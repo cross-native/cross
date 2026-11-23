@@ -34,6 +34,14 @@ void assign_discriminators(ManagedModule& module);
     const ManagedModule& module, const ManagedFunction& function,
     const hir::Module& hir_module);
 
+// How often each block of `function` runs, by position: sample_block_counts
+// where the profile counts the function's entry, otherwise
+// static_block_frequencies' estimate with the entry weighing `entry` and
+// loops running `iterations` times.
+[[nodiscard]] std::vector<std::uint64_t> block_frequencies(
+    const ManagedModule& module, const ManagedFunction& function,
+    const hir::Module& hir_module, std::uint64_t entry, unsigned iterations);
+
 // How often the module's sample profile says that the direct call `call`
 // of `function` ran, read as sample_block_counts reads its block (the
 // call's line, or the callee's own record for code of a call that the
