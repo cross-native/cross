@@ -10871,10 +10871,10 @@ private:
     }
 
     // Loop constants leave their loops while the policy's pressure limit
-    // allows (native::hoist_loop_constants). That limit keeps headroom
-    // below the colors; when hoisting into the headroom as well takes more
-    // constants out of loops, allocation decides between the two
-    // functions (allocate_scheduled_registers).
+    // allows (native::hoist_loop_constants): first those that take more
+    // than an instruction to form, over the whole palette, then the rest
+    // as a plan that allocation keeps only when it adds no frame accesses
+    // (allocate_scheduled_registers).
     bool hoist_constants(machine::Function& function) {
         if (!options_.move_loop_invariants ||
             !options_.register_allocation || naked_) {
@@ -10909,8 +10909,7 @@ private:
             }
             return std::nullopt;
         };
-        // Like the scheduler's peaks, leave colors for loop-PHI
-        // interference and emitter staging. For size, a hoisted
+        // Leave FPR headroom for staging. For size, a hoisted
         // constant must not need a register the function would
         // then save and restore: one beyond the volatile colors
         // and the function's peak pressure.
@@ -10935,8 +10934,7 @@ private:
                     }));
             };
         // The allocator colors t2 and t3 too where they are free, and t0
-        // and t1 where no expansion needs them, which only the trial
-        // allocation of the headroom shows.
+        // and t1 where no expansion needs them.
         scratch_colors_ = scratch_colors_eligible(function);
         const auto palette = allocatable_gprs(function);
         low_scratch_colors_ =
@@ -10944,16 +10942,31 @@ private:
         const auto widest = allocatable_gprs(function);
         scratch_colors_ = false;
         low_scratch_colors_ = false;
-        const auto gprs = colors(palette);
+        const auto gprs = colors(widest);
         const auto fprs = colors(allocatable_fprs());
-        policy.capacity = {gprs > 3U ? gprs - 3U : 0U,
-                           fprs > 2U ? fprs - 2U : 0U};
-        policy.colors = {static_cast<unsigned>(palette.size()),
+        policy.capacity = {gprs, fprs > 2U ? fprs - 2U : 0U};
+        policy.colors = {static_cast<unsigned>(widest.size()),
                          static_cast<unsigned>(allocatable_fprs().size())};
         // The allocator splits a value around the calls that change its
         // color, or forms a constant again where it is read.
         policy.frequencies = allocation_weights(function);
+        const auto all_constants = policy.is_constant;
+        policy.is_constant = [&](const machine::Instruction& value) {
+            if (!all_constants(value)) return false;
+            const auto opcode = decode_opcode(value.opcode);
+            if (opcode == Opcode::Fconstant) return true;
+            const auto* immediate = value.operands.size() == 1
+                ? std::get_if<machine::ImmediateOperand>(
+                      &value.operands.front())
+                : nullptr;
+            return opcode == Opcode::Constant && immediate &&
+                value.defs.size() == 1 &&
+                subtarget_.integer_constant_materialization_cost(
+                    {value.defs.front().mode.bits, immediate->value,
+                     immediate->high, immediate->is_signed}) > 1U;
+        };
         const bool changed = native::hoist_loop_constants(function, policy);
+        policy.is_constant = all_constants;
         // The headroom takes only constants that cost an instruction where
         // they are: one that heads its block, or that its block's
         // conditional branch follows without reading it, can run in a delay
@@ -11032,6 +11045,37 @@ private:
                 }
             }
         }
+        // Keep the ordinary budget's candidates, including a constant
+        // whose old slot can then take another operation. Only extra
+        // headroom candidates must leave those slot constants in place.
+        auto ordinary = function;
+        auto regular = policy;
+        const auto regular_gprs = colors(palette);
+        regular.capacity.front() =
+            regular_gprs > 3U ? regular_gprs - 3U : 0U;
+        regular.colors.front() = static_cast<unsigned>(palette.size());
+        (void)native::hoist_loop_constants(ordinary, regular);
+        std::unordered_map<std::uint32_t, machine::BlockId> placed;
+        for (const auto& block : ordinary.blocks) {
+            for (const auto& value : block.instructions) {
+                if (policy.is_constant(value) && value.defs.size() == 1) {
+                    placed.emplace(value.defs.front().id, block.id);
+                }
+            }
+        }
+        std::unordered_set<std::uint32_t> regular_constants;
+        for (const auto& block : function.blocks) {
+            for (const auto& value : block.instructions) {
+                if (!policy.is_constant(value) || value.defs.size() != 1) {
+                    continue;
+                }
+                const auto id = value.defs.front().id;
+                const auto found = placed.find(id);
+                if (found == placed.end() || found->second != block.id) {
+                    regular_constants.insert(id);
+                }
+            }
+        }
         auto headroom = policy;
         headroom.capacity = {colors(widest), fprs};
         headroom.colors.front() = static_cast<unsigned>(widest.size());
@@ -11039,7 +11083,8 @@ private:
             return policy.is_constant(value) &&
                 !(value.defs.size() == 1 &&
                   value.defs.front().kind == machine::RegisterKind::Virtual &&
-                  slot_constants.contains(value.defs.front().id));
+                  slot_constants.contains(value.defs.front().id) &&
+                  !regular_constants.contains(value.defs.front().id));
         };
         auto widened = function;
         if (!native::hoist_loop_constants(widened, headroom)) return changed;
@@ -13574,9 +13619,9 @@ private:
 
     // Allocates the scheduled function, and when loop constants were also
     // hoisted into the headroom, the function hoisted below it, scheduled
-    // the same way, keeping the headroom when the frame accesses, moves,
-    // and preserved registers it adds cost fewer cycles than the constants
-    // it takes out of loops repay; under a size goal it may add none.
+    // the same way. Hoists may not add weighted frame accesses; the moves
+    // and preserved registers they add must be repaid by the constants
+    // taken out of loops. Under a size goal they may add none of these.
     bool allocate_scheduled_registers(machine::Function& function) {
         const bool changed = allocate_schedule(function);
         if (!headroom_fallback_) return changed;
@@ -13605,7 +13650,8 @@ private:
             ? accesses(hoisted) <= accesses(function) &&
                   coloring_saves(hoisted) <= coloring_saves(function) &&
                   weighted_moves(hoisted) <= weighted_moves(function)
-            : cost(hoisted) < cost(function) + headroom_gain_;
+            : accesses(hoisted) <= accesses(function) &&
+                  cost(hoisted) < cost(function) + headroom_gain_;
         if (keep) function = std::move(hoisted);
         return true;
     }

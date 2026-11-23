@@ -17923,7 +17923,7 @@ public:
 
     // The colors of each bank, integer and floating, less its scratch
     // colors; across calls of the ABIs `calls` (an unknown one is null),
-    // only those that each of them preserves.
+    // only those that each of them preserves, less its call scratch colors.
     [[nodiscard]] std::array<unsigned, 2> capacity(
         std::span<const AbiEntry* const> calls = {}) const {
         std::array<unsigned, 2> result{};
@@ -17939,7 +17939,9 @@ public:
                         return abi && !clobbered(*abi).contains(held);
                     });
                 }));
-            result[bank] = std::min(result[bank], preserved);
+            const auto call_scratch = banks_[bank].call_scratch_registers;
+            result[bank] = std::min(result[bank], preserved > call_scratch
+                ? preserved - call_scratch : 0U);
         }
         return result;
     }

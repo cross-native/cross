@@ -9599,6 +9599,66 @@ if(BUILD_TESTING)
             PROPERTIES LABELS "check.runtime;arch.mips;backend.native;feature.register_allocation;feature.abi;isa.mips64;profile.n64;endian.big;opt.${transport_level}"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endforeach()
+    # The pressure palette includes a free frame pointer; scratch-dependent
+    # constant motion is checked against the allocation it would displace.
+    foreach(motion_mode O2 O3 O2-frame O2-no-motion)
+        string(REGEX MATCH "^O[0-9]" motion_level "${motion_mode}")
+        set(motion_flags "-${motion_level};-fno-eval-calls;-fprofile-sample-use=${CMAKE_SOURCE_DIR}/test/target/mips/motion_budget.prof")
+        if(motion_mode STREQUAL "O2-frame")
+            list(APPEND motion_flags -fno-omit-frame-pointer)
+        elseif(motion_mode STREQUAL "O2-no-motion")
+            list(APPEND motion_flags -fno-move-loop-invariants)
+        endif()
+        foreach(motion_case "vr4300|vr4300||R4000|o32"
+                            "r3000|r3000||R4000|o32"
+                            "n64-profile|vr4300|-mprofile=n64|R4000|o32"
+                            "mips32r2|mips32r2||24Kf|o32"
+                            "x32|mips32r2|-mabi=x32|24Kf|x32")
+            string(REPLACE "|" ";" motion_fields "${motion_case}")
+            list(GET motion_fields 0 motion_name)
+            list(GET motion_fields 1 motion_cpu)
+            list(GET motion_fields 2 motion_extra)
+            list(GET motion_fields 3 motion_qemu)
+            list(GET motion_fields 4 motion_abi)
+            foreach(motion_endian b l)
+                set(name cross_runtime_mips_motion_budget_${motion_name}_${motion_endian}_${motion_mode})
+                add_test(NAME ${name}
+                    COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                        -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/motion_budget.x
+                        -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                        -DMIPS_CPUS=${motion_cpu} -DMIPS_ENDIANS=${motion_endian}
+                        -DMIPS_SINGLE_CASE=ON -DQEMU_CPU=${motion_qemu} -DEXPECTED=P
+                        "-DCC_FLAGS=${motion_flags};${motion_extra}"
+                        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/motion-budget-${motion_name}-${motion_endian}-${motion_mode}
+                        -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+                set_tests_properties(${name} PROPERTIES
+                    LABELS "check.runtime;arch.mips;backend.native;feature.optimization;feature.register_allocation;profile.${motion_abi};isa.${motion_cpu};endian.${motion_endian};opt.${motion_level}"
+                    SKIP_REGULAR_EXPRESSION "skipping MIPS")
+            endforeach()
+        endforeach()
+        string(REPLACE ";" " " motion_n64_flags "${motion_flags}")
+        foreach(motion_endian big little)
+            set(name cross_runtime_mips_motion_budget_mips64_${motion_endian}_${motion_mode})
+            add_test(NAME ${name}
+                COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/motion_budget.x
+                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_n64_entry_start.s
+                    -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld
+                    -DN64_ENDIAN=${motion_endian} "-DEXTRA_FLAGS=${motion_n64_flags}"
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/motion-budget-mips64-${motion_endian}-${motion_mode}
+                    -P "${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake")
+            set_tests_properties(${name} PROPERTIES
+                LABELS "check.runtime;arch.mips;backend.native;feature.optimization;feature.register_allocation;profile.n64;isa.mips64;endian.${motion_endian};opt.${motion_level}"
+                SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        endforeach()
+    endforeach()
+    add_test(NAME cross_mips_motion_budget_codegen
+        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/motion_budget.x
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/motion-budget-codegen
+            -P "${CMAKE_SOURCE_DIR}/test/target/mips/motion_budget.cmake")
+    set_tests_properties(cross_mips_motion_budget_codegen PROPERTIES
+        LABELS "check.compile;arch.mips;backend.native;feature.optimization;feature.register_allocation;isa.vr4300;opt.O2")
     foreach(spill_level O2 O3)
         foreach(spill_fp f32 f64)
             foreach(spill_case "vr4300|vr4300||R4000|1|1"

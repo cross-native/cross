@@ -88,7 +88,7 @@ std::vector<RegisterEntry> target_registers() {
 }
 
 RegisterPressureModel register_pressure(
-    const Subtarget& subtarget, const CompilerOptions& options,
+    const Subtarget& subtarget, const CompilerOptions&,
     const RegisterPressureQuery& query) {
     using mips::Feature;
     const bool pairs = query.integer_bits > subtarget.integer_register_bits();
@@ -111,6 +111,12 @@ RegisterPressureModel register_pressure(
         if (!query.constrained) for (const auto name : {"t2", "t3", "t0", "t1"}) {
             if (!carries(name)) integer.registers.push_back(name);
         }
+    }
+    // The allocator uses fp as another saved GPR without a frame pointer.
+    if (!query.frame_pointer) {
+        integer.registers.push_back("fp");
+        // Leave one saved color for call splitting and boundary placement.
+        integer.call_scratch_registers = 1;
     }
     auto& floating = result.floating;
     floating.register_class = "floating";

@@ -802,6 +802,8 @@ struct RegisterPressureBank {
     unsigned vector_bits{};
     std::vector<std::string_view> registers;
     unsigned scratch_registers{};
+    // Headroom kept free where a value crosses calls.
+    unsigned call_scratch_registers{};
 };
 
 struct RegisterPressureModel {
