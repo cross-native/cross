@@ -13158,6 +13158,58 @@ void narrow_converted_tests(ManagedFunction& function, const hir::Module& hir_mo
     }
 }
 
+// Reassociate only constants of identical integer bitwise operations.
+// Shared inner values and constants keep their definitions for other users.
+bool fold_bitwise_constant_chains(ManagedFunction& function,
+                                  const hir::Module& module) {
+    bool changed = false;
+    for (auto& block : function.blocks) {
+        for (std::size_t position = 0; position < block.values.size(); ++position) {
+            const auto id = block.values[position];
+            const auto& value = function.values[id.value];
+            if (value.kind != ValueKind::Binary || value.operands.size() != 2 ||
+                !integer_type(module, value.type) ||
+                (value.binary != BinaryOperation::BitAnd &&
+                 value.binary != BinaryOperation::BitOr &&
+                 value.binary != BinaryOperation::BitXor)) continue;
+            for (const unsigned side : {0U, 1U}) {
+                const auto& outer = function.values[value.operands[side].value];
+                const auto& inner = function.values[value.operands[1U - side].value];
+                if (outer.kind != ValueKind::ConstantInteger ||
+                    inner.kind != ValueKind::Binary || inner.binary != value.binary ||
+                    inner.type != value.type || inner.operands.size() != 2) continue;
+                for (const unsigned nested_side : {0U, 1U}) {
+                    const auto& nested = function.values[inner.operands[nested_side].value];
+                    if (nested.kind != ValueKind::ConstantInteger) continue;
+                    const auto folded = fold_integer_binary(
+                        value.binary, UInt128{outer.integer, outer.integer_high},
+                        UInt128{nested.integer, nested.integer_high},
+                        type_bits(module, value.type));
+                    const auto variable = inner.operands[1U - nested_side];
+                    ManagedValue constant;
+                    constant.id = {static_cast<std::uint32_t>(function.values.size())};
+                    constant.type = value.type;
+                    constant.location = value.location;
+                    constant.inline_site = value.inline_site;
+                    make_integer_constant(constant, *folded);
+                    const auto constant_id = constant.id;
+                    function.values.push_back(std::move(constant));
+                    function.values[id.value].operands = {variable, constant_id};
+                    block.values.insert(block.values.begin() +
+                        static_cast<std::ptrdiff_t>(position), constant_id);
+                    changed = true;
+                    break;
+                }
+                // Insertion invalidates VALUE. Revisit this operation to
+                // fold longer chains, then advance normally when it is flat.
+                if (block.values[position] != id) break;
+            }
+        }
+    }
+    return changed;
+}
+
+
 void simplify_integer_operations(ManagedFunction& function,
                                  const hir::Module& hir_module,
                                  const TargetInfo& target,
@@ -13190,6 +13242,7 @@ void simplify_integer_operations(ManagedFunction& function,
                hir_module.type(type).builtin == BuiltinType::Bool;
     };
     narrow_converted_tests(function, hir_module);
+    (void)fold_bitwise_constant_chains(function, hir_module);
     for (auto& value : function.values) {
         replacements.rewrite(value);
         // The negation of a negated `bool` is the `bool`.
@@ -16921,6 +16974,75 @@ bool if_convert_one_diamond(ManagedFunction& function,
     return true;
 }
 
+struct BitwiseTest {
+    ValueId tested;
+    BinaryOperation comparison;
+};
+
+// Normalize integer sign/zero tests without looking through width changes.
+std::optional<BitwiseTest> bitwise_test(const ManagedFunction& function,
+                                      const hir::Module& module, ValueId id) {
+    const auto& value = function.values[id.value];
+    if (value.kind == ValueKind::Unary &&
+        value.unary == UnaryOperation::IsZero && value.operands.size() == 1 &&
+        integer_type(module, function.values[value.operands[0].value].type)) {
+        return BitwiseTest{value.operands[0], BinaryOperation::Equal};
+    }
+    if (value.kind != ValueKind::Binary || value.operands.size() != 2) {
+        return std::nullopt;
+    }
+    for (const unsigned side : {0U, 1U}) {
+        if (!constant_integer(function.values[value.operands[side].value], {}))
+            continue;
+        const auto tested = value.operands[1U - side];
+        if (!integer_type(module, function.values[tested.value].type)) continue;
+        auto operation = value.binary;
+        if (side == 0) {
+            if (operation == BinaryOperation::SignedGreater)
+                operation = BinaryOperation::SignedLess;
+            else if (operation == BinaryOperation::SignedLessEqual)
+                operation = BinaryOperation::SignedGreaterEqual;
+            else if (operation != BinaryOperation::Equal &&
+                     operation != BinaryOperation::NotEqual)
+                continue;
+        }
+        if (operation == BinaryOperation::Equal ||
+            operation == BinaryOperation::NotEqual ||
+            operation == BinaryOperation::SignedLess ||
+            operation == BinaryOperation::SignedGreaterEqual) {
+            return BitwiseTest{tested, operation};
+        }
+    }
+    return std::nullopt;
+}
+
+// GCC match.pd/fold_truth_andor_1 and LLVM foldAndOrOfICmps use these
+// identities: zero tests merge with OR, sign tests with OR or AND.
+std::optional<BinaryOperation> combined_bitwise_test(
+    const ManagedFunction& function,
+    const std::optional<BitwiseTest>& left,
+    const std::optional<BitwiseTest>& right, bool conjunction) {
+    if (!left || !right || left->comparison != right->comparison ||
+        function.values[left->tested.value].type !=
+            function.values[right->tested.value].type) {
+        return std::nullopt;
+    }
+    switch (left->comparison) {
+    case BinaryOperation::Equal:
+        if (conjunction) return BinaryOperation::BitOr;
+        break;
+    case BinaryOperation::NotEqual:
+        if (!conjunction) return BinaryOperation::BitOr;
+        break;
+    case BinaryOperation::SignedLess:
+        return conjunction ? BinaryOperation::BitAnd : BinaryOperation::BitOr;
+    case BinaryOperation::SignedGreaterEqual:
+        return conjunction ? BinaryOperation::BitOr : BinaryOperation::BitAnd;
+    default: break;
+    }
+    return std::nullopt;
+}
+
 // Combines the branches of `if (a && b)` and `if (a || b)`: OWNER branches
 // to a block whose only predecessor it is and which computes a second
 // condition and branches to OWNER's other successor or to a block of its
@@ -17010,6 +17132,13 @@ bool combine_branch_conditions(
             modular_multiply_type(hir_module,
                                   function.values[range->tested.value].type);
         if (!conditions && !range_test) continue;
+        const auto first_test = bitwise_test(
+            function, hir_module, *owner.terminator.value);
+        const auto second_test = bitwise_test(
+            function, hir_module, *inner.terminator.value);
+        const auto bitwise = conditions ? combined_bitwise_test(
+            function, first_test, second_test, side == 0)
+            : std::nullopt;
         unsigned cost = cost_scale;
         // The second block's work besides its comparison and constants.
         unsigned other_cost = 0;
@@ -17041,9 +17170,10 @@ bool combine_branch_conditions(
             }
         }
         if (!speculatable) continue;
-        // Without a branchless select, the combined condition rarely becomes
-        // one, so a preset's budgets do not pay for the work.
-        const bool branchless = subtarget.select_cost({32, false, false}).has_value();
+        // A bitwise sign/zero test needs no select. Otherwise a target
+        // without branchless selects rarely removes the second branch.
+        const bool branchless = bitwise ||
+            subtarget.select_cost({32, false, false}).has_value();
         unsigned limit = branchless || options.if_conversion_limit_explicit
             ? options.if_conversion_limit * cost_scale : 0U;
         if ((branchless || options.if_conversion_memory_limit_explicit) &&
@@ -17052,8 +17182,9 @@ bool combine_branch_conditions(
             limit = std::max(limit,
                              options.if_conversion_memory_limit * cost_scale);
         }
-        // A range test is cheaper than either branch it replaces.
-        if (range_test ? other_cost > (conditions ? limit : 0U)
+        // Range and bitwise tests pay with the branch they remove; only
+        // the second block's other work spends the speculation budget.
+        if ((range_test || bitwise) ? other_cost > (conditions ? limit : 0U)
                        : cost > limit) {
             continue;
         }
@@ -17068,6 +17199,29 @@ bool combine_branch_conditions(
                 inner.terminator.inline_site, emitted);
             combined.binary = comparison->operation;
             combined.operands = {comparison->offset, comparison->span};
+        } else if (bitwise) {
+            ManagedValue bits;
+            bits.id = {static_cast<std::uint32_t>(function.values.size())};
+            bits.type = function.values[first_test->tested.value].type;
+            bits.kind = ValueKind::Binary;
+            bits.binary = *bitwise;
+            bits.operands = {first_test->tested, second_test->tested};
+            bits.location = inner.terminator.location;
+            bits.inline_site = inner.terminator.inline_site;
+            const auto bits_id = bits.id;
+            function.values.push_back(std::move(bits));
+            emitted.push_back(bits_id);
+            ManagedValue zero;
+            zero.id = {static_cast<std::uint32_t>(function.values.size())};
+            zero.type = function.values[bits_id.value].type;
+            zero.location = inner.terminator.location;
+            zero.inline_site = inner.terminator.inline_site;
+            make_integer_constant(zero, {});
+            const auto zero_id = zero.id;
+            function.values.push_back(std::move(zero));
+            emitted.push_back(zero_id);
+            combined.binary = first_test->comparison;
+            combined.operands = {bits_id, zero_id};
         } else {
             combined.binary = side == 0 ? BinaryOperation::BitAnd
                                         : BinaryOperation::BitOr;

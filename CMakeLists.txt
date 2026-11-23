@@ -9560,6 +9560,70 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/middle/branch_combining.cmake")
     set_tests_properties(cross_branch_combining_codegen PROPERTIES
         LABELS "check.compile;arch.x86_64;middle;backend.native;feature.optimization;opt.O3")
+    # Integer sign/zero conditions and associative bitwise constants.
+    foreach(combining_case O0 O2 O3 no-if no-ccp zero-budget no-reassoc)
+        set(combining_flags -O2 -fno-eval-calls)
+        if(combining_case MATCHES "^O")
+            set(combining_flags -${combining_case} -fno-eval-calls)
+        elseif(combining_case STREQUAL "no-if")
+            list(APPEND combining_flags -fno-if-conversion)
+        elseif(combining_case STREQUAL "no-ccp")
+            list(APPEND combining_flags -fno-tree-ccp)
+        elseif(combining_case STREQUAL "zero-budget")
+            list(APPEND combining_flags -fif-conversion-limit=0 -fif-conversion-memory-limit=0)
+        elseif(combining_case STREQUAL "no-reassoc")
+            list(APPEND combining_flags -fno-tree-reassoc)
+        endif()
+        set(combining_source ${CMAKE_SOURCE_DIR}/test/middle/bitwise_conditions.x)
+        add_test(NAME cross_runtime_bitwise_conditions_host_${combining_case}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                -DSOURCE=${combining_source}
+                -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/bitwise-conditions-host-${combining_case}
+                -DENTRY=test_entry -DEXPECTED=0 "-DCC_FLAGS=${combining_flags}"
+                -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+        set_tests_properties(cross_runtime_bitwise_conditions_host_${combining_case} PROPERTIES
+            LABELS "check.runtime;arch.x86_64;middle;backend.native;feature.optimization")
+        string(JOIN " " combining_aarch64_flags ${combining_flags})
+        add_test(NAME cross_runtime_bitwise_conditions_aarch64_${combining_case}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>
+                -DSOURCE=${combining_source} "-DFLAGS=${combining_aarch64_flags}"
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/bitwise-conditions-aarch64-${combining_case}
+                -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+        set_tests_properties(cross_runtime_bitwise_conditions_aarch64_${combining_case} PROPERTIES
+            LABELS "check.runtime;arch.aarch64;middle;backend.native;feature.optimization;endian.little")
+        foreach(combining_cpu vr4300 r3000)
+            foreach(combining_endian b l)
+                set(combining_name cross_runtime_bitwise_conditions_${combining_cpu}_${combining_endian}_${combining_case})
+                add_test(NAME ${combining_name}
+                    COMMAND "${CMAKE_COMMAND}"
+                        -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${combining_source}
+                        -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/bitwise-conditions-${combining_cpu}-${combining_endian}-${combining_case}
+                        -DMIPS_CPUS=${combining_cpu} -DMIPS_ENDIANS=${combining_endian} -DMIPS_SINGLE_CASE=ON
+                        -DEXPECTED=P "-DCC_FLAGS=${combining_flags}"
+                        -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+                if(combining_endian STREQUAL "b")
+                    set(combining_byte_order big)
+                else()
+                    set(combining_byte_order little)
+                endif()
+                set_tests_properties(${combining_name} PROPERTIES
+                    LABELS "check.runtime;arch.mips;middle;backend.native;feature.optimization;isa.${combining_cpu};endian.${combining_byte_order}"
+                    SKIP_REGULAR_EXPRESSION "skipping MIPS")
+            endforeach()
+        endforeach()
+    endforeach()
+    add_test(NAME cross_bitwise_conditions_codegen
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/bitwise_conditions.x
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/bitwise-conditions-codegen
+            -P "${CMAKE_SOURCE_DIR}/test/middle/bitwise_conditions.cmake")
+    set_tests_properties(cross_bitwise_conditions_codegen PROPERTIES
+        LABELS "check.compile;arch.mips;middle;backend.native;feature.optimization;isa.vr4300")
     # Tests of one integer joined by && or || that fold into one comparison.
     foreach(range_level O0 O1 O2 O3 Os)
         add_test(NAME cross_runtime_range_tests_${range_level}
