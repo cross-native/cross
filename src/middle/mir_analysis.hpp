@@ -53,11 +53,14 @@ bool copies_channels_only(const ManagedFunction& function, hir::FunctionId calle
                           std::size_t index, bool inout, hir::TypeId type);
 
 // The type classes and the record of the lvalue through which a write
-// stores (MemoryAccess::type_classes and the record of its `sharing`). No
-// classes and no record stand for a write of any kind.
+// stores (MemoryAccess::type_classes and the record of its `sharing`), and
+// for a write of an object that a definition names, the records it holds
+// (MemoryAccess::defined). No classes and no record stand for a write of
+// any kind.
 struct WrittenKind {
     std::uint16_t type_classes{};
     std::optional<hir::RecordId> record;
+    std::optional<hir::DefinedRecords> defined;
     friend bool operator==(const WrittenKind&, const WrittenKind&) = default;
 };
 
@@ -85,6 +88,7 @@ struct FunctionEffects {
 using GroupEffects = std::vector<FunctionEffects>;
 [[nodiscard]] GroupEffects infer_group_effects(const ManagedModule& module,
                                                const hir::Module& hir_module,
+                                               const TargetInfo& target,
                                                const CompilerOptions& options);
 
 // The bytes an ordinary load or store accesses: a base, a constant byte
@@ -116,17 +120,25 @@ struct MemoryAddress {
 // union member access the union's. Zero is any type: byte and `may_alias`
 // types, and what holds one. `sharing`, when the lvalue's member accesses
 // or the lvalue itself access a record or union object, names the records
-// whose objects may share its storage.
+// whose objects may share its storage, and `record_offset`, when its
+// access path fixes it, where its bytes start in that object. `defined`,
+// for an access whose address names an object that a definition names (a
+// slot that a source declaration or parameter defines, or a nonweak object
+// that the group defines), holds the records that object holds; such an
+// object is no other's subobject.
 struct MemoryAccess {
     MemoryAddress address;
     std::uint64_t size{};
     std::uint16_t type_classes{};
     const hir::RecordSharing* sharing{};
+    std::optional<std::uint64_t> record_offset;
+    std::optional<hir::DefinedRecords> defined;
     // Query context is not part of a location's identity.
     std::optional<ValueId> point;
     friend bool operator==(const MemoryAccess& left, const MemoryAccess& right) {
         return left.address == right.address && left.size == right.size &&
-               left.type_classes == right.type_classes && left.sharing == right.sharing;
+               left.type_classes == right.type_classes && left.sharing == right.sharing &&
+               left.record_offset == right.record_offset && left.defined == right.defined;
     }
 };
 
@@ -140,10 +152,13 @@ struct MemoryAccess {
                              const MemoryAccess& right);
 // Whether a load may read a byte that an earlier store wrote: may_alias,
 // and, unless both name one slot or object or overlap at one pointer and
-// index, their type classes meet and the records they access may share
-// storage. A store may give raw storage a new effective type, so these
-// facts only tell a later load from an earlier store apart, not a later
-// store from an earlier access.
+// index, their type classes meet, the records they access may share
+// storage and, where their offsets in those records are known, place their
+// bytes together, and the record of an access through a pointer may lie in
+// a defined object that the other names where it meets those bytes. A
+// store may give raw storage a new effective type, so these facts only
+// tell a later load from an earlier store apart, not a later store from an
+// earlier access.
 [[nodiscard]] bool may_read_written(const MemoryAccess& store,
                                     const MemoryAccess& load);
 // The type classes of a source lvalue of `type` whose address `address`

@@ -537,6 +537,7 @@ void widen_memory_loop(ManagedFunction& function, hir::Module& module,
             value.kind = ValueKind::PointerLoad;
             value.type = unit_type;
             value.operands = {address(base)};
+            value.access_offset.reset();
             value.memory_alignment = peel ? bytes : pattern.alignment;
             value.effect_input.reset();
             value.effect_output.reset();
@@ -554,6 +555,7 @@ void widen_memory_loop(ManagedFunction& function, hir::Module& module,
     const auto stored = widen(function.values[pattern.store.value].operands[1]);
     auto store = function.values[pattern.store.value];
     store.operands = {address(pattern.destination), stored};
+    store.access_offset.reset();
     store.memory_alignment = peel ? bytes : pattern.alignment;
     store.effect_input.reset();
     store.effect_output.reset();

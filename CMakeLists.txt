@@ -8753,6 +8753,56 @@ if(BUILD_TESTING)
         set_tests_properties(cross_runtime_struct_path_aarch64_${path_mode} PROPERTIES
             LABELS "check.runtime;arch.aarch64;backend.native;middle;feature.optimization;feature.memory;endian.little;opt.${path_level}")
     endforeach()
+    # Records that may share storage overlap only at member and element
+    # positions or within one union, and defined objects are no subobjects:
+    # loads keep their values past stores that no placement brings onto
+    # them and reload after those that one does, with the pointers reaching
+    # the stored bytes; MIPS and AArch64 add a fixed-address object.
+    foreach(placed_mode O2 O3 Os O2-no-strict-aliasing)
+        string(REGEX MATCH "^O[0-9s]" placed_level "${placed_mode}")
+        set(placed_flags "-${placed_level}")
+        if(placed_mode MATCHES "-no-")
+            set(placed_flags "${placed_flags};-fno-strict-aliasing;-DNO_STRICT_ALIASING")
+        endif()
+        add_test(NAME cross_runtime_positional_aliasing_${placed_mode}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/positional_aliasing.x
+                -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-positional-aliasing-${placed_mode}
+                -DENTRY=test_entry -DEXPECTED=0 "-DCC_FLAGS=${placed_flags};-fno-eval-calls"
+                -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+        set_tests_properties(cross_runtime_positional_aliasing_${placed_mode} PROPERTIES
+            LABELS "check.runtime;arch.x86_64;backend.native;middle;feature.optimization;feature.memory;opt.${placed_level}")
+        if(placed_mode STREQUAL "Os")
+            continue()
+        endif()
+        add_test(NAME cross_runtime_positional_aliasing_mips_${placed_mode}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/positional_aliasing.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-positional-aliasing-mips-${placed_mode}
+                -DEXPECTED=P "-DCC_FLAGS=${placed_flags};-fno-eval-calls;-DFIXED_GAUGE=0x80600000"
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_runtime_positional_aliasing_mips_${placed_mode} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;middle;feature.optimization;feature.memory;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${placed_level}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        string(REPLACE ";" " " placed_aarch64_flags "${placed_flags}")
+        string(REGEX REPLACE "^-O[0-9s] ?" "" placed_aarch64_flags "${placed_aarch64_flags}")
+        add_test(NAME cross_runtime_positional_aliasing_aarch64_${placed_mode}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DAS=$<TARGET_FILE:cross_as>
+                -DLD=$<TARGET_FILE:cross_ld>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/positional_aliasing.x
+                -DOPT_LEVEL=-${placed_level}
+                "-DFLAGS=-fno-eval-calls -mstrict-align -DFIXED_GAUGE=0x44000000 ${placed_aarch64_flags}"
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-positional-aliasing-aarch64-${placed_mode}
+                -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+        set_tests_properties(cross_runtime_positional_aliasing_aarch64_${placed_mode} PROPERTIES
+            LABELS "check.runtime;arch.aarch64;backend.native;middle;feature.optimization;feature.memory;endian.little;opt.${placed_level}")
+    endforeach()
     # Calls write only what their callees may write (-fipa-modref).
     foreach(effects_mode O1 O2 O3 Os O2-no-ipa-modref)
         string(REGEX MATCH "^O[0-9s]" effects_level "${effects_mode}")
@@ -9102,6 +9152,14 @@ if(BUILD_TESTING)
                 -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/struct-path-codegen
                 -P "${CMAKE_SOURCE_DIR}/test/middle/struct_path_codegen.cmake")
     set_tests_properties(cross_struct_path_codegen PROPERTIES
+        LABELS "check.compile;arch.mips;middle;backend.native;feature.optimization;feature.memory;isa.vr4300;endian.big;opt.O2")
+    add_test(NAME cross_positional_aliasing_codegen
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/positional_aliasing.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/positional-aliasing-codegen
+                -P "${CMAKE_SOURCE_DIR}/test/middle/positional_aliasing_codegen.cmake")
+    set_tests_properties(cross_positional_aliasing_codegen PROPERTIES
         LABELS "check.compile;arch.mips;middle;backend.native;feature.optimization;feature.memory;isa.vr4300;endian.big;opt.O2")
     add_test(NAME cross_store_motion_codegen
         COMMAND "${CMAKE_COMMAND}"

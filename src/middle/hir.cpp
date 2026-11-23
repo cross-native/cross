@@ -3322,7 +3322,7 @@ std::optional<RecordId> held_record(const Module& module, TypeId id) {
 
 } // namespace
 
-const RecordSharing& Module::record_sharing(RecordId id) const {
+const RecordSharing& Module::record_sharing(RecordId id, const TargetInfo& target) const {
     const auto count = records.size();
     if (holder_count != count || record_sharings.size() != count) {
         for (auto& done : record_sharings) {
@@ -3395,8 +3395,219 @@ const RecordSharing& Module::record_sharing(RecordId id) const {
     for (std::uint32_t at = 0; at < count; ++at) {
         if (shared[at]) sharing->records.push_back(at);
     }
+    sharing->placement = &record_placement(id, target);
+    std::sort(holders.begin(), holders.end());
+    for (const auto holder : holders) {
+        if (records[holder].is_union) sharing->unions.push_back(&record_placement(RecordId{holder}, target));
+    }
     result = std::move(sharing);
     return *result;
+}
+
+namespace {
+
+using WideOffset = __int128;
+
+WideOffset last_offset(const OffsetRun& run) {
+    return static_cast<WideOffset>(run.start) +
+           static_cast<WideOffset>(run.count - 1) * static_cast<WideOffset>(run.stride);
+}
+
+// Whether an offset of `run` lies strictly between `low` and `high`.
+bool hits(const OffsetRun& run, WideOffset low, WideOffset high) {
+    if (run.count == 0) return false;
+    const WideOffset first = run.start;
+    if (run.count == 1 || run.stride == 0) return low < first && first < high;
+    const WideOffset stride = run.stride;
+    const WideOffset step = first > low ? 0 : (low - first) / stride + 1;
+    return step < static_cast<WideOffset>(run.count) && first + step * stride < high;
+}
+
+// The offsets of `run` within each of `count` objects `stride` bytes apart
+// from `base`: exact runs, or one that holds them all.
+void add_repeated(std::vector<OffsetRun>& runs, const OffsetRun& run, std::int64_t base,
+                  std::uint64_t stride, std::uint64_t count) {
+    const auto start = base + run.start;
+    if (count == 0 || run.count == 0) return;
+    if (count == 1) {
+        runs.push_back({start, run.stride, run.count});
+    } else if (run.count == 1) {
+        runs.push_back({start, stride, count});
+    } else if (run.stride * run.count == stride) {
+        runs.push_back({start, run.stride, run.count * count});
+    } else if (run.count <= 8) {
+        for (std::uint64_t at = 0; at < run.count; ++at)
+            runs.push_back({start + static_cast<std::int64_t>(at * run.stride), stride, count});
+    } else {
+        const auto step = std::gcd(run.stride, stride);
+        const auto span = (run.count - 1) * run.stride + (count - 1) * stride;
+        runs.push_back({start, step, span / step + 1});
+    }
+}
+
+// One run that holds every offset of `runs`.
+OffsetRun cover(const std::vector<OffsetRun>& runs) {
+    auto low = last_offset(runs.front());
+    auto high = low;
+    for (const auto& run : runs) {
+        low = std::min<WideOffset>(low, run.start);
+        high = std::max(high, last_offset(run));
+    }
+    std::uint64_t step = 0;
+    for (const auto& run : runs) {
+        step = std::gcd(step, static_cast<std::uint64_t>(run.start - low));
+        if (run.count > 1) step = std::gcd(step, run.stride);
+    }
+    if (step == 0) return {static_cast<std::int64_t>(low), 0, 1};
+    return {static_cast<std::int64_t>(low), step,
+            static_cast<std::uint64_t>((high - low) / static_cast<WideOffset>(step)) + 1};
+}
+
+// The offsets `b - a` for `a` of `from` and `b` of `to`, or a run that
+// holds them.
+OffsetRun difference(const OffsetRun& from, const OffsetRun& to) {
+    if (from.count == 1) return {to.start - from.start, to.stride, to.count};
+    const auto low = static_cast<std::int64_t>(to.start - last_offset(from));
+    if (to.count == 1) return {low, from.stride, from.count};
+    const auto step = std::gcd(from.stride, to.stride);
+    const auto span = static_cast<std::uint64_t>(last_offset(to) - from.start - low);
+    return {low, step, span / step + 1};
+}
+
+bool any_hits(const std::vector<OffsetRun>& runs, WideOffset low, WideOffset high) {
+    return std::any_of(runs.begin(), runs.end(),
+                       [&](const OffsetRun& run) { return hits(run, low, high); });
+}
+
+} // namespace
+
+const RecordPlacement& Module::record_placement(RecordId id, const TargetInfo& target) const {
+    if (record_placements.size() < records.size()) record_placements.resize(records.size());
+    if (const auto& done = record_placements[id.value]) return *done;
+    const auto& record = records[id.value];
+    std::map<std::uint32_t, std::vector<OffsetRun>> held;
+    held[id.value].push_back({0, 0, 1});
+    bool loose = false;
+    for (const auto& member : record.members) {
+        // Nested arrays hold their innermost elements one after another.
+        auto element = member.type;
+        std::uint64_t count = 1;
+        for (;;) {
+            const auto& type = this->type(element);
+            loose = loose || type.may_alias;
+            if ((type.kind != Type::Kind::Array && type.kind != Type::Kind::Vector) || !type.element) break;
+            count *= type.lanes;
+            element = *type.element;
+        }
+        const auto& type = this->type(element);
+        if (type.kind != Type::Kind::Record || !type.record) continue;
+        const auto& inner = record_placement(*type.record, target);
+        loose = loose || inner.loose;
+        const auto stride = layout_size(*this, element, target).value_or(inner.size);
+        for (const auto& [other, runs] : inner.held) {
+            for (const auto& run : runs) {
+                add_repeated(held[other], run, static_cast<std::int64_t>(member.offset), stride, count);
+            }
+        }
+    }
+    auto placement = std::make_shared<RecordPlacement>();
+    placement->record = id;
+    placement->size = record.size;
+    placement->loose = loose;
+    for (auto& [other, runs] : held) {
+        if (runs.size() > 16) runs.assign(1, cover(runs));
+        placement->held.emplace_back(other, std::move(runs));
+    }
+    record_placements[id.value] = placement;
+    return *placement;
+}
+
+std::optional<DefinedRecords> Module::defined_records(TypeId id, const TargetInfo& target) const {
+    if (const auto found = defined_types.find(id.value); found != defined_types.end()) {
+        return found->second;
+    }
+    std::optional<DefinedRecords> result = DefinedRecords{};
+    std::uint64_t count = 1;
+    for (auto element = id;;) {
+        const auto& type = this->type(element);
+        if (type.may_alias) {
+            result.reset();
+        } else if ((type.kind == Type::Kind::Array || type.kind == Type::Kind::Vector) && type.element) {
+            count *= type.lanes;
+            element = *type.element;
+            continue;
+        } else if (type.kind == Type::Kind::Record && type.record) {
+            const auto& placement = record_placement(*type.record, target);
+            if (placement.loose) {
+                result.reset();
+            } else {
+                result = DefinedRecords{&placement, count,
+                                        layout_size(*this, element, target).value_or(placement.size)};
+            }
+        }
+        break;
+    }
+    defined_types.emplace(id.value, result);
+    return result;
+}
+
+const std::vector<OffsetRun>* RecordPlacement::offsets(RecordId other) const {
+    const auto found = std::lower_bound(
+        held.begin(), held.end(), other.value,
+        [](const auto& entry, std::uint32_t value) { return entry.first < value; });
+    return found != held.end() && found->first == other.value ? &found->second : nullptr;
+}
+
+bool records_may_meet(const RecordSharing& left, std::uint64_t left_offset, std::uint64_t left_size,
+                      const RecordSharing& right, std::uint64_t right_offset,
+                      std::uint64_t right_size) {
+    if (!left.placement || !right.placement ||
+        static_cast<WideOffset>(left_offset) + left_size > left.placement->size ||
+        static_cast<WideOffset>(right_offset) + right_size > right.placement->size) {
+        return true;
+    }
+    // With the right object `d` bytes after the left one, the bytes meet
+    // for `d` strictly between `low` and `high`.
+    const auto low = static_cast<WideOffset>(left_offset) - right_offset - right_size;
+    const auto high = static_cast<WideOffset>(left_offset) + left_size - right_offset;
+    if (const auto* runs = left.placement->offsets(right.record); runs && any_hits(*runs, low, high))
+        return true;
+    if (const auto* runs = right.placement->offsets(left.record); runs && any_hits(*runs, -high, -low))
+        return true;
+    // Within one union, each where that union holds it.
+    auto at = right.unions.begin();
+    for (const auto* holder : left.unions) {
+        while (at != right.unions.end() && (*at)->record.value < holder->record.value) ++at;
+        if (at == right.unions.end()) break;
+        if (*at != holder) continue;
+        const auto* lefts = holder->offsets(left.record);
+        const auto* rights = holder->offsets(right.record);
+        if (!lefts || !rights) continue;
+        for (const auto& from : *lefts) {
+            for (const auto& to : *rights) {
+                if (hits(difference(from, to), low, high)) return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool record_meets_defined(const RecordSharing& record, std::optional<std::uint64_t> record_offset,
+                          std::uint64_t record_size, const DefinedRecords& defined,
+                          std::optional<std::int64_t> offset, std::uint64_t size) {
+    const auto* runs = defined.element ? defined.element->offsets(record.record) : nullptr;
+    if (!runs || defined.count == 0) return false;
+    if (!record_offset || !offset || !record.placement ||
+        static_cast<WideOffset>(*record_offset) + record_size > record.placement->size) {
+        return true;
+    }
+    // With the record's object `d` bytes into the defined one, the bytes
+    // meet for `d` strictly between `low` and `high`.
+    const auto low = static_cast<WideOffset>(*offset) - *record_offset - record_size;
+    const auto high = static_cast<WideOffset>(*offset) + size - *record_offset;
+    std::vector<OffsetRun> placed;
+    for (const auto& run : *runs) add_repeated(placed, run, 0, defined.stride, defined.count);
+    return any_hits(placed, low, high);
 }
 
 const PromotedMember* Module::promoted_member(RecordId id, const MemberName& name) const {

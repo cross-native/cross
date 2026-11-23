@@ -168,18 +168,70 @@ struct Record {
     std::shared_ptr<const RecordDecl> retained_definition;
 };
 
+// Byte offsets `start + k * stride` for each k below `count`.
+struct OffsetRun {
+    std::int64_t start{};
+    std::uint64_t stride{};
+    std::uint64_t count{1};
+    friend bool operator==(const OffsetRun&, const OffsetRun&) = default;
+};
+
+// Where an object of `record` holds objects of records, itself included,
+// as members and array elements at any depth: the offsets of each, by
+// record id in order. Long lists merge into runs that cover them. `loose`
+// marks a record that is or holds a may_alias type at some depth.
+struct RecordPlacement {
+    RecordId record;
+    std::uint64_t size{};
+    bool loose{};
+    std::vector<std::pair<std::uint32_t, std::vector<OffsetRun>>> held;
+    [[nodiscard]] const std::vector<OffsetRun>* offsets(RecordId other) const;
+};
+
 // The records whose objects may share storage with an object of `record`:
 // `record` itself, the records it holds and those that hold it, through
 // members and array elements at any depth, and those that a member of a
 // union holding it holds or is, other than the member through which it
-// holds `record`. `records` holds their ids in order.
+// holds `record`. `records` holds their ids in order; `placement` is the
+// record's, and `unions` the placements of the unions that hold it at any
+// depth, in record order.
 struct RecordSharing {
     RecordId record;
     std::vector<std::uint32_t> records;
+    const RecordPlacement* placement{};
+    std::vector<const RecordPlacement*> unions;
     [[nodiscard]] bool shares(RecordId other) const {
         return std::binary_search(records.begin(), records.end(), other.value);
     }
 };
+
+// The records that an object a definition names holds: `count` objects of
+// `element`'s record from its start, `stride` bytes apart, or none.
+struct DefinedRecords {
+    const RecordPlacement* element{};
+    std::uint64_t count{};
+    std::uint64_t stride{};
+    friend bool operator==(const DefinedRecords&, const DefinedRecords&) = default;
+};
+
+// Whether bytes [left_offset, left_offset + left_size) of an object of
+// left.record and [right_offset, right_offset + right_size) of one of
+// right.record may be the same bytes, where the two objects may overlap:
+// as one object, one within the other at an offset that its placement
+// gives, or both within one union. Bytes outside a record may be any.
+[[nodiscard]] bool records_may_meet(const RecordSharing& left, std::uint64_t left_offset,
+                                    std::uint64_t left_size, const RecordSharing& right,
+                                    std::uint64_t right_offset, std::uint64_t right_size);
+// Whether an object of record.record may lie within a defined object that
+// holds `defined`, at an offset its placement gives, so that bytes
+// [record_offset, record_offset + record_size) of it are among bytes
+// [offset, offset + size) of the defined object. An unknown offset may
+// meet wherever the record may lie.
+[[nodiscard]] bool record_meets_defined(const RecordSharing& record,
+                                        std::optional<std::uint64_t> record_offset,
+                                        std::uint64_t record_size,
+                                        const DefinedRecords& defined,
+                                        std::optional<std::int64_t> offset, std::uint64_t size);
 
 struct VariadicBinding {
     // A state of a record_address binding's record, at a byte offset.
@@ -356,7 +408,16 @@ public:
     void promote_members(RecordId record);
     // The records whose objects may share storage with an object of
     // `record`, computed on first use.
-    [[nodiscard]] const RecordSharing& record_sharing(RecordId record) const;
+    [[nodiscard]] const RecordSharing& record_sharing(RecordId record,
+                                                      const TargetInfo& target) const;
+    // Where an object of `record` holds objects of records, computed on
+    // first use.
+    [[nodiscard]] const RecordPlacement& record_placement(RecordId record,
+                                                          const TargetInfo& target) const;
+    // The records that an object of `type` holds, for an object that a
+    // definition names; none for a type that is or holds a may_alias type.
+    [[nodiscard]] std::optional<DefinedRecords> defined_records(TypeId type,
+                                                                const TargetInfo& target) const;
     [[nodiscard]] const Function& function(FunctionId id) const {
         return functions.at(id.value);
     }
@@ -409,6 +470,9 @@ public:
     mutable std::size_t holder_count{};
     mutable std::vector<std::shared_ptr<const RecordSharing>> record_sharings;
     mutable std::vector<std::shared_ptr<const RecordSharing>> earlier_sharings;
+    // record_placement's and defined_records' results, by record and type.
+    mutable std::vector<std::shared_ptr<const RecordPlacement>> record_placements;
+    mutable std::unordered_map<std::uint32_t, std::optional<DefinedRecords>> defined_types;
 };
 
 Module build(Program& program, const CompilerOptions& options,

@@ -38,6 +38,18 @@ bool may_alias(const MemoryAccess& left, const MemoryAccess& right) {
 
 namespace {
 
+// Whether the record object that `other`, an access through a pointer,
+// accesses may lie where it meets the bytes of `named`, which names a
+// defined object.
+bool fits_defined(const MemoryAccess& named, const MemoryAccess& other) {
+    if (!named.defined || !other.sharing || other.address.base != MemoryAddress::Base::Value) {
+        return true;
+    }
+    const auto offset = named.address.index ? std::nullopt : std::optional(named.address.offset);
+    return hir::record_meets_defined(*other.sharing, other.record_offset, other.size,
+                                     *named.defined, offset, named.size);
+}
+
 bool compatible_access_types(const MemoryAccess& store, const MemoryAccess& load) {
     const auto& x = store.address;
     const auto& y = load.address;
@@ -47,7 +59,14 @@ bool compatible_access_types(const MemoryAccess& store, const MemoryAccess& load
         (store.type_classes & load.type_classes) == 0) {
         return false;
     }
-    return !store.sharing || !load.sharing || store.sharing->shares(load.sharing->record);
+    if (store.sharing && load.sharing &&
+        (!store.sharing->shares(load.sharing->record) ||
+         (store.record_offset && load.record_offset &&
+          !hir::records_may_meet(*store.sharing, *store.record_offset, store.size,
+                                 *load.sharing, *load.record_offset, load.size)))) {
+        return false;
+    }
+    return fits_defined(store, load) && fits_defined(load, store);
 }
 
 } // namespace
@@ -154,10 +173,24 @@ void write_other(FunctionEffects& effects, const WrittenKind& kind) {
     }
 }
 
+// The records that the object holds whose address `object` is, for one
+// that a definition names, as MemoryAccess::defined holds them.
+std::optional<hir::DefinedRecords> defined_object(const hir::Module& module,
+                                                  const TargetInfo& target,
+                                                  hir::ObjectId object) {
+    const auto& entity = module.object(object);
+    if (!entity.definition || entity.weak || entity.alias_target || entity.weakref_target ||
+        entity.fixed_address) {
+        return std::nullopt;
+    }
+    return module.defined_records(entity.type, target);
+}
+
 // Adds to `effects` what the body of `function` does to its caller's memory,
 // given what the group knows of its callees.
 void summarize_body(const ManagedFunction& function, const hir::Module& hir_module,
-                    const GroupEffects& group, FunctionEffects& effects) {
+                    const TargetInfo& target, const GroupEffects& group,
+                    FunctionEffects& effects) {
     const auto count = function.values.size();
     // The argument position or own slot each pointer derives from by
     // address arithmetic, pointer reinterpretation, and merges.
@@ -226,6 +259,14 @@ void summarize_body(const ManagedFunction& function, const hir::Module& hir_modu
         if (argument[address.value]) set(effects.writes_through, *argument[address.value]);
         else if (!own[address.value]) write_other(effects, kind);
     };
+    // The defined object that a stored address points into.
+    const auto defined_at = [&](ValueId address) -> std::optional<hir::DefinedRecords> {
+        auto root = address.value;
+        while (arithmetic(function.values[root])) root = function.values[root].operands[0].value;
+        const auto& value = function.values[root];
+        if (value.kind != ValueKind::GlobalAddress || !value.object) return std::nullopt;
+        return defined_object(hir_module, target, *value.object);
+    };
     for (const auto& block : function.blocks) {
         if (block.terminator.value) keep(*block.terminator.value);
         for (const auto id : block.values) {
@@ -243,14 +284,16 @@ void summarize_body(const ManagedFunction& function, const hir::Module& hir_modu
                     keep(value.operands[index]);
                 break;
             case ValueKind::PointerStore:
-                write(value.operands[0], {value.type_classes, value.access_record});
+                write(value.operands[0], {value.type_classes, value.access_record,
+                                          defined_at(value.operands[0])});
                 keep(value.operands[1]);
                 break;
             case ValueKind::Store:
                 keep(value.operands[0]);
                 break;
             case ValueKind::GlobalStore:
-                write_other(effects, {value.type_classes, value.access_record});
+                write_other(effects, {value.type_classes, value.access_record,
+                                      defined_object(hir_module, target, *value.object)});
                 keep(value.operands[0]);
                 break;
             case ValueKind::Call: {
@@ -337,6 +380,7 @@ void summarize_body(const ManagedFunction& function, const hir::Module& hir_modu
 
 GroupEffects infer_group_effects(const ManagedModule& module,
                                  const hir::Module& hir_module,
+                                 const TargetInfo& target,
                                  const CompilerOptions& options) {
     GroupEffects group(hir_module.functions.size());
     for (const auto& function : module.functions) {
@@ -367,7 +411,7 @@ GroupEffects infer_group_effects(const ManagedModule& module,
             auto& effects = group[function.source.value];
             if (!effects.known) continue;
             auto next = effects;
-            summarize_body(function, hir_module, group, next);
+            summarize_body(function, hir_module, target, group, next);
             if (next != effects) {
                 effects = std::move(next);
                 changed = true;
@@ -723,7 +767,10 @@ bool AccessAnalysis::call_writes(const ManagedValue& call, const MemoryAccess& a
         return (kind.type_classes == 0 || access.type_classes == 0 ||
                 (kind.type_classes & access.type_classes) != 0) &&
                (!kind.record || !access.sharing ||
-                module_.record_sharing(*kind.record).shares(access.sharing->record));
+                module_.record_sharing(*kind.record, target_).shares(access.sharing->record)) &&
+               (!kind.defined || !access.sharing || at.base != MemoryAddress::Base::Value ||
+                hir::record_meets_defined(*access.sharing, std::nullopt, access.size,
+                                          *kind.defined, std::nullopt, 0));
     };
     if (effects->writes_other &&
         (!later_load || at.base == MemoryAddress::Base::Object ||
@@ -786,7 +833,10 @@ std::optional<MemoryAccess> AccessAnalysis::access(
         if (access) {
             access->point = value.id;
             access->type_classes = value.type_classes;
-            if (value.access_record) access->sharing = &module_.record_sharing(*value.access_record);
+            if (value.access_record) {
+                access->sharing = &module_.record_sharing(*value.access_record, target_);
+                access->record_offset = value.access_offset;
+            }
         }
         return access;
     };
@@ -844,13 +894,26 @@ std::optional<MemoryAccess> AccessAnalysis::sized(MemoryAddress address,
                                                   hir::TypeId type) const {
     const auto size = hir::natural_size(module_, type, target_);
     if (!size || *size == 0) return std::nullopt;
+    MemoryAccess access;
+    access.address = address;
+    access.size = *size;
     if (address.base == MemoryAddress::Base::Slot) {
-        address.addressed = addressed_[address.id];
-        address.escaped = escaped_[address.id];
-        address.own = !function_.slots[address.id].result;
-        if (!storage_.empty()) address.id = storage_[address.id];
+        const auto& slot = function_.slots[address.id];
+        access.address.addressed = addressed_[address.id];
+        access.address.escaped = escaped_[address.id];
+        access.address.own = !slot.result;
+        if (!storage_.empty()) access.address.id = storage_[address.id];
+        // A source declaration or parameter names the slot; storage that
+        // the compiler made, such as a variadic frame record, may hold
+        // objects of other types.
+        if (slot.declared || slot.source_parameter)
+            access.defined = module_.defined_records(slot.type, target_);
+    } else if (address.base == MemoryAddress::Base::Object) {
+        const auto& object = module_.object(hir::ObjectId{address.id});
+        if (object.definition && !object.weak)
+            access.defined = module_.defined_records(object.type, target_);
     }
-    return MemoryAccess{address, *size, 0, nullptr, std::nullopt};
+    return access;
 }
 
 std::uint64_t AccessAnalysis::stride(hir::TypeId pointer) const {
@@ -992,8 +1055,8 @@ std::vector<BlockId> reverse_postorder(const ManagedFunction& function) {
 // A location's contents known equal to an SSA value. A `typed` entry
 // outlived a store that may write its bytes only by type class: loads of
 // its classes still read the value, but the bytes may differ. A `pathed`
-// one outlived such a store by the records they access: loads through its
-// record still read the value.
+// one outlived such a store by the records they access or the defined
+// object it names: loads with its record facts still read the value.
 struct Available {
     Access access;
     ValueId value;
@@ -1008,12 +1071,15 @@ bool same_bytes(const Access& left, const Access& right) {
 
 // Whether a load of `access` reads an entry's value: the same bytes, for
 // a typed entry only types of its classes, and for a pathed one only
-// through its record.
+// through its record, at its offset, and in its defined object.
 bool serves(const Available& entry, const Access& access) {
     return same_bytes(entry.access, access) &&
            (!entry.typed || (access.type_classes != 0 &&
                              (access.type_classes & ~entry.access.type_classes) == 0)) &&
-           (!entry.pathed || (access.sharing && access.sharing == entry.access.sharing));
+           (!entry.pathed || ((access.sharing || access.defined) &&
+                              access.sharing == entry.access.sharing &&
+                              access.record_offset == entry.access.record_offset &&
+                              access.defined == entry.access.defined));
 }
 using MemoryState = std::vector<Available>;
 

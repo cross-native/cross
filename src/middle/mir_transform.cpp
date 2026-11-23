@@ -312,6 +312,7 @@ bool narrow_single_use_integer_loads(ManagedFunction& function,
             replacement.kind = ValueKind::PointerLoad;
             replacement.type = truncate.type;
             replacement.operands = {narrow_address};
+            if (replacement.access_offset) *replacement.access_offset += byte_offset;
             if (replacement.memory_alignment != 0 && byte_offset != 0) {
                 replacement.memory_alignment = std::gcd(
                     replacement.memory_alignment, byte_offset);

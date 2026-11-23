@@ -1411,6 +1411,15 @@ private:
         return {at(little ? 0 : 1), at(little ? 1 : 0), element};
     }
 
+    // Where the low or high half of `access` starts in the record object
+    // that the access path reaches (ManagedValue::access_offset).
+    std::optional<std::uint64_t> half_offset(const ManagedValue& access, bool high) const {
+        if (!access.access_offset) return std::nullopt;
+        const bool little =
+            subtarget_.target().data_layout.byte_order == ByteOrder::Little;
+        return *access.access_offset + (high == little ? half_bits_ / 8 : 0);
+    }
+
     unsigned half_alignment(const ManagedValue& access, hir::TypeId wide_type) const {
         auto alignment = access.memory_alignment;
         if (alignment == 0) {
@@ -1473,7 +1482,7 @@ private:
     Pair load(const ManagedValue& value) {
         const auto addresses = half_addresses(object_address(value));
         const auto alignment = half_alignment(value, value.type);
-        const auto access = [&](ValueId address, std::optional<EffectId> output) {
+        const auto access = [&](ValueId address, bool high, std::optional<EffectId> output) {
             ManagedValue load;
             load.kind = ValueKind::PointerLoad;
             load.type = addresses.type;
@@ -1481,13 +1490,14 @@ private:
             load.memory_alignment = alignment;
             load.type_classes = value.type_classes;
             load.access_record = value.access_record;
+            load.access_offset = half_offset(value, high);
             load.is_volatile_access = module_.type(addresses.type).is_volatile;
             const auto id = chained(std::move(load), output);
             return addresses.type == half_
                 ? id : cast(CastOperation::Reinterpret, half_, id);
         };
-        const auto low = access(addresses.low, std::nullopt);
-        const auto high = access(addresses.high, value.effect_output);
+        const auto low = access(addresses.low, false, std::nullopt);
+        const auto high = access(addresses.high, true, value.effect_output);
         return {low, high};
     }
 
@@ -1495,7 +1505,7 @@ private:
         const auto addresses = half_addresses(object_address(value));
         const auto alignment = half_alignment(value, function_.values[source.value].type);
         const auto pair = halves(source);
-        const auto access = [&](ValueId address, ValueId half,
+        const auto access = [&](ValueId address, ValueId half, bool high,
                                 std::optional<EffectId> output) {
             ManagedValue store;
             store.kind = ValueKind::PointerStore;
@@ -1504,11 +1514,12 @@ private:
             store.memory_alignment = alignment;
             store.type_classes = value.type_classes;
             store.access_record = value.access_record;
+            store.access_offset = half_offset(value, high);
             store.is_volatile_access = module_.type(addresses.type).is_volatile;
             chained(std::move(store), output);
         };
-        access(addresses.low, pair.low, std::nullopt);
-        access(addresses.high, pair.high, value.effect_output);
+        access(addresses.low, pair.low, false, std::nullopt);
+        access(addresses.high, pair.high, true, value.effect_output);
     }
 
     // ---- Values ----

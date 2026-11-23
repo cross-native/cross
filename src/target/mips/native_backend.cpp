@@ -1641,7 +1641,7 @@ public:
 
     machine::Module run() {
         if (options_.ipa_modref) {
-            group_effects_ = mir::infer_group_effects(managed_, hir_, options_);
+            group_effects_ = mir::infer_group_effects(managed_, hir_, subtarget_.target(), options_);
         }
         for (const auto& function : managed_.functions) {
             for (const auto& value : function.values) {
@@ -11401,6 +11401,8 @@ private:
                             if (store.memory) {
                                 store.memory->address.offset += static_cast<std::int64_t>(piece.offset);
                                 store.memory->size = 4;
+                                if (store.memory->record_offset)
+                                    *store.memory->record_offset += piece.offset;
                             }
                             rewritten.push_back(std::move(store));
                         }

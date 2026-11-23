@@ -737,7 +737,10 @@ bool type_class_checks() {
     constexpr std::uint16_t f32_class = 1U << 6U;
     const auto at = [](Base base, std::uint32_t id, std::int64_t offset, std::uint16_t classes,
                        std::optional<ValueId> index = std::nullopt) {
-        MemoryAccess access{{base, id, index, index ? 4U : 0U, offset}, 4, classes, nullptr, std::nullopt};
+        MemoryAccess access;
+        access.address = {base, id, index, index ? 4U : 0U, offset};
+        access.size = 4;
+        access.type_classes = classes;
         access.address.escaped = base == Base::Slot;
         return access;
     };
@@ -763,6 +766,78 @@ bool type_class_checks() {
                  "an escaped slot and a pointer of disjoint classes should not alias");
     ok &= expect(may_read_written(at(Base::Slot, 3, 0, i32_class), at(Base::Value, 1, 0, i32_class)),
                  "an escaped slot and a pointer of one class should alias");
+    return ok;
+}
+
+// Records that may share storage meet only where a placement brings their
+// bytes together: one within the other at a member or element offset, or
+// both within one union; a record lies in a defined object only at the
+// offsets its type gives.
+bool placement_checks() {
+    using namespace cross;
+    using namespace cross::mir;
+    using Runs = std::vector<hir::OffsetRun>;
+    // An `inner` of 8 bytes lies at 4 and 12 of a 24-byte `outer`, a 12-byte
+    // `other` at 0 of a `shell` union, whose member also holds `inner` at
+    // 16 and 24.
+    hir::RecordPlacement inner{{0}, 8, false, {{0, Runs{{0, 0, 1}}}}};
+    hir::RecordPlacement outer{{1}, 24, false, {{0, Runs{{4, 8, 2}}}, {1, Runs{{0, 0, 1}}}}};
+    hir::RecordPlacement other{{2}, 12, false, {{2, Runs{{0, 0, 1}}}}};
+    hir::RecordPlacement shell{{3}, 32, false,
+        {{0, Runs{{16, 8, 2}}}, {2, Runs{{0, 0, 1}}}, {3, Runs{{0, 0, 1}}}}};
+    const hir::RecordSharing inners{{0}, {0, 1, 2, 3}, &inner, {&shell}};
+    const hir::RecordSharing outers{{1}, {0, 1}, &outer, {}};
+    const hir::RecordSharing others{{2}, {0, 2, 3}, &other, {&shell}};
+    bool ok = true;
+    ok &= expect(hir::records_may_meet(inners, 4, 4, outers, 16, 4) &&
+                     hir::records_may_meet(outers, 8, 4, inners, 4, 4),
+                 "a record's bytes should meet where it lies in its holder");
+    ok &= expect(!hir::records_may_meet(inners, 4, 4, outers, 20, 4) &&
+                     !hir::records_may_meet(outers, 0, 4, inners, 0, 4),
+                 "a record's bytes should not meet its holder's other bytes");
+    ok &= expect(hir::records_may_meet(inners, 0, 4, inners, 0, 4) &&
+                     !hir::records_may_meet(inners, 0, 4, inners, 4, 4),
+                 "one record's accesses should meet as one object");
+    ok &= expect(!hir::records_may_meet(others, 0, 4, inners, 0, 8) &&
+                     !hir::records_may_meet(others, 8, 4, inners, 4, 4),
+                 "union members should meet only where the union holds them");
+    // Here the union's member holds `inner` at 4 and 12, across `other`.
+    hir::RecordPlacement wide_shell{{3}, 32, false,
+        {{0, Runs{{4, 8, 2}}}, {2, Runs{{0, 0, 1}}}, {3, Runs{{0, 0, 1}}}}};
+    const hir::RecordSharing wide_inners{{0}, {0, 1, 2, 3}, &inner, {&wide_shell}};
+    const hir::RecordSharing wide_others{{2}, {0, 2, 3}, &other, {&wide_shell}};
+    ok &= expect(hir::records_may_meet(wide_others, 8, 4, wide_inners, 4, 4) &&
+                     !hir::records_may_meet(wide_others, 8, 4, wide_inners, 0, 4),
+                 "union members should meet where the union overlaps them");
+    ok &= expect(hir::records_may_meet(inners, 0, 4, outers, 24, 4),
+                 "bytes outside a record should meet anything");
+    // Two `outer` objects from the start of a defined array.
+    const hir::DefinedRecords outers_defined{&outer, 2, 24};
+    ok &= expect(hir::record_meets_defined(inners, 4, 4, outers_defined, 40, 4) &&
+                     !hir::record_meets_defined(inners, 4, 4, outers_defined, 24, 4),
+                 "a record should lie in a defined array only where its elements hold it");
+    ok &= expect(hir::record_meets_defined(inners, std::nullopt, 4, outers_defined, 24, 4) &&
+                     hir::record_meets_defined(inners, 0, 4, outers_defined, std::nullopt, 4),
+                 "unknown offsets should meet wherever the record lies");
+    ok &= expect(!hir::record_meets_defined(others, std::nullopt, 4, outers_defined, 0, 48) &&
+                     !hir::record_meets_defined(inners, std::nullopt, 4, hir::DefinedRecords{}, 0, 4),
+                 "a record should not lie in a defined object that does not hold it");
+    // Through MemoryAccess: a pointer access through `inner` against a
+    // store to the defined array.
+    MemoryAccess store;
+    store.address = {MemoryAddress::Base::Object, 7, std::nullopt, 0, 24};
+    store.size = 4;
+    store.defined = outers_defined;
+    MemoryAccess load;
+    load.address = {MemoryAddress::Base::Value, 1, std::nullopt, 0, 0};
+    load.size = 4;
+    load.sharing = &inners;
+    load.record_offset = 4;
+    ok &= expect(!may_read_written(store, load),
+                 "a load through a record should not read a defined object's other bytes");
+    store.address.offset = 40;
+    ok &= expect(may_read_written(store, load),
+                 "a load through a record should read the defined object's bytes it may lie on");
     return ok;
 }
 
@@ -875,6 +950,7 @@ int main() {
     bool ok = local_pointer_analysis_checks();
     ok &= integer_distance_checks();
     ok &= type_class_checks();
+    ok &= placement_checks();
     ok &= capture_context_checks();
     auto function = loop_function();
 
