@@ -254,23 +254,23 @@ bool eliminate_redundant_extensions(machine::Function& function) {
         return virtual_register(value) &&
                function.virtual_register_classes[value.id] == machine::VirtualRegisterClass::Integer;
     };
-    // PHIs start knowing everything and only lose what their inputs lack.
+    const auto computed = [&](const Instruction& instruction) {
+        return instruction.defs.size() == 1 && integer(instruction.defs.front()) &&
+               (instruction.kind == machine::InstructionKind::Target ||
+                instruction.kind == machine::InstructionKind::Copy);
+    };
+    // The values it computes start knowing everything and only lose what
+    // their inputs lack, so a cycle of PHIs settles.
     for (const auto& block : function.blocks) {
         for (const auto& instruction : block.instructions) {
-            if (instruction.opcode == Opcode::Phi && integer(instruction.defs.front())) {
-                known[instruction.defs.front().id] = {0, 1};
-            }
+            if (computed(instruction)) known[instruction.defs.front().id] = {0, 1};
         }
     }
     for (bool changed = true; changed;) {
         changed = false;
         for (const auto& block : function.blocks) {
             for (const auto& instruction : block.instructions) {
-                if (instruction.defs.size() != 1 || !integer(instruction.defs.front()) ||
-                    (instruction.kind != machine::InstructionKind::Target &&
-                     instruction.kind != machine::InstructionKind::Copy)) {
-                    continue;
-                }
+                if (!computed(instruction)) continue;
                 auto result = known_result(instruction, known);
                 if (instruction.defs.front().mode.bits < 32) {
                     result.sign = result.zero < instruction.defs.front().mode.bits ? result.zero + 1U : 64U;
