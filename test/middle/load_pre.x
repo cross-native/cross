@@ -23,6 +23,7 @@ global f32 last_scale;
 global u32 marks[16];
 global i32 limit;
 global i32 noted_total;
+global i32 *noted;
 global volatile i32 ticks;
 global i32 *broken;
 global struct shape *growing;
@@ -79,8 +80,9 @@ global u32 writer_values[8] = {72u32, 18u32, 5u32, 70u32, 15u32, 1u32, 9u32, 30u
     return total;
 }
 
-// A call on every pass, which writes the bound's type, keeps its read.
-[[noinline]] static void note(i32 value) { noted_total += value; }
+// A call on every pass, which writes the bound's type through a pointer,
+// keeps its read.
+[[noinline]] static void note(i32 value) { *noted = *noted + value; }
 [[noinline]] global i32 every_call(in const struct shape *s) {
     i32 total = 0;
     for (i32 i = 0; i < s->count; i++) {
@@ -220,6 +222,7 @@ global u32 test_entry() {
     if ($::runtime(every_store(&s, &s.count)) != 31 || s.count != 6) return 7u32;
     s.count = 5;
     noted_total = 0;
+    noted = &noted_total;
     if ($::runtime(every_call(&s)) != 28 || noted_total != 10) return 8u32;
     struct gauge g;
     g.count = 6;
