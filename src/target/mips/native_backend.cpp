@@ -4955,7 +4955,7 @@ private:
         return true;
     }
 
-    // Whether the expansion of `value` may write t2 or t3 when every value
+    // Whether the expansion of `value` may write t2 or t3 when every integer value
     // it reads or writes has a color: rotations without rotate
     // instructions, atomics, dynamic stack operations, and, conservatively,
     // aggregate and unaligned accesses and the entry and return boundaries.
@@ -5023,7 +5023,7 @@ private:
     }
 
     // Whether the expansion of `value` leaves t0 and t1 alone when every
-    // value it reads or writes has a color: integer arithmetic,
+    // integer value it reads or writes has a color: integer arithmetic,
     // comparisons, and multiplies, word constants, addresses, loads and
     // stores through a register or the frame, integer and floating
     // reinterpretations, floating arithmetic, register copies, and
@@ -6139,6 +6139,33 @@ private:
         return prepared;
     }
 
+    // Only integer spills need the GPR scratches. Floating spills use FPR
+    // scratches, memory, or an interfering home register in the other bank.
+    // Results need t0/t1; reads can also need t2/t3.
+    bool scratch_values_colored(const machine::Function& function,
+                                bool results) const {
+        const auto& colors = function.virtual_register_assignments;
+        for (const auto& block : function.blocks) {
+            for (const auto& value : block.instructions) {
+                for (const auto* list : {&value.uses, &value.defs}) {
+                    if (list == &value.defs && !results) continue;
+                    for (const auto& operand : *list) {
+                        if (operand.kind ==
+                                machine::RegisterKind::Virtual &&
+                            operand.id < colors.size() &&
+                            function.virtual_register_classes[operand.id] ==
+                                machine::VirtualRegisterClass::Integer &&
+                            colorable_value(function, operand.id) &&
+                            !colors[operand.id]) {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+        return true;
+    }
+
     bool allocate_with_scratch_colors(machine::Function& function) {
         if (!scratch_colors_eligible(function)) {
             return allocate_registers(function);
@@ -6146,30 +6173,8 @@ private:
         std::optional<HomeAllocation> prepared;
         auto unchanged = function;
         select_scratch_clobbers(function, false);
-        // Any value left without a color would be reloaded through the
-        // scratches, so such an allocation is redone without them: without
-        // t0 and t1 first, then without t2 and t3 as well. The expansions
-        // also write a result without a color through t0 or t1.
-        const auto fully_colored = [&](bool results) {
-            const auto& colors = function.virtual_register_assignments;
-            for (const auto& block : function.blocks) {
-                for (const auto& value : block.instructions) {
-                    for (const auto* list : {&value.uses, &value.defs}) {
-                        if (list == &value.defs && !results) continue;
-                        for (const auto& operand : *list) {
-                            if (operand.kind ==
-                                    machine::RegisterKind::Virtual &&
-                                operand.id < colors.size() &&
-                                colorable_value(function, operand.id) &&
-                                !colors[operand.id]) {
-                                return false;
-                            }
-                        }
-                    }
-                }
-            }
-            return true;
-        };
+        // Retry only for integer spills: first without t0/t1, then without
+        // t2/t3. Expansion-specific scratch writes have explicit clobbers.
         if (low_scratch_colors_eligible(function)) {
             auto scratched = function;
             select_scratch_clobbers(function, true);
@@ -6178,13 +6183,13 @@ private:
             const auto changed = allocate_registers(function, &prepared);
             scratch_colors_ = false;
             low_scratch_colors_ = false;
-            if (fully_colored(true)) return changed;
+            if (scratch_values_colored(function, true)) return changed;
             function = std::move(scratched);
         }
         scratch_colors_ = true;
         auto changed = allocate_registers(function, &prepared);
         scratch_colors_ = false;
-        if (!fully_colored(false)) {
+        if (!scratch_values_colored(function, false)) {
             function = std::move(unchanged);
             return allocate_registers(function, &prepared);
         }
@@ -6657,12 +6662,20 @@ private:
             };
             auto best = function.virtual_register_assignments;
             auto best_cost = coloring_cost();
+            const auto scratch_colored = [&] {
+                return scratch_colors_ &&
+                    scratch_values_colored(function, low_scratch_colors_);
+            };
             if (!fully_colored()) {
+                const bool scratch_full = scratch_colored();
                 function.virtual_register_assignments = initial_assignments;
                 color_values(true);
-                // A trial of the scratch colors survives only a full coloring.
-                if (!(scratch_colors_ && fully_colored()) &&
-                    coloring_cost() >= best_cost) {
+                // Prefer a scratch-safe trial even with floating spills;
+                // never lose one merely to reduce floating spill cost.
+                const bool scratch_trial = scratch_colored();
+                if ((scratch_full && !scratch_trial) ||
+                    ((scratch_full || !scratch_trial) &&
+                     coloring_cost() >= best_cost)) {
                     function.virtual_register_assignments = best;
                 } else {
                     best = function.virtual_register_assignments;
@@ -6671,11 +6684,16 @@ private:
             }
             if (splits_values()) {
                 const bool full = fully_colored();
+                const bool scratch_full = scratch_colored();
                 function.virtual_register_assignments = initial_assignments;
                 policy.evict_splits = true;
                 color_values(false);
                 policy.evict_splits = false;
-                if ((full && !fully_colored()) || coloring_cost() >= best_cost) {
+                const bool scratch_trial = scratch_colored();
+                if ((full && !fully_colored()) ||
+                    (scratch_full && !scratch_trial) ||
+                    ((scratch_full || !scratch_trial) &&
+                     coloring_cost() >= best_cost)) {
                     function.virtual_register_assignments = best;
                 }
             }
@@ -29205,13 +29223,17 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
 
             return;
         }
+        if (opcode == Opcode::Fconstant && immediate.value == 0 &&
+            immediate.high == 0) {
+            const auto destination = output_fpr(function, target, "f0");
+            if (doubleword_transfer(target)) zero_fpr_pair(destination);
+            else move_gpr_to_fpr("zero", destination, target.mode.bits);
+            commit_fpr(function, target, destination, value.location);
+            return;
+        }
         const auto pair_fpr = opcode == Opcode::Fconstant &&
                 doubleword_transfer(target)
             ? assigned_fpr(function, target) : std::nullopt;
-        if (pair_fpr && immediate.value == 0) {
-            zero_fpr_pair(*pair_fpr);
-            return;
-        }
         if (doubleword_transfer(target) &&
             !(pair_fpr && (prefer_float_literal(immediate) ||
                            fpr_words_through_memory(subtarget_)))) {
@@ -29231,10 +29253,6 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
         }
         if (opcode == Opcode::Fconstant) {
             const auto destination = assigned_fpr(function, target);
-            if (destination && immediate.value == 0 && immediate.high == 0) {
-                move_gpr_to_fpr("zero", *destination, target.mode.bits);
-                return;
-            }
             if (destination && (prefer_float_literal(immediate) ||
                                 pair_fpr)) {
                 const auto& literal = float_literal(function, immediate);

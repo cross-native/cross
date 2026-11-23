@@ -9599,6 +9599,66 @@ if(BUILD_TESTING)
             PROPERTIES LABELS "check.runtime;arch.mips;backend.native;feature.register_allocation;feature.abi;isa.mips64;profile.n64;endian.big;opt.${transport_level}"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endforeach()
+    foreach(spill_level O2 O3)
+        foreach(spill_fp f32 f64)
+            foreach(spill_case "vr4300|vr4300||R4000|1|1"
+                               "r3000|r3000||R4000|0|0"
+                               "mips2|mips2|-fno-machine-combine|R4000|0|1"
+                               "vr4300-frame|vr4300|-fno-spill-to-registers|R4000|1|1"
+                               "n64|vr4300|-mprofile=n64|R4000|1|1"
+                               "mips32r2|mips32r2||24Kf|0|1"
+                               "x32|mips32r2|-mabi=x32|24Kf|0|1")
+                string(REPLACE "|" ";" spill_fields "${spill_case}")
+                list(GET spill_fields 0 spill_name)
+                list(GET spill_fields 1 spill_cpu)
+                list(GET spill_fields 2 spill_flags)
+                list(GET spill_fields 3 spill_qemu)
+                list(GET spill_fields 4 spill_word64)
+                list(GET spill_fields 5 spill_trunc)
+                add_test(NAME cross_runtime_mips_floating_spill_scratch_${spill_name}_${spill_fp}_${spill_level}
+                    COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                        -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/floating_spill_scratch.x
+                        -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                        -DMIPS_CPUS=${spill_cpu} "-DMIPS_ENDIANS=b;l"
+                        -DQEMU_CPU=${spill_qemu} -DEXPECTED=P
+                        "-DCC_FLAGS=-${spill_level};-fno-eval-calls;${spill_flags};-DFP=${spill_fp};-DSINGLE_FLOAT=$<STREQUAL:${spill_fp},f32>;-DWORD64=${spill_word64};-DHAS_TRUNC=${spill_trunc}"
+                        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/floating-spill-scratch-${spill_name}-${spill_fp}-${spill_level}
+                        -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+                set_tests_properties(cross_runtime_mips_floating_spill_scratch_${spill_name}_${spill_fp}_${spill_level}
+                    PROPERTIES LABELS "check.runtime;arch.mips;backend.native;feature.register_allocation;feature.floating;feature.abi;isa.${spill_cpu};endian.big;endian.little;opt.${spill_level}"
+                    SKIP_REGULAR_EXPRESSION "skipping MIPS")
+            endforeach()
+            add_test(NAME cross_runtime_mips_floating_spill_scratch_forced_${spill_fp}_${spill_level}
+                COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/floating_spill_scratch.x
+                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                    -DMIPS_CPUS=vr4300 "-DMIPS_ENDIANS=b;l" -DEXPECTED=P
+                    "-DCC_FLAGS=-${spill_level};-fno-eval-calls;--model=${CMAKE_SOURCE_DIR}/test/target/mips/floating_spill_scratch.xm;-mprofile=floating-spill;-DFP=${spill_fp};-DSINGLE_FLOAT=$<STREQUAL:${spill_fp},f32>;-DWORD64=1"
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/floating-spill-scratch-forced-${spill_fp}-${spill_level}
+                    -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+            set_tests_properties(cross_runtime_mips_floating_spill_scratch_forced_${spill_fp}_${spill_level}
+                PROPERTIES LABELS "check.runtime;arch.mips;backend.native;feature.register_allocation;feature.floating;feature.abi;feature.model;isa.vr4300;endian.big;endian.little;opt.${spill_level}"
+                SKIP_REGULAR_EXPRESSION "skipping MIPS")
+            add_test(NAME cross_runtime_mips_floating_spill_scratch_mips64_${spill_fp}_${spill_level}
+                COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/floating_spill_scratch.x
+                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_n64_entry_start.s
+                    -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld
+                    "-DEXTRA_FLAGS=-${spill_level} -fno-eval-calls -DFP=${spill_fp} -DSINGLE_FLOAT=$<STREQUAL:${spill_fp},f32> -DWORD64=1"
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/floating-spill-scratch-mips64-${spill_fp}-${spill_level}
+                    -P "${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake")
+            set_tests_properties(cross_runtime_mips_floating_spill_scratch_mips64_${spill_fp}_${spill_level}
+                PROPERTIES LABELS "check.runtime;arch.mips;backend.native;feature.register_allocation;feature.floating;feature.abi;isa.mips64;profile.n64;endian.big;opt.${spill_level}"
+                SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        endforeach()
+    endforeach()
+    add_test(NAME cross_mips_floating_spill_scratch_codegen
+        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/floating_spill_scratch.x
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/floating-spill-scratch-codegen
+            -P "${CMAKE_SOURCE_DIR}/test/target/mips/floating_spill_scratch.cmake")
+    set_tests_properties(cross_mips_floating_spill_scratch_codegen PROPERTIES
+        LABELS "check.compile;arch.mips;backend.native;feature.register_allocation;feature.floating;isa.vr4300;opt.O2")
     add_test(NAME cross_runtime_mips_low_scratch_calls
         COMMAND "${CMAKE_COMMAND}"
             -DCC=$<TARGET_FILE:cross_cc>

@@ -9,7 +9,7 @@
 #   GPRs and in volatile ones that it reloads after its call; word_mix
 #   keeps integers in FPRs; wide_rows keeps its FR=0 doubles in frame
 #   homes; private_rows, whose callers keep what its body leaves unchanged,
-#   keeps a factor in a GPR that it saves; and every function has the
+#   keeps a factor in a GPR that it changes anyway; and every function has the
 #   colors that it has with -fno-spill-to-registers, apart from the values
 #   in home registers;
 # - under n64 on MIPS64, whose FPRs and GPRs both hold doublewords,
@@ -75,8 +75,8 @@ if(NOT body MATCHES "${frame_reload}" OR body MATCHES "\n\td?mtc1\t[$][a-y]")
 endif()
 
 function_body(o32 __cross_group_private_rows body)
-if(NOT body MATCHES "\n\tmtc1\t[$](s[0-7]|fp),[$]f[024]\n")
-    message(FATAL_ERROR "o32 private_rows keeps no factor in a preserved GPR\n${body}")
+if(NOT body MATCHES "\n\tmtc1\t[$](s[0-7]|fp|t[0-3]),[$]f[024]\n")
+    message(FATAL_ERROR "o32 private_rows keeps no factor in a GPR home\n${body}")
 endif()
 
 compile(o32-frame -mprofile=vr4300-o32 -fno-spill-to-registers)

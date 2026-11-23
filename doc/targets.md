@@ -566,7 +566,9 @@ Unknown interfaces reserve the channels. Expansions that use these registers
 as temporary storage clobber them, including entry capture, return placement,
 and call setup and result capture. Naked bodies, register bindings, and
 registry instructions retain their separate allocation constraints. Allocation
-retries with fewer scratch colors when it cannot color every required value.
+retries with fewer scratch colors when an integer spill needs those scratches.
+Floating spills use floating scratches, memory, or an allocated home register
+in the other bank and do not require this retry.
 
 From `-O1` (`-fspill-to-registers`), a value that gets no register of its
 own bank lives in a free register of the other bank instead of a frame
