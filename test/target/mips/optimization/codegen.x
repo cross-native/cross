@@ -1586,3 +1586,20 @@ global u32 mips_scratch_call_pair(in const u32 *words, in u32 count) {
     }
     return r + p0 + p1 + p2 + p3 + p4 + p5 + p6 + p7 + p8 + p9 + p10 + p11 + p12 + p13 + p14 + p15;
 }
+
+// A table load from a byte offset whose shift stands apart from its add,
+// beside a mask of the same word that needs no load.
+global u32 mips_index_delay(in const u32 *words, in const u8 *table,
+                            in u32 count) {
+    u32 found = 0;
+    for (u32 i = 0; i < count; ++i) {
+        const u32 word = words[i];
+        const u32 offset = (((word >> 30) & 2) | ((word >> 23) & 1)) << 2;
+        const u32 entry = *(const u32 *)(table + offset);
+        if ((((entry | 0x80808080) - (word & 0x7f7f7f7f)) & 0x80808080) !=
+            0x80808080) {
+            found += i;
+        }
+    }
+    return found;
+}

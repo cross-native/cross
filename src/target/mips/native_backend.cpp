@@ -11849,9 +11849,21 @@ private:
             }
             return sum({I::Lui, wide_address ? I::Daddiu : I::Addiu});
         }
-        case Opcode::IndexedAddress:
-            return sum({wide_address ? I::Dsll : I::Sll,
-                        wide_address ? I::Daddu : I::Addu});
+        case Opcode::IndexedAddress: {
+            // As form_indexed_address emits it: the add alone for a scale
+            // of one, after a shift for a power of two, else a multiply.
+            const auto scale = std::get<machine::ImmediateOperand>(
+                instruction.operands.back()).value;
+            const auto add = wide_address ? I::Daddu : I::Addu;
+            if (scale <= 1) return sum({add});
+            if (std::has_single_bit(scale)) {
+                return sum({wide_address ? I::Dsll : I::Sll, add});
+            }
+            if (release6(subtarget_)) {
+                return sum({wide_address ? I::Dmulu : I::Mulu, add});
+            }
+            return sum({wide_address ? I::Dmultu : I::Multu, I::Mflo, add});
+        }
         case Opcode::Machine:
             return subtarget_.latency(
                 subtarget_.target().form_instructions.at(

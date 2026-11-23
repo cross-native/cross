@@ -1855,3 +1855,19 @@ foreach(scratch t0 t1 t2 t3)
         message(FATAL_ERROR "two-argument Cross call prevented ${scratch} coloring\n${scratch_pair_body}")
     endif()
 endforeach()
+# An indexed address of scale one is a single add, so the VR4300's
+# two-cycle load from it issues before the mask that fills its delay.
+function_body("${OUTPUT}.enabled.s" mips_index_delay index_delay)
+if(NOT index_delay MATCHES
+       "[\t ]addu[\t ]+([$][a-z0-9]+),[^\n]*\n[\t ]+lw[\t ]+([$][a-z0-9]+),0[(]([$][a-z0-9]+)[)]\n([^\n]*)\n" OR
+   NOT CMAKE_MATCH_1 STREQUAL CMAKE_MATCH_3)
+    message(FATAL_ERROR
+        "a load from a scale-one indexed address did not follow its add\n"
+        "${index_delay}")
+endif()
+string(FIND "${CMAKE_MATCH_4}" "${CMAKE_MATCH_2}" index_delay_reader)
+if(NOT index_delay_reader EQUAL -1)
+    message(FATAL_ERROR
+        "the reader of a load from a scale-one indexed address waited for "
+        "it while independent work could run\n${index_delay}")
+endif()
