@@ -13664,12 +13664,23 @@ private:
                     if (headers[other] == headers[block]) kept[other] = false;
                 }
             }
-            if (kept != changed_blocks &&
-                std::find(kept.begin(), kept.end(), true) != kept.end()) {
+            // Should that cost more still, the orders of the blocks
+            // outside loops, which run once a call, stay alone.
+            auto outside = kept;
+            for (std::size_t block = 0; block < outside.size(); ++block) {
+                if (headers[block]) outside[block] = false;
+            }
+            for (const auto* blocks : {&kept, &outside}) {
+                if (*blocks == changed_blocks ||
+                    (blocks == &outside && outside == kept) ||
+                    std::find(blocks->begin(), blocks->end(), true) ==
+                        blocks->end()) {
+                    continue;
+                }
                 auto mixed = first;
                 (void)(!naked_ && options_.combine_addresses &&
                        share_index_scales(mixed, 1));
-                (void)latency_pass(mixed, kept);
+                (void)latency_pass(mixed, *blocks);
                 const auto repaid = latency_gain_;
                 (void)carry_operations(mixed);
                 (void)split_entry_parameters(mixed);
