@@ -118,6 +118,50 @@ private:
     std::vector<std::uint32_t> exit_;
 };
 
+// Natural loops, one per header, holding every block that reaches one of
+// the header's back edges without passing through the header.
+struct NaturalLoop {
+    std::uint32_t header{};
+    std::vector<bool> members;
+    std::size_t size{};
+};
+
+// The natural loops of a graph whose blocks are numbered densely.
+// successors(block) and predecessors(block) return ranges of IDs with a
+// `value` member.
+template<class Successors, class Predecessors>
+std::vector<NaturalLoop> natural_loops(std::size_t count, const Successors& successors,
+                                       const Predecessors& predecessors,
+                                       const Dominance& dominance) {
+    std::vector<NaturalLoop> loops;
+    std::vector<std::optional<std::size_t>> header_loop(count);
+    for (std::uint32_t source = 0; source < count; ++source) {
+        if (!dominance.reachable(source)) continue;
+        for (const auto& successor : successors(source)) {
+            const auto header = successor.value;
+            if (header >= count || !dominance.dominates(header, source)) continue;
+            if (!header_loop[header]) {
+                header_loop[header] = loops.size();
+                loops.push_back({header, std::vector<bool>(count), 1});
+                loops.back().members[header] = true;
+            }
+            auto& loop = loops[*header_loop[header]];
+            std::vector<std::uint32_t> pending{source};
+            while (!pending.empty()) {
+                const auto block = pending.back();
+                pending.pop_back();
+                if (loop.members[block]) continue;
+                loop.members[block] = true;
+                ++loop.size;
+                for (const auto& predecessor : predecessors(block)) {
+                    if (dominance.reachable(predecessor.value)) pending.push_back(predecessor.value);
+                }
+            }
+        }
+    }
+    return loops;
+}
+
 // Strongly connected component number of each block (Tarjan's algorithm);
 // blocks on a common cycle share a number. successors(block) returns a range
 // of IDs with a `value` member.
@@ -254,6 +298,137 @@ std::vector<std::uint64_t> infer_block_counts(
     }
     std::vector<std::uint64_t> result(count);
     for (std::size_t block = 0; block < count; ++block) result[block] = counts[block].value_or(0);
+    return result;
+}
+
+// Estimated frequencies of the blocks of a graph whose blocks are numbered
+// densely, the entry's being `weight` and every block counting at least
+// one: a loop header runs `iterations` times for each entry of its loop,
+// and a conditional branch leaves its innermost loop one time in
+// `iterations`, almost never takes an edge to a block that only traps
+// (`traps`), takes one in three to a block that calls (`calls`), that it
+// dominates and that the function can leave without (Ball and Larus's loop
+// and call heuristics, as GCC guesses a profile), and its other edges
+// evenly. A loop nest counts six loops at most. successors(block) and
+// predecessors(block) return ranges of IDs with a `value` member.
+template<class Successors, class Predecessors>
+std::vector<std::uint64_t> static_block_frequencies(
+    std::size_t count, std::uint32_t entry, const Successors& successors,
+    const Predecessors& predecessors, const std::vector<bool>& traps,
+    const std::vector<bool>& calls, std::uint64_t weight, unsigned iterations) {
+    std::vector<std::uint64_t> result(count, 1);
+    if (entry >= count) return result;
+    const Dominance dominance(count, entry, successors, predecessors);
+    const auto loops = natural_loops(count, successors, predecessors, dominance);
+    std::vector<std::optional<std::size_t>> innermost(count);
+    std::vector<bool> header(count);
+    for (std::size_t index = 0; index < loops.size(); ++index) {
+        header[loops[index].header] = true;
+        for (std::uint32_t block = 0; block < count; ++block) {
+            if (loops[index].members[block] &&
+                (!innermost[block] || loops[index].size < loops[*innermost[block]].size)) {
+                innermost[block] = index;
+            }
+        }
+    }
+    std::vector<std::vector<std::uint32_t>> next(count);
+    for (std::uint32_t block = 0; block < count; ++block) {
+        auto& list = next[block];
+        for (const auto& successor : successors(block)) {
+            if (successor.value < count &&
+                std::find(list.begin(), list.end(), successor.value) == list.end()) {
+                list.push_back(successor.value);
+            }
+        }
+    }
+    // A successor that calls, that `block` dominates and that does not
+    // post-dominate it: the function can leave from `other`, the other
+    // successor, without passing through it.
+    const auto guarded_call = [&](std::uint32_t block, std::uint32_t target,
+                                  std::uint32_t other) {
+        if (!calls[target] || target == block || !dominance.dominates(block, target)) {
+            return false;
+        }
+        std::vector<bool> seen(count);
+        std::vector<std::uint32_t> pending{other};
+        while (!pending.empty()) {
+            const auto at = pending.back();
+            pending.pop_back();
+            if (at == target || seen[at]) continue;
+            seen[at] = true;
+            if (next[at].empty()) return true;
+            for (const auto successor : next[at]) pending.push_back(successor);
+        }
+        return false;
+    };
+    // Edge probabilities in units of 2^-20.
+    constexpr std::uint64_t certain = std::uint64_t{1} << 20;
+    std::vector<std::vector<std::uint64_t>> probability(count);
+    for (std::uint32_t block = 0; block < count; ++block) {
+        const auto& list = next[block];
+        probability[block].assign(list.size(), list.empty() ? 0 : certain / list.size());
+        if (list.size() != 2) continue;
+        auto& odds = probability[block];
+        const auto split = [&](std::size_t unlikely, std::uint64_t share) {
+            odds[unlikely] = share;
+            odds[1U - unlikely] = certain - share;
+        };
+        if (traps[list[0]] != traps[list[1]]) {
+            split(traps[list[0]] ? 0U : 1U, 1);
+        } else if (innermost[block] &&
+                   loops[*innermost[block]].members[list[0]] !=
+                       loops[*innermost[block]].members[list[1]]) {
+            split(loops[*innermost[block]].members[list[0]] ? 1U : 0U,
+                  certain / iterations);
+        } else if (const bool first = guarded_call(block, list[0], list[1]);
+                   first != guarded_call(block, list[1], list[0])) {
+            split(first ? 0U : 1U, certain / 3U);
+        }
+    }
+    // Frequencies in reverse postorder over forward edges; a loop header
+    // runs `iterations` times per entry.
+    std::vector<std::uint32_t> order;
+    {
+        std::vector<bool> seen(count);
+        std::vector<std::pair<std::uint32_t, std::size_t>> stack{{entry, 0}};
+        seen[entry] = true;
+        while (!stack.empty()) {
+            auto& [block, at] = stack.back();
+            if (at < next[block].size()) {
+                const auto successor = next[block][at++];
+                if (!seen[successor]) {
+                    seen[successor] = true;
+                    stack.push_back({successor, 0});
+                }
+                continue;
+            }
+            order.push_back(block);
+            stack.pop_back();
+        }
+        std::reverse(order.begin(), order.end());
+    }
+    std::uint64_t ceiling = certain;
+    for (unsigned depth = 0; depth < 6; ++depth) ceiling *= iterations;
+    std::vector<std::uint64_t> frequency(count);
+    for (const auto block : order) {
+        std::uint64_t incoming = block == entry ? certain : 0;
+        for (const auto& predecessor : predecessors(block)) {
+            const auto source = predecessor.value;
+            if (source >= count || dominance.dominates(block, source)) continue;
+            const auto& list = next[source];
+            const auto found = std::find(list.begin(), list.end(), block);
+            if (found == list.end()) continue;
+            const auto odds = probability[source][static_cast<std::size_t>(found - list.begin())];
+            incoming = std::min(incoming + frequency[source] / certain * odds +
+                                    frequency[source] % certain * odds / certain,
+                                ceiling);
+        }
+        frequency[block] = std::min(header[block] ? incoming * iterations : incoming, ceiling);
+    }
+    for (std::uint32_t block = 0; block < count; ++block) {
+        result[block] = std::max<std::uint64_t>(
+            1, frequency[block] / certain * weight + frequency[block] % certain * weight / certain);
+    }
     return result;
 }
 

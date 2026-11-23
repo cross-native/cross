@@ -91,13 +91,8 @@ innermost_loop_headers(const machine::Function& function);
 // Block frequencies by block id, the entry's being `entry` and every block
 // counting at least one. A function with profile counts (Block::count) takes
 // them, with infer_block_counts filling in blocks that lack one, scaled to
-// the entry. Others take a static estimate: a loop header runs `iterations`
-// times for each entry of its loop, and a conditional branch leaves its
-// innermost loop one time in `iterations`, almost never takes an edge to a
-// block that only traps, takes one in three to a block that calls, that it
-// dominates and that the function can leave without (Ball and Larus's loop
-// and call heuristics, as GCC guesses a profile), and its other edges
-// evenly. A loop nest counts six loops at most.
+// the entry. Others take static_block_frequencies' estimate, with loops
+// running `iterations` times.
 [[nodiscard]] std::vector<std::uint64_t> estimated_block_frequencies(
     const machine::Function& function, std::uint64_t entry,
     unsigned iterations);
