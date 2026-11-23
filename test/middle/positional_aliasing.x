@@ -166,6 +166,27 @@ global i32 calls;
     return hits;
 }
 
+// A callee's writes through pointers it loads keep the bytes of their
+// records that they reach: its store to a `pair`'s first member does not
+// change any pair's second one.
+global struct pair *bumped;
+
+[[noinline]] static void bump_first() {
+    bumped->first = bumped->first + 1;
+}
+
+[[noinline]] global i32 call_apart(in struct pair *p) {
+    const i32 first = p->second;
+    bump_first();
+    return first + p->second;
+}
+
+[[noinline]] global i32 call_meet(in struct pair *p) {
+    const i32 first = p->first;
+    bump_first();
+    return first + p->first;
+}
+
 global struct pair *kept_pair;
 global struct tower *kept_tower;
 
@@ -274,6 +295,12 @@ global u32 test_entry() {
     marked.count = 6;
     marked.flags = &mark_flags[0];
     if (count_marked(&marked, 1u32) != 3 || noted != 3 || calls != 9) return 16u32;
+
+    lone.first = 1;
+    lone.second = 2;
+    bumped = &lone;
+    if (call_apart(&lone) != 4 || lone.first != 2) return 21u32;
+    if (call_meet(&lone) != 5 || lone.first != 3) return 22u32;
 
     towered.depth = 100;
     kept_tower = &towered;

@@ -165,10 +165,24 @@ void write_other(FunctionEffects& effects, const WrittenKind& kind) {
     auto& kinds = effects.other_kinds;
     const WrittenKind any;
     if (kinds.size() == 1 && kinds.front() == any) return;
+    // A kind whose writes reach other bytes too covers them all.
+    const auto same = std::find_if(kinds.begin(), kinds.end(), [&](const WrittenKind& other) {
+        return other.type_classes == kind.type_classes && other.record == kind.record &&
+               other.defined == kind.defined;
+    });
+    if (kind != any && same != kinds.end()) {
+        if (!same->bytes || !kind.bytes) {
+            same->bytes.reset();
+        } else {
+            same->bytes = std::pair{std::min(same->bytes->first, kind.bytes->first),
+                                    std::max(same->bytes->second, kind.bytes->second)};
+        }
+        return;
+    }
     // Many kinds tell few loads apart.
     if (kind == any || kinds.size() >= 16) {
         kinds.assign(1, any);
-    } else if (std::find(kinds.begin(), kinds.end(), kind) == kinds.end()) {
+    } else {
         kinds.push_back(kind);
     }
 }
@@ -259,6 +273,14 @@ void summarize_body(const ManagedFunction& function, const hir::Module& hir_modu
         if (argument[address.value]) set(effects.writes_through, *argument[address.value]);
         else if (!own[address.value]) write_other(effects, kind);
     };
+    // The bytes of its record's object that a store's access path reaches.
+    const auto stored_bytes = [&](const ManagedValue& store)
+        -> std::optional<std::pair<std::uint64_t, std::uint64_t>> {
+        const auto size = hir::natural_size(
+            hir_module, function.values[store.operands.back().value].type, target);
+        if (!store.access_record || !store.access_offset || !size) return std::nullopt;
+        return std::pair{*store.access_offset, *store.access_offset + *size};
+    };
     // The defined object that a stored address points into.
     const auto defined_at = [&](ValueId address) -> std::optional<hir::DefinedRecords> {
         auto root = address.value;
@@ -285,14 +307,14 @@ void summarize_body(const ManagedFunction& function, const hir::Module& hir_modu
                 break;
             case ValueKind::PointerStore:
                 write(value.operands[0], {value.type_classes, value.access_record,
-                                          defined_at(value.operands[0])});
+                                          stored_bytes(value), defined_at(value.operands[0])});
                 keep(value.operands[1]);
                 break;
             case ValueKind::Store:
                 keep(value.operands[0]);
                 break;
             case ValueKind::GlobalStore:
-                write_other(effects, {value.type_classes, value.access_record,
+                write_other(effects, {value.type_classes, value.access_record, std::nullopt,
                                       defined_object(hir_module, target, *value.object)});
                 keep(value.operands[0]);
                 break;
@@ -767,7 +789,11 @@ bool AccessAnalysis::call_writes(const ManagedValue& call, const MemoryAccess& a
         return (kind.type_classes == 0 || access.type_classes == 0 ||
                 (kind.type_classes & access.type_classes) != 0) &&
                (!kind.record || !access.sharing ||
-                module_.record_sharing(*kind.record, target_).shares(access.sharing->record)) &&
+                (module_.record_sharing(*kind.record, target_).shares(access.sharing->record) &&
+                 (!kind.bytes || !access.record_offset ||
+                  hir::records_may_meet(module_.record_sharing(*kind.record, target_),
+                                        kind.bytes->first, kind.bytes->second - kind.bytes->first,
+                                        *access.sharing, *access.record_offset, access.size)))) &&
                (!kind.defined || !access.sharing || at.base != MemoryAddress::Base::Value ||
                 hir::record_meets_defined(*access.sharing, std::nullopt, access.size,
                                           *kind.defined, std::nullopt, 0));

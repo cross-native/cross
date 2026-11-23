@@ -5,7 +5,8 @@
 # -fstrict-aliasing each `*_apart` function loads its member once, since no
 # placement of its record brings the stored bytes onto it, and the loop of
 # `count_marked` keeps its bound across stores to defined counters, made
-# directly and by a callee; the `*_meet` functions, `array_unknown`, and
+# directly and by a callee, and `call_apart` its member across a callee's
+# store to another member; the `*_meet` functions, `array_unknown`, and
 # `loose_meet` load again after their stores. With -fno-strict-aliasing
 # every function loads again.
 
@@ -80,7 +81,7 @@ compile(strict)
 compile(plain -fno-strict-aliasing -DNO_STRICT_ALIASING)
 foreach(case "spec_apart|4|a0" "nested_apart|4|a0" "array_apart|4|a0" "union_apart|0|a0"
              "defined_apart|4|a0" "holder_apart|8|a0" "counter_apart|0|a0"
-             "local_apart|32|[a-z0-9]+")
+             "local_apart|32|[astv][0-9]" "call_apart|4|[astv][0-9]")
     string(REPLACE "|" ";" fields "${case}")
     list(GET fields 0 symbol)
     list(GET fields 1 offset)
@@ -90,7 +91,7 @@ foreach(case "spec_apart|4|a0" "nested_apart|4|a0" "array_apart|4|a0" "union_apa
 endforeach()
 foreach(case "spec_meet|4|a0" "nested_meet|4|a0" "frame_meet|0|a0" "array_meet|4|a0"
              "array_unknown|0|a0" "union_meet|4|a0" "loose_meet|4|a0" "defined_meet|4|a0"
-             "fixed_meet|4|a0")
+             "fixed_meet|4|a0" "call_meet|0|[astv][0-9]")
     string(REPLACE "|" ";" fields "${case}")
     list(GET fields 0 symbol)
     list(GET fields 1 offset)

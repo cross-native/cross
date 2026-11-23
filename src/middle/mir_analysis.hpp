@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <optional>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace cross::mir {
@@ -53,13 +54,16 @@ bool copies_channels_only(const ManagedFunction& function, hir::FunctionId calle
                           std::size_t index, bool inout, hir::TypeId type);
 
 // The type classes and the record of the lvalue through which a write
-// stores (MemoryAccess::type_classes and the record of its `sharing`), and
-// for a write of an object that a definition names, the records it holds
+// stores (MemoryAccess::type_classes and the record of its `sharing`), with
+// the record the bytes [first, second) of its object that writes of the
+// kind reach, when their access paths fix them, and for a write of an
+// object that a definition names, the records it holds
 // (MemoryAccess::defined). No classes and no record stand for a write of
 // any kind.
 struct WrittenKind {
     std::uint16_t type_classes{};
     std::optional<hir::RecordId> record;
+    std::optional<std::pair<std::uint64_t, std::uint64_t>> bytes;
     std::optional<hir::DefinedRecords> defined;
     friend bool operator==(const WrittenKind&, const WrittenKind&) = default;
 };
