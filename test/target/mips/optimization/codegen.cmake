@@ -78,6 +78,7 @@ compile_variant(grouped_select_no_fusion -fif-conversion-limit=12
                 -fno-compare-select-fusion)
 compile_variant(no_delay -fno-schedule-insns2)
 compile_variant(no_schedule -fno-schedule-insns)
+compile_variant(no_schedule_rename -fno-schedule-insns -fno-rename-registers)
 compile_variant(no_machine_combine -fno-machine-combine)
 compile_variant(no_machine_dce -fno-machine-dce)
 compile_variant(no_address_combine -fno-combine-addresses)
@@ -357,7 +358,8 @@ endif()
 
 function_body("${OUTPUT}.enabled.s"
               mips_fp_latency_schedule scheduled_fp)
-function_body("${OUTPUT}.no_schedule.s"
+# Renaming lets the scheduler after allocation overlap the products too.
+function_body("${OUTPUT}.no_schedule_rename.s"
               mips_fp_latency_schedule serial_fp)
 if(NOT scheduled_fp MATCHES
        "[\t ]mul[.]d[^\n]*\n[\t ]+ldc1[^\n]*\n[\t ]+ldc1[^\n]*\n[\t ]+mul[.]d" OR

@@ -2266,6 +2266,75 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/target/mips/return_schedule.cmake")
     set_tests_properties(cross_mips_return_schedule_codegen PROPERTIES
         LABELS "check.codegen;arch.mips;backend.native;feature.optimization;feature.frame;feature.errata;profile.n64;profile.o32;isa.vr4300;endian.big;opt.O2")
+    # Loads that allocation packs into few registers move to free ones
+    # (-frename-registers) so the scheduler after allocation separates them
+    # from their readers. Results at -O2, -O3, -Os, and -O2 without the
+    # renaming; the loads' order at -O2.
+    foreach(level O2 O3 Os no-rename)
+        set(flags -${level})
+        if(level STREQUAL no-rename)
+            set(flags "-O2;-fno-rename-registers")
+        endif()
+        foreach(config vr4300,b vr4300,l console,b r3000,b mips32r2,l n64,b)
+            string(REPLACE "," ";" parts ${config})
+            list(GET parts 0 cpu)
+            list(GET parts 1 endian)
+            set(cpu_flags "")
+            set(cpu_labels "profile.o32;isa.${cpu}")
+            if(cpu STREQUAL console)
+                set(cpu_flags "-mprofile=n64")
+                set(cpu_labels "profile.n64;profile.o32;isa.vr4300")
+            endif()
+            if(endian STREQUAL b)
+                set(byte_order big)
+            else()
+                set(byte_order little)
+            endif()
+            set(name cross_mips_rename_registers_${cpu}_${endian}_${level})
+            set(prefix ${CMAKE_CURRENT_BINARY_DIR}/mips-rename-registers-${cpu}-${endian}-${level})
+            set(labels "check.runtime;arch.mips;backend.native;feature.optimization;feature.register_allocation;feature.floating;endian.${byte_order}")
+            if(level STREQUAL no-rename)
+                list(APPEND labels opt.O2)
+            else()
+                list(APPEND labels opt.${level})
+            endif()
+            if(cpu STREQUAL n64)
+                string(REPLACE ";" " " n64_flags "${flags}")
+                add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc>
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/rename_registers.x
+                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_n64_entry_start.s
+                    -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld
+                    -DOUTPUT=${prefix} -DN64_ENDIAN=${byte_order} -DRUNTIME_TIMEOUT=90
+                    "-DEXTRA_FLAGS=${n64_flags} -fno-eval-calls"
+                    -P ${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake)
+                set_tests_properties(${name} PROPERTIES
+                    LABELS "${labels};profile.n64;isa.mips64"
+                    SKIP_REGULAR_EXPRESSION "skipping MIPS")
+            else()
+                string(REPLACE "console" "vr4300" march ${cpu})
+                add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc>
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/rename_registers.x
+                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                    -DOUTPUT=${prefix} -DMIPS_CPUS=${march} -DMIPS_ENDIANS=${endian}
+                    -DMIPS_SINGLE_CASE=ON -DQEMU_CPU=MIPS64R2-generic -DRUNTIME_TIMEOUT=90
+                    -DEXPECTED=P "-DCC_FLAGS=${flags};-fno-eval-calls;${cpu_flags}"
+                    -P ${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake)
+                set_tests_properties(${name} PROPERTIES
+                    LABELS "${labels};${cpu_labels}"
+                    SKIP_REGULAR_EXPRESSION "skipping MIPS")
+            endif()
+        endforeach()
+    endforeach()
+    add_test(NAME cross_mips_rename_registers_codegen
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/rename_registers.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-rename-registers/codegen
+                -P "${CMAKE_SOURCE_DIR}/test/target/mips/rename_registers.cmake")
+    set_tests_properties(cross_mips_rename_registers_codegen PROPERTIES
+        LABELS "check.codegen;arch.mips;backend.native;feature.optimization;feature.register_allocation;feature.floating;feature.errata;profile.n64;profile.o32;isa.vr4300;isa.r3000;endian.big;opt.O2")
     # Selects by their costs: arithmetic without a conditional move where it
     # costs no more than a branch, the branches that cost less, Release 6
     # absolute values, unchanged conditional moves, a CPU model whose

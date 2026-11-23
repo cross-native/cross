@@ -1643,6 +1643,13 @@ public:
         if (options_.ipa_modref) {
             group_effects_ = mir::infer_group_effects(managed_, hir_, options_);
         }
+        for (const auto& function : managed_.functions) {
+            for (const auto& value : function.values) {
+                if (value.kind == mir::ValueKind::Call && value.callee) {
+                    called_.insert(value.callee->value);
+                }
+            }
+        }
         std::vector<std::size_t> order;
         order.reserve(managed_.functions.size());
         if (options_.ipa_ra && options_.private_abi) {
@@ -13974,12 +13981,14 @@ private:
 
     // The keys that an allocated instruction reads, those of its uses,
     // writes, those of its definitions, and clobbers; an operation on HI or
-    // LO writes them.
+    // LO writes them. A value that `own` holds has a key of its own, as if
+    // it had a register of its own.
     void allocated_effects(const machine::Function& function,
                            const machine::Instruction& instruction,
                            std::vector<std::uint32_t>& reads,
                            std::vector<std::uint32_t>& writes,
-                           std::vector<std::uint32_t>& clobbers) const {
+                           std::vector<std::uint32_t>& clobbers,
+                           const std::vector<bool>* own = nullptr) const {
         reads.clear();
         writes.clear();
         clobbers.clear();
@@ -13992,6 +14001,13 @@ private:
                 if (function.virtual_register_classes[value.id] ==
                     machine::VirtualRegisterClass::Memory) {
                     keys.push_back(token_units + value.id);
+                    return;
+                }
+                if (own && value.id < own->size() && (*own)[value.id]) {
+                    keys.push_back(token_units +
+                        static_cast<std::uint32_t>(
+                            function.virtual_registers.size()) +
+                        value.id);
                     return;
                 }
                 const auto color =
@@ -14121,6 +14137,83 @@ private:
         }
     }
 
+    // What else the emitter's delay-slot scan takes as one instruction
+    // (single_delay_slot_instruction, slot_store): a floating negation,
+    // addition, subtraction, or division, or a multiplication that
+    // -mfix4300 does not separate; on a CPU that interlocks loads, a load
+    // of one register; and with `stores`, a store of one register through
+    // a pointer; a global access through a data base's register counts as
+    // through a pointer.
+    bool slot_candidate(const machine::Instruction& instruction,
+                        bool stores) const {
+        if (slot_operation(instruction)) return true;
+        if (instruction.kind != machine::InstructionKind::Target ||
+            instruction.patch) {
+            return false;
+        }
+        const auto single = [&](machine::Register value, bool floating,
+                                bool load) {
+            if (value.mode.bits <= 32) return true;
+            return floating
+                ? subtarget_.has_feature(Feature::Mips2) &&
+                      (subtarget_.has_instruction(load ? Instruction::Ldc1
+                                                       : Instruction::Sdc1) ||
+                       !subtarget_.has_feature(Feature::Fp32))
+                : subtarget_.has_feature(Feature::Mips3);
+        };
+        auto opcode = decode_opcode(instruction.opcode);
+        const auto* symbol = instruction.operands.empty()
+            ? nullptr
+            : std::get_if<machine::SymbolOperand>(
+                  &instruction.operands.front());
+        auto uses = instruction.uses.size();
+        if (symbol && object_data_base(hir_, options_, *symbol)) {
+            switch (opcode) {
+            case Opcode::GlobalLoadSigned: opcode = Opcode::LoadSigned; break;
+            case Opcode::GlobalLoadUnsigned:
+                opcode = Opcode::LoadUnsigned;
+                break;
+            case Opcode::FglobalLoad: opcode = Opcode::Fload; break;
+            case Opcode::GlobalStore:
+                opcode = Opcode::PointerStore;
+                ++uses;
+                break;
+            case Opcode::FglobalStore:
+                opcode = Opcode::FpointerStore;
+                ++uses;
+                break;
+            default: break;
+            }
+        }
+        switch (opcode) {
+        case Opcode::Fneg:
+        case Opcode::Fadd:
+        case Opcode::Fsub:
+        case Opcode::Fdiv: return instruction.defs.size() == 1;
+        case Opcode::Fmul:
+            return instruction.defs.size() == 1 &&
+                !subtarget_.has_feature(Feature::Fix4300);
+        case Opcode::PointerLoadSigned:
+        case Opcode::PointerLoadUnsigned:
+        case Opcode::LoadSigned:
+        case Opcode::LoadUnsigned:
+        case Opcode::FpointerLoad:
+        case Opcode::Fload:
+            return subtarget_.has_feature(Feature::LoadInterlocks) &&
+                instruction.defs.size() == 1 &&
+                single(instruction.defs.front(),
+                       opcode == Opcode::FpointerLoad ||
+                           opcode == Opcode::Fload,
+                       true);
+        case Opcode::PointerStore:
+        case Opcode::FpointerStore:
+            return stores && instruction.defs.empty() && uses == 2 &&
+                single(instruction.uses.back(),
+                       opcode == Opcode::FpointerStore, false);
+        default: return false;
+        }
+    }
+
     // A conditional branch that compares two floating values itself.
     static bool fused_floating_branch(const machine::Instruction& branch) {
         if (branch.kind != machine::InstructionKind::ConditionalBranch ||
@@ -14133,16 +14226,21 @@ private:
 
     // After allocation, each block's instructions between those that keep
     // their places are reordered where that lowers the estimated cost of
-    // their results reaching their readers (schedule_allocated_region).
+    // their results reaching their readers (plan_allocated_region), after
+    // values move to other free registers where that lets the order cost
+    // less (rename_allocated_region, -frename-registers).
     bool schedule_allocated_instructions(machine::Function& function) const {
         if (!options_.schedule_insns2 || !options_.register_allocation ||
             naked_) {
             return false;
         }
         const bool ordered_stores = !has_hazard_forms(function);
+        std::optional<RenameState> renaming;
+        if (options_.rename_registers) renaming.emplace(rename_state(function));
         bool changed = false;
         for (auto& block : function.blocks) {
             auto& code = block.instructions;
+            if (renaming) renaming->block.reset();
             std::size_t begin = 0;
             while (begin < code.size()) {
                 if (allocated_barrier(function, code[begin], ordered_stores)) {
@@ -14155,31 +14253,489 @@ private:
                                           ordered_stores)) {
                     ++end;
                 }
-                changed =
-                    schedule_allocated_region(function, code, begin, end) ||
-                    changed;
+                auto plan = plan_allocated_region(function, code, begin, end,
+                                                  ordered_stores);
+                if (plan && renaming) {
+                    changed = rename_allocated_region(function, block, begin,
+                                                      end, ordered_stores,
+                                                      *renaming, *plan) ||
+                        changed;
+                }
+                if (plan && plan->cost < plan->kept &&
+                    !std::is_sorted(plan->order.begin(), plan->order.end())) {
+                    std::vector<machine::Instruction> scheduled;
+                    scheduled.reserve(plan->order.size());
+                    for (const auto node : plan->order) {
+                        scheduled.push_back(std::move(code[begin + node]));
+                    }
+                    std::move(scheduled.begin(), scheduled.end(),
+                              code.begin() +
+                                  static_cast<std::ptrdiff_t>(begin));
+                    changed = true;
+                }
                 begin = end;
             }
         }
         return changed;
     }
 
-    // Reorders the instructions [begin, end) of a block's code, which only
+    // An order of the instructions [begin, end) of a block, by their
+    // indices in the region, with its estimated cost and that of the
+    // instructions' own order.
+    struct AllocatedSchedule {
+        std::vector<std::size_t> order;
+        std::pair<unsigned, unsigned> cost;
+        std::pair<unsigned, unsigned> kept;
+    };
+
+    // What rename_allocated_region reads: the register file; per register
+    // class, the registers a value may take without a further save, in the
+    // allocator's order, and of those the preserved ones, which a block
+    // takes only where it already uses them, so that shrink-wrapping keeps
+    // its frame; the values that keep their colors (defined more than once,
+    // live across a call, or with a frame home); the function's virtual and
+    // physical liveness, and that of the registers, whatever value holds
+    // them; and for the block `block`, the registers live after each
+    // instruction, by value and by register, those each instruction reads,
+    // writes, or clobbers, and all that the block uses.
+    struct RenameState {
+        native::RegisterFile file;
+        std::vector<std::vector<native::RegisterCandidate>> colors;
+        native::DenseSet preserved;
+        std::vector<bool> kept;
+        native::MachineLiveness values;
+        native::MachineLiveness units;
+        native::MachineLiveness registers;
+        std::optional<machine::BlockId> block;
+        std::vector<native::DenseSet> live;
+        std::vector<native::DenseSet> held;
+        std::vector<native::DenseSet> touched;
+        native::DenseSet used;
+    };
+
+    RenameState rename_state(const machine::Function& function) const {
+        RenameState state;
+        state.file = register_file(function);
+        const auto& entity = hir_.function(function.source);
+        auto own = native::call_preservation(
+            state.file, subtarget_.target(), *abi_model(function.abi),
+            pic_ != PicModel::None, physical_register_id);
+        unpreserve_planned(entity, state.file, function, own,
+                           hir_.address_bits == 32);
+        const auto units = state.file.units.size();
+        native::DenseSet assigned(units);
+        native::DenseSet saved(units);
+        for (const auto color : function.virtual_register_assignments) {
+            if (color && color->value < units) assigned.insert(color->value);
+        }
+        for (const auto unit : function.callee_saved_registers) {
+            if (unit.value < units) saved.insert(unit.value);
+        }
+        // Where the group calls a function whose callers keep what its body
+        // leaves unchanged (-fipa-ra), it takes only registers that it
+        // changes anyway, as -fspill-to-registers does.
+        const bool exact =
+            private_clobbers(entity) && called_.contains(entity.id.value);
+        const auto changed = exact ? clobbered_registers(function, true)
+                                   : std::unordered_set<std::uint32_t>{};
+        state.preserved = native::DenseSet(units);
+        state.colors.resize(state.file.classes.size());
+        const auto integer = state.file.class_for(
+            machine::VirtualRegisterClass::Integer, 1);
+        for (std::size_t index = 0; index < state.file.classes.size();
+             ++index) {
+            auto order = state.file.classes[index].order;
+            // A scratch register that the allocation colored is written
+            // only where clobbers say so.
+            if (integer && index == *integer) {
+                assigned.each([&](std::size_t unit) {
+                    if (unit < fpr_physical_base &&
+                        std::none_of(order.begin(), order.end(),
+                                     [&](native::RegisterCandidate color) {
+                                         return color.first == unit;
+                                     })) {
+                        order.push_back(
+                            {static_cast<std::uint16_t>(unit), 1});
+                    }
+                });
+            }
+            for (const auto candidate : order) {
+                const bool preserves =
+                    own.preserved_bits[candidate.first] != 0;
+                if ((preserves &&
+                     !saved.contains(save_register_identity(
+                         {candidate.first}).value)) ||
+                    (exact && !preserves &&
+                     !changed.contains(candidate.first))) {
+                    continue;
+                }
+                if (preserves) {
+                    state.file.insert_units(state.preserved, candidate);
+                }
+                state.colors[index].push_back(candidate);
+            }
+        }
+        std::vector<std::uint32_t> definitions(
+            function.virtual_registers.size());
+        state.kept.assign(definitions.size(), false);
+        for (const auto& block : function.blocks) {
+            for (const auto& instruction : block.instructions) {
+                for (const auto value : instruction.defs) {
+                    if (value.kind == machine::RegisterKind::Virtual &&
+                        value.id < definitions.size()) {
+                        ++definitions[value.id];
+                    }
+                }
+                for (const auto value : instruction.live_across_call) {
+                    if (value.kind == machine::RegisterKind::Virtual &&
+                        value.id < definitions.size()) {
+                        state.kept[value.id] = true;
+                    }
+                }
+            }
+        }
+        for (std::size_t id = 0; id < definitions.size(); ++id) {
+            if (definitions[id] != 1) state.kept[id] = true;
+        }
+        for (const auto& slot : function.stack_slots) {
+            if (slot.spill_for && !slot.elided &&
+                slot.spill_for->value < state.kept.size()) {
+                state.kept[slot.spill_for->value] = true;
+            }
+        }
+        state.values = native::virtual_liveness(function, phi_instruction);
+        state.units = native::unit_liveness(function, units,
+                                            phi_instruction, false);
+        state.registers = native::unit_liveness(function, units,
+                                                phi_instruction, true);
+        return state;
+    }
+
+    // The registers that `block` holds live after each instruction, by value
+    // and by register (`held`, live until any value redefines it), and those
+    // each instruction reads, writes, or clobbers: a value's color or home
+    // register, with the odd register of an FR=0 pair, and physical
+    // registers, an FPR as a pair.
+    void occupy(const machine::Function& function, const machine::Block& block,
+                RenameState& state) const {
+        const auto units = state.file.units.size();
+        const auto count = block.instructions.size();
+        state.block = block.id;
+        state.live.assign(count, native::DenseSet(units));
+        state.held.assign(count, native::DenseSet(units));
+        state.touched.assign(count, native::DenseSet(units));
+        state.used = native::DenseSet(units);
+        const auto add = [&](native::DenseSet& set, machine::Register value) {
+            std::optional<std::uint32_t> unit;
+            if (value.kind == machine::RegisterKind::Physical) {
+                if (value.id != 0) unit = value.id;
+            } else if (const auto storage =
+                           machine::storage_register(function, value.id)) {
+                unit = storage->value;
+                value.mode = function.virtual_registers[value.id];
+            }
+            if (!unit || *unit >= units) return;
+            set.insert(*unit);
+            if (*unit >= fpr_physical_base && *unit + 1 < units &&
+                (value.kind == machine::RegisterKind::Physical
+                     ? paired_fprs(subtarget_)
+                     : occupies_fpr_pair(subtarget_, value.mode.bits))) {
+                set.insert(*unit + 1);
+            }
+        };
+        auto values = state.values.blocks[state.values.index(block.id)].out;
+        auto physical = state.units.blocks[state.units.index(block.id)].out;
+        for (std::size_t index = count; index-- > 0;) {
+            const auto& instruction = block.instructions[index];
+            auto& live = state.live[index];
+            values.each([&](std::size_t id) {
+                add(live, machine::Register::virtual_register(
+                              {static_cast<std::uint32_t>(id)}, machine::i64));
+            });
+            physical.each([&](std::size_t id) {
+                add(live, machine::Register::physical_register(
+                              {static_cast<std::uint32_t>(id)}, machine::i64));
+            });
+            for (const auto* list : {&instruction.uses, &instruction.defs,
+                                     &instruction.clobbers}) {
+                for (const auto value : *list) add(state.touched[index], value);
+            }
+            state.used.unite(live);
+            state.used.unite(state.touched[index]);
+            for (const auto* list : {&instruction.defs, &instruction.clobbers}) {
+                for (const auto value : *list) {
+                    if (value.kind == machine::RegisterKind::Virtual) {
+                        values.erase(value.id);
+                    } else {
+                        physical.erase(value.id);
+                    }
+                }
+            }
+            if (phi_instruction(instruction)) continue;
+            for (const auto value : instruction.uses) {
+                if (value.kind == machine::RegisterKind::Virtual) {
+                    values.insert(value.id);
+                } else {
+                    physical.insert(value.id);
+                }
+            }
+        }
+        const native::LivenessIdentity storage =
+            [&](machine::Register value) -> std::optional<std::size_t> {
+            if (value.kind == machine::RegisterKind::Physical) return value.id;
+            if (const auto color = machine::storage_register(function, value.id)) {
+                return color->value;
+            }
+            return std::nullopt;
+        };
+        native::walk_liveness(
+            block, state.registers.blocks[state.registers.index(block.id)],
+            storage, phi_instruction,
+            [&](std::size_t index, const native::LiveSet&,
+                const native::LiveSet& after) {
+                after.each([&](std::size_t unit) {
+                    if (unit < units) state.held[index].insert(unit);
+                });
+            });
+    }
+
+    // Whether an instruction's code depends on which of its registers are
+    // one: a reinterpretation or an expectation that copies, a select that
+    // keeps an operand in its result, and an insert into its result.
+    static bool ties_registers(const machine::Instruction& instruction) {
+        switch (decode_opcode(instruction.opcode)) {
+        case Opcode::Reinterpret:
+        case Opcode::Expect:
+        case Opcode::Select:
+        case Opcode::Fselect:
+        case Opcode::Insert:
+        case Opcode::Machine: return true;
+        default: return false;
+        }
+    }
+
+    // Moves values that [begin, end) of `block` defines and that only
+    // instructions up to the region's end read, whose results take longer
+    // to reach them than their definitions take to issue, and which an
+    // instruction of the region before them that reads or writes their
+    // registers keeps behind, to other registers of their classes that
+    // nothing reads, writes, or holds over their ranges, that need no
+    // further save, and that stay free furthest above them: those that the
+    // order with all such values on registers of their own lifts above such
+    // an instruction, when the order with the new registers costs less;
+    // `plan` becomes that order. As GCC's regrename and LLVM's
+    // anti-dependence breakers do after allocation.
+    bool rename_allocated_region(machine::Function& function,
+                                 const machine::Block& block, std::size_t begin,
+                                 std::size_t end, bool ordered_stores,
+                                 RenameState& state,
+                                 AllocatedSchedule& plan) const {
+        const auto& code = block.instructions;
+        const auto achieved = [](const AllocatedSchedule& value) {
+            return std::min(value.cost, value.kept);
+        };
+        const auto& live_out =
+            state.values.blocks[state.values.index(block.id)].out;
+        struct Candidate {
+            std::size_t definition{};
+            std::size_t last{};
+            std::uint32_t value{};
+            machine::PhysicalRegisterId color;
+            native::DenseSet units;
+            std::uint16_t colors{};
+        };
+        std::vector<Candidate> candidates;
+        for (std::size_t index = begin; index < end; ++index) {
+            const auto& definition = code[index];
+            if (definition.kind != machine::InstructionKind::Target ||
+                definition.defs.size() != 1 || ties_registers(definition)) {
+                continue;
+            }
+            const auto value = definition.defs.front();
+            if (value.kind != machine::RegisterKind::Virtual ||
+                value.id >= state.kept.size() || state.kept[value.id] ||
+                !function.virtual_register_assignments[value.id] ||
+                live_out.contains(value.id)) {
+                continue;
+            }
+            const auto issue =
+                estimated_issue(definition) + hilo_reads(definition);
+            if (std::max(estimated_latency(definition),
+                         delayed_result(definition) ? issue + 1 : 1U) <=
+                issue) {
+                continue;
+            }
+            std::optional<std::size_t> last;
+            bool readable = true;
+            for (std::size_t at = index + 1; at < code.size() && readable;
+                 ++at) {
+                const auto& reader = code[at];
+                if (std::find(reader.uses.begin(), reader.uses.end(), value) ==
+                    reader.uses.end()) {
+                    continue;
+                }
+                readable = at < end
+                    ? reader.kind == machine::InstructionKind::Target &&
+                          !ties_registers(reader)
+                    : at == end &&
+                          (reader.kind ==
+                               machine::InstructionKind::ConditionalBranch ||
+                           (reader.kind == machine::InstructionKind::Target &&
+                            !ties_registers(reader) &&
+                            !fixed_operation(decode_opcode(reader.opcode))));
+                last = at;
+            }
+            const auto colors = state.file.class_for(
+                function.virtual_register_classes[value.id], value.mode.bits);
+            if (!readable || !last || !colors) continue;
+            if (state.block != block.id) occupy(function, block, state);
+            const auto color = *function.virtual_register_assignments[value.id];
+            native::DenseSet units(state.file.units.size());
+            const auto pair = color.value >= fpr_physical_base &&
+                occupies_fpr_pair(subtarget_, value.mode.bits);
+            state.file.insert_units(
+                units, {static_cast<std::uint16_t>(color.value),
+                        static_cast<std::uint16_t>(pair ? 2 : 1)});
+            bool ordered = false;
+            for (std::size_t at = begin; at < index && !ordered; ++at) {
+                ordered = state.touched[at].intersects(units);
+            }
+            // The value must be the only name of what its register holds: no
+            // other operand reads that register in its range, and the
+            // register is dead after its last read unless that read writes
+            // it. A copy into its source's register leaves a second name
+            // once the copy is gone.
+            const auto in_register = [&](machine::Register other) {
+                if (other == value) return false;
+                const auto storage = other.kind == machine::RegisterKind::Physical
+                    ? std::optional{machine::PhysicalRegisterId{other.id}}
+                    : machine::storage_register(function, other.id);
+                if (!storage) return false;
+                const auto bits = other.kind == machine::RegisterKind::Physical
+                    ? other.mode.bits
+                    : function.virtual_registers[other.id].bits;
+                const auto wide = storage->value >= fpr_physical_base &&
+                    occupies_fpr_pair(subtarget_, bits);
+                return storage->value + (wide ? 1U : 0U) >= color.value &&
+                    storage->value < color.value + (pair ? 2U : 1U);
+            };
+            bool alone = !state.held[*last].intersects(units) ||
+                std::any_of(code[*last].defs.begin(), code[*last].defs.end(),
+                            in_register);
+            for (std::size_t at = index + 1; at <= *last && alone; ++at) {
+                alone = std::none_of(code[at].uses.begin(),
+                                     code[at].uses.end(), in_register);
+            }
+            if (ordered && alone) {
+                candidates.push_back(
+                    {index, *last, value.id, color, std::move(units), *colors});
+            }
+        }
+        if (candidates.empty()) return false;
+        std::vector<bool> own(function.virtual_registers.size());
+        for (const auto& candidate : candidates) own[candidate.value] = true;
+        const auto optimistic = plan_allocated_region(
+            function, code, begin, end, ordered_stores, &own);
+        if (!optimistic || !(achieved(*optimistic) < achieved(plan))) {
+            return false;
+        }
+        std::vector<std::size_t> rank(end - begin);
+        for (std::size_t position = 0; position < optimistic->order.size();
+             ++position) {
+            rank[optimistic->order[position]] = position;
+        }
+        const auto stop = std::min(end + 1, code.size());
+        const std::vector<native::DenseSet> live(
+            state.live.begin() + static_cast<std::ptrdiff_t>(begin),
+            state.live.begin() + static_cast<std::ptrdiff_t>(stop));
+        const std::vector<native::DenseSet> touched(
+            state.touched.begin() + static_cast<std::ptrdiff_t>(begin),
+            state.touched.begin() + static_cast<std::ptrdiff_t>(stop));
+        std::vector<std::pair<const Candidate*, native::RegisterCandidate>>
+            renamed;
+        for (const auto& candidate : candidates) {
+            const auto index = candidate.definition;
+            bool lifted = false;
+            for (std::size_t at = begin; at < index && !lifted; ++at) {
+                lifted = state.touched[at].intersects(candidate.units) &&
+                    rank[index - begin] < rank[at - begin];
+            }
+            if (!lifted) continue;
+            std::optional<native::RegisterCandidate> best;
+            auto highest = index;
+            for (const auto color : state.colors[candidate.colors]) {
+                const auto units = state.file.candidate_units(color);
+                if (units.intersects(candidate.units) ||
+                    (units.intersects(state.preserved) &&
+                     !units.intersects(state.used))) {
+                    continue;
+                }
+                bool free = true;
+                for (std::size_t at = index; at <= candidate.last && free;
+                     ++at) {
+                    free = !state.touched[at].intersects(units) &&
+                        (at == candidate.last ||
+                         !state.live[at].intersects(units));
+                }
+                if (!free) continue;
+                auto top = index;
+                while (top > begin &&
+                       !state.touched[top - 1].intersects(units) &&
+                       !state.live[top - 1].intersects(units)) {
+                    --top;
+                }
+                if (top < highest) {
+                    best = color;
+                    highest = top;
+                }
+            }
+            if (!best) continue;
+            function.virtual_register_assignments[candidate.value] =
+                machine::PhysicalRegisterId{best->first};
+            const auto units = state.file.candidate_units(*best);
+            for (std::size_t at = index; at <= candidate.last; ++at) {
+                state.touched[at].unite(units);
+                if (at < candidate.last) state.live[at].unite(units);
+            }
+            renamed.push_back({&candidate, *best});
+        }
+        if (renamed.empty()) return false;
+        auto trial = plan_allocated_region(function, code, begin, end,
+                                           ordered_stores);
+        if (!trial || !(achieved(*trial) < achieved(plan))) {
+            for (const auto& [candidate, color] : renamed) {
+                function.virtual_register_assignments[candidate->value] =
+                    candidate->color;
+            }
+            std::copy(live.begin(), live.end(),
+                      state.live.begin() + static_cast<std::ptrdiff_t>(begin));
+            std::copy(touched.begin(), touched.end(),
+                      state.touched.begin() +
+                          static_cast<std::ptrdiff_t>(begin));
+            return false;
+        }
+        plan = std::move(*trial);
+        return true;
+    }
+
+    // Orders the instructions [begin, end) of a block's code, which only
     // their registers, memory accesses and traps (AccessOrder), and HI and
-    // LO order, when an in-order estimate costs less: the cycles from the
-    // -mtune latencies and issue costs, and the NOPs that the emitter pads
-    // for what the -march CPU does not interlock, a HI/LO write right after
+    // LO order, by an in-order estimate: the cycles from the -mtune
+    // latencies and issue costs, and the NOPs that the emitter pads for
+    // what the -march CPU does not interlock, a HI/LO write right after
     // MFHI or MFLO, and -mfix4300 multiplies in a row; a speed goal counts
     // a NOP as two cycles, a size goal NOPs first. A copy into its own
     // register emits nothing. A branch that ends the block reads before the
     // instructions that the emitter moves to its slots. The schedule places
     // the last instruction first: the cheapest whose readers are placed,
     // then the one that loses least by standing there, then the latest.
-    bool schedule_allocated_region(const machine::Function& function,
-                                   std::vector<machine::Instruction>& code,
-                                   std::size_t begin, std::size_t end) const {
+    std::optional<AllocatedSchedule> plan_allocated_region(
+        const machine::Function& function,
+        const std::vector<machine::Instruction>& code, std::size_t begin,
+        std::size_t end, bool ordered_stores,
+        const std::vector<bool>* own = nullptr) const {
         const auto count = end - begin;
-        if (count < 2) return false;
+        if (count < 2) return std::nullopt;
         const auto at = [&](std::size_t node) -> const machine::Instruction& {
             return code[begin + node];
         };
@@ -14218,7 +14774,7 @@ private:
             for (std::size_t node = 0; node < count + (follower ? 1 : 0);
                  ++node) {
                 allocated_effects(function, node < count ? at(node) : code[end],
-                                  reads, writes, clobbers);
+                                  reads, writes, clobbers, own);
                 for (const auto key : reads) {
                     const auto found = writer.find(key);
                     if (found == writer.end()) continue;
@@ -14300,11 +14856,16 @@ private:
                 condition_reaches_branch_late(subtarget_, code[end]);
             if (compare_slot) ++slots;
         }
-        // What the emitter may move after the branch: an integer operation
-        // of one instruction (slot_operation) that nothing in the region
-        // follows and the branch does not read, from after the last store
-        // and, where the branch's compare may trap, the last operation that
-        // may trap, which it does not pass.
+        // What the emitter's scan may move after the branch: an operation
+        // of one instruction (slot_candidate) that nothing in the region
+        // follows and the branch does not read (a return reads its result
+        // in place, after its slot), from after the last store or operation
+        // that may trap, which it does not pass but may move, and after a
+        // store none that follows a load, which a store does not pass;
+        // nothing that may trap, and no load or store, where the branch's
+        // compare may trap.
+        const bool returns =
+            slots != 0 && code[end].kind == machine::InstructionKind::Return;
         const bool trapping_branch = slots != 0 && traps_in_place_ &&
             !code[end].condition_predicate.empty() &&
             (decode_opcode(code[end].condition_predicate) == Opcode::Fiszero ||
@@ -14313,11 +14874,13 @@ private:
         std::vector<bool> blocks(count);
         for (std::size_t node = 0; node < count && slots != 0; ++node) {
             const auto& value = at(node);
+            const bool traps = trap_only(value);
             movable[node] = !silent[node] && later[node] == 0 &&
-                slot_operation(value) &&
-                (readers[node].empty() || readers[node].back() != count);
-            blocks[node] = value.may_store ||
-                (trapping_branch && trap_only(value));
+                slot_candidate(value, ordered_stores && !trapping_branch) &&
+                !(trapping_branch && (traps || value.may_load)) &&
+                (returns || readers[node].empty() ||
+                 readers[node].back() != count);
+            blocks[node] = value.may_store || traps;
         }
         const bool hilo_window =
             !subtarget_.has_feature(Feature::HiloInterlocks) &&
@@ -14352,12 +14915,16 @@ private:
         const auto simulate = [&](const std::vector<std::size_t>& order) {
             std::vector<bool> leaves(count);
             unsigned left = slots;
+            bool loaded = false;
             for (auto index = count; index-- > 0 && left != 0;) {
-                if (blocks[order[index]]) break;
-                if (movable[order[index]]) {
-                    leaves[order[index]] = true;
+                const auto node = order[index];
+                if (movable[node] && !(loaded && at(node).may_store)) {
+                    leaves[node] = true;
                     --left;
+                } else {
+                    loaded = loaded || at(node).may_load;
                 }
+                if (blocks[node]) break;
             }
             const unsigned empty = compare_slot && left == slots ? 1U : 0U;
             // The compare slot's cycle and those of the delay slot's
@@ -14423,11 +14990,15 @@ private:
         std::vector<unsigned> placed_cycles{0};
         std::vector<std::size_t> emitted;
         // The instructions placed so far that leave for the branch's slots,
-        // their cycles, whether more may leave, and those that could but
-        // are not placed.
+        // their cycles, whether more may leave and a load stays after them,
+        // and those that could but are not placed.
         unsigned moved = 0;
         unsigned moved_cycles = 0;
         bool moving = slots != 0;
+        bool loaded = false;
+        const auto leaves = [&](std::size_t node) {
+            return movable[node] && moving && !(loaded && at(node).may_store);
+        };
         auto unplaced_movable = static_cast<unsigned>(
             std::count(movable.begin(), movable.end(), true));
         // What `node` costs placed before the instructions placed so far and
@@ -14454,7 +15025,7 @@ private:
             // An instruction that the emitter's scan does not pass closes an
             // empty compare slot that one still to place could fill.
             if (compare_slot && moved == 0 && moving && extra == 0 &&
-                blocks[node] && unplaced_movable != 0) {
+                blocks[node] && !leaves(node) && unplaced_movable != 0) {
                 total += size ? 64U : 3U;
             }
             return total;
@@ -14473,37 +15044,30 @@ private:
                     best_cost = candidate;
                 }
             }
-            if (!best) return false;
+            if (!best) return std::nullopt;
             rank[*best] = placed.size();
             placed.push_back(*best);
             placed_instructions.push_back(placed_instructions.back() +
                                           (silent[*best] ? 0U : 1U));
             placed_cycles.push_back(placed_cycles.back() + issue[*best]);
             if (!silent[*best]) emitted.push_back(*best);
-            if (movable[*best]) {
-                --unplaced_movable;
-                if (moving) {
-                    ++moved;
-                    moved_cycles += issue[*best];
-                }
+            if (leaves(*best)) {
+                ++moved;
+                moved_cycles += issue[*best];
+            } else {
+                loaded = loaded || at(*best).may_load;
             }
+            if (movable[*best]) --unplaced_movable;
             moving = moving && !blocks[*best] && moved < slots;
             for (const auto before : earlier[*best]) --pending[before];
         }
-        const std::vector<std::size_t> order(placed.rbegin(), placed.rend());
+        AllocatedSchedule result;
+        result.order.assign(placed.rbegin(), placed.rend());
         std::vector<std::size_t> original(count);
         for (std::size_t node = 0; node < count; ++node) original[node] = node;
-        if (order == original || !(simulate(order) < simulate(original))) {
-            return false;
-        }
-        std::vector<machine::Instruction> scheduled;
-        scheduled.reserve(count);
-        for (const auto node : order) {
-            scheduled.push_back(std::move(code[begin + node]));
-        }
-        std::move(scheduled.begin(), scheduled.end(),
-                  code.begin() + static_cast<std::ptrdiff_t>(begin));
-        return true;
+        result.cost = simulate(result.order);
+        result.kept = simulate(original);
+        return result;
     }
 
     // A floating select whose boolean is the only use of a comparison of
@@ -16911,6 +17475,8 @@ private:
     std::unordered_map<std::uint32_t,
                        std::vector<machine::PhysicalRegisterId>>
         private_clobbers_;
+    // The functions that the group calls directly.
+    std::unordered_set<std::uint32_t> called_;
     // The bits of the GPRs outside its summary that a private function
     // keeps (record_private_clobbers).
     std::unordered_map<std::uint32_t, std::uint16_t> private_kept_bits_;

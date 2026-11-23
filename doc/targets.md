@@ -550,7 +550,9 @@ comparison (most MIPS I to III CPUs), MFHI and MFLO from a following HI/LO
 write, and consecutive floating multiplies under `-mfix4300`. From `-O2`
 (`-fschedule-insns2`), the instructions of each block are also reordered
 after register allocation, by the `-mtune` costs, to separate results from
-their readers, a branch on a floating comparison runs an instruction of its
+their readers (with `-frename-registers`, after a load whose register an
+earlier instruction reads moves to a free one), a branch on a floating
+comparison runs an instruction of its
 block between the comparison and the branch, and a return with its own
 epilogue reloads `$ra` ahead of its block's last instruction when that
 instruction is not a load and uses neither `$ra` nor `$sp`.

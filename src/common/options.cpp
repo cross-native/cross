@@ -714,6 +714,9 @@ std::span<const OptionDefinition> common_option_definitions() {
         {"f.schedule-insns2", {}, OptionValueKind::Boolean, false, {}, 0, 0,
          OptionCategory::Optimization, true, OptionImplementation::Partial,
          "schedule safe instructions across machine block boundaries"},
+        {"f.rename-registers", {}, OptionValueKind::Boolean, false, {}, 0, 0,
+         OptionCategory::Optimization, true, OptionImplementation::Partial,
+         "rename registers after allocation for the second schedule (MIPS)"},
         {"f.reorder-blocks", {}, OptionValueKind::Boolean, false, {}, 0, 0,
          OptionCategory::Optimization, true, OptionImplementation::Partial,
          "lay out machine blocks along profitable control-flow traces"},
@@ -1254,6 +1257,7 @@ bool resolve_registered_options(
         resolved_bool(options, "f.fold-memory-operands");
     options.schedule_insns = resolved_bool(options, "f.schedule-insns");
     options.schedule_insns2 = resolved_bool(options, "f.schedule-insns2");
+    options.rename_registers = resolved_bool(options, "f.rename-registers");
     options.reorder_blocks = resolved_bool(options, "f.reorder-blocks");
     options.reorder_blocks_and_partition =
         resolved_bool(options, "f.reorder-blocks-and-partition");

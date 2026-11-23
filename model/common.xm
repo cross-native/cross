@@ -50,6 +50,7 @@ optimization "O0" {
     f.fold-memory-operands = false;
     f.schedule-insns = false;
     f.schedule-insns2 = false;
+    f.rename-registers = false;
     f.reorder-blocks = false;
     f.reorder-blocks-and-partition = false;
     f.crossjumping = false;
@@ -165,6 +166,7 @@ optimization "O2" {
     f.fold-memory-operands = true;
     f.schedule-insns = true;
     f.schedule-insns2 = true;
+    f.rename-registers = true;
     f.rematerialize = true;
     f.wide-digit-division = true;
 }
