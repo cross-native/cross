@@ -2329,6 +2329,79 @@ bool elide_unused_virtual_spill_slots(machine::Function& function) {
     return changed;
 }
 
+bool duplicate_tail_returns(
+    machine::Function& function, const MachineInstructionPredicate& is_phi,
+    const std::function<bool(machine::Register, machine::Register)>& same_register,
+    const std::function<bool(const std::vector<machine::Instruction>&,
+                             std::size_t)>& can_tail_call) {
+    bool changed = false;
+    for (auto& head : function.blocks) {
+        auto& code = head.instructions;
+        if (code.size() < 2 || head.successors.size() != 1 ||
+            code.back().kind != machine::InstructionKind::Branch ||
+            code[code.size() - 2].kind != machine::InstructionKind::Call) continue;
+        auto& tail = function.blocks[head.successors.front().value];
+        if (tail.id == head.id || tail.id == function.entry ||
+            std::any_of(function.labels.begin(), function.labels.end(),
+                [&](const auto& label) { return label.block == tail.id; }) ||
+            tail.instructions.empty() ||
+            tail.instructions.back().kind != machine::InstructionKind::Return ||
+            tail.instructions.size() > 2) continue;
+        auto result = tail.instructions.back();
+        const auto* phi = tail.instructions.size() == 2 ? &tail.instructions.front() : nullptr;
+        if (phi) {
+            if (!is_phi(*phi) || phi->defs.size() != 1 || result.uses.size() != 1 ||
+                !(result.uses == phi->defs ||
+                  (result.uses.front().kind == machine::RegisterKind::Physical &&
+                   same_register(result.uses.front(), phi->defs.front())))) continue;
+            const auto returned = result.uses.front();
+            std::optional<machine::Register> incoming;
+            for (std::size_t i = 0; i + 1 < phi->operands.size(); i += 2) {
+                const auto& edge = std::get<machine::BlockOperand>(phi->operands[i]);
+                if (edge.target == head.id)
+                    incoming = std::get<machine::RegisterOperand>(phi->operands[i + 1]).value;
+            }
+            if (!incoming) continue;
+            for (auto& operand : result.operands) {
+                if (auto* reg = std::get_if<machine::RegisterOperand>(&operand);
+                    reg && reg->value == returned) reg->value = *incoming;
+            }
+            result.uses = {*incoming};
+        }
+        // SSA identity, rather than an allocated register coincidence, must
+        // prove that the edge returns exactly what the call produces.
+        if (result.uses != code[code.size() - 2].defs) continue;
+        auto branch = std::move(code.back());
+        code.back() = std::move(result);
+        if (!can_tail_call(code, code.size() - 2)) {
+            code.back() = std::move(branch);
+            continue;
+        }
+        head.successors.clear();
+        std::erase(tail.predecessors, head.id);
+        if (phi) {
+            auto& remaining = tail.instructions.front();
+            for (std::size_t i = 0; i < remaining.operands.size(); i += 2) {
+                if (std::get<machine::BlockOperand>(remaining.operands[i]).target != head.id) continue;
+                const auto offset = static_cast<std::ptrdiff_t>(i);
+                remaining.operands.erase(remaining.operands.begin() + offset,
+                                         remaining.operands.begin() + offset + 2);
+                remaining.uses.erase(remaining.uses.begin() + offset / 2);
+                break;
+            }
+        }
+        if (tail.predecessors.empty()) {
+            machine::Instruction unreachable;
+            unreachable.kind = machine::InstructionKind::Unreachable;
+            unreachable.location = tail.location;
+            tail.instructions = {std::move(unreachable)};
+            tail.reachable = false;
+        }
+        changed = true;
+    }
+    return changed;
+}
+
 bool merge_branch_tails(machine::Function& function,
                         const BranchTailPolicy& policy) {
     const auto& is_phi = policy.is_phi;

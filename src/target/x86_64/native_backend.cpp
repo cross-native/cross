@@ -11685,6 +11685,15 @@ private:
 
     void finalize_frame() {
         const bool dynamic_stack = has_dynamic_stack(current_);
+        if (options_.optimize_sibling_calls) {
+            (void)native::duplicate_tail_returns(current_,
+                [](const auto& instruction) { return instruction.opcode == Opcode::Phi; },
+                [&](auto left, auto right) { return same_storage(current_, left, right); },
+                [&](const auto& code, std::size_t index) {
+                    return tail_call_failure(hir_, manual_plans_, dynamic_plans_, subtarget_,
+                        options_, dynamic_stack, current_, code, index).empty();
+                });
+        }
         std::unordered_set<std::uint32_t> split_homes;
         std::size_t largest_outgoing = 0;
         std::size_t largest_outgoing_alignment = 16;

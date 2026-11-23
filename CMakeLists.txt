@@ -1876,6 +1876,37 @@ if(BUILD_TESTING)
         set_tests_properties(cross_shrink_wrap_assembly_${arch} PROPERTIES
             LABELS "check.compile;arch.${arch};backend.native;feature.frame;opt.O2")
     endforeach()
+    foreach(config x86_64 mips_big mips_little aarch64)
+        set(tail_target mips-unknown-elf)
+        set(tail_endian little)
+        if(config STREQUAL "mips_big")
+            set(tail_arch mips)
+            set(tail_endian big)
+        elseif(config STREQUAL "mips_little")
+            set(tail_arch mips)
+            set(tail_target mipsel-unknown-elf)
+        else()
+            set(tail_arch ${config})
+        endif()
+        foreach(mode optimize-sibling-calls no-optimize-sibling-calls)
+            add_test(NAME cross_tail_returns_${config}_${mode} COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>
+                -DHOST_CXX=${CMAKE_CXX_COMPILER} -DARCH=${tail_arch} -DENDIAN=${tail_endian}
+                -DMODE=${mode} -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/tail-returns-${config}-${mode}
+                -P "${CMAKE_SOURCE_DIR}/test/backend/native/tail_returns/runtime.cmake")
+            set_tests_properties(cross_tail_returns_${config}_${mode} PROPERTIES
+                LABELS "check.runtime;backend.native;arch.${tail_arch};endian.${tail_endian};feature.calls;feature.frame;opt.O2"
+                SKIP_REGULAR_EXPRESSION "skipping")
+        endforeach()
+        if(NOT config STREQUAL "aarch64")
+            add_test(NAME cross_tail_returns_assembly_${config} COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DARCH=${tail_arch} -DTARGET=${tail_target}
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/tail-returns-assembly-${config}
+                -P "${CMAKE_SOURCE_DIR}/test/backend/native/tail_returns/assembly.cmake")
+            set_tests_properties(cross_tail_returns_assembly_${config} PROPERTIES
+                LABELS "check.compile;backend.native;arch.${tail_arch};endian.${tail_endian};feature.calls;feature.frame;opt.O2")
+        endif()
+    endforeach()
     # Each MIPS registration owns one CPU, byte order, and flag setting.
     foreach(cpu vr4300 r3000)
         foreach(endian big little)

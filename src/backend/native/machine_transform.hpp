@@ -275,6 +275,15 @@ struct BranchTailPolicy {
 [[nodiscard]] bool merge_branch_tails(machine::Function& function,
                                       const BranchTailPolicy& policy);
 
+// Replace an unconditional edge to a return-only block by its return,
+// resolving a returned PHI on that edge. Only commit the change when the
+// target proves that the preceding call can leave as a sibling call.
+[[nodiscard]] bool duplicate_tail_returns(
+    machine::Function& function, const MachineInstructionPredicate& is_phi,
+    const std::function<bool(machine::Register, machine::Register)>& same_register,
+    const std::function<bool(const std::vector<machine::Instruction>&,
+                             std::size_t)>& can_tail_call);
+
 // A quotient and a remainder of the same SSA operands in one block become one
 // combined instruction at the first position, defining {quotient, remainder}.
 struct DivisionKind {

@@ -572,6 +572,76 @@ bool allocated_crossjump_test() {
     return ok;
 }
 
+bool tail_return_test() {
+    const auto is_phi = [](const auto& instruction) { return instruction.opcode == 2; };
+    const auto same_register = [](auto left, auto right) {
+        return left == right || (left.kind == machine::RegisterKind::Physical &&
+                                 left.id == 0 && right == reg(1));
+    };
+    const auto make = [] {
+        auto function = function_with_registers(3);
+        function.blocks.resize(3);
+        for (std::uint32_t i = 1; i < 3; ++i) function.blocks[i].id = {i};
+        auto call = target(0, {reg(0)}, {});
+        call.kind = machine::InstructionKind::Call;
+        machine::Instruction branch;
+        branch.kind = machine::InstructionKind::Branch;
+        branch.operands = {machine::BlockOperand{{2}}};
+        function.blocks[0].instructions = {call, branch};
+        function.blocks[0].successors = {{2}};
+        auto phi = target(2, {reg(1)}, {reg(0), reg(2)});
+        phi.operands = {machine::BlockOperand{{0}}, machine::RegisterOperand{reg(0)},
+                        machine::BlockOperand{{1}}, machine::RegisterOperand{reg(2)}};
+        machine::Instruction ret;
+        ret.kind = machine::InstructionKind::Return;
+        ret.uses = {machine::Register::physical_register({0}, machine::i64)};
+        ret.operands = {machine::RegisterOperand{ret.uses.front()}};
+        function.blocks[2].instructions = {phi, ret};
+        function.blocks[2].predecessors = {{0}, {1}};
+        return function;
+    };
+    bool ok = true;
+    auto function = make();
+    const auto legal = [](const auto& code, std::size_t position) {
+        return code[position + 1].uses == code[position].defs;
+    };
+    ok &= expect(native::duplicate_tail_returns(function, is_phi, same_register, legal),
+                 "a returned PHI should resolve to the call result on its edge");
+    ok &= expect(function.blocks[0].successors.empty() &&
+                 function.blocks[0].instructions.back().uses == std::vector{reg(0)} &&
+                 std::get<machine::RegisterOperand>(function.blocks[0].instructions.back().operands[0]).value == reg(0) &&
+                 function.blocks[2].predecessors == std::vector<machine::BlockId>{{1}} &&
+                 function.blocks[2].instructions[0].uses == std::vector{reg(2)} &&
+                 function.blocks[2].instructions[0].operands.size() == 2,
+                 "duplicating a return must update its uses and remove only the chosen PHI edge");
+    function = make();
+    ok &= expect(!native::duplicate_tail_returns(function, is_phi, same_register,
+                     [](const auto&, auto) { return false; }) &&
+                 function.blocks[0].instructions.back().kind == machine::InstructionKind::Branch &&
+                 function.blocks[2].instructions[0].uses.size() == 2,
+                 "a target rejection must leave the return edge intact");
+    function = make();
+    function.blocks[2].instructions[0].operands[1] = machine::RegisterOperand{reg(2)};
+    function.blocks[2].instructions[0].uses[0] = reg(2);
+    ok &= expect(!native::duplicate_tail_returns(function, is_phi, same_register, legal),
+                 "a PHI edge that does not use the call result must stay");
+    function = make();
+    function.labels.push_back({{}, {2}});
+    ok &= expect(!native::duplicate_tail_returns(function, is_phi, same_register, legal),
+                 "source-visible return entries must stay");
+    function = make();
+    function.blocks[0].instructions[0].defs.clear();
+    function.blocks[2].instructions.erase(function.blocks[2].instructions.begin());
+    function.blocks[2].instructions[0].uses.clear();
+    function.blocks[2].instructions[0].operands.clear();
+    function.blocks[2].predecessors = {{0}};
+    ok &= expect(native::duplicate_tail_returns(function, is_phi, same_register, legal) &&
+                 !function.blocks[2].reachable &&
+                 function.blocks[2].instructions[0].kind == machine::InstructionKind::Unreachable,
+                 "the last return edge should leave a well-formed unreachable block");
+    return ok;
+}
+
 } // namespace
 
 int main() {
@@ -588,5 +658,6 @@ int main() {
     ok &= call_sinking_test();
     ok &= linear_merge_test();
     ok &= allocated_crossjump_test();
+    ok &= tail_return_test();
     return ok ? 0 : 1;
 }

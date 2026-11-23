@@ -17643,6 +17643,25 @@ public:
         }
     }
 
+    void prepare_tail_returns() {
+        if (!options_.optimize_sibling_calls) return;
+        for (auto& function : module_.functions) {
+            if (hir_.function(function.source).naked) continue;
+            dynamic_stack_ = has_dynamic_stack(function);
+            active_signature_ = classify_entity(
+                hir_.function(function.source), function.location, {}, true);
+            if (!active_signature_) continue;
+            (void)native::duplicate_tail_returns(function, phi_instruction,
+                [&](auto left, auto right) {
+                    return same_physical_assignment(function, left, right);
+                },
+                [&](const auto& code, std::size_t index) {
+                    return can_emit_tail_call(function, code[index], code[index + 1]);
+                });
+        }
+        active_signature_.reset();
+    }
+
     void prepare_frames() {
         if (options_.unwind_tables || options_.asynchronous_unwind_tables ||
             options_.unwind_model != UnwindModel::None) return;
@@ -32500,6 +32519,7 @@ machine::Module lower_managed_machine(
     auto result = MachineLowerer(managed, hir_module, subtarget, options, diagnostics).run();
     if (diagnostics.errors() == 0) {
         AssemblyEmitter emitter(result, hir_module, subtarget, options, diagnostics);
+        emitter.prepare_tail_returns();
         emitter.prepare_frames();
         emitter.partition_functions();
     }
