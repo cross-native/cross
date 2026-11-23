@@ -1284,7 +1284,13 @@ those that hold it, as a member or as the element type of an array member,
 directly or through such members at any depth; and with the types that a
 member of a union holding it holds or is, other than the member through
 which the union holds it. Objects of types that may not share storage do not
-overlap. A member of byte type accesses its record like any other member:
+overlap, and objects of types that may share storage overlap only where one
+is a subobject of the other, a member or an array element, directly or at
+any depth, or both are subobjects of members of one union; the object that a
+definition names is no other object's subobject. A member access whose
+operand designates an object of another type accesses an object of its
+record or union type at that place, to which this also applies. A member of
+byte type accesses its record like any other member:
 `p->c` for a `u8` member `c` accesses `*p`, while a byte lvalue that is not a
 member access, as in `((u8 *)p)[i]`, may access any object. The rule does not
 apply to accesses through a `may_alias` record or union or through its
@@ -1294,7 +1300,11 @@ not part of it. For example, given `struct a { u32 tag; f32 x; }` and
 `struct b { u32 tag; i16 y; }`, which no union holds, `p->tag = 1u32;
 q->tag = 2u32; return p->tag;` returns 1 for `struct a *p` and
 `struct b *q` unless `p->tag` and `q->tag` designate the same bytes, which
-is undefined.
+is undefined. Likewise, given `struct v { i32 x; i32 y; }` and
+`struct w { struct v v; i32 z; }`, which no union holds, `q->z = 0;` does not
+change `p->y` for `struct v *p` and `struct w *q`, since a `struct v`
+overlaps a `struct w` only as its member `v`, and a store to a defined `i32`
+object does not change `p->x`.
 
 Reading a non-active union member through the union, in a member access such
 as `u.m` or `p->m` whose operand designates the union, is a defined
