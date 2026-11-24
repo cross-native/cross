@@ -198,6 +198,14 @@ bool spill_elision_test() {
     ok &= expect(!function.stack_slots[0].elided &&
                      function.stack_slots[1].elided,
                  "only the unreferenced virtual spill home may be elided");
+    function.stack_slots[1].elided = false;
+    auto reload = target(11, {}, {});
+    reload.may_load = true;
+    reload.operands.push_back(machine::StackSlotOperand{{1}, 0, machine::i64});
+    function.blocks[0].instructions.push_back(reload);
+    ok &= expect(!native::elide_unused_virtual_spill_slots(function) &&
+                     !function.stack_slots[1].elided,
+                 "an explicit stack access retains its otherwise unreferenced home");
     return ok;
 }
 

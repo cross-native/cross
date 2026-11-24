@@ -3792,6 +3792,62 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/target/mips/pressure_spills.cmake")
     set_tests_properties(cross_mips_pressure_spills_codegen PROPERTIES
         LABELS "check.compile;arch.mips;backend.native;feature.register_allocation;isa.vr4300;endian.big;opt.O2;opt.Oz")
+    foreach(spill_mode optimized frame unscheduled)
+        set(spill_flags -O2 -fno-eval-calls)
+        if(spill_mode STREQUAL frame)
+            list(APPEND spill_flags -fno-spill-to-registers)
+        elseif(spill_mode STREQUAL unscheduled)
+            list(APPEND spill_flags -fno-schedule-insns2)
+        endif()
+        foreach(spill_case o32 mips32r2 console x32)
+            set(spill_cpus vr4300 r3000)
+            set(spill_extra "")
+            if(spill_case STREQUAL mips32r2)
+                set(spill_cpus mips32r2)
+            elseif(spill_case STREQUAL console)
+                set(spill_cpus vr4300)
+                set(spill_extra -mprofile=n64)
+            elseif(spill_case STREQUAL x32)
+                set(spill_cpus mips32r2)
+                set(spill_extra -mabi=x32)
+            endif()
+            add_test(NAME cross_mips_explicit_spills_${spill_case}_${spill_mode}
+                COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc>
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/explicit_spills.x
+                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/explicit-spills-${spill_case}-${spill_mode}
+                    -DEXPECTED=P "-DMIPS_CPUS=${spill_cpus}"
+                    "-DCC_FLAGS=${spill_flags};${spill_extra}" -DQEMU_CPU=MIPS64R2-generic
+                    -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+            set_tests_properties(cross_mips_explicit_spills_${spill_case}_${spill_mode} PROPERTIES
+                LABELS "check.runtime;arch.mips;backend.native;feature.register_allocation;feature.calls;profile.${spill_case};endian.big;endian.little;opt.O2"
+                SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        endforeach()
+        foreach(spill_endian big little)
+            string(REPLACE ";" " " spill_spaced "${spill_flags}")
+            add_test(NAME cross_mips_explicit_spills_n64_${spill_endian}_${spill_mode}
+                COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc>
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/explicit_spills.x
+                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_n64_entry_start.s
+                    -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/explicit-spills-n64-${spill_endian}-${spill_mode}
+                    -DN64_ENDIAN=${spill_endian} "-DEXTRA_FLAGS=${spill_spaced}"
+                    -P "${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake")
+            set_tests_properties(cross_mips_explicit_spills_n64_${spill_endian}_${spill_mode} PROPERTIES
+                LABELS "check.runtime;arch.mips;backend.native;feature.register_allocation;feature.calls;isa.mips64;profile.n64;endian.${spill_endian};opt.O2"
+                SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        endforeach()
+    endforeach()
+    add_test(NAME cross_mips_explicit_spills_codegen
+        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+            -DPYTHON=${Python3_EXECUTABLE}
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/explicit_spills.x
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/explicit-spills-codegen
+            -P "${CMAKE_SOURCE_DIR}/test/target/mips/explicit_spills.cmake")
+    set_tests_properties(cross_mips_explicit_spills_codegen PROPERTIES
+        LABELS "check.compile;arch.mips;backend.native;feature.register_allocation;feature.scheduling;isa.vr4300;opt.O2")
     # Values without a register of their own bank in a register of the
     # other bank (-fspill-to-registers): their results against independent
     # constants on the host, AArch64, VR4300, R3000, and R4000 o32 in both

@@ -406,7 +406,8 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
             } else if (policy.implicit_spills) {
                 for (auto use : instruction.uses) if (auto reg = home_reg(use)) access.uses.push_back(*reg);
                 for (auto def : instruction.defs) if (auto reg = home_reg(def)) access.defs.push_back(*reg);
-            } else for (const auto& operand : instruction.operands) {
+            }
+            if (!is_phi(instruction)) for (const auto& operand : instruction.operands) {
                 const auto* stack = std::get_if<machine::StackSlotOperand>(&operand);
                 if (!stack || function.stack_slots[stack->slot.value].kind != machine::StackSlotKind::Spill) continue;
                 const auto reg = Register::virtual_register({stack->slot.value}, machine::i64);

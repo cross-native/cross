@@ -2176,6 +2176,10 @@ bool elide_unused_virtual_spill_slots(machine::Function& function) {
                 if (const auto* reg =
                         std::get_if<machine::RegisterOperand>(&operand)) {
                     mark(reg->value);
+                } else if (const auto* slot =
+                               std::get_if<machine::StackSlotOperand>(&operand)) {
+                    const auto owner = function.stack_slots[slot->slot.value].spill_for;
+                    if (owner) referenced[owner->value] = true;
                 }
             }
         }

@@ -6166,6 +6166,302 @@ private:
         return true;
     }
 
+    // Stores each value without a color after its definitions and reloads
+    // it before its uses through short ranges in registers free both
+    // before and after the instruction, so later passes see the accesses.
+    // A short range never evicts a color or needs another save. Boundary
+    // placement, pairs, other-bank homes, and expansions with implicit
+    // operands keep their staging, as does an instruction without enough
+    // free registers.
+    bool materialize_scalar_spills(machine::Function& function,
+                                   bool scratch_temporaries = true) const {
+        if (!options_.register_allocation || naked_ ||
+            has_hazard_forms(function)) {
+            return false;
+        }
+        const auto count = function.virtual_registers.size();
+        std::vector<std::optional<machine::StackSlotId>> homes(count);
+        for (const auto& slot : function.stack_slots) {
+            if (!slot.elided && slot.spill_for) {
+                homes[slot.spill_for->value] = slot.id;
+            }
+        }
+        const auto spilled = [&](machine::Register reg) {
+            return reg.kind == machine::RegisterKind::Virtual &&
+                reg.id < count &&
+                !function.virtual_register_assignments[reg.id] &&
+                homes[reg.id] && !machine::home_register(function, reg.id) &&
+                !formed_value(function, reg);
+        };
+        bool needed = false;
+        for (const auto& block : function.blocks) {
+            for (const auto& instruction : block.instructions) {
+                for (const auto* list : {&instruction.uses, &instruction.defs}) {
+                    for (auto reg : *list) needed |= spilled(reg);
+                }
+            }
+        }
+        if (!needed) return false;
+        std::optional<machine::Function> original;
+        if (scratch_temporaries && scratch_channels_ != 0) {
+            original = function;
+            select_scratch_clobbers(function, true);
+            select_scratch_clobbers(function, false);
+        }
+        auto file = register_file(function);
+        // t0-t3 are physical registers 8-11.
+        const auto emitter_scratch = [](std::uint32_t unit) {
+            return unit >= 8 && unit <= 11;
+        };
+        auto& integer_order = file.classes[0].order;
+        for (unsigned i = 0; i < 4; ++i) {
+            const native::RegisterCandidate color{
+                static_cast<std::uint16_t>(8U + i)};
+            if (scratch_temporaries && (scratch_channels_ & (1U << i)) != 0 &&
+                std::find(integer_order.begin(), integer_order.end(), color) ==
+                    integer_order.end()) {
+                integer_order.push_back(color);
+            }
+        }
+        auto own = native::call_preservation(
+            file, subtarget_.target(), *abi_model(function.abi),
+            pic_ != PicModel::None, physical_register_id);
+        const auto& entity = hir_.function(function.source);
+        unpreserve_planned(entity, file, function, own,
+                           hir_.address_bits == 32);
+        // A function whose callers read its exact clobbers may write only
+        // the registers it already writes, and the scratches.
+        const bool exact =
+            private_clobbers(entity) && called_.contains(entity.id.value);
+        const auto written = exact ? clobbered_registers(function, true)
+                                   : std::unordered_set<std::uint32_t>{};
+        const auto& saved = function.callee_saved_registers;
+        for (auto& cls : file.classes) {
+            std::erase_if(cls.order, [&](auto color) {
+                const auto unit = color.first;
+                const bool preserved = own.preserved_bits[unit] != 0;
+                return !file.available(color) ||
+                    (preserved &&
+                     std::find(saved.begin(), saved.end(),
+                               save_register_identity({unit})) == saved.end()) ||
+                    (exact && !preserved && !written.contains(unit) &&
+                     !emitter_scratch(unit));
+            });
+        }
+        const auto live = native::virtual_liveness(function, phi_instruction);
+        const auto physical = native::unit_liveness(
+            function, file.units.size(), phi_instruction);
+        const auto occupy = [&](native::DenseSet& set, machine::Register reg) {
+            std::optional<machine::PhysicalRegisterId> unit;
+            if (reg.kind == machine::RegisterKind::Physical) {
+                unit = machine::PhysicalRegisterId{reg.id};
+            } else {
+                unit = machine::storage_register(function, reg.id);
+            }
+            if (!unit) return;
+            set.insert(unit->value);
+            if (unit->value >= fpr_physical_base && paired_fprs(subtarget_)) {
+                set.insert(unit->value | 1U);
+            }
+        };
+        const auto fresh = [&](machine::Register old, std::uint16_t color) {
+            const auto id =
+                static_cast<std::uint32_t>(function.virtual_registers.size());
+            function.virtual_registers.push_back(old.mode);
+            function.virtual_register_classes.push_back(
+                function.virtual_register_classes[old.id]);
+            function.virtual_register_assignments.push_back(
+                machine::PhysicalRegisterId{color});
+            function.rematerialized_immediates.push_back(std::nullopt);
+            return machine::Register::virtual_register({id}, old.mode);
+        };
+        const auto replace = [](machine::Instruction& instruction,
+                                machine::Register old, machine::Register reg,
+                                bool definition) {
+            auto& list = definition ? instruction.defs : instruction.uses;
+            std::replace(list.begin(), list.end(), old, reg);
+            for (auto& operand : instruction.operands) {
+                auto* value = std::get_if<machine::RegisterOperand>(&operand);
+                if (value && value->value == old) value->value = reg;
+            }
+        };
+        // Integer homes are whole words or doublewords, whatever the
+        // value's width.
+        const auto access = [&](machine::Register old, machine::Register reg,
+                                bool load, const machine::Instruction& near) {
+            const bool floating = function.virtual_register_classes[old.id] ==
+                machine::VirtualRegisterClass::Floating;
+            const machine::IntegerMode mode{static_cast<std::uint16_t>(
+                floating ? old.mode.bits : old.mode.bits > 32 ? 64 : 32)};
+            const auto opcode = load
+                ? (floating ? Opcode::Fload : Opcode::LoadSigned)
+                : (floating ? Opcode::Fstore : Opcode::Store);
+            auto instruction = target_instruction(opcode, near.location);
+            instruction.inline_site = near.inline_site;
+            instruction.operands.push_back(stack_operand(*homes[old.id], mode));
+            if (load) {
+                instruction.defs.push_back(reg);
+            } else {
+                instruction.uses.push_back(reg);
+                instruction.operands.push_back(machine::RegisterOperand{reg});
+            }
+            instruction.may_load = load;
+            instruction.may_store = !load;
+            instruction.has_side_effects = !load;
+            return instruction;
+        };
+        const auto virtual_id =
+            [](machine::Register reg) -> std::optional<std::size_t> {
+            if (reg.kind == machine::RegisterKind::Virtual) return reg.id;
+            return std::nullopt;
+        };
+        const auto physical_id =
+            [](machine::Register reg) -> std::optional<std::size_t> {
+            if (reg.kind == machine::RegisterKind::Physical) return reg.id;
+            return std::nullopt;
+        };
+        bool changed = false;
+        for (std::size_t b = 0; b < function.blocks.size(); ++b) {
+            auto& block = function.blocks[b];
+            // The registers live before or after each instruction.
+            std::vector<native::DenseSet> occupied(
+                block.instructions.size(), native::DenseSet(file.units.size()));
+            native::walk_liveness(
+                block, live.blocks[b], virtual_id, phi_instruction,
+                [&](std::size_t i, const auto& before, const auto& after) {
+                    for (const auto* set : {&before, &after}) {
+                        set->each([&](std::size_t id) {
+                            occupy(occupied[i],
+                                   machine::Register::virtual_register(
+                                       {static_cast<std::uint32_t>(id)},
+                                       function.virtual_registers[id]));
+                        });
+                    }
+                });
+            native::walk_liveness(
+                block, physical.blocks[b], physical_id, phi_instruction,
+                [&](std::size_t i, const auto& before, const auto& after) {
+                    for (const auto* set : {&before, &after}) {
+                        set->each([&](std::size_t id) {
+                            occupied[i].insert(id);
+                        });
+                    }
+                });
+            std::vector<machine::Instruction> code;
+            for (std::size_t i = 0; i < block.instructions.size(); ++i) {
+                auto instruction = block.instructions[i];
+                bool ordinary = keeps_low_scratches(function, instruction) &&
+                    !phi_instruction(instruction);
+                for (const auto* list : {&instruction.uses, &instruction.defs,
+                                         &instruction.clobbers}) {
+                    for (auto reg : *list) {
+                        occupy(occupied[i], reg);
+                        if (list == &instruction.clobbers) continue;
+                        if (reg.kind != machine::RegisterKind::Virtual) {
+                            ordinary = false;
+                            continue;
+                        }
+                        const auto kind =
+                            function.virtual_register_classes[reg.id];
+                        if ((kind == machine::VirtualRegisterClass::Floating &&
+                             occupies_fpr_pair(subtarget_, reg.mode.bits)) ||
+                            machine::home_register(function, reg.id) ||
+                            formed_value(function, reg)) {
+                            ordinary = false;
+                        }
+                    }
+                }
+                // A distinct free register for each spilled operand.
+                std::vector<std::pair<machine::Register, std::uint16_t>> reads;
+                std::vector<std::pair<machine::Register, std::uint16_t>> writes;
+                const auto choose = [&](const auto& list, auto& selected) {
+                    for (auto old : list) {
+                        if (!spilled(old) ||
+                            std::any_of(selected.begin(), selected.end(),
+                                        [&](auto entry) {
+                                            return entry.first == old;
+                                        })) {
+                            continue;
+                        }
+                        const auto cls = file.class_for(
+                            function.virtual_register_classes[old.id],
+                            old.mode.bits);
+                        if (!cls) return false;
+                        const auto& colors = file.classes[*cls].order;
+                        const auto color = std::find_if(
+                            colors.begin(), colors.end(), [&](auto candidate) {
+                                return !file.intersects(occupied[i], candidate) &&
+                                    std::none_of(
+                                        selected.begin(), selected.end(),
+                                        [&](auto entry) {
+                                            return entry.second == candidate.first;
+                                        });
+                            });
+                        if (color == colors.end()) return false;
+                        selected.emplace_back(old, color->first);
+                    }
+                    return true;
+                };
+                ordinary = ordinary && choose(instruction.uses, reads) &&
+                    choose(instruction.defs, writes);
+                // Inputs and outputs may share a short range's register only
+                // when selection permits the instruction to overwrite it.
+                if (ordinary) {
+                    const auto constraints =
+                        allocation_constraints(function, instruction);
+                    for (const auto& [def, use] : constraints.distinct) {
+                        for (const auto& output : writes) {
+                            if (output.first != def) continue;
+                            for (const auto& input : reads) {
+                                if (input.first == use &&
+                                    input.second == output.second) {
+                                    ordinary = false;
+                                }
+                            }
+                        }
+                    }
+                }
+                if (!ordinary || (reads.empty() && writes.empty())) {
+                    code.push_back(std::move(instruction));
+                    continue;
+                }
+                for (const auto& [old, color] : reads) {
+                    const auto reg = fresh(old, color);
+                    code.push_back(access(old, reg, true, instruction));
+                    replace(instruction, old, reg, false);
+                }
+                std::vector<machine::Instruction> stores;
+                for (const auto& [old, color] : writes) {
+                    const auto reg = fresh(old, color);
+                    stores.push_back(access(old, reg, false, instruction));
+                    replace(instruction, old, reg, true);
+                }
+                code.push_back(std::move(instruction));
+                code.insert(code.end(), std::make_move_iterator(stores.begin()),
+                            std::make_move_iterator(stores.end()));
+                changed = true;
+            }
+            block.instructions = std::move(code);
+        }
+        // A range in an emitter scratch must never move past staging that
+        // writes it without a Machine IR operand (including PHI edge copies).
+        if (changed && original && !scratch_values_colored(function, true)) {
+            function = std::move(*original);
+            return materialize_scalar_spills(function, false);
+        }
+        return changed;
+    }
+
+    // Whether the scratch retry may keep its colors: no integer value
+    // stays without a color once spills are materialized.
+    bool scratch_values_after_spills(const machine::Function& function,
+                                     bool results) const {
+        if (scratch_values_colored(function, results)) return true;
+        auto trial = function;
+        return materialize_scalar_spills(trial) &&
+            scratch_values_colored(trial, results);
+    }
+
     bool allocate_with_scratch_colors(machine::Function& function) {
         if (!scratch_colors_eligible(function)) {
             return allocate_registers(function);
@@ -6183,13 +6479,13 @@ private:
             const auto changed = allocate_registers(function, &prepared);
             scratch_colors_ = false;
             low_scratch_colors_ = false;
-            if (scratch_values_colored(function, true)) return changed;
+            if (scratch_values_after_spills(function, true)) return changed;
             function = std::move(scratched);
         }
         scratch_colors_ = true;
         auto changed = allocate_registers(function, &prepared);
         scratch_colors_ = false;
-        if (!scratch_values_colored(function, false)) {
+        if (!scratch_values_after_spills(function, false)) {
             function = std::move(unchanged);
             return allocate_registers(function, &prepared);
         }
@@ -16786,9 +17082,11 @@ private:
             {{LoweringPass::MaterializeSlotOperands}, Stage::RegisterAllocation,
              "materialize-slot-operands"},
             [this](machine::Function& function) {
-                const bool changed = materialize_slot_operands(function);
-                if (changed) verify_registers(function);
-                return changed;
+                const bool spills = materialize_scalar_spills(function);
+                const bool formed = materialize_slot_operands(function);
+                if (spills) color_home_slots(function);
+                if (spills || formed) verify_registers(function);
+                return spills || formed;
             });
         passes.add(
             {{LoweringPass::EliminateIdentityCopies},
@@ -17382,6 +17680,20 @@ private:
                         }
                     }
                 } else append(instruction.uses, access.uses);
+                for (const auto& operand : instruction.operands) {
+                    const auto* slot = std::get_if<machine::StackSlotOperand>(&operand);
+                    if (!slot || function.stack_slots[slot->slot.value].kind !=
+                                     machine::StackSlotKind::Spill) {
+                        continue;
+                    }
+                    const auto owner = function.stack_slots[slot->slot.value].spill_for;
+                    if (owner && !homes[owner->value]) continue;
+                    const auto reg = machine::Register::virtual_register(
+                        {slot->slot.value}, machine::i64);
+                    used[reg.id] = true;
+                    if (instruction.may_load) access.uses.push_back(reg);
+                    if (instruction.may_store) access.defs.push_back(reg);
+                }
                 block.instructions.push_back(std::move(access));
             }
             memory.blocks.push_back(std::move(block));
@@ -29689,7 +30001,7 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
             const auto target = value.defs.front();
             const auto destination = output_gpr(function, target, "t0");
             load_integer_memory(destination, memory(offset),
-                                target.mode.bits,
+                                slot.mode.bits,
                                 opcode == Opcode::LoadSigned);
             commit_gpr(function, target, destination, value.location);
         } else if (opcode == Opcode::Fload) {

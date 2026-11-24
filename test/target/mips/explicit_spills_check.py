@@ -1,0 +1,42 @@
+# Copyright (C) 2026 Cross contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+import re
+import sys
+from pathlib import Path
+
+prefix = sys.argv[1]
+
+
+def body(mode):
+    assembly = Path(prefix + '.' + mode + '.s').read_text()
+    return assembly.split('\nscalar_colors:\n', 1)[1].split('.size scalar_colors,', 1)[0]
+
+
+def reload_gaps(assembly):
+    instructions = [line.strip() for line in assembly.splitlines() if line.startswith('\t')]
+    gaps = {}
+    for i, line in enumerate(instructions):
+        match = re.fullmatch(r'lw\s+(\$\w+),(\d+)\(\$sp\)', line)
+        if not match:
+            continue
+        reg, slot = match.groups()
+        for j in range(i + 1, len(instructions)):
+            if reg in re.findall(r'\$\w+', instructions[j]):
+                # Exclude an overwrite and include an actual reader.
+                opcode, operands = instructions[j].split(None, 1)
+                if reg in operands.split(',')[1:] or opcode == 'sw':
+                    gaps.setdefault(slot, []).append(j - i)
+                break
+    return gaps
+
+
+scheduled, original = body('scheduled'), body('original')
+assert re.search(r'\bsw\s+\$\w+,\d+\(\$sp\)', scheduled), 'no frame stores'
+assert '$t2' in scheduled and '$t3' in scheduled, 'spill discarded scratch colors'
+a, b = reload_gaps(scheduled), reload_gaps(original)
+assert any(max(gaps) > 1 and max(gaps) > max(b.get(slot, [0]))
+           for slot, gaps in a.items()), 'no frame reload moved away from its reader'
+mir = Path(prefix + '.scheduled.mir').read_text()
+assert re.search(r'\$\w+\) = mips.load.signed slot', mir), 'no colored integer reload'
+assert re.search(r'\$f\d+\) = mips.fload slot', mir), 'no colored floating reload'
+assert re.search(r'mips.fstore slot', mir), 'no explicit floating spill store'

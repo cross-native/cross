@@ -48,6 +48,7 @@ endfunction()
 # A frame reload into one of the scratches f0, f2, and f4, or a transfer
 # from a GPR other than $zero into one.
 set(frame_reload "\n\t(lwc1|ldc1)\t[$]f[024],[0-9]+[(][$]sp[)]")
+set(scalar_frame_reload "\n\tlwc1\t[$]f[0-9]+,[0-9]+[(][$]sp[)]")
 set(gpr_transfer "\n\tmtc1\t[$][a-y][a-z0-9]*,[$]f[024]\n")
 
 compile(o32 -mprofile=vr4300-o32)
@@ -81,7 +82,7 @@ endif()
 
 compile(o32-frame -mprofile=vr4300-o32 -fno-spill-to-registers)
 function_body(o32-frame scaled_rows body)
-if(NOT body MATCHES "${frame_reload}" OR body MATCHES "${gpr_transfer}")
+if(NOT body MATCHES "${scalar_frame_reload}" OR body MATCHES "${gpr_transfer}")
     message(FATAL_ERROR "-fno-spill-to-registers scaled_rows has no frame homes\n${body}")
 endif()
 
@@ -118,7 +119,7 @@ compile(r4000 -target mips-unknown-elf -mabi=o32 -march=r4000)
 compile(r3000 -mprofile=r3000-o32)
 foreach(cpu r4000 r3000)
     function_body(${cpu} scaled_rows body)
-    if(NOT body MATCHES "${frame_reload}" OR body MATCHES "${gpr_transfer}")
+    if(NOT body MATCHES "${scalar_frame_reload}" OR body MATCHES "${gpr_transfer}")
         message(FATAL_ERROR "${cpu} scaled_rows keeps its factors out of the frame\n${body}")
     endif()
 endforeach()
