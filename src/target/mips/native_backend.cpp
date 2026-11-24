@@ -561,6 +561,140 @@ bool condition_reaches_branch_late(const Subtarget& subtarget,
     return subtarget.latency(compare) > 1;
 }
 
+// A copy into the register that holds its source, or the definition of a
+// value that its reads form again, which emit nothing.
+bool emits_nothing(const machine::Function& function,
+                   const machine::Instruction& instruction) {
+    if (instruction.defs.size() == 1 &&
+        formed_value(function, instruction.defs.front())) {
+        return true;
+    }
+    const auto opcode = decode_opcode(instruction.opcode);
+    if ((instruction.kind != machine::InstructionKind::Copy &&
+         (instruction.kind != machine::InstructionKind::Target ||
+          (opcode != Opcode::Reinterpret && opcode != Opcode::Expect))) ||
+        instruction.defs.size() != 1 || instruction.uses.size() != 1) {
+        return false;
+    }
+    const auto color = [&](machine::Register value)
+        -> std::optional<machine::PhysicalRegisterId> {
+        if (value.kind != machine::RegisterKind::Virtual ||
+            value.id >= function.virtual_register_assignments.size() ||
+            function.virtual_register_classes[value.id] !=
+                machine::VirtualRegisterClass::Integer) {
+            return std::nullopt;
+        }
+        return function.virtual_register_assignments[value.id];
+    };
+    const auto target = color(instruction.defs.front());
+    return target && target == color(instruction.uses.front());
+}
+
+// The -mtune latency of a load's result, or zero for an instruction that
+// does not load one register.
+unsigned load_latency(const Subtarget& subtarget,
+                      const machine::Instruction& load) {
+    using I = Instruction;
+    const auto bits = load.defs.empty() ? 32U : load.defs.front().mode.bits;
+    const bool wide = bits == 64 && subtarget.has_feature(Feature::Mips3);
+    switch (decode_opcode(load.opcode)) {
+    case Opcode::LoadSigned:
+    case Opcode::PointerLoadSigned:
+    case Opcode::IndexedLoadSigned:
+    case Opcode::GlobalLoadSigned:
+        return subtarget.latency(bits <= 8 ? I::Lb : bits <= 16 ? I::Lh
+                                 : wide ? I::Ld : I::Lw);
+    case Opcode::LoadUnsigned:
+    case Opcode::PointerLoadUnsigned:
+    case Opcode::IndexedLoadUnsigned:
+    case Opcode::GlobalLoadUnsigned:
+        return subtarget.latency(bits <= 8 ? I::Lbu : bits <= 16 ? I::Lhu
+                                 : wide ? I::Ld : I::Lw);
+    case Opcode::Fload:
+    case Opcode::FpointerLoad:
+    case Opcode::FindexedLoad:
+    case Opcode::FglobalLoad:
+        return subtarget.latency(bits <= 32 ||
+                                         !subtarget.has_feature(Feature::Mips2)
+                                     ? I::Lwc1 : I::Ldc1);
+    case Opcode::UnalignedLoadSigned:
+    case Opcode::UnalignedLoadUnsigned:
+        return subtarget.latency(wide ? I::Ldl : I::Lwl);
+    default: return 0;
+    }
+}
+
+// The instructions that a load's latency needs between it and a reader of
+// its result: one less than its -mtune latency, and at least one on a CPU
+// that does not interlock loads, where the emitter pads a NOP instead.
+unsigned load_gap(const Subtarget& subtarget, const machine::Instruction& load) {
+    const auto latency = load_latency(subtarget, load);
+    if (latency == 0 || load.may_store || load.defs.size() != 1) return 0;
+    return std::max(latency, subtarget.has_feature(Feature::LoadInterlocks)
+                                 ? 1U : 2U) - 1U;
+}
+
+// A conditional branch that ends `code` and reads the result of a load of
+// one register in it: the load's index, and how many instructions that
+// emit code stand between them beyond those that the load's latency needs
+// (load_gap; negative while the branch waits). The delay-slot scan keeps
+// them all where none is spare, and the planner after allocation counts
+// them so (plan_allocated_region). The branch's operands have colors: the
+// emitter stages others right before it.
+struct BranchLoadGap {
+    std::size_t load{};
+    int spare{};
+};
+
+std::optional<BranchLoadGap> branch_load_gap(
+    const Subtarget& subtarget, const machine::Function& function,
+    const std::vector<machine::Instruction>& code) {
+    if (code.empty() ||
+        code.back().kind != machine::InstructionKind::ConditionalBranch) {
+        return std::nullopt;
+    }
+    const auto color = [&](machine::Register value)
+        -> std::optional<std::uint32_t> {
+        if (value.kind == machine::RegisterKind::Physical) return value.id;
+        if (value.id >= function.virtual_register_assignments.size() ||
+            !function.virtual_register_assignments[value.id]) {
+            return std::nullopt;
+        }
+        return function.virtual_register_assignments[value.id]->value;
+    };
+    std::vector<std::uint32_t> read;
+    for (const auto use : code.back().uses) {
+        const auto unit = color(use);
+        if (!unit) return std::nullopt;
+        if (*unit != 0) read.push_back(*unit);
+    }
+    int between = 0;
+    for (auto index = code.size() - 1; index-- > 0;) {
+        const auto& value = code[index];
+        if (value.kind != machine::InstructionKind::Target &&
+            value.kind != machine::InstructionKind::Copy) {
+            return std::nullopt;
+        }
+        const bool feeds = std::any_of(
+            value.defs.begin(), value.defs.end(), [&](machine::Register def) {
+                const auto unit = color(def);
+                return unit && std::find(read.begin(), read.end(), *unit) !=
+                    read.end();
+            });
+        if (feeds) {
+            const auto needed = value.may_load ? load_gap(subtarget, value) : 0U;
+            if (needed == 0 || !color(value.defs.front())) return std::nullopt;
+            return BranchLoadGap{index, between - static_cast<int>(needed)};
+        }
+        const auto opcode = decode_opcode(value.opcode);
+        if (!emits_nothing(function, value) && opcode != Opcode::LifetimeStart &&
+            opcode != Opcode::LifetimeEnd && opcode != Opcode::IntrinsicNoop) {
+            ++between;
+        }
+    }
+    return std::nullopt;
+}
+
 // The order that the memory accesses and the operations that may trap of a
 // scheduling region keep. Operations that may fault run in their original
 // order: one that may trap follows the previous one and every load since
@@ -12231,28 +12365,10 @@ private:
             return result;
         };
         const auto opcode = decode_opcode(instruction.opcode);
+        if (const auto latency = load_latency(subtarget_, instruction)) {
+            return latency;
+        }
         switch (opcode) {
-        case Opcode::LoadSigned:
-        case Opcode::PointerLoadSigned:
-        case Opcode::IndexedLoadSigned:
-        case Opcode::GlobalLoadSigned:
-            return sum({bits <= 8 ? I::Lb : bits <= 16 ? I::Lh
-                        : wide ? I::Ld : I::Lw});
-        case Opcode::LoadUnsigned:
-        case Opcode::PointerLoadUnsigned:
-        case Opcode::IndexedLoadUnsigned:
-        case Opcode::GlobalLoadUnsigned:
-            return sum({bits <= 8 ? I::Lbu : bits <= 16 ? I::Lhu
-                        : wide ? I::Ld : I::Lw});
-        case Opcode::Fload:
-        case Opcode::FpointerLoad:
-        case Opcode::FindexedLoad:
-        case Opcode::FglobalLoad:
-            return sum({single || !subtarget_.has_feature(Feature::Mips2)
-                            ? I::Lwc1 : I::Ldc1});
-        case Opcode::UnalignedLoadSigned:
-        case Opcode::UnalignedLoadUnsigned:
-            return sum({wide ? I::Ldl : I::Lwl});
         case Opcode::Sdiv:
         case Opcode::Srem:
         case Opcode::Udiv:
@@ -14609,35 +14725,6 @@ private:
         }
     }
 
-    // A copy into the register that holds its source, or the definition of
-    // a value that its reads form again, which emit nothing.
-    static bool emits_nothing(const machine::Function& function,
-                              const machine::Instruction& instruction) {
-        if (instruction.defs.size() == 1 &&
-            formed_value(function, instruction.defs.front())) {
-            return true;
-        }
-        const auto opcode = decode_opcode(instruction.opcode);
-        if ((instruction.kind != machine::InstructionKind::Copy &&
-             (instruction.kind != machine::InstructionKind::Target ||
-              (opcode != Opcode::Reinterpret && opcode != Opcode::Expect))) ||
-            instruction.defs.size() != 1 || instruction.uses.size() != 1) {
-            return false;
-        }
-        const auto color = [&](machine::Register value)
-            -> std::optional<machine::PhysicalRegisterId> {
-            if (value.kind != machine::RegisterKind::Virtual ||
-                value.id >= function.virtual_register_assignments.size() ||
-                function.virtual_register_classes[value.id] !=
-                    machine::VirtualRegisterClass::Integer) {
-                return std::nullopt;
-            }
-            return function.virtual_register_assignments[value.id];
-        };
-        const auto target = color(instruction.defs.front());
-        return target && target == color(instruction.uses.front());
-    }
-
     // An integer operation that the emitter moves to a delay slot as one
     // instruction when its registers have colors: a register copy or a
     // simple arithmetic, logical, shift, or address operation.
@@ -15419,6 +15506,27 @@ private:
                  readers[node].back() != count);
             blocks[node] = value.may_store || traps;
         }
+        // At a speed goal, the instructions that a load whose result the
+        // conditional branch reads needs before it stay out of the delay
+        // slot (branch_load_gap): `needs[node]` counts them for a load.
+        std::vector<unsigned> needs(count);
+        if (slots != 0 && !compare_slot &&
+            options_.optimize_for == OptimizationGoal::Speed &&
+            code[end].kind == machine::InstructionKind::ConditionalBranch &&
+            std::all_of(code[end].uses.begin(), code[end].uses.end(),
+                        [&](machine::Register use) {
+                            return use.kind ==
+                                    machine::RegisterKind::Physical ||
+                                (use.id < function
+                                              .virtual_register_assignments
+                                              .size() &&
+                                 function.virtual_register_assignments
+                                     [use.id]);
+                        })) {
+            for (const auto node : producers[count]) {
+                if (at(node).may_load) needs[node] = load_gap(subtarget_, at(node));
+            }
+        }
         const bool hilo_window =
             !subtarget_.has_feature(Feature::HiloInterlocks) &&
             !release6(subtarget_);
@@ -15453,11 +15561,27 @@ private:
             std::vector<bool> leaves(count);
             unsigned left = slots;
             bool loaded = false;
+            // The position after the last load that the branch's gap
+            // concerns, and the instructions after it that are spare.
+            auto kept_from = count;
+            int spare = 0;
+            for (auto index = count; index-- > 0;) {
+                if (needs[order[index]] == 0) continue;
+                kept_from = index + 1;
+                for (auto after = kept_from; after < count; ++after) {
+                    if (!silent[order[after]]) ++spare;
+                }
+                spare -= static_cast<int>(needs[order[index]]);
+                break;
+            }
             for (auto index = count; index-- > 0 && left != 0;) {
                 const auto node = order[index];
-                if (movable[node] && !(loaded && at(node).may_store)) {
+                const bool kept = index >= kept_from && spare < 1;
+                if (movable[node] && !kept &&
+                    !(loaded && at(node).may_store)) {
                     leaves[node] = true;
                     --left;
+                    if (index >= kept_from) --spare;
                 } else {
                     loaded = loaded || at(node).may_load;
                 }
@@ -26727,18 +26851,27 @@ private:
             sequence.push_back(&block.instructions[index]);
         }
         // The compare slot, which only its block fills, takes the last
-        // instruction that may move first.
+        // instruction that may move first. At a speed goal, a branch that
+        // reads a load's result keeps between them the instructions that
+        // the load's latency needs (branch_load_gap).
         std::optional<std::size_t> reserved;
+        auto kept_from = sequence.size();
         if (compare_slot_branch(function, terminator)) {
             if (const auto compare = scan_delay_candidates(
                     function, sequence, sequence.size(), terminator,
                     block.id)) {
                 reserved = compare->first;
             }
+        } else if (options_.optimize_for == OptimizationGoal::Speed) {
+            if (const auto gap = branch_load_gap(subtarget_, function,
+                                                 block.instructions);
+                gap && gap->spare < 1) {
+                kept_from = gap->load + 1;
+            }
         }
         const auto found = scan_delay_candidates(
             function, sequence, sequence.size(), terminator, block.id,
-            reserved);
+            reserved, kept_from);
         if (!found) return std::nullopt;
         return DelayPlan{found->first, terminator_index, found->second};
     }
@@ -26746,13 +26879,15 @@ private:
     // The last of `sequence[0, limit)` that can move past the rest of
     // `sequence` into the delay slot of `terminator`, which ends `block`,
     // with the displacement a moved load adds; `reserved` goes elsewhere,
-    // and a candidate passes it as the rest.
+    // those from `kept_from` on stay, and a candidate passes them as the
+    // rest.
     std::optional<std::pair<std::size_t, std::int64_t>> scan_delay_candidates(
         const machine::Function& function,
         const std::vector<const machine::Instruction*>& sequence,
         std::size_t limit, const machine::Instruction& terminator,
         machine::BlockId block,
-        std::optional<std::size_t> reserved = std::nullopt) const {
+        std::optional<std::size_t> reserved = std::nullopt,
+        std::size_t kept_from = std::numeric_limits<std::size_t>::max()) const {
         // Instructions the scan cannot move a candidate across. Loads pass
         // loads.
         const auto barrier = [](const machine::Instruction& value) {
@@ -26826,7 +26961,7 @@ private:
                 break;
             }
             // A load keeps its order with a comparison that may trap.
-            if (candidate_index == reserved ||
+            if (candidate_index == reserved || candidate_index >= kept_from ||
                 !can_fill_delay_slot(function, candidate, terminator,
                                      block) ||
                 (candidate.may_load && trapping_branch(terminator))) {

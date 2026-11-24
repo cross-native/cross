@@ -1414,20 +1414,20 @@ if(NOT fallthrough_delay MATCHES
         "enabled:\n${fallthrough_delay}\nwithout:\n${fallthrough_delay_empty}")
 endif()
 # A search bounded by its static array's extent is peeled: seven tests with
-# the index in their slots. The draw's test loads the first word in its
-# slot, from a static object only, and on load-interlocked CPUs only; the
-# rotated bit scan tests bit zero with ANDI and fills its own branch-likely
-# slot with its first operation.
+# the index between each test's load and its branch. The draw's test loads
+# the first word in its slot, from a static object only, and on
+# load-interlocked CPUs only; the rotated bit scan tests bit zero with ANDI
+# and fills its own branch-likely slot with its first operation.
 function_body("${OUTPUT}.enabled.s" mips_static_search static_search)
 function_body("${OUTPUT}.no_delay.s" mips_static_search static_search_empty)
 function_body("${OUTPUT}.no_extent_bounds.s" mips_static_search
               static_search_loop)
 function_body("${OUTPUT}.r3000.s" mips_static_search static_search_r3000)
 function_body("${OUTPUT}.enabled.s" mips_pointer_search pointer_search)
-string(REGEX MATCHALL "[\t ]bne[\t ][^\n]*\n[\t ]+li[\t ]+[$][a-z0-9]+,[0-6]\n"
+string(REGEX MATCHALL "[\t ]lw[\t ][^\n]*\n([^\t\n][^\n]*:\n)?[\t ]+li[\t ]+[$][a-z0-9]+,[0-6]\n[\t ]+bnel?[\t ]"
        peeled_tests "${static_search}")
 list(LENGTH peeled_tests peeled_test_count)
-string(REGEX MATCHALL "[\t ]bne[\t ][^\n]*\n[\t ]+li[\t ]+[$][a-z0-9]+,[0-6]\n"
+string(REGEX MATCHALL "[\t ]lw[\t ][^\n]*\n([^\t\n][^\n]*:\n)?[\t ]+li[\t ]+[$][a-z0-9]+,[0-6]\n[\t ]+bnel?[\t ]"
        looped_tests "${static_search_loop}")
 list(LENGTH looped_tests looped_test_count)
 if(NOT peeled_test_count EQUAL 7 OR NOT looped_test_count EQUAL 0 OR

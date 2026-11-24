@@ -551,7 +551,9 @@ write, and consecutive floating multiplies under `-mfix4300`. From `-O2`
 (`-fschedule-insns2`), the instructions of each block are also reordered
 after register allocation, by the `-mtune` costs, to separate results from
 their readers (with `-frename-registers`, after a load whose register an
-earlier instruction reads moves to a free one), a branch on a floating
+earlier instruction reads moves to a free one), at speed goals a branch that
+reads a loaded value keeps out of its delay slot the instructions that the
+load's latency needs between them, a branch on a floating
 comparison runs an instruction of its
 block between the comparison and the branch, and a return with its own
 epilogue reloads `$ra` ahead of its block's last instruction when that

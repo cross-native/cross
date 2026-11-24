@@ -89,8 +89,9 @@ compile(mips-no-peel -O2 -fno-peel-loops ${mips})
 expect(mips-no-peel "${mips_branch}" TRUE)
 
 # The search over table[8] makes at most eight passes: seven reads and
-# tests, since the last pass leaves without testing, and no backward branch.
-# Without the bound it stays a loop.
+# tests, since the last pass leaves without testing, and no backward branch
+# (on MIPS the last test may branch on equality, with the last pass's
+# result in its branch-likely slot). Without the bound it stays a loop.
 set(function searched)
 set(mips_read "\tlw\t")
 foreach(mode O2 O3)
@@ -100,8 +101,8 @@ foreach(mode O2 O3)
     expect(x86-search-${mode} "\tje\t" FALSE)
     compile(mips-search-${mode} -${mode} ${mips})
     expect_count(mips-search-${mode} "${mips_read}" 7)
-    expect_count(mips-search-${mode} "\tbne\t" 7)
-    expect(mips-search-${mode} "\tbeql?\t" FALSE)
+    expect_count(mips-search-${mode} "\tb(ne|eq)l?\t" 7)
+    expect(mips-search-${mode} "\tbeq\t" FALSE)
 endforeach()
 foreach(target x86 mips)
     compile(${target}-search-no-bound -O2 -fno-loop-bounds-from-extents
