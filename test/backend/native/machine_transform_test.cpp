@@ -82,6 +82,131 @@ bool copy_propagation_test() {
     return ok;
 }
 
+bool spill_forwarding_test() {
+    const machine::StackSlotOperand home{{0}, 0, machine::i64};
+    const auto store = [&](machine::Register source) {
+        auto instruction = target(20, {}, {source});
+        instruction.operands.insert(instruction.operands.begin(), home);
+        instruction.may_store = instruction.has_side_effects = true;
+        return instruction;
+    };
+    const auto load = [&](machine::Register destination) {
+        auto instruction = target(21, {destination}, {});
+        instruction.operands = {home};
+        instruction.may_load = true;
+        return instruction;
+    };
+    native::SpillForwardingPolicy policy;
+    policy.access = [](const auto& instruction) -> std::optional<native::SpillAccess> {
+        if (instruction.opcode != machine::TargetOpcodeId{20} &&
+            instruction.opcode != machine::TargetOpcodeId{21}) return std::nullopt;
+        const bool read = instruction.may_load;
+        return native::SpillAccess{
+            std::get<machine::StackSlotOperand>(instruction.operands.front()),
+            (read ? instruction.defs : instruction.uses).front(), read};
+    };
+    policy.invalidates = [](const auto& instruction, const auto& stored) {
+        for (const auto* writes : {&instruction.defs, &instruction.clobbers})
+            for (const auto reg : *writes)
+                if (reg.id == stored.value.id) return true;
+        return instruction.may_store || instruction.kind == machine::InstructionKind::Call;
+    };
+    const auto diamond = [&] {
+        auto function = function_with_registers(5);
+        function.blocks.resize(4);
+        for (std::uint32_t i = 0; i < 4; ++i) function.blocks[i].id = {i};
+        function.blocks[0].successors = {{1}, {2}};
+        function.blocks[1].predecessors = function.blocks[2].predecessors = {{0}};
+        function.blocks[1].successors = function.blocks[2].successors = {{3}};
+        function.blocks[3].predecessors = {{1}, {2}};
+        function.blocks[0].instructions = {store(reg(0)), load(reg(1))};
+        function.blocks[3].instructions = {load(reg(2))};
+        return function;
+    };
+    bool ok = true;
+    auto function = diamond();
+    ok &= expect(native::forward_spill_loads(function, policy) &&
+                 function.blocks[0].instructions[1].kind == machine::InstructionKind::Copy &&
+                 function.blocks[3].instructions[0].uses == std::vector{reg(0)} &&
+                 !function.blocks[3].instructions[0].may_load,
+                 "a stored value should forward within a block and through both branch arms");
+    for (const auto& kill : {target(22, {reg(0)}, {}), store(reg(3))}) {
+        function = diamond();
+        function.blocks[1].instructions = {kill};
+        (void)native::forward_spill_loads(function, policy);
+        ok &= expect(function.blocks[3].instructions[0].may_load,
+                     "a register or home write on either incoming path must stop forwarding");
+    }
+    function = diamond();
+    function.blocks[1].instructions = {store(reg(0))};
+    function.blocks[2].instructions = {store(reg(3))};
+    (void)native::forward_spill_loads(function, policy);
+    ok &= expect(function.blocks[3].instructions[0].may_load,
+                 "different stored registers at a join must not forward");
+    function = diamond();
+    auto& narrow = std::get<machine::StackSlotOperand>(
+        function.blocks[3].instructions[0].operands[0]);
+    narrow.mode = machine::i32;
+    (void)native::forward_spill_loads(function, policy);
+    ok &= expect(function.blocks[3].instructions[0].may_load,
+                 "a different access width must keep its reload");
+    function = diamond();
+    function.virtual_register_classes[2] = machine::VirtualRegisterClass::Floating;
+    (void)native::forward_spill_loads(function, policy);
+    ok &= expect(function.blocks[3].instructions[0].may_load,
+                 "forwarding must preserve the register bank");
+    // Discover the latch only after the header's provisional facts, then
+    // iterate until a back-edge clobber has reached the header.
+    function = diamond();
+    function.blocks[0].successors = {{1}};
+    function.blocks[1].predecessors = {{0}, {2}};
+    function.blocks[1].successors = {{2}, {3}};
+    function.blocks[2].predecessors = {{1}};
+    function.blocks[2].successors = {{1}};
+    function.blocks[3].predecessors = {{1}};
+    function.blocks[1].instructions = {load(reg(2))};
+    function.blocks[3].instructions.clear();
+    auto loop = function;
+    (void)native::forward_spill_loads(loop, policy);
+    ok &= expect(loop.blocks[1].instructions[0].kind == machine::InstructionKind::Copy,
+                 "a loop that preserves the stored register may forward");
+    function.blocks[2].instructions = {target(22, {reg(0)}, {})};
+    (void)native::forward_spill_loads(function, policy);
+    ok &= expect(function.blocks[1].instructions[0].may_load,
+                 "a back-edge register write must invalidate provisional facts");
+    policy.implicit_reload = [&](const auto&, auto use, const auto& stored) {
+        return use == reg(4) && stored.home == home;
+    };
+    function = diamond();
+    function.blocks[3].instructions = {target(23, {reg(3)}, {reg(4), reg(4)})};
+    (void)native::forward_spill_loads(function, policy);
+    const auto& forwarded = function.blocks[3].instructions[0];
+    ok &= expect(forwarded.uses == std::vector{reg(0), reg(0)} &&
+                 std::get<machine::RegisterOperand>(forwarded.operands[1]).value == reg(0),
+                 "implicit reload forwarding must rewrite every register occurrence");
+    policy.touches = [](const auto& instruction, auto value) {
+        for (const auto* list : {&instruction.uses, &instruction.defs, &instruction.clobbers})
+            for (auto other : *list) if (other.id == value.id) return true;
+        return false;
+    };
+    function = function_with_registers(5);
+    function.blocks[0].instructions = {
+        store(reg(0)), target(22, {reg(0)}, {}), load(reg(2))};
+    ok &= expect(native::forward_spill_loads(function, policy) &&
+                 function.blocks[0].instructions[1].kind == machine::InstructionKind::Copy &&
+                 function.blocks[0].instructions[1].uses == std::vector{reg(0)} &&
+                 function.blocks[0].instructions[2].defs == std::vector{reg(0)},
+                 "an untouched reload destination can carry the value before a source overwrite");
+    function = function_with_registers(5);
+    function.blocks[0].instructions = {
+        store(reg(0)), target(22, {reg(3)}, {reg(2)}),
+        target(22, {reg(0)}, {}), load(reg(2))};
+    ok &= expect(!native::forward_spill_loads(function, policy) &&
+                 function.blocks[0].instructions.back().may_load,
+                 "a reload must not overwrite an earlier read of its destination");
+    return ok;
+}
+
 bool expression_elimination_test() {
     auto function = function_with_registers(5);
     auto source = target(10, {reg(0)}, {});
@@ -655,6 +780,7 @@ bool tail_return_test() {
 int main() {
     bool ok = true;
     ok &= copy_propagation_test();
+    ok &= spill_forwarding_test();
     ok &= expression_elimination_test();
     ok &= load_elimination_test();
     ok &= dead_definition_test();

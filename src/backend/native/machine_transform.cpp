@@ -15,6 +15,153 @@
 #include <vector>
 
 namespace cross::native {
+
+bool forward_spill_loads(machine::Function& function,
+                        const SpillForwardingPolicy& policy) {
+    bool has_store = false;
+    for (const auto& block : function.blocks) {
+        for (const auto& instruction : block.instructions) {
+            const auto access = policy.access(instruction);
+            has_store |= access && !access->load;
+        }
+    }
+    if (!has_store) return false;
+    bool changed = false;
+    // Keep a stored value in the reload's destination before the source is
+    // overwritten, if that destination is untouched throughout the gap.
+    if (policy.touches) {
+        for (auto& block : function.blocks) {
+            auto& code = block.instructions;
+            for (std::size_t i = 0; i < code.size(); ++i) {
+                const auto load = policy.access(code[i]);
+                if (!load || !load->load) continue;
+                for (std::size_t j = i; j-- > 0;) {
+                    const auto store = policy.access(code[j]);
+                    if (store && !store->load && store->home == load->home &&
+                        store->value.mode == load->value.mode &&
+                        function.virtual_register_classes[store->value.id] ==
+                            function.virtual_register_classes[load->value.id]) {
+                        auto copy = code[i];
+                        copy.kind = machine::InstructionKind::Copy;
+                        copy.opcode = {};
+                        copy.operands.clear();
+                        copy.uses = {store->value};
+                        copy.may_load = false;
+                        code.erase(code.begin() + static_cast<std::ptrdiff_t>(i));
+                        code.insert(code.begin() + static_cast<std::ptrdiff_t>(j + 1),
+                                    std::move(copy));
+                        changed = true;
+                        break;
+                    }
+                    if (policy.touches(code[j], load->value) ||
+                        policy.invalidates(code[j], *load)) break;
+                }
+            }
+        }
+    }
+    struct Available {
+        machine::StackSlotOperand home;
+        machine::Register value;
+        bool operator==(const Available&) const = default;
+    };
+    using State = std::map<std::uint32_t, Available>;
+    std::vector<std::optional<State>> incoming(function.blocks.size());
+    std::vector<std::optional<State>> outgoing(function.blocks.size());
+    const auto advance = [&](State& state, const machine::Instruction& instruction) {
+        std::erase_if(state, [&](const auto& entry) {
+            return policy.invalidates(instruction,
+                SpillAccess{entry.second.home, entry.second.value, false});
+        });
+        if (const auto access = policy.access(instruction); access && !access->load) {
+            state.insert_or_assign(access->home.slot.value,
+                                   Available{access->home, access->value});
+        }
+    };
+    // An unvisited predecessor is lattice top. Entry is always empty,
+    // including on a back edge; unreachable components never supply facts.
+    bool progress = true;
+    while (progress) {
+        progress = false;
+        for (const auto& block : function.blocks) {
+            std::optional<State> state;
+            if (block.id == function.entry) state.emplace();
+            for (const auto predecessor : block.predecessors) {
+                const auto& before = outgoing[predecessor.value];
+                if (!before) continue;
+                if (!state) state = before;
+                else std::erase_if(*state, [&](const auto& entry) {
+                    const auto found = before->find(entry.first);
+                    return found == before->end() || found->second != entry.second;
+                });
+            }
+            if (!state) continue;
+            incoming[block.id.value] = state;
+            for (const auto& instruction : block.instructions) {
+                advance(*state, instruction);
+            }
+            auto& after = outgoing[block.id.value];
+            if (after != state) {
+                after = std::move(state);
+                progress = true;
+            }
+        }
+    }
+    for (auto& block : function.blocks) {
+        if (!incoming[block.id.value]) continue;
+        auto state = *incoming[block.id.value];
+        for (auto& instruction : block.instructions) {
+            const auto access = policy.access(instruction);
+            std::optional<machine::Register> source;
+            std::vector<std::pair<machine::Register, machine::Register>> replacements;
+            if (policy.implicit_reload) {
+                for (const auto use : instruction.uses) {
+                    if (use.kind != machine::RegisterKind::Virtual) continue;
+                    for (const auto& [slot, stored] : state) {
+                        if (use.mode == stored.value.mode &&
+                            function.virtual_register_classes[use.id] ==
+                                function.virtual_register_classes[stored.value.id] &&
+                            policy.implicit_reload(instruction, use,
+                                SpillAccess{stored.home, stored.value, false})) {
+                            replacements.emplace_back(use, stored.value);
+                            break;
+                        }
+                    }
+                }
+            }
+            if (access && access->load) {
+                const auto found = state.find(access->home.slot.value);
+                if (found != state.end() && found->second.home == access->home &&
+                    found->second.value.mode == access->value.mode &&
+                    function.virtual_register_classes[found->second.value.id] ==
+                        function.virtual_register_classes[access->value.id]) {
+                    source = found->second.value;
+                }
+            }
+            advance(state, instruction);
+            for (const auto& [old, replacement] : replacements) {
+                std::replace(instruction.uses.begin(), instruction.uses.end(), old,
+                             replacement);
+                for (auto& operand : instruction.operands) {
+                    if (auto* reg = std::get_if<machine::RegisterOperand>(&operand);
+                        reg && reg->value == old) reg->value = replacement;
+                }
+                changed = true;
+            }
+            if (!source) continue;
+            machine::Instruction copy;
+            copy.kind = machine::InstructionKind::Copy;
+            copy.location = instruction.location;
+            copy.inline_site = instruction.inline_site;
+            copy.debug_state = instruction.debug_state;
+            copy.defs = {access->value};
+            copy.uses = {*source};
+            instruction = std::move(copy);
+            changed = true;
+        }
+    }
+    return changed;
+}
+
 namespace {
 
 using ReplacementMap = std::unordered_map<std::uint32_t, machine::Register>;

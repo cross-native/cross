@@ -40,3 +40,24 @@ mir = Path(prefix + '.scheduled.mir').read_text()
 assert re.search(r'\$\w+\) = mips.load.signed slot', mir), 'no colored integer reload'
 assert re.search(r'\$f\d+\) = mips.fload slot', mir), 'no colored floating reload'
 assert re.search(r'mips.fstore slot', mir), 'no explicit floating spill store'
+sections = mir.split('# Machine IR after ')
+before = ''.join(s for s in sections if s.startswith('materialize-slot-operands'))
+after = ''.join(s for s in sections if s.startswith('forward-spill-loads'))
+assert after.count('mips.fload slot') < before.count('mips.fload slot'), 'no floating spill forwarded'
+assert after.count('mips.load.signed slot') <= before.count('mips.load.signed slot'), 'forwarding added integer reloads'
+assert after.count('mips.fstore slot') == before.count('mips.fstore slot'), 'forwarding changed stores'
+stores = {}
+block = None
+crossed_branch = False
+for line in after.splitlines():
+    if line.startswith('function '):
+        stores = {}
+    elif line.startswith('bb'):
+        block = line.split()[0]
+    match = re.search(r'mips.fstore slot\d+:i\d+, (%\d+):', line)
+    if match:
+        stores[match[1]] = block
+    for value in re.findall(r'(%\d+):', line):
+        if value in stores and stores[value] != block:
+            crossed_branch = True
+assert crossed_branch, 'no stored register forwarded across a branch'

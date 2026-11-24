@@ -133,6 +133,7 @@ enum class LoweringPass : std::uint16_t {
     MergeBranchTails,
     ScheduleAllocatedInstructions,
     MaterializeSlotOperands,
+    ForwardSpillLoads,
     CrossjumpAllocatedTails,
 };
 
@@ -6460,6 +6461,144 @@ private:
         auto trial = function;
         return materialize_scalar_spills(trial) &&
             scratch_values_colored(trial, results);
+    }
+
+    bool forward_scalar_spills(machine::Function& function) const {
+        if (!options_.register_allocation || naked_ ||
+            has_hazard_forms(function)) {
+            return false;
+        }
+        const auto storage = [&](machine::Register reg) {
+            return reg.kind == machine::RegisterKind::Physical
+                ? std::optional{machine::PhysicalRegisterId{reg.id}}
+                : machine::storage_register(function, reg.id);
+        };
+        const auto overlaps = [&](machine::Register a, machine::Register b) {
+            const auto left = storage(a), right = storage(b);
+            return left && right &&
+                (left == right ||
+                 (paired_fprs(subtarget_) && left->value >= fpr_physical_base &&
+                  right->value >= fpr_physical_base &&
+                  (left->value | 1U) == (right->value | 1U)));
+        };
+        const auto aliases = [&](machine::StackSlotId a, machine::StackSlotId b) {
+            const auto& left = function.stack_slots[a.value];
+            const auto& right = function.stack_slots[b.value];
+            return a == b ||
+                (left.frame_color && left.frame_color == right.frame_color);
+        };
+        std::vector<std::optional<machine::StackSlotId>> homes(
+            function.virtual_registers.size());
+        for (const auto& slot : function.stack_slots) {
+            if (!slot.elided && slot.spill_for) {
+                homes[slot.spill_for->value] = slot.id;
+            }
+        }
+        native::SpillForwardingPolicy policy;
+        policy.access = [&](const machine::Instruction& instruction)
+            -> std::optional<native::SpillAccess> {
+            if (instruction.kind != machine::InstructionKind::Target ||
+                instruction.has_side_effects != instruction.may_store ||
+                instruction.may_trap || instruction.patch ||
+                !instruction.clobbers.empty()) return std::nullopt;
+            const auto opcode = decode_opcode(instruction.opcode);
+            const bool load = opcode == Opcode::LoadSigned || opcode == Opcode::Fload;
+            if (!load && opcode != Opcode::Store && opcode != Opcode::Fstore)
+                return std::nullopt;
+            const auto& values = load ? instruction.defs : instruction.uses;
+            if (values.size() != 1 || instruction.operands.empty()) return std::nullopt;
+            const auto reg = values.front();
+            const auto* home = std::get_if<machine::StackSlotOperand>(
+                &instruction.operands.front());
+            if (!home || function.stack_slots[home->slot.value].kind !=
+                             machine::StackSlotKind::Spill ||
+                reg.kind != machine::RegisterKind::Virtual ||
+                !function.virtual_register_assignments[reg.id] ||
+                (function.virtual_register_classes[reg.id] ==
+                     machine::VirtualRegisterClass::Floating &&
+                 occupies_fpr_pair(subtarget_, reg.mode.bits))) return std::nullopt;
+            return native::SpillAccess{*home, reg, load};
+        };
+        policy.invalidates = [&](const machine::Instruction& instruction,
+                                 const native::SpillAccess& stored) {
+            // The remaining emitter expansions have hidden scratch writes.
+            if (!keeps_low_scratches(function, instruction)) return true;
+            for (const auto* list : {&instruction.uses, &instruction.defs}) {
+                for (const auto reg : *list) {
+                    if (!storage(reg)) return true;
+                }
+            }
+            for (const auto* list : {&instruction.defs, &instruction.clobbers}) {
+                for (const auto reg : *list) {
+                    if (overlaps(reg, stored.value)) return true;
+                }
+            }
+            if (instruction.may_store) {
+                for (const auto& operand : instruction.operands) {
+                    const auto* home =
+                        std::get_if<machine::StackSlotOperand>(&operand);
+                    if (home && aliases(home->slot, stored.home.slot)) return true;
+                }
+            }
+            return false;
+        };
+        policy.implicit_reload = [&](const machine::Instruction& instruction,
+                                     machine::Register use,
+                                     const native::SpillAccess& stored) {
+            if (use.kind != machine::RegisterKind::Virtual || storage(use) ||
+                !homes[use.id] || *homes[use.id] != stored.home.slot ||
+                stored.home.offset != 0 || phi_instruction(instruction) ||
+                (instruction.kind != machine::InstructionKind::Call &&
+                 !keeps_low_scratches(function, instruction))) return false;
+            const auto color = *storage(stored.value);
+            // Implicit scalar staging uses these reserved channels before
+            // it reads the operation's other operands.
+            if (color.value == 1 || (color.value >= 8 && color.value <= 11) ||
+                (color.value >= fpr_physical_base &&
+                 color.value < fpr_physical_base + 6)) return false;
+            if (instruction.kind == machine::InstructionKind::Call) {
+                const auto site =
+                    classify_call_site(hir_, subtarget_, options_, instruction);
+                if (!site || color.value == 25 || instruction.patch) return false;
+                const auto& layout = site->second.call;
+                if (!layout.implicit_register_values.empty()) return false;
+                for (const auto& argument : layout.arguments) {
+                    if (argument.indirect ||
+                        argument.value.transport != ValueTransport::Direct ||
+                        (argument.value.mode.kind != ScalarKind::Integer &&
+                         argument.value.mode.kind != ScalarKind::Floating) ||
+                        argument.pieces.size() != 1 || !argument.shadows.empty() ||
+                        argument.value.mode.bits > 32) return false;
+                    const auto& piece = argument.pieces.front();
+                    if (piece.location.kind == LocationKind::Register) {
+                        const auto unit = physical_register_id(piece.location.reg);
+                        if (!unit ||
+                            overlaps(machine::Register::physical_register(
+                                         *unit, use.mode),
+                                     stored.value)) {
+                            return false;
+                        }
+                    }
+                }
+                return true;
+            }
+            const auto constraints = allocation_constraints(function, instruction);
+            for (const auto& [def, input] : constraints.distinct) {
+                if (input == use && storage(def) == color) return false;
+            }
+            return true;
+        };
+        policy.touches = [&](const machine::Instruction& instruction,
+                             machine::Register reg) {
+            for (const auto* list : {&instruction.uses, &instruction.defs,
+                                     &instruction.clobbers}) {
+                for (const auto value : *list) {
+                    if (overlaps(value, reg)) return true;
+                }
+            }
+            return false;
+        };
+        return native::forward_spill_loads(function, policy);
     }
 
     bool allocate_with_scratch_colors(machine::Function& function) {
@@ -17087,6 +17226,14 @@ private:
                 if (spills) color_home_slots(function);
                 if (spills || formed) verify_registers(function);
                 return spills || formed;
+            });
+        passes.add(
+            {{LoweringPass::ForwardSpillLoads}, Stage::RegisterAllocation,
+             "forward-spill-loads"},
+            [this](machine::Function& function) {
+                const bool changed = forward_scalar_spills(function);
+                if (changed) verify_registers(function);
+                return changed;
             });
         passes.add(
             {{LoweringPass::EliminateIdentityCopies},

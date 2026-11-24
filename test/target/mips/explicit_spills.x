@@ -364,6 +364,125 @@ global f32 singles[24];
     return total;
 }
 
+// Each freshly loaded value is used immediately and remains live.
+[[noinline, runtime_only]] global f32 forwarding_block(in u32 path) {
+    f32 total = 0.0f32;
+    f32 q0 = singles[0];
+    total += q0 * q0;
+    f32 q1 = singles[1];
+    total += q1 * q1;
+    f32 q2 = singles[2];
+    total += q2 * q2;
+    f32 q3 = singles[3];
+    total += q3 * q3;
+    f32 q4 = singles[4];
+    if (path != 0u32) words[31] = 5u32;
+    else words[30] = 5u32;
+    total += q4 * q4;
+    f32 q5 = singles[5];
+    total += q5 * q5;
+    f32 q6 = singles[6];
+    total += q6 * q6;
+    f32 q7 = singles[7];
+    total += q7 * q7;
+    f32 q8 = singles[8];
+    total += q8 * q8;
+    f32 q9 = singles[9];
+    total += q9 * q9;
+    f32 q10 = singles[10];
+    total += q10 * q10;
+    f32 q11 = singles[11];
+    total += q11 * q11;
+    f32 q12 = singles[12];
+    total += q12 * q12;
+    f32 q13 = singles[13];
+    total += q13 * q13;
+    f32 q14 = singles[14];
+    total += q14 * q14;
+    f32 q15 = singles[15];
+    total += q15 * q15;
+    f32 q16 = singles[16];
+    total += q16 * q16;
+    f32 q17 = singles[17];
+    total += q17 * q17;
+    f32 q18 = singles[18];
+    total += q18 * q18;
+    f32 q19 = singles[19];
+    total += q19 * q19;
+    total += q0;
+    total += q1;
+    total += q2;
+    total += q3;
+    total += q4;
+    total += q5;
+    total += q6;
+    total += q7;
+    total += q8;
+    total += q9;
+    total += q10;
+    total += q11;
+    total += q12;
+    total += q13;
+    total += q14;
+    total += q15;
+    total += q16;
+    total += q17;
+    total += q18;
+    total += q19;
+    return total;
+}
+
+// Keep scalar homes live on both sides of a branch and reuse updates.
+[[noinline, runtime_only]] global f32 forwarding_branch(in u32 path) {
+    f32 r0 = singles[0];
+    f32 r1 = singles[1];
+    f32 r2 = singles[2];
+    f32 r3 = singles[3];
+    f32 r4 = singles[4];
+    f32 r5 = singles[5];
+    f32 r6 = singles[6];
+    f32 r7 = singles[7];
+    f32 r8 = singles[8];
+    f32 r9 = singles[9];
+    f32 r10 = singles[10];
+    f32 r11 = singles[11];
+    f32 r12 = singles[12];
+    f32 r13 = singles[13];
+    f32 r14 = singles[14];
+    f32 r15 = singles[15];
+    f32 r16 = singles[16];
+    f32 r17 = singles[17];
+    f32 r18 = singles[18];
+    f32 r19 = singles[19];
+    f32 bias = single_step(3.0f32);
+    f32 carried = r0 * 2.0f32;
+    if ((path & 1u32) != 0u32) r1 += 3.0f32;
+    else r2 *= 2.0f32;
+    if ((path & 2u32) != 0u32) r3 -= 1.0f32;
+    else r3 += 1.0f32;
+    r0 += r1;
+    f32 result = carried + bias + r0 + r1;
+    result += r2;
+    result += r3;
+    result += r4;
+    result += r5;
+    result += r6;
+    result += r7;
+    result += r8;
+    result += r9;
+    result += r10;
+    result += r11;
+    result += r12;
+    result += r13;
+    result += r14;
+    result += r15;
+    result += r16;
+    result += r17;
+    result += r18;
+    result += r19;
+    return result;
+}
+
 global i32 test_entry() {
     for (u32 i = 0u32; i < 32u32; ++i) words[i] = i * 17u32 + 3u32;
     for (u32 i = 0u32; i < 24u32; ++i) singles[i] = (f32)(i + 1u32);
@@ -378,5 +497,12 @@ global i32 test_entry() {
     if (floating_ring(5u32) != 14650.0f32) ++bad;
     if (scalar_colors() != 169247u32) ++bad;
     if (narrow_colors() != 73247u32) ++bad;
+    if (forwarding_block(0u32) != 3080.0f32) ++bad;
+    if (forwarding_block(1u32) != 3080.0f32) ++bad;
+    for (u32 path = 0u32; path < 4u32; ++path) {
+        f32 expected = (path & 1u32) != 0u32 ? 225.0f32 : 222.0f32;
+        if ((path & 2u32) != 0u32) expected -= 2.0f32;
+        if (forwarding_branch(path) != expected) ++bad;
+    }
     return bad;
 }

@@ -20,6 +20,31 @@ using MachineInstructionPredicate =
 using MachineRegisterPredicate = std::function<bool(const machine::Register&)>;
 using MachineBlockPredicate = std::function<bool(machine::BlockId)>;
 
+struct SpillAccess {
+    machine::StackSlotOperand home;
+    machine::Register value;
+    bool load{};
+};
+
+// The target recognizes exact scalar spill accesses with virtual operands
+// that already have colors, and accounts for every
+// write to a stored register or home, including implicit staging and aliases.
+struct SpillForwardingPolicy {
+    std::function<std::optional<SpillAccess>(const machine::Instruction&)> access;
+    std::function<bool(const machine::Instruction&, const SpillAccess&)> invalidates;
+    // Optional recognition of an implicit scalar reload. The stored source
+    // must also be safe from the instruction's internal staging writes.
+    std::function<bool(const machine::Instruction&, machine::Register,
+                       const SpillAccess&)> implicit_reload;
+    // Includes reads as well as writes to the register's physical units.
+    std::function<bool(const machine::Instruction&, machine::Register)> touches;
+};
+
+// Replace reloads by allocated copies when the same stored value survives
+// on every incoming path. No register assignment or frame access is added.
+[[nodiscard]] bool forward_spill_loads(
+    machine::Function& function, const SpillForwardingPolicy& policy);
+
 // Forms hot fallthrough traces and rotates canonical test-first loops in
 // layout only. The CFG and SSA edges remain unchanged; targets retain control
 // over blocks whose source-visible labels make movement undesirable. With
