@@ -21078,10 +21078,159 @@ private:
         }
     }
 
+    // Prints the frame program's prologue for its prologue block `id`.
+    // Under -fschedule-insns2 the register saves that end the program wait
+    // for the block's instructions, as GCC's second scheduling pass mixes
+    // a prologue into its block, so that they separate loads from their
+    // readers (emit_deferred_saves).
+    void emit_frame_prologue(const machine::Function& function,
+                             machine::BlockId id) {
+        const auto& code = function.frame.program->prologue;
+        auto kept = code.size();
+        if (defers_prologue_saves(function, id)) {
+            while (kept != 0 &&
+                   decode_opcode(code[kept - 1].opcode) == Opcode::FrameSave) {
+                --kept;
+            }
+        }
+        deferred_saves_.clear();
+        for (std::size_t index = 0; index < code.size(); ++index) {
+            if (index < kept) emit_frame_instruction(code[index]);
+            else deferred_saves_.push_back(&code[index]);
+        }
+        deferred_block_ = id;
+        loaded_register_.reset();
+    }
+
+    // Saves may run inside a block that runs once per frame from its first
+    // instruction: the entry without predecessors, whose program precedes
+    // its label, or a shrink-wrapped prologue block that no predecessor
+    // enters past its start. Code that reads $gp or instruction forms with
+    // effects beyond their operands keep the saves first.
+    bool defers_prologue_saves(const machine::Function& function,
+                               machine::BlockId id) const {
+        if (!options_.schedule_insns2 || pic_ != PicModel::None || gp_setup_ ||
+            gp_after_prologue_ || opaque_forms_ || !hazard_forms_.empty()) {
+            return false;
+        }
+        const auto* block = find_block(function, id);
+        if (!block) return false;
+        if (!function.frame.prologue_block) {
+            return id == function.entry && block->predecessors.empty() &&
+                !function.layout.empty() && function.layout.front() == id &&
+                !binds_variadic_state(hir_.function(function.source));
+        }
+        return !successor_delay_entries_.contains(id.value) &&
+            !lent_delays_.contains(id.value);
+    }
+
+    // The register that holds `value`, or its home register.
+    static std::optional<std::uint32_t> storage_id(
+        const machine::Function& function, machine::Register value) {
+        if (value.kind == machine::RegisterKind::Physical) return value.id;
+        if (value.kind != machine::RegisterKind::Virtual) return std::nullopt;
+        const auto storage = machine::storage_register(function, value.id);
+        return storage ? std::optional<std::uint32_t>{storage->value} : std::nullopt;
+    }
+
+    // Whether two registers share storage; FR=0 FPR pairs count as one.
+    bool same_storage(std::uint32_t left, std::uint32_t right) const {
+        if (left >= fpr_physical_base && right >= fpr_physical_base &&
+            !subtarget_.has_feature(Feature::Fp64)) {
+            return (left - fpr_physical_base) / 2 == (right - fpr_physical_base) / 2;
+        }
+        return left == right;
+    }
+
+    // A deferred save stores a preserved register into its own slot, so a
+    // register that the store before it left holding a value's home still
+    // holds it (just_stored).
+    void emit_deferred_save(const machine::Instruction& save) {
+        const bool kept = stored_home_ && stored_home_->mark == code_marks_;
+        emit_frame_instruction(save);
+        if (kept) stored_home_->mark = code_marks_;
+    }
+
+    void flush_deferred_saves() {
+        for (const auto* save : std::exchange(deferred_saves_, {})) {
+            emit_deferred_save(*save);
+        }
+        loaded_register_.reset();
+    }
+
+    // Before `value`, an instruction of the prologue block, the deferred
+    // saves it needs: all of them before an instruction that transfers
+    // control, a return-address reload (`flush`), or an operation outside
+    // single-block effects; the save of each register that `value` writes or
+    // clobbers; and otherwise one save where `value` reads the register that
+    // the load emitted just before it loads.
+    void emit_deferred_saves(const machine::Function& function,
+                             const machine::Instruction& value, bool flush) {
+        const auto opcode = decode_opcode(value.opcode);
+        if (flush ||
+            (value.kind != machine::InstructionKind::Target &&
+             value.kind != machine::InstructionKind::Copy) ||
+            value.frame_effect || value.patch || opcode == Opcode::Machine ||
+            opcode == Opcode::Select || opcode == Opcode::Fselect ||
+            (value.has_side_effects && !trap_only(value) && !value.may_store)) {
+            flush_deferred_saves();
+            return;
+        }
+        const auto touches = [&](const std::vector<machine::Register>& list,
+                                 std::uint32_t reg) {
+            return std::any_of(list.begin(), list.end(), [&](machine::Register item) {
+                const auto id = storage_id(function, item);
+                return id && same_storage(*id, reg);
+            });
+        };
+        bool separated = false;
+        for (auto save = deferred_saves_.begin(); save != deferred_saves_.end();) {
+            const auto& transfers = (*save)->frame_effect->transfers;
+            if (std::any_of(transfers.begin(), transfers.end(), [&](const auto& transfer) {
+                    return touches(value.defs, transfer.reg.id) ||
+                        touches(value.clobbers, transfer.reg.id);
+                })) {
+                emit_deferred_save(**save);
+                save = deferred_saves_.erase(save);
+                separated = true;
+            } else {
+                ++save;
+            }
+        }
+        if (!separated && loaded_register_ && !deferred_saves_.empty() &&
+            touches(value.uses, *loaded_register_)) {
+            emit_deferred_save(*deferred_saves_.front());
+            deferred_saves_.erase(deferred_saves_.begin());
+        }
+        // What `value` leaves for the next instruction: the register it
+        // loads, nothing if it emits an instruction, the same if it emits
+        // none.
+        const bool silent =
+            (value.defs.size() == 1 && formed_value(function, value.defs.front())) ||
+            (value.kind == machine::InstructionKind::Target &&
+             (opcode == Opcode::LifetimeStart || opcode == Opcode::LifetimeEnd ||
+              opcode == Opcode::IntrinsicNoop)) ||
+            ((value.kind == machine::InstructionKind::Copy ||
+              opcode == Opcode::Reinterpret) &&
+             value.defs.size() == 1 && value.uses.size() == 1 &&
+             storage_id(function, value.defs.front()) &&
+             storage_id(function, value.defs.front()) ==
+                 storage_id(function, value.uses.front()));
+        if (silent) return;
+        loaded_register_.reset();
+        if (value.kind == machine::InstructionKind::Target && value.may_load &&
+            value.defs.size() == 1) {
+            loaded_register_ = storage_id(function, value.defs.front());
+        }
+    }
+
     // A frame-program function describes each block with the entry state
     // or, once its prologue has run, the body state.
     void cfi_enter_block(const machine::Function& function, machine::BlockId id) {
         if (!cfi_ || !function.frame.program) return;
+        // The entry block of a program printed at the function's start
+        // continues with the saves it has not run yet.
+        if (deferred_block_ == id && !deferred_saves_.empty()) return;
         if (!framed_[id.value] || function.frame.prologue_block == id) {
             frame_cfi().transition(output_, cfi_state_, frame_cfi().entry());
             return;
@@ -27676,6 +27825,12 @@ private:
     native::CfiState cfi_body_;
     // Whether .cfi_undefined has described the loss of the incoming $ra.
     bool return_address_lost_{};
+    // The frame program's register saves that its prologue block still
+    // runs among its instructions (emit_frame_prologue), that block, and
+    // the register that the last instruction emitted there loads.
+    std::vector<const machine::Instruction*> deferred_saves_;
+    std::optional<machine::BlockId> deferred_block_;
+    std::optional<std::uint32_t> loaded_register_;
     // The .cfi directives of a late frame's prologue, which also start the
     // FDE of a cold part.
     std::string late_prologue_cfi_;
@@ -30962,6 +31117,9 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
     short_loop_branch_.reset();
     pending_hazards_.clear();
     call_return_countdown_ = 0;
+    deferred_saves_.clear();
+    deferred_block_.reset();
+    loaded_register_.reset();
     index_layout(function);
     index_spill_homes(function);
     split_conditional_moves(function);
@@ -31189,9 +31347,7 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
     if (gp_setup_ && !gp_after_prologue_) emit_gp_setup(function);
     if (function.frame.program) {
         if (!function.frame.prologue_block) {
-            for (const auto& instruction : function.frame.program->prologue) {
-                emit_frame_instruction(instruction);
-            }
+            emit_frame_prologue(function, function.entry);
             emit_gp_frame_entry(function);
         }
     } else if (frame_size_ != 0) {
@@ -31420,9 +31576,7 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
                 pending_location_ = found->instructions.front().location;
                 pending_site_ = found->instructions.front().inline_site;
             }
-            for (const auto& instruction : function.frame.program->prologue) {
-                emit_frame_instruction(instruction);
-            }
+            emit_frame_prologue(function, found->id);
             emit_gp_frame_entry(function);
         }
         const auto delay_plan = delay_slot_plan(function, *found);
@@ -31536,6 +31690,9 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
             const auto& value = found->instructions[index];
             pending_location_ = value.location;
             pending_site_ = value.inline_site;
+            if (deferred_block_ == found->id && !deferred_saves_.empty()) {
+                emit_deferred_saves(function, value, restore_before == index);
+            }
             if (restore_before == index) emit_frame_instruction(*restored);
             emitting_index_ = index;
             if (locations_) {
@@ -31678,6 +31835,8 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
                                 resume_after_compare, restored);
             }
         }
+        // A prologue block that falls through runs its remaining saves.
+        if (deferred_block_ == found->id) flush_deferred_saves();
         std::erase_if(deferred_locations_, [&](const DeferredLocations& deferred) {
             return deferred.block == found->id.value;
         });

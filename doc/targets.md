@@ -555,7 +555,11 @@ earlier instruction reads moves to a free one), a branch on a floating
 comparison runs an instruction of its
 block between the comparison and the branch, and a return with its own
 epilogue reloads `$ra` ahead of its block's last instruction when that
-instruction is not a load and uses neither `$ra` nor `$sp`.
+instruction is not a load and uses neither `$ra` nor `$sp`. Outside
+`-mabicalls` code, the frame's register saves run among the first
+instructions of the block that allocates the frame: one between a load and
+the instruction that reads it, each before the instruction that changes its
+register, and the rest before the block's call, branch, or end.
 Under a profile that traps floating exceptions, an operation that may trap
 keeps its order with the other such operations and with loads.
 

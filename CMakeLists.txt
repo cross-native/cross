@@ -2297,6 +2297,72 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/target/mips/return_schedule.cmake")
     set_tests_properties(cross_mips_return_schedule_codegen PROPERTIES
         LABELS "check.codegen;arch.mips;backend.native;feature.optimization;feature.frame;feature.errata;profile.n64;profile.o32;isa.vr4300;endian.big;opt.O2")
+    # Frame saves that a prologue block runs among its first instructions
+    # (-fschedule-insns2): results at -O2, -O3, -Os, -O2 with a frame
+    # pointer, and -O2 without the second scheduling pass, on o32 (VR4300,
+    # R3000, the n64 profile, MIPS32r2) and x32 in both byte orders and on
+    # MIPS64 n64; the saves' places at -O2.
+    foreach(prologue_mode O2 O3 Os O2-frame no-schedule)
+        set(prologue_level ${prologue_mode})
+        set(prologue_flags "-${prologue_mode};-fno-eval-calls")
+        if(prologue_mode STREQUAL O2-frame)
+            set(prologue_level O2)
+            set(prologue_flags "-O2;-fno-omit-frame-pointer;-fno-eval-calls")
+        elseif(prologue_mode STREQUAL no-schedule)
+            set(prologue_level O2)
+            set(prologue_flags "-O2;-fno-schedule-insns2;-fno-eval-calls")
+        endif()
+        foreach(prologue_case "vr4300|vr4300||R4000|o32"
+                              "r3000|r3000||R4000|o32"
+                              "n64-profile|vr4300|-mprofile=n64|R4000|o32"
+                              "mips32r2|mips32r2||24Kf|o32"
+                              "x32|mips32r2|-mabi=x32|24Kf|x32")
+            string(REPLACE "|" ";" prologue_fields "${prologue_case}")
+            list(GET prologue_fields 0 prologue_name)
+            list(GET prologue_fields 1 prologue_cpu)
+            list(GET prologue_fields 2 prologue_extra)
+            list(GET prologue_fields 3 prologue_qemu)
+            list(GET prologue_fields 4 prologue_abi)
+            foreach(prologue_endian b l)
+                set(name cross_runtime_mips_prologue_saves_${prologue_name}_${prologue_endian}_${prologue_mode})
+                add_test(NAME ${name}
+                    COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                        -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/prologue_saves.x
+                        -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                        -DMIPS_CPUS=${prologue_cpu} -DMIPS_ENDIANS=${prologue_endian}
+                        -DMIPS_SINGLE_CASE=ON -DQEMU_CPU=${prologue_qemu} -DEXPECTED=P
+                        "-DCC_FLAGS=${prologue_flags};${prologue_extra}"
+                        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/prologue-saves-${prologue_name}-${prologue_endian}-${prologue_mode}
+                        -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+                set_tests_properties(${name} PROPERTIES
+                    LABELS "check.runtime;arch.mips;backend.native;feature.optimization;feature.frame;profile.${prologue_abi};isa.${prologue_cpu};endian.${prologue_endian};opt.${prologue_level}"
+                    SKIP_REGULAR_EXPRESSION "skipping MIPS")
+            endforeach()
+        endforeach()
+        string(REPLACE ";" " " prologue_n64_flags "${prologue_flags}")
+        foreach(prologue_endian big little)
+            set(name cross_runtime_mips_prologue_saves_mips64_${prologue_endian}_${prologue_mode})
+            add_test(NAME ${name}
+                COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/prologue_saves.x
+                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_n64_entry_start.s
+                    -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld
+                    -DN64_ENDIAN=${prologue_endian} "-DEXTRA_FLAGS=${prologue_n64_flags}"
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/prologue-saves-mips64-${prologue_endian}-${prologue_mode}
+                    -P "${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake")
+            set_tests_properties(${name} PROPERTIES
+                LABELS "check.runtime;arch.mips;backend.native;feature.optimization;feature.frame;profile.n64;isa.mips64;endian.${prologue_endian};opt.${prologue_level}"
+                SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        endforeach()
+    endforeach()
+    add_test(NAME cross_mips_prologue_saves_codegen
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/prologue_saves.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-prologue-saves/codegen
+                -P "${CMAKE_SOURCE_DIR}/test/target/mips/prologue_saves.cmake")
+    set_tests_properties(cross_mips_prologue_saves_codegen PROPERTIES
+        LABELS "check.codegen;arch.mips;backend.native;feature.optimization;feature.frame;profile.n64;profile.o32;isa.vr4300;isa.r3000;isa.mips64;endian.big;opt.O2")
     # Loads that allocation packs into few registers move to free ones
     # (-frename-registers) so the scheduler after allocation separates them
     # from their readers. Results at -O2, -O3, -Os, and -O2 without the

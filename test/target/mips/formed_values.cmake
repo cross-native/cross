@@ -8,7 +8,9 @@
 # address with the low part in the access, and the address of a small
 # array in the argument register that passes it, off $gp with a data base
 # and only there under -Os, where a reload is one instruction; under
-# -fno-rematerialize it keeps the record's address instead.
+# -fno-rematerialize it keeps the record's address instead. A value just
+# stored into its home is not reloaded after the frame saves that the
+# prologue block runs next (crowded under -Os).
 
 foreach(required CC SOURCE OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
@@ -59,9 +61,11 @@ compile(n64-gp -O2 ${n64} -mdata-bases=mips-gp)
 compile(n64-plain -O2 ${n64} -fno-rematerialize)
 compile(n64-size -Os ${n64} -mdata-bases=mips-gp)
 function_body(n64 settled body)
-if(NOT body MATCHES "\n\tlui\t\\$[0-9]+,%hi\\(game\\+10\\)\n\tlbu\t\\$[0-9]+,%lo\\(game\\+10\\)\\(\\$[0-9]+\\)\n" OR
-   NOT body MATCHES "\n\tlui\t\\$[0-9]+,%hi\\(game\\+14\\)\n\tlh\t\\$[0-9]+,%lo\\(game\\+14\\)\\(\\$[0-9]+\\)\n" OR
-   NOT body MATCHES "\n\tlui\t\\$4,%hi\\(options\\)\n\tdaddiu\t\\$4,\\$4,%lo\\(options\\)\n")
+# Frame saves of the prologue block may run between a formation and its read.
+set(saves "(\tsd\t\\$[0-9]+,[0-9]+\\(\\$29\\)\n)*")
+if(NOT body MATCHES "\n\tlui\t\\$[0-9]+,%hi\\(game\\+10\\)\n${saves}\tlbu\t\\$[0-9]+,%lo\\(game\\+10\\)\\(\\$[0-9]+\\)\n" OR
+   NOT body MATCHES "\n\tlui\t\\$[0-9]+,%hi\\(game\\+14\\)\n${saves}\tlh\t\\$[0-9]+,%lo\\(game\\+14\\)\\(\\$[0-9]+\\)\n" OR
+   NOT body MATCHES "\n\tlui\t\\$4,%hi\\(options\\)\n${saves}\tdaddiu\t\\$4,\\$4,%lo\\(options\\)\n")
     message(FATAL_ERROR "n64 settled does not form its addresses at their reads\n${body}")
 endif()
 function_body(n64-gp settled body)
@@ -89,3 +93,18 @@ function_body(slots repeated_slots body)
 if(body MATCHES "\n\tnop" OR NOT body MATCHES "jal\tsample_call\n\tlw\t")
     message(FATAL_ERROR "formed reads do not fill the call slots\n${body}")
 endif()
+
+compile(o32-size -Os -mprofile=vr4300-o32 -mfix4300)
+file(READ "${OUTPUT}.o32-size.s" assembly)
+string(REGEX REPLACE "\n(\\.cfi|\\.loc|\\.Lcross)[^\n]*" "" assembly "${assembly}")
+set(saves "(\ts[wd](c1)?\t\\$(ra|s[0-8]|fp|f2[0-9]|f3[01]),[0-9]+\\(\\$sp\\)\n)+")
+string(REGEX MATCHALL "\tsw\t\\$[a-z0-9]+,[0-9]+\\(\\$sp\\)\n${saves}\tlw\t\\$[a-z0-9]+,[0-9]+\\(\\$sp\\)\n"
+       candidates "${assembly}")
+foreach(candidate IN LISTS candidates)
+    string(REGEX MATCH "^\tsw\t\\$([a-z0-9]+),([0-9]+)\\(" stored "${candidate}")
+    set(home "${CMAKE_MATCH_1},${CMAKE_MATCH_2}")
+    string(REGEX MATCH "\tlw\t\\$([a-z0-9]+),([0-9]+)\\(\\$sp\\)\n$" loaded "${candidate}")
+    if(home STREQUAL "${CMAKE_MATCH_1},${CMAKE_MATCH_2}")
+        message(FATAL_ERROR "-Os reloads a value it just stored into its home\n${candidate}")
+    endif()
+endforeach()
