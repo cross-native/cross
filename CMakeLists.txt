@@ -9710,6 +9710,60 @@ if(BUILD_TESTING)
             -P "${CMAKE_SOURCE_DIR}/test/target/mips/scratch_spill_results.cmake")
     set_tests_properties(cross_mips_scratch_spill_results_codegen PROPERTIES
         LABELS "check.compile;arch.mips;backend.native;feature.register_allocation;isa.mips32r2;profile.o32;endian.big;opt.O2")
+    foreach(staging_case "vr4300|vr4300|o32|R4000|"
+                         "r3000|r3000|o32|R4000|"
+                         "n64_profile|vr4300|o32|R4000|-mprofile=n64"
+                         "mips32|mips32|o32|24Kf|"
+                         "mips32r2|mips32r2|o32|24Kf|"
+                         "mips_x32|mips32r2|x32|24Kf|")
+        string(REPLACE "|" ";" staging_fields "${staging_case}")
+        list(GET staging_fields 0 staging_name)
+        list(GET staging_fields 1 staging_cpu)
+        list(GET staging_fields 2 staging_abi)
+        list(GET staging_fields 3 staging_qemu)
+        list(GET staging_fields 4 staging_profile)
+        foreach(endian b l)
+            if(endian STREQUAL b)
+                set(endian_label big)
+            else()
+                set(endian_label little)
+            endif()
+            set(name cross_mips_scratch_staging_${staging_name}_${endian_label})
+            add_test(NAME ${name}
+                COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/scratch_staging.x
+                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${name}
+                    -DMIPS_CPUS=${staging_cpu} -DMIPS_ENDIANS=${endian} -DMIPS_SINGLE_CASE=ON
+                    -DQEMU_CPU=${staging_qemu} -DEXPECTED=P
+                    "-DCC_FLAGS=${staging_profile};-fno-eval-calls;-mabi=${staging_abi};-DCALL_ABI=\"${staging_abi}\""
+                    -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+            set_tests_properties(${name} PROPERTIES
+                LABELS "check.runtime;arch.mips;backend.native;feature.register_allocation;isa.${staging_cpu};profile.${staging_abi};endian.${endian_label};opt.O2"
+                SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        endforeach()
+    endforeach()
+    foreach(endian big little)
+        set(name cross_mips_scratch_staging_mips64_n64_${endian})
+        add_test(NAME ${name}
+            COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/scratch_staging.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_n64_entry_start.s
+                -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${name} -DN64_ENDIAN=${endian}
+                "-DEXTRA_FLAGS=-fno-eval-calls -DCALL_ABI='\"n64\"'"
+                -P "${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake")
+        set_tests_properties(${name} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.register_allocation;isa.mips64;profile.n64;endian.${endian};opt.O2"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
+    add_test(NAME cross_mips_scratch_staging_codegen
+        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/scratch_staging.x
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/scratch-staging-codegen
+            -P "${CMAKE_SOURCE_DIR}/test/target/mips/scratch_staging.cmake")
+    set_tests_properties(cross_mips_scratch_staging_codegen PROPERTIES
+        LABELS "check.compile;arch.mips;backend.native;feature.register_allocation;isa.vr4300;isa.mips32r2;profile.o32;endian.big;opt.O2")
     # Values live across a call whose ABI preserves t0/t1 stay out of the
     # registers that compose its result.
     foreach(transport_level O2 O3)

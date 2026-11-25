@@ -1426,6 +1426,25 @@ classify_call_site(const hir::Module& module, const Subtarget& subtarget,
 
 constexpr std::array<std::string_view, 4> scratch_register_names{"t0", "t1", "t2", "t3"};
 
+std::optional<std::string_view> assigned_gpr(
+    const machine::Function& function,
+    machine::Register value) {
+    // A store of zero reads $zero (select_value_banks), and a PIC
+    // jump table's dispatch $gp.
+    if (value.kind == machine::RegisterKind::Physical && value.id < gpr_names.size()) {
+        return gpr_names[value.id];
+    }
+    if (value.kind != machine::RegisterKind::Virtual ||
+        value.id >= function.virtual_register_assignments.size() ||
+        !function.virtual_register_assignments[value.id]) {
+        return std::nullopt;
+    }
+    const auto name = gpr_name(
+        *function.virtual_register_assignments[value.id]);
+    return name.empty() ? std::nullopt
+                        : std::optional<std::string_view>{name};
+}
+
 unsigned layout_scratch_mask(const SignatureLayout& layout) {
     unsigned mask = 0;
     for (unsigned i = 0; i < scratch_register_names.size(); ++i) {
@@ -5286,22 +5305,80 @@ private:
         return result;
     }
 
-    void select_scratch_clobbers(machine::Function& function, bool low) const {
+    bool add_scratch_clobbers(machine::Instruction& instruction, unsigned mask) const {
         const auto mode = subtarget_.has_feature(Feature::Mips3) ? machine::i64 : machine::i32;
-        const auto first = low ? 8U : 10U;
+        bool changed = false;
+        for (unsigned i = 0; i < scratch_register_names.size(); ++i) {
+            if ((scratch_channels_ & mask & (1U << i)) == 0) continue;
+            const auto scratch = machine::Register::physical_register(
+                *gpr_id(scratch_register_names[i]), mode);
+            if (std::find(instruction.clobbers.begin(), instruction.clobbers.end(),
+                          scratch) == instruction.clobbers.end()) {
+                instruction.clobbers.push_back(scratch);
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
+    void select_scratch_clobbers(machine::Function& function, bool low) const {
         for (auto& block : function.blocks) for (auto& instruction : block.instructions) {
             const bool clobbers = low
                 ? !keeps_low_scratches(function, instruction)
                 : uses_scratch_colors(instruction);
-            if (!clobbers) continue;
-            for (auto id : {first, first + 1U}) {
-                if ((scratch_channels_ & (1U << (id - 8U))) == 0) continue;
-                const auto scratch = machine::Register::physical_register({id}, mode);
-                if (std::find(instruction.clobbers.begin(), instruction.clobbers.end(), scratch) == instruction.clobbers.end()) {
-                    instruction.clobbers.push_back(scratch);
+            if (clobbers) add_scratch_clobbers(instruction, low ? 3U : 12U);
+        }
+    }
+
+    // Audit the instructions that will use the emitter's integer staging
+    // bank. Reserve the whole bank at a staging site so this does not depend
+    // on the order in which the expansion reads inputs and writes results.
+    bool add_staging_clobbers(machine::Function& input,
+                              const machine::Function& allocated) const {
+        const auto uncolored = [&](machine::Register value) {
+            return value.kind == machine::RegisterKind::Virtual &&
+                input.virtual_register_classes[value.id] ==
+                    machine::VirtualRegisterClass::Integer &&
+                !assigned_gpr(allocated, value);
+        };
+        const auto stages = [&](const auto& registers) {
+            return std::any_of(registers.begin(), registers.end(), uncolored);
+        };
+        bool changed = false;
+        for (auto& block : input.blocks) {
+            bool stages_phi = false;
+            for (auto& instruction : block.instructions) {
+                // Calls already exclude all four scratches from their
+                // operands and from live-through values in build_home_allocation.
+                if (instruction.kind == machine::InstructionKind::Call) continue;
+                if (!phi_instruction(instruction)) {
+                    if (stages(instruction.uses) || stages(instruction.defs)) {
+                        changed |= add_scratch_clobbers(instruction, 15U);
+                    }
+                    continue;
+                }
+                if (!stages(instruction.defs)) continue;
+                for (std::size_t i = 0; i + 1 < instruction.operands.size(); i += 2) {
+                    const auto from = std::get<machine::BlockOperand>(
+                        instruction.operands[i]).target;
+                    const auto source = std::get<machine::RegisterOperand>(
+                        instruction.operands[i + 1]).value;
+                    // A scalar copy with a colored end uses that register.
+                    if (assigned_gpr(allocated, source)) continue;
+                    auto& predecessor = input.blocks[from.value];
+                    changed |= add_scratch_clobbers(predecessor.instructions.back(), 15U);
+                    stages_phi = true;
+                }
+            }
+            // Parallel copies may write a PHI destination before another
+            // copy uses the staging bank. Protect all destinations on entry.
+            if (stages_phi) for (auto& instruction : block.instructions) {
+                if (phi_instruction(instruction)) {
+                    changed |= add_scratch_clobbers(instruction, 15U);
                 }
             }
         }
+        return changed;
     }
 
     // The instructions that form a definition's value again where it is
@@ -6585,15 +6662,6 @@ private:
         return changed;
     }
 
-    // Whether the scratch retry may keep its colors: no integer value
-    // stays without a color once spills are materialized.
-    bool scratch_values_after_spills(const machine::Function& function) const {
-        if (scratch_values_colored(function)) return true;
-        auto trial = function;
-        return materialize_scalar_spills(trial) &&
-            scratch_values_colored(trial);
-    }
-
     bool forward_scalar_spills(machine::Function& function) const {
         if (!options_.register_allocation || naked_ ||
             has_hazard_forms(function)) {
@@ -6736,30 +6804,31 @@ private:
         if (!scratch_colors_eligible(function)) {
             return allocate_registers(function);
         }
-        std::optional<HomeAllocation> prepared;
-        auto unchanged = function;
-        select_scratch_clobbers(function, false);
-        // Retry only for integer spills: first without t0/t1, then without
-        // t2/t3. Expansion-specific scratch writes have explicit clobbers.
-        if (low_scratch_colors_eligible(function)) {
-            auto scratched = function;
-            select_scratch_clobbers(function, true);
+        const auto unchanged = function;
+        auto input = unchanged;
+        const bool low = low_scratch_colors_eligible(input);
+        select_scratch_clobbers(input, false);
+        if (low) select_scratch_clobbers(input, true);
+        for (unsigned round = 0; round < 4; ++round) {
+            function = input;
             scratch_colors_ = true;
-            low_scratch_colors_ = true;
-            const auto changed = allocate_registers(function, &prepared);
+            low_scratch_colors_ = low;
+            const auto changed = allocate_registers(function);
             scratch_colors_ = false;
             low_scratch_colors_ = false;
-            if (scratch_values_after_spills(function)) return changed;
-            function = std::move(scratched);
+            if (!add_staging_clobbers(input, function)) return changed;
+            // A spill that the later pass can express with short allocated
+            // ranges does not need emitter staging. Preview that pass with
+            // the same saves and spill homes it will see after allocation.
+            auto trial = function;
+            preserve_call_registers(trial);
+            color_home_slots(trial);
+            if (materialize_scalar_spills(trial) &&
+                !add_staging_clobbers(trial, trial)) return changed;
         }
-        scratch_colors_ = true;
-        auto changed = allocate_registers(function, &prepared);
-        scratch_colors_ = false;
-        if (!scratch_values_after_spills(function)) {
-            function = std::move(unchanged);
-            return allocate_registers(function, &prepared);
-        }
-        return changed;
+        // Bound the cost when constraining one stage exposes another.
+        function = unchanged;
+        return allocate_registers(function);
     }
 
     machine::PhysicalRegisterId save_register_identity(machine::PhysicalRegisterId physical) const {
@@ -6829,8 +6898,7 @@ private:
         return changed;
     }
 
-    bool allocate_registers(machine::Function& function,
-                            std::optional<HomeAllocation>* cached = nullptr) {
+    bool allocate_registers(machine::Function& function) {
         const auto& entity = hir_.function(function.source);
         function.virtual_register_homes.clear();
         if (!options_.register_allocation && !naked_) {
@@ -6870,10 +6938,8 @@ private:
         if (count == 0) return false;
 
         auto file = register_file(function);
-        std::optional<HomeAllocation> local;
-        auto& prepared = cached ? *cached : local;
-        if (!prepared) prepared = build_home_allocation(function, file);
-        auto& problem = prepared->problem;
+        auto prepared = build_home_allocation(function, file);
+        auto& problem = prepared.problem;
         if (!naked_) for (std::uint32_t id = 0; id < count; ++id) {
             const auto cls = file.class_for(function.virtual_register_classes[id], function.virtual_registers[id].bits);
             if (!cls) continue;
@@ -6882,7 +6948,7 @@ private:
                 return std::find(colors.begin(), colors.end(), color) == colors.end();
             });
         }
-        const auto& function_layout = prepared->layout;
+        const auto& function_layout = prepared.layout;
         const auto block_count = function.blocks.size();
         const auto virtual_id = [&](const machine::Register& value) -> std::optional<std::uint32_t> {
             return value.kind == machine::RegisterKind::Virtual && value.id < count
@@ -6991,7 +7057,7 @@ private:
                 for (const auto& instruction : block.instructions) {
                     const auto id = instruction.defs.size() == 1
                         ? virtual_id(instruction.defs.front()) : std::nullopt;
-                    if (id && *id < prepared->formable.size() && prepared->formable[*id]) {
+                    if (id && *id < prepared.formable.size() && prepared.formable[*id]) {
                         formation[*id] = formation_instructions(function, instruction).value_or(0U);
                         high_part[*id] = formation[*id] == 2 &&
                             decode_opcode(instruction.opcode) == Opcode::GlobalAddress;
@@ -19190,7 +19256,6 @@ private:
         // inputs before it writes.
         std::vector<std::string_view> used;
         const auto scratch = [&](bool floating) -> std::string_view {
-            static constexpr std::array<std::string_view, 4> gprs{"t0", "t1", "t2", "t3"};
             static constexpr std::array<std::string_view, 3> fprs{"f0", "f2", "f4"};
             const auto pick = [&](const auto& pool) {
                 for (const auto name : pool) {
@@ -19198,7 +19263,7 @@ private:
                 }
                 return pool.front();
             };
-            return floating ? pick(fprs) : pick(gprs);
+            return floating ? pick(fprs) : pick(scratch_register_names);
         };
         const auto colored = [&](machine::Register reg, bool floating) {
             return reg.kind == machine::RegisterKind::Physical ||
@@ -20745,25 +20810,6 @@ private:
         return found == function.stack_slots.end() ? nullptr : &*found;
     }
 
-    std::optional<std::string_view> assigned_gpr(
-        const machine::Function& function,
-        machine::Register value) const {
-        // A store of zero reads $zero (select_value_banks), and a PIC
-        // jump table's dispatch $gp.
-        if (value.kind == machine::RegisterKind::Physical && value.id < gpr_names.size()) {
-            return gpr_names[value.id];
-        }
-        if (value.kind != machine::RegisterKind::Virtual ||
-            value.id >= function.virtual_register_assignments.size() ||
-            !function.virtual_register_assignments[value.id]) {
-            return std::nullopt;
-        }
-        const auto name = gpr_name(
-            *function.virtual_register_assignments[value.id]);
-        return name.empty() ? std::nullopt
-                            : std::optional<std::string_view>{name};
-    }
-
     std::optional<std::string_view> assigned_fpr(
         const machine::Function& function,
         machine::Register value) const {
@@ -20810,9 +20856,9 @@ private:
                               const machine::Instruction& value,
                               std::string_view destination) {
         const auto base = input_gpr(
-            function, value.uses[0], "t0", value.location);
+            function, value.uses[0], scratch_register_names[0], value.location);
         const auto index = input_gpr(
-            function, value.uses[1], "t1", value.location);
+            function, value.uses[1], scratch_register_names[1], value.location);
         const auto scale = static_cast<unsigned>(
             std::get<machine::ImmediateOperand>(
                 value.operands.back()).value);
@@ -21449,7 +21495,7 @@ private:
             abi.variadic_states[value.variadic_state.value],
             layout.named_cursors, layout.variadic_stack_offset);
         const auto target = value.defs.front();
-        const auto destination = output_gpr(function, target, "t0");
+        const auto destination = output_gpr(function, target, scratch_register_names[0]);
         if (resolved.base == VariadicStateBase::None) {
             load_immediate(destination,
                            static_cast<std::uint64_t>(resolved.offset),
@@ -22547,7 +22593,7 @@ private:
         }
         // The byte sequence writes its target last, so only a pair of
         // halves needs a target other than the address.
-        auto target = output_gpr(function, scalar, "t1");
+        auto target = output_gpr(function, scalar, scratch_register_names[1]);
         if (target == address && bits > 16) target = scratch();
         else taken.push_back(target);
         if (bits <= 16) {
@@ -22927,8 +22973,8 @@ private:
             load_fvreg(function, source, "f0", location);
             store_fvreg(function, target, "f0", location);
         } else {
-            load_vreg(function, source, "t0", location);
-            store_vreg(function, target, "t0", location);
+            load_vreg(function, source, scratch_register_names[0], location);
+            store_vreg(function, target, scratch_register_names[0], location);
         }
     }
 
@@ -28696,10 +28742,10 @@ void AssemblyEmitter::emit_integer_binary(
     const auto target = value.defs.front();
     const bool wide = left.mode.bits > 32;
     const auto opcode = decode_opcode(value.opcode);
-    const auto left_gpr = input_gpr(function, left, "t0", value.location);
+    const auto left_gpr = input_gpr(function, left, scratch_register_names[0], value.location);
     const auto right_gpr = immediate ? std::string_view{}
-        : input_gpr(function, right, "t1", value.location);
-    const auto target_gpr = output_gpr(function, target, "t2");
+        : input_gpr(function, right, scratch_register_names[1], value.location);
+    const auto target_gpr = output_gpr(function, target, scratch_register_names[2]);
     const auto binary_operands = [&] {
         return reg_name(target_gpr) + "," + reg_name(left_gpr) + "," +
             reg_name(right_gpr);
@@ -28872,7 +28918,7 @@ void AssemblyEmitter::emit_integer_binary(
                     "$zero," + reg_name(left_gpr) + "," +
                         reg_name(right_gpr));
         const auto remainder = value.defs[1];
-        const auto remainder_gpr = output_gpr(function, remainder, "t3");
+        const auto remainder_gpr = output_gpr(function, remainder, scratch_register_names[3]);
         instruction("mflo", reg_name(target_gpr));
         instruction("mfhi", reg_name(remainder_gpr));
         commit_gpr(function, remainder, remainder_gpr, value.location);
@@ -29065,7 +29111,7 @@ void AssemblyEmitter::emit_floating_binary(
                            "unknown MIPS floating Machine IR operation");
         return;
     }
-    const auto result_gpr = output_gpr(function, target, "t0");
+    const auto result_gpr = output_gpr(function, target, scratch_register_names[0]);
     condition_value(function, result_gpr, true_on_condition);
     commit_gpr(function, target, result_gpr, value.location);
 }
@@ -29078,8 +29124,8 @@ void AssemblyEmitter::emit_bit_operation(const machine::Function& function,
     const auto source = value.uses.front();
     const auto target = value.defs.front();
     const auto bits = source.mode.bits;
-    const auto input = input_gpr(function, source, "t0", value.location);
-    const auto output = output_gpr(function, target, "t1");
+    const auto input = input_gpr(function, source, scratch_register_names[0], value.location);
+    const auto output = output_gpr(function, target, scratch_register_names[1]);
     const bool allegrex = subtarget_.has_feature(Feature::Allegrex);
     const auto operands = reg_name(output) + "," + reg_name(input);
     const auto opcode = decode_opcode(value.opcode);
@@ -29134,9 +29180,9 @@ void AssemblyEmitter::emit_cast(const machine::Function& function,
     if (opcode == Opcode::Sext || opcode == Opcode::Zext ||
         opcode == Opcode::Trunc || opcode == Opcode::Reinterpret) {
         const bool sign = opcode == Opcode::Sext;
-        const auto input = input_gpr(function, source, "t0",
+        const auto input = input_gpr(function, source, scratch_register_names[0],
                                      value.location);
-        const auto output = output_gpr(function, target, "t0");
+        const auto output = output_gpr(function, target, scratch_register_names[0]);
         // MIPS III `lw` sign-extends into the 64-bit physical GPR even
         // when the Machine IR value is unsigned.  Extension semantics
         // are determined by the source width; normalizing to the wider
@@ -29162,15 +29208,15 @@ void AssemblyEmitter::emit_cast(const machine::Function& function,
         if (value.input_projection && source_float && source.mode.bits == 64 &&
             target.mode.bits == 32) {
             const auto fpr = input_fpr(function, source, "f0", value.location);
-            const auto output = output_gpr(function, target, "t0");
+            const auto output = output_gpr(function, target, scratch_register_names[0]);
             move_fpr_word(function, source, fpr, value.input_projection->bit_offset != 0,
                           output, value.location);
             commit_gpr(function, target, output, value.location);
             return;
         }
         if (value.uses.size() == 2 && target_float) {
-            const auto low = input_gpr(function, source, "t0", value.location);
-            const auto high = input_gpr(function, value.uses[1], "t1", value.location);
+            const auto low = input_gpr(function, source, scratch_register_names[0], value.location);
+            const auto high = input_gpr(function, value.uses[1], scratch_register_names[1], value.location);
             const auto fpr = output_fpr(function, target, "f0");
             move_words_to_fpr(function, target, low, high, fpr, value.location);
             commit_fpr(function, target, fpr, value.location);
@@ -29181,11 +29227,11 @@ void AssemblyEmitter::emit_cast(const machine::Function& function,
         } else if (source_float) {
             const auto input = input_fpr(function, source, "f0",
                                          value.location);
-            const auto output = output_gpr(function, target, "t0");
+            const auto output = output_gpr(function, target, scratch_register_names[0]);
             move_fpr_to_gpr(input, output, source.mode.bits);
             commit_gpr(function, target, output, value.location);
         } else if (target_float) {
-            const auto input = input_gpr(function, source, "t0",
+            const auto input = input_gpr(function, source, scratch_register_names[0],
                                          value.location);
             const auto output = output_fpr(function, target, "f0");
             move_gpr_to_fpr(input, output, target.mode.bits);
@@ -29268,7 +29314,7 @@ void AssemblyEmitter::emit_cast(const machine::Function& function,
         // A narrow source's register bits above its width are unspecified;
         // extended by its signedness it is an exact word, never negative
         // when unsigned.
-        auto input = input_gpr(function, source, "t0", value.location);
+        auto input = input_gpr(function, source, scratch_register_names[0], value.location);
         if (source.mode.bits < 32) {
             normalize_integer("t0", input, source.mode.bits,
                               opcode == Opcode::Sitofp);
@@ -29285,7 +29331,7 @@ void AssemblyEmitter::emit_cast(const machine::Function& function,
         // The source stays in its register; F2 holds the integer word.
         const auto input = reg_name(
             input_fpr(function, source, "f0", value.location));
-        const auto output = output_gpr(function, target, "t0");
+        const auto output = output_gpr(function, target, scratch_register_names[0]);
         if (opcode == Opcode::Fptoui && target.mode.bits == 64) {
             diagnostics_.error(
                 value.location,
@@ -29928,9 +29974,11 @@ void AssemblyEmitter::emit_phi_edge_copies(
         for (const auto& action : actions) {
             const auto& copy = action.copy;
             if (action.save) {
-                load_vreg_pair(function, copy.target, "t2", "t3", copy.location);
+                load_vreg_pair(function, copy.target, scratch_register_names[2],
+                               scratch_register_names[3], copy.location);
             } else if (copy.source_temporary) {
-                store_vreg_pair(function, copy.target, "t2", "t3", copy.location);
+                store_vreg_pair(function, copy.target, scratch_register_names[2],
+                                scratch_register_names[3], copy.location);
             } else {
                 copy_vreg(function, copy.target, copy.source, copy.location);
             }
@@ -29952,7 +30000,7 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
         opcode == Opcode::UnalignedLoadUnsigned ||
         opcode == Opcode::UnalignedStore) {
         const auto address =
-            input_gpr(function, value.uses.front(), "t0", value.location);
+            input_gpr(function, value.uses.front(), scratch_register_names[0], value.location);
         const bool load = opcode != Opcode::UnalignedStore;
         const auto scalar = load ? value.defs.front() : value.uses.back();
         // A folded constant offset follows the register operands.
@@ -29991,7 +30039,7 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
                             reg_name(source) + "," + memory(carrier));
             } else {
                 const auto source =
-                    input_gpr(function, scalar, "t1", value.location);
+                    input_gpr(function, scalar, scratch_register_names[1], value.location);
                 store_integer_memory(source, memory(carrier), scalar.mode.bits);
             }
             copy_bytes(address, displacement, frame_base(), carrier,
@@ -30023,7 +30071,7 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
             offset = vreg_offset(function, value.uses.front(), value.location);
         } else {
             base =
-                input_gpr(function, value.uses.front(), "t0", value.location);
+                input_gpr(function, value.uses.front(), scratch_register_names[0], value.location);
         }
         const auto aggregate = opcode == Opcode::AggregateStore
                                    ? value.uses.back()
@@ -30092,7 +30140,7 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
                 materialize_symbol_address("at", field);
                 for (unsigned i = 0; i < 2; ++i) {
                     const auto word = value.defs[i];
-                    const auto destination = output_gpr(function, word, "t1");
+                    const auto destination = output_gpr(function, word, scratch_register_names[1]);
                     load_integer_memory(destination, memory(word_offset(0, i != 0), "at"), 32, false);
                     commit_gpr(function, word, destination, value.location);
                 }
@@ -30178,7 +30226,7 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
                     target.mode.bits);
             }
         } else {
-            const auto destination = output_gpr(function, target, "t0");
+            const auto destination = output_gpr(function, target, scratch_register_names[0]);
             if (prefer_integer_literal(immediate)) {
                 const auto& literal = integer_literal(function, immediate);
                 if (const auto* base = literal_data_base()) {
@@ -30207,7 +30255,7 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
         const auto offset = slot_offset(function, slot.slot, value.location) +
                             slot.offset;
         const auto target = value.defs.front();
-        const auto destination = output_gpr(function, target, "t0");
+        const auto destination = output_gpr(function, target, scratch_register_names[0]);
         instruction(address_add_immediate(),
                     reg_name(destination) + "," + reg_name(frame_base()) +
                         "," + std::to_string(offset));
@@ -30226,7 +30274,7 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
                   reg_name(base->base) + ")"
             : std::string("0($t0)");
         const auto address = opcode == Opcode::GlobalAddress
-            ? output_gpr(function, value.defs.front(), "t0")
+            ? output_gpr(function, value.defs.front(), scratch_register_names[0])
             : std::string_view{"t0"};
         const auto* tls_object = thread_local_object(hir_, symbol);
         if (opcode != Opcode::GlobalAddress && tls_object) {
@@ -30244,7 +30292,7 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
         } else if (opcode == Opcode::GlobalLoadSigned ||
                    opcode == Opcode::GlobalLoadUnsigned) {
             const auto target = value.defs.front();
-            const auto destination = output_gpr(function, target, "t1");
+            const auto destination = output_gpr(function, target, scratch_register_names[1]);
             load_integer_memory(destination, access, target.mode.bits,
                                 opcode == Opcode::GlobalLoadSigned);
             commit_gpr(function, target, destination, value.location);
@@ -30263,7 +30311,7 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
                             reg_name(source_fpr) + "," + access);
             } else {
                 const auto source_gpr = input_gpr(
-                    function, source, "t1", value.location);
+                    function, source, scratch_register_names[1], value.location);
                 store_integer_memory(source_gpr, access, source.mode.bits);
             }
         }
@@ -30273,7 +30321,7 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
         const auto& symbol =
             std::get<machine::SymbolOperand>(value.operands.front());
         const auto target = value.defs.front();
-        const auto destination = output_gpr(function, target, "t0");
+        const auto destination = output_gpr(function, target, scratch_register_names[0]);
         instruction("lui", reg_name(destination) + ",%hi(" +
                                symbol_expression(symbol) + ")");
         commit_gpr(function, target, destination, value.location);
@@ -30284,14 +30332,14 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
             std::get<machine::BlockOperand>(value.operands.front());
         const auto label = block_label(function, block.target);
         const auto target = value.defs.front();
-        const auto destination = output_gpr(function, target, "t0");
+        const auto destination = output_gpr(function, target, scratch_register_names[0]);
         materialize_symbol_address(destination, label);
         commit_gpr(function, target, destination, value.location);
         return;
     }
     if (opcode == Opcode::IndexedAddress) {
         const auto target = value.defs.front();
-        const auto destination = output_gpr(function, target, "t0");
+        const auto destination = output_gpr(function, target, scratch_register_names[0]);
         form_indexed_address(function, value, destination);
         commit_gpr(function, target, destination, value.location);
         return;
@@ -30314,10 +30362,10 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
                                "MIPS pointer offset exceeds signed 16-bit range");
             return;
         }
-        const auto base = input_gpr(function, value.uses.front(), "t0",
+        const auto base = input_gpr(function, value.uses.front(), scratch_register_names[0],
                                     value.location);
         const auto target = value.defs.front();
-        const auto destination = output_gpr(function, target, "t1");
+        const auto destination = output_gpr(function, target, scratch_register_names[1]);
         if (bytes == 0 && !assigned_gpr(function, target)) {
             // A home stores the address from where it is.
             commit_gpr(function, target, base, value.location);
@@ -30345,7 +30393,7 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
                             slot.offset;
         if (opcode == Opcode::LoadSigned || opcode == Opcode::LoadUnsigned) {
             const auto target = value.defs.front();
-            const auto destination = output_gpr(function, target, "t0");
+            const auto destination = output_gpr(function, target, scratch_register_names[0]);
             load_integer_memory(destination, memory(offset),
                                 slot.mode.bits,
                                 opcode == Opcode::LoadSigned);
@@ -30374,7 +30422,7 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
         } else {
             const auto source = value.uses.front();
             const auto source_gpr = input_gpr(
-                function, source, "t0", value.location);
+                function, source, scratch_register_names[0], value.location);
             // A home store writes the whole word or doubleword that the
             // reloads after calls read.
             store_integer_memory(source_gpr, memory(offset), slot.mode.bits);
@@ -30427,11 +30475,11 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
         }
         const auto address = folded
             ? std::string_view{"t0"}
-            : input_gpr(function, value.uses.front(), "t0", value.location);
+            : input_gpr(function, value.uses.front(), scratch_register_names[0], value.location);
         if (opcode == Opcode::PointerLoadSigned ||
             opcode == Opcode::PointerLoadUnsigned) {
             const auto target = value.defs.front();
-            const auto destination = output_gpr(function, target, "t1");
+            const auto destination = output_gpr(function, target, scratch_register_names[1]);
             load_integer_memory(destination,
                                 memory_operand(address),
                                 target.mode.bits,
@@ -30462,7 +30510,7 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
         } else {
             const auto source = value.uses[1];
             const auto source_gpr = input_gpr(
-                function, source, "t1", value.location);
+                function, source, scratch_register_names[1], value.location);
             store_integer_memory(
                 source_gpr, memory_operand(address),
                 source.mode.bits);
@@ -30475,7 +30523,7 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
         opcode == Opcode::FindexedLoad) {
         const auto target = value.defs.front();
         const auto address = opcode != Opcode::FindexedLoad
-            ? output_gpr(function, target, "t0")
+            ? output_gpr(function, target, scratch_register_names[0])
             : std::string_view{"t0"};
         form_indexed_address(function, value, address);
         // A global's %lo follows the base and index.
@@ -30503,9 +30551,9 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
         opcode == Opcode::Iszero) {
         const auto source = value.uses.front();
         const auto source_gpr = input_gpr(
-            function, source, "t0", value.location);
+            function, source, scratch_register_names[0], value.location);
         const auto target = value.defs.front();
-        const auto destination = output_gpr(function, target, "t2");
+        const auto destination = output_gpr(function, target, scratch_register_names[2]);
         if (opcode == Opcode::Neg) {
             instruction(source.mode.bits > 32 ? "dsubu" : "subu",
                         reg_name(destination) + ",$zero," +
@@ -30666,7 +30714,7 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
             }
             floating_compare("eq", suffix, reg_name(source_fpr) + ",$f2");
             const auto target = value.defs.front();
-            const auto destination = output_gpr(function, target, "t0");
+            const auto destination = output_gpr(function, target, scratch_register_names[0]);
             condition_value(function, destination, true);
             commit_gpr(function, target, destination, value.location);
         }
@@ -30691,12 +30739,12 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
         const auto end = position + size;
         const auto source = input_gpr(function, value.uses.back(),
                                       insert ? "t1" : "t0", value.location);
-        auto output = output_gpr(function, target, "t2");
+        auto output = output_gpr(function, target, scratch_register_names[2]);
         std::string_view work = output;
         if (insert) {
             // INS writes its target in place; a target that holds the field
             // works in a scratch.
-            const auto base = input_gpr(function, value.uses.front(), "t0",
+            const auto base = input_gpr(function, value.uses.front(), scratch_register_names[0],
                                         value.location);
             if (output == source && output != base) work = "t3";
             if (work != base) {
@@ -30737,9 +30785,9 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
         const auto left = value.uses[0];
         const auto right = value.uses[1];
         const auto left_gpr = input_gpr(
-            function, left, "t0", value.location);
+            function, left, scratch_register_names[0], value.location);
         const auto right_gpr = input_gpr(
-            function, right, "t1", value.location);
+            function, right, scratch_register_names[1], value.location);
         const bool wide = left.mode.bits > 32;
         // DIV and DIVU name $zero so that assemblers add no zero check.
         switch (opcode) {
@@ -30767,7 +30815,7 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
             return;
         }
         const auto target = value.defs.front();
-        const auto destination = output_gpr(function, target, "t2");
+        const auto destination = output_gpr(function, target, scratch_register_names[2]);
         instruction(opcode == Opcode::MoveFromHi ? "mfhi" : "mflo",
                     reg_name(destination));
         commit_gpr(function, target, destination, value.location);
@@ -30795,13 +30843,13 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
             // SELNEZ the true value where it is not, each zero otherwise;
             // their OR is the selection.
             const auto condition =
-                input_gpr(function, value.uses[0], "t0", value.location);
+                input_gpr(function, value.uses[0], scratch_register_names[0], value.location);
             const auto yes =
-                input_gpr(function, value.uses[1], "t1", value.location);
+                input_gpr(function, value.uses[1], scratch_register_names[1], value.location);
             const auto no =
-                input_gpr(function, value.uses[2], "t2", value.location);
+                input_gpr(function, value.uses[2], scratch_register_names[2], value.location);
             const auto target = value.defs.front();
-            const auto result = output_gpr(function, target, "t2");
+            const auto result = output_gpr(function, target, scratch_register_names[2]);
             // A naked function's temporaries come from its clobbers.
             std::string_view work = "at";
             if (naked_writable_) {
@@ -30826,13 +30874,13 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
         if (value.defs.front().mode.bits <= 32 &&
             selects_cond_move()) {
             const auto condition =
-                input_gpr(function, value.uses[0], "t0", value.location);
+                input_gpr(function, value.uses[0], scratch_register_names[0], value.location);
             const auto yes =
-                input_gpr(function, value.uses[1], "t1", value.location);
+                input_gpr(function, value.uses[1], scratch_register_names[1], value.location);
             const auto no =
-                input_gpr(function, value.uses[2], "t2", value.location);
+                input_gpr(function, value.uses[2], scratch_register_names[2], value.location);
             const auto target = value.defs.front();
-            const auto result = output_gpr(function, target, "t2");
+            const auto result = output_gpr(function, target, scratch_register_names[2]);
             // MOVN and MOVZ keep the destination when they do not move, so
             // it starts as the other value. Allegrex uses the MIPS
             // conditional-move layout, which generic MIPS-II assemblers do
@@ -30939,7 +30987,7 @@ void AssemblyEmitter::emit_float_select(const machine::Function& function,
     if (conditional_select_instructions(subtarget_, {bits, true, fused}).empty()) {
         const auto otherwise = local_label(function);
         const auto done = local_label(function);
-        const auto condition = input_gpr(function, value.uses.front(), "t0",
+        const auto condition = input_gpr(function, value.uses.front(), scratch_register_names[0],
                                          value.location);
         instruction("beq", reg_name(condition) + ",$zero," + otherwise);
         instruction("nop");
@@ -30979,7 +31027,7 @@ void AssemblyEmitter::emit_float_select(const machine::Function& function,
         condition_operand = "$fcc0";
     } else {
         condition_operand = reg_name(input_gpr(function, value.uses.front(),
-                                               "t0", value.location));
+                                               scratch_register_names[0], value.location));
     }
     const auto selected = input_fpr(function, truth, "f0", value.location);
     const auto otherwise = input_fpr(function, falsity, "f2", value.location);
@@ -31041,7 +31089,7 @@ void AssemblyEmitter::emit_release6_float_select(
         floating_compare(comparison, suffix, reg_name(left) + "," + reg_name(right));
     } else {
         const auto truth =
-            input_gpr(function, value.uses.front(), "t0", value.location);
+            input_gpr(function, value.uses.front(), scratch_register_names[0], value.location);
         instruction("mtc1", reg_name(truth) + "," + condition);
     }
     const auto selected =
@@ -31062,7 +31110,7 @@ void AssemblyEmitter::emit_select_group(
     const auto otherwise = local_label(function);
     const auto done = local_label(function);
     const auto condition = input_gpr(
-        function, values.front().uses.front(), "t0",
+        function, values.front().uses.front(), scratch_register_names[0],
         values.front().location);
     // An arm moves straight into an assigned result, and not at all into
     // the register that already holds it.
@@ -31100,7 +31148,7 @@ std::optional<bool> AssemblyEmitter::emit_fused_order_compare(
         return std::nullopt;
     }
     const auto left = input_gpr(
-        function, branch.uses[0], "t0", branch.location);
+        function, branch.uses[0], scratch_register_names[0], branch.location);
     if (const auto* immediate = fused_immediate(branch)) {
         const auto form = compare_immediate(predicate, immediate->value,
                                             branch.uses[0].mode.bits);
@@ -31112,7 +31160,7 @@ std::optional<bool> AssemblyEmitter::emit_fused_order_compare(
     }
     if (branch.uses.size() < 2) return std::nullopt;
     const auto right = input_gpr(
-        function, branch.uses[1], "t1", branch.location);
+        function, branch.uses[1], scratch_register_names[1], branch.location);
     const bool unsigned_compare =
         predicate >= Opcode::CmpUlt && predicate <= Opcode::CmpUge;
     const bool swap = predicate == Opcode::CmpSle ||
@@ -31351,14 +31399,14 @@ void AssemblyEmitter::emit_terminator(
                         predicate == Opcode::CmpEq ||
                         predicate == Opcode::CmpNe) {
                         const auto left = input_gpr(
-                            function, value.uses[0], "t0",
+                            function, value.uses[0], scratch_register_names[0],
                             value.location);
                         const auto* immediate = fused_immediate(value);
                         const auto right = predicate == Opcode::Iszero ||
                                 (immediate && immediate->value == 0)
                             ? std::string_view{"zero"}
                             : value.uses.size() >= 2
-                                  ? input_gpr(function, value.uses[1], "t1",
+                                  ? input_gpr(function, value.uses[1], scratch_register_names[1],
                                               value.location)
                                   : std::string_view{};
                         if (right.empty()) return false;
@@ -31378,7 +31426,7 @@ void AssemblyEmitter::emit_terminator(
                     }
                     if (const auto zero = zero_compare_branch(value)) {
                         const auto tested = input_gpr(
-                            function, value.uses[0], "t0", value.location);
+                            function, value.uses[0], scratch_register_names[0], value.location);
                         auto branch = std::string{
                             branch_on_truth ? zero->first : zero->second};
                         if ((copy && annul_copy) ||
@@ -31565,7 +31613,7 @@ void AssemblyEmitter::emit_terminator(
         if (!yes_copies && !no_copies && taken_delay &&
             taken_candidate) {
             const auto condition_gpr = input_gpr(
-                function, condition, "t0", value.location);
+                function, condition, scratch_register_names[0], value.location);
             std::string branch =
                 taken_delay->edge_target == yes ? "bnez" : "beqz";
             if (likely_slot) branch += 'l';
@@ -31580,20 +31628,20 @@ void AssemblyEmitter::emit_terminator(
         if (!yes_copies && !no_copies) {
             if (next == yes) {
                 instruction("beq", reg_name(input_gpr(
-                    function, condition, "t0", value.location)) +
+                    function, condition, scratch_register_names[0], value.location)) +
                     ",$zero," + branch_label(no));
                 emit_delay();
                 return;
             }
             if (next == no) {
                 instruction("bne", reg_name(input_gpr(
-                    function, condition, "t0", value.location)) +
+                    function, condition, scratch_register_names[0], value.location)) +
                     ",$zero," + branch_label(yes));
                 emit_delay();
                 return;
             }
             const auto condition_gpr = input_gpr(
-                function, condition, "t0", value.location);
+                function, condition, scratch_register_names[0], value.location);
             instruction("bne", reg_name(condition_gpr) + ",$zero," +
                                    branch_label(yes));
             emit_delay();
@@ -31609,7 +31657,7 @@ void AssemblyEmitter::emit_terminator(
             selects_branch_likely() &&
             !unfilled_slots_.contains(predecessor.value)) {
             const auto condition_gpr = input_gpr(
-                function, condition, "t0", value.location);
+                function, condition, scratch_register_names[0], value.location);
             if (next == yes && !yes_copies) {
                 if (const auto copy = single_assigned_gpr_phi_copy(
                         function, predecessor, no)) {
@@ -31635,7 +31683,7 @@ void AssemblyEmitter::emit_terminator(
             if (const auto copy = spare_copy(truth ? yes : no,
                                              truth ? no : yes)) {
                 instruction(truth ? "bne" : "beq",
-                            reg_name(input_gpr(function, condition, "t0",
+                            reg_name(input_gpr(function, condition, scratch_register_names[0],
                                                value.location)) +
                                 ",$zero," + branch_label(truth ? yes : no));
                 instruction("move", reg_name(copy->target) + "," +
@@ -31650,7 +31698,7 @@ void AssemblyEmitter::emit_terminator(
         // loop body has been rotated ahead of its test.
         if (next == no && !yes_copies) {
             const auto condition_gpr = input_gpr(
-                function, condition, "t0", value.location);
+                function, condition, scratch_register_names[0], value.location);
             if (taken_delay && taken_candidate) {
                 instruction("bnezl", reg_name(condition_gpr) + "," +
                                          taken_delay->resume_label);
@@ -31665,7 +31713,7 @@ void AssemblyEmitter::emit_terminator(
         }
         if (next == yes && !no_copies) {
             const auto condition_gpr = input_gpr(
-                function, condition, "t0", value.location);
+                function, condition, scratch_register_names[0], value.location);
             if (taken_delay && taken_candidate) {
                 instruction("beqzl", reg_name(condition_gpr) + "," +
                                          taken_delay->resume_label);
@@ -31680,7 +31728,7 @@ void AssemblyEmitter::emit_terminator(
         }
         if (!yes_copies) {
             const auto condition_gpr = input_gpr(
-                function, condition, "t0", value.location);
+                function, condition, scratch_register_names[0], value.location);
             if (taken_delay && taken_candidate) {
                 instruction("bnezl", reg_name(condition_gpr) + "," +
                                          taken_delay->resume_label);
@@ -31696,7 +31744,7 @@ void AssemblyEmitter::emit_terminator(
         }
         if (!no_copies) {
             const auto condition_gpr = input_gpr(
-                function, condition, "t0", value.location);
+                function, condition, scratch_register_names[0], value.location);
             if (taken_delay && taken_candidate) {
                 instruction("beqzl", reg_name(condition_gpr) + "," +
                                          taken_delay->resume_label);
@@ -31712,7 +31760,7 @@ void AssemblyEmitter::emit_terminator(
         }
         const auto yes_edge = local_label(function);
         const auto condition_gpr = input_gpr(
-            function, condition, "t0", value.location);
+            function, condition, scratch_register_names[0], value.location);
         instruction("bne", reg_name(condition_gpr) + ",$zero," + yes_edge);
         instruction("nop");
         emit_phi_edge_copies(function, predecessor, no,
@@ -31740,7 +31788,7 @@ void AssemblyEmitter::emit_terminator(
             }
         }
         const auto target = input_gpr(
-            function, value.uses.front(), "t0", value.location);
+            function, value.uses.front(), scratch_register_names[0], value.location);
         instruction("jr", reg_name(target));
         instruction("nop");
         return;
