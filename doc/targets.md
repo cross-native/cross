@@ -551,10 +551,12 @@ write, and consecutive floating multiplies under `-mfix4300`. From `-O2`
 (`-fschedule-insns2`), the instructions of each block are also reordered
 after register allocation, by the `-mtune` costs, to separate results from
 their readers (with `-frename-registers`, after a load whose register an
-earlier instruction reads moves to a free one), at speed goals a branch that
-reads a loaded value keeps out of its delay slot the instructions that the
-load's latency needs between them, a branch on a floating
-comparison runs an instruction of its
+earlier instruction reads moves to a free one). At speed goals a branch that
+reads a loaded value keeps the instructions that cover the load's latency
+ahead of the branch. It also prefers another available filler when a
+successor immediately reads the load that would fill the slot and the
+replacement reduces a load wait without increasing another.
+A branch on a floating comparison runs an instruction of its
 block between the comparison and the branch, and a return with its own
 epilogue reloads `$ra` ahead of its block's last instruction when that
 instruction is not a load and uses neither `$ra` nor `$sp`. Outside
@@ -562,6 +564,11 @@ instruction is not a load and uses neither `$ra` nor `$sp`. Outside
 instructions of the block that allocates the frame: one between a load and
 the instruction that reads it, each before the instruction that changes its
 register, and the rest before the block's call, branch, or end.
+When a split HI/LO writer reads a load, the scheduler tests an order that
+accounts for the writer's issue cycles separately from its result latency.
+The order must hold or reduce the wait at each reader of a load. Separating
+the loaded operand may use one extra live register when the weighted
+cycles saved cover its save and restore.
 Under a profile that traps floating exceptions, an operation that may trap
 keeps its order with the other such operations and with loads.
 

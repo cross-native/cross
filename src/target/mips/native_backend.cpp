@@ -12486,7 +12486,8 @@ private:
     // The -mtune latency of an operation: that of the instructions on its
     // result path. A conversion counts its CVT or TRUNC alone; operations
     // without one principal instruction count one cycle.
-    unsigned estimated_latency(const machine::Instruction& instruction) const {
+    unsigned estimated_latency(const machine::Instruction& instruction,
+                               bool split_writer_only = false) const {
         using I = Instruction;
         const auto bits = instruction.defs.empty()
             ? 32U : instruction.defs.front().mode.bits;
@@ -12524,17 +12525,19 @@ private:
                 return sum({wide ? I::Ddivu : I::Divu, I::Mflo});
             }
             return sum({wide ? I::Ddiv : I::Div, I::Mflo});
-        // A split operation's MFLO or MFHI waits as long as the whole
-        // operation, whose operands give its width.
+        // A split writer makes HI/LO available to a separate read.
         case Opcode::MulStart:
-            return sum({operands_wide(instruction) ? I::Dmult : I::Mult, I::Mflo});
+            return sum({operands_wide(instruction) ? I::Dmult : I::Mult}) +
+                (split_writer_only ? 0U : sum({I::Mflo}));
         case Opcode::MultuStart:
-            return sum({operands_wide(instruction) ? I::Dmultu : I::Multu,
-                        I::Mfhi});
+            return sum({operands_wide(instruction) ? I::Dmultu : I::Multu}) +
+                (split_writer_only ? 0U : sum({I::Mfhi}));
         case Opcode::DivStart:
-            return sum({operands_wide(instruction) ? I::Ddiv : I::Div, I::Mflo});
+            return sum({operands_wide(instruction) ? I::Ddiv : I::Div}) +
+                (split_writer_only ? 0U : sum({I::Mflo}));
         case Opcode::DivuStart:
-            return sum({operands_wide(instruction) ? I::Ddivu : I::Divu, I::Mflo});
+            return sum({operands_wide(instruction) ? I::Ddivu : I::Divu}) +
+                (split_writer_only ? 0U : sum({I::Mflo}));
         case Opcode::Mul:
             if (!wide && selects_three_operand_multiply(subtarget_)) {
                 return sum({I::Mul});
@@ -13084,6 +13087,35 @@ private:
             }
         }
 
+        // Price each loaded input before considering a different HI/LO
+        // schedule. Only a region with such an input to a split writer
+        // needs the alternative timing for its result read.
+        std::vector<std::vector<std::size_t>> operand_loads(count);
+        std::vector<unsigned> gaps(count);
+        bool loaded_hilo_operand = false;
+        if (latency_schedules_) {
+            for (std::size_t index = 0; index < count; ++index) {
+                gaps[index] = load_gap(subtarget_, instructions[begin + index]);
+            }
+            for (std::size_t index = 0; index < count; ++index) {
+                const auto& reader = instructions[begin + index];
+                for (const auto use : reader.uses) {
+                    if (use.kind != machine::RegisterKind::Virtual) continue;
+                    const auto producer = definition.find(use.id);
+                    if (producer != definition.end() && producer->second != index &&
+                        gaps[producer->second] != 0) {
+                        operand_loads[index].push_back(producer->second);
+                    }
+                }
+                loaded_hilo_operand = loaded_hilo_operand ||
+                    (!operand_loads[index].empty() &&
+                     split_hilo_start(decode_opcode(reader.opcode)));
+            }
+        }
+        const auto latency_of = [&](std::size_t index) {
+            return estimated_latency(instructions[begin + index],
+                                     loaded_hilo_operand);
+        };
         // Heights from the last nodes of the dependence order back, as a
         // use may now precede an update that selection placed before it.
         std::vector<std::size_t> dependence_order;
@@ -13110,7 +13142,7 @@ private:
                     successor_height, critical_height[successor]);
             }
             critical_height[*node] =
-                estimated_latency(instructions[begin + *node]) +
+                latency_of(*node) +
                 successor_height;
         }
 
@@ -13182,6 +13214,12 @@ private:
         const auto completes_atomic_hilo = [&](std::size_t index) {
             return !split_hilo_start(opcode_at(index)) &&
                 atomic_hilo_operation(instructions[begin + index]);
+        };
+        const auto result_wait = [&](std::size_t index) {
+            const auto& writer = instructions[begin + index];
+            const auto latency = latency_of(index);
+            if (!loaded_hilo_operand) return latency;
+            return latency - std::min(latency, estimated_issue(writer));
         };
         const auto ready_indegree = indegree;
         const auto ready_uses = remaining_uses;
@@ -13407,7 +13445,7 @@ private:
                 if (!best) return std::nullopt;
                 const auto start = cycle + wait(*best);
                 ready_at[*best] =
-                    start + estimated_latency(instructions[begin + *best]);
+                    start + latency_of(*best);
                 cycle = start + 1;
                 emitted[*best] = true;
                 order.push_back(*best);
@@ -13426,8 +13464,7 @@ private:
                     // stalls when no independent node can fill it.  It no longer
                     // applies after this writer has issued.
                     hilo_write_gap = 0;
-                    hilo_result_gap = estimated_latency(
-                        instructions[begin + *best]);
+                    hilo_result_gap = result_wait(*best);
                 } else if (reads_split_hilo(*best)) {
                     hilo_result_gap = 0;
                     hilo_write_gap =
@@ -13535,8 +13572,7 @@ private:
                         issue = std::max(issue, ready[producer->second]);
                     }
                 }
-                ready[index] = issue +
-                    estimated_latency(instructions[begin + index]);
+                ready[index] = issue + latency_of(index);
                 next_issue = issue +
                     (blocking ? estimated_issue(instructions[begin + index])
                               : 1U);
@@ -13553,8 +13589,7 @@ private:
                     stalls += write_gap;
                     write_gap = 0;
                     if (split_hilo_start(opcode_at(index))) {
-                        result_gap = estimated_latency(
-                            instructions[begin + index]);
+                        result_gap = result_wait(index);
                     } else if (completes_atomic_hilo(index)) {
                         write_gap = subtarget_.has_feature(
                             Feature::HiloInterlocks) ? 0U : 2U;
@@ -13632,9 +13667,9 @@ private:
         // volatile colors, less the colors that loop PHIs and emitter
         // staging take (as for loop constants). An order that loads before
         // a store, which only MIR's access facts allow, may take one
-        // register more where the region runs often enough that its saved
-        // cycles outweigh a preserved register's save and restore; register
-        // allocation then weighs those cycles against the further saves.
+        // register more where the saved cycles repay its save and restore.
+        // Separating a load from a HI/LO writer can earn the same credit.
+        // Allocation checks the resulting saves, moves and frame accesses.
         if (latency_schedules_) {
             // Candidates that avoid waits, weighting pressure lightly and as
             // the plain schedule does; the one that finishes soonest wins.
@@ -13663,6 +13698,26 @@ private:
                     }
                     return false;
                 };
+            // Record each reader's own uncovered load latency. One
+            // shortened wait cannot buy a new one at another reader.
+            const auto load_waits = [&](const std::vector<std::size_t>& plan) {
+                std::vector<unsigned> ready(count);
+                std::vector<unsigned> waits(count);
+                unsigned cycle = 0;
+                for (const auto reader : plan) {
+                    for (const auto load : operand_loads[reader]) {
+                        if (ready[load] > cycle) {
+                            waits[reader] = std::max(waits[reader], ready[load] - cycle);
+                        }
+                    }
+                    const auto issue = estimated_issue(instructions[begin + reader]);
+                    ready[reader] = cycle + std::max(issue, gaps[reader] + 1);
+                    cycle += issue;
+                }
+                return waits;
+            };
+            const auto kept_waits = loaded_hilo_operand
+                ? load_waits(original) : std::vector<unsigned>{};
             // The peak of each bank that needs no further preserved
             // register.
             std::array<unsigned, 4> fitting{};
@@ -13693,10 +13748,22 @@ private:
                     fits = fits && peak[bank] <= fitting[bank];
                 }
                 const auto cycles = estimated_cycles(*alternative);
+                bool shortens_operand_wait = false;
+                if (loaded_hilo_operand) {
+                    const auto waits = load_waits(*alternative);
+                    bool adds_wait = false;
+                    for (std::size_t index = 0; index < count; ++index) {
+                        adds_wait = adds_wait || waits[index] > kept_waits[index];
+                        shortens_operand_wait = shortens_operand_wait ||
+                            (waits[index] < kept_waits[index] &&
+                             split_hilo_start(opcode_at(index)));
+                    }
+                    if (adds_wait) continue;
+                }
                 const bool repaid = added <= 1 && cycles < original_cycles &&
                     region_weight_ * (original_cycles - cycles) >
                         preserved_register_cycles &&
-                    loads_before_store(*alternative);
+                    (loads_before_store(*alternative) || shortens_operand_wait);
                 if ((fits || repaid) &&
                     transfer_nops(*alternative) <= transfer_nops(original) &&
                     hilo_stalls(*alternative) <= hilo_stalls(original) &&
@@ -14372,8 +14439,8 @@ private:
         (void)allocate_with_scratch_colors(fallback);
         // The latency schedules stay when they need no further frame access
         // or move, and no further preserved register beyond what the cycles
-        // saved by orders that load before a store repay, weighted by how
-        // often their blocks run.
+        // saved by moving a load before a store or away from a HI/LO writer
+        // repay, weighted by how often their blocks run.
         const auto saves = [&](const machine::Function& value) {
             return preserved_register_cycles * coloring_saves(value);
         };
@@ -27125,10 +27192,97 @@ private:
                 kept_from = gap->load + 1;
             }
         }
-        const auto found = scan_delay_candidates(
+        auto found = scan_delay_candidates(
             function, sequence, sequence.size(), terminator, block.id,
             reserved, kept_from);
         if (!found) return std::nullopt;
+        // A branch gives a load issued before it time to reach its
+        // successor. Compare the load waits with each possible filler, so
+        // covering an edge wait cannot expose another wait in this block.
+        if (options_.optimize_for == OptimizationGoal::Speed &&
+            load_gap(subtarget_, *sequence[found->first]) != 0) {
+            std::vector<const machine::Instruction*> followers;
+            for (const auto to : block.successors) {
+                if (function.frame.prologue_block == to ||
+                    edge_has_phi_copies(function, block.id, to)) {
+                    continue;
+                }
+                const auto& code = find_block(function, to)->instructions;
+                const auto first = std::find_if_not(code.begin(), code.end(),
+                    [&](const machine::Instruction& value) {
+                        return no_output_prefix(function, value);
+                    });
+                if (first != code.end()) followers.push_back(&*first);
+            }
+            const auto reads = [&](const machine::Instruction& reader,
+                                   machine::Register loaded) {
+                return std::any_of(reader.uses.begin(), reader.uses.end(),
+                    [&](machine::Register use) {
+                        return same_physical_assignment(function, loaded, use);
+                    });
+            };
+            const auto loaded = sequence[found->first]->defs.front();
+            if (std::any_of(followers.begin(), followers.end(),
+                            [&](const auto* next) { return reads(*next, loaded); })) {
+                const auto load_waits = [&](std::size_t slot) {
+                    std::vector<std::size_t> order;
+                    for (std::size_t index = 0; index < terminator_index; ++index) {
+                        if (index != slot && index != reserved &&
+                            !no_output_prefix(function, *sequence[index])) {
+                            order.push_back(index);
+                        }
+                    }
+                    if (reserved) order.push_back(*reserved);
+                    order.push_back(terminator_index);
+                    order.push_back(slot);
+                    const auto& code = block.instructions;
+                    std::vector<unsigned> waits(code.size() + followers.size());
+                    for (std::size_t at = 0; at < order.size(); ++at) {
+                        const auto& load = code[order[at]];
+                        auto gap = load_gap(subtarget_, load);
+                        if (gap == 0) continue;
+                        const auto result = load.defs.front();
+                        for (std::size_t next = at + 1;
+                             next < order.size() && gap != 0; ++next) {
+                            const auto index = order[next];
+                            const auto& reader = code[index];
+                            if (reads(reader, result)) {
+                                waits[index] = std::max(waits[index], gap);
+                            }
+                            if (std::any_of(reader.defs.begin(), reader.defs.end(),
+                                    [&](machine::Register def) {
+                                        return same_physical_assignment(function, result, def);
+                                    })) {
+                                gap = 0;
+                                break;
+                            }
+                            --gap;
+                        }
+                        for (std::size_t edge = 0; gap != 0 && edge < followers.size(); ++edge) {
+                            if (reads(*followers[edge], result)) {
+                                auto& wait = waits[code.size() + edge];
+                                wait = std::max(wait, gap);
+                            }
+                        }
+                    }
+                    return waits;
+                };
+                const auto kept = load_waits(found->first);
+                auto limit = found->first;
+                while (auto other = scan_delay_candidates(
+                           function, sequence, limit, terminator, block.id,
+                           reserved, kept_from)) {
+                    const auto waits = load_waits(other->first);
+                    if (waits != kept &&
+                        std::equal(waits.begin(), waits.end(), kept.begin(),
+                                   std::less_equal<unsigned>{})) {
+                        found = other;
+                        break;
+                    }
+                    limit = other->first;
+                }
+            }
+        }
         return DelayPlan{found->first, terminator_index, found->second};
     }
 

@@ -4096,6 +4096,46 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/target/mips/split_colors.cmake")
     set_tests_properties(cross_mips_split_colors_codegen PROPERTIES
         LABELS "check.compile;arch.mips;backend.native;feature.register_allocation;feature.calls;profile.o32;profile.n64;isa.vr4300;isa.r3000;isa.mips64;endian.big;opt.O2")
+    set(arm_dir "${CMAKE_SOURCE_DIR}/test/target/mips/arm_paths")
+    set(arm_profile "-fprofile-sample-use=${arm_dir}/arms.prof")
+    foreach(config IN ITEMS "vr4300_be|vr4300|b|R4000|-mprofile=vr4300-o32"
+                            "vr4300_le|vr4300|l|R4000|-mtune=vr4300"
+                            "r3000|r3000|b|R4000|-mprofile=r3000-o32"
+                            "n64_profile|vr4300|b|R4000|-mprofile=n64"
+                            "mips32r2|mips32r2|b|MIPS64R2-generic|-mabi=o32"
+                            "mips_x32|mips32r2|b|MIPS64R2-generic|-mabi=x32")
+        string(REPLACE "|" ";" fields "${config}")
+        list(POP_FRONT fields name cpu endian qemu flags)
+        if(endian STREQUAL "b")
+            set(order big)
+        else()
+            set(order little)
+        endif()
+        add_test(NAME cross_mips_arm_paths_${name} COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${arm_dir}/arms.x
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/arm-paths-${name}
+            -DMIPS_CPUS=${cpu} -DMIPS_ENDIANS=${endian} -DMIPS_SINGLE_CASE=ON
+            -DQEMU_CPU=${qemu} "-DCC_FLAGS=${flags};${arm_profile};-fno-eval-calls" -DEXPECTED=P
+            -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_mips_arm_paths_${name} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.scheduling;feature.layout;isa.${cpu};endian.${order};opt.O2"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
+    add_test(NAME cross_mips_arm_paths_mips64_n64 COMMAND "${CMAKE_COMMAND}"
+        -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${arm_dir}/arms.x
+        -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_n64_entry_start.s
+        -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld
+        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/arm-paths-mips64-n64
+        "-DEXTRA_FLAGS=${arm_profile} -fno-eval-calls"
+        -P "${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake")
+    set_tests_properties(cross_mips_arm_paths_mips64_n64 PROPERTIES
+        LABELS "check.runtime;arch.mips;backend.native;feature.scheduling;feature.layout;isa.mips64;profile.n64;endian.big;opt.O2"
+        SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    add_test(NAME cross_mips_arm_paths_codegen COMMAND "${Python3_EXECUTABLE}"
+        "${arm_dir}/codegen.py" $<TARGET_FILE:cross_cc>)
+    set_tests_properties(cross_mips_arm_paths_codegen PROPERTIES
+        LABELS "check.codegen;arch.mips;backend.native;feature.scheduling;feature.layout;isa.vr4300;opt.O2")
     # A shared epilogue is emitted only where a return reaches it.
     add_test(NAME cross_mips_shared_epilogue_codegen
         COMMAND "${CMAKE_COMMAND}"
