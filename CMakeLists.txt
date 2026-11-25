@@ -9680,6 +9680,36 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.mips;backend.native;feature.codegen;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${pair_level}"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endforeach()
+    # An emitter-staged integer result can write t2/t3 even after its uses
+    # have been materialized as explicit reloads.
+    foreach(scratch_spill_case "mips32|mips32|o32"
+                               "mips32r2|mips32r2|o32"
+                               "mips32r2_x32|mips32r2|x32")
+        string(REPLACE "|" ";" scratch_spill_fields "${scratch_spill_case}")
+        list(GET scratch_spill_fields 0 scratch_spill_name)
+        list(GET scratch_spill_fields 1 scratch_spill_cpu)
+        list(GET scratch_spill_fields 2 scratch_spill_abi)
+        set(name cross_mips_scratch_spill_results_${scratch_spill_name})
+        add_test(NAME ${name}
+            COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/scratch_spill_results.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/scratch-spill-results-${scratch_spill_name}
+                -DMIPS_CPUS=${scratch_spill_cpu} "-DMIPS_ENDIANS=b;l"
+                -DQEMU_CPU=24Kf -DEXPECTED=P
+                "-DCC_FLAGS=-fno-eval-calls;-mabi=${scratch_spill_abi};-DCALL_ABI="${scratch_spill_abi}""
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(${name} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.register_allocation;isa.${scratch_spill_cpu};profile.${scratch_spill_abi};endian.big;endian.little;opt.O2"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
+    add_test(NAME cross_mips_scratch_spill_results_codegen
+        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/scratch_spill_results.x
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/scratch-spill-results-codegen
+            -P "${CMAKE_SOURCE_DIR}/test/target/mips/scratch_spill_results.cmake")
+    set_tests_properties(cross_mips_scratch_spill_results_codegen PROPERTIES
+        LABELS "check.compile;arch.mips;backend.native;feature.register_allocation;isa.mips32r2;profile.o32;endian.big;opt.O2")
     # Values live across a call whose ABI preserves t0/t1 stay out of the
     # registers that compose its result.
     foreach(transport_level O2 O3)

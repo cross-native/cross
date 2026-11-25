@@ -6276,14 +6276,12 @@ private:
 
     // Only integer spills need the GPR scratches. Floating spills use FPR
     // scratches, memory, or an interfering home register in the other bank.
-    // Results need t0/t1; reads can also need t2/t3.
-    bool scratch_values_colored(const machine::Function& function,
-                                bool results) const {
+    // Both inputs and results may use t2/t3 when they have no color.
+    bool scratch_values_colored(const machine::Function& function) const {
         const auto& colors = function.virtual_register_assignments;
         for (const auto& block : function.blocks) {
             for (const auto& value : block.instructions) {
                 for (const auto* list : {&value.uses, &value.defs}) {
-                    if (list == &value.defs && !results) continue;
                     for (const auto& operand : *list) {
                         if (operand.kind ==
                                 machine::RegisterKind::Virtual &&
@@ -6580,7 +6578,7 @@ private:
         }
         // A range in an emitter scratch must never move past staging that
         // writes it without a Machine IR operand (including PHI edge copies).
-        if (changed && original && !scratch_values_colored(function, true)) {
+        if (changed && original && !scratch_values_colored(function)) {
             function = std::move(*original);
             return materialize_scalar_spills(function, false);
         }
@@ -6589,12 +6587,11 @@ private:
 
     // Whether the scratch retry may keep its colors: no integer value
     // stays without a color once spills are materialized.
-    bool scratch_values_after_spills(const machine::Function& function,
-                                     bool results) const {
-        if (scratch_values_colored(function, results)) return true;
+    bool scratch_values_after_spills(const machine::Function& function) const {
+        if (scratch_values_colored(function)) return true;
         auto trial = function;
         return materialize_scalar_spills(trial) &&
-            scratch_values_colored(trial, results);
+            scratch_values_colored(trial);
     }
 
     bool forward_scalar_spills(machine::Function& function) const {
@@ -6752,13 +6749,13 @@ private:
             const auto changed = allocate_registers(function, &prepared);
             scratch_colors_ = false;
             low_scratch_colors_ = false;
-            if (scratch_values_after_spills(function, true)) return changed;
+            if (scratch_values_after_spills(function)) return changed;
             function = std::move(scratched);
         }
         scratch_colors_ = true;
         auto changed = allocate_registers(function, &prepared);
         scratch_colors_ = false;
-        if (!scratch_values_after_spills(function, false)) {
+        if (!scratch_values_after_spills(function)) {
             function = std::move(unchanged);
             return allocate_registers(function, &prepared);
         }
@@ -7232,8 +7229,7 @@ private:
             auto best = function.virtual_register_assignments;
             auto best_cost = coloring_cost();
             const auto scratch_colored = [&] {
-                return scratch_colors_ &&
-                    scratch_values_colored(function, low_scratch_colors_);
+                return scratch_colors_ && scratch_values_colored(function);
             };
             if (!fully_colored()) {
                 const bool scratch_full = scratch_colored();
