@@ -9573,10 +9573,18 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/middle/widened_truth_codegen.cmake")
     set_tests_properties(cross_widened_truth_codegen PROPERTIES
         LABELS "check.compile;arch.x86_64;arch.mips;arch.aarch64;middle;backend.native;feature.optimization;isa.vr4300;opt.O2;opt.Os")
+    add_test(NAME cross_masked_thresholds_codegen
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/masked_thresholds.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/masked-thresholds-codegen
+                -P "${CMAKE_SOURCE_DIR}/test/middle/masked_thresholds_codegen.cmake")
+    set_tests_properties(cross_masked_thresholds_codegen PROPERTIES
+        LABELS "check.compile;arch.mips;middle;backend.native;feature.optimization;isa.vr4300;opt.O2")
     # Comparisons of quotients by constants and digit loops, and tests of
     # the truth values that helpers widen, at every level on the host,
     # AArch64, and MIPS (VR4300 both byte orders, R3000, MIPS32r2, n64).
-    foreach(fixture quotient_comparisons widened_truth)
+    foreach(fixture quotient_comparisons widened_truth masked_thresholds)
         set(source ${CMAKE_SOURCE_DIR}/test/middle/${fixture}.x)
         foreach(level O0 O2 O3 Os Oz)
             set(prefix ${CMAKE_CURRENT_BINARY_DIR}/${fixture}-${level})

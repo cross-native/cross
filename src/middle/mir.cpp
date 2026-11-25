@@ -13204,6 +13204,116 @@ void narrow_converted_tests(ManagedFunction& function, const hir::Module& hir_mo
     }
 }
 
+// (x & m) < 2^k holds exactly when no bit of m at or above k is
+// set in x. Signed order agrees with unsigned order on a nonnegative
+// masked value. Compare endpoints in a wider domain so that <= MAX
+// never turns into < 0 by wrapping the boundary.
+void fold_masked_thresholds(ManagedFunction& function,
+                            const hir::Module& module, bool removes_dead) {
+    std::optional<UseLists> uses;
+    for (auto& block : function.blocks) {
+        for (std::size_t i = 0; i < block.values.size(); ++i) {
+            const auto id = block.values[i];
+            const auto& test = function.values[id.value];
+            if (test.kind != ValueKind::Binary || test.operands.size() != 2) {
+                continue;
+            }
+            const auto op = test.binary;
+            const bool less = op == BinaryOperation::UnsignedLess ||
+                              op == BinaryOperation::SignedLess;
+            const bool less_equal = op == BinaryOperation::UnsignedLessEqual ||
+                                    op == BinaryOperation::SignedLessEqual;
+            const bool greater = op == BinaryOperation::UnsignedGreater ||
+                                 op == BinaryOperation::SignedGreater;
+            const bool greater_equal =
+                op == BinaryOperation::UnsignedGreaterEqual ||
+                op == BinaryOperation::SignedGreaterEqual;
+            if (!less && !less_equal && !greater && !greater_equal) continue;
+            const bool signed_order = op == BinaryOperation::SignedLess ||
+                op == BinaryOperation::SignedLessEqual ||
+                op == BinaryOperation::SignedGreater ||
+                op == BinaryOperation::SignedGreaterEqual;
+            const bool reversed = function.values[test.operands[0].value].kind ==
+                                  ValueKind::ConstantInteger;
+            const auto tested = test.operands[reversed ? 1 : 0];
+            const auto literal = test.operands[reversed ? 0 : 1];
+            const auto& masked = function.values[tested.value];
+            const auto& bound = function.values[literal.value];
+            if (bound.kind != ValueKind::ConstantInteger ||
+                masked.kind != ValueKind::Binary ||
+                masked.binary != BinaryOperation::BitAnd ||
+                masked.operands.size() != 2 ||
+                !integer_type(module, masked.type)) continue;
+            const auto bits = type_bits(module, masked.type);
+            if (bits == 0 || bits > 128) continue;
+            const bool mask_first = function.values[masked.operands[0].value]
+                                        .kind == ValueKind::ConstantInteger;
+            const auto& mask_value =
+                function.values[masked.operands[mask_first ? 0 : 1].value];
+            if (mask_value.kind != ValueKind::ConstantInteger) continue;
+            const auto mask = mask_to(
+                UInt128{mask_value.integer, mask_value.integer_high}, bits);
+            if (signed_order && bit(mask, bits - 1U)) continue;
+            const auto limit = mask_to(
+                UInt128{bound.integer, bound.integer_high}, bits);
+            const bool below = (less || less_equal) != reversed;
+            const bool inclusive = less_equal || greater_equal;
+            if ((signed_order && bit(limit, bits - 1U)) ||
+                (limit == UInt128{} && below != inclusive)) {
+                make_integer_constant(function.values[id.value],
+                                      below ? UInt128{} : UInt128{1});
+                continue;
+            }
+            if (mask < limit || (mask == limit && below == inclusive)) {
+                make_integer_constant(function.values[id.value],
+                                      below ? UInt128{1} : UInt128{});
+                continue;
+            }
+            const auto low = below == inclusive ? limit
+                : subtract(limit, UInt128{1});
+            const auto boundary = add(low, UInt128{1});
+            if (bit_and(boundary, low) != UInt128{}) continue;
+            const auto high_mask = bit_and(mask, bit_not(low));
+            auto data = tested;
+            const auto emit = [&](ManagedValue value) {
+                value.id = {static_cast<std::uint32_t>(function.values.size())};
+                function.values.push_back(std::move(value));
+                const auto added = function.values.back().id;
+                block.values.insert(block.values.begin() +
+                                    static_cast<std::ptrdiff_t>(i++), added);
+                return added;
+            };
+            ManagedValue constant;
+            constant.type = masked.type;
+            constant.location = test.location;
+            constant.inline_site = test.inline_site;
+            if (high_mask != mask) {
+                if (!removes_dead) continue;
+                if (!uses) uses.emplace(function);
+                if (tested.value >= uses->value_count() ||
+                    uses->uses(tested).size() != 1) continue;
+                auto narrowed = masked;
+                const auto input = masked.operands[mask_first ? 1 : 0];
+                make_integer_constant(constant, high_mask);
+                narrowed.operands = {input, emit(constant)};
+                data = emit(std::move(narrowed));
+            }
+            if (below) {
+                auto& replacement = function.values[id.value];
+                replacement.kind = ValueKind::Unary;
+                replacement.unary = UnaryOperation::IsZero;
+                replacement.operands = {data};
+            } else {
+                make_integer_constant(constant, {});
+                const auto zero = emit(constant);
+                auto& replacement = function.values[id.value];
+                replacement.binary = BinaryOperation::NotEqual;
+                replacement.operands = {data, zero};
+            }
+        }
+    }
+}
+
 struct FactoredBitwiseConstant {
     BinaryOperation operation;
     ValueId variable;
@@ -13482,6 +13592,7 @@ void simplify_integer_operations(ManagedFunction& function,
     replacements.apply(function);
     remove_replaced_values(function, removed);
     simplify_demanded_bits(function, hir_module);
+    fold_masked_thresholds(function, hir_module, removes_dead);
     fold_quotient_comparisons(function, hir_module, size_goal, removes_dead);
     fold_range_tests(function, hir_module);
 }
