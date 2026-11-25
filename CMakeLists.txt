@@ -4706,6 +4706,21 @@ if(BUILD_TESTING)
                 LABELS "check.runtime;arch.${tail_arch};endian.${tail_endian};backend.native;feature.calls;feature.abi;opt.O2"
                 SKIP_REGULAR_EXPRESSION "skipping")
         endforeach()
+        if(tail_arch STREQUAL "mips")
+            foreach(mode ipa-ra no-ipa-ra)
+                set(name cross_mips_private_preservation_${config}_${mode})
+                add_test(NAME ${name}
+                    COMMAND "${CMAKE_COMMAND}"
+                        -DCC=$<TARGET_FILE:cross_cc>
+                        -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/private_preservation.x
+                        -DCONFIG=${config} -DMODE=${mode}
+                        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-private-preservation-${config}-${mode}
+                        -P "${CMAKE_SOURCE_DIR}/test/target/mips/private_tail_runtime.cmake")
+                set_tests_properties(${name} PROPERTIES
+                    LABELS "check.runtime;arch.mips;endian.${tail_endian};backend.native;feature.calls;feature.register_allocation;opt.O2"
+                    SKIP_REGULAR_EXPRESSION "skipping MIPS")
+            endforeach()
+        endif()
     endforeach()
     add_test(NAME cross_mips_private_tail_codegen
         COMMAND "${CMAKE_COMMAND}"

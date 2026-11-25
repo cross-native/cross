@@ -1,7 +1,9 @@
 # Copyright (C) 2026 Cross contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 get_filename_component(ROOT "${CMAKE_CURRENT_LIST_DIR}/../../.." ABSOLUTE)
-set(SOURCE "${CMAKE_CURRENT_LIST_DIR}/private_tail.x")
+if(NOT DEFINED SOURCE)
+    set(SOURCE "${CMAKE_CURRENT_LIST_DIR}/private_tail.x")
+endif()
 set(flags -O2 -fno-eval-calls -f${MODE})
 if(CONFIG STREQUAL "host")
     set(CC_FLAGS -target x86_64-unknown-linux-gnu ${flags})
