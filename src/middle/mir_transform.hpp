@@ -75,10 +75,19 @@ canonicalize_bitwise_operations(ManagedFunction& function,
 // the branches before the loop decide it: duplicating a test that does not
 // specialize costs code without saving work. Under a size goal a loop
 // rotates only when that first test folds to a constant or is decided, so
-// that no guard remains.
+// that no guard remains. With load scheduling, rotate only small tests with
+// a single ordinary integer reload of an invariant address, to overlap its
+// latency with work already in the latch.
 [[nodiscard]] bool rotate_guarded_loops(ManagedFunction& function,
                                         const hir::Module& hir_module,
-                                        bool size_goal = false);
+                                        bool size_goal = false,
+                                        const floating::Environment* load_scheduling = nullptr);
+
+// Run after interprocedural cleanup, which can make load PRE profitable.
+[[nodiscard]] bool schedule_loop_test_loads(ManagedModule& module,
+                                            hir::Module& hir_module,
+                                            const Subtarget& subtarget,
+                                            const CompilerOptions& options);
 
 // Folds a branch that the branch edges dominating it decide, and threads an
 // edge into a join past the branches that the path from it decides, through

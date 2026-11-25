@@ -1,0 +1,53 @@
+# Copyright (C) 2026 Cross contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+function(compile_variant mode)
+    execute_process(
+        COMMAND "${CC}" -mprofile=vr4300-o32 -O2 ${ARGN}
+                -S "${SOURCE}" -o "${OUTPUT}-${mode}.s"
+        RESULT_VARIABLE status ERROR_VARIABLE errors)
+    if(NOT status EQUAL 0)
+        message(FATAL_ERROR "${mode} compilation failed\n${errors}")
+    endif()
+    file(READ "${OUTPUT}-${mode}.s" assembly)
+    set("${mode}" "${assembly}" PARENT_SCOPE)
+endfunction()
+
+function(expect_loads mode name op count)
+    string(FIND "${${mode}}" ".ent ${name}\n" begin)
+    string(FIND "${${mode}}" ".end ${name}\n" end)
+    if(begin LESS 0 OR end LESS begin)
+        message(FATAL_ERROR "${name} missing from the ${mode} compilation")
+    endif()
+    math(EXPR length "${end} - ${begin}")
+    string(SUBSTRING "${${mode}}" ${begin} ${length} body)
+    string(REGEX MATCHALL "\n\t${op}\t[^\n]*" loads "${body}")
+    list(LENGTH loads found)
+    if(NOT found EQUAL count)
+        message(FATAL_ERROR "${name} has ${found} ${op} instructions in ${mode}, expected ${count}\n${body}")
+    endif()
+    set("${name}_${mode}" "${body}" PARENT_SCOPE)
+endfunction()
+
+compile_variant(rotated)
+compile_variant(unrotated -fno-tree-loop-rotate)
+expect_loads(rotated stamp_rows lhu 2)
+expect_loads(unrotated stamp_rows lhu 1)
+expect_loads(rotated count_steps lw 2)
+expect_loads(rotated direct_steps lw 1)
+expect_loads(unrotated direct_steps lw 1)
+
+# The aliasing store must precede the second load, and an independent
+# instruction must issue before the compare reads that load.
+set(scheduled "\n\tsw\t[^\n]*\n([^\t\n][^\n]*\n)*\tlw\t([$][a-z0-9]+),[^\n]*\n\taddiu\t[^\n]*\n\tsltu\t[^,\n]*,([$][a-z0-9]+),")
+if(NOT count_steps_rotated MATCHES "${scheduled}" OR
+        NOT CMAKE_MATCH_2 STREQUAL CMAKE_MATCH_3)
+    message(FATAL_ERROR "counter reload lacks a scheduled instruction before its compare\n${count_steps_rotated}")
+endif()
+
+# The back-edge test uses the same register the loop stored.
+set(forwarded "\n\tsw\t([$][a-z0-9]+),[^\n]*\n([^\t\n][^\n]*\n)*\tsltu\t[^,\n]*,([$][a-z0-9]+),")
+if(NOT direct_steps_rotated MATCHES "${forwarded}" OR
+        NOT CMAKE_MATCH_1 STREQUAL CMAKE_MATCH_3)
+    message(FATAL_ERROR "counter store did not feed the back-edge test\n${direct_steps_rotated}")
+endif()

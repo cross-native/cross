@@ -91,6 +91,8 @@ endfunction()
 set(mips_load "\t(lw|lwc1)\t")
 compile(mips -O2 -mprofile=vr4300-o32)
 compile(mips_no_pre -O2 -mprofile=vr4300-o32 -fno-tree-pre)
+compile(mips_no_rotate -O2 -mprofile=vr4300-o32 -fno-tree-loop-rotate)
+compile(mips_no_pre_no_rotate -O2 -mprofile=vr4300-o32 -fno-tree-pre -fno-tree-loop-rotate)
 compile(mips_size -Os -mprofile=vr4300-o32)
 compile(mips_size_no_pre -Os -mprofile=vr4300-o32 -fno-tree-pre)
 compile(x86 -O2 -target x86_64-unknown-linux-gnu)
@@ -147,7 +149,10 @@ if(NOT count EQUAL 2)
 endif()
 # A write on every pass and a volatile access keep their code; and the size
 # presets do not apply it.
-foreach(symbol every_store every_call with_volatile)
+foreach(symbol every_call with_volatile)
     expect_same(mips mips_no_pre ${symbol} "-ftree-pre changed a loop it should keep")
 endforeach()
+# Isolate load PRE from latch scheduling when comparing the per-pass store.
+expect_same(mips_no_rotate mips_no_pre_no_rotate every_store
+            "-ftree-pre changed a loop it should keep")
 expect_same(mips_size mips_size_no_pre scan_shape "-Os kept the bound in a register")

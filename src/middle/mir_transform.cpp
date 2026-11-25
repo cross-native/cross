@@ -1197,7 +1197,8 @@ bool rotate_one_guarded_loop(ManagedFunction& function,
                              const hir::Module& hir_module,
                              const NaturalLoop& loop,
                              const DominatorTree& dominators,
-                             const UseLists& uses, bool size_goal) {
+                             const UseLists& uses, bool size_goal,
+                             const floating::Environment* load_scheduling) {
     if (!loop.preheader || loop.latches.size() != 1 ||
         loop.header.value >= function.blocks.size()) {
         return false;
@@ -1212,6 +1213,7 @@ bool rotate_one_guarded_loop(ManagedFunction& function,
 
     const auto header_snapshot = function.blocks[header_id.value];
     const auto latch_snapshot = function.blocks[latch_id.value];
+    const bool has_header_effect = header_snapshot.terminator.effect != header_snapshot.effect;
     if (header_snapshot.predecessors.size() != 2 ||
         std::count(header_snapshot.predecessors.begin(),
                    header_snapshot.predecessors.end(), preheader_id) != 1 ||
@@ -1223,7 +1225,7 @@ bool rotate_one_guarded_loop(ManagedFunction& function,
         header_snapshot.terminator.successors.size() != 2 ||
         header_snapshot.terminator.successors[0] ==
             header_snapshot.terminator.successors[1] ||
-        header_snapshot.terminator.effect != header_snapshot.effect ||
+        has_header_effect != (load_scheduling != nullptr) ||
         latch_snapshot.terminator.kind != TerminatorKind::Branch ||
         latch_snapshot.terminator.successors.size() != 1 ||
         latch_snapshot.terminator.successors.front() != header_id) {
@@ -1277,16 +1279,31 @@ bool rotate_one_guarded_loop(ManagedFunction& function,
     // A secondary exit would need a distinct live-out/effect repair. Keep the
     // first implementation deliberately single-exit so every use outside the
     // loop is dominated by the one repaired exit block.
+    bool writes_memory = false;
     for (const auto member : loop.blocks) {
         if (member >= function.blocks.size()) return false;
-        for (const auto successor :
-             function.blocks[member].terminator.successors) {
+        const auto& block = function.blocks[member];
+        if (load_scheduling) {
+            for (const auto id : block.values) {
+                const auto& value = function.values[id.value];
+                // Calls can lengthen live ranges in the new layout.
+                if (value.kind == ValueKind::Call || value.kind == ValueKind::Atomic ||
+                    value.is_volatile_access) {
+                    return false;
+                }
+                writes_memory |= value.kind == ValueKind::Store ||
+                                 value.kind == ValueKind::GlobalStore ||
+                                 value.kind == ValueKind::PointerStore;
+            }
+        }
+        for (const auto successor : block.terminator.successors) {
             if (loop.blocks.contains(successor.value)) continue;
             if (member != header_id.value || successor != *exit_id) {
                 return false;
             }
         }
     }
+    if (load_scheduling && !writes_memory) return false;
     if (std::any_of(function.labels.begin(), function.labels.end(),
                     [&](const ManagedLabel& label) {
                         return loop.blocks.contains(label.block.value) ||
@@ -1306,15 +1323,38 @@ bool rotate_one_guarded_loop(ManagedFunction& function,
     const auto& exit_effect = function.effects[exit_snapshot.effect.value];
     if (header_effect.kind != EffectKind::Phi ||
         body_effect.kind != EffectKind::Phi ||
-        exit_effect.kind != EffectKind::Phi ||
-        std::any_of(header_snapshot.values.begin(),
-                    header_snapshot.values.end(), [&](ValueId id) {
-                        const auto& value = function.values[id.value];
-                        return value.effect_input || value.effect_output;
-                    })) {
+        exit_effect.kind != EffectKind::Phi) {
         return false;
     }
 
+    std::optional<ValueId> reload;
+    for (const auto id : header_snapshot.values) {
+        const auto& value = function.values[id.value];
+        if (!value.effect_input && !value.effect_output) continue;
+        if (!load_scheduling || size_goal || reload || value.is_volatile_access ||
+            value.effect_input != header_snapshot.effect ||
+            value.effect_output != header_snapshot.terminator.effect ||
+            scalar_integer_bits(hir_module, value.type) == 0) {
+            return false;
+        }
+        switch (value.kind) {
+        case ValueKind::Load:
+        case ValueKind::GlobalLoad:
+        case ValueKind::PointerLoad:
+        case ValueKind::IndexedLoad:
+            reload = id;
+            break;
+        default: return false;
+        }
+    }
+    if (load_scheduling && !reload) return false;
+    if (reload && std::any_of(header_snapshot.values.begin(),
+                             header_snapshot.values.end(), [&](ValueId id) {
+            return traps_in_place(function.values[id.value], function, hir_module,
+                                  *load_scheduling);
+        })) {
+        return false;
+    }
     struct StatePhi {
         ValueId header;
         ValueId initial;
@@ -1342,12 +1382,12 @@ bool rotate_one_guarded_loop(ManagedFunction& function,
         states.push_back({id, *initial, *carried, {}, {}, value.type,
                           value.location});
     }
-    if (states.empty()) return false;
+    if (states.empty() && !reload) return false;
 
     std::vector<std::int8_t> dependency(function.values.size(), -1);
-    const auto depends_on_state = [&](auto&& self, ValueId id) -> bool {
+    const auto needs_clone = [&](auto&& self, ValueId id) -> bool {
         if (id.value >= function.values.size()) return true;
-        if (state_index.contains(id.value)) return true;
+        if (id == reload || state_index.contains(id.value)) return true;
         const auto definition = uses.definition_block(id);
         if (!definition || *definition != header_id) return false;
         auto& cached = dependency[id.value];
@@ -1362,30 +1402,39 @@ bool rotate_one_guarded_loop(ManagedFunction& function,
         }
         return cached != 0;
     };
+    // Advancing an address for the next load cannot fill that load's delay.
+    // Keep pointer-walk tests in their existing loop and layout.
+    if (reload && std::any_of(function.values[reload->value].operands.begin(),
+                             function.values[reload->value].operands.end(),
+                             [&](ValueId id) { return needs_clone(needs_clone, id); })) {
+        return false;
+    }
     const auto condition_id = *header_snapshot.terminator.value;
-    if (!depends_on_state(depends_on_state, condition_id)) return false;
+    if (!needs_clone(needs_clone, condition_id)) return false;
 
     // Header-derived values used in the old body were recomputed on every
-    // visit to the header. Leaving such a use dominated by the one-time guard
-    // would be valid SSA but stale semantics, so reject it. Header PHIs are
-    // handled separately below.
+    // visit to the header. A load can merge its two copies at the body
+    // entry. Other derived values and live-outs would need more PHIs.
+    bool body_reads_reload = false;
     for (const auto id : header_snapshot.values) {
         if (state_index.contains(id.value) ||
-            !depends_on_state(depends_on_state, id)) {
+            !needs_clone(needs_clone, id)) {
             continue;
         }
-        if (std::any_of(uses.uses(id).begin(), uses.uses(id).end(),
-                        [&](const ValueUse& use) {
-                            return use.block != header_id;
-                        })) {
-            return false;
+        for (const auto& use : uses.uses(id)) {
+            if (use.block == header_id) continue;
+            if (id != reload || !loop.blocks.contains(use.block.value) ||
+                !recorded_use_matches(function, use, id)) {
+                return false;
+            }
+            body_reads_reload = true;
         }
     }
     for (const auto& state : states) {
         const auto definition = uses.definition_block(state.carried);
         if (definition && *definition == header_id &&
             !state_index.contains(state.carried.value) &&
-            depends_on_state(depends_on_state, state.carried)) {
+            needs_clone(needs_clone, state.carried)) {
             return false;
         }
     }
@@ -1394,13 +1443,13 @@ bool rotate_one_guarded_loop(ManagedFunction& function,
     std::unordered_set<std::uint32_t> guard_seen;
     const auto collect_guard = [&](auto&& self, ValueId id) -> bool {
         if (id.value >= function.values.size()) return false;
-        if (!depends_on_state(depends_on_state, id) ||
+        if (!needs_clone(needs_clone, id) ||
             state_index.contains(id.value)) {
             return true;
         }
         const auto definition = uses.definition_block(id);
         if (!definition || *definition != header_id ||
-            !cloneable_rotated_guard_value(function.values[id.value])) {
+            (id != reload && !cloneable_rotated_guard_value(function.values[id.value]))) {
             return false;
         }
         if (!guard_seen.insert(id.value).second) return true;
@@ -1411,6 +1460,12 @@ bool rotate_one_guarded_loop(ManagedFunction& function,
         return true;
     };
     if (!collect_guard(collect_guard, condition_id)) return false;
+    // Only duplicate a small test that uses the reload. The second copy
+    // lets the scheduler overlap the load latency with the latch's work.
+    if (reload && (!guard_seen.contains(reload->value) ||
+                   guard_clone_order.size() > 4)) {
+        return false;
+    }
     std::unordered_map<std::uint32_t, UInt128> entry;
     for (const auto& state : states) {
         const auto& initial = function.values[state.initial.value];
@@ -1430,7 +1485,7 @@ bool rotate_one_guarded_loop(ManagedFunction& function,
     // runs first.
     const bool continue_on_true =
         loop.blocks.contains(header_snapshot.terminator.successors[0].value);
-    const bool entered = !first_test &&
+    const bool entered = !reload && !first_test &&
         first_test_continues(function, hir_module, dominators, preheader_id, header_id,
                              condition_id, !continue_on_true);
     if (entered) {
@@ -1443,7 +1498,7 @@ bool rotate_one_guarded_loop(ManagedFunction& function,
     // goal rotation must add nothing: the guard folds to a constant.
     if (size_goal) {
         if (!first_test) return false;
-    } else if ((loop.parent || *body_id == latch_id) && !specializes) {
+    } else if ((loop.parent || *body_id == latch_id) && !specializes && !reload) {
         return false;
     }
 
@@ -1557,12 +1612,24 @@ bool rotate_one_guarded_loop(ManagedFunction& function,
         const auto clone = cloned_guard.find(operand.value);
         return clone == cloned_guard.end() ? operand : clone->second;
     };
+    auto latch_final_effect = latch_snapshot.terminator.effect;
     for (const auto source_id : guard_clone_order) {
         auto clone = function.values[source_id.value];
         clone.id = ValueId{
             static_cast<std::uint32_t>(function.values.size())};
         for (auto& operand : clone.operands) {
             operand = remap_guard_operand(operand);
+        }
+        if (source_id == reload) {
+            // The cloned load follows the old latch effects, just as the
+            // original load followed the back edge into the header.
+            const EffectId output{
+                static_cast<std::uint32_t>(function.effects.size())};
+            function.effects.push_back({output, clone.location, EffectKind::Operation,
+                                        latch_final_effect, clone.id, {}});
+            clone.effect_input = latch_final_effect;
+            clone.effect_output = output;
+            latch_final_effect = output;
         }
         const auto clone_id = clone.id;
         function.values.push_back(std::move(clone));
@@ -1588,7 +1655,6 @@ bool rotate_one_guarded_loop(ManagedFunction& function,
         });
 
     auto& mutable_latch = function.blocks[latch_id.value];
-    const auto latch_final_effect = mutable_latch.terminator.effect;
     mutable_latch.values.insert(mutable_latch.values.end(),
                                 rotated_values.begin(),
                                 rotated_values.end());
@@ -1603,8 +1669,24 @@ bool rotate_one_guarded_loop(ManagedFunction& function,
     auto& mutable_body = function.blocks[body_id->value];
     mutable_body.predecessors.push_back(latch_id);
     std::vector<ValueId> body_values;
-    body_values.reserve(states.size() + mutable_body.values.size());
+    body_values.reserve(states.size() + body_reads_reload + mutable_body.values.size());
     for (const auto& state : states) body_values.push_back(state.body);
+    if (body_reads_reload) {
+        const auto& load = function.values[reload->value];
+        ManagedValue phi;
+        phi.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
+        phi.location = load.location;
+        phi.type = load.type;
+        phi.kind = ValueKind::Phi;
+        phi.incoming = {{header_id, *reload}, {latch_id, cloned_guard.at(reload->value)}};
+        for (const auto& use : uses.uses(*reload)) {
+            if (use.block != header_id) {
+                rewrite_recorded_use(function, use, *reload, phi.id);
+            }
+        }
+        body_values.push_back(phi.id);
+        function.values.push_back(std::move(phi));
+    }
     body_values.insert(body_values.end(), mutable_body.values.begin(),
                        mutable_body.values.end());
     mutable_body.values = std::move(body_values);
@@ -2199,7 +2281,8 @@ bool factor_common_phi_tails(ManagedFunction& function,
 }
 
 bool rotate_guarded_loops(ManagedFunction& function,
-                          const hir::Module& hir_module, bool size_goal) {
+                          const hir::Module& hir_module, bool size_goal,
+                          const floating::Environment* load_scheduling) {
     bool changed = false;
     // Each rotation rewires the latch and invalidates every CFG-derived
     // analysis. Rebuild before considering another loop; the original block
@@ -2212,7 +2295,7 @@ bool rotate_guarded_loops(ManagedFunction& function,
         bool rotated = false;
         for (const auto& loop : loops.loops()) {
             if (!rotate_one_guarded_loop(function, hir_module, loop, dominators, uses,
-                                         size_goal)) {
+                                         size_goal, load_scheduling)) {
                 continue;
             }
             changed = true;

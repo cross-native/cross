@@ -477,6 +477,10 @@ public:
             mir::optimize(managed_module, hir_module, subtarget, cleanup_options, diagnostics);
             if (!mir::verify(managed_module, hir_module, diagnostics)) return false;
         }
+        if (mir::schedule_loop_test_loads(managed_module, hir_module, subtarget, options) &&
+            !mir::verify(managed_module, hir_module, diagnostics)) {
+            return false;
+        }
         // MIPS registered ABIs, including Cross's internal convention, are
         // interpreted directly during frame/call lowering. No ABI name is
         // hard-coded and no LLVM convention ID is involved.

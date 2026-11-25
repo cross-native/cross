@@ -29373,6 +29373,70 @@ void optimize_record_arguments(ManagedFunction& function, hir::Module& module,
     refresh_debug_bindings(function);
 }
 
+static void simplify_rotated_loop(ManagedFunction& function,
+                                 hir::Module& hir_module,
+                                 const Subtarget& subtarget,
+                                 const CompilerOptions& options, bool size_goal) {
+    // Rotation clones the continuation predicate after the
+    // ordinary scalar simplification rounds. Re-canonicalize
+    // boolean cast/compare chains so machine compare-branch
+    // fusion sees the same direct predicate at both tests,
+    // and fold a guard that tests constant initial values,
+    // which reach it through single-input phis.
+    if (options.tree_copy_prop) {
+        propagate_trivial_copies(function);
+    }
+    if (options.tree_ccp) {
+        (void)fold_constants(function, hir_module,
+                             options.floating_environment,
+                             subtarget.nan_encoding());
+        simplify_integer_operations(function, hir_module, subtarget.target(),
+                                    size_goal, options.tree_dce);
+        (void)fold_constant_branches(function);
+        if (options.tree_copy_prop) {
+            propagate_trivial_copies(function);
+        }
+    }
+}
+
+bool schedule_loop_test_loads(ManagedModule& module, hir::Module& hir_module,
+                              const Subtarget& subtarget, const CompilerOptions& options) {
+    // The late rotation and forwarding can remove a reload on paths
+    // that need no fresh memory value, the same opportunity load PRE sees.
+    if (!options.tree_loop_rotate || !options.tree_pre ||
+        options.optimize_for != OptimizationGoal::Speed ||
+        !options.schedule_insns || !options.register_allocation ||
+        subtarget.integer_reload_latency(32).value_or(1) <= 1) {
+        return false;
+    }
+
+    std::optional<GroupEffects> effects;
+    FunctionPassManager pipeline;
+    pipeline.add(PassId::LoopRotation,
+        [&](ManagedFunction& function, FunctionAnalysisManager&) {
+            if (!rotate_guarded_loops(function, hir_module, false,
+                                      &options.floating_environment)) {
+                return PassResult::unchanged();
+            }
+            // The repeat test now sees the latch's incoming memory by itself.
+            if (options.tree_fre) {
+                if (options.ipa_modref && !effects)
+                    effects = infer_group_effects(module, hir_module,
+                                                  subtarget.target(), options);
+                const auto room = call_register_room(function, hir_module,
+                                                     subtarget, options);
+                (void)forward_memory_values(function, hir_module, subtarget.target(),
+                                            effects ? &*effects : nullptr, &room);
+            }
+            simplify_rotated_loop(function, hir_module, subtarget, options, false);
+            if (options.tree_cfg_cleanup) (void)eliminate_forwarding_blocks(function);
+            if (options.tree_dce)
+                eliminate_dead_values(function, hir_module, options.floating_environment);
+            return PassResult::changed_cfg();
+        });
+    return pipeline.run(module);
+}
+
 void optimize(ManagedModule& module, hir::Module& hir_module,
               const Subtarget& subtarget, const CompilerOptions& options,
               Diagnostics& diagnostics, const data::Module* data_module,
@@ -30135,34 +30199,9 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
         pipeline.add(
             PassId::LoopRotation,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
-                const bool changed =
-                    rotate_guarded_loops(
-                        function, hir_module,
-                        options.optimize_for == OptimizationGoal::Size ||
-                            options.optimize_for ==
-                                OptimizationGoal::MinimumSize);
-                if (changed) {
-                    // Rotation clones the continuation predicate after the
-                    // ordinary scalar simplification rounds. Re-canonicalize
-                    // boolean cast/compare chains so machine compare-branch
-                    // fusion sees the same direct predicate at both tests,
-                    // and fold a guard that tests constant initial values,
-                    // which reach it through single-input phis.
-                    if (options.tree_copy_prop) {
-                        propagate_trivial_copies(function);
-                    }
-                    if (options.tree_ccp) {
-                        (void)fold_constants(function, hir_module,
-                                             options.floating_environment,
-                                             subtarget.nan_encoding());
-                        simplify_integer_operations(function, hir_module, subtarget.target(), size_goal,
-                                        options.tree_dce);
-                        (void)fold_constant_branches(function);
-                        if (options.tree_copy_prop) {
-                            propagate_trivial_copies(function);
-                        }
-                    }
-                }
+                const bool changed = rotate_guarded_loops(function, hir_module, size_goal);
+                if (changed)
+                    simplify_rotated_loop(function, hir_module, subtarget, options, size_goal);
                 return changed ? PassResult::changed_cfg()
                                : PassResult::unchanged();
             });
