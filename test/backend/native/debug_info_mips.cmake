@@ -228,6 +228,24 @@ foreach(config "mips-unknown-elf;o32" "mips64el-unknown-elf;n64")
     expect("inline lines ${abi}" "${stdout}" "\n0x[0-9a-f]+ +11 +[0-9]+ +0 ")
 endforeach()
 
+# Keep enough floats live after the call to spill a delayed incoming value.
+# Its local spill slot holds the parameter only after the capture executes.
+set(parameters "")
+set(terms "")
+foreach(index RANGE 0 41)
+    list(APPEND parameters "f32 sample${index}")
+    list(APPEND terms "sample${index}")
+endforeach()
+list(JOIN parameters ", " signature)
+list(JOIN terms " + " sum)
+file(WRITE "${OUTPUT}/pressure.x"
+    "global void touch();\nglobal f32 pressure(${signature}) { touch(); return ${sum}; }\n")
+run("cc delayed parameter" "${CC}" -c -g -O2 -mprofile=vr4300-o32
+    "${OUTPUT}/pressure.x" -o "${OUTPUT}/pressure.o")
+run("delayed parameter" "${LLVM_DWARFDUMP}" --name=sample5 "${OUTPUT}/pressure.o")
+expect("delayed parameter" "${stdout}" "DW_TAG_formal_parameter" "DW_AT_location")
+reject("delayed parameter" "${stdout}" "DW_AT_location\t[(]DW_OP_fbreg -")
+
 # 128-bit enumerators are their bytes in target order.
 run("cc enumerators" "${CC}" -c -g -target mips-unknown-elf "${ENUMERATIONS}"
     -o "${OUTPUT}/enum.o")

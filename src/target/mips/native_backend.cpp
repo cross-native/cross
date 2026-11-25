@@ -112,6 +112,7 @@ enum class LoweringPass : std::uint16_t {
     FoldSelectZeroTests,
     FuseCompareBranches,
     EliminateDeadValues,
+    FoldFrameAccesses,
     RematerializePhiConstants,
     HoistLoopConstants,
     ScheduleBlockLayout,
@@ -8144,6 +8145,70 @@ private:
                 instruction.operands.front() =
                     machine::RegisterOperand{base};
                 instruction.operands.push_back(displacement);
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
+    // A local passed once and otherwise accessed through constant
+    // displacements needs its address in a register only at that call.
+    // Count uses after dead address calculations have been removed. An
+    // address still needed by other calls or indexing may already be in
+    // a register, and its pointer stores can fill branch delay slots.
+    bool fold_frame_accesses(machine::Function& function) const {
+        if (!options_.combine_addresses || naked_) return false;
+        struct Base {
+            std::optional<machine::StackSlotOperand> slot;
+            unsigned register_uses{};
+            bool passed{};
+        };
+        std::vector<Base> bases(function.virtual_registers.size());
+        machine::for_each_instruction(function, [&](const machine::Instruction& value) {
+            if (value.opcode == Opcode::StackAddress)
+                bases[value.defs.front().id].slot =
+                    std::get<machine::StackSlotOperand>(value.operands.front());
+            const bool access = displacement_access(value, subtarget_);
+            const bool argument = value.kind == machine::InstructionKind::Call ||
+                (value.kind == machine::InstructionKind::Copy && value.defs.size() == 1 &&
+                 value.defs.front().kind == machine::RegisterKind::Physical);
+            for (std::size_t i = access ? 1 : 0; i < value.uses.size(); ++i) {
+                const auto use = value.uses[i];
+                if (use.kind != machine::RegisterKind::Virtual) continue;
+                ++bases[use.id].register_uses;
+                bases[use.id].passed |= argument;
+            }
+        });
+        bool changed = false;
+        for (auto& block : function.blocks) {
+            for (auto& value : block.instructions) {
+                if (!displacement_access(value, subtarget_)) continue;
+                const auto address = value.uses.front();
+                if (address.kind != machine::RegisterKind::Virtual) continue;
+                const auto& base = bases[address.id];
+                if (!base.slot || !base.passed || base.register_uses != 1) continue;
+                auto slot = *base.slot;
+                const bool store = value.may_store;
+                slot.mode = store ? value.uses.back().mode : value.defs.front().mode;
+                const auto* displacement = std::get_if<machine::ImmediateOperand>(
+                    &value.operands.back());
+                const auto offset = slot.offset +
+                    (displacement ? static_cast<std::int64_t>(displacement->value) : 0);
+                if (offset < 0 || static_cast<std::uint64_t>(offset) +
+                        (slot.mode.bits + 7U) / 8U > function.stack_slots[slot.slot.value].size)
+                    continue;
+                slot.offset = static_cast<std::int32_t>(offset);
+                switch (decode_opcode(value.opcode)) {
+                case Opcode::PointerLoadSigned: value.opcode = Opcode::LoadSigned; break;
+                case Opcode::PointerLoadUnsigned: value.opcode = Opcode::LoadUnsigned; break;
+                case Opcode::FpointerLoad: value.opcode = Opcode::Fload; break;
+                case Opcode::PointerStore: value.opcode = Opcode::Store; break;
+                case Opcode::FpointerStore: value.opcode = Opcode::Fstore; break;
+                default: continue;
+                }
+                value.uses.erase(value.uses.begin());
+                value.operands = {slot};
+                if (store) value.operands.push_back(register_operand(value.uses.front()));
                 changed = true;
             }
         }
@@ -17383,6 +17448,12 @@ private:
                     });
             });
         passes.add(
+            {{LoweringPass::FoldFrameAccesses}, Stage::InstructionCombining,
+             "fold-frame-accesses"},
+            [this](machine::Function& function) {
+                return fold_frame_accesses(function);
+            });
+        passes.add(
             {{LoweringPass::RematerializePhiConstants},
              Stage::InstructionCombining, "rematerialize-phi-constants"},
             [this](machine::Function& function) {
@@ -17418,10 +17489,26 @@ private:
                     naked_) {
                     return false;
                 }
+                const auto& entity = hir_.function(function.source);
+                const auto layout = own_interface_layout(function);
                 native::CallSinkingPolicy policy;
                 policy.is_phi = phi_instruction;
                 policy.is_movable = [&](const machine::Instruction& value) {
-                    return carried_operation(function, value);
+                    if (value.opcode != Opcode::Parameter && value.opcode != Opcode::Fparameter)
+                        return carried_operation(function, value);
+                    // A by-value scalar carried entirely on the stack has
+                    // no incoming register to capture. A bound variadic
+                    // cursor can expose the caller's argument area.
+                    if (!layout || binds_variadic_state(entity) || value.defs.size() != 1 ||
+                        value.parameter_byte_offset || value.parameter_address ||
+                        value.input_projection) return false;
+                    const auto index = std::get<machine::ImmediateOperand>(value.operands.front()).value;
+                    const auto& argument = layout->call.arguments[index];
+                    const auto& parameter = entity.parameters[index];
+                    return parameter.mode == ParameterMode::In &&
+                        !is_aggregate(hir_, parameter.type) && !is_vector(hir_, parameter.type) &&
+                        !argument.indirect && argument.pieces.size() == 1 &&
+                        argument.pieces.front().location.kind == LocationKind::Stack;
                 };
                 return native::sink_past_calls(function, policy);
             });
@@ -32653,6 +32740,9 @@ void AssemblyEmitter::describe_homes(const machine::Function& function) {
     const auto* entry = find_block(function, function.entry);
     if (!entry) return;
     for (const auto& instruction : entry->instructions) {
+        // A stack argument captured after a call only occupies its spill
+        // home from that capture on. VariableLocations tracks that range.
+        if (instruction.kind == machine::InstructionKind::Call) break;
         if (instruction.kind != machine::InstructionKind::Target ||
             (instruction.opcode != Opcode::Parameter &&
              instruction.opcode != Opcode::Fparameter) ||

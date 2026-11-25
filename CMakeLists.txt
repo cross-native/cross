@@ -2297,6 +2297,35 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/target/mips/return_schedule.cmake")
     set_tests_properties(cross_mips_return_schedule_codegen PROPERTIES
         LABELS "check.codegen;arch.mips;backend.native;feature.optimization;feature.frame;feature.errata;profile.n64;profile.o32;isa.vr4300;endian.big;opt.O2")
+    foreach(frame_case "vr4300|vr4300|b|R4000|o32" "vr4300|vr4300|l|R4000|o32"
+                       "r3000|r3000|b|R4000|o32" "console|vr4300|b|R4000|o32"
+                       "mips32r2|mips32r2|b|24Kf|o32" "x32|mips32r2|b|24Kf|x32"
+                       "mips64|mips64|b|MIPS64R2-generic|n64")
+        string(REPLACE "|" ";" fields "${frame_case}")
+        list(GET fields 0 config)
+        list(GET fields 1 cpu)
+        list(GET fields 2 endian)
+        list(GET fields 3 qemu)
+        list(GET fields 4 abi)
+        if(endian STREQUAL "b")
+            set(order big)
+        else()
+            set(order little)
+        endif()
+        set(name cross_mips_frame_offsets_${config}_${order})
+        add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+            -DCASE=${config} -DMIPS_CPUS=${cpu} -DMIPS_ENDIANS=${endian} -DQEMU_CPU=${qemu}
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${name}
+            -P "${CMAKE_SOURCE_DIR}/test/target/mips/frame_offsets.cmake")
+        set_tests_properties(${name} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.frame;feature.abi;profile.${abi};isa.${cpu};endian.${order};opt.O2"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
+    add_test(NAME cross_mips_frame_offsets_codegen COMMAND "${CMAKE_COMMAND}"
+        -DCC=$<TARGET_FILE:cross_cc> -DCASE=codegen -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/frame-offsets
+        -P "${CMAKE_SOURCE_DIR}/test/target/mips/frame_offsets.cmake")
+    set_tests_properties(cross_mips_frame_offsets_codegen PROPERTIES
+        LABELS "check.compile;arch.mips;backend.native;feature.frame;feature.abi;profile.o32;isa.vr4300;opt.O2")
     # Frame saves that a prologue block runs among its first instructions
     # (-fschedule-insns2): results at -O2, -O3, -Os, -O2 with a frame
     # pointer, and -O2 without the second scheduling pass, on o32 (VR4300,
