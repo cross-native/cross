@@ -100,6 +100,10 @@ canonicalize_bitwise_operations(ManagedFunction& function,
                                            const hir::Module& hir_module,
                                            unsigned limit);
 
+// Thread loop-invariant header predicates on the backedges that prove them.
+[[nodiscard]] bool thread_loop_latches(ManagedFunction& function,
+                                       const hir::Module& module, unsigned limit);
+
 // The most passes through HEADER that a loop entered from PREHEADER makes,
 // when the bounds of its header phis decide its exit TEST (which leaves on
 // EXIT_ON_TRUE, in a block that every pass runs before LATCH) within
@@ -241,6 +245,9 @@ void remap_debug_blocks(ManagedFunction& function,
                         const std::vector<std::optional<BlockId>>& remap);
 void remap_debug_slots(ManagedFunction& function,
                        const std::vector<std::optional<SlotId>>& remap);
+
+void rewrite_recorded_use(ManagedFunction& function, const ValueUse& use,
+                          ValueId from, ValueId to);
 
 // Keep canonical dense value IDs after a transformation removes definitions.
 // The helper rewrites every value-bearing MIR edge, including effect owners,

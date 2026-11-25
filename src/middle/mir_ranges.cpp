@@ -1070,14 +1070,123 @@ public:
             const UseLists uses(function_);
             const auto path = find(dominators, loops, uses);
             if (!path) break;
-            apply(*path, uses);
+            apply(*path, Copy::Path, kept_values(*path, uses).values);
             prune_unreachable_blocks(function_);
             changed = true;
         }
         return changed;
     }
 
+    // After rotation, the latch tests the trip bound and the header tests
+    // an invariant. A predecessor of the latch may already know the latter.
+    bool thread_latches() {
+        bool changed = false;
+        for (unsigned n = 0; n < 32; ++n) {
+            const DominatorTree dominators(function_);
+            const LoopForest forest(function_, dominators);
+            const UseLists uses(function_);
+            if (!thread_one_latch(dominators, forest, uses)) break;
+            changed = true;
+        }
+        return changed;
+    }
+
 private:
+    bool thread_one_latch(const DominatorTree& dom, const LoopForest& forest,
+                          const UseLists& uses) {
+        for (const auto& loop : forest.loops()) {
+            for (const auto back : loop.latches) {
+                if (thread_backedge(dom, loop, uses, back)) return true;
+            }
+        }
+        return false;
+    }
+
+    bool fits_loop_thread(std::span<const BlockId> blocks, ValueId guard,
+                          const UseLists& uses) const {
+        std::size_t cost = 1; // The copied trip-test branch.
+        for (const auto id : blocks) {
+            const auto& block = function_.blocks[id.value];
+            if (labeled(id) || !duplicable(block)) return false;
+            for (const auto value : block.values) {
+                const auto kind = function_.values[value.value].kind;
+                if (kind == ValueKind::ConstantInteger || kind == ValueKind::ConstantFloating)
+                    continue;
+                if (kind != ValueKind::Phi && value != guard) ++cost;
+                // A use beyond the copies needs their value merged with
+                // the original. An existing phi can take another input.
+                const auto& reads = uses.uses(value);
+                if (std::any_of(reads.begin(), reads.end(), [&](const ValueUse& use) {
+                    return use.kind != UseKind::PhiIncoming &&
+                           std::find(blocks.begin(), blocks.end(), use.block) == blocks.end();
+                })) ++cost;
+                if (cost > limit_) return false;
+            }
+        }
+        return true;
+    }
+
+    bool thread_backedge(const DominatorTree& dom, const NaturalLoop& loop,
+                         const UseLists& uses, BlockId back) {
+        const auto& latch = function_.blocks[back.value];
+        if (latch.predecessors.size() < 2) return false;
+        // A top-tested loop has a jump from its latch to the bound
+        // test. Rotation puts the bound test in the latch itself.
+        const bool top = latch.terminator.kind == TerminatorKind::Branch;
+        const auto trip = top ? loop.header : back;
+        const auto& bound = function_.blocks[trip.value].terminator;
+        if (bound.kind != TerminatorKind::ConditionalBranch) return false;
+        const std::size_t side = loop.blocks.contains(bound.successors[0].value) ? 0 : 1;
+        if (!loop.blocks.contains(bound.successors[side].value) ||
+            loop.blocks.contains(bound.successors[1 - side].value)) return false;
+        const auto guard = bound.successors[side];
+        const auto& head = function_.blocks[guard.value];
+        const auto& test = head.terminator;
+        if (guard == back || (top && guard == trip) ||
+            test.kind != TerminatorKind::ConditionalBranch || !test.value ||
+            test.successors[0] == test.successors[1]) return false;
+        const auto invariant = [&](ValueId id) {
+            const auto owner = uses.definition_block(id);
+            return owner && ((dom.dominates(*owner, loop.header) && *owner != loop.header) ||
+                             function_.values[id.value].kind == ValueKind::ConstantInteger);
+        };
+        if (!invariant(*test.value)) {
+            const auto& cmp = function_.values[test.value->value];
+            if (cmp.kind != ValueKind::Binary || !comparison(cmp.binary) ||
+                !std::all_of(cmp.operands.begin(), cmp.operands.end(), invariant) ||
+                uses.definition_block(*test.value) != guard) return false;
+        }
+        std::vector<BlockId> blocks{back};
+        if (top) blocks.push_back(trip);
+        blocks.push_back(guard);
+        if (!fits_loop_thread(blocks, *test.value, uses)) return false;
+        for (const auto source : latch.predecessors) {
+            if (std::find(blocks.begin(), blocks.end(), source) != blocks.end()) continue;
+            const auto& term = function_.blocks[source.value].terminator;
+            if (term.kind != TerminatorKind::Branch &&
+                (term.kind != TerminatorKind::ConditionalBranch ||
+                 term.successors[0] == term.successors[1])) continue;
+            for (const auto target : test.successors) {
+                // The outcome of this edge dominates SOURCE. Only an
+                // invariant SSA predicate also holds in the next pass.
+                if (!loop.blocks.contains(target.value) ||
+                    function_.blocks[target.value].predecessors.size() != 1 ||
+                    !dom.dominates(target, source)) continue;
+                auto from = source;
+                std::size_t edge = term.successors[0] == back ? 0 : 1;
+                for (const auto block : blocks) {
+                    const BlockId clone{static_cast<std::uint32_t>(function_.blocks.size())};
+                    apply({from, edge, {block}, target},
+                          block == guard ? Copy::Decided : Copy::Branch);
+                    from = clone;
+                    edge = block == trip ? side : 0;
+                }
+                return true;
+            }
+        }
+        return false;
+    }
+
     // Replaces a condition that the facts of the edges dominating its
     // branch decide with a constant, which branch folding then removes.
     bool fold_decided_branches(const DominatorTree& dominators) {
@@ -1416,8 +1525,10 @@ private:
         return id;
     }
 
-    void apply(const ThreadPath& path, const UseLists& uses) {
-        const auto kept = kept_values(path, uses).values;
+    enum class Copy { Path, Branch, Decided };
+
+    void apply(const ThreadPath& path, Copy mode,
+               const std::unordered_set<std::uint32_t>& kept = {}) {
         std::unordered_map<std::uint32_t, ValueId> copies;
         const auto copied = [&](ValueId id) {
             const auto found = copies.find(id.value);
@@ -1444,7 +1555,14 @@ private:
             const auto values = function_.blocks[original.value].values;
             for (const auto id : values) {
                 auto value = function_.values[id.value];
-                if (value.kind == ValueKind::Phi) {
+                if (value.kind == ValueKind::Phi && mode != Copy::Path) {
+                    // Loop phis read their operands on the incoming edge,
+                    // including values from the previous pass.
+                    std::erase_if(value.incoming, [&](const PhiIncoming& edge) {
+                        return edge.predecessor != from;
+                    });
+                    value.incoming.front().predecessor = previous;
+                } else if (value.kind == ValueKind::Phi) {
                     for (const auto& incoming : value.incoming) {
                         if (incoming.predecessor == from) {
                             copies[id.value] = copied(incoming.value);
@@ -1452,7 +1570,7 @@ private:
                     }
                     continue;
                 }
-                if (!kept.contains(id.value)) continue;
+                if (mode == Copy::Path && !kept.contains(id.value)) continue;
                 for (auto& operand : value.operands) operand = copied(operand);
                 if (value.effect_input) {
                     value.effect_input = effects.at(value.effect_input->value);
@@ -1477,6 +1595,11 @@ private:
             clone.terminator.location = terminator.location;
             clone.terminator.inline_site = terminator.inline_site;
             clone.terminator.effect = effects.at(terminator.effect.value);
+            if (mode == Copy::Branch) {
+                clone.terminator.kind = terminator.kind;
+                if (terminator.value) clone.terminator.value = copied(*terminator.value);
+                clone.terminator.successors = terminator.successors;
+            }
             previous = clone.id;
             previous_effect = clone.terminator.effect;
             clones.push_back(clone.id);
@@ -1486,8 +1609,8 @@ private:
             function_.blocks[clones[index].value].terminator.successors = {
                 clones[index + 1]};
         }
-        function_.blocks[clones.back().value].terminator.successors = {
-            path.target};
+        if (mode != Copy::Branch)
+            function_.blocks[clones.back().value].terminator.successors = {path.target};
 
         // The source's edge enters the copies instead.
         const auto first = path.blocks.front();
@@ -1511,18 +1634,20 @@ private:
 
         // The target gains the last copy as a predecessor.
         const auto last = path.blocks.back();
-        auto& target = function_.blocks[path.target.value];
-        target.predecessors.push_back(clones.back());
-        function_.effects[target.effect.value].incoming.push_back(
-            {clones.back(), function_.blocks[clones.back().value].terminator.effect});
-        for (const auto id : target.values) {
-            auto& value = function_.values[id.value];
-            if (value.kind != ValueKind::Phi) continue;
-            const auto incoming = std::find_if(
-                value.incoming.begin(), value.incoming.end(),
-                [&](const PhiIncoming& edge) { return edge.predecessor == last; });
-            if (incoming != value.incoming.end()) {
-                value.incoming.push_back({clones.back(), copied(incoming->value)});
+        for (const auto successor : function_.blocks[clones.back().value].terminator.successors) {
+            auto& target = function_.blocks[successor.value];
+            target.predecessors.push_back(clones.back());
+            function_.effects[target.effect.value].incoming.push_back(
+                {clones.back(), function_.blocks[clones.back().value].terminator.effect});
+            for (const auto id : target.values) {
+                auto& value = function_.values[id.value];
+                if (value.kind != ValueKind::Phi) continue;
+                const auto incoming = std::find_if(
+                    value.incoming.begin(), value.incoming.end(),
+                    [&](const PhiIncoming& edge) { return edge.predecessor == last; });
+                if (incoming != value.incoming.end()) {
+                    value.incoming.push_back({clones.back(), copied(incoming->value)});
+                }
             }
         }
 
@@ -1538,7 +1663,7 @@ private:
                 const auto copy = copies.find(id.value);
                 if (copy == copies.end()) continue;
                 repair(id, original, copy->second, clones[index], path_blocks,
-                       reachable);
+                       reachable, mode != Copy::Path);
             }
         }
     }
@@ -1565,7 +1690,7 @@ private:
     // SSAUpdater).
     void repair(ValueId original, BlockId block, ValueId copy, BlockId clone,
                 const std::unordered_set<std::uint32_t>& path_blocks,
-                const std::vector<bool>& reachable) {
+                const std::vector<bool>& reachable, bool loop_copy) {
         struct Use {
             BlockId block;
             std::optional<ValueId> user;
@@ -1574,9 +1699,11 @@ private:
         };
         std::vector<Use> outside;
         for (const auto& candidate : function_.blocks) {
-            if (path_blocks.contains(candidate.id.value)) continue;
+            const bool inside = path_blocks.contains(candidate.id.value);
+            if (inside && !loop_copy) continue;
             for (const auto id : candidate.values) {
                 const auto& value = function_.values[id.value];
+                if (inside && value.kind != ValueKind::Phi) continue;
                 for (std::size_t index = 0; index < value.operands.size(); ++index) {
                     if (value.operands[index] == original) {
                         outside.push_back({candidate.id, id, UseKind::Operand, index});
@@ -1596,7 +1723,7 @@ private:
                     }
                 }
             }
-            if (candidate.terminator.value == original) {
+            if (!inside && candidate.terminator.value == original) {
                 outside.push_back({candidate.id, std::nullopt, UseKind::Terminator, 0});
             }
         }
@@ -1689,6 +1816,11 @@ std::optional<std::uint64_t> unsigned_difference_upper_bound(
 bool thread_decided_branches(ManagedFunction& function,
                              const hir::Module& hir_module, unsigned limit) {
     return JumpThreader(function, hir_module, limit).run();
+}
+
+bool thread_loop_latches(ManagedFunction& function, const hir::Module& module,
+                         unsigned limit) {
+    return limit && JumpThreader(function, module, limit).thread_latches();
 }
 
 std::optional<unsigned> range_bounded_passes(

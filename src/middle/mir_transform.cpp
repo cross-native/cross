@@ -1074,25 +1074,6 @@ bool recorded_use_matches(const ManagedFunction& function,
     return false;
 }
 
-void rewrite_recorded_use(ManagedFunction& function, const ValueUse& use,
-                          ValueId from, ValueId to) {
-    assert(recorded_use_matches(function, use, from));
-    (void)from;
-    if (use.kind == UseKind::Terminator) {
-        function.blocks[use.block.value].terminator.value = to;
-        return;
-    }
-    auto& user = function.values[use.user->value];
-    switch (use.kind) {
-    case UseKind::Operand: user.operands[use.index] = to; return;
-    case UseKind::CallArgument:
-        user.call_arguments[use.index].value = to;
-        return;
-    case UseKind::PhiIncoming: user.incoming[use.index].value = to; return;
-    case UseKind::Terminator: return;
-    }
-}
-
 bool cloneable_rotated_guard_value(const ManagedValue& value) {
     if (value.effect_input || value.effect_output || value.slot ||
         value.callee || value.label || value.object || value.patch_sink ||
@@ -2075,6 +2056,26 @@ private:
 };
 
 } // namespace
+
+void rewrite_recorded_use(ManagedFunction& function, const ValueUse& use,
+                          ValueId from, ValueId to) {
+    assert(recorded_use_matches(function, use, from));
+    (void)from;
+    if (use.kind == UseKind::Terminator) {
+        function.blocks[use.block.value].terminator.value = to;
+        return;
+    }
+    auto& user = function.values[use.user->value];
+    switch (use.kind) {
+    case UseKind::Operand: user.operands[use.index] = to; return;
+    case UseKind::CallArgument:
+        user.call_arguments[use.index].value = to;
+        return;
+    case UseKind::PhiIncoming: user.incoming[use.index].value = to; return;
+    case UseKind::Terminator: return;
+    }
+}
+
 
 unsigned known_leading_zeros(const ManagedFunction& function,
                              const hir::Module& hir_module, ValueId value) {

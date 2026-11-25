@@ -23393,6 +23393,7 @@ struct CompletePeel {
     // A bounded loop's exit that other blocks also reach needs a block of
     // its own on the exit edge before the loop is peeled.
     bool dedicate_exit{};
+    std::optional<std::pair<BlockId, BlockId>> early;
 };
 
 bool iteration_integer(const hir::Module& hir_module, hir::TypeId type) {
@@ -23894,7 +23895,8 @@ std::optional<CompletePeel> plan_complete_peel(
     // A call costs a pass more than the loop's control, so a loop that makes
     // one is peeled only when its copies keep no more than the loop does.
     bool calls = false;
-    CompletePeel peel{loop.header, loop.preheader, latch, {}, {}, {}, 0};
+    CompletePeel peel{loop.header, loop.preheader, latch, {}, {}, {}, 0, false, false, {}};
+    bool floating_work = false;
     for (const auto& block : function.blocks) {
         if (!loop.blocks.contains(block.id.value)) continue;
         peel.blocks.push_back(block.id);
@@ -23904,11 +23906,20 @@ std::optional<CompletePeel> plan_complete_peel(
         }
         for (const auto successor : block.terminator.successors) {
             if (loop.blocks.contains(successor.value)) continue;
-            if (exit_edge) return std::nullopt;
-            exit_edge = {block.id, successor};
+            if (!exit_edge) {
+                exit_edge = {block.id, successor};
+            } else {
+                if (peel.early) return std::nullopt;
+                peel.early = {block.id, successor};
+                if (block.id == loop.header) peel.early.swap(exit_edge);
+            }
         }
         for (const auto id : block.values) {
-            switch (function.values[id.value].kind) {
+            const auto& value = function.values[id.value];
+            if (value.kind == ValueKind::Binary && floating_type(hir_module, value.type) &&
+                !traps_in_place(value, function, hir_module, environment))
+                floating_work = true;
+            switch (value.kind) {
             case ValueKind::Parameter:
             case ValueKind::VariadicState:
             case ValueKind::PatchValue:
@@ -23924,6 +23935,9 @@ std::optional<CompletePeel> plan_complete_peel(
         }
     }
     if (!exit_edge) return std::nullopt;
+    if (peel.early && (!floating_work || calls || !folds ||
+                       exit_edge->first != loop.header ||
+                       peel.early->first == loop.header)) return std::nullopt;
     peel.exiting = exit_edge->first;
     peel.exit = exit_edge->second;
     const auto& terminator = function.blocks[peel.exiting.value].terminator;
@@ -23936,6 +23950,7 @@ std::optional<CompletePeel> plan_complete_peel(
     auto decided = iteration_state(function, hir_module, definitions, loop,
                                    latch, *terminator.value);
     if (!decided) {
+        if (peel.early) return std::nullopt;
         // Every pass may leave, so the exit must belong to the loop alone;
         // one that other blocks reach too gets a block of its own first.
         const auto& exit = function.blocks[peel.exit.value];
@@ -23992,9 +24007,11 @@ std::optional<CompletePeel> plan_complete_peel(
         if (backedges + (leaves ? 0U : 1U) + final_pass > times) {
             return std::nullopt;
         }
-        kept += kept_operations(function, hir_module, target, objects, folds,
-                                loop, peel.exiting, leaves, evaluate);
-        if (kept > limit) return std::nullopt;
+        if (!peel.early) {
+            kept += kept_operations(function, hir_module, target, objects, folds,
+                                    loop, peel.exiting, leaves, evaluate);
+            if (kept > limit) return std::nullopt;
+        }
         if (leaves) {
             if (calls && kept > size) return std::nullopt;
             peel.backedges = backedges;
@@ -24169,8 +24186,8 @@ void leave_bounded_peel(ManagedFunction& function,
 // exit test leaves only in the last copy, whose values the code after the
 // loop reads. A bounded loop's copies keep their exit tests, and its last
 // copy leaves without one.
-void peel_completely(ManagedFunction& function, const hir::Module& hir_module,
-                     const CompletePeel& peel) {
+std::pair<unsigned, unsigned> peel_completely(ManagedFunction& function,
+                     const hir::Module& hir_module, const CompletePeel& peel) {
     const unsigned copies = peel.backedges + 1U;
     const unsigned last = peel.backedges;
     const auto block_base = static_cast<std::uint32_t>(function.blocks.size());
@@ -24330,6 +24347,7 @@ void peel_completely(ManagedFunction& function, const hir::Module& hir_module,
             }
             // The successor of a pass is the next pass's header.
             const auto successor = [&](BlockId id) {
+                if (block_index[id.value] == none) return id;
                 return id == peel.header ? map_block(id, copy + 1U)
                                          : map_block(id, copy);
             };
@@ -24411,11 +24429,36 @@ void peel_completely(ManagedFunction& function, const hir::Module& hir_module,
                 if (incoming.predecessor == peel.exiting) {
                     incoming.predecessor = last_exiting;
                 }
-                incoming.value = map_value(incoming.value, last);
+                if (!peel.early || incoming.predecessor != peel.early->first ||
+                    block.id != peel.early->second)
+                    incoming.value = map_value(incoming.value, last);
             }
         }
         if (block.terminator.value) {
             block.terminator.value = map_value(*block.terminator.value, last);
+        }
+    }
+
+    if (peel.early) {
+        const auto [from, to] = *peel.early;
+        auto& side = function.blocks[to.value];
+        std::erase(side.predecessors, from);
+        auto& incoming_effects = function.effects[side.effect.value].incoming;
+        std::erase_if(incoming_effects, [&](const EffectIncoming& e) { return e.predecessor == from; });
+        for (unsigned copy = 0; copy < copies; ++copy) {
+            const auto pred = map_block(from, copy);
+            side.predecessors.push_back(pred);
+            incoming_effects.push_back(
+                {pred, map_effect(function.blocks[from.value].terminator.effect, copy)});
+        }
+        for (const auto id : side.values) {
+            auto& phi = function.values[id.value];
+            if (phi.kind != ValueKind::Phi) continue;
+            const auto value = phi_value_from(phi, from);
+            if (!value) continue;
+            std::erase_if(phi.incoming, [&](const PhiIncoming& e) { return e.predecessor == from; });
+            for (unsigned copy = 0; copy < copies; ++copy)
+                phi.incoming.push_back({map_block(from, copy), map_value(*value, copy)});
         }
     }
 
@@ -24430,8 +24473,18 @@ void peel_completely(ManagedFunction& function, const hir::Module& hir_module,
     }
     for (const auto id : peel.blocks) order.push_back(id);
     for (auto& block : blocks) function.blocks.push_back(std::move(block));
+    std::pair<unsigned, unsigned> region{};
+    if (peel.early) {
+        const auto live = reachable_blocks(function, {}, {}, true);
+        for (const auto id : order) {
+            if (!live[id.value]) continue;
+            if (id.value >= block_base) ++region.second;
+            else if (!region.second) ++region.first;
+        }
+    }
     reorder_blocks(function, order);
     eliminate_unreachable_blocks(function);
+    return region;
 }
 
 // insert_edge_block, with the block following `from` in function order.
@@ -24446,11 +24499,94 @@ void split_edge(ManagedFunction& function, BlockId from, BlockId to) {
     reorder_blocks(function, order);
 }
 
+// Give direct users of an early-exit value a phi on that exit. Other
+// live-outs must already be edge operands or leave by the counted exit.
+bool close_early_exit(ManagedFunction& function, const CompletePeel& peel,
+                      const CanonicalLoop& loop, const DominatorTree& dom) {
+    const auto [from, to] = *peel.early;
+    const UseLists uses(function);
+    auto& side = function.blocks[to.value];
+    for (const auto block : peel.blocks) {
+        for (const auto id : function.blocks[block.value].values) {
+            std::optional<ValueId> merged;
+            for (const auto& use : uses.uses(id)) {
+                auto at = use.block;
+                if (use.kind == UseKind::PhiIncoming)
+                    at = function.values[use.user->value].incoming[use.index].predecessor;
+                if (loop.blocks.contains(at.value)) continue;
+                if (function.blocks[peel.exit.value].predecessors.size() == 1 &&
+                    dom.dominates(peel.exit, at)) continue;
+                if (side.predecessors.size() != 1 || !dom.dominates(to, at))
+                    return false;
+                if (!merged) {
+                    ManagedValue phi;
+                    phi.type = function.values[id.value].type;
+                    phi.location = side.location;
+                    phi.kind = ValueKind::Phi;
+                    phi.id = {static_cast<std::uint32_t>(function.values.size())};
+                    phi.incoming = {{from, id}};
+                    merged = phi.id;
+                    function.values.push_back(std::move(phi));
+                    side.values.insert(side.values.begin(), *merged);
+                }
+                rewrite_recorded_use(function, use, id, *merged);
+            }
+        }
+    }
+    return true;
+}
+
+// An unknown early exit may avoid all later passes. Price the copies after
+// forwarding, and require them to share arithmetic along the continuing path.
+bool try_early_peel(ManagedFunction& function, hir::Module& module,
+                    const Subtarget& subtarget, const CompilerOptions& options,
+                    const CanonicalLoop& loop, const DominatorTree& dom,
+                    const CompletePeel& peel) {
+    if (!options.tree_fre || !peel.backedges) return false;
+    auto candidate = function;
+    if (!close_early_exit(candidate, peel, loop, dom)) return false;
+    const auto [first, count] = peel_completely(candidate, module, peel);
+    // Cost the post-peel cleanup without moving it ahead of other loop
+    // decisions or changing the optimization options for the function.
+    auto trial = candidate;
+    if (options.tree_copy_prop) propagate_trivial_copies(trial);
+    (void)fold_constants(trial, module, options.floating_environment, subtarget.nan_encoding());
+    const auto blocks = std::span(trial.blocks).subspan(first, count);
+    const auto float_ops = [&] {
+        unsigned operations = 0;
+        for (const auto& block : blocks)
+            for (const auto id : block.values) {
+                const auto& v = trial.values[id.value];
+                if (v.kind == ValueKind::Binary && floating_type(module, v.type)) ++operations;
+            }
+        return operations;
+    };
+    const auto before = float_ops();
+    eliminate_fully_redundant_expressions(trial, module, subtarget, options);
+    const auto room = call_register_room(trial, module, subtarget, options);
+    if (forward_memory_values(trial, module, subtarget.target(), nullptr, &room))
+        eliminate_fully_redundant_expressions(trial, module, subtarget, options);
+    if (float_ops() >= before) return false;
+    if (options.tree_dce)
+        eliminate_dead_values(trial, module, options.floating_environment);
+    unsigned kept = 0;
+    for (const auto& block : blocks) {
+        for (const auto id : block.values) {
+            const auto& v = trial.values[id.value];
+            if (v.kind != ValueKind::Phi && v.kind != ValueKind::ConstantInteger &&
+                v.kind != ValueKind::ConstantFloating) ++kept;
+        }
+    }
+    if (kept > options.peel_limit) return false;
+    function = std::move(candidate);
+    return true;
+}
+
 // Completely peels loops, innermost first, while one qualifies. Peeling
 // replaces a loop's blocks, so every peel starts from a fresh loop forest.
 bool peel_loops_completely(ManagedFunction& function,
-                           const hir::Module& hir_module,
-                           const TargetInfo& target,
+                           hir::Module& hir_module,
+                           const Subtarget& subtarget,
                            const CompilerOptions& options,
                            const ConstantObjects* objects) {
     bool changed = false;
@@ -24461,14 +24597,18 @@ bool peel_loops_completely(ManagedFunction& function,
         std::optional<CompletePeel> peel;
         for (const auto& loop : forest.canonical_loops()) {
             peel = plan_complete_peel(
-                function, hir_module, target, options.floating_environment,
+                function, hir_module, subtarget.target(), options.floating_environment,
                 objects, options.tree_ccp, dominators, definitions, loop,
                 options.peel_limit, options.peel_times,
                 options.loop_bounds_from_extents);
+            if (peel && peel->early &&
+                !try_early_peel(function, hir_module, subtarget, options, loop, dominators, *peel))
+                peel.reset();
             if (peel) break;
         }
         if (!peel) return changed;
         changed = true;
+        if (peel->early) continue;
         if (peel->dedicate_exit) {
             split_edge(function, peel->exiting, peel->exit);
             continue;
@@ -29922,7 +30062,7 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
             PassId::CompleteLoopPeeling,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
                 if (!peel_loops_completely(
-                        function, hir_module, subtarget.target(), options,
+                        function, hir_module, subtarget, options,
                         constant_objects ? &*constant_objects : nullptr)) {
                     return PassResult::unchanged();
                 }
@@ -30285,6 +30425,16 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
                     simplify_rotated_loop(function, hir_module, subtarget, options, size_goal);
                 return changed ? PassResult::changed_cfg()
                                : PassResult::unchanged();
+            });
+    }
+    if (options.thread_jumps && options.thread_jumps_limit) {
+        pipeline.add(PassId::BranchThreading,
+            [&](ManagedFunction& function, FunctionAnalysisManager&) {
+                if (!thread_loop_latches(function, hir_module, options.thread_jumps_limit))
+                    return PassResult::unchanged();
+                if (options.tree_copy_prop) propagate_trivial_copies(function);
+                if (options.tree_cfg_cleanup) (void)merge_block_chains(function);
+                return PassResult::changed_cfg();
             });
     }
     // Rotation places the exits of guarded loops after their bodies, where

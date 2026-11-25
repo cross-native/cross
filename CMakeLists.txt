@@ -12690,66 +12690,75 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.mips;backend.native;middle;feature.optimization;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${rotation_mode}"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endforeach()
-    set(reload_source "${CMAKE_SOURCE_DIR}/test/middle/loop_test_reload.x")
-    set(reload_labels "check.runtime;middle;backend.native;feature.optimization;opt.O2")
-    add_test(NAME cross_runtime_loop_test_reload_host
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
-                -DSOURCE=${reload_source}
-                -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/loop-test-reload-host
-                -DENTRY=test_entry -DEXPECTED=0 -DCC_FLAGS=-O2
-                -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
-    set_tests_properties(cross_runtime_loop_test_reload_host PROPERTIES
-        LABELS "${reload_labels};arch.x86_64")
-    add_test(NAME cross_runtime_loop_test_reload_aarch64
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as>
-                -DLD=$<TARGET_FILE:cross_ld> -DSOURCE=${reload_source}
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/loop-test-reload-aarch64
-                -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
-    set_tests_properties(cross_runtime_loop_test_reload_aarch64 PROPERTIES
-        LABELS "${reload_labels};arch.aarch64;endian.little"
-        SKIP_REGULAR_EXPRESSION "skipping: qemu")
-    foreach(reload_case IN ITEMS
-            "vr4300_be|vr4300|b|R4000|-mprofile=vr4300-o32"
-            "vr4300_le|vr4300|l|R4000|-mtune=vr4300"
-            "r3000_be|r3000|b|R4000|-mprofile=r3000-o32"
-            "n64_profile|vr4300|b|R4000|-mprofile=n64"
-            "mips32r2|mips32r2|b|MIPS64R2-generic|-mabi=o32"
-            "mips_x32|mips32r2|b|MIPS64R2-generic|-mabi=x32")
-        string(REPLACE "|" ";" reload_case "${reload_case}")
-        list(POP_FRONT reload_case name cpu endian qemu_cpu)
-        if(endian STREQUAL "b")
-            set(endian_label big)
-        else()
-            set(endian_label little)
-        endif()
-        add_test(NAME cross_runtime_loop_test_reload_${name}
+    function(add_loop_edge_runtime fixture output_prefix)
+        set(edge_source "${CMAKE_SOURCE_DIR}/test/middle/${fixture}.x")
+        set(edge_labels "check.runtime;middle;backend.native;feature.optimization;opt.O2")
+        add_test(NAME cross_runtime_${fixture}_host
             COMMAND "${CMAKE_COMMAND}"
-                    -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${reload_source}
-                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
-                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/loop-test-reload-${name}
-                    -DMIPS_CPUS=${cpu} -DMIPS_ENDIANS=${endian} -DMIPS_SINGLE_CASE=ON
-                    -DQEMU_CPU=${qemu_cpu} "-DCC_FLAGS=${reload_case}" -DEXPECTED=P
-                    -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
-        set_tests_properties(cross_runtime_loop_test_reload_${name} PROPERTIES
-            LABELS "${reload_labels};arch.mips;isa.${cpu};endian.${endian_label}"
+                    -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                    -DSOURCE=${edge_source}
+                    -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${output_prefix}-host
+                    -DENTRY=test_entry -DEXPECTED=0 -DCC_FLAGS=-O2
+                    -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+        set_tests_properties(cross_runtime_${fixture}_host PROPERTIES
+            LABELS "${edge_labels};arch.x86_64")
+        add_test(NAME cross_runtime_${fixture}_aarch64
+            COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as>
+                    -DLD=$<TARGET_FILE:cross_ld> -DSOURCE=${edge_source}
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${output_prefix}-aarch64
+                    -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+        set_tests_properties(cross_runtime_${fixture}_aarch64 PROPERTIES
+            LABELS "${edge_labels};arch.aarch64;endian.little"
+            SKIP_REGULAR_EXPRESSION "skipping: qemu")
+        foreach(edge_case IN ITEMS
+                "vr4300_be|vr4300|b|R4000|-mprofile=vr4300-o32"
+                "vr4300_le|vr4300|l|R4000|-mtune=vr4300"
+                "r3000_be|r3000|b|R4000|-mprofile=r3000-o32"
+                "n64_profile|vr4300|b|R4000|-mprofile=n64"
+                "mips32r2|mips32r2|b|MIPS64R2-generic|-mabi=o32"
+                "mips_x32|mips32r2|b|MIPS64R2-generic|-mabi=x32")
+            string(REPLACE "|" ";" edge_case "${edge_case}")
+            list(POP_FRONT edge_case name cpu endian qemu_cpu)
+            if(endian STREQUAL "b")
+                set(endian_label big)
+            else()
+                set(endian_label little)
+            endif()
+            add_test(NAME cross_runtime_${fixture}_${name}
+                COMMAND "${CMAKE_COMMAND}"
+                        -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${edge_source}
+                        -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${output_prefix}-${name}
+                        -DMIPS_CPUS=${cpu} -DMIPS_ENDIANS=${endian} -DMIPS_SINGLE_CASE=ON
+                        -DQEMU_CPU=${qemu_cpu} "-DCC_FLAGS=${edge_case}" -DEXPECTED=P
+                        -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+            set_tests_properties(cross_runtime_${fixture}_${name} PROPERTIES
+                LABELS "${edge_labels};arch.mips;isa.${cpu};endian.${endian_label}"
+                SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        endforeach()
+        add_test(NAME cross_runtime_${fixture}_mips64_n64
+            COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${edge_source}
+                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_n64_entry_start.s
+                    -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${output_prefix}-mips64-n64
+                    -P "${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake")
+        set_tests_properties(cross_runtime_${fixture}_mips64_n64 PROPERTIES
+            LABELS "${edge_labels};arch.mips;isa.mips64;profile.n64;endian.big"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
-    endforeach()
-    add_test(NAME cross_runtime_loop_test_reload_mips64_n64
-        COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${reload_source}
-                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_n64_entry_start.s
-                -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/loop-test-reload-mips64-n64
-                -P "${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake")
-    set_tests_properties(cross_runtime_loop_test_reload_mips64_n64 PROPERTIES
-        LABELS "${reload_labels};arch.mips;isa.mips64;profile.n64;endian.big"
-        SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endfunction()
+    add_loop_edge_runtime(loop_test_reload loop-test-reload)
+    add_loop_edge_runtime(loop_edge_facts loop-edge-facts)
+    add_test(NAME cross_loop_edge_codegen
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/middle/loop_edge_codegen.py"
+                $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/loop_edge_probes.x")
+    set_tests_properties(cross_loop_edge_codegen PROPERTIES
+        LABELS "check.codegen;middle;backend.native;arch.mips;isa.vr4300;feature.optimization;opt.O2")
     add_test(NAME cross_mips_loop_test_reload_codegen
         COMMAND "${CMAKE_COMMAND}"
-                -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${reload_source}
+                -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/loop_test_reload.x
                 -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/loop-test-reload-codegen
                 -P "${CMAKE_SOURCE_DIR}/test/target/mips/loop_test_reload.cmake")
     set_tests_properties(cross_mips_loop_test_reload_codegen PROPERTIES
