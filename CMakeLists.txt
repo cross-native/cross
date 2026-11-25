@@ -16348,6 +16348,83 @@ if(BUILD_TESTING)
     set_tests_properties(cross_narrow_units_codegen PROPERTIES
         LABELS "check.compile;backend.native;middle;arch.mips;feature.vectorization;feature.memory")
 
+    set(float_record_source "${CMAKE_SOURCE_DIR}/test/middle/float_record_copies.x")
+    set(float_record_labels "check.runtime;backend.native;middle;feature.optimization;feature.records;feature.floating")
+    foreach(float_record_mode O2 no-sra)
+        set(float_record_flags -O2 -fno-eval-calls)
+        if(float_record_mode STREQUAL "no-sra")
+            list(APPEND float_record_flags -fno-tree-sra)
+        endif()
+        set(float_record_output "${CMAKE_CURRENT_BINARY_DIR}/float-record-copies-${float_record_mode}")
+        if(float_record_mode STREQUAL "O2")
+            add_test(NAME cross_float_record_copies_host_${float_record_mode}
+                COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                    -DSOURCE=${float_record_source}
+                    -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                    -DOUTPUT=${float_record_output}-host -DENTRY=test_entry -DEXPECTED=0
+                    "-DCC_FLAGS=${float_record_flags}"
+                    -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+            set_tests_properties(cross_float_record_copies_host_${float_record_mode} PROPERTIES
+                LABELS "${float_record_labels};arch.x86_64;opt.${float_record_mode}")
+        endif()
+        string(JOIN " " float_record_flag_string ${float_record_flags})
+        add_test(NAME cross_float_record_copies_aarch64_${float_record_mode}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>
+                -DSOURCE=${float_record_source} -DOUTPUT=${float_record_output}-aarch64
+                "-DFLAGS=${float_record_flag_string} -mstrict-align"
+                -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+        set_tests_properties(cross_float_record_copies_aarch64_${float_record_mode} PROPERTIES
+            LABELS "${float_record_labels};arch.aarch64;endian.little;opt.${float_record_mode}"
+            SKIP_REGULAR_EXPRESSION "skipping:")
+        foreach(float_record_case "vr4300|b|o32|R4000|"
+                                  "vr4300|l|o32|R4000|"
+                                  "r3000|b|o32|R4000|"
+                                  "vr4300|b|n64|R4000|-mprofile=n64"
+                                  "mips32r2|b|o32|MIPS64R2-generic|-mfp32"
+                                  "mips32r2|b|x32|MIPS64R2-generic|-mabi=x32")
+            string(REPLACE "|" ";" float_record_fields "${float_record_case}")
+            list(GET float_record_fields 0 cpu)
+            list(GET float_record_fields 1 endian)
+            list(GET float_record_fields 2 abi)
+            list(GET float_record_fields 3 qemu)
+            list(GET float_record_fields 4 flags)
+            if(endian STREQUAL "b")
+                set(endian_label big)
+            else()
+                set(endian_label little)
+            endif()
+            set(name cross_float_record_copies_${cpu}_${abi}_${endian}_${float_record_mode})
+            add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${float_record_source}
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${float_record_output}-${cpu}-${abi}-${endian}
+                -DMIPS_CPUS=${cpu} -DMIPS_ENDIANS=${endian} -DMIPS_SINGLE_CASE=ON
+                -DQEMU_CPU=${qemu} -DEXPECTED=P "-DCC_FLAGS=${float_record_flags};${flags}"
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+            set_tests_properties(${name} PROPERTIES
+                LABELS "${float_record_labels};arch.mips;isa.${cpu};profile.${abi};endian.${endian_label};opt.${float_record_mode}"
+                SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        endforeach()
+        add_test(NAME cross_float_record_copies_mips64_n64_${float_record_mode}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${float_record_source}
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_n64_entry_start.s
+                -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld
+                -DOUTPUT=${float_record_output}-mips64-n64 -DN64_ENDIAN=big
+                "-DEXTRA_FLAGS=${float_record_flag_string}"
+                -P "${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake")
+        set_tests_properties(cross_float_record_copies_mips64_n64_${float_record_mode} PROPERTIES
+            LABELS "${float_record_labels};arch.mips;isa.mips64;profile.n64;endian.big;opt.${float_record_mode}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
+    add_test(NAME cross_float_record_copies_codegen COMMAND "${CMAKE_COMMAND}"
+        -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${float_record_source}
+        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/float-record-copies-codegen
+        -P "${CMAKE_SOURCE_DIR}/test/middle/float_record_copies.cmake")
+    set_tests_properties(cross_float_record_copies_codegen PROPERTIES
+        LABELS "check.codegen;arch.mips;isa.vr4300;profile.o32;backend.native;middle;feature.optimization;feature.records;feature.floating;opt.O2")
     # Local record addresses exposed by inlining, and conservative exclusions.
     foreach(mode O0 O2 Os no-sra no-inline independent)
         set(sra_flags -${mode} -fno-eval-calls)

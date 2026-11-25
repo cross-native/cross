@@ -339,6 +339,16 @@ unsigned memory_access_instructions(const Subtarget& subtarget, const CompilerOp
     return 2;
 }
 
+unsigned floating_copy_access(const Subtarget& subtarget, unsigned bytes,
+                              unsigned alignment) {
+    using mips::Feature;
+    if (alignment < bytes || !subtarget.has_feature(Feature::HardFloat)) return 0;
+    if (bytes == 4) return 1;
+    if (bytes == 8 && !subtarget.has_feature(Feature::SingleFloat) &&
+        subtarget.has_feature(Feature::Mips3)) return 1;
+    return 0;
+}
+
 // A reload is a LW, or an LD for a doubleword from MIPS III; a wider integer
 // is a pair of reloads.
 unsigned integer_reload_latency(const Subtarget& subtarget, unsigned bits) {
@@ -739,6 +749,7 @@ TargetInfo make_target(ByteOrder order, std::vector<TriplePrefix> prefixes) {
     result.instruction_model = &instruction_model;
     result.cost_model.register_pressure = register_pressure;
     result.cost_model.memory_access = memory_access_instructions;
+    result.cost_model.floating_copy_access = floating_copy_access;
     result.cost_model.integer_reload_latency = integer_reload_latency;
     // %gp_rel offsets are relative to _gp, which $gp holds.
     result.data_base_registers = {"gp"};

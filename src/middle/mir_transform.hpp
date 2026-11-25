@@ -155,12 +155,12 @@ bool expand_wide_integers(ManagedFunction& function, hir::Module& hir_module,
     ManagedFunction& function, hir::Module& module, const Subtarget& subtarget,
     const CompilerOptions& options, std::span<const CanonicalLoop> loops);
 
-// A part of an aggregate that one register-wide access moves: an unsigned
-// integer, or a vector of u64 lanes.
+// A part of an aggregate that one register-wide access moves.
 struct MemoryUnit {
     std::uint64_t offset{};
     unsigned bytes{};
     bool vector{};
+    bool floating{};
 };
 
 // The units that cover `size` bytes with the fewest instructions per byte

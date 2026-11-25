@@ -858,6 +858,10 @@ struct TargetCostModel {
     unsigned (*indexed_address)(const Subtarget&, std::uint64_t scale,
                                  unsigned bytes){};
     MemoryAccessInstructions memory_access{};
+    // Cost of a bit-preserving scalar floating load or store for record
+    // copies, or zero when the target has no such modeled access.
+    unsigned (*floating_copy_access)(const Subtarget&, unsigned bytes,
+                                     unsigned alignment){};
     // The -mtune cycles from reloading an integer of that many bits from
     // the frame until it can be used: the latency of its load.
     unsigned (*integer_reload_latency)(const Subtarget&, unsigned bits){};
