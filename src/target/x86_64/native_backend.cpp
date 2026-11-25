@@ -456,9 +456,18 @@ std::int64_t pointer_displacement(const machine::Instruction& value,
     return immediate ? static_cast<std::int64_t>(immediate->value) : 0;
 }
 
-unsigned mode_bytes(machine::IntegerMode mode) {
-    if (mode.bits == 80) return 16;
+unsigned representation_bytes(machine::IntegerMode mode) {
     return static_cast<unsigned>((mode.bits + 7U) / 8U);
+}
+
+unsigned mode_bytes(machine::IntegerMode mode) {
+    return mode.bits == 80 ? 16U : representation_bytes(mode);
+}
+
+// Integer phi moves have scalar forms up to a qword and a two-qword form
+// for i128. Other byte widths belong to records held in frame homes.
+bool block_phi_mode(machine::IntegerMode mode) {
+    return mode.bits > 128 || !std::has_single_bit(mode.bits);
 }
 
 unsigned mode_alignment(machine::IntegerMode mode) {
@@ -11943,7 +11952,7 @@ private:
                             copies.push_back({
                                 source->value, target,
                                 instruction.opcode == Opcode::Vphi ||
-                                    target.mode.bits > 64,
+                                    target.mode.bits > 64 || block_phi_mode(target.mode),
                                 false});
                         }
                         break;
@@ -24116,7 +24125,7 @@ private:
             // Qualifier-only aggregate casts copy the complete SSA home.
             const auto target = value.defs.front();
             copy_frame_storage(vreg_offset(function, source->value),
-                               vreg_offset(function, target), mode_bytes(target.mode));
+                               vreg_offset(function, target), representation_bytes(target.mode));
             return;
         }
         const auto& slot =
@@ -24125,11 +24134,11 @@ private:
         if (value.opcode == Opcode::AggregateLoad) {
             const auto target = value.defs.front();
             copy_frame_storage(slot_address, vreg_offset(function, target),
-                               mode_bytes(target.mode));
+                               representation_bytes(target.mode));
         } else {
             const auto source = value.uses.front();
             copy_frame_storage(vreg_offset(function, source), slot_address,
-                               mode_bytes(source.mode));
+                               representation_bytes(source.mode));
         }
     }
 
@@ -24142,11 +24151,11 @@ private:
         if (value.opcode == Opcode::AggregatePointerLoad) {
             const auto target = value.defs.front();
             copy_pointer_to_frame("r10", vreg_offset(function, target),
-                                  mode_bytes(target.mode));
+                                  representation_bytes(target.mode));
         } else {
             const auto source = value.uses[1];
             copy_frame_to_pointer(vreg_offset(function, source), "r10",
-                                  mode_bytes(source.mode));
+                                  representation_bytes(source.mode));
         }
     }
 
@@ -24176,7 +24185,7 @@ private:
         if (value.opcode == Opcode::AggregateGlobalLoad) {
             const auto target = value.defs.front();
             copy_fixed_storage(
-                mode_bytes(target.mode), global_address,
+                representation_bytes(target.mode), global_address,
                 [&](unsigned offset) {
                     return memory(vreg_offset(function, target) +
                                   static_cast<std::int32_t>(offset));
@@ -24184,7 +24193,7 @@ private:
         } else {
             const auto source = value.uses.front();
             copy_fixed_storage(
-                mode_bytes(source.mode),
+                representation_bytes(source.mode),
                 [&](unsigned offset) {
                     return memory(vreg_offset(function, source) +
                                   static_cast<std::int32_t>(offset));
@@ -26923,6 +26932,13 @@ private:
                 load_float(function, copy.target, "xmm2");
                 return;
             }
+            if (block_phi_mode(copy.target.mode)) {
+                if (const auto temporary = require_wide_temporary()) {
+                    copy_frame_storage(vreg_offset(function, copy.target),
+                                       *temporary, representation_bytes(copy.target.mode));
+                }
+                return;
+            }
             if (copy.target.mode.bits == 128) {
                 const auto temporary = require_wide_temporary();
                 if (!temporary) return;
@@ -27011,6 +27027,16 @@ private:
                     store_float(function, copy.target, "xmm0");
                 } else {
                     store_float(function, copy.target, "xmm2");
+                }
+                return;
+            }
+            if (block_phi_mode(copy.target.mode)) {
+                const auto source = copy.source_temporary
+                    ? require_wide_temporary()
+                    : std::optional{vreg_offset(function, copy.source)};
+                if (source) {
+                    copy_frame_storage(*source, vreg_offset(function, copy.target),
+                                       representation_bytes(copy.target.mode));
                 }
                 return;
             }

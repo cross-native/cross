@@ -12287,6 +12287,44 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.aarch64;backend.native;middle;${copies_labels};endian.little"
             SKIP_REGULAR_EXPRESSION "skipping")
     endforeach()
+    set(record_phi_source "${CMAKE_SOURCE_DIR}/test/backend/native/record_phi_copies.x")
+    foreach(mode O2 O2-no-sra)
+        set(flags -O2 -fno-eval-calls)
+        if(mode STREQUAL "O2-no-sra")
+            list(APPEND flags -fno-tree-sra)
+        endif()
+        set(output "${CMAKE_CURRENT_BINARY_DIR}/record-phi-copies-${mode}")
+        set(labels "check.runtime;backend.native;feature.records;feature.register_allocation;opt.${mode}")
+        add_test(NAME cross_record_phi_copies_host_${mode} COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+            -DSOURCE=${record_phi_source} -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+            -DOUTPUT=${output}-host -DENTRY=test_entry -DEXPECTED=0 "-DCC_FLAGS=${flags}"
+            -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+        set_tests_properties(cross_record_phi_copies_host_${mode} PROPERTIES
+            LABELS "${labels};arch.x86_64")
+
+        string(JOIN " " aarch64_flags ${flags})
+        add_test(NAME cross_record_phi_copies_aarch64_${mode} COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>
+            -DSOURCE=${record_phi_source} -DOUTPUT=${output}-aarch64 "-DFLAGS=${aarch64_flags}"
+            -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+        set_tests_properties(cross_record_phi_copies_aarch64_${mode} PROPERTIES
+            LABELS "${labels};arch.aarch64;endian.little" SKIP_REGULAR_EXPRESSION "skipping:")
+
+        foreach(endian big little)
+            string(SUBSTRING "${endian}" 0 1 endian_flag)
+            set(name cross_record_phi_copies_vr4300_${endian}_${mode})
+            add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${record_phi_source}
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${output}-${endian} -DMIPS_CPUS=vr4300 -DMIPS_ENDIANS=${endian_flag}
+                -DMIPS_SINGLE_CASE=ON -DEXPECTED=P "-DCC_FLAGS=${flags}"
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+            set_tests_properties(${name} PROPERTIES LABELS "${labels};arch.mips;isa.vr4300;profile.o32;endian.${endian}"
+                SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        endforeach()
+    endforeach()
+
     add_test(NAME cross_aggregate_copies_codegen
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>
