@@ -18063,12 +18063,11 @@ BlockLiveness block_liveness(const ManagedFunction& function) {
     return result;
 }
 
-CallRegisterRoom call_register_room(const ManagedFunction& function, const hir::Module& module,
-                                    const Subtarget& subtarget, const CompilerOptions& options) {
-    CallRegisterRoom result;
-    const auto budget = std::make_shared<const RegisterBudget>(function, module, subtarget, options);
-    if (!budget->modeled()) return result;
-    const auto liveness = block_liveness(function);
+// Free colors at each call, after its result and arguments cease to overlap.
+auto preserved_register_room(const ManagedFunction& function, const hir::Module& module,
+                             const Subtarget& subtarget, const CompilerOptions& options,
+                             const RegisterBudget& budget, const BlockLiveness& liveness) {
+    decltype(CallRegisterRoom::room) result;
     // Toward CISC a spilled value is a memory operand, about as cheap to
     // use as a register: tolerate up to twice the colors, as LICM does.
     const auto balance = std::min(options.risc_cisc_balance, 100U);
@@ -18083,10 +18082,10 @@ CallRegisterRoom call_register_room(const ManagedFunction& function, const hir::
                     hir::call_signature(module, value.callee, value.call_signature);
                 const std::array<const AbiEntry*, 1> abi{
                     signature ? find_abi(subtarget.target(), signature->abi) : nullptr};
-                auto preserved = budget->capacity(abi);
+                auto preserved = budget.capacity(abi);
                 std::array<unsigned, 2> across{};
                 for (const auto held : live) {
-                    const auto units = budget->weight(ValueId{held});
+                    const auto units = budget.weight(ValueId{held});
                     for (unsigned bank = 0; bank < across.size(); ++bank) across[bank] += units[bank];
                 }
                 std::array<unsigned, 2> room{};
@@ -18094,7 +18093,7 @@ CallRegisterRoom call_register_room(const ManagedFunction& function, const hir::
                     preserved[bank] += preserved[bank] * balance / 100U;
                     room[bank] = preserved[bank] > across[bank] ? preserved[bank] - across[bank] : 0U;
                 }
-                result.room.emplace(id->value, room);
+                result.emplace(id->value, room);
             }
             if (value.kind == ValueKind::Phi) continue;
             for (const auto operand : value.operands) live.insert(operand.value);
@@ -18103,6 +18102,16 @@ CallRegisterRoom call_register_room(const ManagedFunction& function, const hir::
             }
         }
     }
+    return result;
+}
+
+CallRegisterRoom call_register_room(const ManagedFunction& function, const hir::Module& module,
+                                    const Subtarget& subtarget, const CompilerOptions& options) {
+    CallRegisterRoom result;
+    const auto budget = std::make_shared<const RegisterBudget>(function, module, subtarget, options);
+    if (!budget->modeled()) return result;
+    result.room = preserved_register_room(function, module, subtarget, options, *budget,
+                                          block_liveness(function));
     result.weight = [budget](ValueId id) { return budget->weight(id); };
     return result;
 }
@@ -19513,9 +19522,8 @@ ValueId append_reload(ManagedFunction& function, BlockId block_id, ManagedValue 
 // instruction, a patch value, or a labeled block keeps its loads, and so
 // does a function with an irreducible cycle. A promotion must remove more
 // loads than it adds, by how often their blocks run (block_frequencies),
-// and the value it keeps must fit the target's registers in the loop, and
-// in those that its calls preserve when it lives across one, as
-// loop-invariant motion requires. Returns whether it changed the function.
+// including spill traffic on the edges and across the calls where the
+// promoted value needs an extra register. Returns whether it changed the function.
 bool promote_loop_loads(ManagedFunction& function, const ManagedModule& module,
                         const hir::Module& hir_module, const Subtarget& subtarget,
                         const CompilerOptions& options, const GroupEffects* group_effects) {
@@ -19534,6 +19542,9 @@ bool promote_loop_loads(ManagedFunction& function, const ManagedModule& module,
         std::vector<bool> labeled(function.blocks.size());
         for (const auto& label : function.labels) labeled[label.block.value] = true;
         std::optional<std::vector<std::uint64_t>> frequencies;
+        std::optional<RegisterBudget> budget;
+        BlockLiveness liveness;
+        decltype(CallRegisterRoom::room) call_room;
         const auto& loops = forest.loops();
         for (std::size_t loop_index = 0; loop_index < loops.size() && !promoted; ++loop_index) {
             const auto& loop = loops[loop_index];
@@ -19615,6 +19626,22 @@ bool promote_loop_loads(ManagedFunction& function, const ManagedModule& module,
             for (const auto& block : function.blocks) {
                 for (const auto id : block.values) defined[id.value] = block.id;
             }
+            const auto reaches_entry = [&](ValueId id) {
+                return defined[id.value] && !inside(*defined[id.value]);
+            };
+            // Loop-invariant pointer views may still be inside the loop
+            // when LICM has exhausted its across-call register budget.
+            const auto invariant_address = [&](ValueId id) {
+                while (!reaches_entry(id)) {
+                    const auto& view = function.values[id.value];
+                    if (view.kind != ValueKind::Cast || view.cast != CastOperation::Reinterpret ||
+                        !pointer_type(hir_module, view.type) ||
+                        !pointer_type(hir_module, function.values[view.operands[0].value].type))
+                        return false;
+                    id = view.operands[0];
+                }
+                return true;
+            };
             const auto predecessors = [&](BlockId block) -> const std::vector<BlockId>& {
                 return function.blocks[block.value].predecessors;
             };
@@ -19644,7 +19671,6 @@ bool promote_loop_loads(ManagedFunction& function, const ManagedModule& module,
                 std::vector<BlockId> phis;
                 std::vector<std::pair<BlockId, BlockId>> reloads;
                 std::unordered_set<std::uint32_t> replaced;
-                bool across_calls{};
                 UInt128 saved;
             };
             std::vector<Plan> plans;
@@ -19656,9 +19682,7 @@ bool promote_loop_loads(ManagedFunction& function, const ManagedModule& module,
                 const auto access = *analysis.access(load);
                 if ((type.kind != hir::Type::Kind::Pointer &&
                      (type.kind != hir::Type::Kind::Builtin || type.builtin == BuiltinType::Void)) ||
-                    std::any_of(load.operands.begin(), load.operands.end(), [&](ValueId operand) {
-                        return !defined[operand.value] || inside(*defined[operand.value]);
-                    })) {
+                    !std::all_of(load.operands.begin(), load.operands.end(), invariant_address)) {
                     continue;
                 }
                 Plan plan;
@@ -19678,8 +19702,6 @@ bool promote_loop_loads(ManagedFunction& function, const ManagedModule& module,
                             const auto& call = function.values[event.value.value];
                             if (analysis.may_read_call_written(call, access))
                                 plan.kills.insert(event.value.value);
-                            else
-                                plan.across_calls = true;
                         }
                     }
                 }
@@ -19903,6 +19925,63 @@ bool promote_loop_loads(ManagedFunction& function, const ManagedModule& module,
                 for (const auto& [from, to] : plan.reloads)
                     added = add(added, UInt128{edge_frequency(from, to)});
                 if (!(added < removed)) continue;
+                if (!budget) {
+                    budget.emplace(function, hir_module, subtarget, options);
+                    if (budget->modeled()) {
+                        liveness = block_liveness(function);
+                        call_room = preserved_register_room(function, hir_module, subtarget,
+                                                            options, *budget, liveness);
+                    }
+                }
+                if (budget->modeled()) {
+                    const auto units = budget->weight(first);
+                    auto capacity = budget->capacity();
+                    for (auto& colors : capacity)
+                        colors += colors * std::min(options.risc_cisc_balance, 100U) / 100U;
+                    // A displaced color costs a store and a reload. Count only
+                    // the extra colors this live range would displace.
+                    const auto charge = [&](const std::array<unsigned, 2>& room,
+                                            std::uint64_t executions) {
+                        for (unsigned bank = 0; bank < units.size(); ++bank) {
+                            for (auto color = room[bank]; color < units[bank]; ++color)
+                                added = add(added, shift_left(UInt128{executions}, 1));
+                        }
+                    };
+                    for (std::size_t index = 0; index < count; ++index) {
+                        const auto block = order[index];
+                        bool needed_out = false;
+                        for (const auto next : function.blocks[block.value].terminator.successors) {
+                            if (!leaves[index] || !inside(next) || !needed[position.at(next.value)] ||
+                                !known_in[position.at(next.value)]) continue;
+                            needed_out = true;
+                            // Phi operands are live only on their own edge.
+                            auto live = liveness.live_in[next.value];
+                            for (const auto id : function.blocks[next.value].values) {
+                                const auto& phi = function.values[id.value];
+                                if (phi.kind != ValueKind::Phi) continue;
+                                for (const auto& incoming : phi.incoming)
+                                    if (incoming.predecessor == block) live.insert(incoming.value.value);
+                            }
+                            auto room = capacity;
+                            for (const auto id : live) {
+                                const auto held = budget->weight(ValueId{id});
+                                for (unsigned bank = 0; bank < room.size(); ++bank)
+                                    room[bank] -= std::min(room[bank], held[bank]);
+                            }
+                            charge(room, edge_frequency(block, next));
+                        }
+                        // A kill ends the old live range. Its edge reload has
+                        // already been paid for and needs no preserved color.
+                        bool live = needed_out;
+                        for (auto it = events[index].rbegin(); it != events[index].rend(); ++it) {
+                            const auto id = it->value.value;
+                            if (plan.kills.contains(id)) live = false;
+                            else if (plan.group.contains(id)) live = plan.replaced.contains(id);
+                            else if (it->call && live) charge(call_room.at(id), frequency(block));
+                        }
+                    }
+                }
+                if (!(added < removed)) continue;
                 plan.saved = subtract(removed, added);
                 plans.push_back(std::move(plan));
             }
@@ -19913,31 +19992,9 @@ bool promote_loop_loads(ManagedFunction& function, const ManagedModule& module,
             std::stable_sort(plans.begin(), plans.end(), [](const Plan& left, const Plan& right) {
                 return left.guarded != right.guarded ? right.guarded : right.saved < left.saved;
             });
-            const RegisterBudget budget(function, hir_module, subtarget, options);
-            std::array<unsigned, 2> capacity{};
-            std::array<unsigned, 2> preserved{};
-            LoopPressure pressure;
-            if (budget.modeled()) {
-                capacity = budget.capacity();
-                preserved = budget.capacity(loop_call_abis(function, hir_module, target, loop.blocks));
-                const auto balance = std::min(options.risc_cisc_balance, 100U);
-                for (unsigned bank = 0; bank < capacity.size(); ++bank) {
-                    capacity[bank] += capacity[bank] * balance / 100U;
-                    preserved[bank] += preserved[bank] * balance / 100U;
-                }
-                pressure = loop_pressure(function, budget, block_liveness(function), loop.blocks);
-            }
             auto entry = preheader;
             const Plan* chosen = nullptr;
             for (const auto& plan : plans) {
-                const auto units = budget.weight(plan.prototype);
-                bool fits = true;
-                for (unsigned bank = 0; budget.modeled() && bank < units.size(); ++bank) {
-                    if (units[bank] != 1) continue;
-                    fits = fits && pressure.peak[bank] + 1 <= capacity[bank] &&
-                           (!plan.across_calls || pressure.across[bank] + 1 <= preserved[bank]);
-                }
-                if (!fits) continue;
                 if (plan.guarded) {
                     const auto guard = guard_loop_entry(function, hir_module, environment,
                                                         canonical, dominators);
@@ -19952,6 +20009,12 @@ bool promote_loop_loads(ManagedFunction& function, const ManagedModule& module,
             auto prototype = function.values[plan.prototype.value];
             prototype.effect_input.reset();
             prototype.effect_output.reset();
+            for (auto& operand : prototype.operands) {
+                if (!reaches_entry(operand))
+                    operand = *form_address_again(function, operand, entry,
+                                                  function.blocks[entry.value].values.size(),
+                                                  reaches_entry);
+            }
             const auto initial = append_reload(function, entry, prototype);
             std::map<std::pair<std::uint32_t, std::uint32_t>, ValueId> edge_loads;
             for (const auto& [from, to] : plan.reloads) {

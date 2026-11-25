@@ -12,6 +12,8 @@
 // result matches, and AArch64 calls it through test_main. It runs with
 // -fno-eval-calls, so that the calls run.
 
+#include "span_limit.x"
+
 struct shape { i32 count; u32 *flags; };
 struct entry { i32 index; u32 flags; };
 struct gauge { i32 count; f32 scale; };
@@ -188,6 +190,50 @@ global u32 writer_values[8] = {72u32, 18u32, 5u32, 70u32, 15u32, 1u32, 9u32, 30u
     return acc;
 }
 
+global i32 *coupon_limit;
+global i32 coupon_count;
+global u32 coupon_sum;
+global u32 seasoning[7] = {3, 5, 7, 11, 13, 17, 19};
+
+[[noinline]] global void emit_coupon(struct Sheet *s, i32 k, u32 h) {
+    *coupon_limit = *coupon_limit - 1;
+    coupon_count++;
+    coupon_sum += h + (u32)k;
+}
+
+// A rare call shortens the sheet once. Calling every pass consumes the
+// sheet from both ends when the store aliases the bound.
+static i32 coupon_cases() {
+    struct Sheet s;
+    s.marks = marks;
+    for (i32 i = 0; i < 12; i++) marks[i] = (u32)i;
+    marks[3] = 131;
+    s.count = 12;
+    coupon_limit = &s.count;
+    coupon_count = 0;
+    coupon_sum = 0;
+    if ($::runtime(decode_sheet(&s, seasoning)) != 183 || s.count != 11 ||
+        coupon_count != 1 || coupon_sum != 148) return 0;
+
+    for (i32 i = 0; i < 12; i++) marks[i] = 128;
+    s.count = 12;
+    coupon_count = 0;
+    coupon_sum = 0;
+    if ($::runtime(decode_sheet(&s, seasoning)) != 768 || s.count != 6 ||
+        coupon_count != 6 || coupon_sum != 903) return 0;
+
+    i32 other = 20;
+    coupon_limit = &other;
+    s.count = 12;
+    coupon_count = 0;
+    if ($::runtime(decode_sheet(&s, seasoning)) != 1536 || other != 8 ||
+        s.count != 12 || coupon_count != 12) return 0;
+
+    s.count = 0;
+    s.marks = (u32 *)1uptr;
+    return $::runtime(decode_sheet(&s, seasoning)) == 0 && other == 8;
+}
+
 global u32 test_entry() {
     broken = (i32 *)1uptr;
     for (i32 i = 0; i < 16; i++) marks[i] = (u32)(i * 5 % 11);
@@ -268,6 +314,7 @@ global u32 test_entry() {
         return 21u32;
     if ($::runtime(two_writers(0u32, writer_values)) != 73748685u32 || halving != 2u32)
         return 22u32;
+    if (!coupon_cases()) return 23u32;
     return 0u32;
 }
 
