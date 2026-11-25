@@ -297,6 +297,8 @@ struct Function {
     bool no_stack_protector{};
     std::vector<std::string> no_sanitize;
     std::vector<std::string> clobbers;
+    // Use the function's resolved registered ABI as the private interface.
+    bool dynamic_registered_abi{};
     // A dynamic function's interface as its target's planner chose it for
     // its body: the register of each parameter, where empty names keep
     // those of its base ABI. Absent, the function keeps its base layout.

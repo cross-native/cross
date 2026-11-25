@@ -4613,6 +4613,50 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.mips;backend.native;feature.abi;feature.calls;profile.o32;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${dynamic_level}"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endforeach()
+    foreach(config vr4300 vr4300el r3000 n64profile mips32r2 n64abi x32 host aarch64)
+        set(tail_arch mips)
+        set(tail_endian big)
+        if(config STREQUAL "host")
+            set(tail_arch x86_64)
+            set(tail_endian little)
+        elseif(config STREQUAL "aarch64")
+            set(tail_arch aarch64)
+            set(tail_endian little)
+        elseif(config STREQUAL "vr4300el")
+            set(tail_endian little)
+        endif()
+        foreach(mode optimize-sibling-calls no-optimize-sibling-calls)
+            add_test(NAME cross_private_tail_${config}_${mode}
+                COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as>
+                    -DLD=$<TARGET_FILE:cross_ld> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                    -DCONFIG=${config} -DMODE=${mode}
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/private-tail-${config}-${mode}
+                    -P "${CMAKE_SOURCE_DIR}/test/target/mips/private_tail_runtime.cmake")
+            set_tests_properties(cross_private_tail_${config}_${mode} PROPERTIES
+                LABELS "check.runtime;arch.${tail_arch};endian.${tail_endian};backend.native;feature.calls;feature.abi;opt.O2"
+                SKIP_REGULAR_EXPRESSION "skipping")
+        endforeach()
+    endforeach()
+    add_test(NAME cross_mips_private_tail_codegen
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-private-tail
+            -P "${CMAKE_SOURCE_DIR}/test/target/mips/private_tail_codegen.cmake")
+    set_tests_properties(cross_mips_private_tail_codegen PROPERTIES
+        LABELS "check.compile;arch.mips;backend.native;feature.calls;feature.abi;feature.frame;isa.vr4300;endian.big;opt.O2")
+    add_test(NAME cross_mips_private_tail_limited_abi
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/private_tail_limited_abi.x
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-private-tail-limited-abi
+            -DMIPS_CPUS=vr4300 -DMIPS_ENDIANS=b -DMIPS_SINGLE_CASE=ON -DEXPECTED=P
+            "-DCC_FLAGS=-fno-eval-calls;-mabi=scalar_word_entry;--model=${CMAKE_SOURCE_DIR}/test/target/mips/private_tail_limited_abi.xm"
+            -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+    set_tests_properties(cross_mips_private_tail_limited_abi PROPERTIES
+        LABELS "check.runtime;arch.mips;backend.native;feature.calls;feature.abi;feature.model;isa.vr4300;endian.big;opt.O2"
+        SKIP_REGULAR_EXPRESSION "skipping MIPS")
     # On AArch64 the same program checks direct calls that know what each
     # private callee changes.
     foreach(dynamic_level O2 O3 Os)

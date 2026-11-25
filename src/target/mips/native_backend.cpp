@@ -1237,7 +1237,7 @@ const AbiEntry* managed_abi_model(const hir::Module& module,
                                   const hir::Function& function,
                                   const Subtarget& subtarget,
                                   const CompilerOptions& options) {
-    if (options.private_abi &&
+    if (options.private_abi && !function.dynamic_registered_abi &&
         function.abi_contract == hir::AbiContract::Dynamic) {
         // The model marks one candidate per address model and carrier width.
         // Its address width must match because the shared ABI interpreter
@@ -1483,6 +1483,13 @@ unsigned call_scratch_mask(const hir::Module& module, const Subtarget& subtarget
     if (!site) return 15U;
     auto mask = layout_scratch_mask(site->second);
     if (call.direct_callee) {
+        // A sibling call's stack arguments may need an address above the
+        // frame's signed displacement range.
+        if ((options.optimize_sibling_calls || call.must_tail) &&
+            std::any_of(site->second.call.arguments.begin(), site->second.call.arguments.end(),
+                        [](const ArgumentAssignment& argument) { return argument.stack_size != 0; })) {
+            mask |= 1U; // t0
+        }
         const auto& entity = module.function(*call.direct_callee);
         for (const auto& name : entity.dynamic_outputs) {
             for (unsigned i = 0; i < 4; ++i) if (name == scratch_register_names[i]) mask |= 1U << i;
@@ -23883,7 +23890,8 @@ private:
                              machine::Register source,
                              const ValuePiece& piece, unsigned value_bits,
                              SourceLocation location,
-                             machine::ExtensionKind extension = machine::ExtensionKind::None) {
+                             machine::ExtensionKind extension = machine::ExtensionKind::None,
+                             std::string_view stack_base = "sp") {
         const auto shift = effective_piece_offset(
             piece, value_bits, subtarget_.target().data_layout.byte_order);
         if (extension == machine::ExtensionKind::None &&
@@ -23942,7 +23950,7 @@ private:
             store_integer_memory(
                 "at", memory(static_cast<std::int64_t>(
                                   piece.location.stack_offset),
-                              "sp"),
+                              stack_base),
                 piece.carrier_bits);
         }
     }
@@ -23994,7 +24002,8 @@ private:
     void place_floating_piece(const machine::Function& function,
                               machine::Register source,
                               const ValuePiece& piece,
-                              SourceLocation location) {
+                              SourceLocation location,
+                              std::string_view stack_base = "sp") {
         if (piece.location.kind == LocationKind::Register &&
             fpr(piece.location.reg)) {
             load_fvreg(function, source, piece.location.reg, location);
@@ -24010,11 +24019,11 @@ private:
             if (const auto assigned = assigned_fpr(function, source)) {
                 instruction(source.mode.bits > 32 ? "sdc1" : "swc1",
                             reg_name(*assigned) + "," +
-                                memory(stack_offset, "sp"));
+                                memory(stack_offset, stack_base));
                 return;
             }
             if (const auto home = home_register_name(function, source)) {
-                store_home_bits(*home, source.mode.bits, memory(stack_offset, "sp"));
+                store_home_bits(*home, source.mode.bits, memory(stack_offset, stack_base));
                 return;
             }
             const auto offset = vreg_offset(function, source, location);
@@ -24022,7 +24031,7 @@ private:
                  ++word) {
                 instruction("lw", "$at," + memory(offset + word * 4));
                 instruction("sw",
-                            "$at," + memory(stack_offset + word * 4, "sp"));
+                            "$at," + memory(stack_offset + word * 4, stack_base));
             }
             return;
         }
@@ -24090,7 +24099,7 @@ private:
             store_integer_memory(
                 "at", memory(static_cast<std::int64_t>(
                                   piece.location.stack_offset),
-                              "sp"),
+                              stack_base),
                 piece.carrier_bits);
         }
     }
@@ -24760,22 +24769,39 @@ private:
         if (signature->layout.call.outgoing_area_size >
                 active_signature_->layout.call.outgoing_area_size ||
             signature->abi->return_address_bytes != active_signature_->abi->return_address_bytes ||
-            active_signature_->abi->stack_alignment % signature->abi->stack_alignment != 0)
+            active_signature_->layout.call.outgoing_area_alignment %
+                signature->layout.call.outgoing_area_alignment != 0)
             return false;
-        // o32 reserves a register-argument home area even when every value is
-        // transported in GPRs.  A sibling call can reuse the home area that
-        // the caller of this function already provided after our frame is
-        // removed.  Actual stack pieces remain disallowed below.
-        for (const auto& assignment : signature->layout.call.arguments) {
-            if (assignment.indirect || assignment.stack_size != 0 ||
-                std::any_of(
-                    assignment.pieces.begin(), assignment.pieces.end(),
-                    [](const ValuePiece& piece) {
-                        return piece.location.kind != LocationKind::Register;
-                    })) {
-                return false;
+        // A sibling may write its scalar stack arguments into our incoming
+        // area before releasing the frame. Record copies can still read
+        // that area, and indirect arguments can point into this frame.
+        const bool stack_arguments = std::any_of(
+            signature->layout.call.arguments.begin(), signature->layout.call.arguments.end(),
+            [](const ArgumentAssignment& argument) { return argument.stack_size != 0; });
+        if (stack_arguments &&
+            (signature->layout.call.outgoing_area_size > 32767 ||
+             signature->abi->return_address_bytes != 0 ||
+             !call.call_memory_alignments.empty() || !caller_changes(8) ||
+             std::any_of(call.uses.begin(), call.uses.end(), [&](machine::Register use) {
+                 return storage_id(function, use) == 8U;
+             }) ||
+             std::any_of(options_.data_bases.begin(), options_.data_bases.end(),
+                         [](const DataBaseOptions& base) {
+                             return gpr_id(base.base) == machine::PhysicalRegisterId{8};
+                         }))) return false;
+        for (std::size_t index = 0; index < signature->layout.call.arguments.size(); ++index) {
+            const auto& assignment = signature->layout.call.arguments[index];
+            if (assignment.indirect) return false;
+            if (assignment.stack_size != 0) {
+                const auto operands = machine::call_argument_operands(call, index);
+                if (is_aggregate(hir_, call.call_argument_types[index]) ||
+                    operands.count != 1 ||
+                    !std::holds_alternative<machine::RegisterOperand>(call.operands[operands.first])) {
+                    return false;
+                }
             }
             for (const auto& piece : assignment.pieces) {
+                if (piece.location.kind != LocationKind::Register) continue;
                 const auto physical = physical_register_id(piece.location.reg);
                 if (physical && std::find(
                         function.callee_saved_registers.begin(),
@@ -24795,6 +24821,7 @@ private:
         // The return reads the call's result, or the result register a
         // copy left it in.
         if (caller.result_type != callee.result_type ||
+            result.result_extension != machine::ExtensionKind::None ||
             call.defs.size() != 1 || result.uses.size() != 1 ||
             !same_physical_assignment(function, call.defs.front(), result.uses.front()) ||
             active_signature_->layout.results.size() != 1 ||
@@ -24817,12 +24844,16 @@ private:
                 left.location.reg != right.location.reg ||
                 left.location.stack_offset != right.location.stack_offset ||
                 left.value_bit_offset != right.value_bit_offset ||
-                left.value_bits != right.value_bits ||
-                left.carrier_bits != right.carrier_bits ||
-                left.extension != right.extension ||
-                left.promotion != right.promotion) {
+                left.value_bits != right.value_bits) {
                 return false;
             }
+            // When the caller specifies only the value bits, a callee may
+            // additionally define the padding in the same GPR.
+            if ((left.carrier_bits != right.carrier_bits ||
+                 left.extension != right.extension || left.promotion != right.promotion) &&
+                !(left.location.kind == LocationKind::Register && gpr_id(left.location.reg) &&
+                  left.extension == AbiExtensionKind::None &&
+                  left.promotion == AbiExtensionKind::None)) return false;
         }
         return true;
     }
@@ -25126,6 +25157,34 @@ private:
             instruction("and", "$t0,$t0,$t1");
             emit_stack_probe(function);
         }
+        // Store stack pieces before register placement, which can overwrite
+        // their sources. If needed, t0 holds the incoming stack base.
+        if (tail) {
+            const auto bias = direct_return() ? 0U : frame_size_;
+            const bool far_stack = bias + signature->layout.call.outgoing_area_size > 32767 &&
+                std::any_of(arguments.begin(), arguments.end(),
+                            [](const ArgumentAssignment& argument) { return argument.stack_size != 0; });
+            if (far_stack) {
+                instruction(address_add_immediate(), "$t0,$sp," + std::to_string(bias));
+            }
+            for (std::size_t index = 0; index < arguments.size(); ++index) {
+                if (arguments[index].stack_size == 0) continue;
+                const auto operands = machine::call_argument_operands(call, index);
+                const auto source = std::get<machine::RegisterOperand>(call.operands[operands.first]).value;
+                const auto type = call.call_argument_types[index];
+                for (auto piece : arguments[index].pieces) {
+                    if (piece.location.kind != LocationKind::Stack) continue;
+                    if (!far_stack) piece.location.stack_offset += bias;
+                    const auto base = far_stack ? "t0" : "sp";
+                    if (is_floating(hir_, type)) {
+                        place_floating_piece(function, source, piece, call.location, base);
+                    } else {
+                        place_integer_piece(function, source, piece, type_bits(hir_, type),
+                                            call.location, machine::ExtensionKind::None, base);
+                    }
+                }
+            }
+        }
         place_memory_arguments(function, call, signature->layout);
         if (!signature->layout.results.empty() &&
             signature->layout.results.front().indirect && call.result_slot) {
@@ -25280,7 +25339,8 @@ private:
                                             assignment.pieces,
                                             argument_bits)) {
                 for (const auto& piece : assignment.pieces) {
-                    if (&piece == stack_slot_piece) continue;
+                    if (&piece == stack_slot_piece ||
+                        (tail && piece.location.kind == LocationKind::Stack)) continue;
                     if (floating) {
                         place_floating_piece(function, source, piece,
                                              call.location);
@@ -25373,10 +25433,9 @@ private:
             const auto remembered = cfi_state_;
             const machine::Instruction* frame_delay = nullptr;
             if (locations_) debug_->variable_locations(output_, {});
-            if (function.frame.program) {
-                frame_delay = emit_prepared_epilogue(function);
-            } else {
-                emit_late_frame_restores(function);
+            if (!direct_return()) {
+                if (function.frame.program) frame_delay = emit_prepared_epilogue(function);
+                else emit_late_frame_restores(function);
             }
             // With far calls the callee may lie outside the 256 MB
             // region a direct jump can name.  $at is the emitter's own
@@ -25391,7 +25450,7 @@ private:
                 absolute_jump("j");
             }
             if (frame_delay) emit_frame_instruction(*frame_delay, false);
-            else if (frame_size_ == 0) {
+            else if (direct_return()) {
                 if (spare) emit_delay_slot(function, *spare);
                 else instruction("nop");
             }
@@ -32698,6 +32757,33 @@ struct CallLiveness {
     std::uint64_t frequency{1};
 };
 
+// The planner also sees the shared return that native return duplication
+// may expose. Only consider the call immediately before that edge.
+bool forwards_call_result(const mir::ManagedFunction& function,
+                          const mir::ManagedBlock& block, mir::ValueId call,
+                          bool is_void) {
+    if (block.values.empty() || block.values.back() != call) return false;
+    const auto& end = block.terminator;
+    const auto forwards = [&](const mir::ManagedTerminator& term) {
+        return term.kind == mir::TerminatorKind::Return &&
+               (is_void ? !term.value : term.value == call);
+    };
+    if (forwards(end)) return true;
+    if (end.kind != mir::TerminatorKind::Branch || end.successors.size() != 1) return false;
+    const auto target = std::find_if(function.blocks.begin(), function.blocks.end(),
+        [&](const mir::ManagedBlock& other) { return other.id == end.successors.front(); });
+    if (target == function.blocks.end() ||
+        target->terminator.kind != mir::TerminatorKind::Return) return false;
+    if (target->values.empty()) return forwards(target->terminator);
+    if (is_void || target->values.size() != 1 ||
+        target->terminator.value != target->values.front()) return false;
+    const auto& phi = function.values[target->values.front().value];
+    return phi.kind == mir::ValueKind::Phi &&
+           std::any_of(phi.incoming.begin(), phi.incoming.end(), [&](const auto& input) {
+               return input.predecessor == block.id && input.value == call;
+           });
+}
+
 std::vector<CallLiveness> call_liveness(const mir::ManagedModule& managed,
                                         const hir::Module& module,
                                         const mir::ManagedFunction& function,
@@ -32913,9 +32999,9 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
             if (value.must_tail) excluded[index] = excluded[found->second] = true;
         }
     }
-    // A caller in the same call cycle is lowered before its callee knows
-    // its plan, so cycles keep their base layouts. Tarjan's components
-    // complete callees first, which is the planning order.
+    // Tarjan completes callees before their callers. A cycle needs an
+    // interface whose preservation is known before any member is lowered.
+    std::vector<bool> recursive(count);
     std::vector<int> number(count, -1);
     std::vector<int> low(count);
     std::vector<bool> stacked(count);
@@ -32927,7 +33013,7 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
         stack.push_back(function);
         stacked[function] = true;
         for (const auto callee : callees[function]) {
-            if (callee == function) excluded[function] = true;
+            if (callee == function) recursive[function] = true;
             if (number[callee] < 0) {
                 connect(callee);
                 low[function] = std::min(low[function], low[callee]);
@@ -32945,12 +33031,36 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
             component.push_back(member);
         } while (member != function);
         for (const auto entry : component) {
-            if (component.size() > 1) excluded[entry] = true;
+            if (component.size() > 1) recursive[entry] = true;
             order.push_back(entry);
         }
     };
     for (std::size_t index = 0; index < count; ++index) {
         if (number[index] < 0) connect(index);
+    }
+
+    // A private body reached only by fixed-ABI tail calls can use that
+    // interface throughout. This lets the body keep its own saved registers
+    // and leaves the tail callers free to jump without a bridge.
+    std::vector<bool> fixed_tail_only(count, options.optimize_sibling_calls);
+    if (options.optimize_sibling_calls) {
+        for (const auto& function : managed.functions) {
+            const auto& caller = module.function(function.source);
+            for (const auto& block : function.blocks) {
+                for (const auto id : block.values) {
+                    const auto& value = function.values[id.value];
+                    if (value.kind != mir::ValueKind::Call || !value.callee) continue;
+                    const auto found = indices.find(value.callee->value);
+                    if (found == indices.end() || !fixed_tail_only[found->second]) continue;
+                    const auto& callee = module.function(*value.callee);
+                    fixed_tail_only[found->second] =
+                        caller.abi_contract == hir::AbiContract::Registered &&
+                        !caller.naked && !caller.variadic && caller.abi == callee.abi &&
+                        caller.result_type == callee.result_type &&
+                        forwards_call_result(function, block, id, is_void(module, value.type));
+                }
+            }
+        }
     }
 
     // The calls each function makes, and the calls that reach each one.
@@ -32992,6 +33102,25 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
                         })) {
             continue;
         }
+        // Record pieces have already been selected for the private base
+        // layout. Scalar boundaries can still use the resolved ABI.
+        if ((recursive[index] ||
+             (fixed_tail_only[index] && !sites_of[index].empty() && !calls_of[index].empty())) &&
+            !is_aggregate(module, entity.result_type) &&
+            std::none_of(entity.parameters.begin(), entity.parameters.end(),
+                         [&](const hir::Parameter& parameter) {
+                             return parameter.mode != ParameterMode::In ||
+                                    is_aggregate(module, parameter.type);
+                         })) {
+            const auto* registered_abi = abi_model(entity.abi);
+            if (registered_abi &&
+                classify_managed_interface(module, entity, subtarget, *registered_abi)) {
+                entity.dynamic_registered_abi = true;
+                changed = true;
+                continue;
+            }
+        }
+        if (recursive[index]) continue;
         const auto* abi = managed_abi_model(module, entity, subtarget, options);
         const auto layout =
             abi ? classify_managed_interface(module, entity, subtarget, *abi)
