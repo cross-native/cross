@@ -198,3 +198,19 @@ foreach(mode span_disabled span_frequent)
         message(FATAL_ERROR "${mode}: expected to load the bound for the loop test\n${body}")
     endif()
 endforeach()
+
+# Hold the aliasing store and the loop frequency fixed. Changing only the
+# weight of a non-writing call changes the price of its preserved colors.
+set(SOURCE "${test_dir}/load_pre_room.x")
+foreach(calls 1 10000)
+    set(profile "${OUTPUT}-room-${calls}.prof")
+    file(WRITE "${profile}" "meter:80000:100\n 0: 100\n 6: 10000\n 10: ${calls}\n")
+    compile(room_${calls} -O2 -mprofile=vr4300-o32 "-fprofile-sample-use=${profile}")
+    file(READ "${OUTPUT}-room_${calls}.s" body)
+    string(REGEX MATCH "\tlw\t([^,]+),[0-9]+\\([$]sp\\)\n([^\t\n]+:\n)*\tslt\t[^,]+,[^,]+,([^\n]+)\n"
+        reload "${body}")
+    if(calls EQUAL 1 AND reload OR
+       calls EQUAL 10000 AND (NOT reload OR NOT CMAKE_MATCH_1 STREQUAL CMAKE_MATCH_3))
+        message(FATAL_ERROR "unexpected bound reload at call frequency ${calls}\n${body}")
+    endif()
+endforeach()
