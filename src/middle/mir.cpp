@@ -7926,6 +7926,9 @@ private:
                     ? declaration.explicit_alignment
                     : std::max(declaration.explicit_alignment, unit_slot_alignment(type));
             current_.slots.back().declared = true;
+            current_.slots.back().provides_storage = std::any_of(
+                declaration.attributes.begin(), declaration.attributes.end(),
+                [](const Attribute& attribute) { return attribute.name == "storage"; });
             current_.slots.back().distinct = declaration.storage_stack;
             const LocalBinding binding{slot, type, std::nullopt,
                                        std::nullopt,

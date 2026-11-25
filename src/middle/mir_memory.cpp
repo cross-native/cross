@@ -193,8 +193,8 @@ std::optional<hir::DefinedRecords> defined_object(const hir::Module& module,
                                                   const TargetInfo& target,
                                                   hir::ObjectId object) {
     const auto& entity = module.object(object);
-    if (!entity.definition || entity.weak || entity.alias_target || entity.weakref_target ||
-        entity.fixed_address) {
+    if (!entity.definition || entity.provides_storage || entity.weak ||
+        entity.alias_target || entity.weakref_target || entity.fixed_address) {
         return std::nullopt;
     }
     return module.defined_records(entity.type, target);
@@ -929,15 +929,12 @@ std::optional<MemoryAccess> AccessAnalysis::sized(MemoryAddress address,
         access.address.escaped = escaped_[address.id];
         access.address.own = !slot.result;
         if (!storage_.empty()) access.address.id = storage_[address.id];
-        // A source declaration or parameter names the slot; storage that
-        // the compiler made, such as a variadic frame record, may hold
-        // objects of other types.
-        if (slot.declared || slot.source_parameter)
+        // Compiler-made slots, such as a variadic frame record, and
+        // source slots with [[storage]] may hold objects of other types.
+        if ((slot.declared || slot.source_parameter) && !slot.provides_storage)
             access.defined = module_.defined_records(slot.type, target_);
     } else if (address.base == MemoryAddress::Base::Object) {
-        const auto& object = module_.object(hir::ObjectId{address.id});
-        if (object.definition && !object.weak)
-            access.defined = module_.defined_records(object.type, target_);
+        access.defined = defined_object(module_, target_, hir::ObjectId{address.id});
     }
     return access;
 }

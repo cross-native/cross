@@ -41,7 +41,7 @@ bool supported_attribute(std::string_view name) {
            name == "weak" || name == "visibility" ||
            name == "alias" || name == "weakref" ||
            name == "thread_local" || name == "tls_model" || name == "address" ||
-           name == "maybe_unused";
+           name == "maybe_unused" || name == "storage";
 }
 
 bool marker_attribute(const ObjectDecl& object, std::string_view name,

@@ -199,6 +199,22 @@ u32 float_bits(in f32 value) {
 }
 ```
 
+Use `[[storage]]` on an object definition to provide raw storage for other
+types. A plain array, including one of `u8` or `i8`, keeps its declared
+effective type. Choose a size and alignment that fit the objects placed
+in the storage:
+
+```x
+struct entry { u32 key; u32 value; };
+[[storage, aligned(4)]] static u8 arena[16];
+
+global u32 set_entry() {
+    struct entry *p = (struct entry *)&arena[8];
+    *p = (struct entry){ .key = 1u32, .value = 9u32 };
+    return p->value;
+}
+```
+
 ## Declarations and linkage
 
 At file and namespace scope, a declaration without an initializer or body

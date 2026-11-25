@@ -358,6 +358,7 @@ struct ManagedSlot {
     // An automatic object that a source declaration defines, whose reads the
     // assignment proof checks.
     bool declared{};
+    bool provides_storage{};
     // A `stack` object, or one whose creation a goto or case label jumps
     // past into its scope: a frame slot of its own, which no other object
     // shares.

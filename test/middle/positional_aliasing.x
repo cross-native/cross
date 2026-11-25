@@ -216,10 +216,26 @@ global struct tower *kept_tower;
     return kept_pair->second;
 }
 
-// An array of byte type may hold objects of any type, as an arena does: a
-// record placed in a defined one overlaps those that pointers reach, by its
-// folded address, through a callee's byte stores, or in a local buffer.
-[[aligned(8)]] static u8 arena[32];
+// Plain byte arrays have declared types, including when held in a record.
+global u8 bytes[16];
+struct packet { i8 bytes[16]; };
+global struct packet packet_bytes;
+
+[[noinline]] global i32 bytes_apart(in struct pair *p) {
+    const i32 first = p->first;
+    bytes[0] = (u8)first;
+    return first + p->first;
+}
+
+[[noinline]] global i32 packet_bytes_apart(in struct pair *p) {
+    const i32 first = p->first;
+    packet_bytes.bytes[0] = (i8)first;
+    return first + p->first;
+}
+
+// A storage object can host records accessed through folded addresses and
+// escaped pointers. Its byte accesses can reach those records too.
+[[storage, aligned(8)]] static u8 arena[32];
 
 [[noinline]] global i32 arena_meet(in struct pair *p) {
     struct pair *head = (struct pair *)&arena[8];
@@ -239,11 +255,21 @@ global struct tower *kept_tower;
 }
 
 [[noinline]] global i32 buffer_meet() {
-    [[aligned(8)]] u8 buffer[16];
+    [[storage, aligned(8)]] u8 buffer[16];
     struct pair *head = (struct pair *)&buffer[0];
     head->first = 4;
     keep(head);
     kept_pair->first = 5;
+    return head->first;
+}
+
+u32 words[4];
+global u32 words[4] [[storage]];
+
+[[noinline]] global i32 words_meet(in struct pair *p) {
+    struct pair *head = (struct pair *)&words[2];
+    head->first = 6;
+    p->first = 7;
     return head->first;
 }
 
@@ -340,6 +366,9 @@ global u32 test_entry() {
     if (arena_meet((struct pair *)&arena[8]) != 2) return 23u32;
     if (arena_cleared((struct pair *)&arena[16]) != 0) return 24u32;
     if (buffer_meet() != 5) return 25u32;
+    if (bytes_apart(&lone) != 6 || bytes[0] != 3u8) return 26u32;
+    if (packet_bytes_apart(&lone) != 6 || packet_bytes.bytes[0] != 3i8) return 27u32;
+    if (words_meet((struct pair *)&words[2]) != 7) return 28u32;
 
 #if defined(FIXED_GAUGE)
     struct gauge *placed = (struct gauge *)(uptr)FIXED_GAUGE;

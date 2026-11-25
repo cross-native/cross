@@ -8954,6 +8954,18 @@ if(BUILD_TESTING)
         set_tests_properties(cross_runtime_positional_aliasing_mips_${placed_mode} PROPERTIES
             LABELS "check.runtime;arch.mips;backend.native;middle;feature.optimization;feature.memory;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${placed_level}"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        add_test(NAME cross_runtime_positional_aliasing_mips32r2_${placed_mode}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/positional_aliasing.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-positional-aliasing-mips32r2-${placed_mode}
+                -DMIPS_CPUS=mips32r2 -DQEMU_CPU=MIPS64R2-generic
+                -DEXPECTED=P "-DCC_FLAGS=${placed_flags};-fno-eval-calls;-DFIXED_GAUGE=0x80600000"
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_runtime_positional_aliasing_mips32r2_${placed_mode} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;middle;feature.optimization;feature.memory;isa.mips32r2;endian.big;endian.little;opt.${placed_level}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
         string(REPLACE ";" " " placed_aarch64_flags "${placed_flags}")
         string(REGEX REPLACE "^-O[0-9s] ?" "" placed_aarch64_flags "${placed_aarch64_flags}")
         add_test(NAME cross_runtime_positional_aliasing_aarch64_${placed_mode}
@@ -9319,6 +9331,13 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/middle/struct_path_codegen.cmake")
     set_tests_properties(cross_struct_path_codegen PROPERTIES
         LABELS "check.compile;arch.mips;middle;backend.native;feature.optimization;feature.memory;isa.vr4300;endian.big;opt.O2")
+    add_test(NAME cross_storage_attribute
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/storage-attribute
+                -P "${CMAKE_SOURCE_DIR}/test/middle/storage_attribute.cmake")
+    set_tests_properties(cross_storage_attribute PROPERTIES
+        LABELS "check.compile;diagnostics;arch.x86_64;frontend;feature.attributes")
     add_test(NAME cross_positional_aliasing_codegen
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>

@@ -47,7 +47,7 @@ std::span<const std::string_view> core_attribute_names() {
         "musttail", "naked", "no_sanitize", "no_stack_protector", "noinit",
         "noinline", "noreturn", "operator", "packed", "raw_inline",
         "retain", "returns_twice", "runtime_only", "scalable_vector",
-        "section", "stack_cleanup", "syntax_expander", "thread_local", "tls_model",
+        "section", "stack_cleanup", "storage", "syntax_expander", "thread_local", "tls_model",
         "underlying", "used", "variadic", "vector_size", "visibility",
         "weak", "weakref",
     };
@@ -143,6 +143,7 @@ bool evaluate_enumerations(Program& program, Diagnostics& diagnostics, std::size
                            std::optional<Program::EnumerationPosition> through = {});
 void materialize_enumerators(Program& program, Diagnostics& diagnostics);
 bool evaluation_only(const FunctionDecl& function);
+bool has_attribute(const std::vector<Attribute>& attributes, std::string_view name);
 std::optional<std::uint32_t> fixed_array_bound_value(Expr::IntegerConstant value, unsigned address_bits);
 const Expr* first_unrepresentable_literal(const Expr& root, unsigned address_bits);
 
@@ -217,7 +218,7 @@ std::optional<std::string> attribute_argument_error(const Attribute& attribute) 
         "always_inline", "atomic", "cold", "eval_only", "exhaustive", "fallthrough", "hot", "macro",
         "may_alias", "maybe_unused", "musttail",
         "naked", "no_stack_protector", "noinit", "noinline", "noreturn", "packed",
-        "raw_inline", "retain", "returns_twice", "runtime_only", "syntax_expander",
+        "raw_inline", "retain", "returns_twice", "runtime_only", "storage", "syntax_expander",
         "thread_local", "used", "weak",
     };
     if (std::find(std::begin(argument_free), std::end(argument_free), attribute.name) !=
@@ -238,7 +239,8 @@ std::optional<std::string> function_attribute_error(const Attribute& attribute) 
     if (attribute.name == "packed" || attribute.name == "underlying" ||
         attribute.name == "noinit" || attribute.name == "thread_local" ||
         attribute.name == "tls_model" || attribute.name == "musttail" ||
-        attribute.name == "exhaustive" || attribute.name == "fallthrough")
+        attribute.name == "exhaustive" || attribute.name == "fallthrough" ||
+        attribute.name == "storage")
         return "attribute '" + attribute.name + "' is not valid on a function";
     if (attribute.name == "check" && attribute.arguments.size() != 1)
         return "check requires the name of one [[checker]] function";
@@ -384,6 +386,10 @@ bool validate_attribute_names(const Program& program,
                        !(subject == Subject::Statement && attribute.name == "fallthrough")) {
                 diagnostics.error(attribute.location, "attribute '" + attribute.name +
                     "' is valid only on " + std::string(only));
+            } else if (attribute.name == "storage" &&
+                       subject != Subject::Object && subject != Subject::Function) {
+                diagnostics.error(attribute.location,
+                                  "attribute 'storage' is valid only on an object definition");
             } else if (attribute.name == "syntax_expander") {
                 diagnostics.error(attribute.location,
                     "syntax_expander requires a dedicated static expansion-function declaration");
@@ -447,6 +453,15 @@ bool validate_attribute_names(const Program& program,
     for (const auto& label : program.global_labels) validate(label.attributes);
     for (const auto& object : program.objects) {
         validate(object->attributes, Subject::Object);
+        for (const auto& attribute : object->attributes) {
+            if (attribute.name == "storage" && !object->initializer &&
+                (object->linkage == Linkage::Group ||
+                 object_entity_attribute(program, *object, "alias") ||
+                 object_entity_attribute(program, *object, "weakref") ||
+                 object_entity_attribute(program, *object, "address"))) {
+                diagnostics.error(attribute.location, "attribute 'storage' requires an object definition");
+            }
+        }
         validate_table_attributes(object->attributes, nullptr, object.get(), diagnostics);
     }
     return diagnostics.errors() == 0;
@@ -12315,7 +12330,7 @@ private:
     }
 
     EvaluationTask<std::optional<EvalValue>> new_object_async(TypePtr type, SourceLocation location,
-                                       bool initialized = false) {
+                                       bool initialized = false, bool provides_storage = false) {
         const auto size = co_await meta_object_size_async(type);
         if (!size || *size > program_.evaluation_limits.bytes ||
             *size > std::numeric_limits<std::size_t>::max() / 3 ||
@@ -12330,8 +12345,11 @@ private:
         value.object->data.resize(*size, '\0');
         value.object->assigned.resize(*size, initialized ? 0xffU : 0);
         value.object->effective_type.resize(*size, 0);
-        if (!(co_await stamp_meta_object_types_async(*value.object, type, 0, location))) co_return std::nullopt;
-        if (!(co_await register_meta_record_async(*value.object, 0, type, location))) co_return std::nullopt;
+        if (!provides_storage || initialized) {
+            if (!(co_await stamp_meta_object_types_async(*value.object, type, 0, location,
+                                                        provides_storage))) co_return std::nullopt;
+            if (!(co_await register_meta_record_async(*value.object, 0, type, location))) co_return std::nullopt;
+        }
         co_return value;
     }
 
@@ -12444,8 +12462,9 @@ private:
 
     EvaluationTask<std::optional<EvalValue>> initialize_object_async(const Expr& initializer,
                                                const TypePtr& type,
-                                               const PreparedObjectInitializer* prepared = nullptr) {
-        auto value = co_await new_object_async(type, initializer.location, true);
+                                               const PreparedObjectInitializer* prepared = nullptr,
+                                               bool provides_storage = false) {
+        auto value = co_await new_object_async(type, initializer.location, true, provides_storage);
         if (!value) co_return std::nullopt;
         const auto unbraced = unbrace_initializer(initializer, type);
         if (!unbraced.value) {
@@ -13244,11 +13263,12 @@ private:
         }
         const bool bytes = type->kind == Type::Kind::Array && type->element &&
             type->element->kind == Type::Kind::Builtin && type->element->builtin == BuiltinType::U8;
+        const bool provides_storage = has_attribute(object.attributes, "storage");
         if (source->kind == Expr::Kind::AggregateInitializer || is_scalar(type) ||
             (bytes && source->kind == Expr::Kind::String))
-            co_return co_await initialize_object_async(initializer, type);
+            co_return co_await initialize_object_async(initializer, type, nullptr, provides_storage);
         if (source->kind == Expr::Kind::ByteSequence && !source->type) {
-            auto value = co_await new_object_async(type, location, true);
+            auto value = co_await new_object_async(type, location, true, provides_storage);
             if (!value || source->string_value.size() != value->object->data.size()) {
                 fail(location, "materialized byte count does not match the u8 array bound");
                 co_return std::nullopt;
@@ -13259,7 +13279,7 @@ private:
         auto value = co_await expression_async(*source);
         if (!value) co_return std::nullopt;
         if (bytes && value->bytes) {
-            auto object_value = co_await new_object_async(type, location, true);
+            auto object_value = co_await new_object_async(type, location, true, provides_storage);
             if (!object_value || value->byte_length != object_value->object->data.size()) {
                 fail(location, "materialized byte count does not match the u8 array bound");
                 co_return std::nullopt;
@@ -13941,7 +13961,7 @@ private:
     // and unions retain an aggregate tag rather than becoming raw storage;
     // projected union members still have their explicit reinterpretation rule.
     EvaluationTask<bool> stamp_meta_object_types_async(EvalBuffer& storage, TypePtr type,
-                                 std::size_t offset, SourceLocation location) {
+                                 std::size_t offset, SourceLocation location, bool raw_bytes = false) {
         const auto size = co_await meta_object_size_async(type);
         if (!size || offset > storage.data.size() ||
             *size > storage.data.size() - offset ||
@@ -13950,6 +13970,8 @@ private:
             co_return false;
         }
         if (meta_scalar_type(type)) {
+            if (raw_bytes && type->nominal_key().empty() && byte_meta_type(type->builtin))
+                co_return true;
             std::fill_n(storage.effective_type.begin() +
                             static_cast<std::ptrdiff_t>(offset), *size,
                         static_cast<std::uint8_t>(
@@ -13967,7 +13989,8 @@ private:
             if (!stride) co_return false;
             for (std::size_t lane = 0; lane < type->lanes; ++lane)
                 if (!(co_await stamp_meta_object_types_async(storage, type->element,
-                        offset + lane * *stride, location))) co_return false;
+                        offset + lane * *stride, location,
+                        raw_bytes && type->kind == Type::Kind::Array))) co_return false;
             co_return true;
         }
         if (type->kind != Type::Kind::Record) co_return false;
@@ -17498,14 +17521,19 @@ private:
                 }
                 value.type->lanes = static_cast<std::uint32_t>(count->integer.low);
             }
-            if ((value.type->kind == Type::Kind::Vector && !value.type->scalable) ||
-                value.type->kind == Type::Kind::Record || value.type->kind == Type::Kind::Array) {
-                auto object = co_await new_object_async(value.type, statement.location);
+            const bool provides_storage = has_attribute(statement.declaration->attributes, "storage");
+            const bool aggregate_type = (value.type->kind == Type::Kind::Vector && !value.type->scalable) ||
+                value.type->kind == Type::Kind::Record || value.type->kind == Type::Kind::Array;
+            std::shared_ptr<EvalBuffer> scalar_storage;
+            if (aggregate_type || provides_storage) {
+                auto object = co_await new_object_async(value.type, statement.location, false, provides_storage);
                 if (!object) co_return {Flow::Failed};
-                value = std::move(*object);
+                if (aggregate_type) value = std::move(*object);
+                else scalar_storage = std::move(object->object);
             }
-            scopes_.back()[name_key(*statement.declaration)] = {
-                value, value.object != nullptr, statement.declaration->type->is_const};
+            auto& declared = scopes_.back()[name_key(*statement.declaration)];
+            declared = {value, value.object != nullptr, statement.declaration->type->is_const};
+            declared.storage = std::move(scalar_storage);
             if (statement.declaration->initializer) {
                 const auto unbraced = unbrace_initializer(*statement.declaration->initializer, value.type);
                 if (!unbraced.value) {
@@ -17517,7 +17545,8 @@ private:
                 const bool aggregate = source.kind == Expr::Kind::AggregateInitializer ||
                     (source.kind == Expr::Kind::String && value.type->kind == Type::Kind::Array);
                 std::optional<EvalValue> initializer;
-                if (aggregate) initializer = co_await initialize_object_async(source, value.type, initializer_plan);
+                if (aggregate) initializer = co_await initialize_object_async(source, value.type,
+                                                                               initializer_plan, provides_storage);
                 else initializer = co_await expression_async(source);
                 if (!initializer) co_return {Flow::Failed};
                 if (!aggregate) initializer = (co_await convert_async(*initializer, statement.declaration->type, statement.location));

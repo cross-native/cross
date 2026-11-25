@@ -5555,6 +5555,17 @@ void Parser::apply_region_attributes(std::vector<Attribute>& attributes, const R
             if (among({"abi", "clobber", "stack_cleanup"})) return target.callable != nullptr;
             if (among({"aligned", "atomic", "section", "link_name", "thread_local",
                        "tls_model", "maybe_unused"})) return true;
+            if (name == "storage") {
+                if (!target.definition || target.initializer) return target.definition;
+                const auto indirection = [global](const std::vector<Attribute>& list) {
+                    return std::any_of(list.begin(), list.end(), [global](const Attribute& attr) {
+                        return attr.name == "weakref" || (global && attr.name == "alias");
+                    });
+                };
+                return !indirection(attributes) &&
+                    std::none_of(attribute_regions_.begin(), attribute_regions_.end(),
+                        [&](const auto& region) { return indirection(region->attributes); });
+            }
             if (among({"used", "retain"})) return target.definition;
             if (among({"constructor", "destructor"}))
                 return target.definition && target.initializer && target.callable;
@@ -5805,6 +5816,9 @@ EvaluationTask<void> Parser::parse_external_impl_async(Program& program, std::st
         co_return;
     }
     if ((co_await consume_async("namespace"))) {
+        for (const auto& attribute : attributes)
+            if (attribute.name == "storage" && !parsing_public_fragment_)
+                diagnostics_.error(attribute.location, "attribute 'storage' is not valid on a namespace");
         const auto name_first = index_;
         auto nested = (co_await parse_qualified_name_async());
         TokenRegion import_region{token_origin((co_await current_async()).location).identity, {}};
@@ -6865,7 +6879,8 @@ EvaluationTask<ParameterDecl> Parser::parse_parameter_async(unsigned ordinal) {
             if (!is_known_attribute(attribute.name))
                 diagnostics_.error(attribute.location, "unknown attribute '" + attribute.name + "'");
             else if (attribute.name == "aligned" || attribute.name == "packed" || attribute.name == "underlying" ||
-                     attribute.name == "fallthrough" || attribute.name == "check" || attribute.name == "checker")
+                     attribute.name == "fallthrough" || attribute.name == "check" ||
+                     attribute.name == "checker" || attribute.name == "storage")
                 diagnostics_.error(attribute.location,
                     "attribute '" + attribute.name + "' is not valid on a parameter");
             else if (attribute.name == "maybe_unused") {
@@ -7284,13 +7299,13 @@ Parser::parse_local_declaration_async(std::vector<Attribute> attributes,
             std::make_move_iterator(trailing.begin()), std::make_move_iterator(trailing.end()));
         for (const auto& attribute : declaration.attributes) {
             if (!parsing_public_fragment_ && attribute.name != "aligned" &&
-                attribute.name != "maybe_unused" &&
+                attribute.name != "maybe_unused" && attribute.name != "storage" &&
                 !(storage_static && attribute.name == "section")) {
                 diagnostics_.error(attribute.location,
                     "attribute '" + attribute.name + "' is not valid on a local object");
-            } else if (!parsing_public_fragment_ && attribute.name == "maybe_unused" &&
-                       !attribute.arguments.empty()) {
-                diagnostics_.error(attribute.location, "maybe_unused does not take arguments");
+            } else if (!parsing_public_fragment_ && !attribute.arguments.empty() &&
+                       (attribute.name == "maybe_unused" || attribute.name == "storage")) {
+                diagnostics_.error(attribute.location, attribute.name + " does not take arguments");
             }
             // Target-dependent constants are resolved after nominal HIR layout.
         }

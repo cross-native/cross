@@ -81,7 +81,8 @@ compile(strict)
 compile(plain -fno-strict-aliasing -DNO_STRICT_ALIASING)
 foreach(case "spec_apart|4|a0" "nested_apart|4|a0" "array_apart|4|a0" "union_apart|0|a0"
              "defined_apart|4|a0" "holder_apart|8|a0" "counter_apart|0|a0"
-             "local_apart|32|[astv][0-9]" "call_apart|4|[astv][0-9]")
+             "local_apart|32|[astv][0-9]" "call_apart|4|[astv][0-9]"
+             "bytes_apart|0|a0" "packet_bytes_apart|0|a0")
     string(REPLACE "|" ";" fields "${case}")
     list(GET fields 0 symbol)
     list(GET fields 1 offset)

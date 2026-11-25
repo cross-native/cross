@@ -1271,6 +1271,23 @@ an aggregate containing such a type, or an `i8` or `u8` type. The byte types
 may inspect or modify any object representation. A type in a declared byte
 order is compatible with the same type in any other order for these rules.
 
+An object definition with `[[storage]]` provides raw storage with no declared
+effective type, so its bytes acquire effective types by the rules above.
+The declared type determines its size and alignment (subject to alignment
+attributes) and the types of accesses that name it, and the usual alignment,
+lifetime, address-space, atomic, and volatile rules apply.
+
+```x
+struct point { i32 x; i32 y; };
+[[storage, aligned(4)]] static u8 arena[8];
+
+global i32 set_point() {
+    struct point *p = (struct point *)arena;
+    *p = (struct point){ .x = 1, .y = 2 };
+    return p->y;
+}
+```
+
 A member access `s.m` or `p->m` accesses, besides the member, the record or
 union object that its operand designates: `s`, or the object of the type
 that `p` points to, also after a pointer conversion, as in
@@ -1287,10 +1304,11 @@ which the union holds it. Objects of types that may not share storage do not
 overlap, and objects of types that may share storage overlap only where one
 is a subobject of the other, a member or an array element, directly or at
 any depth, or both are subobjects of members of one union; the object that a
-definition names is no other object's subobject. A member access whose
-operand designates an object of another type accesses an object of its
-record or union type at that place, to which this also applies. A member of
-byte type accesses its record like any other member:
+definition names is no other object's subobject. A `[[storage]]` definition
+names the storage itself, in which objects of other types may reside.
+A member access whose operand designates an object of another type accesses
+an object of its record or union type at that place, to which this also
+applies. A member of byte type accesses its record like any other member:
 `p->c` for a `u8` member `c` accesses `*p`, while a byte lvalue that is not a
 member access, as in `((u8 *)p)[i]`, may access any object. The rule does not
 apply to accesses through a `may_alias` record or union or through its
@@ -4442,6 +4460,7 @@ The following object, type, and symbol attributes are normative:
 | `atomic` | Gives the attributed object or pointed-to type the atomic access contract. |
 | `underlying(T)` | Selects the exact integer representation of an enumeration. |
 | `may_alias` | Accesses through the attributed type may alias incompatible effective types. |
+| `storage` | On an object definition of any type: provides raw storage with no declared effective type. |
 | `address_space(N)`, `address_space("NAME")` | Selects a target or model address-space-qualified type. |
 | `byte_order("order")` | On a typedef of an integer or floating type or on a record or union definition: the stored byte order, `big` or `little`. |
 | `vector_size(B)` | Defines a fixed vector of total size B bytes. |
