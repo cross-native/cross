@@ -10597,8 +10597,14 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
         set_tests_properties(cross_runtime_address_induction_${record_level} PROPERTIES
             LABELS "check.runtime;arch.x86_64;backend.native;middle;feature.optimization;feature.records;feature.pointer;opt.${record_level}")
+        set(walk_profiles "")
+        if(record_level STREQUAL O2)
+            list(APPEND walk_profiles "n64_profile|vr4300|R4000|b|-mprofile=n64|"
+                                      "x32|mips32r2|MIPS64R2-generic|b|-mabi=x32|")
+        endif()
         foreach(record_case "o32|vr4300,r3000|R4000|b,l||"
-                            "mips32r2|mips32r2|MIPS64R2-generic|b,l|-mfp32|")
+                            "mips32r2|mips32r2|MIPS64R2-generic|b,l|-mfp32|"
+                            ${walk_profiles})
             string(REPLACE "|" ";" record_fields "${record_case}")
             list(GET record_fields 0 record_name)
             list(GET record_fields 1 record_cpus)

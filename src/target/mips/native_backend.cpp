@@ -14875,6 +14875,11 @@ private:
                 }
                 auto plan = plan_allocated_region(function, code, begin, end,
                                                   ordered_stores);
+                if (plan && ordered_stores &&
+                    schedule_pointer_updates(function, code, begin, end, *plan)) {
+                    changed = true;
+                    if (renaming) renaming->block.reset();
+                }
                 if (plan && renaming) {
                     changed = rename_allocated_region(function, block, begin,
                                                       end, ordered_stores,
@@ -14907,6 +14912,69 @@ private:
         std::pair<unsigned, unsigned> cost;
         std::pair<unsigned, unsigned> kept;
     };
+
+    // Compare the ordinary schedule with one that lets an in-place pointer
+    // update pass stores through the old base. Their effective addresses
+    // and memory order stay the same with displacements from the new base.
+    bool schedule_pointer_updates(const machine::Function& function,
+                                  std::vector<machine::Instruction>& code,
+                                  std::size_t begin, std::size_t end,
+                                  AllocatedSchedule& plan) const {
+        bool changed = false;
+        for (auto pos = begin + 1; pos < end; ++pos) {
+            const auto& update = code[pos];
+            if (update.opcode != Opcode::PointerOffset || update.uses.size() != 1 ||
+                update.defs.size() != 1 || update.operands.size() != 2 ||
+                !update.clobbers.empty()) continue;
+            const auto base = update.uses.front();
+            const auto next = update.defs.front();
+            if (base.kind != machine::RegisterKind::Virtual ||
+                next.kind != machine::RegisterKind::Virtual) continue;
+            const auto color = machine::storage_register(function, next.id);
+            if (!color || machine::storage_register(function, base.id) != color) continue;
+            const auto* step = std::get_if<machine::ImmediateOperand>(&update.operands[1]);
+            if (!step) continue;
+            std::vector<std::pair<std::size_t, std::uint64_t>> offsets;
+            std::vector<std::uint32_t> reads, writes, clobbers;
+            for (auto at = pos; at-- > begin;) {
+                const auto& insn = code[at];
+                allocated_effects(function, insn, reads, writes, clobbers);
+                const auto touches = [&](const auto& keys) {
+                    return std::find(keys.begin(), keys.end(), color->value) != keys.end();
+                };
+                if (touches(writes) || touches(clobbers)) break;
+                if (touches(reads)) {
+                    if (!insn.may_store || !displacement_access(insn, subtarget_) ||
+                        insn.uses.front() != base || std::count(reads.begin(), reads.end(), color->value) != 1)
+                        break;
+                    const auto* offset = std::get_if<machine::ImmediateOperand>(&insn.operands.back());
+                    if (insn.operands.size() != (offset ? 3U : 2U)) break;
+                    const auto disp = (offset ? offset->value : 0) - step->value;
+                    if (static_cast<std::int64_t>(disp) < -32768 ||
+                        static_cast<std::int64_t>(disp) > 32767) break;
+                    offsets.emplace_back(at, disp);
+                }
+                if (!insn.may_load || offsets.empty() || !load_gap(subtarget_, insn)) continue;
+                auto trial = code;
+                for (const auto& [index, disp] : offsets) {
+                    auto& store = trial[index];
+                    store.uses.front() = next;
+                    store.operands.front() = register_operand(next);
+                    store.operands.resize(2);
+                    store.operands.push_back(immediate_operand(disp, 0, next.mode, true));
+                }
+                std::rotate(trial.data() + at + 1, trial.data() + pos, trial.data() + pos + 1);
+                auto order = plan_allocated_region(function, trial, begin, end, true);
+                if (order && std::min(order->cost, order->kept) < std::min(plan.cost, plan.kept)) {
+                    code.swap(trial);
+                    plan = std::move(*order);
+                    changed = true;
+                    break;
+                }
+            }
+        }
+        return changed;
+    }
 
     // What rename_allocated_region reads: the register file; per register
     // class, the registers a value may take without a further save, in the

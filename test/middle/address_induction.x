@@ -232,7 +232,10 @@ u32 sum(in u32 k, in u32 n) {
         if (reverse_##NAME(a36, a12, (T)n) != n * (8u32 * (n - 1u32) + 8u32) / 2u32) return 24u32; \
     }
 
+#include "partition_walks.x"
+
 global u32 test_entry() {
+    if (check_walks() != 0u32) return 30u32;
     for (u32 i = 0u32; i < 256u32; ++i) {
         scalars[i] = 3u32 * i + 1u32;
         output[i] = 0u32;
