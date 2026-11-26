@@ -685,6 +685,26 @@ bool emits_nothing(const machine::Function& function,
     return target && target == color(instruction.uses.front());
 }
 
+// A full-width FPR operand occupies its even/odd pair on FR=0. A
+// clobber naming the odd half, or an other-bank home, names one unit.
+template <typename Visit>
+void allocated_register_units(const Subtarget& subtarget, const machine::Function& function,
+                              machine::Register value, bool homes, Visit visit) {
+    bool home = false;
+    if (value.kind == machine::RegisterKind::Virtual) {
+        if (value.id >= function.virtual_register_assignments.size()) return;
+        const auto color = function.virtual_register_assignments[value.id];
+        const auto unit = !color && homes ? machine::home_register(function, value.id) : color;
+        if (!unit) return;
+        home = !color;
+        value.id = unit->value;
+    }
+    if (value.id == 0) return;
+    visit(value.id);
+    if (!home && value.id >= fpr_physical_base && (value.id & 1U) == 0 &&
+        occupies_fpr_pair(subtarget, value.mode.bits)) visit(value.id + 1);
+}
+
 bool in_frame_region(const machine::Instruction& value, machine::FrameRegion region) {
     return value.frame_effect && value.frame_effect->region == region;
 }
@@ -836,6 +856,55 @@ std::optional<BranchLoadGap> branch_load_gap(
         }
     }
     return std::nullopt;
+}
+
+// Byte ranges accessed by selected scalar stack transfers. Incoming and
+// outgoing offsets have different origins, and a sibling call can rebase an
+// outgoing store onto the incoming area when its frame becomes known.
+struct StackAccess {
+    enum class Area { Slot, Incoming, Outgoing };
+    Area area;
+    machine::StackSlotId slot;
+    std::int64_t offset;
+    unsigned bytes;
+};
+
+std::optional<StackAccess> allocated_stack_access(const machine::Function& function,
+                                                  const machine::Instruction& value) {
+    if (!value.may_load && !value.may_store) return std::nullopt;
+    if (value.frame_effect && value.frame_effect->transfers.size() == 1) {
+        const auto& transfer = value.frame_effect->transfers.front();
+        if (transfer.slot) {
+            return StackAccess{StackAccess::Area::Slot, *transfer.slot, 0,
+                               (transfer.reg.mode.bits + 7U) / 8U};
+        }
+    }
+    const auto opcode = decode_opcode(value.opcode);
+    switch (opcode) {
+    case Opcode::LoadSigned:
+    case Opcode::LoadUnsigned:
+    case Opcode::Fload:
+    case Opcode::Store:
+    case Opcode::Fstore:
+        if (const auto* slot = std::get_if<machine::StackSlotOperand>(&value.operands.front())) {
+            if (function.stack_slots[slot->slot.value].address_home) return std::nullopt;
+            return StackAccess{StackAccess::Area::Slot, slot->slot, slot->offset,
+                               (slot->mode.bits + 7U) / 8U};
+        }
+        return std::nullopt;
+    case Opcode::IncomingLoad:
+    case Opcode::OutgoingLoad:
+    case Opcode::OutgoingStore: {
+        const auto& offset = std::get<machine::ImmediateOperand>(value.operands.back());
+        const bool floating_load = value.may_load && function.virtual_register_classes[
+            value.defs.front().id] == machine::VirtualRegisterClass::Floating;
+        const auto bits = floating_load ? value.defs.front().mode.bits : offset.mode.bits;
+        return StackAccess{opcode == Opcode::IncomingLoad ? StackAccess::Area::Incoming
+                                                          : StackAccess::Area::Outgoing,
+                           {}, static_cast<std::int64_t>(offset.value), (bits + 7U) / 8U};
+    }
+    default: return std::nullopt;
+    }
 }
 
 // The order that the memory accesses and the operations that may trap of a
@@ -15269,10 +15338,11 @@ private:
     }
 
     // Keys of what allocated instructions read and write: physical
-    // registers by number, HI and LO as one resource after them, and the
+    // registers by number, HI and LO individually after them, and the
     // tokens that order HI/LO operations by their numbers after that.
-    static constexpr std::uint32_t hilo_unit = fpr_physical_base + 32;
-    static constexpr std::uint32_t token_units = hilo_unit + 1;
+    static constexpr std::uint32_t hi_unit = fpr_physical_base + 32;
+    static constexpr std::uint32_t lo_unit = hi_unit + 1;
+    static constexpr std::uint32_t token_units = lo_unit + 1;
 
     // Whether an allocated instruction keeps its place in its block: where
     // the scheduler before allocation keeps it, except for a store of one
@@ -15325,10 +15395,9 @@ private:
     }
 
     // The keys that an allocated instruction reads, those of its uses,
-    // writes, those of its definitions, and clobbers; an operation on HI or
-    // LO writes them. A value that `own` holds has a key of its own, as if
-    // it had a register of its own.
-    void allocated_effects(const machine::Function& function,
+    // writes, those of its definitions, and clobbers, together with its
+    // known stack byte range. A value marked in `own` has its own key.
+    std::optional<StackAccess> allocated_effects(const machine::Function& function,
                            const machine::Instruction& instruction,
                            std::vector<std::uint32_t>& reads,
                            std::vector<std::uint32_t>& writes,
@@ -15356,28 +15425,33 @@ private:
                         value.id);
                     return;
                 }
-                const auto color = include_homes
-                    ? machine::storage_register(function, value.id)
-                    : function.virtual_register_assignments[value.id];
-                if (!color) return;
-                value = machine::Register::physical_register(*color,
-                                                             value.mode);
             }
-            if (value.id == 0) return;
-            keys.push_back(value.id);
-            if (value.id >= fpr_physical_base &&
-                occupies_fpr_pair(subtarget_, value.mode.bits)) {
-                keys.push_back(value.id + 1);
-            }
+            allocated_register_units(subtarget_, function, value, include_homes,
+                                     [&](auto unit) { keys.push_back(unit); });
         };
         for (const auto value : instruction.uses) add(reads, value);
         for (const auto value : instruction.defs) add(writes, value);
         for (const auto value : instruction.clobbers) add(clobbers, value);
         const auto opcode = decode_opcode(instruction.opcode);
-        if (atomic_hilo_operation(instruction) || split_hilo_start(opcode) ||
-            split_hilo_read(opcode)) {
-            writes.push_back(hilo_unit);
+        if (opcode == Opcode::Machine) {
+            const auto& form = subtarget_.target().instructions.at(
+                std::get<machine::ImmediateOperand>(instruction.operands.front()).value);
+            const auto resources = [](const auto& names, auto& units) {
+                for (const auto name : names) {
+                    if (name == "hi") units.push_back(hi_unit);
+                    if (name == "lo") units.push_back(lo_unit);
+                }
+            };
+            resources(form.implicit_reads, reads);
+            resources(form.implicit_writes, writes);
+        } else if (split_hilo_read(opcode)) {
+            reads.push_back(opcode == Opcode::MoveFromHi ? hi_unit : lo_unit);
+        } else if (split_hilo_start(opcode) ||
+                   (!release6(subtarget_) && atomic_hilo_operation(instruction))) {
+            writes.push_back(hi_unit);
+            writes.push_back(lo_unit);
         }
+        return allocated_stack_access(function, instruction);
     }
 
     // The MFLO and MFHI that end the expansion of a multiply or divide on
@@ -16289,7 +16363,7 @@ private:
             std::vector<std::uint32_t> reads;
             std::vector<std::uint32_t> writes;
             std::vector<std::uint32_t> clobbers;
-            std::optional<std::size_t> previous_body;
+            std::optional<std::size_t> previous_body, previous_hilo;
             for (std::size_t node = 0; node < count + (follower ? 1 : 0);
                  ++node) {
                 allocated_effects(function, node < count ? at(node) : *next,
@@ -16299,6 +16373,9 @@ private:
                     if (found == writer.end()) continue;
                     const auto source = found->second;
                     if (node < count) earlier[node].push_back(source);
+                    // The split's tokens already carry the HI/LO latency,
+                    // including the order of two reads of one division.
+                    if (key == hi_unit || key == lo_unit) continue;
                     if (!silent[source]) {
                         producers[node].push_back(source);
                     } else {
@@ -16308,6 +16385,13 @@ private:
                     }
                 }
                 if (node == count) break;
+                // Preserve the issue order of multiply/divide groups even
+                // on models where they do not write architectural HI/LO.
+                const auto opcode = decode_opcode(at(node).opcode);
+                if (atomic_hilo_operation(at(node)) || split_hilo_start(opcode) || split_hilo_read(opcode)) {
+                    if (previous_hilo) earlier[node].push_back(*previous_hilo);
+                    previous_hilo = node;
+                }
                 const auto follow = [&](const std::vector<std::size_t>& list) {
                     for (const auto before : list) {
                         if (before != node) earlier[node].push_back(before);
