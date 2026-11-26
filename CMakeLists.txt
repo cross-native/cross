@@ -5466,6 +5466,15 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/target/mips/errata.cmake")
     set_tests_properties(cross_mips_errata PROPERTIES
         LABELS "check.compile;arch.mips;backend.native;feature.errata;feature.atomics;feature.delay_slots;isa.r4000;isa.r4400;isa.r10000;isa.gs464;isa.r5900;isa.vr4300;endian.big;opt.O2;opt.O3;opt.Os;opt.Oz")
+    add_test(NAME cross_mips_hazard_padding
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DAS=$<TARGET_FILE:cross_as>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/hazard_padding.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-hazard-padding
+                -P "${CMAKE_SOURCE_DIR}/test/target/mips/hazard_padding.cmake")
+    set_tests_properties(cross_mips_hazard_padding PROPERTIES
+        LABELS "check.codegen;arch.mips;backend.native;feature.errata;feature.assembler;isa.r3000;isa.vr4300;isa.mips32r2;isa.mips32r6;endian.big;opt.O2")
     # The Release 2 selections (SEB, SEH, WSBH, DSBH, DSHD, EXT, INS, DEXT,
     # DINS, DROTR, MUL): which CPUs select them, and their results under
     # o32 on MIPS32 and MIPS64 Release 2 CPUs and under n64.

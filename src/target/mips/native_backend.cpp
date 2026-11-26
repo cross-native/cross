@@ -24,6 +24,7 @@
 #include "target/assembly_format.hpp"
 #include "target/mips/bit_operations.hpp"
 #include "target/mips/features.hpp"
+#include "target/mips/hazards.hpp"
 #include "target/mips/instructions.hpp"
 #include "target/mips/machine_description.hpp"
 #include "target/mips/select_operations.hpp"
@@ -21276,7 +21277,8 @@ public:
                         elf_abi_tag(subtarget.abi_info()) !=
                             ElfAbiTag::Default),
           wide_addresses_(hir_module.address_bits > 32),
-          pic_(pic_model(subtarget, options)) {
+          pic_(pic_model(subtarget, options)),
+          hazards_(subtarget.target(), release2(subtarget)) {
         if (!subtarget.lacks_instructions()) return;
         const auto& instructions = subtarget.target().instruction_costs;
         for (std::size_t index = 0; index < instructions.size(); ++index) {
@@ -21481,14 +21483,8 @@ public:
             shared_literals_ = entity.section || !own_section(entity)
                 ? &unit_literals_[entity.unit_index] : nullptr;
             stack_usage_ = {};
-            if (!settle_short_loops(function)) continue;
-            emit_planned_function(function);
-            if (!short_loop_blocks_.empty()) {
-                diagnostics_.error(function.location,
-                                   "internal error: -mfix-r5900 left an "
-                                   "instruction in the delay slot of a "
-                                   "branch that ends a short loop");
-            }
+            if (!plan_function_code(function)) continue;
+            print_function_code(hazards_.code());
             emit_literal_pools(function);
             emit_jump_tables(function);
             result.functions.push_back({function.source, output_.str(), stack_usage_});
@@ -21502,57 +21498,6 @@ private:
         const AbiEntry* abi{};
         SignatureLayout layout;
     };
-
-    // -mfix-r5900: emits a function with a branch back to itself or an
-    // earlier block, without keeping the output, until no branch that ends
-    // a loop of six instructions or fewer has an instruction in its delay
-    // slot; the blocks of such branches keep their slots empty. False when
-    // emission reported an error.
-    bool settle_short_loops(machine::Function& function) {
-        unfilled_slots_.clear();
-        short_loop_blocks_.clear();
-        if (!subtarget_.has_feature(Feature::FixR5900)) return true;
-        std::unordered_map<std::uint32_t, std::size_t> position;
-        for (const auto block : function.layout) {
-            position.emplace(block.value, position.size());
-        }
-        const bool loops = std::ranges::any_of(
-            function.blocks, [&](const machine::Block& block) {
-                if (block.instructions.empty() ||
-                    block.instructions.back().kind !=
-                        machine::InstructionKind::ConditionalBranch) {
-                    return false;
-                }
-                const auto at = position.find(block.id.value);
-                return at != position.end() &&
-                       std::ranges::any_of(
-                           block.successors, [&](machine::BlockId successor) {
-                               const auto target = position.find(successor.value);
-                               return target != position.end() &&
-                                      target->second <= at->second;
-                           });
-            });
-        if (!loops) return true;
-        auto* const debug = std::exchange(debug_, nullptr);
-        const auto cells = emitted_patch_cells_;
-        const auto errors = diagnostics_.errors();
-        for (;;) {
-            short_loop_blocks_.clear();
-            emit_planned_function(function, true);
-            output_.str({});
-            next_label_ = 0;
-            stack_usage_ = {};
-            emitted_patch_cells_ = cells;
-            if (diagnostics_.errors() != errors) break;
-            const auto before = unfilled_slots_.size();
-            unfilled_slots_.insert(short_loop_blocks_.begin(),
-                                   short_loop_blocks_.end());
-            if (unfilled_slots_.size() == before) break;
-        }
-        debug_ = debug;
-        short_loop_blocks_.clear();
-        return diagnostics_.errors() == errors;
-    }
 
     // `successor` holds the moved operation. An edge plan also records the
     // edge's own target, which differs when the edge passes through empty
@@ -21890,44 +21835,58 @@ private:
         return result;
     }
 
-    // Prints an instruction, as `word` when it has one. The caller of a
-    // `registry_form` instruction keeps its naked-contract and HI/LO
-    // effects.
-    void raw_instruction(std::string_view opcode,
-                         std::string_view operands = {},
-                         std::optional<std::uint32_t> word = {},
-                         bool registry_form = false,
-                         bool continuation = false) {
-        ++emitted_instructions_;
-        ++code_marks_;
-        if (!continuation) count_hazard_separation(opcode);
-        if (!registry_form && !continuation) {
-            audit_naked_write(opcode, operands);
-            if (writes_hilo(opcode) || opcode == "jal" || opcode == "jalr" ||
-                opcode == "bal" || opcode == "bgezal" || opcode == "bltzal") {
-                hilo_state_.fill(HiloState::Changed);
-            }
+    // Save the instruction's position among directives and source rows.
+    void append_word(PlannedWord word) {
+        word.block = {emitting_block_};
+        for (auto& record : hazards_.append(std::move(word))) {
+            ++code_marks_;
+            if (debug_) debug_->row(output_, pending_location_, pending_site_);
+            std::get<PlannedWord>(record).directive_offset = output_.tellp();
         }
-        watch_short_loops(opcode, operands);
-        if (debug_) debug_->row(output_, pending_location_, pending_site_);
-        if (word) {
-            output_ << "\t.word\t0x" << std::hex << std::setw(8)
-                    << std::setfill('0') << *word << std::dec
-                    << std::setfill(' ') << "\t# " << opcode;
-            if (!operands.empty()) output_ << ' ' << respell_registers(operands);
-            output_ << '\n';
+    }
+
+    void print_word(std::ostream& out, const PlannedWord& word) const {
+        const auto opcode = std::string_view(word.mnemonic);
+        const auto operands = std::string_view(word.operands);
+        if (word.kind == PlannedWord::Kind::Padding) {
+            out << (word.padding == Instruction::Ehb ? "\tehb\n" : "\tnop\n");
             return;
         }
-        output_ << '\t' << opcode;
+        if (word.encoding) {
+            out << "\t.word\t0x" << std::hex << std::setw(8)
+                << std::setfill('0') << *word.encoding << std::dec << std::setfill(' ');
+            if (!opcode.empty()) out << "\t# " << opcode;
+            if (!operands.empty()) {
+                out << (opcode.empty() ? "\t# " : " ") << respell_registers(operands);
+            }
+            out << '\n';
+            return;
+        }
+        out << '\t' << opcode;
         if (!operands.empty()) {
-            output_ << '\t';
-            if (numeric_gprs_ && !symbolic_operand_only(opcode)) {
-                output_ << respell_registers(operands);
-            } else {
-                output_ << operands;
+            out << '\t';
+            if (numeric_gprs_ && !symbolic_operand_only(opcode))
+                out << respell_registers(operands);
+            else
+                out << operands;
+        }
+        out << '\n';
+    }
+
+    void print_function_code(const std::vector<PlannedCode>& code) {
+        const auto directives = std::move(output_).str();
+        output_.str({});
+        const std::string_view text = directives;
+        std::size_t printed = 0;
+        for (const auto& record : code) {
+            if (const auto* word = std::get_if<PlannedWord>(&record)) {
+                const auto offset = static_cast<std::size_t>(word->directive_offset);
+                output_ << text.substr(printed, offset - printed);
+                print_word(output_, *word);
+                printed = offset;
             }
         }
-        output_ << '\n';
+        output_ << text.substr(printed);
     }
 
     bool writes_hilo(std::string_view opcode) const {
@@ -21965,15 +21924,6 @@ private:
             offset = end == 0 ? end : end - 1;
         }
         return std::nullopt;
-    }
-
-    static bool mentions_register(std::string_view operands,
-                                  std::string_view name) {
-        for (std::size_t index = 0;; ++index) {
-            const auto operand = register_operand(operands, index);
-            if (!operand) return false;
-            if (*operand == name) return true;
-        }
     }
 
     // Rewrite a memory operand so it addresses the word four bytes above.
@@ -22360,9 +22310,7 @@ private:
                         "built-in that writes it");
             }
         }
-        hazard_form_ = &form;
-        hazard_immediates_ = std::move(immediates);
-        instruction(form.assembly_mnemonic, operands, false, word, true);
+        instruction(form.assembly_mnemonic, operands, false, word, &form, immediates);
         for (const auto [index, name] :
              {std::pair<std::size_t, std::string_view>{0, "hi"}, {1, "lo"}}) {
             if (names(form.implicit_writes, name)) {
@@ -22375,7 +22323,7 @@ private:
             !memory_load(form.assembly_mnemonic) &&
             std::find(entry.hazards.begin(), entry.hazards.end(), "load") !=
                 entry.hazards.end()) {
-            delayed_register_ = std::string(work);
+            mark_delayed_result(work);
         }
         // A raw jump has a delay slot, which RFE fills in the exception
         // return of MIPS I and II; ERET has none.
@@ -22571,247 +22519,92 @@ private:
     // the loops that end in a branch back to it.
     void place_label(const std::string& name) {
         code_label(name);
-        if (subtarget_.has_feature(Feature::FixR5900)) {
-            label_words_[name] = emitted_words_;
-        }
+        if (subtarget_.has_feature(Feature::FixR5900))
+            hazards_.place_label(name);
     }
 
-    // -mfix-r5900: notes the block of a conditional branch that goes back
-    // over at most four instructions, none a branch or jump, and gets an
-    // instruction other than NOP in its delay slot. Such a loop has six
-    // instructions or fewer, which the R5900 may run only once or twice.
-    void watch_short_loops(std::string_view opcode,
-                           std::string_view operands) {
-        if (!subtarget_.has_feature(Feature::FixR5900)) return;
-        if (short_loop_branch_) {
-            if (opcode != "nop") short_loop_blocks_.insert(*short_loop_branch_);
-            short_loop_branch_.reset();
-        }
+    static std::string_view branch_operand(std::string_view operands) {
+        return operands.substr(operands.rfind(',') + 1);
+    }
+
+    static WordFlow word_flow(std::string_view opcode) {
+        if (opcode == "jal" || opcode == "jalr" || opcode == "bal" ||
+            opcode == "bgezal" || opcode == "bltzal") return WordFlow::Call;
         if (conditional_branch(opcode)) {
-            const auto comma = operands.rfind(',');
-            const auto target = std::string(
-                comma == std::string_view::npos ? operands
-                                                : operands.substr(comma + 1));
-            const auto label = label_words_.find(target);
-            if (label != label_words_.end() &&
-                (!last_transfer_word_ ||
-                 *last_transfer_word_ < label->second) &&
-                emitted_words_ - label->second + 2 <= 6) {
-                short_loop_branch_ = emitting_block_;
-            }
+            static constexpr std::array<std::string_view, 10> likely{
+                "beql", "bnel", "beqzl", "bnezl", "bltzl", "bgezl", "blezl", "bgtzl",
+                "bc1tl", "bc1fl"};
+            return std::ranges::find(likely, opcode) == likely.end()
+                ? WordFlow::Conditional : WordFlow::Annulled;
         }
-        if (control_transfer(opcode)) last_transfer_word_ = emitted_words_;
-        // LI of a word that neither 16-bit form takes is LUI and ORI.
-        unsigned words = 1;
-        if (opcode == "li") {
-            const auto comma = operands.rfind(',');
-            std::int64_t value{};
-            const auto text = operands.substr(comma + 1);
-            std::from_chars(text.data(), text.data() + text.size(), value);
-            words = word_instructions(static_cast<std::uint32_t>(value));
-        }
-        emitted_words_ += words;
+        if (opcode == "eret") return WordFlow::NoSlot;
+        return control_transfer(opcode) ? WordFlow::Jump : WordFlow::Next;
     }
 
-    bool hazard_fact_applies(const HazardFact& fact) const {
-        if (!fact.when_operand) return true;
-        const auto value = *fact.when_operand < hazard_immediates_.size()
-                               ? hazard_immediates_[*fact.when_operand]
-                               : 0;
-        return std::find(fact.when_values.begin(), fact.when_values.end(),
-                         value) != fact.when_values.end();
-    }
-
-    // The resource a fact names for the registry form being emitted.
-    std::string hazard_resource(const HazardFact& fact) const {
-        if (!fact.operand) return std::string(fact.resource);
-        const auto value = *fact.operand < hazard_immediates_.size()
-                               ? hazard_immediates_[*fact.operand]
-                               : 0;
-        return std::string(fact.resource) + '.' + std::to_string(value);
-    }
-
-    static bool resource_family(std::string_view resource,
-                                const HazardFact& use) {
-        return use.operand ? resource.starts_with(use.resource) &&
-                                 resource.size() > use.resource.size() &&
-                                 resource[use.resource.size()] == '.'
-                           : resource == use.resource;
-    }
-
-    // The largest separation any possible user of `resource` needs after a
-    // write that makes it available at `stage`. A form's write can reach a
-    // user in any function; a write by an ordinary instruction class counts
-    // only users in this function, whose entry and call returns assume one.
-    unsigned hazard_requirement(std::string_view resource, unsigned stage,
-                                bool class_write) const {
-        unsigned result = 0;
-        const auto consider = [&](const HazardFact& use) {
-            if (resource_family(resource, use) && stage > use.stage + 1)
-                result = std::max(result, stage - use.stage - 1);
+    static void resolve_form_accesses(WordEffects& effects, const InstructionEntry& form,
+                                      std::span<const std::uint64_t> immediates) {
+        const auto immediate = [&](unsigned index) {
+            return index < immediates.size() ? immediates[index] : 0;
         };
-        const auto& target = subtarget_.target();
-        for (const auto& event : target.hazard_events) {
-            if (!event.writes) consider(event.fact);
-        }
-        if (class_write) {
-            for (const auto* form : hazard_forms_) {
-                for (const auto& use : form->hazard_uses) consider(use);
-            }
-        } else {
-            for (const auto& form : target.instructions) {
-                for (const auto& use : form.hazard_uses) consider(use);
-            }
-        }
-        return result;
-    }
-
-    // Separate `opcode` from every pending write it uses; before a control
-    // transfer, finish every pending write, since its successors are not
-    // the following instructions.
-    void resolve_hazards(std::string_view opcode,
-                         const InstructionEntry* form) {
-        if (pending_hazards_.empty()) return;
-        // Execution hazards (registry form writes) and class writes such as
-        // stores are padded separately: Release 2 clears the former with one
-        // EHB.
-        unsigned execution = 0;
-        unsigned other = 0;
-        const auto need = [&](const PendingHazard& pending, unsigned count) {
-            auto& needed = pending.class_write ? other : execution;
-            needed = std::max(needed, count);
+        const auto collect = [&](const HazardFact& fact, bool writes) {
+            if (fact.when_operand &&
+                std::ranges::find(fact.when_values, immediate(*fact.when_operand)) ==
+                    fact.when_values.end()) return;
+            auto name = std::string(fact.resource);
+            if (fact.operand) name += '.' + std::to_string(immediate(*fact.operand));
+            effects.resources.push_back({std::move(name), fact.stage, writes});
         };
-        const auto use = [&](const std::string& resource, unsigned stage) {
-            for (const auto& pending : pending_hazards_) {
-                if (pending.resource != resource ||
-                    pending.stage <= stage + 1) {
-                    continue;
-                }
-                const auto required = pending.stage - stage - 1;
-                if (required > pending.separated) {
-                    need(pending, required - pending.separated);
-                }
-            }
-        };
-        for (const auto& event : subtarget_.target().hazard_events) {
-            if (!event.writes && in_hazard_event(opcode, event.event)) {
-                use(std::string(event.fact.resource), event.fact.stage);
-            }
-        }
-        if (form) {
-            for (const auto& fact : form->hazard_uses) {
-                if (hazard_fact_applies(fact)) {
-                    use(hazard_resource(fact), fact.stage);
-                }
-            }
-        }
-        if (control_transfer(opcode)) {
-            for (const auto& pending : pending_hazards_) {
-                if (pending.required > pending.separated + 1) {
-                    need(pending, pending.required - pending.separated - 1);
-                }
-            }
-        }
-        // EHB clears execution hazards from Release 2 on.
-        if (execution != 0 && release2(subtarget_)) {
-            raw_instruction("ehb");
-            std::erase_if(pending_hazards_, [](const PendingHazard& pending) {
-                return !pending.class_write;
-            });
-            execution = 0;
-            other = other == 0 ? 0 : other - 1;
-        }
-        for (auto count = std::max(execution, other); count != 0; --count) {
-            raw_instruction("nop");
-        }
+        for (const auto& fact : form.hazard_uses) collect(fact, false);
+        for (const auto& fact : form.hazard_writes) collect(fact, true);
     }
 
-    static bool call_transfer(std::string_view opcode) {
-        return opcode == "jal" || opcode == "jalr" || opcode == "bal" ||
-               opcode == "bgezal" || opcode == "bltzal";
+    void mark_delayed_result(std::string_view name) {
+        hazards_.finish_delayed_result(physical_register_id(name));
     }
 
-    void count_hazard_separation(std::string_view opcode) {
-        for (auto& pending : pending_hazards_) {
-            if (std::none_of(pending.unseparated_by.begin(),
-                             pending.unseparated_by.end(),
-                             [&](HazardEvent event) {
-                                 return in_hazard_event(opcode, event);
-                             })) {
-                ++pending.separated;
+    WordEffects word_effects(std::string_view opcode, std::string_view operands,
+                             bool defer_load_delay) const {
+        WordEffects effects;
+        for (const auto event : {HazardEvent::Instruction, HazardEvent::Load,
+                                 HazardEvent::Store, HazardEvent::Cache,
+                                 HazardEvent::Coprocessor}) {
+            effects.events.set(static_cast<unsigned>(event), in_hazard_event(opcode, event));
+        }
+        const bool loads = !subtarget_.has_feature(Feature::LoadInterlocks);
+        const bool transfers = !subtarget_.has_feature(Feature::FpuTransferInterlocks);
+        if (loads || transfers) {
+            // Late templates still supply assembly-style operands. Resolve
+            // their register mentions once, before the hazard pass.
+            for (std::size_t index = 0; const auto name = register_operand(operands, index);
+                 ++index) {
+                if (const auto reg = physical_register_id(*name)) effects.registers.set(reg->value);
+            }
+            effects.fr0_pair = !subtarget_.has_feature(Feature::Fp64) &&
+                !subtarget_.has_feature(Feature::SingleFloat) &&
+                opcode != "mtc1" && opcode != "mthc1" && opcode != "lwc1" && opcode != "ldc1";
+            const bool from_fpu = transfers &&
+                (opcode == "mfc1" || opcode == "dmfc1" || opcode == "cfc1");
+            const bool to_fpu = transfers && (opcode == "mtc1" || opcode == "dmtc1");
+            const bool load = loads && ((!defer_load_delay && memory_load(opcode)) ||
+                                       opcode == "mfc0" || opcode == "dmfc0");
+            if (load || from_fpu || to_fpu) {
+                if (const auto name = register_operand(operands, to_fpu ? 1 : 0))
+                    effects.delayed_result = physical_register_id(*name);
             }
         }
-        std::erase_if(pending_hazards_, [](const PendingHazard& pending) {
-            return pending.separated >= pending.required;
-        });
-        // The callee returns after the call's delay slot.
-        if (call_return_countdown_ != 0 && --call_return_countdown_ == 0) {
-            assume_unknown_hazard_writes();
+        effects.writes_fcsr = transfers && opcode == "ctc1";
+        if (!subtarget_.has_feature(Feature::FpuCompareInterlocks)) {
+            effects.reads_fcc = opcode.starts_with("bc1") || opcode == "cfc1" ||
+                opcode.starts_with("movt") || opcode.starts_with("movf");
+            effects.writes_fcc = opcode.starts_with("c.");
         }
-        if (call_transfer(opcode)) call_return_countdown_ = 1;
-    }
-
-    void add_hazard_write(std::string resource, unsigned stage,
-                          std::vector<HazardEvent> unseparated_by,
-                          bool class_write, unsigned separated = 0) {
-        const auto required =
-            hazard_requirement(resource, stage, class_write);
-        if (required <= separated) return;
-        std::erase_if(pending_hazards_, [&](const PendingHazard& pending) {
-            return pending.resource == resource;
-        });
-        pending_hazards_.push_back({std::move(resource), stage, separated,
-                                    required, std::move(unseparated_by),
-                                    class_write});
-    }
-
-    void record_hazard_writes(std::string_view opcode,
-                              const InstructionEntry* form) {
-        for (const auto& event : subtarget_.target().hazard_events) {
-            if (event.writes && in_hazard_event(opcode, event.event)) {
-                add_hazard_write(std::string(event.fact.resource),
-                                 event.fact.stage, event.unseparated_by,
-                                 true);
-            }
+        if (!subtarget_.has_feature(Feature::HiloInterlocks)) {
+            effects.reads_hilo = opcode == "mfhi" || opcode == "mflo";
+            effects.writes_hilo = writes_hilo(opcode);
         }
-        if (form) {
-            for (const auto& fact : form->hazard_writes) {
-                if (hazard_fact_applies(fact)) {
-                    add_hazard_write(hazard_resource(fact), fact.stage, {},
-                                     false);
-                }
-            }
-        }
-    }
-
-    // A function entry or a call return may follow a class write that only
-    // the transfer instruction separates.
-    void assume_unknown_hazard_writes() {
-        for (const auto& event : subtarget_.target().hazard_events) {
-            if (event.writes) {
-                add_hazard_write(std::string(event.fact.resource),
-                                 event.fact.stage, event.unseparated_by,
-                                 true, 1);
-            }
-        }
-    }
-
-    // Whether an instruction may read the register of the pending transfer.
-    // An FR=0 double names only the even register of its pair, so a write
-    // to either half is pending for both, except for an instruction that
-    // only writes its FPR operand.
-    bool reads_transferred_register(std::string_view opcode,
-                                    std::string_view operands) const {
-        const auto& pending = *delayed_register_;
-        if (mentions_register(operands, pending)) return true;
-        const auto id = fpr_id(pending);
-        if (!id || subtarget_.has_feature(Feature::Fp64) ||
-            subtarget_.has_feature(Feature::SingleFloat) ||
-            opcode == "mtc1" || opcode == "mthc1" || opcode == "lwc1" ||
-            opcode == "ldc1") {
-            return false;
-        }
-        return mentions_register(operands, fpr_name({id->value ^ 1U}));
+        effects.fp_multiply = subtarget_.has_feature(Feature::Fix4300) &&
+            (opcode == "mul.s" || opcode == "mul.d" || opcode == "mul.ps");
+        return effects;
     }
 
     // A split function's parts reach each other by `j`, which names the
@@ -22837,118 +22630,36 @@ private:
     void instruction(std::string_view opcode,
                      std::string_view operands = {},
                      bool defer_load_delay = false,
-                     std::optional<std::uint32_t> word = {},
-                     bool registry_form = false) {
+                     std::optional<std::uint32_t> encoding = {},
+                     const InstructionEntry* form = nullptr,
+                     std::span<const std::uint64_t> immediates = {}) {
         opcode = part_transfer(opcode, operands);
         if (split_doubleword_coprocessor_access(opcode, operands)) return;
         if (unavailable_.contains(opcode)) diagnose_unavailable(opcode);
-        const auto* form = std::exchange(hazard_form_, nullptr);
-        resolve_hazards(opcode, form);
-        const bool floating_multiply =
-            opcode == "mul.s" || opcode == "mul.d" || opcode == "mul.ps";
-        // MIPS I--III only require a transfer delay when the immediately
-        // following instruction consumes the transferred register.  Keep the
-        // hazard pending for one emitted instruction so independent integer,
-        // address, or other-register work fills the slot instead of forcing a
-        // NOP after every MTC1/MFC1.
-        if (delayed_register_) {
-            if (reads_transferred_register(opcode, operands)) {
-                raw_instruction("nop");
-                if (hilo_write_barrier_ != 0) --hilo_write_barrier_;
-            }
-            delayed_register_.reset();
-        }
-        // Likewise a C.cond.fmt delays its condition by one instruction, which
-        // needs a NOP only if it reads the condition.
-        if (fcc_pending_) {
-            if (opcode.starts_with("bc1") || opcode == "cfc1" ||
-                opcode.starts_with("movt") || opcode.starts_with("movf")) {
-                raw_instruction("nop");
-                if (hilo_write_barrier_ != 0) --hilo_write_barrier_;
-            }
-            fcc_pending_ = false;
-        }
-        // Early VR4300 silicon only needs separation between consecutive FP
-        // multiplies. Let useful intervening work pay that gap and emit a NOP
-        // only when another multiply arrives immediately.
-        if (fpu_multiply_pending_) {
-            if (floating_multiply) {
-                raw_instruction("nop");
-                if (hilo_write_barrier_ != 0) --hilo_write_barrier_;
-            }
-            fpu_multiply_pending_ = false;
-        }
-        // MIPS I-III HI/LO is unusual: MFHI/MFLO may be followed by ordinary
-        // work, but not by a HI/LO writer until two instructions have passed.
-        // Preserve useful instructions and materialize NOPs only if a writer
-        // arrives while the architectural exclusion window is still open.
-        if (hilo_write_barrier_ != 0) {
-            if (writes_hilo(opcode)) {
-                while (hilo_write_barrier_ != 0) {
-                    raw_instruction("nop");
-                    --hilo_write_barrier_;
-                }
-            } else {
-                --hilo_write_barrier_;
-            }
-        }
 
-        if (fcsr_transfer_pending_) {
-            if (in_hazard_event(opcode, HazardEvent::Coprocessor)) {
-                raw_instruction("nop");
-                if (hilo_write_barrier_ != 0) --hilo_write_barrier_;
-            }
-            fcsr_transfer_pending_ = false;
+        PlannedWord word;
+        word.mnemonic = opcode;
+        word.operands = operands;
+        word.encoding = encoding;
+        word.flow = word_flow(opcode);
+        if (word.flow == WordFlow::Conditional || word.flow == WordFlow::Annulled)
+            word.branch_target = branch_operand(operands);
+        word.effects = word_effects(opcode, operands, defer_load_delay);
+        if (form) {
+            resolve_form_accesses(word.effects, *form, immediates);
+        } else {
+            audit_naked_write(opcode, operands);
+            if (writes_hilo(opcode) || word.flow == WordFlow::Call)
+                hilo_state_.fill(HiloState::Changed);
         }
-
-        raw_instruction(opcode, operands, word, registry_form);
-        record_hazard_writes(opcode, form);
-        // Without load interlocks the next instruction must not read the
-        // loaded register; like a transfer delay, the hazard stays pending
-        // for one instruction, which pays a NOP only if it reads it.
-        if (!defer_load_delay &&
-            !subtarget_.has_feature(Feature::LoadInterlocks) &&
-            memory_load(opcode)) {
-            if (const auto destination = register_operand(operands, 0)) {
-                delayed_register_ = *destination;
-            } else {
-                raw_instruction("nop");
-            }
+        if (opcode == "li") {
+            const auto text = branch_operand(operands);
+            std::int64_t value{};
+            std::from_chars(text.data(), text.data() + text.size(), value);
+            word.width = word_instructions(static_cast<std::uint32_t>(value));
         }
-        if (!subtarget_.has_feature(Feature::FpuTransferInterlocks) &&
-            (opcode == "mfc1" || opcode == "mtc1" ||
-             opcode == "dmfc1" || opcode == "dmtc1" || opcode == "cfc1")) {
-            const auto destination =
-                register_operand(operands,
-                                 opcode == "mfc1" || opcode == "dmfc1" ||
-                                         opcode == "cfc1"
-                                     ? 0
-                                     : 1);
-            if (destination) delayed_register_ = *destination;
-        }
-        // CTC1 changes the FCSR that following FPU instructions read.
-        if (!subtarget_.has_feature(Feature::FpuTransferInterlocks) &&
-            opcode == "ctc1") {
-            fcsr_transfer_pending_ = true;
-        }
-        // MIPS I coprocessor 0 moves have a load delay.
-        if (!subtarget_.has_feature(Feature::LoadInterlocks) &&
-            (opcode == "mfc0" || opcode == "dmfc0")) {
-            if (const auto destination = register_operand(operands, 0)) {
-                delayed_register_ = *destination;
-            }
-        }
-        if (!subtarget_.has_feature(Feature::FpuCompareInterlocks) &&
-            opcode.starts_with("c.")) {
-            fcc_pending_ = true;
-        }
-        if (!subtarget_.has_feature(Feature::HiloInterlocks) &&
-            (opcode == "mfhi" || opcode == "mflo")) {
-            hilo_write_barrier_ = 2;
-        }
-        if (subtarget_.has_feature(Feature::Fix4300) && floating_multiply) {
-            fpu_multiply_pending_ = true;
-        }
+        ++emitted_instructions_;
+        append_word(std::move(word));
     }
 
     // An instruction without an alternative that the -march CPU lacks.
@@ -23019,27 +22730,13 @@ private:
         return encode_entry(*chosen, {values.begin(), values.size()});
     }
 
-    void encoded(std::uint32_t word, std::string_view comment) {
-        // An encoded target instruction has no typed operand list here.  Keep
-        // the conservative separation if it follows a non-interlocked FPU
-        // transfer or compare; Allegrex normally has the architectural
-        // transfer interlock and therefore does not pay this fallback.
-        if (delayed_register_ || fcc_pending_) {
-            raw_instruction("nop");
-            if (hilo_write_barrier_ != 0) --hilo_write_barrier_;
-            delayed_register_.reset();
-            fcc_pending_ = false;
-        }
-        count_hazard_separation({});
-        watch_short_loops({}, {});
-        ++code_marks_;
-        if (debug_) debug_->row(output_, pending_location_, pending_site_);
-        output_ << "\t.word\t0x" << std::hex << std::setw(8)
-                << std::setfill('0') << word << std::dec << std::setfill(' ');
-        if (!comment.empty()) output_ << "\t# " << respell_registers(comment);
-        output_ << '\n';
-        fpu_multiply_pending_ = false;
-        if (hilo_write_barrier_ != 0) --hilo_write_barrier_;
+    void encoded(std::uint32_t encoding, std::string_view comment) {
+        PlannedWord word;
+        word.kind = PlannedWord::Kind::Encoded;
+        word.encoding = encoding;
+        word.operands = comment;
+        word.effects.events.set(static_cast<unsigned>(HazardEvent::Instruction));
+        append_word(std::move(word));
     }
 
     static std::string reg_name(std::string_view name) {
@@ -24912,7 +24609,7 @@ private:
             instruction(right, reg_name(reg) + "," +
                                    memory(little ? offset : last, address));
             if (load && !subtarget_.has_feature(Feature::LoadInterlocks)) {
-                delayed_register_ = std::string(reg);
+                mark_delayed_result(reg);
             }
         };
 
@@ -25230,7 +24927,8 @@ private:
         // The target retains its transfer and the padding after its resume
         // label. The textual fallthrough of an unconditional or annulled
         // edge does not execute the copied transfer.
-        if (successor_zero_transfer(function, value)) delayed_register_.reset();
+        if (successor_zero_transfer(function, value))
+            hazards_.resume_delayed_result();
     }
 
     void emit_copy(const machine::Function& function,
@@ -29183,10 +28881,18 @@ private:
         const machine::Function& function, const FunctionPlan& layout,
         machine::BlockId predecessor, machine::BlockId successor,
         const machine::Instruction* slot = nullptr);
+    struct ExitSlot {
+        const machine::Instruction* occupant{};
+        bool fixed{};
+        bool had_donor{};
+    };
+    ExitSlot plan_exit_slot(const machine::Function& function, const BlockPlan& block,
+                            const machine::Instruction& transfer);
     void emit_terminator(const machine::Function& function,
                           const FunctionPlan& layout,
                           const machine::Instruction& value,
                           machine::BlockId predecessor,
+                          ExitSlot slot,
                           std::string_view resume_after_compare = {},
                           std::span<const machine::Instruction> epilogue = {});
     bool prepare_function(machine::Function& function);
@@ -29194,25 +28900,10 @@ private:
     void plan_block_slots(machine::Function& function, const SlotPlanning& slots,
                           FunctionPlan& layout);
     void schedule_bound_transfers(machine::Function& function, const FunctionPlan& layout);
-    void emit_function(const machine::Function& function, const FunctionPlan& layout);
-    void emit_planned_function(machine::Function& function, bool retry = false) {
-        if (!prepare_function(function)) return;
-        const auto layout = plan_function(function);
-        // The short-loop erratum retries the planner on its original stream.
-        if (options_.schedule_insns2 && options_.register_allocation &&
-            options_.optimize_for == OptimizationGoal::Speed &&
-            !subtarget_.has_feature(Feature::FixR5900))
-            schedule_bound_transfers(function, layout);
-        emit_function(function, layout);
-        // A short-loop measurement may invalidate the choice. Keep the
-        // original donor stream and discard only the bindings from this run.
-        if (retry) {
-            for (const auto& binding : layout.bindings) {
-                function.blocks[binding.block.value].instructions[binding.index]
-                    .delay_slot.reset();
-            }
-        }
-    }
+    void lower_function_code(const machine::Function& function, const FunctionPlan& layout);
+    bool may_end_short_loop(const machine::Function& function) const;
+    bool plan_function_code(machine::Function& function);
+    bool lower_function_plan(machine::Function& function, bool measure);
     void describe_homes(const machine::Function& function);
 
     const hir::Module& hir_;
@@ -29257,6 +28948,7 @@ private:
     std::unordered_set<std::string_view> unavailable_;
     std::unordered_set<std::string> reported_unavailable_;
     std::ostringstream output_;
+    HazardPass hazards_;
     // Counts the instructions and the labels that code reaches, so that
     // what -g adds between them leaves the code alone.
     std::uint64_t code_marks_{};
@@ -29294,11 +28986,6 @@ private:
     bool has_call_{};
     std::uint32_t next_label_{};
     std::uint32_t resume_label_base_{};
-    unsigned hilo_write_barrier_{};
-    bool fpu_multiply_pending_{};
-    // The register a load or transfer writes after a one-instruction delay
-    // on CPUs without its interlock.
-    std::optional<std::string> delayed_register_;
     // The values whose homes a call split in the current block has written,
     // and those whose definitions write their homes.
     std::unordered_set<std::uint32_t> call_saved_homes_;
@@ -29308,39 +28995,18 @@ private:
     std::unordered_set<std::uint32_t> stored_homes_;
     // The layout of the call whose delay slot candidates are scanned.
     const SignatureLayout* call_slot_layout_ = nullptr;
-    bool fcsr_transfer_pending_{};
-    // The last instruction was a C.cond.fmt, whose condition MIPS I-III do
-    // not interlock for the next instruction.
-    bool fcc_pending_{};
     // The truth sense of the fused floating branch whose compare its block
     // emitted before the block's last instruction.
     std::optional<bool> early_compare_truth_;
-    // A write to a non-interlocked resource that a later user may need to
-    // be separated from.
-    struct PendingHazard {
-        std::string resource;
-        unsigned stage{};
-        unsigned separated{};
-        unsigned required{};
-        std::vector<HazardEvent> unseparated_by;
-        // Written by an instruction class, not by a registry form.
-        bool class_write{};
-    };
-    std::vector<PendingHazard> pending_hazards_;
-    // The registry forms with hazard facts in the function being emitted,
-    // whether any of its forms reads or writes registers outside its
-    // operands, and the form (with its immediate operand values) the next
-    // instruction() emits.
+    // Registry forms in this function and whether any form accesses
+    // physical registers outside its operands.
     std::vector<const InstructionEntry*> hazard_forms_;
     bool opaque_forms_{};
-    const InstructionEntry* hazard_form_{};
-    std::vector<std::uint64_t> hazard_immediates_;
     // What HI and LO hold for the built-ins that read them: what the
     // function received, what a built-in left there, or what compiled
     // code may have changed.
     enum class HiloState : std::uint8_t { Entry, Kept, Changed };
     std::array<HiloState, 2> hilo_state_{};
-    unsigned call_return_countdown_{};
     // Registers a naked function being emitted may write.
     std::optional<std::unordered_set<std::string>> naked_writable_;
     std::vector<FloatLiteral> float_literals_;
@@ -29376,21 +29042,12 @@ private:
         static_addresses_;
     MachineLowerer* scheduler_{};
     EdgeCounts profile_edges_;
-    // -mfix-r5900: the blocks whose branch keeps a NOP in its delay slot;
-    // and, while a function is emitted, its instruction words so far, the
-    // word each branch target label precedes, the word of the last branch
-    // or jump, the block being emitted, the block of a branch whose delay
-    // slot comes next if it ends a short loop, and the blocks found so.
+    // Blocks whose short back edge requires an empty delay slot.
     std::unordered_set<std::uint32_t> unfilled_slots_;
-    std::size_t emitted_words_{};
     std::size_t emitted_instructions_{};
-    std::unordered_map<std::string, std::size_t> label_words_;
-    std::optional<std::size_t> last_transfer_word_;
     // Stores whose call reuses the caller's incoming argument area.
     std::unordered_set<const machine::Instruction*> sibling_stores_;
     std::uint32_t emitting_block_{};
-    std::optional<std::uint32_t> short_loop_branch_;
-    std::unordered_set<std::uint32_t> short_loop_blocks_;
     // -g: where the variables of the function being emitted are; the
     // instruction being emitted; and the places that each instruction a
     // later delay slot runs writes, which hold stale values until the
@@ -30700,11 +30357,16 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
             if (!field.empty()) operands += "," + field;
             // The legacy hazard tracker counted a two-word LI once.
             // Keep its padding until scheduling can move the two words.
-            if (opcode == Opcode::OriLow)
-                raw_instruction(mnemonic, operands, {}, /*registry_form=*/false,
-                                /*continuation=*/true);
-            else
+            if (opcode == Opcode::OriLow) {
+                PlannedWord word;
+                word.kind = PlannedWord::Kind::MacroContinuation;
+                word.mnemonic = mnemonic;
+                word.operands = std::move(operands);
+                ++emitted_instructions_;
+                append_word(std::move(word));
+            } else {
                 instruction(mnemonic, operands);
+            }
         }
         return;
     }
@@ -31981,24 +31643,35 @@ void AssemblyEmitter::emit_successor_delay_branch(
     instruction("nop");
 }
 
+AssemblyEmitter::ExitSlot AssemblyEmitter::plan_exit_slot(
+    const machine::Function& function, const BlockPlan& block,
+    const machine::Instruction& transfer) {
+    const auto* occupant = block.branch_slot == BranchSlot::Ordinary
+        ? transfer.delay_slot.get() : nullptr;
+    ExitSlot slot{occupant, occupant && !block.slot_source,
+                  occupant && occupant->opcode != Opcode::Nop};
+    // Keep the bundle intact when the branch alone cannot separate a
+    // tentative slot writer from the most recent MFHI or MFLO.
+    if (!slot.fixed && occupant && split_hilo_start(decode_opcode(occupant->opcode)) &&
+        hazards_.hilo_spacing() > 1) {
+        emit_delay_slot(function, *occupant);
+        slot.occupant = nullptr;
+    }
+    return slot;
+}
+
 void AssemblyEmitter::emit_terminator(
     const machine::Function& function,
     const FunctionPlan& layout,
     const machine::Instruction& value,
     machine::BlockId predecessor,
+    ExitSlot slot,
     std::string_view resume_after_compare,
     std::span<const machine::Instruction> epilogue) {
     const auto& planned_block = layout.block(predecessor);
-    auto* delay = planned_block.branch_slot == BranchSlot::Ordinary ? value.delay_slot.get() : nullptr;
-    const bool fixed_delay = delay && !planned_block.slot_source;
-    const bool planned_delay = delay && delay->opcode != Opcode::Nop;
-    // A HI/LO writer within two instructions of MFHI/MFLO would need a NOP
-    // in front of it; it runs before the branch instead.
-    if (!fixed_delay && delay && split_hilo_start(decode_opcode(delay->opcode)) &&
-        hilo_write_barrier_ > 1) {
-        emit_delay_slot(function, *delay);
-        delay = nullptr;
-    }
+    const auto* delay = slot.occupant;
+    const bool fixed_delay = slot.fixed;
+    const bool planned_delay = slot.had_donor;
     const auto emit_delay = [&] {
         if (delay) emit_delay_slot(function, *delay);
         else instruction("nop");
@@ -32523,19 +32196,8 @@ bool AssemblyEmitter::prepare_function(machine::Function& function) {
     active_signature_ = classify_entity(entity, function.location, {}, true);
     if (!active_signature_) return false;
     anchor_ = {};
-    hilo_write_barrier_ = 0;
-    fpu_multiply_pending_ = false;
-    delayed_register_.reset();
-    fcsr_transfer_pending_ = false;
-    fcc_pending_ = false;
     early_compare_truth_.reset();
-    emitted_words_ = 0;
     emitted_instructions_ = 0;
-    label_words_.clear();
-    last_transfer_word_.reset();
-    short_loop_branch_.reset();
-    pending_hazards_.clear();
-    call_return_countdown_ = 0;
     index_layout(function);
     index_spill_homes(function);
     split_conditional_moves(function);
@@ -32569,7 +32231,7 @@ bool AssemblyEmitter::prepare_function(machine::Function& function) {
             }
         }
     }
-    assume_unknown_hazard_writes();
+    hazards_.begin(hazard_forms_);
     // Fully allocated, non-overlapping parameter sets are captured directly.
     // Otherwise home the whole incoming register set before materialization:
     // EABI/Cross banks may overlap t0/t1 assembly scratches, so mixing direct
@@ -33015,7 +32677,82 @@ void AssemblyEmitter::schedule_bound_transfers(machine::Function& function,
     scheduler_->schedule_bound_transfers(function, plan);
 }
 
-void AssemblyEmitter::emit_function(const machine::Function& function,
+bool AssemblyEmitter::may_end_short_loop(const machine::Function& function) const {
+    if (!subtarget_.has_feature(Feature::FixR5900)) return false;
+    std::unordered_map<std::uint32_t, std::size_t> position;
+    for (const auto block : function.layout) {
+        position.emplace(block.value, position.size());
+    }
+    return std::ranges::any_of(
+        function.blocks, [&](const machine::Block& block) {
+            if (block.instructions.empty() ||
+                block.instructions.back().kind !=
+                    machine::InstructionKind::ConditionalBranch) {
+                return false;
+            }
+            const auto at = position.find(block.id.value);
+            return at != position.end() &&
+                   std::ranges::any_of(
+                       block.successors, [&](machine::BlockId successor) {
+                           const auto target = position.find(successor.value);
+                           return target != position.end() &&
+                                  target->second <= at->second;
+                       });
+        });
+}
+
+bool AssemblyEmitter::lower_function_plan(machine::Function& function, bool measure) {
+    if (!prepare_function(function)) return false;
+    const auto layout = plan_function(function);
+    if (options_.schedule_insns2 && options_.register_allocation &&
+        options_.optimize_for == OptimizationGoal::Speed &&
+        !subtarget_.has_feature(Feature::FixR5900)) {
+        schedule_bound_transfers(function, layout);
+    }
+    lower_function_code(function, layout);
+    // Keep the donor stream available to the next short-loop plan.
+    if (measure) {
+        for (const auto& binding : layout.bindings) {
+            function.blocks[binding.block.value].instructions[binding.index].delay_slot.reset();
+        }
+    }
+    return true;
+}
+
+bool AssemblyEmitter::plan_function_code(machine::Function& function) {
+    unfilled_slots_.clear();
+    if (may_end_short_loop(function)) {
+        const auto cells = emitted_patch_cells_;
+        auto* const debug = std::exchange(debug_, nullptr);
+        const auto errors = diagnostics_.errors();
+        for (;;) {
+            const bool lowered = lower_function_plan(function, true);
+            output_.str({});
+            next_label_ = 0;
+            stack_usage_ = {};
+            emitted_patch_cells_ = cells;
+            if (!lowered || diagnostics_.errors() != errors) break;
+
+            const auto loops = filled_short_loops(hazards_.code());
+            const auto before = unfilled_slots_.size();
+            unfilled_slots_.insert(loops.begin(), loops.end());
+            if (unfilled_slots_.size() == before) break;
+        }
+        debug_ = debug;
+        if (diagnostics_.errors() != errors) return false;
+    }
+    if (!lower_function_plan(function, false)) return false;
+    if (subtarget_.has_feature(Feature::FixR5900) &&
+        !filled_short_loops(hazards_.code()).empty()) {
+        diagnostics_.error(function.location,
+                           "internal error: -mfix-r5900 left an "
+                           "instruction in the delay slot of a "
+                           "branch that ends a short loop");
+    }
+    return true;
+}
+
+void AssemblyEmitter::lower_function_code(const machine::Function& function,
                                     const FunctionPlan& layout) {
     const auto& entity = hir_.function(function.source);
     if (!safe_assembly_text(function.symbol) ||
@@ -33462,7 +33199,8 @@ void AssemblyEmitter::emit_function(const machine::Function& function,
                 const auto resume_after_compare =
                     resume && resume->instruction == index && resume->fused_compare
                         ? resume_label(function, *resume) : std::string{};
-                emit_terminator(function, layout, value, found->id,
+                const auto slot = plan_exit_slot(function, planned, value);
+                emit_terminator(function, layout, value, found->id, slot,
                                 resume_after_compare, epilogue);
             }
         }
@@ -33479,7 +33217,7 @@ void AssemblyEmitter::emit_function(const machine::Function& function,
                            "internal error: MIPS function reads $gp it did not set up");
     }
     native::finish_function_code(emitted_instructions_ != 0, [&](const auto& trap) {
-        emit_terminator(function, layout, trap, function.entry);
+        emit_terminator(function, layout, trap, function.entry, {});
     });
     if (cfi) output_ << ".cfi_endproc\n";
     if (debug_) {

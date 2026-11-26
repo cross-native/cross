@@ -90,3 +90,28 @@ foreach(mode O2 Os Oz)
         message(FATAL_ERROR "${mode} reordered a body store past a GOT load\n${assembly}")
     endif()
 endforeach()
+
+# The R3000 needs a gap on the edge that resumes just after a copied
+# compare or zero transfer. The original instruction supplies the same
+# gap on the ordinary entry.
+execute_process(
+    COMMAND "${CC}" -S -mprofile=r3000-o32 -O2 "${SOURCE}"
+            -o "${OUTPUT}-r3000.s"
+    RESULT_VARIABLE status ERROR_VARIABLE errors)
+if(NOT status EQUAL 0)
+    message(FATAL_ERROR "R3000 compilation failed\n${errors}")
+endif()
+file(READ "${OUTPUT}-r3000.s" assembly)
+foreach(case "c[.]eq[.]s|bc1" "mtc1|c[.]lt[.]s")
+    string(REPLACE "|" ";" fields "${case}")
+    list(GET fields 0 producer)
+    list(GET fields 1 consumer)
+    string(REGEX MATCH "\n\tb\t([.]L[^\n]+)\n\t${producer}\t" slot "${assembly}")
+    if(slot STREQUAL "")
+        message(FATAL_ERROR "R3000 did not copy ${producer} to a jump slot")
+    endif()
+    string(REPLACE "." "[.]" resume "${CMAKE_MATCH_1}")
+    if(NOT assembly MATCHES "\n\t${producer}\t[^\n]+\n${resume}:\n\tnop\n\t${consumer}")
+        message(FATAL_ERROR "R3000 resume is missing the ${producer} hazard gap")
+    endif()
+endforeach()
