@@ -19804,7 +19804,7 @@ public:
                 ? &unit_literals_[entity.unit_index] : nullptr;
             stack_usage_ = {};
             if (!settle_short_loops(function)) continue;
-            emit_function(function);
+            emit_with_layout(function);
             if (!short_loop_blocks_.empty()) {
                 diagnostics_.error(function.location,
                                    "internal error: -mfix-r5900 left an "
@@ -19860,7 +19860,7 @@ private:
         const auto errors = diagnostics_.errors();
         for (;;) {
             short_loop_blocks_.clear();
-            emit_function(function);
+            emit_with_layout(function);
             output_.str({});
             next_label_ = 0;
             stack_usage_ = {};
@@ -19883,7 +19883,7 @@ private:
     struct SuccessorDelayEntry {
         machine::BlockId successor;
         std::size_t instruction{};
-        std::string resume_label;
+        std::uint32_t resume_label{};
         bool fused_compare{};
         bool elide_original{};
         std::optional<machine::BlockId> forward;
@@ -22006,8 +22006,20 @@ private:
         return result;
     }
 
+    std::string numbered_label(const machine::Function& function,
+                               std::uint32_t number) const {
+        return label_prefix(function) + ".tmp." + std::to_string(number);
+    }
+
     std::string local_label(const machine::Function& function) {
-        return label_prefix(function) + ".tmp." + std::to_string(next_label_++);
+        return numbered_label(function, next_label_++);
+    }
+
+    std::string resume_label(const machine::Function& function,
+                             const SuccessorDelayEntry& entry) const {
+        return entry.forward
+            ? block_label(function, *entry.forward)
+            : numbered_label(function, resume_label_base_ + entry.resume_label);
     }
 
     const machine::StackSlot* spill_slot(
@@ -28865,8 +28877,7 @@ private:
             if (entry == successor_delay_entries_.end()) {
                 SuccessorDelayEntry planned{
                     target, *candidate_index,
-                    forward ? block_label(function, *forward)
-                            : local_label(function),
+                    forward ? 0 : planned_resume_labels_++,
                     fused_compare, false, forward, target};
                 entry = successor_delay_entries_
                             .emplace(target.value, std::move(planned))
@@ -29059,7 +29070,19 @@ private:
                           const machine::Instruction* delay = nullptr,
                           std::string_view resume_after_compare = {},
                           std::span<const machine::Instruction> epilogue = {});
-    void emit_function(machine::Function& function);
+    struct FunctionLayout {
+        std::vector<machine::BlockId> emitted_blocks;
+        bool partitioned{};
+    };
+
+    bool prepare_function(machine::Function& function);
+    FunctionLayout plan_function_layout(machine::Function& function);
+    void emit_function(const machine::Function& function, const FunctionLayout& layout);
+    void emit_with_layout(machine::Function& function) {
+        if (!prepare_function(function)) return;
+        const auto layout = plan_function_layout(function);
+        emit_function(function, layout);
+    }
     void describe_homes(const machine::Function& function);
 
     const hir::Module& hir_;
@@ -29140,6 +29163,8 @@ private:
     bool saves_ra_{};
     bool has_call_{};
     std::uint32_t next_label_{};
+    std::uint32_t planned_resume_labels_{};
+    std::uint32_t resume_label_base_{};
     unsigned hilo_write_barrier_{};
     bool fpu_multiply_pending_{};
     // The register a load or transfer writes after a one-instruction delay
@@ -31789,7 +31814,7 @@ void AssemblyEmitter::emit_successor_delay_branch(
         const auto* block = find_block(function, planned->second.successor);
         if (block &&
             planned->second.instruction < block->instructions.size()) {
-            instruction("b", planned->second.resume_label);
+            instruction("b", resume_label(function, planned->second));
             const auto& candidate =
                 block->instructions[planned->second.instruction];
             const auto location = std::exchange(pending_location_, candidate.location);
@@ -31980,6 +32005,8 @@ void AssemblyEmitter::emit_terminator(
             }
         }
         const bool likely_slot = !taken_delay || !taken_delay->speculative;
+        const auto taken_resume = taken_delay
+            ? resume_label(function, *taken_delay) : std::string{};
         if (!value.condition_predicate.empty()) {
             const auto predicate = decode_opcode(value.condition_predicate);
             const auto emit_fused_branch = [&, this](
@@ -32098,7 +32125,7 @@ void AssemblyEmitter::emit_terminator(
                 if (emit_fused_branch(
                         taken_delay->edge_target,
                         taken_delay->edge_target == yes, nullptr,
-                        taken_delay->resume_label, true)) {
+                        taken_resume, true)) {
                     if (neither_next) {
                         emit_successor_delay_branch(function, predecessor, no);
                     }
@@ -32161,7 +32188,7 @@ void AssemblyEmitter::emit_terminator(
             // operation; the fallthrough's copies follow the slot.
             const bool taken_slot = taken_delay && taken_candidate;
             const auto taken_label = taken_slot
-                ? std::string_view{taken_delay->resume_label}
+                ? std::string_view{taken_resume}
                 : std::string_view{};
             if (next == no && !yes_copies) {
                 if (!emit_fused_branch(yes, true, nullptr, taken_label,
@@ -32231,7 +32258,7 @@ void AssemblyEmitter::emit_terminator(
                 taken_delay->edge_target == yes ? "bnez" : "beqz";
             if (likely_slot) branch += 'l';
             instruction(branch, reg_name(condition_gpr) + "," +
-                                    taken_delay->resume_label);
+                                    taken_resume);
             emit_successor_delay_instruction(function, *taken_candidate);
             if (neither_next) {
                 emit_successor_delay_branch(function, predecessor, no);
@@ -32314,7 +32341,7 @@ void AssemblyEmitter::emit_terminator(
                 function, condition, scratch_register_names[0], value.location);
             if (taken_delay && taken_candidate) {
                 instruction("bnezl", reg_name(condition_gpr) + "," +
-                                         taken_delay->resume_label);
+                                         taken_resume);
                 emit_successor_delay_instruction(function, *taken_candidate);
             } else {
                 instruction("bne", reg_name(condition_gpr) + ",$zero," +
@@ -32329,7 +32356,7 @@ void AssemblyEmitter::emit_terminator(
                 function, condition, scratch_register_names[0], value.location);
             if (taken_delay && taken_candidate) {
                 instruction("beqzl", reg_name(condition_gpr) + "," +
-                                         taken_delay->resume_label);
+                                         taken_resume);
                 emit_successor_delay_instruction(function, *taken_candidate);
             } else {
                 instruction("beq", reg_name(condition_gpr) + ",$zero," +
@@ -32344,7 +32371,7 @@ void AssemblyEmitter::emit_terminator(
                 function, condition, scratch_register_names[0], value.location);
             if (taken_delay && taken_candidate) {
                 instruction("bnezl", reg_name(condition_gpr) + "," +
-                                         taken_delay->resume_label);
+                                         taken_resume);
                 emit_successor_delay_instruction(function, *taken_candidate);
             } else {
                 instruction("bne", reg_name(condition_gpr) + ",$zero," +
@@ -32360,7 +32387,7 @@ void AssemblyEmitter::emit_terminator(
                 function, condition, scratch_register_names[0], value.location);
             if (taken_delay && taken_candidate) {
                 instruction("beqzl", reg_name(condition_gpr) + "," +
-                                         taken_delay->resume_label);
+                                         taken_resume);
                 emit_successor_delay_instruction(function, *taken_candidate);
             } else {
                 instruction("beq", reg_name(condition_gpr) + ",$zero," +
@@ -32414,14 +32441,14 @@ void AssemblyEmitter::emit_terminator(
     // the source contract, whereas the explicit trap intrinsic uses BREAK.
 }
 
-void AssemblyEmitter::emit_function(machine::Function& function) {
+bool AssemblyEmitter::prepare_function(machine::Function& function) {
     const auto& entity = hir_.function(function.source);
     frame_active_ = true;
     label_parts_.clear();
     emitting_cold_ = false;
     dynamic_stack_ = has_dynamic_stack(function);
     active_signature_ = classify_entity(entity, function.location, {}, true);
-    if (!active_signature_) return;
+    if (!active_signature_) return false;
     anchor_ = {};
     hilo_write_barrier_ = 0;
     fpu_multiply_pending_ = false;
@@ -32477,7 +32504,7 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
     naked_writable_.reset();
     if (entity.naked) {
         // No frame: every value must already live in a register.
-        if (!check_naked_storage(function)) return;
+        if (!check_naked_storage(function)) return false;
         frame_size_ = 0;
         realignment_ = 0;
         saves_fp_ = false;
@@ -32492,7 +32519,7 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
         prepare_parameter_homes(function);
         prepare_argument_copies(function);
         prepare_record_carrier(function);
-        if (!finalize_frame(function)) return;
+        if (!finalize_frame(function)) return false;
     }
     analyze_gp(function);
     if (pic_ != PicModel::None) {
@@ -32500,19 +32527,19 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
             diagnostics_.error(function.location,
                                "the function takes a value in $t9, which -mabicalls "
                                "callers set to its address");
-            return;
+            return false;
         }
         if (entity.naked && gp_setup_) {
             diagnostics_.error(function.location,
                                "a naked function cannot reach symbols through the GOT "
                                "under -mabicalls");
-            return;
+            return false;
         }
         if (gp_after_prologue_ && !wide_addresses_) {
             diagnostics_.error(function.location,
                                "the ABI preserves $gp, which -mabicalls code with 32-bit "
                                "addresses sets up at entry");
-            return;
+            return false;
         }
     }
     framed_ = machine::framed_blocks(function);
@@ -32545,6 +32572,76 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
     stack_usage_ = {frame_size_, has_dynamic_stack(function)};
     function_location_ = function.location;
     frame_pointer_active_ = function.frame.has_frame_pointer;
+    return true;
+}
+
+AssemblyEmitter::FunctionLayout AssemblyEmitter::plan_function_layout(
+    machine::Function& function) {
+    // Before the body, entry homes run outside any shrink-wrapped frame.
+    const auto active = std::exchange(frame_active_, !function.frame.prologue_block);
+    planned_resume_labels_ = 0;
+    traps_in_place_ = trap_order(options_, hir_.function(function.source));
+    // Blocks that every edge skips leave the emitted layout, which changes
+    // their neighbors' plans; replan until the skipped blocks are exactly
+    // the forwarded ones, or else keep every block in the layout.
+    skipped_layout_.clear();
+    index_layout(function);
+    lead_branch_targets(function);
+    sibling_stores_.clear();
+    for (const auto& block : function.blocks) {
+        bool sibling = false;
+        for (std::size_t i = block.instructions.size(); i-- > 0;) {
+            const auto& value = block.instructions[i];
+            if (value.kind == machine::InstructionKind::Call) {
+                const auto result = after_call(block, i);
+                sibling = value.fixed_arguments && result < block.instructions.size() &&
+                    can_emit_tail_call(function, value, block.instructions[result]);
+            } else if (sibling && value.opcode == Opcode::OutgoingStore) {
+                sibling_stores_.insert(&value);
+            }
+        }
+    }
+    compute_physical_liveness(function);
+    // Jump targets that the skipped blocks leave without a fallthrough
+    // predecessor move after the block that jumps to them; then plan again.
+    for (unsigned placement = 0;; ++placement) {
+        for (unsigned round = 0;; ++round) {
+            plan_cross_block_delays(function);
+            if (round < 3) forward_fallthrough_arms(function);
+            fallthrough_delays_.clear();
+            plan_successor_delay_slots(function);
+            plan_fallthrough_delays(function);
+            if (!fallthrough_delays_.empty()) {
+                plan_successor_delay_slots(function);
+            }
+            if (forwarded_blocks_ == skipped_layout_ ||
+                (round >= 3 && skipped_layout_.empty())) {
+                break;
+            }
+            if (round >= 3) skipped_layout_.clear();
+            else skipped_layout_ = forwarded_blocks_;
+            index_layout(function);
+        }
+        if (placement >= 2 || !place_jump_targets(function)) break;
+    }
+    plan_elided_returns(function);
+    settle_fallthrough_delays(function);
+    frame_active_ = active;
+    FunctionLayout layout;
+    layout.partitioned = std::ranges::any_of(function.blocks, &machine::Block::cold);
+    for (const auto id : function.layout) {
+        const auto* block = find_block(function, id);
+        if (block && block->reachable && !elided_returns_.contains(id.value) &&
+            !forwarded_blocks_.contains(id.value) && !skipped_layout_.contains(id.value)) {
+            layout.emitted_blocks.push_back(id);
+        }
+    }
+    return layout;
+}
+
+void AssemblyEmitter::emit_function(const machine::Function& function,
+                                    const FunctionLayout& layout) {
+    const auto& entity = hir_.function(function.source);
     if (!safe_assembly_text(function.symbol) ||
         (entity.section && !safe_assembly_text(*entity.section))) {
         diagnostics_.error(function.location,
@@ -32743,63 +32840,19 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
     if (debug_) debug_->end_prologue();
     epilogue_label_ = label_prefix(function) + ".return";
     epilogue_reached_ = false;
-    traps_in_place_ = trap_order(options_, hir_.function(function.source));
-    // Blocks that every edge skips leave the emitted layout, which changes
-    // their neighbors' plans; replan until the skipped blocks are exactly
-    // the forwarded ones, or else keep every block in the layout.
-    skipped_layout_.clear();
-    index_layout(function);
-    lead_branch_targets(function);
-    sibling_stores_.clear();
-    for (const auto& block : function.blocks) {
-        bool sibling = false;
-        for (std::size_t i = block.instructions.size(); i-- > 0;) {
-            const auto& value = block.instructions[i];
-            if (value.kind == machine::InstructionKind::Call) {
-                const auto result = after_call(block, i);
-                sibling = value.fixed_arguments && result < block.instructions.size() &&
-                    can_emit_tail_call(function, value, block.instructions[result]);
-            } else if (sibling && value.opcode == Opcode::OutgoingStore) {
-                sibling_stores_.insert(&value);
-            }
-        }
-    }
-    compute_physical_liveness(function);
-    // Jump targets that the skipped blocks leave without a fallthrough
-    // predecessor move after the block that jumps to them; then plan again.
-    for (unsigned placement = 0;; ++placement) {
-        for (unsigned round = 0;; ++round) {
-            plan_cross_block_delays(function);
-            if (round < 3) forward_fallthrough_arms(function);
-            fallthrough_delays_.clear();
-            plan_successor_delay_slots(function);
-            plan_fallthrough_delays(function);
-            if (!fallthrough_delays_.empty()) {
-                plan_successor_delay_slots(function);
-            }
-            if (forwarded_blocks_ == skipped_layout_ ||
-                (round >= 3 && skipped_layout_.empty())) {
-                break;
-            }
-            if (round >= 3) skipped_layout_.clear();
-            else skipped_layout_ = forwarded_blocks_;
-            index_layout(function);
-        }
-        if (placement >= 2 || !place_jump_targets(function)) break;
-    }
-    plan_elided_returns(function);
-    settle_fallthrough_delays(function);
+    resume_label_base_ = next_label_;
+    next_label_ += planned_resume_labels_;
     prepare_variable_locations(function);
 
     // The labels of a split function by part. Its parts reach each other
     // by `j` (instruction).
-    if (std::ranges::any_of(function.blocks, &machine::Block::cold)) {
+    if (layout.partitioned) {
         for (const auto& block : function.blocks) {
             label_parts_[block_label(function, block.id)] = block.cold;
         }
         for (const auto& [target, entry] : successor_delay_entries_) {
             (void)target;
-            label_parts_.emplace(entry.resume_label,
+            label_parts_.emplace(resume_label(function, entry),
                                  find_block(function, entry.successor)->cold);
         }
         label_parts_[epilogue_label_] = false;
@@ -32869,14 +32922,8 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
         epilogue_reached_ = false;
     };
 
-    for (const auto block_id : function.layout) {
+    for (const auto block_id : layout.emitted_blocks) {
         const auto* found = find_block(function, block_id);
-        if (!found || !found->reachable ||
-            elided_returns_.contains(found->id.value) ||
-            forwarded_blocks_.contains(found->id.value) ||
-            skipped_layout_.contains(found->id.value)) {
-            continue;
-        }
         if (found->cold && !emitting_cold_) begin_cold_part();
         emitting_block_ = found->id.value;
         place_label(block_label(function, found->id));
@@ -33041,7 +33088,7 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
                     !successor_delay->second.fused_compare &&
                     !successor_delay->second.forward;
                 if (resumes_here && successor_delay->second.elide_original) {
-                    place_label(successor_delay->second.resume_label);
+                    place_label(resume_label(function, successor_delay->second));
                     continue;
                 }
                 if (options_.compare_select_fusion &&
@@ -33075,7 +33122,7 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
                 }
                 emit_target(function, value);
                 if (resumes_here) {
-                    place_label(successor_delay->second.resume_label);
+                    place_label(resume_label(function, successor_delay->second));
                 }
             } else if (value.kind == machine::InstructionKind::Call) {
                 const auto result = after_call(*found, index);
@@ -33138,14 +33185,14 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
                     delay = &find_block(function, lender.block)
                                  ->instructions[lender.instruction];
                 }
-                std::string_view resume_after_compare;
+                std::string resume_after_compare;
                 const auto successor_delay =
                     successor_delay_entries_.find(found->id.value);
                 if (successor_delay != successor_delay_entries_.end() &&
                     successor_delay->second.instruction == index &&
                     successor_delay->second.fused_compare) {
                     resume_after_compare =
-                        successor_delay->second.resume_label;
+                        resume_label(function, successor_delay->second);
                 }
                 emit_terminator(function, value, found->id, delay,
                                 resume_after_compare, epilogue);
