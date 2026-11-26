@@ -218,6 +218,19 @@ struct StackSlot {
 
 enum class FrameOperation { AdjustStack, CopyBase, Save, Restore };
 enum class FrameUpdate { None, BeforeMemory, AfterMemory };
+// Placement of materialized fixed-frame instructions. Component transfers
+// belong to separate shrink-wrapping. Entry instructions precede the entry
+// block's label, so backedges skip the entry setup.
+enum class FrameRegion {
+    Component,
+    Prologue,
+    Epilogue,
+    Entry,
+    PinnedPrologue,
+    SchedulableRestore,
+    BodyRestore,
+    PrologueLoadGap,
+};
 
 struct FrameTransfer {
     Register reg;
@@ -235,6 +248,7 @@ struct FrameEffect {
     FrameUpdate update{FrameUpdate::None};
     // One selected instruction may transfer several independent registers.
     std::vector<FrameTransfer> transfers;
+    FrameRegion region{FrameRegion::Component};
 };
 
 // Patch metadata is carried independently from an immediate so legalization,

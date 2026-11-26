@@ -132,6 +132,8 @@ enum class LoweringPass : std::uint16_t {
     FormJumpTables,
     SinkPastCalls,
     MergeBranchTails,
+    ScheduleAllocatedBody,
+    MaterializeFrameInstructions,
     ScheduleAllocatedInstructions,
     MaterializeSlotOperands,
     ForwardSpillLoads,
@@ -591,6 +593,50 @@ bool emits_nothing(const machine::Function& function,
     return target && target == color(instruction.uses.front());
 }
 
+bool in_frame_region(const machine::Instruction& value, machine::FrameRegion region) {
+    return value.frame_effect && value.frame_effect->region == region;
+}
+
+bool movable_frame_save(const machine::Instruction& value) {
+    return in_frame_region(value, machine::FrameRegion::Prologue);
+}
+
+bool prologue_save(const machine::Instruction& value) {
+    return movable_frame_save(value) ||
+        in_frame_region(value, machine::FrameRegion::PrologueLoadGap);
+}
+
+std::span<const machine::Instruction> block_epilogue(const machine::Block& block) {
+    if (block.instructions.empty() ||
+        block.instructions.back().kind != machine::InstructionKind::Return) return {};
+    const auto last = block.instructions.end() - 1;
+    auto first = last;
+    while (first != block.instructions.begin() &&
+           in_frame_region(first[-1], machine::FrameRegion::Epilogue)) --first;
+    return {first, last};
+}
+
+std::size_t after_call(const machine::Block& block, std::size_t call) {
+    const auto next = call + 1;
+    if (next < block.instructions.size() &&
+        in_frame_region(block.instructions[next], machine::FrameRegion::Epilogue)) {
+        return block.instructions.size() - 1;
+    }
+    return next;
+}
+
+bool is_frame_entry(const machine::Instruction& value) {
+    return in_frame_region(value, machine::FrameRegion::Entry) ||
+        in_frame_region(value, machine::FrameRegion::PinnedPrologue);
+}
+
+bool frame_schedule_silent(const machine::Function& function,
+                           const machine::Instruction& value) {
+    const auto opcode = decode_opcode(value.opcode);
+    return opcode == Opcode::LifetimeStart || opcode == Opcode::LifetimeEnd ||
+        opcode == Opcode::IntrinsicNoop || emits_nothing(function, value);
+}
+
 // The -mtune latency of a load's result, or zero for an instruction that
 // does not load one register.
 unsigned load_latency(const Subtarget& subtarget,
@@ -599,6 +645,10 @@ unsigned load_latency(const Subtarget& subtarget,
     const auto bits = load.defs.empty() ? 32U : load.defs.front().mode.bits;
     const bool wide = bits == 64 && subtarget.has_feature(Feature::Mips3);
     switch (decode_opcode(load.opcode)) {
+    case Opcode::FrameRestore:
+        return subtarget.latency(load.defs.front().id >= fpr_physical_base
+            ? wide ? I::Ldc1 : I::Lwc1
+            : wide ? I::Ld : I::Lw);
     case Opcode::LoadSigned:
     case Opcode::PointerLoadSigned:
     case Opcode::IndexedLoadSigned:
@@ -1849,10 +1899,12 @@ public:
                    const hir::Module& hir_module,
                    const Subtarget& subtarget,
                    const CompilerOptions& options,
-                   Diagnostics& diagnostics)
+                   Diagnostics& diagnostics,
+                   std::function<bool(machine::Function&)> frame_lowering)
         : managed_(managed), hir_(hir_module), subtarget_(subtarget),
           options_(options), diagnostics_(diagnostics),
-          pic_(pic_model(subtarget, options)) {}
+          pic_(pic_model(subtarget, options)),
+          frame_lowering_(std::move(frame_lowering)) {}
 
     machine::Module run() {
         if (options_.ipa_modref) {
@@ -14842,7 +14894,8 @@ private:
                            std::vector<std::uint32_t>& reads,
                            std::vector<std::uint32_t>& writes,
                            std::vector<std::uint32_t>& clobbers,
-                           const std::vector<bool>* own = nullptr) const {
+                           const std::vector<bool>* own = nullptr,
+                           bool include_homes = false) const {
         reads.clear();
         writes.clear();
         clobbers.clear();
@@ -14864,8 +14917,9 @@ private:
                         value.id);
                     return;
                 }
-                const auto color =
-                    function.virtual_register_assignments[value.id];
+                const auto color = include_homes
+                    ? machine::storage_register(function, value.id)
+                    : function.virtual_register_assignments[value.id];
                 if (!color) return;
                 value = machine::Register::physical_register(*color,
                                                              value.mode);
@@ -15106,6 +15160,133 @@ private:
                 begin = end;
             }
         }
+        return changed;
+    }
+
+    // Body scheduling and renaming run while recording private clobber
+    // summaries. Once frame layout is fixed, keep that body order and
+    // schedule its private register transfers against it.
+    bool schedule_frame_regions(machine::Function& function) const {
+        if (!options_.schedule_insns2 || !function.frame.program) return false;
+        bool changed = schedule_prologue_saves(function);
+        for (auto& block : function.blocks) {
+            auto& code = block.instructions;
+            const auto reload = std::find_if(code.begin(), code.end(), [](const auto& value) {
+                return in_frame_region(value, machine::FrameRegion::SchedulableRestore);
+            });
+            if (reload == code.end()) continue;
+            reload->frame_effect->region = machine::FrameRegion::Epilogue;
+            if (reload == code.begin()) continue;
+            auto body = reload;
+            do {
+                --body;
+            } while (body != code.begin() && frame_schedule_silent(function, *body));
+            if (frame_schedule_silent(function, *body)) continue;
+            machine::Instruction jump;
+            jump.kind = machine::InstructionKind::Return;
+            jump.uses = reload->defs;
+            const auto begin = static_cast<std::size_t>(body - code.begin());
+            const auto end = static_cast<std::size_t>(reload + 1 - code.begin());
+            const auto plan = plan_allocated_region(function, code, begin, end,
+                                                    true, nullptr, &jump);
+            if (!plan || plan->cost >= plan->kept ||
+                std::is_sorted(plan->order.begin(), plan->order.end())) continue;
+            reload->frame_effect->region = machine::FrameRegion::BodyRestore;
+            reload->location = body->location;
+            reload->inline_site = body->inline_site;
+            std::rotate(body, reload, reload + 1);
+            changed = true;
+        }
+        return changed;
+    }
+
+    bool schedule_prologue_saves(machine::Function& function) const {
+        const auto head = function.frame.prologue_block.value_or(function.entry);
+        auto& code = function.blocks[head.value].instructions;
+        const auto first = std::find_if(code.begin(), code.end(), movable_frame_save);
+        if (first == code.end()) return false;
+        const auto body = std::find_if_not(first, code.end(), movable_frame_save);
+        const auto boundary = std::find_if(body, code.end(), [](const auto& value) {
+            const auto opcode = decode_opcode(value.opcode);
+            return (value.kind != machine::InstructionKind::Target &&
+                    value.kind != machine::InstructionKind::Copy) ||
+                value.frame_effect || value.patch || opcode == Opcode::Machine ||
+                opcode == Opcode::Select || opcode == Opcode::Fselect ||
+                (value.has_side_effects && !trap_only(value) && !value.may_store);
+        });
+        // Only the last access can be a store that leaves for a slot. If
+        // it does, a save still needs to cover the load's original wait.
+        const machine::Instruction* delayed_store = nullptr;
+        if (boundary != code.end()) {
+            const auto kind = boundary->kind;
+            if (kind == machine::InstructionKind::Branch ||
+                kind == machine::InstructionKind::ConditionalBranch ||
+                kind == machine::InstructionKind::Call) {
+                const auto end = std::make_reverse_iterator(body);
+                const auto access = std::find_if(std::make_reverse_iterator(boundary),
+                    end, [](const auto& value) {
+                        return value.may_load || value.may_store || trap_only(value);
+                    });
+                if (access != end && access->may_store && slot_candidate(*access, true))
+                    delayed_store = &*access;
+            }
+        }
+        std::vector<machine::Instruction> saves;
+        std::move(first, body, std::back_inserter(saves));
+        std::vector<machine::Instruction> schedule;
+        schedule.reserve(static_cast<std::size_t>(code.end() - first));
+        const auto emit_save = [&](auto save, const auto& before, bool fills_wait) {
+            if (fills_wait) save->frame_effect->region = machine::FrameRegion::PrologueLoadGap;
+            save->location = before.location;
+            save->inline_site = before.inline_site;
+            schedule.push_back(std::move(*save));
+            return saves.erase(save);
+        };
+        std::vector<std::uint32_t> reads, writes, clobbers;
+        std::vector<std::uint32_t> save_reads, ignored_writes, ignored_clobbers;
+        std::vector<std::uint32_t> loaded;
+        const auto has = [](const auto& units, std::uint32_t unit) {
+            return std::find(units.begin(), units.end(), unit) != units.end();
+        };
+        bool changed = false;
+        auto item = body;
+        for (; item != boundary && !saves.empty(); ++item) {
+            allocated_effects(function, *item, reads, writes, clobbers, nullptr, true);
+            bool separated = false;
+            const bool waits = std::ranges::any_of(loaded, [&](auto unit) {
+                return has(reads, unit);
+            });
+            for (auto save = saves.begin(); save != saves.end();) {
+                allocated_effects(function, *save, save_reads, ignored_writes,
+                                  ignored_clobbers, nullptr, true);
+                if (std::ranges::any_of(save_reads, [&](auto unit) {
+                        return has(writes, unit) || has(clobbers, unit);
+                    })) {
+                    save = emit_save(save, *item, waits && !separated);
+                    separated = true;
+                } else {
+                    ++save;
+                }
+            }
+            if (!separated && waits && !saves.empty()) {
+                emit_save(saves.begin(), *item, true);
+                separated = true;
+            }
+            if (!frame_schedule_silent(function, *item) && &*item != delayed_store) {
+                loaded.clear();
+                if (item->may_load && item->defs.size() == 1) loaded = writes;
+            } else if (separated) {
+                loaded.clear();
+            }
+            changed = changed || !saves.empty();
+            schedule.push_back(std::move(*item));
+        }
+        if (item != code.end()) {
+            while (!saves.empty()) emit_save(saves.begin(), *item, false);
+        }
+        std::move(saves.begin(), saves.end(), std::back_inserter(schedule));
+        std::move(item, code.end(), std::back_inserter(schedule));
+        std::move(schedule.begin(), schedule.end(), first);
         return changed;
     }
 
@@ -15626,7 +15807,8 @@ private:
         const machine::Function& function,
         const std::vector<machine::Instruction>& code, std::size_t begin,
         std::size_t end, bool ordered_stores,
-        const std::vector<bool>* own = nullptr) const {
+        const std::vector<bool>* own = nullptr,
+        const machine::Instruction* frame_exit = nullptr) const {
         const auto count = end - begin;
         if (count < 2) return std::nullopt;
         const auto at = [&](std::size_t node) -> const machine::Instruction& {
@@ -15634,14 +15816,16 @@ private:
         };
         std::vector<bool> silent(count);
         for (std::size_t node = 0; node < count; ++node) {
-            silent[node] = emits_nothing(function, at(node));
+            silent[node] = frame_exit ? frame_schedule_silent(function, at(node))
+                                      : emits_nothing(function, at(node));
         }
         // Node `count` is the instruction after the region, which only reads,
         // except a call, whose callee reads later. `earlier` orders the
         // nodes; `producers` and `readers` relate the results that take time
         // to reach their readers.
-        const bool follower = end < code.size() &&
-            code[end].kind != machine::InstructionKind::Call;
+        const auto* next = frame_exit ? frame_exit :
+            end < code.size() ? &code[end] : nullptr;
+        const bool follower = next && next->kind != machine::InstructionKind::Call;
         std::vector<std::vector<std::size_t>> earlier(count);
         std::vector<std::vector<std::size_t>> producers(count + 1);
         std::vector<std::vector<std::size_t>> readers(count);
@@ -15664,10 +15848,11 @@ private:
             std::vector<std::uint32_t> reads;
             std::vector<std::uint32_t> writes;
             std::vector<std::uint32_t> clobbers;
+            std::optional<std::size_t> previous_body;
             for (std::size_t node = 0; node < count + (follower ? 1 : 0);
                  ++node) {
-                allocated_effects(function, node < count ? at(node) : code[end],
-                                  reads, writes, clobbers, own);
+                allocated_effects(function, node < count ? at(node) : *next,
+                                  reads, writes, clobbers, own, frame_exit != nullptr);
                 for (const auto key : reads) {
                     const auto found = writer.find(key);
                     if (found == writer.end()) continue;
@@ -15710,9 +15895,18 @@ private:
                     follow(reading[key]);
                     clobbering[key].push_back(node);
                 }
-                accesses.add(node, [&](std::size_t before) {
-                    earlier[node].push_back(before);
-                });
+                // The return-address load accesses its private slot.
+                // All body operations keep their order in this window.
+                if (frame_exit) {
+                    if (!at(node).frame_effect) {
+                        if (previous_body) earlier[node].push_back(*previous_body);
+                        previous_body = node;
+                    }
+                } else {
+                    accesses.add(node, [&](std::size_t before) {
+                        earlier[node].push_back(before);
+                    });
+                }
                 auto& list = earlier[node];
                 std::sort(list.begin(), list.end());
                 list.erase(std::unique(list.begin(), list.end()), list.end());
@@ -15738,7 +15932,7 @@ private:
         }
         unsigned slots = 0;
         bool compare_slot = false;
-        if (follower && end + 1 == code.size()) {
+        if (!frame_exit && follower && end + 1 == code.size()) {
             const auto kind = code[end].kind;
             slots = kind == machine::InstructionKind::Branch ||
                     kind == machine::InstructionKind::ConditionalBranch ||
@@ -15897,8 +16091,9 @@ private:
                 finish = std::max(finish, start[node] + need[node]);
                 emitted.push_back(node);
             }
-            const auto cycles = std::max(
-                finish, follower ? wait(producers[count]) : time) +
+            const auto next_issue = follower ? wait(producers[count]) : time;
+            const auto cycles = (frame_exit ? next_issue
+                                            : std::max(finish, next_issue)) +
                 slot_cycles;
             return size ? std::pair{nops, cycles}
                         : std::pair{cycles + 2 * nops, nops};
@@ -17812,8 +18007,8 @@ private:
                 return native::crossjump_allocated_tails(function, policy);
             });
         passes.add(
-            {{LoweringPass::ScheduleAllocatedInstructions},
-             Stage::Scheduling, "schedule-allocated-instructions"},
+            {{LoweringPass::ScheduleAllocatedBody},
+             Stage::Scheduling, "schedule-allocated-body"},
             [this](machine::Function& function) {
                 return schedule_allocated_instructions(function);
             });
@@ -17822,6 +18017,19 @@ private:
              Stage::FrameFinalization, "elide-unused-spill-slots"},
             [](machine::Function& function) {
                 return native::elide_unused_virtual_spill_slots(function);
+            });
+        passes.add(
+            {{LoweringPass::MaterializeFrameInstructions},
+             Stage::FrameFinalization, "materialize-frame-instructions"},
+            [this](machine::Function& function) {
+                record_private_clobbers(function);
+                return frame_lowering_(function);
+            });
+        passes.add(
+            {{LoweringPass::ScheduleAllocatedInstructions},
+             Stage::Scheduling, "schedule-allocated-instructions"},
+            [this](machine::Function& function) {
+                return schedule_frame_regions(function);
             });
         (void)passes.run(current_, native::MachinePrinter(
                                        options_, machine_names(), hir_, diagnostics_));
@@ -18349,7 +18557,6 @@ private:
         select_frame_anchor(entity);
         odd_fpr_colors_ = permits_odd_fpr_colors(current_);
         optimize_machine_function();
-        record_private_clobbers(current_);
         return std::move(current_);
     }
 
@@ -18430,6 +18637,7 @@ private:
     const CompilerOptions& options_;
     Diagnostics& diagnostics_;
     const PicModel pic_;
+    std::function<bool(machine::Function&)> frame_lowering_;
     // Whether the function's operations that may raise a trapped floating
     // exception keep their order (trap_order).
     bool traps_in_place_{};
@@ -18558,13 +18766,12 @@ std::uint32_t align_up(std::uint32_t value, std::uint32_t alignment) {
 
 class AssemblyEmitter {
 public:
-    AssemblyEmitter(machine::Module& module,
-                    const hir::Module& hir_module,
+    AssemblyEmitter(const hir::Module& hir_module,
                     const Subtarget& subtarget,
                     const CompilerOptions& options,
                     Diagnostics& diagnostics,
                     native::DebugInfo* debug = nullptr)
-        : module_(module), hir_(hir_module), subtarget_(subtarget), options_(options),
+        : hir_(hir_module), subtarget_(subtarget), options_(options),
           diagnostics_(diagnostics), format_(subtarget.object_format()),
           debug_(debug && debug->active() ? debug : nullptr),
           debug_frames_(debug_ && debug_->frames()),
@@ -18590,7 +18797,7 @@ public:
     // -freorder-blocks-and-partition. A part reaches the other by `j`, which
     // names only the 256 MB region it runs in, so position-independent
     // code and code that calls far keeps its functions whole.
-    void partition_functions() {
+    void partition_function(machine::Function& function) {
         if (!options_.reorder_blocks_and_partition || pic_ != PicModel::None ||
             far_calls()) {
             return;
@@ -18605,76 +18812,163 @@ public:
         // the second; a high part formed again at each use has its `lui`
         // there.
         policy.second_half = low_part_symbol;
-        for (auto& function : module_.functions) {
-            if (!native::may_partition(function, hir_.function(function.source))) continue;
-            policy.stays = [&](machine::BlockId block) { return labeled_block(function, block); };
-            policy.first_half = [&](const machine::Instruction& value)
-                -> const machine::SymbolOperand* {
-                return decode_opcode(value.opcode) == Opcode::GlobalHigh &&
-                        value.defs.size() == 1 && value.operands.size() == 1 &&
-                        !formed_value(function, value.defs.front())
-                    ? std::get_if<machine::SymbolOperand>(&value.operands.front())
-                    : nullptr;
-            };
-            (void)native::partition_cold_blocks(function, policy);
-        }
+        if (!native::may_partition(function, hir_.function(function.source))) return;
+        policy.stays = [&](machine::BlockId block) { return labeled_block(function, block); };
+        policy.first_half = [&](const machine::Instruction& value)
+            -> const machine::SymbolOperand* {
+            return decode_opcode(value.opcode) == Opcode::GlobalHigh &&
+                    value.defs.size() == 1 && value.operands.size() == 1 &&
+                    !formed_value(function, value.defs.front())
+                ? std::get_if<machine::SymbolOperand>(&value.operands.front())
+                : nullptr;
+        };
+        (void)native::partition_cold_blocks(function, policy);
     }
 
-    void prepare_tail_returns() {
-        if (!options_.optimize_sibling_calls) return;
-        for (auto& function : module_.functions) {
-            if (hir_.function(function.source).naked) continue;
-            dynamic_stack_ = has_dynamic_stack(function);
-            active_signature_ = classify_entity(
-                hir_.function(function.source), function.location, {}, true);
-            if (!active_signature_) continue;
-            (void)native::duplicate_tail_returns(function, phi_instruction,
-                [&](auto left, auto right) {
-                    return same_physical_assignment(function, left, right);
-                },
-                [&](const auto& code, std::size_t index) {
-                    return can_emit_tail_call(function, code[index], code[index + 1]);
-                });
-        }
+    void prepare_tail_returns(machine::Function& function) {
+        if (!options_.optimize_sibling_calls || hir_.function(function.source).naked) return;
+        dynamic_stack_ = has_dynamic_stack(function);
+        active_signature_ = classify_entity(
+            hir_.function(function.source), function.location, {}, true);
+        if (!active_signature_) return;
+        (void)native::duplicate_tail_returns(function, phi_instruction,
+            [&](auto left, auto right) {
+                return same_physical_assignment(function, left, right);
+            },
+            [&](const auto& code, std::size_t index) {
+                return can_emit_tail_call(function, code[index], code[index + 1]);
+            });
         active_signature_.reset();
     }
 
-    void prepare_frames() {
+    void prepare_frame(machine::Function& function) {
         if (options_.unwind_tables || options_.asynchronous_unwind_tables ||
             options_.unwind_model != UnwindModel::None) return;
-        for (auto& function : module_.functions) {
-            // Dynamic SP effects are not yet part of the pinned fixed-frame
-            // program contract. Retain the verified MIR marks and late frame
-            // emitter, with a stable FP for every fixed home.
-            if (has_dynamic_stack(function) || frame_realignment(function) ||
-                hir_.function(function.source).naked) {
-                continue;
-            }
-            dynamic_stack_ = false;
-            index_layout(function);
-            index_spill_homes(function);
-            active_signature_ = classify_entity(
-                hir_.function(function.source), function.location, {}, true);
-            if (!active_signature_) continue;
-            prepare_parameter_homes(function);
-            prepare_argument_copies(function);
-            prepare_record_carrier(function);
-            if (!finalize_frame(function)) continue;
-            prepare_fixed_frame(function);
-            if (can_shrink_wrap(function)) {
-                function.frame.prologue_block = machine::place_prologue(
-                    function, machine::frame_blocks(function, phi_instruction));
-                if (options_.shrink_wrap_separate) wrap_components(function);
-            }
+        // Dynamic SP effects are not yet part of the pinned fixed-frame
+        // program contract. Retain the verified MIR marks and late frame
+        // emitter, with a stable FP for every fixed home.
+        if (has_dynamic_stack(function) || frame_realignment(function) ||
+            hir_.function(function.source).naked) {
+            return;
         }
-        active_signature_.reset();
+        dynamic_stack_ = false;
+        index_layout(function);
+        index_spill_homes(function);
+        active_signature_ = classify_entity(
+            hir_.function(function.source), function.location, {}, true);
+        if (!active_signature_) return;
+        prepare_parameter_homes(function);
+        prepare_argument_copies(function);
+        prepare_record_carrier(function);
+        if (!finalize_frame(function)) return;
+        prepare_fixed_frame(function);
+        if (can_shrink_wrap(function)) {
+            function.frame.prologue_block = machine::place_prologue(
+                function, machine::frame_blocks(function, phi_instruction));
+            if (options_.shrink_wrap_separate) wrap_components(function);
+        }
     }
 
-    mir::ManagedAssembly run() {
+    bool lower_frame(machine::Function& function) {
+        prepare_tail_returns(function);
+        prepare_frame(function);
+        partition_function(function);
+        if (!function.frame.program) return false;
+        materialize_frame(function);
+        active_signature_.reset();
+        return true;
+    }
+
+    // Block entry and exit sequences preserve the ABI work that still
+    // expands at those boundaries. Only saves after entry setup and a
+    // restore on a local return path take part in instruction motion.
+    void materialize_frame(machine::Function& function) {
+        using namespace machine;
+        const auto& program = *function.frame.program;
+        if (program.prologue.empty() && program.epilogue.empty()) return;
+        const auto head = function.frame.prologue_block.value_or(function.entry);
+        const auto framed = framed_blocks(function);
+        const auto* head_block = find_block(function, head);
+        const auto& entity = hir_.function(function.source);
+        const bool safe = !frame_motion_barrier(function);
+        const bool movable = options_.schedule_insns2 && pic_ == PicModel::None &&
+            (function.frame.prologue_block ||
+             (head_block->predecessors.empty() && !function.layout.empty() &&
+              function.layout.front() == head &&
+              !binds_variadic_state(entity))) && safe;
+        auto pinned = program.prologue.size();
+        if (movable) {
+            while (pinned != 0 && program.prologue[pinned - 1].may_store) --pinned;
+        }
+        std::array<unsigned, 2> returns{};
+        for (const auto& block : function.blocks) {
+            if (block.reachable && framed[block.id.value] &&
+                !block.instructions.empty() &&
+                block.instructions.back().kind == InstructionKind::Return)
+                ++returns[block.cold];
+        }
+        const bool can_schedule_reload = options_.schedule_insns2 && safe &&
+            !program.epilogue.empty() && program.epilogue.front().may_load &&
+            program.epilogue.front().frame_effect->base.id == 29 &&
+            program.epilogue.front().defs.front().id == 31;
+        const bool duplicate_short = short_epilogue(function);
+        if (can_schedule_reload) index_layout(function);
+        for (auto& block : function.blocks) {
+            if (!block.reachable) continue;
+            auto& code = block.instructions;
+            if (block.id == head) {
+                const auto first = std::find_if_not(code.begin(), code.end(), phi_instruction);
+                auto placed = code.insert(first, program.prologue.begin(),
+                                          program.prologue.end());
+                for (std::size_t index = 0; index < program.prologue.size(); ++index) {
+                    auto& effect = *placed++->frame_effect;
+                    if (index >= pinned) effect.region = FrameRegion::Prologue;
+                    else if (function.frame.prologue_block)
+                        effect.region = FrameRegion::PinnedPrologue;
+                    else effect.region = FrameRegion::Entry;
+                }
+            }
+            if (!framed[block.id.value] || code.empty() ||
+                code.back().kind != InstructionKind::Return) continue;
+            bool reload = false;
+            if (can_schedule_reload && code.size() >= 2 &&
+                (duplicate_short ||
+                 (returns[block.cold] == 1 && last_in_layout(function, block.id))) &&
+                !can_emit_tail_call(function, code[code.size() - 2], code.back())) {
+                const auto body = std::find_if_not(
+                    code.rbegin() + 1, code.rend(), [&](const auto& value) {
+                        return frame_schedule_silent(function, value);
+                    });
+                if (body != code.rend() && independent_of_ra_reload(function, *body)) {
+                    // A non-fallthrough predecessor may run a target
+                    // operation from the start of this block in its slot.
+                    const auto first = std::find_if_not(code.begin(), body.base() - 1,
+                        [&](const auto& value) {
+                            return phi_instruction(value) || frame_schedule_silent(function, value);
+                        });
+                    reload = body->kind != InstructionKind::Target || body->frame_effect ||
+                        first != body.base() - 1 ||
+                        std::ranges::all_of(block.predecessors, [&](auto id) {
+                            return find_block(function, id)->cold != block.cold ||
+                                layout_successor(function, id) == block.id;
+                        });
+                }
+            }
+            auto placed = code.insert(code.end() - 1, program.epilogue.begin(),
+                                      program.epilogue.end());
+            for (std::size_t index = 0; index < program.epilogue.size(); ++index) {
+                auto& effect = *placed++->frame_effect;
+                effect.region = index == 0 && reload ? FrameRegion::SchedulableRestore
+                                                     : FrameRegion::Epilogue;
+            }
+        }
+    }
+
+    mir::ManagedAssembly run(machine::Module& module) {
         mir::ManagedAssembly result;
-        if (format_ != ObjectFormat::Elf && !module_.functions.empty()) {
+        if (format_ != ObjectFormat::Elf && !module.functions.empty()) {
             diagnostics_.error(
-                module_.functions.front().location,
+                module.functions.front().location,
                 "native MIPS assembly currently requires an ELF target");
             return result;
         }
@@ -18690,7 +18984,7 @@ public:
             result.header += ".section .mdebug.eabi32\n.previous\n"
                              ".section .gcc_compiled_long32\n.previous\n";
         }
-        for (auto& function : module_.functions) {
+        for (auto& function : module.functions) {
             next_label_ = 0;
             const auto& entity = hir_.function(function.source);
             shared_literals_ = entity.section || !own_section(entity)
@@ -21925,57 +22219,24 @@ private:
     // of a transfer that leaves the function, the call-frame state after it.
     void emit_frame_instruction(const machine::Instruction& value,
                                 bool describe = true) {
-        emit_frame_program_instruction(value);
+        // A private register save leaves a just-written spill home alone.
+        const bool keep_home = prologue_save(value) && stored_home_ &&
+            stored_home_->mark == code_marks_;
+        print_frame_operation(value);
+        if (keep_home) stored_home_->mark = code_marks_;
         if (cfi_ && describe) {
             frame_cfi().transition(output_, cfi_state_,
                                    frame_cfi().after(cfi_state_, *value.frame_effect));
         }
     }
 
-    // Prints the frame program's prologue for its prologue block `id`.
-    // Under -fschedule-insns2 the register saves that end the program wait
-    // for the block's instructions, as GCC's second scheduling pass mixes
-    // a prologue into its block, so that they separate loads from their
-    // readers (emit_deferred_saves).
-    void emit_frame_prologue(const machine::Function& function,
-                             machine::BlockId id) {
-        const auto& code = function.frame.program->prologue;
-        auto kept = code.size();
-        if (defers_prologue_saves(function, id)) {
-            while (kept != 0 &&
-                   decode_opcode(code[kept - 1].opcode) == Opcode::FrameSave) {
-                --kept;
-            }
+    void emit_frame_entry(const machine::Block& block) {
+        const auto first = std::find_if_not(block.instructions.begin(),
+                                            block.instructions.end(), phi_instruction);
+        for (auto item = first;
+             item != block.instructions.end() && is_frame_entry(*item); ++item) {
+            emit_frame_instruction(*item);
         }
-        deferred_saves_.clear();
-        for (std::size_t index = 0; index < code.size(); ++index) {
-            if (index < kept) emit_frame_instruction(code[index]);
-            else deferred_saves_.push_back(&code[index]);
-        }
-        deferred_block_ = id;
-        loaded_register_.reset();
-    }
-
-    // Saves may run inside a block that runs once per frame from its first
-    // instruction: the entry without predecessors, whose program precedes
-    // its label, or a shrink-wrapped prologue block that no predecessor
-    // enters past its start. Code that reads $gp or instruction forms with
-    // effects beyond their operands keep the saves first.
-    bool defers_prologue_saves(const machine::Function& function,
-                               machine::BlockId id) const {
-        if (!options_.schedule_insns2 || pic_ != PicModel::None || gp_setup_ ||
-            gp_after_prologue_ || opaque_forms_ || !hazard_forms_.empty()) {
-            return false;
-        }
-        const auto* block = find_block(function, id);
-        if (!block) return false;
-        if (!function.frame.prologue_block) {
-            return id == function.entry && block->predecessors.empty() &&
-                !function.layout.empty() && function.layout.front() == id &&
-                !binds_variadic_state(hir_.function(function.source));
-        }
-        return !successor_delay_entries_.contains(id.value) &&
-            !lent_delays_.contains(id.value);
     }
 
     // The register that holds `value`, or its home register.
@@ -21996,95 +22257,12 @@ private:
         return left == right;
     }
 
-    // A deferred save stores a preserved register into its own slot, so a
-    // register that the store before it left holding a value's home still
-    // holds it (just_stored).
-    void emit_deferred_save(const machine::Instruction& save) {
-        const bool kept = stored_home_ && stored_home_->mark == code_marks_;
-        emit_frame_instruction(save);
-        if (kept) stored_home_->mark = code_marks_;
-    }
-
-    void flush_deferred_saves() {
-        for (const auto* save : std::exchange(deferred_saves_, {})) {
-            emit_deferred_save(*save);
-        }
-        loaded_register_.reset();
-    }
-
-    // Before `value`, an instruction of the prologue block, the deferred
-    // saves it needs: all of them before an instruction that transfers
-    // control, a return-address reload (`flush`), or an operation outside
-    // single-block effects; the save of each register that `value` writes or
-    // clobbers; and otherwise one save where `value` reads the register that
-    // the load emitted just before it loads.
-    void emit_deferred_saves(const machine::Function& function,
-                             const machine::Instruction& value, bool flush) {
-        const auto opcode = decode_opcode(value.opcode);
-        if (flush ||
-            (value.kind != machine::InstructionKind::Target &&
-             value.kind != machine::InstructionKind::Copy) ||
-            value.frame_effect || value.patch || opcode == Opcode::Machine ||
-            opcode == Opcode::Select || opcode == Opcode::Fselect ||
-            (value.has_side_effects && !trap_only(value) && !value.may_store)) {
-            flush_deferred_saves();
-            return;
-        }
-        const auto touches = [&](const std::vector<machine::Register>& list,
-                                 std::uint32_t reg) {
-            return std::any_of(list.begin(), list.end(), [&](machine::Register item) {
-                const auto id = storage_id(function, item);
-                return id && same_storage(*id, reg);
-            });
-        };
-        bool separated = false;
-        for (auto save = deferred_saves_.begin(); save != deferred_saves_.end();) {
-            const auto& transfers = (*save)->frame_effect->transfers;
-            if (std::any_of(transfers.begin(), transfers.end(), [&](const auto& transfer) {
-                    return touches(value.defs, transfer.reg.id) ||
-                        touches(value.clobbers, transfer.reg.id);
-                })) {
-                emit_deferred_save(**save);
-                save = deferred_saves_.erase(save);
-                separated = true;
-            } else {
-                ++save;
-            }
-        }
-        if (!separated && loaded_register_ && !deferred_saves_.empty() &&
-            touches(value.uses, *loaded_register_)) {
-            emit_deferred_save(*deferred_saves_.front());
-            deferred_saves_.erase(deferred_saves_.begin());
-        }
-        // What `value` leaves for the next instruction: the register it
-        // loads, nothing if it emits an instruction, the same if it emits
-        // none.
-        const bool silent =
-            (value.defs.size() == 1 && formed_value(function, value.defs.front())) ||
-            (value.kind == machine::InstructionKind::Target &&
-             (opcode == Opcode::LifetimeStart || opcode == Opcode::LifetimeEnd ||
-              opcode == Opcode::IntrinsicNoop)) ||
-            ((value.kind == machine::InstructionKind::Copy ||
-              opcode == Opcode::Reinterpret) &&
-             value.defs.size() == 1 && value.uses.size() == 1 &&
-             storage_id(function, value.defs.front()) &&
-             storage_id(function, value.defs.front()) ==
-                 storage_id(function, value.uses.front()));
-        if (silent) return;
-        loaded_register_.reset();
-        if (value.kind == machine::InstructionKind::Target && value.may_load &&
-            value.defs.size() == 1) {
-            loaded_register_ = storage_id(function, value.defs.front());
-        }
-    }
-
     // A frame-program function describes each block with the entry state
     // or, once its prologue has run, the body state.
     void cfi_enter_block(const machine::Function& function, machine::BlockId id) {
         if (!cfi_ || !function.frame.program) return;
-        // The entry block of a program printed at the function's start
-        // continues with the saves it has not run yet.
-        if (deferred_block_ == id && !deferred_saves_.empty()) return;
+        // Entry setup and the ordinary entry block share a CFA state.
+        if (!function.frame.prologue_block && id == function.entry) return;
         if (!framed_[id.value] || function.frame.prologue_block == id) {
             frame_cfi().transition(output_, cfi_state_, frame_cfi().entry());
             return;
@@ -22170,7 +22348,7 @@ private:
         for (const auto reg : overwritten) frame_cfi().undefined(output_, reg);
     }
 
-    void emit_frame_program_instruction(const machine::Instruction& value) {
+    void print_frame_operation(const machine::Instruction& value) {
         const auto& effect = *value.frame_effect;
         const auto base = reg_name(gpr_name({effect.base.id}));
         switch (decode_opcode(value.opcode)) {
@@ -22202,15 +22380,11 @@ private:
         }
     }
 
-    // Prints a frame program's epilogue up to a final stack release, which it
-    // returns to fill the delay slot of the leaving transfer.
-    const machine::Instruction* emit_prepared_epilogue(
-        const machine::Function& function,
-        const machine::Instruction* restored = nullptr) {
-        const auto& code = function.frame.program->epilogue;
+    const machine::Instruction* emit_block_epilogue(
+        std::span<const machine::Instruction> code) {
         const bool delayed = !code.empty() && code.back().opcode == Opcode::FrameAdjust;
-        for (std::size_t index = 0; index < code.size() - static_cast<unsigned>(delayed); ++index) {
-            if (&code[index] != restored) emit_frame_instruction(code[index]);
+        for (const auto& value : code.first(code.size() - delayed)) {
+            emit_frame_instruction(value);
         }
         return delayed ? &code.back() : nullptr;
     }
@@ -22405,6 +22579,7 @@ private:
         std::vector<const machine::Instruction*> sequence;
         std::vector<std::size_t> indices;
         std::optional<std::size_t> lent;
+        bool saves = false;
         for (std::size_t index = 0; index + 1 < block.instructions.size();
              ++index) {
             if (moved(index)) continue;
@@ -22413,10 +22588,20 @@ private:
             }
             sequence.push_back(&block.instructions[index]);
             indices.push_back(index);
+            saves = saves || movable_frame_save(block.instructions[index]);
+        }
+        auto frame_kept_from = sequence.size();
+        if (saves) {
+            if (const auto gap = branch_load_gap(subtarget_, function, block.instructions);
+                gap && gap->spare < 2) {
+                frame_kept_from = static_cast<std::size_t>(
+                    std::lower_bound(indices.begin(), indices.end(), gap->load + 1) -
+                    indices.begin());
+            }
         }
         const auto found = scan_delay_candidates(
             function, sequence, sequence.size(), block.instructions.back(),
-            block.id, lent);
+            block.id, lent, sequence.size(), frame_kept_from);
         if (!found) return std::nullopt;
         return std::pair{indices[found->first], found->second};
     }
@@ -25012,27 +25197,6 @@ private:
         return true;
     }
 
-    bool needs_shared_epilogue(const machine::Function& function) {
-        for (const auto& block : function.blocks) {
-            if (!framed_[block.id.value]) continue;
-            for (std::size_t index = 0;
-                 index < block.instructions.size(); ++index) {
-                const auto& instruction = block.instructions[index];
-                if (instruction.kind != machine::InstructionKind::Return) {
-                    continue;
-                }
-                if (index != 0 &&
-                    can_emit_tail_call(function,
-                                       block.instructions[index - 1],
-                                       instruction)) {
-                    continue;
-                }
-                return true;
-            }
-        }
-        return false;
-    }
-
     // Whether argument `index` of `call` is a record that the call reads
     // from memory, whose address is its operand.
     static bool memory_argument(const machine::Instruction& call, std::size_t index) {
@@ -25264,7 +25428,8 @@ private:
     void emit_call(const machine::Function& function,
                    const machine::Instruction& call, bool tail = false,
                    const machine::Instruction* spare = nullptr,
-                   const std::unordered_set<std::uint32_t>& kept_in_home = {}) {
+                   const std::unordered_set<std::uint32_t>& kept_in_home = {},
+                   std::span<const machine::Instruction> epilogue = {}) {
         auto signature = classify_call(call);
         if (!signature) return;
         const auto& arguments = signature->layout.call.arguments;
@@ -25588,7 +25753,7 @@ private:
             const machine::Instruction* frame_delay = nullptr;
             if (locations_) debug_->variable_locations(output_, {});
             if (!direct_return()) {
-                if (function.frame.program) frame_delay = emit_prepared_epilogue(function);
+                if (function.frame.program) frame_delay = emit_block_epilogue(epilogue);
                 else emit_late_frame_restores(function);
             }
             // With far calls the callee may lie outside the 256 MB
@@ -26210,8 +26375,9 @@ private:
         const machine::Function& function, const machine::Block& block,
         std::size_t call_index) {
         const auto& call = block.instructions[call_index];
-        const bool tail = call_index + 1 < block.instructions.size() &&
-            can_emit_tail_call(function, call, block.instructions[call_index + 1]);
+        const auto result = after_call(block, call_index);
+        const bool tail = result < block.instructions.size() &&
+            can_emit_tail_call(function, call, block.instructions[result]);
         if (!options_.schedule_insns2 || (call.must_tail && !tail) ||
             call.kind != machine::InstructionKind::Call ||
             (tail && (frame_size_ != 0 || got_call(call) || far_calls()))) {
@@ -26284,30 +26450,22 @@ private:
         return direct_return() || !fallthrough_epilogue;
     }
 
-    // A return-address reload can precede the last independent body
-    // instruction. Its private save slot cannot alias source accesses,
-    // and the fixed frame still addresses it until the return releases it.
-    const machine::Instruction* return_address_restore(
-        const machine::Function& function, const machine::Block& block) const {
-        if (!options_.schedule_insns2 || direct_return() || opaque_forms_ ||
-            !function.frame.program || block.instructions.empty() ||
-            block.instructions.back().kind != machine::InstructionKind::Return ||
-            (!last_in_layout(function, block.id) &&
-             !duplicate_epilogue(function, block.id)) ||
-            (!duplicate_epilogue(function, block.id) && epilogue_reached_)) {
-            return nullptr;
-        }
-        const auto& code = function.frame.program->epilogue;
-        if (code.empty()) return nullptr;
-        const auto& first = code.front();
-        const auto& effect = *first.frame_effect;
-        return effect.operation == machine::FrameOperation::Restore &&
-                effect.base.id == 29 && effect.transfers.size() == 1 &&
-                effect.transfers.front().reg.id == 31
-            ? &first : nullptr;
+    bool frame_motion_barrier(const machine::Function& function) const {
+        return std::ranges::any_of(function.blocks, [&](const auto& block) {
+            return std::ranges::any_of(block.instructions, [&](const auto& value) {
+                if (decode_opcode(value.opcode) != Opcode::Machine) return false;
+                const auto& form = machine_form(value);
+                const auto physical = [](std::string_view name) {
+                    return physical_register_id(name).has_value();
+                };
+                return !form.hazard_uses.empty() || !form.hazard_writes.empty() ||
+                    std::ranges::any_of(form.implicit_reads, physical) ||
+                    std::ranges::any_of(form.implicit_writes, physical);
+            });
+        });
     }
 
-    bool may_follow_return_address_restore(
+    bool independent_of_ra_reload(
         const machine::Function& function,
         const machine::Instruction& value) const {
         if (value.frame_effect) {
@@ -26319,10 +26477,14 @@ private:
                                  return transfer.reg.id == 29 || transfer.reg.id == 31;
                              });
         }
-        if (value.may_load || value.patch ||
+        if (value.patch ||
             (value.has_side_effects && !slot_store(function, value)) ||
             (!single_delay_slot_instruction(function, value) &&
-             !slot_store(function, value))) {
+             !slot_store(function, value) &&
+             !(value.may_load && load_latency(subtarget_, value) != 0 &&
+               value.defs.size() == 1 &&
+               (assigned_gpr(function, value.defs.front()) ||
+                assigned_fpr(function, value.defs.front()))))) {
             return false;
         }
         const auto touches_ra = [&](machine::Register reg) {
@@ -26343,12 +26505,14 @@ private:
     // pairs, including the return itself. Late frames keep their one exit.
     bool duplicate_epilogue(const machine::Function& function,
                             machine::BlockId block) const {
+        return frame_size_ != 0 && framed_[block.value] &&
+            !last_in_layout(function, block) && short_epilogue(function);
+    }
+
+    bool short_epilogue(const machine::Function& function) const {
         if (!options_.reorder_blocks ||
             options_.optimize_for != OptimizationGoal::Speed ||
-            frame_size_ == 0 || !framed_[block.value] ||
-            last_in_layout(function, block) || !function.frame.program) {
-            return false;
-        }
+            !function.frame.program) return false;
         const auto& code = function.frame.program->epilogue;
         unsigned words = 2;
         for (const auto& value : code) {
@@ -27002,9 +27166,13 @@ private:
                              const machine::Instruction& candidate,
                              const machine::Instruction& terminator,
                              machine::BlockId predecessor) const {
+        const bool frame_save = movable_frame_save(candidate) &&
+            (terminator.kind == machine::InstructionKind::Branch ||
+             terminator.kind == machine::InstructionKind::ConditionalBranch);
         if (!single_delay_slot_instruction(function, candidate) &&
             (!slot_store(function, candidate) ||
-             trapping_branch(terminator))) {
+             trapping_branch(terminator)) &&
+            (!frame_save || trapping_branch(terminator))) {
             return false;
         }
         // A return's result is already in place; `jr $ra` and a branch to
@@ -27148,7 +27316,7 @@ private:
 
     std::optional<DelayPlan> delay_slot_plan(
         const machine::Function& function,
-        const machine::Block& block) const {
+        const machine::Block& block, bool allow_saves = false) const {
         if (!options_.schedule_insns2 || block.instructions.empty() ||
             unfilled_slots_.contains(block.id.value)) {
             return std::nullopt;
@@ -27170,8 +27338,11 @@ private:
             return std::nullopt;
         }
         std::vector<const machine::Instruction*> sequence;
-        for (std::size_t index = 0; index < terminator_index; ++index) {
+        const auto body_end = terminator_index - block_epilogue(block).size();
+        bool saves = false;
+        for (std::size_t index = 0; index < body_end; ++index) {
             sequence.push_back(&block.instructions[index]);
+            saves = saves || movable_frame_save(block.instructions[index]);
         }
         // The compare slot, which only its block fills, takes the last
         // instruction that may move first. At a speed goal, a branch that
@@ -27179,22 +27350,28 @@ private:
         // the load's latency needs (branch_load_gap).
         std::optional<std::size_t> reserved;
         auto kept_from = sequence.size();
-        if (compare_slot_branch(function, terminator)) {
+        const bool has_compare_slot = compare_slot_branch(function, terminator);
+        const bool speed_gap = !has_compare_slot &&
+            options_.optimize_for == OptimizationGoal::Speed;
+        const auto gap = saves || speed_gap
+            ? branch_load_gap(subtarget_, function, block.instructions)
+            : std::nullopt;
+        // A slot cannot take a save that covers the load feeding the
+        // branch's condition or its fused compare.
+        const auto frame_kept_from = gap && saves && gap->spare < (has_compare_slot ? 2 : 1)
+            ? gap->load + 1 : sequence.size();
+        if (has_compare_slot) {
             if (const auto compare = scan_delay_candidates(
                     function, sequence, sequence.size(), terminator,
-                    block.id)) {
+                    block.id, {}, sequence.size(), frame_kept_from)) {
                 reserved = compare->first;
             }
-        } else if (options_.optimize_for == OptimizationGoal::Speed) {
-            if (const auto gap = branch_load_gap(subtarget_, function,
-                                                 block.instructions);
-                gap && gap->spare < 1) {
-                kept_from = gap->load + 1;
-            }
+        } else if (speed_gap && gap && gap->spare < 1) {
+            kept_from = gap->load + 1;
         }
         auto found = scan_delay_candidates(
             function, sequence, sequence.size(), terminator, block.id,
-            reserved, kept_from);
+            reserved, kept_from, frame_kept_from, allow_saves);
         if (!found) return std::nullopt;
         // A branch gives a load issued before it time to reach its
         // successor. Compare the load waits with each possible filler, so
@@ -27271,7 +27448,7 @@ private:
                 auto limit = found->first;
                 while (auto other = scan_delay_candidates(
                            function, sequence, limit, terminator, block.id,
-                           reserved, kept_from)) {
+                           reserved, kept_from, frame_kept_from, allow_saves)) {
                     const auto waits = load_waits(other->first);
                     if (waits != kept &&
                         std::equal(waits.begin(), waits.end(), kept.begin(),
@@ -27297,7 +27474,9 @@ private:
         std::size_t limit, const machine::Instruction& terminator,
         machine::BlockId block,
         std::optional<std::size_t> reserved = std::nullopt,
-        std::size_t kept_from = std::numeric_limits<std::size_t>::max()) const {
+        std::size_t kept_from = std::numeric_limits<std::size_t>::max(),
+        std::size_t frame_kept_from = std::numeric_limits<std::size_t>::max(),
+        bool allow_saves = false) const {
         // Instructions the scan cannot move a candidate across. Loads pass
         // loads.
         const auto barrier = [](const machine::Instruction& value) {
@@ -27365,13 +27544,16 @@ private:
             // slot unless the branch's own comparison may trap; nothing
             // earlier passes it. A store passes no memory access.
             const bool trapping = trap_only(candidate);
-            const bool store = slot_store(function, candidate);
+            const bool frame_save = movable_frame_save(candidate);
+            if (prologue_save(candidate) && !(frame_save && allow_saves)) continue;
+            const bool store = frame_save || slot_store(function, candidate);
             if ((barrier(candidate) && !trapping && !store) ||
                 (trapping && trapping_branch(terminator))) {
                 break;
             }
             // A load keeps its order with a comparison that may trap.
             if (candidate_index == reserved || candidate_index >= kept_from ||
+                (frame_save && candidate_index >= frame_kept_from) ||
                 !can_fill_delay_slot(function, candidate, terminator,
                                      block) ||
                 (candidate.may_load && trapping_branch(terminator))) {
@@ -27411,7 +27593,8 @@ private:
                                              crossed.uses.front())) {
                     continue;
                 }
-                legal = !barrier(crossed) && !(store && crossed.may_load) &&
+                legal = (!barrier(crossed) || prologue_save(crossed)) &&
+                    !(store && crossed.may_load) &&
                     std::none_of(candidate.defs.begin(), candidate.defs.end(),
                                  [&](machine::Register definition) {
                                      return conflicts(definition,
@@ -27422,6 +27605,15 @@ private:
                                  }) &&
                     std::none_of(candidate.uses.begin(), candidate.uses.end(),
                                  [&](machine::Register use) {
+                                     if (frame_save && use.id >= fpr_physical_base) {
+                                         const auto writes = [&](const auto& regs) {
+                                             return std::ranges::any_of(regs, [&](auto reg) {
+                                                 const auto id = physical(reg);
+                                                 return id && same_storage(use.id, *id);
+                                             });
+                                         };
+                                         return writes(crossed.defs) || writes(crossed.clobbers);
+                                     }
                                      return conflicts(use, crossed.defs) ||
                                          conflicts(use, crossed.clobbers);
                                  });
@@ -28223,6 +28415,7 @@ private:
     // Instructions that emit no code, including copies allocation coalesced.
     bool no_output_prefix(const machine::Function& function,
                           const machine::Instruction& value) const {
+        if (in_frame_region(value, machine::FrameRegion::Entry)) return true;
         const auto opcode = decode_opcode(value.opcode);
         if (value.kind == machine::InstructionKind::Target &&
             (opcode == Opcode::Phi || opcode == Opcode::LifetimeStart ||
@@ -28804,11 +28997,11 @@ private:
                           machine::BlockId predecessor,
                           const machine::Instruction* delay = nullptr,
                           std::string_view resume_after_compare = {},
-                         const machine::Instruction* restored = nullptr);
+                          std::span<const machine::Instruction> epilogue = {},
+                          bool restored = false);
     void emit_function(machine::Function& function);
     void describe_homes(const machine::Function& function);
 
-    machine::Module& module_;
     const hir::Module& hir_;
     const Subtarget& subtarget_;
     const CompilerOptions& options_;
@@ -28829,12 +29022,6 @@ private:
     native::CfiState cfi_body_;
     // Whether .cfi_undefined has described the loss of the incoming $ra.
     bool return_address_lost_{};
-    // The frame program's register saves that its prologue block still
-    // runs among its instructions (emit_frame_prologue), that block, and
-    // the register that the last instruction emitted there loads.
-    std::vector<const machine::Instruction*> deferred_saves_;
-    std::optional<machine::BlockId> deferred_block_;
-    std::optional<std::uint32_t> loaded_register_;
     // The .cfi directives of a late frame's prologue, which also start the
     // FDE of a cold part.
     std::string late_prologue_cfi_;
@@ -30289,7 +30476,6 @@ void AssemblyEmitter::emit_phi_edge_copies(
 
 void AssemblyEmitter::emit_target(const machine::Function& function,
                                   const machine::Instruction& value) {
-    // A separately wrapped register's save or restore.
     if (value.frame_effect) {
         emit_frame_instruction(value);
         return;
@@ -31516,7 +31702,8 @@ void AssemblyEmitter::emit_terminator(
     machine::BlockId predecessor,
     const machine::Instruction* delay,
     std::string_view resume_after_compare,
-    const machine::Instruction* restored) {
+    std::span<const machine::Instruction> epilogue,
+    bool restored) {
     const bool planned_delay = delay != nullptr;
     // A HI/LO writer within two instructions of MFHI/MFLO would need a NOP
     // in front of it; it runs before the branch instead.
@@ -31532,7 +31719,7 @@ void AssemblyEmitter::emit_terminator(
     if (value.kind == machine::InstructionKind::Return) {
         if (restored || duplicate_epilogue(function, predecessor)) {
             place_return(function, value, true);
-            const auto* release = emit_prepared_epilogue(function, restored);
+            const auto* release = emit_block_epilogue(epilogue);
             instruction("jr", "$ra");
             if (release) emit_frame_instruction(*release, false);
             else instruction("nop");
@@ -32123,9 +32310,6 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
     short_loop_branch_.reset();
     pending_hazards_.clear();
     call_return_countdown_ = 0;
-    deferred_saves_.clear();
-    deferred_block_.reset();
-    loaded_register_.reset();
     index_layout(function);
     index_spill_homes(function);
     split_conditional_moves(function);
@@ -32234,8 +32418,6 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
     stored_homes_ = stored_homes(function);
     stack_usage_ = {frame_size_, has_dynamic_stack(function)};
     function_location_ = function.location;
-    const bool shared_epilogue =
-        frame_size_ != 0 && needs_shared_epilogue(function);
     frame_pointer_active_ = function.frame.has_frame_pointer;
     if (!safe_assembly_text(function.symbol) ||
         (entity.section && !safe_assembly_text(*entity.section))) {
@@ -32353,7 +32535,7 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
     if (gp_setup_ && !gp_after_prologue_) emit_gp_setup(function);
     if (function.frame.program) {
         if (!function.frame.prologue_block) {
-            emit_frame_prologue(function, function.entry);
+            emit_frame_entry(*find_block(function, function.entry));
             emit_gp_frame_entry(function);
         }
     } else if (frame_size_ != 0) {
@@ -32485,6 +32667,7 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
     }
     // Each part ends with its own copy of the shared epilogue, if its
     // returns reach one.
+    std::span<const machine::Instruction> shared_epilogue;
     const auto emit_shared_epilogue = [&] {
         frame_active_ = true;
         // The epilogue keeps what the return leaves in registers it does
@@ -32497,13 +32680,13 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
                                     [&](machine::PhysicalRegisterId saved) { return saved.value == reg; });
             }));
         }
-        if (!shared_epilogue || !epilogue_reached_) return;
+        if (!epilogue_reached_) return;
         code_label(epilogue_label_);
         pending_location_ = epilogue_location_;
         pending_site_ = epilogue_site_;
         if (function.frame.program) {
             if (cfi) frame_cfi().transition(output_, cfi_state_, cfi_body_);
-            const auto* delay = emit_prepared_epilogue(function);
+            const auto* delay = emit_block_epilogue(shared_epilogue);
             instruction("jr", "$ra");
             if (delay) emit_frame_instruction(*delay, false);
             else instruction("nop");
@@ -32578,19 +32761,35 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
         frame_active_ = framed_[found->id.value];
         cfi_enter_block(function, found->id);
         if (function.frame.prologue_block == found->id) {
-            if (!found->instructions.empty()) {
-                pending_location_ = found->instructions.front().location;
-                pending_site_ = found->instructions.front().inline_site;
+            const auto first = std::find_if_not(found->instructions.begin(),
+                found->instructions.end(), [](const auto& value) {
+                    return is_frame_entry(value) || prologue_save(value);
+                });
+            if (first != found->instructions.end()) {
+                pending_location_ = first->location;
+                pending_site_ = first->inline_site;
             }
-            emit_frame_prologue(function, found->id);
+            emit_frame_entry(*found);
             emit_gp_frame_entry(function);
         }
-        const auto delay_plan = delay_slot_plan(function, *found);
+        const auto epilogue = block_epilogue(*found);
+        const bool restored = !epilogue.empty() &&
+            std::ranges::any_of(found->instructions, [](const auto& value) {
+                return in_frame_region(value, machine::FrameRegion::BodyRestore);
+            });
+        auto delay_plan = delay_slot_plan(function, *found);
         const auto given = given_delay_instruction(found->id);
         const auto taken = cross_block_delays_.find(found->id.value);
         const auto fallthrough_delay =
             fallthrough_delays_.find(found->id.value);
         // The operation the branch laid out before this block runs.
+        if (!delay_plan && taken == cross_block_delays_.end() &&
+            fallthrough_delay == fallthrough_delays_.end() &&
+            std::ranges::none_of(found->successors, [&](auto target) {
+                return edge_delay_entries_.contains(edge_key(found->id, target));
+            })) {
+            delay_plan = delay_slot_plan(function, *found, true);
+        }
         const auto lent_delay = lent_delays_.find(found->id.value);
         const auto lent = lent_delay != lent_delays_.end()
             ? std::optional<std::size_t>{lent_delay->second}
@@ -32620,34 +32819,6 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
             call_slots.emplace(index, *candidate);
             call_slot_sources.insert(*candidate);
         }
-        const machine::Instruction* restored = nullptr;
-        std::optional<std::size_t> restore_before;
-        if (found->instructions.size() >= 2 && !delay_plan && !given && !lent) {
-            if (const auto* restore = return_address_restore(function, *found)) {
-                for (auto candidate = found->instructions.size() - 1;
-                     candidate-- > 0;) {
-                    const auto& value = found->instructions[candidate];
-                    const auto opcode = decode_opcode(value.opcode);
-                    if (value.kind == machine::InstructionKind::Target &&
-                        (opcode == Opcode::LifetimeStart ||
-                         opcode == Opcode::LifetimeEnd ||
-                         opcode == Opcode::IntrinsicNoop)) {
-                        continue;
-                    }
-                    // A predecessor may run an earlier operation and
-                    // resume inside the block, before this suffix.
-                    const bool reaches_restore =
-                        successor_entry == successor_delay_entries_.end() ||
-                        successor_entry->second.instruction < candidate;
-                    if (reaches_restore && !call_slot_sources.contains(candidate) &&
-                        may_follow_return_address_restore(function, value)) {
-                        restored = restore;
-                        restore_before = candidate;
-                    }
-                    break;
-                }
-            }
-        }
         machine::Instruction moved_delay;
         early_compare_truth_.reset();
         const auto compare_slot = compare_slot_plan(
@@ -32658,6 +32829,9 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
             });
         for (std::size_t index = 0;
              index < found->instructions.size(); ++index) {
+            const auto& value = found->instructions[index];
+            if (is_frame_entry(value) ||
+                in_frame_region(value, machine::FrameRegion::Epilogue)) continue;
             std::erase_if(deferred_locations_, [&](const DeferredLocations& deferred) {
                 return deferred.block == found->id.value && deferred.consumer < index;
             });
@@ -32693,13 +32867,8 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
                 }
                 continue;
             }
-            const auto& value = found->instructions[index];
             pending_location_ = value.location;
             pending_site_ = value.inline_site;
-            if (deferred_block_ == found->id && !deferred_saves_.empty()) {
-                emit_deferred_saves(function, value, restore_before == index);
-            }
-            if (restore_before == index) emit_frame_instruction(*restored);
             emitting_index_ = index;
             if (locations_) {
                 auto state = locations_->before(found->id, index);
@@ -32721,6 +32890,9 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
                 !direct_return()) {
                 epilogue_location_ = value.location;
                 epilogue_site_ = value.inline_site;
+                if (!restored && !duplicate_epilogue(function, found->id)) {
+                    shared_epilogue = epilogue;
+                }
             }
             if (value.kind == machine::InstructionKind::Target) {
                 const auto successor_delay =
@@ -32769,13 +32941,14 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
                     place_label(successor_delay->second.resume_label);
                 }
             } else if (value.kind == machine::InstructionKind::Call) {
-                if (index + 1 < found->instructions.size() &&
+                const auto result = after_call(*found, index);
+                if (result < found->instructions.size() &&
                     can_emit_tail_call(function, value,
-                                       found->instructions[index + 1])) {
+                                       found->instructions[result])) {
                     const auto slot = call_slots.find(index);
                     emit_call(function, value, true, slot == call_slots.end()
-                        ? nullptr : &found->instructions[slot->second]);
-                    ++index;
+                        ? nullptr : &found->instructions[slot->second], {}, epilogue);
+                    index = result;
                 } else if (value.must_tail) {
                     diagnostics_.error(
                         value.location,
@@ -32838,11 +33011,9 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
                         successor_delay->second.resume_label;
                 }
                 emit_terminator(function, value, found->id, delay,
-                                resume_after_compare, restored);
+                                resume_after_compare, epilogue, restored);
             }
         }
-        // A prologue block that falls through runs its remaining saves.
-        if (deferred_block_ == found->id) flush_deferred_saves();
         std::erase_if(deferred_locations_, [&](const DeferredLocations& deferred) {
             return deferred.block == found->id.value;
         });
@@ -33877,14 +34048,11 @@ machine::Module lower_managed_machine(
     const mir::ManagedModule& managed, const hir::Module& hir_module,
     const Subtarget& subtarget, const CompilerOptions& options,
     Diagnostics& diagnostics) {
-    auto result = MachineLowerer(managed, hir_module, subtarget, options, diagnostics).run();
-    if (diagnostics.errors() == 0) {
-        AssemblyEmitter emitter(result, hir_module, subtarget, options, diagnostics);
-        emitter.prepare_tail_returns();
-        emitter.prepare_frames();
-        emitter.partition_functions();
-    }
-    return result;
+    AssemblyEmitter frame_lowering(hir_module, subtarget, options, diagnostics);
+    return MachineLowerer(managed, hir_module, subtarget, options, diagnostics,
+        [&](machine::Function& function) {
+            return frame_lowering.lower_frame(function);
+        }).run();
 }
 
 mir::ManagedAssembly emit_managed_machine_assembly(
@@ -33893,8 +34061,8 @@ mir::ManagedAssembly emit_managed_machine_assembly(
     const CompilerOptions& options, Diagnostics& diagnostics,
     native::DebugInfo* debug) {
     (void)managed;
-    return AssemblyEmitter(module, hir_module, subtarget, options,
-                           diagnostics, debug).run();
+    return AssemblyEmitter(hir_module, subtarget, options,
+                           diagnostics, debug).run(module);
 }
 
 PicModel pic_model(const Subtarget& subtarget, const CompilerOptions& options) {

@@ -11808,6 +11808,29 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/backend/native/debug_info_mips.cmake")
     set_tests_properties(cross_debug_info_mips PROPERTIES
         LABELS "check.compile;arch.mips;backend.native;feature.debug;feature.object;feature.frame;feature.enum;endian.big;endian.little")
+    add_test(NAME cross_mips_frame_cfi_schedule
+        COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_SOURCE_DIR}/test/target/mips/frame_cfi_schedule.py"
+                $<TARGET_FILE:cross_cc>
+                "${CMAKE_SOURCE_DIR}/test/target/mips/frame_cfi_schedule.x"
+                "${CMAKE_CURRENT_BINARY_DIR}/mips-frame-cfi-schedule")
+    set_tests_properties(cross_mips_frame_cfi_schedule PROPERTIES
+        LABELS "check.codegen;arch.mips;backend.native;feature.debug;feature.frame;isa.vr4300;isa.r3000;profile.o32;endian.big;opt.O2")
+    foreach(frame_cpu vr4300 r3000)
+        set(name cross_mips_frame_cfi_schedule_${frame_cpu}_runtime)
+        add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/frame_cfi_schedule.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${name}
+                -DMIPS_CPUS=${frame_cpu} -DMIPS_ENDIANS=b
+                -DMIPS_SINGLE_CASE=ON -DQEMU_CPU=R4000 -DEXPECTED=P
+                "-DCC_FLAGS=-O2;-fno-shrink-wrap;-fno-eval-calls"
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(${name} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.frame;isa.${frame_cpu};profile.o32;endian.big;opt.O2"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
     add_test(NAME cross_debug_info_noreturn
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}

@@ -810,7 +810,8 @@ std::string invalid_components(const Function& function) {
     };
     for (const auto& block : function.blocks) {
         for (const auto& instruction : block.instructions) {
-            if (!instruction.frame_effect) continue;
+            if (!instruction.frame_effect ||
+                instruction.frame_effect->region != FrameRegion::Component) continue;
             if (!component_of(instruction)) {
                 return "frame instructions inside blocks must save or restore one "
                        "separately wrapped register";
