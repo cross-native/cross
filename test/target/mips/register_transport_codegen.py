@@ -37,6 +37,33 @@ def selection(path, name, *flags):
     return result.stderr.split('function ' + name + '\n', 1)[1].split('\nfunction ', 1)[0]
 
 
+# A forwarded hidden result passes the captured pointer and returns it in v0.
+forwarded = selection(source, 'x_forward_hidden')
+assert 'copy uses($a0:i32)' in forwarded, forwarded
+assert re.search(r'call @c_hidden, .*uses\(\$a0:i32, \$a1:i32\)', forwarded), forwarded
+assert 'return $v0:i32' in forwarded, forwarded
+
+
+# Vector carriers do not turn lane addition into a scalar GPR add.
+lane_add = output / 'lane_add.x'
+lane_add.write_text('typedef u32 v2u [[vector_size(8)]];\n'
+                    '[[abi("mips_ref_callee")]] global v2u add(v2u a, v2u b) { return a + b; }\n')
+result = subprocess.run([cc, '-S', '-O2', '-mprofile=vr4300-o32',
+                         '--model=' + str(pathlib.Path(model).with_name('record_transport.y')),
+                         lane_add, '-o', '-'], capture_output=True, text=True)
+assert result.returncode and 'vector operations' in result.stderr, result.stderr
+
+
+fixtures = pathlib.Path(source).parent
+variadic = selection(fixtures / 'register_transport_gcc.x', 'x_varargs')
+for index in range(4):
+    assert f'mips.incoming.store $a{index}:i32, {4 * index}:u32' in variadic, variadic
+assert 'mips.incoming.address' in variadic, variadic
+shadow = selection(fixtures / 'variadic_shadow.x', 'test_entry', '--model=' + str(fixtures / 'variadic_count.xm'))
+inputs = re.search(r'call @observe_shadow, .*?uses\(([^)]*)\)', shadow).group(1)
+assert set(inputs.split(', ')) == {f'${reg}:i32' for reg in ['f12', 'a0', 'a1', 't3', 'v1']}, shadow
+
+
 # This model carries the double in successive GPRs starting at a1.
 received = selection(model_source, 'word_parameter', '--model=' + model)
 for reg in ['a0', 'a1', 'a2']:

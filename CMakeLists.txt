@@ -3121,7 +3121,7 @@ if(BUILD_TESTING)
         set(name cross_mips_register_transport_${level})
         add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
             -DCC=$<TARGET_FILE:cross_cc>
-            -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/register_transport.x
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/register_transport_gcc.x
             -DSTARTUP=${CMAKE_SOURCE_DIR}/test/target/mips/register_transport_start.s
             -DGCC_SOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/register_transport.c
             -DGCC_FLAGS=-G0 -DEXPECTED=P "-DCC_FLAGS=-${level}"
@@ -3130,6 +3130,39 @@ if(BUILD_TESTING)
         set_tests_properties(${name} PROPERTIES
             LABELS "check.runtime;arch.mips;backend.native;feature.abi;feature.records;feature.floating;profile.o32;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${level}"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        set(name cross_mips_register_transport_mips32r2_${level})
+        add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/register_transport_gcc.x
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/target/mips/register_transport_start.s
+            -DGCC_SOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/register_transport.c
+            -DMIPS_CPUS=mips32r2 -DQEMU_CPU=MIPS64R2-generic
+            -DGCC_FLAGS=-G0 -DEXPECTED=P "-DCC_FLAGS=-${level}"
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-register-transport-mips32r2-${level}
+            -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(${name} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.abi;feature.records;feature.floating;profile.o32;isa.mips32r2;endian.big;endian.little;opt.${level}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        # An independently assembled callee observes the primary, shadow and count registers.
+        foreach(cpu_set classic mips32r2)
+            set(shadow_cpu_flags)
+            if(cpu_set STREQUAL mips32r2)
+                set(shadow_cpu_flags -DMIPS_CPUS=mips32r2 -DQEMU_CPU=MIPS64R2-generic)
+            endif()
+            set(name cross_mips_variadic_shadow_${cpu_set}_${level})
+            add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/variadic_shadow.x
+                -DGCC_SOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/variadic_shadow.s
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/target/mips/register_transport_start.s
+                -DGCC_FLAGS=-G0 -DEXPECTED=P ${shadow_cpu_flags}
+                "-DCC_FLAGS=-${level};--model=${CMAKE_SOURCE_DIR}/test/target/mips/variadic_count.xm"
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-variadic-shadow-${cpu_set}-${level}
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+            set_tests_properties(${name} PROPERTIES
+                LABELS "check.runtime;arch.mips;backend.native;feature.abi;feature.variadic;profile.custom;endian.big;endian.little;opt.${level}"
+                SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        endforeach()
         set(name cross_mips_register_transport_model_${level})
         add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
             -DCC=$<TARGET_FILE:cross_cc>
@@ -3172,7 +3205,7 @@ if(BUILD_TESTING)
             set(name cross_mips_register_transport_n64_${endian}_${level})
             add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>
-                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/register_transport.x
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/register_transport_gcc.x
                 -DSTARTUP=${CMAKE_SOURCE_DIR}/test/target/mips/register_transport_start.s
                 -DGCC_SOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/register_transport.c
                 -DGCC_FLAGS=-G0 -DN64_ENDIAN=${endian} "-DEXTRA_FLAGS=-${level}"

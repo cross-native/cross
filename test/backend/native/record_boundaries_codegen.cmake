@@ -61,17 +61,16 @@ foreach(profile vr4300-o32 n64)
     # Twelve words to the stack and four to a0-a3, besides $ra.
     expect_count(pass_pointer "lw[\t ]" 17)
     expect_count(pass_pointer "sw[\t ]" 13)
-    # Sixteen words, besides the hidden pointer's home.
-    expect_count(return_pointer "lw[\t ]" 17)
-    expect_count(return_pointer "sw[\t ]" 17)
-    expect_count(return_literal "lw[\t ]" 2)
+    # Sixteen words copy directly between the argument and result objects.
+    expect_count(return_pointer "lw[\t ]" 16)
+    expect_count(return_pointer "sw[\t ]" 16)
+    expect_count(return_literal "lw[\t ]" 0)
     expect_count(into_local "(lw|ld)[\t ]" 3)
     expect_count(into_local "(sw|sd)[\t ]" 1)
     expect_count(returned_huge "sltu[\t ]" 1)
     expect_count(returned_huge "lw[\t ]" 8)
     expect_count(returned_huge "sw[\t ]" 8)
-    # The hidden pointer, at the start and for the return.
-    expect_count(named "lw[\t ]" 2)
+    expect_count(named "lw[\t ]" 0)
     expect_count(literal_reads "lw[\t ]" 1)
     expect_count(literal_reads "addiu[\t ]+[$]sp" 0)
 endforeach()
@@ -81,6 +80,11 @@ endforeach()
 compile(x64 -mprofile=mips64-n64)
 expect_count(pass_pointer "(lw|sw|ld|sd)[\t ]" 0)
 expect_count(pass_pointer "(ldl|ldr)[\t ]" 16)
+
+# Release 6 supports ordinary unaligned integer loads.
+compile(mips64r6 -target mips64-unknown-elf -mabi=n64 -march=mips64r6)
+expect_count(pass_pointer "ld[\t ]" 8)
+expect_count(pass_pointer "(lw|sw|sd|dsll32|dsrl32)[\t ]" 0)
 
 compile(x86_64 -target x86_64-unknown-linux-gnu)
 expect_count(pass_pointer "movdqu[\t ]" 8)

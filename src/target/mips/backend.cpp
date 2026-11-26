@@ -144,11 +144,14 @@ bool unsupported_interface_type(const hir::Module& module, hir::TypeId id) {
         return !type.record || !module.record(*type.record).complete ||
                module.record(*type.record).size > 8191U;
     }
+    if (type.kind == hir::Type::Kind::Vector) {
+        return type.scalable || !type.element || !type.lanes ||
+               type_bits(module, *type.element) > 8191U * 8U / type.lanes;
+    }
     const bool integer128 = type.kind == hir::Type::Kind::Builtin &&
                             (type.builtin == BuiltinType::I128 ||
                              type.builtin == BuiltinType::U128);
     return type.kind == hir::Type::Kind::Array ||
-           type.kind == hir::Type::Kind::Vector ||
            (type_bits(module, id) > 64 && !integer128);
 }
 
@@ -318,7 +321,7 @@ public:
                 diagnostics.error(
                     function.location,
                     "MIPS native function results require integers through 128 "
-                    "bits, other scalars through 64 bits, or complete records "
+                    "bits, other scalars through 64 bits, or fixed aggregates "
                     "through 8191 bytes");
             }
             for (const auto& parameter : function.parameters) {
@@ -326,8 +329,8 @@ public:
                     diagnostics.error(
                         parameter.location,
                         "MIPS native parameters require integers through 128 "
-                        "bits, other scalars through 64 bits, or complete "
-                        "records through 8191 bytes");
+                        "bits, other scalars through 64 bits, or fixed "
+                        "aggregates through 8191 bytes");
                 }
                 if (parameter.physical_location &&
                     *parameter.physical_location != "auto" &&

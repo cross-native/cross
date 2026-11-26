@@ -26,6 +26,30 @@ global u32 c_partial(i32 a, i32 b, i32 c, struct word_record r);
 global u64 c_partial_wide(i32 a, i32 b, i32 c, i32 d, i32 e, i32 f, i32 g, struct wide_record r);
 global void c_touch(struct word_record *r);
 
+struct mixed_record { u32 tag; f64 weight; };
+struct odd_record { u8 data[5]; };
+global u32 c_stack_record(u32 a, u32 b, u32 c, u32 d, u32 e, u32 f, u32 g,
+                          u32 h, struct mixed_record m, struct odd_record tail);
+global u32 x_stack_record(u32 a, u32 b, u32 c, u32 d, u32 e, u32 f, u32 g,
+                          u32 h, struct mixed_record m, struct odd_record tail) {
+    return a+b+c+d+e+f+g+h + m.tag + (m.weight == 5.25 ? 21u32 : 0u32) +
+           (u32)tail.data[0] * 257u32 + (u32)tail.data[2] * 17u32 + (u32)tail.data[4];
+}
+global u32 x_relay_record(struct mixed_record m, struct odd_record tail) {
+    return c_stack_record(1u32,2u32,3u32,4u32,5u32,6u32,7u32,8u32,m,tail);
+}
+
+// Larger than either C ABI's register result, with a naturally aligned double.
+struct hidden_record { u32 first; f64 weight; u32 last; u8 tail[5]; };
+global struct hidden_record c_hidden(u32 v);
+global struct hidden_record x_hidden(u32 v) {
+    struct hidden_record r = { v + 11u32, (f64)v + 0.25, v ^ 0x3507u32, { 9u8, 7u8, 5u8, 3u8, 1u8 } };
+    return r;
+}
+global struct hidden_record x_forward_hidden(u32 v) { return c_hidden(v); }
+
+global u32 c_varargs(f64 first, ...);
+
 global u32 transport_seed = 0x89abcdefu32;
 
 global u32 x_words(struct word_record r) { return r.first ^ (r.second * 3u32); }
@@ -116,6 +140,11 @@ global u32 test_entry() {
         28u64 + ((u64)s << 32u32) * 3u64 + (u64)s + 1u64) return 11u32;
     if (send_stored(1u32, s) != s * 5u32 + (s ^ 0x12345678u32)) return 13u32;
     if (send_stored(3u32, s) != s * 11u32 + (s ^ 0x12345678u32)) return 14u32;
+    struct hidden_record hidden = c_hidden(137u32);
+    if (hidden.first != 140u32 || hidden.weight != 136.5 ||
+        hidden.last != (137u32 ^ 0xcf03u32) || hidden.tail[0] != 1u8 || hidden.tail[4] != 9u8)
+        return 15u32;
+    if (c_varargs(2.25, (f32)3.5, 23i32, -7.25) != 1u32) return 16u32;
     if (c_transport_calls() != 0u32) return 9u32;
     return 0u32;
 }

@@ -87,4 +87,4 @@ foreach(displacement 4 88)
 endforeach()
 
 body(call_counted code)
-expect(call_counted "${code}" "\tli\t[$]v1,3\n\tjal\tcounted\n")
+expect(call_counted "${code}" "\tli\t[$]v1,3\n(\t[^\n]*\n)*\tjal\tcounted\n")

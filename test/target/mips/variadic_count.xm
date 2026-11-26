@@ -21,7 +21,7 @@ abi "user_counted" {
     call_clobbers = [
         "at", "v0", "v1", "a0", "a1", "a2", "a3",
         "t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7",
-        "t8", "t9", "ra", "hi", "lo", "memory"
+        "t8", "t9", "ra", "hi", "lo", "f12", "f14", "f16", "f18", "memory"
     ];
     bank "integer" {
         class = "integer";
@@ -29,6 +29,37 @@ abi "user_counted" {
         register_bits = 32;
         arguments = ["a0", "a1", "a2", "a3"];
         results = ["v0"];
+    }
+    bank "floating" {
+        class = "floating";
+        cursor = "argument-slot";
+        register_bits = 32;
+        arguments = ["f12", "f14", "f16", "f18"];
+    }
+    bank "mirror" {
+        class = "integer";
+        cursor = "argument-slot";
+        register_bits = 32;
+        arguments = ["t2", "t3", "t4", "t5"];
+    }
+    variadic_shadow "fixed-floating" {
+        source_bank = "floating";
+        target_bank = "integer";
+        fixed_arguments = true;
+        unnamed_arguments = false;
+    }
+    variadic_shadow "optional-integer" {
+        source_bank = "integer";
+        target_bank = "mirror";
+        fixed_arguments = false;
+        unnamed_arguments = true;
+    }
+    rule "floating" {
+        match = ["floating"];
+        action = "direct";
+        bank = "floating";
+        max_bits = 32;
+        applies_to = ["arguments"];
     }
     rule "integer" {
         match = ["integer", "pointer"];

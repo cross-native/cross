@@ -88,8 +88,24 @@ global struct w64 global64;
 [[noinline]] static u32 pass_global() { return ref_callee(global64, 1u32); }
 [[noinline]] static u32 nested(in u32 seed) { return ref_callee(made(seed), 0u32); }
 
+typedef u32 v2u [[vector_size(8)]];
+typedef u32 v4u [[vector_size(16)]];
+union lanes2 { v2u vector; u32 lanes[2]; };
+union lanes4 { v4u vector; u32 lanes[4]; };
+[[abi("mips_ref_callee"), noinline]] static v2u direct_vector(v2u value) { return value; }
+[[abi("mips_ref_callee"), noinline]] static v4u indirect_vector(v4u value) { return value; }
+
 [[link_name("record_transport_entry")]]
 global i32 record_transport_entry() {
+    union lanes2 small;
+    small.lanes[0] = 901u32; small.lanes[1] = 47u32;
+    small.vector = direct_vector(small.vector);
+    if (small.lanes[0] != 901u32 || small.lanes[1] != 47u32) return 24;
+    union lanes4 large;
+    large.lanes[0] = 15u32; large.lanes[1] = 31u32; large.lanes[2] = 71u32; large.lanes[3] = 149u32;
+    large.vector = indirect_vector(large.vector);
+    if (large.lanes[0] != 15u32 || large.lanes[1] != 31u32 ||
+        large.lanes[2] != 71u32 || large.lanes[3] != 149u32) return 25;
     struct w64 r;
     fill64(&r, 2u32);
     struct w64 expect = r;

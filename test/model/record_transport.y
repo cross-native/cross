@@ -234,7 +234,7 @@ abi "mips_ref_callee" {
     }
 
     rule "small-record" {
-        match = ["pair", "aggregate", "array"];
+        match = ["pair", "aggregate", "array", "vector"];
         action = "coerce";
         bank = "integer";
         max_bits = 64;
@@ -242,7 +242,7 @@ abi "mips_ref_callee" {
     }
 
     rule "record-reference" {
-        match = ["pair", "aggregate", "array"];
+        match = ["pair", "aggregate", "array", "vector"];
         action = "indirect";
         bank = "integer";
         copy = "callee";
@@ -250,7 +250,7 @@ abi "mips_ref_callee" {
     }
 
     rule "record-result" {
-        match = ["pair", "aggregate", "array"];
+        match = ["pair", "aggregate", "array", "vector"];
         action = "indirect";
         bank = "integer";
         applies_to = ["results"];

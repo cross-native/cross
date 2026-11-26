@@ -11,7 +11,7 @@ foreach(kind size bank)
         -O2 -S "${CMAKE_CURRENT_LIST_DIR}/aggregate_${kind}_error.x"
         -o "${base}-${kind}-error.s" RESULT_VARIABLE status ERROR_VARIABLE error)
     if(kind STREQUAL size)
-        set(expected_error "complete records through 8191 bytes")
+        set(expected_error "fixed aggregates through 8191 bytes")
     else()
         set(expected_error "ABI 'x32' cannot place the result of type 'struct triple'")
     endif()
