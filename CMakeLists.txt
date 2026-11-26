@@ -13456,6 +13456,14 @@ if(BUILD_TESTING)
                         --output "${CMAKE_CURRENT_BINARY_DIR}/scalar-spills-${operand_abi}")
             set_tests_properties(cross_x86_64_scalar_spills_${operand_abi} PROPERTIES
                 LABELS "check.runtime;check.compile;arch.x86_64;backend.native;feature.abi;feature.register_allocation;opt.O2")
+            add_test(NAME cross_x86_64_simd_operands_${operand_abi}
+                COMMAND "${Python3_EXECUTABLE}"
+                        "${CMAKE_SOURCE_DIR}/test/backend/machine/simd_operands.py"
+                        --cc $<TARGET_FILE:cross_cc> --host "${CMAKE_CXX_COMPILER}"
+                        --abi ${operand_abi}
+                        --output "${CMAKE_CURRENT_BINARY_DIR}/simd-operands-${operand_abi}")
+            set_tests_properties(cross_x86_64_simd_operands_${operand_abi} PROPERTIES
+                LABELS "check.runtime;check.compile;arch.x86_64;backend.native;feature.abi;feature.vector;feature.register_allocation;opt.O2")
         endforeach()
         foreach(save_level O1 O2)
             add_test(NAME cross_x86_64_simd_save_cost_${save_level}

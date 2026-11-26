@@ -15,6 +15,8 @@
 #include "target/x86_64/native_backend.hpp"
 #include "target/x86_64/raw_backend.hpp"
 
+#include <ranges>
+
 namespace cross::x86_64 {
 namespace {
 
@@ -243,7 +245,7 @@ public:
                     const auto flags = Register::physical_register(flags_storage, machine::i64);
                     const auto bad_operands = [&] {
                         diagnostics.error(instruction.location,
-                                          "illegal selected x86-64 scalar operands");
+                                          "illegal selected x86-64 operands");
                         valid = false;
                     };
                     for (const auto& tie : instruction.ties) {
@@ -278,7 +280,7 @@ public:
                             instruction.may_store == load) bad_operands();
                     }
                     if (opcode == Opcode::PhiMove || opcode == Opcode::PhiBits ||
-                        opcode == Opcode::PhiExchange || opcode == Opcode::PhiLiteral) {
+                        opcode == Opcode::PhiExchange || opcode == Opcode::PhiLiteral || opcode == Opcode::PackedMove) {
                         const auto fixed = [](const machine::Operand& operand) {
                             const auto* reg = std::get_if<machine::RegisterOperand>(&operand);
                             return reg && reg->value.kind == RegisterKind::Physical;
@@ -296,6 +298,63 @@ public:
                                std::holds_alternative<machine::ImmediateOperand>(from))) ||
                             (!fixed(to) && !to_home) || (from_home && to_home) ||
                             instruction.may_load != from_home || instruction.may_store != to_home)
+                            bad_operands();
+                    }
+                    const bool packed_alu = opcode == Opcode::PackedAdd || opcode == Opcode::PackedSub ||
+                        opcode == Opcode::PackedMul || opcode == Opcode::PackedDiv ||
+                        opcode == Opcode::PackedAnd || opcode == Opcode::PackedOr ||
+                        opcode == Opcode::PackedXor || opcode == Opcode::PackedFma ||
+                        opcode == Opcode::PackedShl || opcode == Opcode::PackedShrU ||
+                        opcode == Opcode::PackedShrS;
+                    const bool packed_load = opcode == Opcode::PackedReload;
+                    const bool packed_store = opcode == Opcode::PackedSpill;
+                    const bool packed_copy = opcode == Opcode::PackedCopy || opcode == Opcode::PackedIntCopy;
+                    if (packed_alu || packed_load || packed_store || packed_copy || opcode == Opcode::PackedZero) {
+                        const auto& values = packed_store ? instruction.uses : instruction.defs;
+                        if (values.empty()) { bad_operands(); return; }
+                        const auto reg = values.front();
+                        const auto width = reg.mode.bits;
+                        const auto simd = [&](Register value) {
+                            return value.kind == RegisterKind::Physical && value.mode == reg.mode &&
+                                std::ranges::any_of(register_views(), [&](const auto& view) {
+                                    return view.storage_id == value.id &&
+                                           view.register_class == RegisterClass::simd;
+                                });
+                        };
+                        if (!simd(reg) || (width != 128 && width != 256 && width != 512))
+                            bad_operands();
+                        if (packed_load || packed_store) {
+                            const auto* slot = instruction.operands.empty() ? nullptr
+                                : std::get_if<machine::StackSlotOperand>(&instruction.operands.front());
+                            if (!slot || slot->mode != reg.mode ||
+                                !function.stack_slots[slot->slot.value].spill_for ||
+                                instruction.may_load != packed_load || instruction.may_store != packed_store)
+                                bad_operands();
+                        } else if (packed_alu || packed_copy || opcode == Opcode::PackedZero) {
+                            const bool fma = opcode == Opcode::PackedFma;
+                            const bool indexed = packed_alu && instruction.may_load;
+                            const bool immediate = packed_alu && instruction.operands.size() == 2;
+                            const auto inputs = packed_alu
+                                ? (fma || indexed ? 3U : immediate ? 1U : 2U) : packed_copy ? 1U : 0U;
+                            const auto simd_uses = indexed ? 1U : inputs;
+                            if (instruction.uses.size() != inputs ||
+                                (indexed && instruction.operands.size() != 5) ||
+                                !std::ranges::all_of(instruction.uses | std::views::take(simd_uses), simd) ||
+                                (fma && (instruction.ties.size() != 1 ||
+                                         instruction.ties.front().definition != 0 ||
+                                         instruction.ties.front().use != 0)))
+                                bad_operands();
+                        }
+                    }
+                    if (opcode == Opcode::X87SlotLoad || opcode == Opcode::X87SlotStore) {
+                        const bool load = opcode == Opcode::X87SlotLoad;
+                        if (instruction.operands.size() != 2) { bad_operands(); return; }
+                        const auto* slot = std::get_if<machine::StackSlotOperand>(
+                            &instruction.operands[load ? 0 : 1]);
+                        const auto* reg = std::get_if<machine::RegisterOperand>(
+                            &instruction.operands[load ? 1 : 0]);
+                        if (!slot || slot->mode.bits != 80 || !reg || reg->value != physical("st0", {80}) ||
+                            instruction.may_load != load || instruction.may_store == load)
                             bad_operands();
                     }
                     const bool divide = opcode == Opcode::Divide || opcode == Opcode::DivideSigned;
