@@ -10,6 +10,7 @@
 #include "backend/native/function_code.hpp"
 #include "backend/native/frame_cfi.hpp"
 #include "backend/native/jump_tables.hpp"
+#include "backend/native/machine_liveness.hpp"
 #include "backend/native/machine_pass.hpp"
 #include "backend/native/machine_transform.hpp"
 #include "backend/native/partition.hpp"
@@ -9912,89 +9913,16 @@ private:
             }
         }
 
-        std::vector<std::unordered_set<std::uint32_t>> uses(
-            current_.blocks.size());
-        std::vector<std::unordered_set<std::uint32_t>> definitions(
-            current_.blocks.size());
-        std::vector<std::unordered_map<
-            std::uint32_t, std::unordered_set<std::uint32_t>>> phi_edge_uses(
-                current_.blocks.size());
         const auto is_phi = [](const machine::Instruction& instruction) {
             return instruction.opcode == Opcode::Phi ||
                    instruction.opcode == Opcode::Fphi ||
                    instruction.opcode == Opcode::Vphi;
         };
+        const auto liveness = native::virtual_liveness(current_, is_phi);
+        std::vector<std::unordered_set<std::uint32_t>> live_out(current_.blocks.size());
         for (const auto& block : current_.blocks) {
-            auto& block_uses = uses[block.id.value];
-            auto& block_definitions = definitions[block.id.value];
-            for (const auto& instruction : block.instructions) {
-                if (is_phi(instruction)) {
-                    for (std::size_t index = 0;
-                         index + 1 < instruction.operands.size(); index += 2) {
-                        const auto* predecessor =
-                            std::get_if<machine::BlockOperand>(
-                                &instruction.operands[index]);
-                        const auto* incoming =
-                            std::get_if<machine::RegisterOperand>(
-                                &instruction.operands[index + 1]);
-                        if (predecessor && incoming &&
-                            incoming->value.kind ==
-                                machine::RegisterKind::Virtual) {
-                            phi_edge_uses[block.id.value]
-                                         [predecessor->target.value]
-                                .insert(incoming->value.id);
-                        }
-                    }
-                } else {
-                    for (const auto& reg : instruction.uses) {
-                        if (reg.kind == machine::RegisterKind::Virtual &&
-                            !block_definitions.contains(reg.id)) {
-                            block_uses.insert(reg.id);
-                        }
-                    }
-                }
-                for (const auto& reg : instruction.defs) {
-                    if (reg.kind == machine::RegisterKind::Virtual) {
-                        block_definitions.insert(reg.id);
-                    }
-                }
-            }
-        }
-
-        std::vector<std::unordered_set<std::uint32_t>> live_in(
-            current_.blocks.size());
-        std::vector<std::unordered_set<std::uint32_t>> live_out(
-            current_.blocks.size());
-        bool changed = true;
-        while (changed) {
-            changed = false;
-            for (auto item = current_.layout.rbegin();
-                 item != current_.layout.rend(); ++item) {
-                const auto& block = current_.blocks[item->value];
-                std::unordered_set<std::uint32_t> next_out;
-                for (const auto successor : block.successors) {
-                    next_out.insert(live_in[successor.value].begin(),
-                                    live_in[successor.value].end());
-                    const auto edge =
-                        phi_edge_uses[successor.value].find(block.id.value);
-                    if (edge != phi_edge_uses[successor.value].end()) {
-                        next_out.insert(edge->second.begin(),
-                                        edge->second.end());
-                    }
-                }
-                auto next_in = uses[block.id.value];
-                for (const auto value : next_out) {
-                    if (!definitions[block.id.value].contains(value)) {
-                        next_in.insert(value);
-                    }
-                }
-                if (next_out != live_out[block.id.value] ||
-                    next_in != live_in[block.id.value]) {
-                    live_out[block.id.value] = std::move(next_out);
-                    live_in[block.id.value] = std::move(next_in);
-                    changed = true;
-                }
-            }
+            liveness.blocks[liveness.index(block.id)].out.each(
+                [&](auto id) { live_out[block.id.value].insert(id); });
         }
 
         const auto* rax = find_register_view("rax");
@@ -12439,9 +12367,7 @@ private:
                                                in_home);
                         });
                     if (staged_copy) {
-                        for (const auto id : live_in[block.id.value]) {
-                            check(id);
-                        }
+                        liveness.blocks[liveness.index(block.id)].in.each(check);
                         for (const auto& instruction : block.instructions) {
                             if (!is_phi(instruction)) continue;
                             for (const auto& reg : instruction.defs) {
