@@ -198,12 +198,29 @@ elseif(NOT win_split MATCHES "%r11")
         "Win64 call-live value used neither an exact-contract register nor an unwindable save\n${win_split}")
 endif()
 extract_function("${win_assembly}" allocated_float_split win_float_split)
-if(NOT win_float_split MATCHES
-       "movsd[\t ]+%xmm[0-5],[\t ]+[0-9]+\\(%rsp\\)" OR
-   NOT win_float_split MATCHES
-       "movsd[\t ]+[0-9]+\\(%rsp\\),[\t ]+%xmm[0-5]")
+string(FIND "${win_float_split}" "call" split_call)
+if(split_call LESS 0)
+    message(FATAL_ERROR "COFF SIMD split fixture lost its call\n${win_float_split}")
+endif()
+string(SUBSTRING "${win_float_split}" 0 ${split_call} before_split_call)
+string(SUBSTRING "${win_float_split}" ${split_call} -1 after_split_call)
+string(REGEX MATCHALL "movsd[\t ]+%xmm[0-5],[\t ]+[0-9]+\\(%rsp\\)"
+       split_stores "${before_split_call}")
+set(matched_split FALSE)
+foreach(spill IN LISTS split_stores)
+    if(spill MATCHES "%(xmm[0-5]),[\t ]+([0-9]+)\\(%rsp\\)")
+        set(split_register "${CMAKE_MATCH_1}")
+        set(split_home "${CMAKE_MATCH_2}")
+        if(after_split_call MATCHES
+           "movsd[\t ]+${split_home}\\(%rsp\\),[\t ]+%${split_register}([\t \r\n]|$)")
+            set(matched_split TRUE)
+            break()
+        endif()
+    endif()
+endforeach()
+if(NOT matched_split)
     message(FATAL_ERROR
-        "Win64 call-local SIMD split spill is missing\n${win_float_split}")
+        "COFF call-local SIMD split spill is missing\n${win_float_split}")
 endif()
 extract_function("${win_assembly}" allocated_vla_split win_vla_split)
 if(NOT win_vla_split MATCHES "[.]seh_savereg %rbx" OR

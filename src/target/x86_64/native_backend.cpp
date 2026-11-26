@@ -1235,6 +1235,7 @@ private:
     // also one that the model places beside manual endpoints.
     void promote_call_arguments(const mir::ManagedValue& value,
                                 machine::Instruction& call,
+                                const std::optional<SignatureLayout>& layout,
                                 std::vector<machine::Instruction>& code) {
         if (call.operands.size() != value.call_arguments.size() + 1U) return;
         std::vector<ValuePiece> pieces(value.call_arguments.size());
@@ -1250,8 +1251,7 @@ private:
                 piece.carrier_bits = parameter.input.carrier_bits;
             }
         } else {
-            std::optional<SignatureLayout> layout;
-            if (!call_outgoing_area(call, &layout, false) || !layout ||
+            if (!layout ||
                 layout->call.arguments.size() != value.call_arguments.size()) {
                 return;
             }
@@ -1310,14 +1310,14 @@ private:
     // Manual and dynamic boundaries promote nothing, and a musttail call
     // keeps its form.
     std::optional<machine::Instruction> receive_promoted(
-        const mir::ManagedValue& value, machine::Instruction& instruction) {
+        const mir::ManagedValue& value, machine::Instruction& instruction,
+        const std::optional<SignatureLayout>& layout) {
         if ((value.kind != mir::ValueKind::Parameter &&
              value.kind != mir::ValueKind::Call) ||
             !options_.machine_combine || instruction.defs.size() != 1 ||
             !allocates_registers()) {
             return std::nullopt;
         }
-        std::optional<SignatureLayout> layout;
         const ValuePiece* piece = nullptr;
         if (value.kind == mir::ValueKind::Parameter) {
             if (!own_layout_ || value.parameter_byte_offset ||
@@ -1333,8 +1333,7 @@ private:
             piece = &argument.pieces.front();
         } else {
             if (instruction.must_tail || instruction.result_slot ||
-                !call_outgoing_area(instruction, &layout, false) || !layout ||
-                layout->results.size() != 1 || layout->results.front().indirect ||
+                !layout || layout->results.size() != 1 || layout->results.front().indirect ||
                 layout->results.front().pieces.size() != 1) {
                 return std::nullopt;
             }
@@ -1375,6 +1374,236 @@ private:
         return classify_function_result(hir_, entity, subtarget_);
     }
 
+    bool scalar_boundary_type(hir::TypeId type) const {
+        return !is_aggregate(hir_, type) && !is_vector(hir_, type) &&
+               type_bits(hir_, type) <= 64;
+    }
+
+    // One whole scalar in a low register view. Wider or split values keep
+    // their existing home-based transport.
+    std::optional<machine::Register> scalar_endpoint(
+        const ValuePiece& piece, machine::Register value) const {
+        if (piece.location.kind != LocationKind::Register ||
+            value.kind != machine::RegisterKind::Virtual) return std::nullopt;
+        const auto* view = find_register_view(piece.location.reg);
+        if (!view || view->bit_offset != 0 ||
+            (view->register_class != RegisterClass::integer &&
+             view->register_class != RegisterClass::simd)) return std::nullopt;
+        const bool extended = view->register_class == RegisterClass::integer &&
+            piece.extension != AbiExtensionKind::None && view->bits >= piece.carrier_bits;
+        if (value.mode.bits > (extended ? 64U : view->bits)) return std::nullopt;
+        const auto bank = current_.virtual_register_classes[value.id];
+        if (bank != machine::VirtualRegisterClass::Integer &&
+            bank != machine::VirtualRegisterClass::Floating) return std::nullopt;
+        const bool floating = bank == machine::VirtualRegisterClass::Floating;
+        const bool same_bank = floating == (view->register_class == RegisterClass::simd);
+        if (!same_bank && value.mode.bits != 32 && value.mode.bits != 64)
+            return std::nullopt;
+        return machine::Register::physical_register({view->storage_id}, value.mode);
+    }
+
+    static machine::Instruction boundary_copy(
+        machine::Register target, machine::Register source,
+        const machine::Instruction& boundary) {
+        machine::Instruction copy;
+        copy.kind = machine::InstructionKind::Copy;
+        copy.location = boundary.location;
+        copy.inline_site = boundary.inline_site;
+        copy.defs = {target};
+        copy.uses = {source};
+        return copy;
+    }
+
+    const CallLayout* entry_arguments() const {
+        if (const auto* plan = dynamic_plans_.find(current_.source))
+            return &plan->call;
+        return own_layout_ ? &own_layout_->call : nullptr;
+    }
+
+    bool explicit_entry() const {
+        const auto& entity = hir_.function(current_.source);
+        if (!entry_arguments() || entity.variadic || manual_plans_.find(current_.source))
+            return false;
+        const auto result = own_result();
+        return !result || !result->indirect;
+    }
+
+    void select_parameter(const mir::ManagedValue& value,
+                          machine::Instruction& instruction) {
+        if (!explicit_entry_ || instruction.defs.size() != 1 ||
+            !scalar_boundary_type(value.type) || value.parameter_byte_offset ||
+            value.parameter_memory || value.parameter_address) return;
+        const auto& argument = entry_arguments()->arguments[value.parameter_index];
+        if (argument.indirect || !argument.shadows.empty() || argument.pieces.size() != 1)
+            return;
+        const auto& piece = argument.pieces.front();
+        const auto target = instruction.defs.front();
+        if (piece.value_bit_offset != 0 || target.mode.bits > piece.carrier_bits)
+            return;
+        if (piece.location.kind == LocationKind::Stack) {
+            instruction.opcode = Opcode::IncomingLoad;
+            instruction.operands = {immediate_operand(piece.location.stack_offset,
+                                                       0, machine::i64)};
+            instruction.may_load = true;
+        } else if (const auto endpoint = scalar_endpoint(piece, target)) {
+            instruction = boundary_copy(target, *endpoint, instruction);
+        } else {
+            return;
+        }
+        instruction.source_parameter = value.parameter_index;
+    }
+
+    std::optional<machine::Instruction> select_call_result(
+        const mir::ManagedValue& value, machine::Instruction& call,
+        const std::optional<SignatureLayout>& layout) {
+        if (call.defs.size() != 1 || call.must_tail || call.result_slot ||
+            !scalar_boundary_type(value.type) || hard_register_boundaries_ ||
+            manual_plans_.find(call.direct_callee, call.call_signature))
+            return std::nullopt;
+        const auto callee = hir::call_signature(hir_, call.direct_callee,
+                                                call.call_signature);
+        if (callee->variadic) return std::nullopt;
+        if (!layout || layout->results.size() != 1) return std::nullopt;
+        const auto& result = layout->results.front();
+        if (result.indirect || result.stack_size != 0 || result.pieces.size() != 1)
+            return std::nullopt;
+        const auto& piece = result.pieces.front();
+        const auto target = call.defs.front();
+        if (piece.value_bit_offset != 0 || target.mode.bits > piece.carrier_bits)
+            return std::nullopt;
+        const auto endpoint = scalar_endpoint(piece, target);
+        if (!endpoint) return std::nullopt;
+        call.defs = {*endpoint};
+        return boundary_copy(target, *endpoint, call);
+    }
+
+    void select_call_arguments(machine::Instruction& call,
+                               const std::optional<SignatureLayout>& layout,
+                               std::vector<machine::Instruction>& code) {
+        if (hard_register_boundaries_ || call.result_slot ||
+            !call.call_memory_alignments.empty() ||
+            manual_plans_.find(call.direct_callee, call.call_signature))
+            return;
+        const auto callee = hir::call_signature(hir_, call.direct_callee,
+                                                call.call_signature);
+        if (callee->variadic ||
+            (!call.must_tail && !call.defs.empty() &&
+             call.defs.front().kind != machine::RegisterKind::Physical))
+            return;
+        if (!layout || !layout->call.implicit_register_values.empty() ||
+            (!layout->results.empty() && layout->results.front().indirect))
+            return;
+        const auto& arguments = layout->call.arguments;
+        std::vector<std::optional<machine::Register>> endpoints;
+        endpoints.reserve(arguments.size());
+        for (std::size_t index = 0; index < arguments.size(); ++index) {
+            const auto& argument = arguments[index];
+            const auto* source = std::get_if<machine::RegisterOperand>(
+                &call.operands[index + 1]);
+            if (!source || !scalar_boundary_type(call.call_argument_types[index]) ||
+                argument.indirect || !argument.shadows.empty() ||
+                argument.pieces.size() != 1) return;
+            const auto& piece = argument.pieces.front();
+            auto carrier = source->value;
+            if (piece.value_bit_offset != 0 || carrier.mode.bits > piece.carrier_bits)
+                return;
+            if (piece.location.kind == LocationKind::Stack) {
+                endpoints.push_back(std::nullopt);
+                continue;
+            }
+            if (piece.extension != AbiExtensionKind::None &&
+                piece.carrier_bits < 64) {
+                if (carrier.mode.bits != piece.carrier_bits ||
+                    current_.virtual_register_classes[carrier.id] !=
+                        machine::VirtualRegisterClass::Integer)
+                    return;
+                carrier.mode = machine::i64;
+            }
+            const auto endpoint = scalar_endpoint(piece, carrier);
+            if (!endpoint) return;
+            endpoints.push_back(endpoint);
+        }
+
+        // Widening and stack stores may need scratch. Both must complete
+        // before the first write to an ABI argument register.
+        for (std::size_t index = 0; index < arguments.size(); ++index) {
+            const auto& endpoint = endpoints[index];
+            if (!endpoint) continue;
+            auto& operand = call.operands[index + 1];
+            const auto source = std::get<machine::RegisterOperand>(operand).value;
+            if (source.mode == endpoint->mode) continue;
+            const auto& piece = arguments[index].pieces.front();
+            const auto opcode = piece.extension == AbiExtensionKind::Sign
+                ? Opcode::Sext : Opcode::Zext;
+            auto extend = target_instruction(opcode, call.location);
+            extend.inline_site = call.inline_site;
+            extend.uses = {source};
+            extend.operands = {register_operand(source)};
+            const auto extended = integer_temporary(endpoint->mode, call.location);
+            extend.defs = {extended};
+            code.push_back(std::move(extend));
+            operand = register_operand(extended);
+        }
+
+        const bool address_target =
+            call.direct_callee && options_.code_model == CodeModel::Large;
+        const auto rsp = machine::Register::physical_register(
+            {find_register_view("rsp")->storage_id}, machine::i64);
+        if (dynamic_call_frames_ || address_target) {
+            auto prepare = target_instruction(Opcode::PrepareCall, call.location);
+            prepare.inline_site = call.inline_site;
+            prepare.has_side_effects = true;
+            if (dynamic_call_frames_) {
+                prepare.uses = {rsp};
+                prepare.defs = {rsp};
+                prepare.clobbers.push_back(
+                    machine::Register::physical_register(flags_storage, machine::i64));
+            }
+            if (address_target) {
+                auto symbol = std::get<machine::SymbolOperand>(call.operands.front());
+                symbol.function = call.direct_callee;
+                prepare.operands.push_back(std::move(symbol));
+                append_fixed_clobber(prepare, "r10", machine::i64);
+                append_fixed_clobber(prepare, "r11", machine::i64);
+            }
+            code.push_back(std::move(prepare));
+        }
+
+        call.uses.clear();
+        if (const auto* target =
+                std::get_if<machine::RegisterOperand>(&call.operands.front())) {
+            call.uses.push_back(target->value);
+        }
+        for (const bool registers : {false, true}) {
+            for (std::size_t index = 0; index < arguments.size(); ++index) {
+                const auto& endpoint = endpoints[index];
+                if (endpoint.has_value() != registers) continue;
+                auto& operand = call.operands[index + 1];
+                const auto source = std::get<machine::RegisterOperand>(operand).value;
+                const auto& piece = arguments[index].pieces.front();
+                if (endpoint) {
+                    code.push_back(boundary_copy(*endpoint, source, call));
+                    operand = register_operand(*endpoint);
+                    call.uses.push_back(*endpoint);
+                } else {
+                    const auto offset = immediate_operand(piece.location.stack_offset,
+                                                          0, machine::i64);
+                    auto store = target_instruction(Opcode::OutgoingStore,
+                                                    call.location);
+                    store.inline_site = call.inline_site;
+                    store.uses = {source, rsp};
+                    store.operands = {register_operand(source), offset};
+                    store.may_store = true;
+                    store.has_side_effects = true;
+                    code.push_back(std::move(store));
+                    operand = offset;
+                }
+            }
+        }
+        if (layout->call.outgoing_area_size != 0) call.uses.push_back(rsp);
+        call.fixed_arguments = true;
+    }
+
     // A result that one general or SSE register carries leaves through a
     // copy to that register, which the return then reads. A piece that the
     // model extends past its carrier keeps the emitter's placement.
@@ -1402,26 +1631,11 @@ private:
              piece.carrier_bits < 64)) {
             return;
         }
-        const auto* view = find_register_view(piece.location.reg);
-        const auto bank = current_.virtual_register_classes[source.id];
-        if (!view ||
-            (view->register_class == RegisterClass::integer
-                 ? bank != machine::VirtualRegisterClass::Integer
-                 : view->register_class != RegisterClass::simd ||
-                       bank != machine::VirtualRegisterClass::Floating)) {
-            return;
-        }
-        const auto destination = machine::Register::physical_register(
-            {view->storage_id}, source.mode);
-        machine::Instruction copy;
-        copy.kind = machine::InstructionKind::Copy;
-        copy.location = result.location;
-        copy.inline_site = result.inline_site;
-        copy.defs = {destination};
-        copy.uses = {source};
-        code.push_back(std::move(copy));
-        result.uses = {destination};
-        result.operands = {register_operand(destination)};
+        const auto destination = scalar_endpoint(piece, source);
+        if (!destination) return;
+        code.push_back(boundary_copy(*destination, source, result));
+        result.uses = {*destination};
+        result.operands = {register_operand(*destination)};
     }
 
     // Whether materializing the address of `symbol` takes a second register
@@ -1593,7 +1807,11 @@ private:
         std::unordered_map<std::uint32_t, unsigned> required;
         for (const auto& block : current_.blocks) {
             for (const auto& instruction : block.instructions) {
-                for (const auto& clobber : instruction.clobbers) {
+                auto writes = instruction.clobbers;
+                if (fixed_register_copy(instruction)) {
+                    writes.push_back(instruction.defs.front());
+                }
+                for (const auto& clobber : writes) {
                     if (clobber.kind !=
                         machine::RegisterKind::Physical) {
                         continue;
@@ -3122,12 +3340,22 @@ private:
                     instruction.has_side_effects = true;
                 }
                 instruction.inline_site = managed_value.inline_site;
+                std::optional<SignatureLayout> call_layout;
                 if (instruction.kind == machine::InstructionKind::Call) {
+                    (void)call_outgoing_area(instruction, &call_layout, false);
                     promote_call_arguments(managed_value, instruction,
-                                           target.instructions);
+                                           call_layout, target.instructions);
                 }
-                auto narrow = receive_promoted(managed_value, instruction);
+                auto narrow = receive_promoted(managed_value, instruction, call_layout);
+                std::optional<machine::Instruction> capture;
+                if (managed_value.kind == mir::ValueKind::Parameter) {
+                    select_parameter(managed_value, instruction);
+                } else if (instruction.kind == machine::InstructionKind::Call) {
+                    capture = select_call_result(managed_value, instruction, call_layout);
+                    select_call_arguments(instruction, call_layout, target.instructions);
+                }
                 target.instructions.push_back(std::move(instruction));
+                if (capture) target.instructions.push_back(std::move(*capture));
                 if (narrow) target.instructions.push_back(std::move(*narrow));
             }
             selected();
@@ -3144,11 +3372,18 @@ private:
 
     static bool parameter_instruction(
         const machine::Instruction& instruction) {
-        return instruction.kind == machine::InstructionKind::Target && !instruction.parameter_memory &&
-               (instruction.opcode == Opcode::Parameter ||
-                instruction.opcode == Opcode::Fparameter ||
-                instruction.opcode == Opcode::Vparameter ||
-                instruction.opcode == Opcode::AggregateParameter);
+        return instruction.source_parameter ||
+               (instruction.kind == machine::InstructionKind::Target && !instruction.parameter_memory &&
+                (instruction.opcode == Opcode::Parameter ||
+                 instruction.opcode == Opcode::Fparameter ||
+                 instruction.opcode == Opcode::Vparameter ||
+                 instruction.opcode == Opcode::AggregateParameter));
+    }
+
+    static unsigned parameter_index(const machine::Instruction& instruction) {
+        if (instruction.source_parameter) return *instruction.source_parameter;
+        return static_cast<unsigned>(
+            std::get<machine::ImmediateOperand>(instruction.operands.front()).value);
     }
 
     void hoist_parameter_captures() {
@@ -3167,12 +3402,8 @@ private:
             captures, captures + static_cast<std::ptrdiff_t>(count),
             [&](const machine::Instruction& left,
                 const machine::Instruction& right) {
-                const auto left_index = static_cast<std::size_t>(
-                    std::get<machine::ImmediateOperand>(
-                        left.operands.front()).value);
-                const auto right_index = static_cast<std::size_t>(
-                    std::get<machine::ImmediateOperand>(
-                        right.operands.front()).value);
+                const auto left_index = parameter_index(left);
+                const auto right_index = parameter_index(right);
                 // A record's register piece is captured by a plain move.
                 const bool left_scratch_free = left.parameter_byte_offset ||
                     (left_index < capture_plan.scratch_free_capture.size() &&
@@ -3228,7 +3459,8 @@ private:
                 current_,
                 [&](const machine::Instruction& instruction) {
                     // A promoted parameter's narrow value stands for it.
-                    if ((instruction.opcode != Opcode::Parameter &&
+                    if ((!instruction.source_parameter &&
+                         instruction.opcode != Opcode::Parameter &&
                          instruction.opcode != Opcode::Fparameter &&
                          (instruction.opcode != Opcode::Trunc ||
                           instruction.defs.empty() ||
@@ -3254,7 +3486,8 @@ private:
         for (auto& block : current_.blocks) {
             for (auto& instruction : block.instructions) {
                 if (instruction.kind != machine::InstructionKind::Copy ||
-                    instruction.defs.front().kind != machine::RegisterKind::Virtual) {
+                    instruction.defs.front().kind != machine::RegisterKind::Virtual ||
+                    instruction.uses.front().kind == machine::RegisterKind::Physical) {
                     continue;
                 }
                 const bool floating =
@@ -8276,6 +8509,7 @@ private:
             std::erase_if(block.instructions, [&](const machine::Instruction& value) {
                 return value.kind == machine::InstructionKind::Copy &&
                        value.defs.size() == 1 && value.uses.size() == 1 &&
+                       value.uses.front().kind != machine::RegisterKind::Physical &&
                        same_storage(current_, value.defs.front(), value.uses.front());
             });
         }
@@ -8651,17 +8885,13 @@ private:
                     }
                 }
                 const bool parameter =
+                    instruction.source_parameter ||
                     instruction.opcode == Opcode::Parameter ||
                     instruction.opcode == Opcode::Fparameter ||
                     instruction.opcode == Opcode::Vparameter ||
                     instruction.opcode == Opcode::AggregateParameter;
                 if (parameter) {
-                    const auto parameter_index =
-                        !instruction.operands.empty()
-                        ? static_cast<std::size_t>(
-                              std::get<machine::ImmediateOperand>(
-                                  instruction.operands.front()).value)
-                        : std::numeric_limits<std::size_t>::max();
+                    const auto parameter_index = MachineLowerer::parameter_index(instruction);
                     for (const auto& reg : instruction.defs) {
                         if (reg.kind == machine::RegisterKind::Virtual &&
                             reg.id < count) {
@@ -9570,7 +9800,10 @@ private:
                     return !has_operand_of_class(
                         instruction, machine::VirtualRegisterClass::Floating);
                 }
-                return instruction.opcode == Opcode::Zext ||
+                return instruction.opcode == Opcode::IncomingLoad ||
+                       instruction.opcode == Opcode::OutgoingStore ||
+                       instruction.opcode == Opcode::PrepareCall ||
+                       instruction.opcode == Opcode::Zext ||
                        instruction.opcode == Opcode::Sext ||
                        instruction.opcode == Opcode::Trunc ||
                        instruction.opcode == Opcode::Neg ||
@@ -9661,6 +9894,11 @@ private:
                         // keep out of it.
                         if (fixed_register(definition)) {
                             for (const auto id : live) {
+                                // The same value can keep its endpoint across
+                                // a copy that then emits no write.
+                                if (fixed_register_copy(*item) &&
+                                    item->uses.front().kind == machine::RegisterKind::Virtual &&
+                                    item->uses.front().id == id) continue;
                                 if (id < count) forbidden[id].insert(definition.id);
                             }
                             physical_live.erase(definition.id);
@@ -9824,7 +10062,7 @@ private:
                     }
                 }
                 if (item->kind == machine::InstructionKind::Call &&
-                    item->direct_callee) {
+                    item->direct_callee && !item->fixed_arguments) {
                     // Callee clobbers describe what survives the transfer;
                     // argument endpoints additionally describe registers
                     // overwritten while forming that transfer. A live value
@@ -9977,13 +10215,39 @@ private:
                             }
                         }
                     }
+                    if (fixed_register_copy(instruction) &&
+                        instruction.uses.front().kind == machine::RegisterKind::Virtual) {
+                        const auto id = instruction.uses.front().id;
+                        const machine::PhysicalRegisterId endpoint{instruction.defs.front().id};
+                        if (fixed_argument_endpoints[id] &&
+                            *fixed_argument_endpoints[id] != endpoint) {
+                            fixed_argument_endpoints[id].reset();
+                            fixed_argument_endpoint_conflict[id] = true;
+                        } else if (!fixed_argument_endpoint_conflict[id]) {
+                            fixed_argument_endpoints[id] = endpoint;
+                        }
+                    }
+                    if (instruction.kind == machine::InstructionKind::Copy &&
+                        !instruction.source_parameter &&
+                        instruction.uses.front().kind == machine::RegisterKind::Physical &&
+                        instruction.defs.front().kind == machine::RegisterKind::Virtual) {
+                        const auto id = instruction.defs.front().id;
+                        const machine::PhysicalRegisterId endpoint{instruction.uses.front().id};
+                        const bool simd = canonical_storage_view(endpoint)->register_class ==
+                            RegisterClass::simd;
+                        if (simd == (current_.virtual_register_classes[id] ==
+                                     machine::VirtualRegisterClass::Floating)) {
+                            fixed_result_endpoints[id] = endpoint;
+                        }
+                    }
                     if (instruction.kind ==
                             machine::InstructionKind::Call &&
                         instruction.direct_callee) {
                         const auto& callee = hir_.function(
                             *instruction.direct_callee);
                         if (const auto* dynamic =
-                                dynamic_plans_.find(callee.id)) {
+                                dynamic_plans_.find(callee.id);
+                            dynamic && !instruction.fixed_arguments) {
                             const auto argument_count = std::min(
                                 dynamic->call.arguments.size(),
                                 instruction.call_argument_types.size());
@@ -11630,6 +11894,11 @@ private:
         if (const auto* dynamic = call.direct_callee
                 ? dynamic_plans_.find(*call.direct_callee)
                 : nullptr) {
+            if (layout) {
+                layout->emplace();
+                (*layout)->call = dynamic->call;
+                if (dynamic->result) (*layout)->results = {*dynamic->result};
+            }
             return CallArea{dynamic->call.outgoing_area_size,
                             dynamic->call.outgoing_area_alignment};
         }
@@ -11718,8 +11987,10 @@ private:
                                       options_, dynamic_stack, current_,
                                       block.instructions, index).empty();
                 has_call |= !tail;
-                has_indirect_call |= !instruction.direct_callee;
-                if (!instruction.direct_callee && !instruction.operands.empty()) {
+                const bool legacy_indirect =
+                    !instruction.direct_callee && !instruction.fixed_arguments;
+                has_indirect_call |= legacy_indirect;
+                if (legacy_indirect && !instruction.operands.empty()) {
                     const auto* target = std::get_if<machine::RegisterOperand>(
                         &instruction.operands.front());
                     has_spilled_indirect_target |= !target ||
@@ -11735,7 +12006,7 @@ private:
                 largest_outgoing = std::max(largest_outgoing, area->size);
                 largest_outgoing_alignment =
                     std::max(largest_outgoing_alignment, area->alignment);
-                if (!layout) continue;
+                if (!layout || instruction.fixed_arguments) continue;
                 const auto& placed = layout->call.arguments;
                 for (std::size_t argument = 0; argument < placed.size() &&
                          argument + 1U < instruction.operands.size();
@@ -12116,8 +12387,18 @@ private:
         promoted_.clear();
         own_layout_ = manual_plans_.find(entity.id) || dynamic_plans_.find(entity.id)
             ? std::nullopt : stable_function_layout(hir_, entity, subtarget_);
+        explicit_entry_ = explicit_entry();
+        dynamic_call_frames_ = std::any_of(source.values.begin(), source.values.end(),
+            [](const mir::ManagedValue& value) {
+                return value.kind == mir::ValueKind::DynamicStackSave ||
+                       value.kind == mir::ValueKind::DynamicAlloca ||
+                       value.kind == mir::ValueKind::DynamicStackRestore;
+            });
         create_registers(source);
         create_stack_slots(source);
+        hard_register_boundaries_ = std::any_of(
+            current_.stack_slots.begin(), current_.stack_slots.end(),
+            [](const machine::StackSlot& slot) { return slot.hard_register.has_value(); });
         if (!entity.naked) {
             machine::share_frame_slots(current_, mir::slot_conflicts(source, hir_, options_.stack_reuse));
         }
@@ -12314,6 +12595,9 @@ private:
         AbiExtensionKind promotion{};
     };
     std::unordered_map<std::uint32_t, PromotedValue> promoted_;
+    bool explicit_entry_{};
+    bool dynamic_call_frames_{};
+    bool hard_register_boundaries_{};
     // Reads of each virtual register in the function and, in the block
     // being scheduled, their number and the index of the last one.
     std::vector<unsigned> function_uses_;
@@ -13037,9 +13321,17 @@ std::string_view tail_call_failure(
     // The return reads the call's result, or the register in which a copy,
     // removed or still there, places it.
     auto next = position + 1;
+    auto result_value = call.defs.size() == 1
+        ? std::optional{call.defs.front()} : std::nullopt;
+    if (result_value && result_value->kind == machine::RegisterKind::Physical &&
+        next < code.size() && code[next].kind == machine::InstructionKind::Copy &&
+        code[next].uses.front() == *result_value &&
+        code[next].defs.front().kind == machine::RegisterKind::Virtual) {
+        result_value = code[next++].defs.front();
+    }
     if (next + 1 < code.size() && call.defs.size() == 1 &&
         fixed_register_copy(code[next]) &&
-        code[next].uses.front() == call.defs.front() &&
+        result_value && code[next].uses.front() == *result_value &&
         code[next + 1].uses.size() == 1 &&
         code[next + 1].uses.front() == code[next].defs.front()) {
         ++next;
@@ -13048,9 +13340,11 @@ std::string_view tail_call_failure(
         return "the call is indirect or is not immediately returned";
     }
     const auto& result = code[next];
-    const bool forwarded = next != position + 1 ||
-        (call.defs.size() == 1 && result.uses.size() == 1 &&
-         same_storage(function, call.defs.front(), result.uses.front()));
+    const bool forwarded = result_value && result.uses.size() == 1 &&
+        (same_storage(function, *result_value, result.uses.front()) ||
+         (next > position + 1 && fixed_register_copy(code[next - 1]) &&
+          code[next - 1].uses.front() == *result_value &&
+          code[next - 1].defs.front() == result.uses.front()));
     if (options.code_model == CodeModel::Large) {
         return "the large code model requires an indirect transfer";
     }
@@ -25616,22 +25910,32 @@ private:
         }
     }
 
-    void emit_call_body(const machine::Function& function,
-                        const machine::Instruction& value,
-                        bool tail = false) {
-        std::vector<machine::IntegerMode> modes;
-        std::vector<AutomaticAbiValue> scalar_modes;
-        modes.reserve(value.operands.size() - 1U);
-        scalar_modes.reserve(value.operands.size() - 1U);
-        for (std::size_t index = 1; index < value.operands.size(); ++index) {
-            if (const auto* source =
-                    std::get_if<machine::RegisterOperand>(
-                        &value.operands[index])) {
-                modes.push_back(source->value.mode);
+    void emit_fixed_call(const machine::Function& function,
+                         const machine::Instruction& value, bool tail) {
+        if (uses_wide_vectors_ &&
+            !preserves_upper_vector_bits(value.direct_callee, value.call_signature))
+            instruction("vzeroupper");
+        if (value.direct_callee) {
+            const auto& callee = hir_.function(*value.direct_callee);
+            const auto& symbol = std::get<machine::SymbolOperand>(value.operands.front());
+            if (tail) {
+                emit_frame_exit(function);
+                emit_tail_call_transfer(callee, symbol);
+                finish_frame_exit();
             } else {
-                modes.push_back(machine::i64);
+                emit_call_transfer(function, callee, symbol, value.location);
             }
+        } else {
+            const auto target =
+                std::get<machine::RegisterOperand>(value.operands.front()).value;
+            const auto* assigned = assigned_integer_register(function, target);
+            instruction("call", assigned ? "*%" + std::string(assigned->storage_name)
+                                          : "*" + memory(vreg_offset(function, target)));
         }
+    }
+
+    void emit_legacy_call(const machine::Function& function,
+                          const machine::Instruction& value, bool tail) {
         const auto* symbol =
             std::get_if<machine::SymbolOperand>(&value.operands.front());
         const hir::Function* entity{};
@@ -25701,14 +26005,15 @@ private:
             if (!tail) restore_hard_registers(function);
             return;
         }
-        for (std::size_t index = 0; index < modes.size(); ++index) {
+        const auto argument_count = value.call_argument_types.size();
+        std::vector<AutomaticAbiValue> scalar_modes;
+        scalar_modes.reserve(argument_count);
+        for (std::size_t index = 0; index < argument_count; ++index) {
             const bool fixed = index < callee->parameters.size();
             const auto direct = !fixed ||
                 callee->parameters[index].mode == ParameterMode::In;
             const auto type = value.call_argument_types[index];
-            auto automatic = automatic_value(hir_, type, *abi, !direct);
-            automatic.mode = modes[index];
-            scalar_modes.push_back(std::move(automatic));
+            scalar_modes.push_back(automatic_value(hir_, type, *abi, !direct));
         }
         const auto* dynamic =
             entity ? dynamic_plans_.find(entity->id) : nullptr;
@@ -25727,7 +26032,7 @@ private:
             dynamic
                 ? dynamic_argument_locations(*dynamic)
                 : stable.arguments;
-        if (locations.size() != modes.size()) {
+        if (locations.size() != argument_count) {
             diagnostics_.error(value.location,
                                "x86-64 could not classify managed call "
                                "arguments");
@@ -25746,10 +26051,10 @@ private:
             return index < callee->parameters.size() &&
                    callee->parameters[index].mode != ParameterMode::In;
         };
-        std::vector<bool> parallel_integer_argument(modes.size());
+        std::vector<bool> parallel_integer_argument(argument_count);
         std::vector<CallRegisterCopy> register_copies;
         std::vector<CallRegisterCopy> deferred_register_loads;
-        for (std::size_t index = 0; index < modes.size(); ++index) {
+        for (std::size_t index = 0; index < argument_count; ++index) {
             const auto* operand = std::get_if<machine::RegisterOperand>(
                 &value.operands[index + 1U]);
             const auto type = value.call_argument_types[index];
@@ -26141,7 +26446,7 @@ private:
         };
         // Split arguments are read from their homes. Store any that has a
         // register before an argument move can overwrite that register.
-        for (std::size_t index = 0; index < modes.size(); ++index) {
+        for (std::size_t index = 0; index < argument_count; ++index) {
             const auto* operand = std::get_if<machine::RegisterOperand>(
                 &value.operands[index + 1U]);
             if (operand && !locations[index].indirect &&
@@ -26154,20 +26459,20 @@ private:
         // Treat ABI argument placement as a parallel boundary move. The
         // stack phase may use rax/xmm0; hidden result and argument register
         // channels are materialized only after it completes.
-        for (std::size_t index = 0; index < modes.size(); ++index) {
+        for (std::size_t index = 0; index < argument_count; ++index) {
             place(index, false);
         }
         std::optional<ReturnAssignment> result =
             dynamic ? dynamic->result : stable.result;
         emit_parallel_integer_arguments();
-        for (std::size_t index = 0; index < modes.size(); ++index) {
+        for (std::size_t index = 0; index < argument_count; ++index) {
             place(index, true);
         }
         // A variadic shadow is another view of an already placed argument.
         // Copy from that stable ABI endpoint after ordinary placement instead
         // of rereading a source register that another boundary move may have
         // overwritten.
-        for (std::size_t index = 0; index < modes.size(); ++index) {
+        for (std::size_t index = 0; index < argument_count; ++index) {
             const auto& operand = value.operands[index + 1U];
             const auto* source =
                 std::get_if<machine::RegisterOperand>(&operand);
@@ -26332,7 +26637,7 @@ private:
         if (value.result_slot && result && *result && !result->indirect) {
             capture_record_result(function, value, *result);
         }
-        if (!value.defs.empty()) {
+        if (!value.defs.empty() && value.defs.front().kind == machine::RegisterKind::Virtual) {
             const auto target = value.defs.front();
             if (!result || !*result || result->pieces.empty()) {
                 diagnostics_.error(
@@ -26493,17 +26798,31 @@ private:
         restore_hard_registers(function);
     }
 
-    void emit_call(const machine::Function& function,
-                   const machine::Instruction& value) {
-        const bool probe_dynamic_call =
-            dynamic_stack_ &&
-            function.frame.outgoing_argument_size >= 4096;
-        std::optional<std::int32_t> saved_dynamic_rsp;
+    void emit_call_body(const machine::Function& function,
+                        const machine::Instruction& value, bool tail = false) {
+        if (value.fixed_arguments) {
+            emit_fixed_call(function, value, tail);
+        } else {
+            emit_legacy_call(function, value, tail);
+        }
+    }
+
+    std::optional<std::int32_t> dynamic_call_rsp_home(
+        const machine::Function& function) const {
         if (dynamic_stack_ &&
             (function.frame.outgoing_argument_alignment > 16 ||
-             probe_dynamic_call)) {
-            saved_dynamic_rsp = named_slot_offset(
-                function, "$dynamic.call.rsp");
+             function.frame.outgoing_argument_size >= 4096))
+            return named_slot_offset(function, "$dynamic.call.rsp");
+        return std::nullopt;
+    }
+
+    void prepare_call_frame(const machine::Function& function,
+                            const machine::Instruction& value) {
+        if (!dynamic_stack_) return;
+        const bool probe_dynamic_call = function.frame.outgoing_argument_size >= 4096;
+        const auto saved_dynamic_rsp = dynamic_call_rsp_home(function);
+        if (function.frame.outgoing_argument_alignment > 16 ||
+            probe_dynamic_call) {
             if (!saved_dynamic_rsp) {
                 diagnostics_.error(
                     value.location,
@@ -26527,63 +26846,63 @@ private:
                 return;
             }
         }
+        if (saved_dynamic_rsp) {
+            instruction("movq", "%rsp, " + memory(*saved_dynamic_rsp));
+        }
+        if (probe_dynamic_call) {
+            instruction("movq", "%r10, " + memory(*saved_dynamic_r10));
+            instruction("movq", "%r11, " + memory(*saved_dynamic_r11));
+            instruction("movq", "%rsp, %r11");
+            instruction(
+                "subq",
+                "$" + std::to_string(
+                           function.frame.outgoing_argument_size) +
+                    ", %r11");
+            if (function.frame.outgoing_argument_alignment > 16) {
+                instruction(
+                    "andq",
+                    "$-" + std::to_string(
+                                function.frame
+                                    .outgoing_argument_alignment) +
+                        ", %r11");
+            }
+            const auto probe = private_label(
+                function, "call.probe");
+            const auto final_probe = private_label(
+                function, "call.final");
+            output_ << probe << ":\n";
+            instruction("leaq", "-4096(%rsp), %r10");
+            instruction("cmpq", "%r11, %r10");
+            instruction("jbe", final_probe);
+            instruction("movq", "%r10, %rsp");
+            instruction("testb", "$0, (%rsp)");
+            instruction("jmp", probe);
+            output_ << final_probe << ":\n";
+            instruction("movq", "%r11, %rsp");
+            instruction("testb", "$0, (%rsp)");
+            instruction("movq", memory(*saved_dynamic_r10) + ", %r10");
+            instruction("movq", memory(*saved_dynamic_r11) + ", %r11");
+        } else if (function.frame.outgoing_argument_size != 0) {
+            instruction(
+                "subq",
+                "$" + std::to_string(
+                           function.frame.outgoing_argument_size) +
+                    ", %rsp");
+        }
+        if (saved_dynamic_rsp && !probe_dynamic_call) {
+            instruction("andq", "$-" + std::to_string(
+                function.frame.outgoing_argument_alignment) + ", %rsp");
+        }
+    }
+
+    void emit_call(const machine::Function& function,
+                   const machine::Instruction& value) {
         spill_call_live_registers(function, value);
         if (locations_) {
             debug_->variable_locations(output_, locations_->during_call({emitting_block_},
                                                                         emitting_index_));
         }
-        if (dynamic_stack_) {
-            if (saved_dynamic_rsp) {
-                instruction("movq", "%rsp, " + memory(*saved_dynamic_rsp));
-            }
-            if (probe_dynamic_call) {
-                instruction("movq", "%r10, " + memory(*saved_dynamic_r10));
-                instruction("movq", "%r11, " + memory(*saved_dynamic_r11));
-                instruction("movq", "%rsp, %r11");
-                instruction(
-                    "subq",
-                    "$" + std::to_string(
-                               function.frame.outgoing_argument_size) +
-                        ", %r11");
-                if (function.frame.outgoing_argument_alignment > 16) {
-                    instruction(
-                        "andq",
-                        "$-" + std::to_string(
-                                    function.frame
-                                        .outgoing_argument_alignment) +
-                            ", %r11");
-                }
-                const auto probe = private_label(
-                    function, "call.probe");
-                const auto final_probe = private_label(
-                    function, "call.final");
-                output_ << probe << ":\n";
-                instruction("leaq", "-4096(%rsp), %r10");
-                instruction("cmpq", "%r11, %r10");
-                instruction("jbe", final_probe);
-                instruction("movq", "%r10, %rsp");
-                instruction("testb", "$0, (%rsp)");
-                instruction("jmp", probe);
-                output_ << final_probe << ":\n";
-                instruction("movq", "%r11, %rsp");
-                instruction("testb", "$0, (%rsp)");
-                instruction("movq", memory(*saved_dynamic_r10) + ", %r10");
-                instruction("movq", memory(*saved_dynamic_r11) + ", %r11");
-            } else if (function.frame.outgoing_argument_size != 0) {
-                instruction(
-                    "subq",
-                    "$" + std::to_string(
-                               function.frame.outgoing_argument_size) +
-                        ", %rsp");
-            }
-            if (saved_dynamic_rsp && !probe_dynamic_call) {
-                instruction(
-                    "andq",
-                    "$-" + std::to_string(
-                                function.frame.outgoing_argument_alignment) +
-                        ", %rsp");
-            }
-        }
+        if (!value.fixed_arguments) prepare_call_frame(function, value);
         emit_call_body(function, value);
         if (realigned_dynamic_frame_) {
             const auto anchor = named_slot_offset(
@@ -26599,7 +26918,7 @@ private:
             }
         }
         if (dynamic_stack_) {
-            if (saved_dynamic_rsp) {
+            if (const auto saved_dynamic_rsp = dynamic_call_rsp_home(function)) {
                 instruction("movq", memory(*saved_dynamic_rsp) + ", %rsp");
             } else if (function.frame.outgoing_argument_size != 0) {
                 instruction(
@@ -28381,6 +28700,46 @@ private:
                    address_add != fused_integer_adds_.end()) {
             emit_fused_integer_address_add(
                 function, value, *address_add->second);
+        } else if (value.opcode == Opcode::PrepareCall) {
+            prepare_call_frame(function, value);
+            if (!value.operands.empty()) {
+                const auto& symbol = std::get<machine::SymbolOperand>(value.operands.front());
+                (void)prepare_call_target(function, hir_.function(*symbol.function),
+                                          symbol, value.location);
+            }
+        } else if (value.opcode == Opcode::OutgoingStore) {
+            const auto source = value.uses.front();
+            const auto offset = std::get<machine::ImmediateOperand>(value.operands[1]).value;
+            const auto address = outgoing_memory(offset);
+            if (floating_register(function, source)) {
+                const auto* assigned = assigned_simd_register(function, source);
+                const std::string_view work = assigned ? assigned->name : "xmm0";
+                if (!assigned) load_float(function, source, work);
+                instruction(source.mode.bits == 32 ? "movss" : "movsd",
+                            "%" + std::string(work) + ", " + address);
+            } else {
+                const auto* assigned = assigned_integer_register(function, source);
+                const std::string_view work = assigned ? assigned->storage_name : "rax";
+                if (!assigned) load(function, source, work);
+                instruction("mov" + std::string(1, suffix(source.mode.bits)),
+                            register_name(work, source.mode.bits) + ", " + address);
+            }
+        } else if (value.opcode == Opcode::IncomingLoad) {
+            const auto target = value.defs.front();
+            const auto offset = std::get<machine::ImmediateOperand>(value.operands.front()).value;
+            const auto address = incoming_memory(offset);
+            if (floating_register(function, target)) {
+                const auto* assigned = assigned_simd_register(function, target);
+                const std::string_view work = assigned ? assigned->name : "xmm0";
+                instruction(target.mode.bits == 32 ? "movss" : "movsd",
+                            address + ", %" + std::string(work));
+                store_float(function, target, work);
+            } else {
+                const auto* assigned = assigned_integer_register(function, target);
+                const std::string_view work = assigned ? assigned->storage_name : "rax";
+                emit_integer_load(target.mode.bits, address, work);
+                store(function, target, work);
+            }
         } else if (value.opcode == Opcode::Parameter ||
                    value.opcode == Opcode::AggregateParameter) {
             emit_parameter(function, value);
@@ -28603,11 +28962,47 @@ private:
         const auto target = value.defs.front();
         if (target.kind == machine::RegisterKind::Physical) {
             const auto* view = canonical_storage_view({target.id});
-            if (view->register_class == RegisterClass::simd) {
-                load_float(function, source, view->name);
-            } else {
-                load(function, source, view->storage_name);
+            const bool simd = view->register_class == RegisterClass::simd;
+            if (simd == floating_register(function, source)) {
+                if (simd) load_float(function, source, view->name);
+                else load(function, source, view->storage_name);
+                return;
             }
+            const auto bits = source.mode.bits;
+            const auto* assigned = simd ? assigned_integer_register(function, source)
+                                        : assigned_simd_register(function, source);
+            const auto destination = simd ? "%" + std::string(view->name)
+                                          : register_name(view->storage_name, bits);
+            if (assigned) {
+                const auto input = simd ? register_name(assigned->storage_name, bits)
+                                        : "%" + std::string(assigned->name);
+                instruction(bits == 32 ? "movd" : "movq", input + ", " + destination);
+                return;
+            }
+            const auto literal = simd ? std::nullopt : float_literal_memory(function, source);
+            const auto input = literal ? *literal : memory(vreg_offset(function, source));
+            const auto opcode = bits == 64 ? "movq" : simd ? "movd" : "movl";
+            instruction(opcode, input + ", " + destination);
+            return;
+        }
+        if (source.kind == machine::RegisterKind::Physical) {
+            const auto* view = canonical_storage_view({source.id});
+            const bool simd = view->register_class == RegisterClass::simd;
+            if (simd == floating_register(function, target)) {
+                if (simd) store_float(function, target, view->name);
+                else store(function, target, view->storage_name);
+                return;
+            }
+            const auto bits = target.mode.bits;
+            const auto* assigned = simd ? assigned_integer_register(function, target)
+                                        : assigned_simd_register(function, target);
+            const auto input = simd ? "%" + std::string(view->name)
+                                    : register_name(view->storage_name, bits);
+            const auto destination = !assigned ? memory(vreg_offset(function, target))
+                : simd ? register_name(assigned->storage_name, bits)
+                       : "%" + std::string(assigned->name);
+            const auto opcode = bits == 64 ? "movq" : simd || assigned ? "movd" : "movl";
+            instruction(opcode, input + ", " + destination);
             return;
         }
         if (same_physical_assignment(function, source, target)) return;
@@ -29422,12 +29817,11 @@ private:
             }
             // A scalar parameter value without a register keeps its own home.
             for (const auto& instruction : block(function, function.entry).instructions) {
-                if (instruction.kind != machine::InstructionKind::Target ||
-                    (instruction.opcode != Opcode::Parameter &&
+                if ((!instruction.source_parameter &&
+                     instruction.opcode != Opcode::Parameter &&
                      instruction.opcode != Opcode::Fparameter &&
                      instruction.opcode != Opcode::Vparameter) ||
-                    instruction.parameter_byte_offset ||
-                    instruction.defs.empty() || instruction.operands.empty())
+                    instruction.parameter_byte_offset || instruction.defs.empty())
                     continue;
                 const auto value = instruction.defs.front();
                 if (value.kind != machine::RegisterKind::Virtual ||
@@ -29440,7 +29834,9 @@ private:
                 if (home.elided || !home.frame_offset || home.frame_color) continue;
                 const auto [reg, offset] = frame_home(*home.frame_offset);
                 debug_->parameter_home(
-                    std::get<machine::ImmediateOperand>(instruction.operands.front()).value,
+                    instruction.source_parameter
+                        ? *instruction.source_parameter
+                        : std::get<machine::ImmediateOperand>(instruction.operands.front()).value,
                     reg, offset, instruction.parameter_address);
             }
         }

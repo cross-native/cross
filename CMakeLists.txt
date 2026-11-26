@@ -13334,6 +13334,36 @@ if(BUILD_TESTING)
         LABELS "check.runtime;arch.x86_64;backend.native;feature.vector;opt.O2")
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
        CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64")
+        foreach(boundary_abi sysv_abi ms_abi)
+            foreach(boundary_level O0 O2)
+                set(boundary_test cross_x86_64_scalar_boundary_${boundary_abi}_${boundary_level})
+                add_test(NAME ${boundary_test}
+                    COMMAND "${CMAKE_COMMAND}"
+                            -DCC=$<TARGET_FILE:cross_cc>
+                            -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                            -DABI=${boundary_abi} -DLEVEL=${boundary_level}
+                            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${boundary_test}
+                            -P "${CMAKE_SOURCE_DIR}/test/backend/abi/scalar_boundary/check.cmake")
+                set_tests_properties(${boundary_test} PROPERTIES
+                    LABELS "check.runtime;arch.x86_64;backend.native;feature.abi;feature.register_allocation;opt.${boundary_level}")
+            endforeach()
+        endforeach()
+        foreach(boundary_level O0 O2)
+            set(boundary_test cross_x86_64_scalar_boundary_custom_${boundary_level})
+            set(boundary_cases "${CMAKE_SOURCE_DIR}/test/backend/abi/scalar_boundary")
+            add_test(NAME ${boundary_test}
+                COMMAND "${CMAKE_COMMAND}"
+                        -DCC=$<TARGET_FILE:cross_cc>
+                        -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                        -DSOURCE=${boundary_cases}/bank.x
+                        -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                        -DENTRY=scalar_bank_entry -DEXPECTED=0
+                        "-DCC_FLAGS=-${boundary_level};--model=${boundary_cases}/bank.xm"
+                        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${boundary_test}
+                        -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+            set_tests_properties(${boundary_test} PROPERTIES
+                LABELS "check.runtime;arch.x86_64;backend.native;feature.abi;feature.model;opt.${boundary_level}")
+        endforeach()
         foreach(view_isa avx2 avx512)
             add_test(NAME cross_x86_64_preserved_views_${view_isa}
                 COMMAND "${Python3_EXECUTABLE}"

@@ -39,7 +39,9 @@ f64 allocation_float_callee(in f64 value) {
     return value + 1.0;
 }
 
-[[noinline]]
+// Keep the volatile SIMD palette on COFF as well, so this fixture requires
+// a call-local split. The aligned Win64 fixture below tests callee saves.
+[[noinline, abi("sysv_abi")]]
 global f64 allocated_float_split(in f64 left, in f64 right) {
     f64 product = left * 3.0;
     return product + allocation_float_callee(right);
