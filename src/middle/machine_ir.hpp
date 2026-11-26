@@ -184,8 +184,16 @@ struct StackSlotOperand {
                            const StackSlotOperand&) = default;
 };
 
+enum class AbiStackArea { Incoming, Outgoing };
+
+struct AbiStackOperand {
+    AbiStackArea area;
+    std::uint32_t offset{};
+    friend bool operator==(const AbiStackOperand&, const AbiStackOperand&) = default;
+};
+
 using Operand = std::variant<RegisterOperand, ImmediateOperand, SymbolOperand,
-                             BlockOperand, StackSlotOperand>;
+                             BlockOperand, StackSlotOperand, AbiStackOperand>;
 
 enum class StackSlotKind { Local, Spill, OutgoingArgument, IncomingArgument, CalleeSave };
 

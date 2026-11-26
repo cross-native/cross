@@ -1,0 +1,47 @@
+# Copyright (C) 2026 Cross contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+set(flags -target x86_64-unknown-linux-gnu "-${LEVEL}")
+set(source "${CMAKE_CURRENT_LIST_DIR}/transport.x")
+execute_process(
+    COMMAND "${CC}" ${flags} --print-machine-after=selection
+            -S "${source}" -o "${OUTPUT}.s"
+    ERROR_VARIABLE selected
+    COMMAND_ERROR_IS_FATAL ANY)
+
+if(NOT selected MATCHES "\\$rax:i64, \\$xmm0:i64 = call @host_mixed, \\$rdi:i64, \\$xmm0:i64, \\$rsi:i64, \\$xmm1:i64" OR
+   NOT selected MATCHES "x86.abi.store[^\n]*uses\\(\\$xmm0:i64\\)" OR
+   NOT selected MATCHES "x86.abi.load")
+    message(FATAL_ERROR "Expected explicit mixed-record pieces and result stores\n${selected}")
+endif()
+
+if(NOT selected MATCHES "x86.abi.copy incoming" OR
+   NOT selected MATCHES "x86.abi.copy[^
+]*outgoing" OR
+   NOT selected MATCHES "\\$rax:i64 = call @host_memory_sysv" OR
+   NOT selected MATCHES "\\$rax:i64 = call @host_memory_ms" OR
+   NOT selected MATCHES "return \\$rax:i64")
+    message(FATAL_ERROR "Expected explicit record stack copies and result pointers\n${selected}")
+endif()
+
+if(NOT selected MATCHES "\\$al:i8 = x86.abi.immediate 4:u8" OR
+   NOT selected MATCHES "call @host_variadic_sysv[^
+]*\\$al:i8" OR
+   NOT selected MATCHES "call @host_variadic_ms[^
+]*\\$xmm3:i64[^
+]*\\$r9:i64" OR
+   NOT selected MATCHES "x86.outgoing.store[^
+]*32:u64")
+    message(FATAL_ERROR "Expected explicit SysV count, Win64 shadows, and home space\n${selected}")
+endif()
+
+execute_process(
+    COMMAND "${CC}" ${flags} -c "${source}" -o "${OUTPUT}.o"
+    COMMAND_ERROR_IS_FATAL ANY)
+execute_process(
+    COMMAND "${HOST_CXX}" "${CMAKE_CURRENT_LIST_DIR}/runner.cpp"
+            "${OUTPUT}.o" -o "${OUTPUT}.exe"
+    COMMAND_ERROR_IS_FATAL ANY)
+execute_process(COMMAND "${OUTPUT}.exe" COMMAND_ERROR_IS_FATAL ANY)
+
+include("${CMAKE_CURRENT_LIST_DIR}/../../../target/x86_64/automatic_abi/check.cmake")

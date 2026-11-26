@@ -304,6 +304,8 @@ bool verify_instruction(const Instruction& instruction, const Function& function
         ok = fail(diagnostics, instruction.location,
                   "machine record boundary in memory has a register value");
     }
+    const bool parameter_value = instruction.kind == InstructionKind::Target ||
+                                 instruction.kind == InstructionKind::Copy;
     if ((instruction.parameter_memory && !instruction.parameter_byte_offset) ||
         (instruction.parameter_slot &&
          (instruction.kind != InstructionKind::Target ||
@@ -311,10 +313,10 @@ bool verify_instruction(const Instruction& instruction, const Function& function
           !instruction.defs.empty() || !instruction.may_store ||
           !instruction.has_side_effects)) ||
         (instruction.parameter_byte_offset &&
-         (instruction.kind != InstructionKind::Target || instruction.defs.size() != 1 ||
+         (!parameter_value || instruction.defs.size() != 1 ||
           instruction.parameter_slot || instruction.parameter_address)) ||
         (instruction.parameter_address &&
-         (instruction.kind != InstructionKind::Target || instruction.defs.size() != 1 ||
+         (!parameter_value || instruction.defs.size() != 1 ||
           instruction.parameter_slot))) {
         ok = fail(diagnostics, instruction.location, "invalid machine record parameter capture");
     }

@@ -220,6 +220,9 @@ private:
         } else if (const auto* target =
                        std::get_if<machine::BlockOperand>(&value)) {
             out_ << block_name(target->target);
+        } else if (const auto* stack = std::get_if<machine::AbiStackOperand>(&value)) {
+            out_ << (stack->area == machine::AbiStackArea::Incoming ? "incoming" : "outgoing");
+            offset(stack->offset);
         } else {
             const auto& slot = std::get<machine::StackSlotOperand>(value);
             out_ << slot_name(slot.slot);

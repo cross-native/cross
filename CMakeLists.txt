@@ -13236,6 +13236,19 @@ if(BUILD_TESTING)
                 SKIP_REGULAR_EXPRESSION "skipping")
         endforeach()
     endif()
+    if(cross_default_target MATCHES "^x86_64-.*-linux")
+        foreach(level O0 O2)
+            add_test(NAME cross_x86_64_record_boundary_${level}
+                COMMAND "${CMAKE_COMMAND}"
+                        -DCC=$<TARGET_FILE:cross_cc>
+                        -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                        -DLEVEL=${level}
+                        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/x86-64-record-boundary-${level}
+                        -P "${CMAKE_SOURCE_DIR}/test/backend/abi/record_boundary/check.cmake")
+            set_tests_properties(cross_x86_64_record_boundary_${level} PROPERTIES
+                LABELS "check.runtime;arch.x86_64;backend.native;feature.abi;feature.interop;feature.records;feature.variadic;opt.${level}")
+        endforeach()
+    endif()
     add_test(NAME cross_x86_64_promotion_musttail
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>
