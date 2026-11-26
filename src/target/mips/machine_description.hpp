@@ -15,6 +15,7 @@ enum class Opcode : std::uint16_t {
     None,
 #define X(name, spelling) name,
 #include "target/mips/machine_opcodes.def"
+#include "target/mips/materialization_opcodes.def"
 #undef X
     Count,
 };

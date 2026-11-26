@@ -25,7 +25,7 @@ def function(assembly, name):
 
 
 def no_memory(body):
-    assert not re.search(r'\t(?:l[bdhwu]|s[bdhw]|l[ds]c1|s[ds]c1)\w*\t', body), body
+    assert not re.search(r'\t(?:l[bdhw]|s[bdhw]|l[ds]c1|s[ds]c1)\w*\t', body), body
     assert re.search(r'\.frame\s+\$(?:sp|29),0,', body), body
 
 

@@ -12,6 +12,7 @@ constexpr auto descriptors = std::array{
     OpcodeDescriptor{Opcode::None, {}},
 #define X(name, spelling) OpcodeDescriptor{Opcode::name, spelling},
 #include "target/mips/machine_opcodes.def"
+#include "target/mips/materialization_opcodes.def"
 #undef X
 };
 

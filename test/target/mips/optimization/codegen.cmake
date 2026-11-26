@@ -914,10 +914,12 @@ if(NOT unit_exit MATCHES
 endif()
 
 function_body("${OUTPUT}.no_licm.s" mips_affine_exit rematerialized_exit)
-if(NOT unit_exit MATCHES "[\t ]li[\t ][^\n]*,1664525" OR
-   unit_exit MATCHES "\\.bb\\.[0-9]+:\n[\t ]+li[\t ][^\n]*,1664525" OR
+set(affine_constant
+    "(li[\t ][^\n]*,1664525|lui[\t ][^\n]*,25\n[\t ]+ori[\t ][^\n]*,26125)")
+if(NOT unit_exit MATCHES "[\t ]${affine_constant}" OR
+   unit_exit MATCHES "\\.bb\\.[0-9]+:\n[\t ]+${affine_constant}" OR
    NOT rematerialized_exit MATCHES
-       "\\.bb\\.[0-9]+:\n[\t ]+li[\t ][^\n]*,1664525")
+       "\\.bb\\.[0-9]+:\n[\t ]+${affine_constant}")
     message(FATAL_ERROR
         "target-costed MIR LICM did not hoist a two-instruction MIPS "
         "constant or honor -fno-move-loop-invariants\n"

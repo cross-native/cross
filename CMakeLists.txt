@@ -11808,6 +11808,14 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/backend/native/debug_info_mips.cmake")
     set_tests_properties(cross_debug_info_mips PROPERTIES
         LABELS "check.compile;arch.mips;backend.native;feature.debug;feature.object;feature.frame;feature.enum;endian.big;endian.little")
+    add_test(NAME cross_mips_materialization_codegen
+        COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_SOURCE_DIR}/test/target/mips/materialization.py"
+                $<TARGET_FILE:cross_cc>
+                "${CMAKE_SOURCE_DIR}/test/target/mips/materialization.x"
+                "${CMAKE_CURRENT_BINARY_DIR}/mips-materialization-codegen")
+    set_tests_properties(cross_mips_materialization_codegen PROPERTIES
+        LABELS "check.codegen;arch.mips;backend.native;feature.object;feature.pic;feature.small_data;endian.big;endian.little;opt.O2")
     add_test(NAME cross_mips_frame_cfi_schedule
         COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_SOURCE_DIR}/test/target/mips/frame_cfi_schedule.py"

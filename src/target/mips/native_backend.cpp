@@ -134,6 +134,7 @@ enum class LoweringPass : std::uint16_t {
     ScheduleAllocatedBody,
     MaterializeFrameInstructions,
     ScheduleAllocatedInstructions,
+    SplitAllocatedMaterializations,
     MaterializeSlotOperands,
     ForwardSpillLoads,
     CrossjumpAllocatedTails,
@@ -423,6 +424,98 @@ bool single_instruction_constant(std::uint64_t low, std::uint64_t high, unsigned
     const auto word = static_cast<std::int32_t>(static_cast<std::uint32_t>(low));
     return high == 0 && word_instructions(static_cast<std::uint32_t>(word)) == 1 &&
         (bits <= 32 || static_cast<std::int64_t>(low) == word);
+}
+
+// Follow the existing doubleword materialization, leaving LI of a signed
+// word to the caller. The callback gets the instruction, whether it reads
+// the register it writes, and its immediate field.
+template <typename Emit>
+void immediate_parts(std::uint64_t value, unsigned bits, Emit emit) {
+    const auto word = static_cast<std::int32_t>(value);
+    if (bits <= 32 || static_cast<std::int64_t>(value) == word) {
+        emit(Instruction::Li, false, word);
+        return;
+    }
+
+    const auto shift = [&](Instruction op, Instruction op32, unsigned amount) {
+        if (amount != 0) emit(amount >= 32 ? op32 : op, true, amount % 32U);
+    };
+    const auto low_bit = static_cast<unsigned>(std::countr_zero(value));
+    const auto shifted = value >> low_bit;
+    const auto high = static_cast<std::uint32_t>(value >> 32U);
+    const auto low = static_cast<std::uint32_t>(value);
+    const unsigned generic = (high ? word_instructions(high) : 0U) +
+        ((low >> 16U) != 0 ? (high ? 3U : 2U) : 1U) +
+        ((low & 0xffffU) != 0 ? 1U : 0U);
+    const unsigned shift_cost = low_bit != 0 ? 1U : 0U;
+    if (std::bit_width(shifted) <= 16 && 1U + shift_cost < generic) {
+        emit(Instruction::Ori, false, static_cast<std::int64_t>(shifted));
+        shift(Instruction::Dsll, Instruction::Dsll32, low_bit);
+        return;
+    }
+    if ((shifted & (shifted + 1U)) == 0 && std::countl_zero(high) != 0 &&
+        2U + shift_cost < generic) {
+        emit(Instruction::Addiu, false, -1);
+        shift(Instruction::Dsrl, Instruction::Dsrl32,
+              64U - static_cast<unsigned>(std::bit_width(shifted)));
+        shift(Instruction::Dsll, Instruction::Dsll32, low_bit);
+        return;
+    }
+    if (high) emit(Instruction::Li, false, static_cast<std::int32_t>(high));
+    if ((low >> 16U) != 0) {
+        if (high) emit(Instruction::Dsll, true, 16);
+        emit(Instruction::Ori, high != 0, low >> 16U);
+        emit(Instruction::Dsll, true, 16);
+    } else {
+        emit(Instruction::Dsll32, true, 0);
+    }
+    if (low & 0xffffU) emit(Instruction::Ori, true, low & 0xffffU);
+}
+
+const DataBaseOptions* literal_data_base(const CompilerOptions& options) {
+    for (const auto& base : options.data_bases) {
+        if (base.literal && base.max_size >= 8) return &base;
+    }
+    return nullptr;
+}
+
+unsigned immediate_instructions(std::uint64_t value) {
+    const auto low = static_cast<std::uint32_t>(value);
+    if (static_cast<std::int64_t>(value) == static_cast<std::int32_t>(low))
+        return word_instructions(low);
+    return word_instructions(static_cast<std::uint32_t>(value >> 32U)) +
+           ((low >> 16U) != 0 ? 3U : 1U) + ((low & 0xffffU) != 0 ? 1U : 0U);
+}
+
+// Under a size goal, a pool entry pays for its load and eight data bytes.
+bool pool_smaller(const CompilerOptions& options, bool large,
+                  unsigned instructions, bool split_load) {
+    if (!options.machine_combine ||
+        (options.optimize_for != OptimizationGoal::Size &&
+         options.optimize_for != OptimizationGoal::MinimumSize)) {
+        return false;
+    }
+    unsigned load = literal_data_base(options) ? 1U : large ? 7U : 2U;
+    if (split_load) load += 2U;
+    return load + 2U < instructions;
+}
+
+bool prefer_integer_literal(const CompilerOptions& options, unsigned address_bits,
+                            const machine::ImmediateOperand& immediate) {
+    return immediate.mode.bits == 64 &&
+        pool_smaller(options, address_bits > 32 && options.code_model == CodeModel::Large,
+                     immediate_instructions(immediate.value), false);
+}
+
+bool prefer_float_literal(const CompilerOptions& options, const Subtarget& subtarget,
+                          unsigned address_bits, const machine::ImmediateOperand& immediate) {
+    if (immediate.mode.bits != 64) return false;
+    const auto words = subtarget.has_feature(Feature::Mips3)
+        ? immediate_instructions(immediate.value) + 1U
+        : word_instructions(static_cast<std::uint32_t>(immediate.value)) +
+          word_instructions(static_cast<std::uint32_t>(immediate.value >> 32U)) + 2U;
+    return pool_smaller(options, address_bits > 32 && options.code_model == CodeModel::Large,
+                        words, !subtarget.has_feature(Feature::Mips2));
 }
 
 // Whether a load or store adds an immediate displacement to its base in one
@@ -1894,6 +1987,81 @@ std::optional<CompareImmediate> compare_immediate(Opcode predicate,
         is_unsigned, field,
         predicate == Opcode::CmpSge || predicate == Opcode::CmpSgt ||
             predicate == Opcode::CmpUge || predicate == Opcode::CmpUgt};
+}
+
+// The integer instructions that materialize a predicate. Both the
+// allocated split and the remaining spill path use the same word sequence.
+template <typename Emit>
+bool comparison_parts(Opcode predicate, const machine::ImmediateOperand* immediate,
+                      machine::Register result, machine::Register left,
+                      machine::Register right, Emit emit) {
+    using R = machine::Register;
+    const auto zero = R::physical_register({0}, left.mode);
+    const auto temp = R{result.kind, result.id, left.mode};
+    if (predicate == Opcode::CmpEq || predicate == Opcode::CmpNe) {
+        auto tested = left;
+        if (!immediate) {
+            emit(Opcode::XorWord, temp, {left, right}, std::nullopt);
+            tested = temp;
+        } else if (immediate->value != 0) {
+            const auto field = static_cast<std::int64_t>(immediate->value);
+            const auto opcode = field > 0 ? Opcode::Xori :
+                left.mode.bits > 32 ? Opcode::Daddiu : Opcode::Addiu;
+            emit(opcode, temp, {left}, field > 0 ? field : -field);
+            tested = temp;
+        }
+        if (predicate == Opcode::CmpEq)
+            emit(Opcode::Sltiu, result, {tested}, 1);
+        else
+            emit(Opcode::Sltu, result, {zero, tested}, std::nullopt);
+        return true;
+    }
+
+    if (immediate) {
+        if (predicate == Opcode::CmpUgt && immediate->value == 0) {
+            emit(Opcode::Sltu, result, {zero, left}, std::nullopt);
+            return true;
+        }
+        const auto form = compare_immediate(predicate, immediate->value, left.mode.bits);
+        if (!form) return false;
+        emit(form->is_unsigned ? Opcode::Sltiu : Opcode::Slti,
+             result, {left}, form->field);
+        if (form->complement) emit(Opcode::Xori, result, {result}, 1);
+        return true;
+    }
+
+    const auto opcode = predicate >= Opcode::CmpUlt ? Opcode::Sltu : Opcode::Slt;
+    if (predicate == Opcode::CmpSgt || predicate == Opcode::CmpUgt ||
+        predicate == Opcode::CmpSle || predicate == Opcode::CmpUle)
+        std::swap(left, right);
+    emit(opcode, result, {left, right}, std::nullopt);
+    if (predicate == Opcode::CmpSle || predicate == Opcode::CmpUle ||
+        predicate == Opcode::CmpSge || predicate == Opcode::CmpUge)
+        emit(Opcode::Xori, result, {result}, 1);
+    return true;
+}
+
+std::string_view integer_word_mnemonic(Opcode opcode) {
+    switch (opcode) {
+    case Opcode::Lui: return "lui";
+    case Opcode::Ori:
+    case Opcode::OriLow: return "ori";
+    case Opcode::Addiu: return "addiu";
+    case Opcode::Daddiu: return "daddiu";
+    case Opcode::Dsll: return "dsll";
+    case Opcode::Dsll32: return "dsll32";
+    case Opcode::Dsrl: return "dsrl";
+    case Opcode::Dsrl32: return "dsrl32";
+    case Opcode::Sll: return "sll";
+    case Opcode::Sra: return "sra";
+    case Opcode::XorWord: return "xor";
+    case Opcode::Xori: return "xori";
+    case Opcode::Slt: return "slt";
+    case Opcode::Sltu: return "sltu";
+    case Opcode::Slti: return "slti";
+    case Opcode::Sltiu: return "sltiu";
+    default: return {};
+    }
 }
 
 // The predicate with its operands exchanged.
@@ -15242,6 +15410,8 @@ private:
         switch (decode_opcode(instruction.opcode)) {
         case Opcode::Fconstant:
         case Opcode::Freinterpret:
+        case Opcode::Mtc1:
+        case Opcode::Dmtc1:
         case Opcode::Fabs:
         case Opcode::Fcopysign:
         case Opcode::FnegSign:
@@ -18324,8 +18494,218 @@ private:
             [this](machine::Function& function) {
                 return schedule_frame_regions(function);
             });
+        passes.add(
+            {{LoweringPass::SplitAllocatedMaterializations}, Stage::Scheduling,
+             "split-allocated-materializations"},
+            [this](machine::Function& function) {
+                return split_allocated_materializations(function);
+            });
         (void)passes.run(current_, native::MachinePrinter(
                                        options_, machine_names(), hir_, diagnostics_));
+    }
+
+    bool split_allocated_materializations(machine::Function& function) const {
+        // Match the original per-word timing where the slot planner can
+        // move these integer constants.
+        const bool count_integer_words = options_.schedule_insns2 &&
+            options_.register_allocation && !naked_ && !has_hazard_forms(function);
+        bool changed = false;
+        for (auto& block : function.blocks) {
+            std::vector<machine::Instruction> words;
+            words.reserve(block.instructions.size());
+            for (auto& instruction : block.instructions) {
+                if (!split_materialization(function, instruction, words, count_integer_words))
+                    words.push_back(std::move(instruction));
+                else
+                    changed = true;
+            }
+            block.instructions = std::move(words);
+        }
+        return changed;
+    }
+
+    bool split_materialization(const machine::Function& function,
+                               const machine::Instruction& value,
+                               std::vector<machine::Instruction>& words,
+                               bool count_integer_words) const {
+        using R = machine::Register;
+        using I = Instruction;
+        if (value.kind != machine::InstructionKind::Target ||
+            value.defs.size() != 1 || value.operands.empty() ||
+            emits_nothing(function, value)) {
+            return false;
+        }
+        const auto opcode = decode_opcode(value.opcode);
+        const auto target = value.defs.front();
+        const auto target_gpr = assigned_gpr(function, target);
+        const auto fixed = [](std::uint32_t reg, machine::IntegerMode mode) {
+            return R::physical_register({reg}, mode);
+        };
+        const auto zero = fixed(0, machine::i32);
+        const auto scratch = fixed(8, subtarget_.has_feature(Feature::Mips3)
+                                         ? machine::i64 : machine::i32);
+        const auto first = words.size();
+        const auto append = [&](Opcode opcode, R destination,
+                                std::vector<R> sources,
+                                std::vector<machine::Operand> operands = {}) {
+            auto part = target_instruction(opcode, value.location);
+            part.inline_site = value.inline_site;
+            part.defs = {destination};
+            part.uses = std::move(sources);
+            part.operands = std::move(operands);
+            part.debug_state = value.debug_state;
+            words.push_back(std::move(part));
+        };
+        const auto append_immediate = [&](Opcode opcode, R dest,
+                                          std::vector<R> uses, std::int64_t imm) {
+            append(opcode, dest, std::move(uses),
+                   {machine::ImmediateOperand{static_cast<std::uint64_t>(imm), 0,
+                                              machine::i32, imm < 0}});
+        };
+        const auto integer = [&](R dest, std::uint64_t bits) {
+            immediate_parts(bits, dest.mode.bits, [&](I inst, bool reads_dest,
+                                                      std::int64_t imm) {
+                if (inst == I::Li) {
+                    const auto word = static_cast<std::uint32_t>(imm);
+                    if (imm >= -32768 && imm <= 32767) {
+                        append_immediate(Opcode::Addiu, dest, {zero}, imm);
+                    } else if (word <= 0xffffU) {
+                        append_immediate(Opcode::Ori, dest, {zero}, word);
+                    } else {
+                        append_immediate(Opcode::Lui, dest, {}, word >> 16U);
+                        if (word & 0xffffU) {
+                            const auto low = count_integer_words && opcode == Opcode::Constant
+                                ? Opcode::Ori : Opcode::OriLow;
+                            append_immediate(low, dest, {dest}, word & 0xffffU);
+                        }
+                    }
+                    return;
+                }
+                const auto part =
+                    inst == I::Ori ? Opcode::Ori :
+                    inst == I::Addiu ? Opcode::Addiu :
+                    inst == I::Dsll ? Opcode::Dsll :
+                    inst == I::Dsll32 ? Opcode::Dsll32 :
+                    inst == I::Dsrl ? Opcode::Dsrl : Opcode::Dsrl32;
+                append_immediate(part, dest, {reads_dest ? dest : zero}, imm);
+            });
+        };
+        if (opcode >= Opcode::CmpEq && opcode <= Opcode::CmpUge &&
+            target_gpr && value.operands.size() == 2 &&
+            std::ranges::all_of(value.uses, [&](R reg) { return assigned_gpr(function, reg).has_value(); })) {
+            const auto* imm = std::get_if<machine::ImmediateOperand>(&value.operands.back());
+            const auto emit = [&](Opcode part, R dest, std::vector<R> uses,
+                                  std::optional<std::int64_t> field) {
+                if (field)
+                    append_immediate(part, dest, std::move(uses), *field);
+                else
+                    append(part, dest, std::move(uses));
+            };
+            if (!comparison_parts(opcode, imm, target, value.uses.front(),
+                                  imm ? R{} : value.uses.back(), emit)) return false;
+            // Single-word predicates already have their slot handling.
+            if (words.size() == first + 1) {
+                words.pop_back();
+                return false;
+            }
+        } else if ((opcode == Opcode::Zext || opcode == Opcode::Sext) &&
+                   target_gpr && assigned_gpr(function, value.uses.front())) {
+            const auto source = value.uses.front();
+            if (opcode == Opcode::Zext && source.mode.bits == 32 &&
+                subtarget_.has_feature(Feature::Mips3)) {
+                append_immediate(Opcode::Dsll32, target, {source}, 0);
+                append_immediate(Opcode::Dsrl32, target, {target}, 0);
+            } else if (opcode == Opcode::Sext && (source.mode.bits == 16 || source.mode.bits <= 8) &&
+                       !selects_sign_extension(subtarget_)) {
+                const auto amount = source.mode.bits == 16 ? 16 : 24;
+                append_immediate(Opcode::Sll, target, {source}, amount);
+                append_immediate(Opcode::Sra, target, {target}, amount);
+            } else {
+                return false;
+            }
+        } else if (opcode == Opcode::Constant || opcode == Opcode::Fconstant) {
+            const auto& imm = std::get<machine::ImmediateOperand>(value.operands.front());
+            if (opcode == Opcode::Constant) {
+                if (!target_gpr || imm.high != 0 ||
+                    single_instruction_constant(imm.value, imm.high, target.mode.bits) ||
+                    prefer_integer_literal(options_, hir_.address_bits, imm)) {
+                    return false;
+                }
+                integer(target, imm.value);
+            } else {
+                const auto color = machine::storage_register(function, target.id);
+                if (!color || (imm.value == 0 && imm.high == 0) ||
+                    (target.mode.bits > 32 && !subtarget_.has_feature(Feature::Mips3)) ||
+                    (color->value >= fpr_physical_base &&
+                     prefer_float_literal(options_, subtarget_, hir_.address_bits, imm))) {
+                    return false;
+                }
+                if (color->value < fpr_physical_base) {
+                    integer(fixed(color->value, target.mode), imm.value);
+                } else {
+                    integer(fixed(scratch.id, target.mode), imm.value);
+                    append(target.mode.bits <= 32 ? Opcode::Mtc1 : Opcode::Dmtc1,
+                           target, {fixed(scratch.id, target.mode)});
+                }
+            }
+        } else if ((opcode == Opcode::GlobalAddress || opcode == Opcode::LabelAddress) &&
+                   target_gpr) {
+            const auto* symbol = std::get_if<machine::SymbolOperand>(&value.operands.front());
+            if (symbol && (object_data_base(hir_, options_, *symbol) ||
+                           thread_local_object(hir_, *symbol))) {
+                return false;
+            }
+            const auto wide = hir_.address_bits > 32;
+            const auto& operand = value.operands.front();
+            if (symbol ? got_symbol(pic_, hir_, *symbol) : pic_ == PicModel::Pic) {
+                const bool local = !symbol || local_symbol(hir_, *symbol);
+                if (!local && (symbol->addend < -32768 || symbol->addend > 32767))
+                    return false;
+                auto got = operand;
+                if (!local) std::get<machine::SymbolOperand>(got).addend = 0;
+                append(wide ? (local ? Opcode::LoadGotPage : Opcode::LoadGotDisp)
+                            : Opcode::LoadGot,
+                       target, {fixed(28, target.mode)}, {std::move(got)});
+                words.back().may_load = true;
+                if (local)
+                    append(wide ? Opcode::AddGotOfst : Opcode::AddLo,
+                           target, {target}, {operand});
+                else if (symbol->addend) {
+                    // A non-local GOT entry has already applied all relocations.
+                    append_immediate(wide ? Opcode::Daddiu : Opcode::Addiu,
+                                     target, {target}, symbol->addend);
+                }
+            } else {
+                if (wide && options_.code_model == CodeModel::Large) {
+                    append(Opcode::LuiHighest, target, {}, {operand});
+                    append(Opcode::AddHigher, target, {target}, {operand});
+                    append_immediate(Opcode::Dsll, target, {target}, 16);
+                    append(Opcode::AddHi, target, {target}, {operand});
+                    append_immediate(Opcode::Dsll, target, {target}, 16);
+                } else {
+                    append(Opcode::LuiHi, target, {}, {operand});
+                }
+                append(Opcode::AddLo, target, {target}, {operand});
+            }
+        } else {
+            return false;
+        }
+
+        // Only the last word defines the original virtual value. The earlier
+        // words use its physical storage without defining that value early.
+        const auto colored = [&](R reg) {
+            if (reg.id != target.id || reg.kind != target.kind ||
+                reg.kind != machine::RegisterKind::Virtual) return reg;
+            return fixed(machine::storage_register(function, reg.id)->value, reg.mode);
+        };
+        for (auto i = first; i < words.size(); ++i) {
+            auto& word = words[i];
+            for (auto& reg : word.uses) reg = colored(reg);
+            if (i + 1 < words.size()) word.defs.front() = colored(word.defs.front());
+        }
+        words.back().result_extension = value.result_extension;
+        words.back().result_composition = value.result_composition;
+        return true;
     }
 
     // Give formed reads short allocated ranges so ordinary scheduling can
@@ -19400,45 +19780,6 @@ private:
         std::vector<IntegerLiteral> integers;
     };
 
-    static unsigned immediate_instructions(std::uint64_t value) {
-        const auto low = static_cast<std::uint32_t>(value);
-        if (static_cast<std::int64_t>(value) == static_cast<std::int32_t>(low)) {
-            return word_instructions(low);
-        }
-        return word_instructions(static_cast<std::uint32_t>(value >> 32U)) +
-               ((low >> 16U) != 0 ? 3U : 1U) + ((low & 0xffffU) != 0 ? 1U : 0U);
-    }
-
-    // Under a size goal, whether a pool entry, its load and eight data
-    // bytes, is smaller than `instructions` that materialize the constant.
-    // A `literal` data base reaches the entry in one load, and MIPS I loads
-    // a double as two words, the second with a delay slot.
-    bool pool_smaller(unsigned instructions, bool floating) const {
-        if (!options_.machine_combine ||
-            (options_.optimize_for != OptimizationGoal::Size &&
-             options_.optimize_for != OptimizationGoal::MinimumSize)) {
-            return false;
-        }
-        unsigned load = literal_data_base() ? 1U
-                        : large_code_model() ? 7U : 2U;
-        if (floating && !subtarget_.has_feature(Feature::Mips2)) load += 2U;
-        return load + 2U < instructions;
-    }
-
-    // A double materializes through a 64-bit GPR and DMTC1, or before MIPS
-    // III as two words and two transfers.
-    bool prefer_float_literal(
-        const machine::ImmediateOperand& immediate) const {
-        if (immediate.mode.bits != 64) return false;
-        return pool_smaller(
-            subtarget_.has_feature(Feature::Mips3)
-                ? immediate_instructions(immediate.value) + 1U
-                : word_instructions(static_cast<std::uint32_t>(immediate.value)) +
-                      word_instructions(static_cast<std::uint32_t>(
-                          immediate.value >> 32U)) + 2U,
-            true);
-    }
-
     const FloatLiteral& float_literal(
         const machine::Function& function,
         const machine::ImmediateOperand& immediate) {
@@ -19460,12 +19801,6 @@ private:
         return float_literals_.back();
     }
 
-    bool prefer_integer_literal(
-        const machine::ImmediateOperand& immediate) const {
-        return immediate.mode.bits == 64 &&
-               pool_smaller(immediate_instructions(immediate.value), false);
-    }
-
     // Whether a constant comes from a literal pool, as its emission
     // decides: by size under size goals, and for an FR=0 double in FPRs
     // whose words pass through memory.
@@ -19476,19 +19811,19 @@ private:
         const auto* immediate = std::get_if<machine::ImmediateOperand>(&value.operands.front());
         if (!immediate) return false;
         if (value.opcode != Opcode::Fconstant) {
-            return prefer_integer_literal(*immediate);
+            return prefer_integer_literal(options_, hir_.address_bits, *immediate);
         }
         const auto pair_fpr = doubleword_transfer(target) ? assigned_fpr(function, target)
                                                         : std::nullopt;
         if (pair_fpr && immediate->value == 0) return false;
         if (doubleword_transfer(target) &&
-            !(pair_fpr && (prefer_float_literal(*immediate) ||
+            !(pair_fpr && (prefer_float_literal(options_, subtarget_, hir_.address_bits, *immediate) ||
                            fpr_words_through_memory(subtarget_)))) {
             return false;
         }
         const auto destination = assigned_fpr(function, target);
         if (destination && immediate->value == 0 && immediate->high == 0) return false;
-        return destination && (prefer_float_literal(*immediate) || pair_fpr);
+        return destination && (prefer_float_literal(options_, subtarget_, hir_.address_bits, *immediate) || pair_fpr);
     }
 
     const IntegerLiteral& integer_literal(
@@ -19518,15 +19853,6 @@ private:
                entity.temperature != hir::FunctionTemperature::Normal;
     }
 
-    // The first selected data base that admits the eight-byte pool
-    // constants.
-    const DataBaseOptions* literal_data_base() const {
-        for (const auto& base : options_.data_bases) {
-            if (base.literal && base.max_size >= 8) return &base;
-        }
-        return nullptr;
-    }
-
     // The function's literals follow it. In the shared read-only section,
     // or the first section of a data base that admits them, later functions
     // of its unit use them too.
@@ -19538,7 +19864,7 @@ private:
             entity.mergeable ? assembly_symbol(function.symbol) : std::string{};
         std::string error;
         std::optional<std::string> directive;
-        if (const auto* base = literal_data_base()) {
+        if (const auto* base = literal_data_base(options_)) {
             directive = assembly_section_directive(
                 format_,
                 {base->sections.front() +
@@ -19687,11 +20013,12 @@ private:
     void raw_instruction(std::string_view opcode,
                          std::string_view operands = {},
                          std::optional<std::uint32_t> word = {},
-                         bool registry_form = false) {
+                         bool registry_form = false,
+                         bool continuation = false) {
         ++emitted_instructions_;
         ++code_marks_;
-        count_hazard_separation(opcode);
-        if (!registry_form) {
+        if (!continuation) count_hazard_separation(opcode);
+        if (!registry_form && !continuation) {
             audit_naked_write(opcode, operands);
             if (writes_hilo(opcode) || opcode == "jal" || opcode == "jalr" ||
                 opcode == "bal" || opcode == "bgezal" || opcode == "bltzal") {
@@ -21047,6 +21374,10 @@ private:
             return false;
         }
         switch (decode_opcode(value.opcode)) {
+        case Opcode::LoadGot:
+        case Opcode::LoadGotPage:
+        case Opcode::LoadGotDisp:
+            return true;
         case Opcode::GlobalAddress:
         case Opcode::GlobalLoadSigned:
         case Opcode::GlobalLoadUnsigned:
@@ -22918,75 +23249,22 @@ private:
     void load_immediate(std::string_view reg, std::uint64_t value,
                         unsigned bits) {
         const auto name = reg_name(reg);
-        const auto word = static_cast<std::int32_t>(
-            static_cast<std::uint32_t>(value));
-        const auto full = bits > 32 ? static_cast<std::int64_t>(value)
-                                    : std::int64_t{word};
-        if (full == word) {
-            instruction("li", name + "," + std::to_string(word));
-            return;
-        }
-        // The sequences the target's materialization cost counts, which
-        // are those of GNU as's `dli`.
-        const auto doubleword = static_cast<std::uint64_t>(full);
-        const auto shift = [&](std::string_view left, std::string_view left32,
-                               unsigned amount) {
-            if (amount == 0) return;
-            instruction(amount >= 32 ? left32 : left,
-                        name + "," + name + "," +
-                            std::to_string(amount % 32U));
-        };
-        const auto low_bit =
-            static_cast<unsigned>(std::countr_zero(doubleword));
-        const auto shifted = doubleword >> low_bit;
-        const auto high = static_cast<std::uint32_t>(doubleword >> 32U);
-        const auto low = static_cast<std::uint32_t>(doubleword);
-        const bool loaded = high != 0;
-        // The generic sequence below, which a shifted form replaces only
-        // when it is shorter.
-        const auto high_word = static_cast<std::int32_t>(high);
-        const unsigned generic =
-            (loaded ? ((high_word >= -32768 && high_word <= 65535) ||
-                               (high & 0xffffU) == 0
-                           ? 1U : 2U)
-                    : 0U) +
-            ((low >> 16U) != 0 ? (loaded ? 3U : 2U) : 1U) +
-            ((low & 0xffffU) != 0 ? 1U : 0U);
-        const unsigned shift_cost = low_bit != 0 ? 1U : 0U;
-        if (std::bit_width(shifted) <= 16 && 1U + shift_cost < generic) {
-            instruction("ori", name + ",$zero," + std::to_string(shifted));
-            shift("dsll", "dsll32", low_bit);
-            return;
-        }
-        if ((shifted & (shifted + 1U)) == 0 && std::countl_zero(high) != 0 &&
-            2U + shift_cost < generic) {
-            instruction("addiu", name + ",$zero,-1");
-            shift("dsrl", "dsrl32",
-                  64U - static_cast<unsigned>(std::bit_width(shifted)));
-            shift("dsll", "dsll32", low_bit);
-            return;
-        }
-        if (loaded) {
-            instruction("li", name + "," +
-                                  std::to_string(static_cast<std::int32_t>(high)));
-        }
-        if ((low >> 16U) != 0) {
-            if (loaded) {
-                instruction("dsll", name + "," + name + ",16");
-                instruction("ori", name + "," + name + "," +
-                                       std::to_string(low >> 16U));
-            } else {
-                instruction("ori", name + ",$zero," +
-                                       std::to_string(low >> 16U));
+        immediate_parts(value, bits, [&](Instruction op, bool reads_dest,
+                                         std::int64_t immediate) {
+            const auto operands = name + "," +
+                (op == Instruction::Li ? "" : reads_dest ? name + "," : "$zero,") +
+                std::to_string(immediate);
+            switch (op) {
+            case Instruction::Li: instruction("li", operands); break;
+            case Instruction::Ori: instruction("ori", operands); break;
+            case Instruction::Addiu: instruction("addiu", operands); break;
+            case Instruction::Dsll: instruction("dsll", operands); break;
+            case Instruction::Dsll32: instruction("dsll32", operands); break;
+            case Instruction::Dsrl: instruction("dsrl", operands); break;
+            case Instruction::Dsrl32: instruction("dsrl32", operands); break;
+            default: break;
             }
-            instruction("dsll", name + "," + name + ",16");
-        } else {
-            instruction("dsll32", name + "," + name + ",0");
-        }
-        if ((low & 0xffffU) != 0) {
-            instruction("ori", name + "," + name + "," +
-                                   std::to_string(low & 0xffffU));
-        }
+        });
     }
 
     // MIPS64 word operations define an SImode result by sign-extending bit
@@ -27002,6 +27280,18 @@ private:
         auto found = scan_delay_candidates(
             function, sequence, sequence.size(), terminator, block.id,
             reserved, kept_from, frame_kept_from, allow_saves);
+        if (!found && terminator.kind == machine::InstructionKind::Return &&
+            body_end == terminator_index && !sequence.empty()) {
+            // Complete the materialization in the otherwise empty slot.
+            // The result stays ready at the caller's entry.
+            const auto& last = *sequence.back();
+            if ((last.opcode == Opcode::Ori || last.opcode == Opcode::AddLo ||
+                 last.opcode == Opcode::AddGotOfst) &&
+                last.defs.front().kind == machine::RegisterKind::Virtual &&
+                assigned_gpr(function, last.defs.front()).value_or("ra") != "ra") {
+                return DelayPlan{sequence.size() - 1, terminator_index, 0};
+            }
+        }
         if (!found) return std::nullopt;
         // A branch gives a load issued before it time to reach its
         // successor. Compare the load waits with each possible filler, so
@@ -27403,7 +27693,8 @@ private:
         if (first == Opcode::Fmul && opcode_of(after) == Opcode::Fmul) {
             return subtarget_.has_feature(Feature::Fix4300);
         }
-        return (first == Opcode::Freinterpret || first == Opcode::Fconstant) &&
+        return (first == Opcode::Freinterpret || first == Opcode::Fconstant ||
+                first == Opcode::Mtc1 || first == Opcode::Dmtc1) &&
             !subtarget_.has_feature(Feature::FpuTransferInterlocks) &&
             std::any_of(after.uses.begin(), after.uses.end(),
                         [&](const machine::Register& use) {
@@ -27558,7 +27849,8 @@ private:
         for (const auto& block : function.blocks) {
             for (const auto& value : block.instructions) {
                 const auto* symbol =
-                    decode_opcode(value.opcode) == Opcode::GlobalAddress &&
+                    (value.opcode == Opcode::GlobalAddress ||
+                     value.opcode == Opcode::AddLo || value.opcode == Opcode::AddGotOfst) &&
                             value.defs.size() == 1 &&
                             value.defs.front().kind ==
                                 machine::RegisterKind::Virtual &&
@@ -28878,39 +29170,23 @@ void AssemblyEmitter::emit_integer_binary(
         return reg_name(target_gpr) + "," + reg_name(left_gpr) + "," +
             immediate_text();
     };
-    if (immediate && opcode >= Opcode::CmpEq && opcode <= Opcode::CmpUge) {
-        const auto constant = static_cast<std::int64_t>(immediate->value);
-        const auto result = reg_name(target_gpr);
-        if (opcode == Opcode::CmpEq || opcode == Opcode::CmpNe) {
-            auto tested = reg_name(left_gpr);
-            if (constant > 0) {
-                instruction("xori", result + "," + tested + "," +
-                                        std::to_string(constant));
-                tested = result;
-            } else if (constant < 0) {
-                instruction(wide ? "daddiu" : "addiu",
-                            result + "," + tested + "," +
-                                std::to_string(-constant));
-                tested = result;
-            }
-            if (opcode == Opcode::CmpEq) {
-                instruction("sltiu", result + "," + tested + ",1");
-            } else {
-                instruction("sltu", result + ",$zero," + tested);
-            }
-        } else if (opcode == Opcode::CmpUgt && constant == 0) {
-            instruction("sltu", result + ",$zero," + reg_name(left_gpr));
-        } else if (const auto form = compare_immediate(
-                       opcode, immediate->value, left.mode.bits)) {
-            instruction(form->is_unsigned ? "sltiu" : "slti",
-                        result + "," + reg_name(left_gpr) + "," +
-                            std::to_string(form->field));
-            if (form->complement) {
-                instruction("xori", result + "," + result + ",1");
-            }
-        } else {
-            diagnostics_.error(value.location,
-                               "unencodable MIPS comparison immediate");
+    if (opcode >= Opcode::CmpEq && opcode <= Opcode::CmpUge) {
+        using R = machine::Register;
+        const auto physical = [](std::string_view name, machine::IntegerMode mode) {
+            return R::physical_register(*gpr_id(name), mode);
+        };
+        const auto emit = [&](Opcode part, R dest, std::vector<R> uses,
+                              std::optional<std::int64_t> field) {
+            auto operands = reg_name(gpr_name({dest.id}));
+            for (const auto source : uses)
+                operands += "," + reg_name(gpr_name({source.id}));
+            if (field) operands += "," + std::to_string(*field);
+            instruction(integer_word_mnemonic(part), operands);
+        };
+        if (!comparison_parts(opcode, immediate, physical(target_gpr, target.mode),
+                              physical(left_gpr, left.mode),
+                              immediate ? R{} : physical(right_gpr, right.mode), emit)) {
+            diagnostics_.error(value.location, "unencodable MIPS comparison immediate");
             return;
         }
         commit_gpr(function, target, target_gpr, value.location);
@@ -29118,52 +29394,6 @@ void AssemblyEmitter::emit_integer_binary(
             instruction("or", reg_name(target_gpr) + "," +
                                   reg_name(rotate_target) + ",$t3");
         }
-        break;
-    case Opcode::CmpEq:
-        instruction("xor", binary_operands());
-        instruction("sltiu", reg_name(target_gpr) + "," +
-                                  reg_name(target_gpr) + ",1");
-        break;
-    case Opcode::CmpNe:
-        instruction("xor", binary_operands());
-        instruction("sltu", reg_name(target_gpr) + ",$zero," +
-                                 reg_name(target_gpr));
-        break;
-    case Opcode::CmpSlt: instruction("slt", binary_operands()); break;
-    case Opcode::CmpUlt: instruction("sltu", binary_operands()); break;
-    case Opcode::CmpSgt:
-        instruction("slt", reg_name(target_gpr) + "," +
-                               reg_name(right_gpr) + "," +
-                               reg_name(left_gpr));
-        break;
-    case Opcode::CmpUgt:
-        instruction("sltu", reg_name(target_gpr) + "," +
-                                reg_name(right_gpr) + "," +
-                                reg_name(left_gpr));
-        break;
-    case Opcode::CmpSle:
-        instruction("slt", reg_name(target_gpr) + "," +
-                               reg_name(right_gpr) + "," +
-                               reg_name(left_gpr));
-        instruction("xori", reg_name(target_gpr) + "," +
-                                 reg_name(target_gpr) + ",1");
-        break;
-    case Opcode::CmpUle:
-        instruction("sltu", reg_name(target_gpr) + "," +
-                                reg_name(right_gpr) + "," +
-                                reg_name(left_gpr));
-        instruction("xori", reg_name(target_gpr) + "," +
-                                 reg_name(target_gpr) + ",1");
-        break;
-    case Opcode::CmpSge:
-        instruction("slt", binary_operands());
-        instruction("xori", reg_name(target_gpr) + "," +
-                                 reg_name(target_gpr) + ",1");
-        break;
-    case Opcode::CmpUge:
-        instruction("sltu", binary_operands());
-        instruction("xori", reg_name(target_gpr) + "," +
-                                 reg_name(target_gpr) + ",1");
         break;
     default:
         diagnostics_.error(value.location,
@@ -30114,6 +30344,67 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
     }
     if (value.defs.size() == 1 && formed_value(function, value.defs.front())) return;
     const auto opcode = decode_opcode(value.opcode);
+    if (opcode >= Opcode::Lui && opcode <= Opcode::Sltiu) {
+        const auto destination = value.defs.front();
+        const auto out = assigned_gpr(function, destination);
+        const auto source = [&] {
+            return reg_name(*assigned_gpr(function, value.uses.front()));
+        };
+        auto mnemonic = integer_word_mnemonic(opcode);
+        std::string_view relocation;
+        switch (opcode) {
+        case Opcode::Mtc1:
+        case Opcode::Dmtc1: {
+            const auto fpr = destination.kind == machine::RegisterKind::Physical
+                ? fpr_name({destination.id}) : *assigned_fpr(function, destination);
+            instruction(opcode == Opcode::Mtc1 ? "mtc1" : "dmtc1",
+                        source() + "," + reg_name(fpr));
+            return;
+        }
+        case Opcode::LuiHi: mnemonic = "lui"; relocation = "%hi"; break;
+        case Opcode::LuiHighest: mnemonic = "lui"; relocation = "%highest"; break;
+        case Opcode::AddLo: mnemonic = address_add_immediate(); relocation = "%lo"; break;
+        case Opcode::AddHi: mnemonic = "daddiu"; relocation = "%hi"; break;
+        case Opcode::AddHigher: mnemonic = "daddiu"; relocation = "%higher"; break;
+        case Opcode::AddGotOfst: mnemonic = "daddiu"; relocation = "%got_ofst"; break;
+        case Opcode::LoadGot: mnemonic = "lw"; relocation = "%got"; break;
+        case Opcode::LoadGotPage: mnemonic = "ld"; relocation = "%got_page"; break;
+        case Opcode::LoadGotDisp: mnemonic = "ld"; relocation = "%got_disp"; break;
+        default: break;
+        }
+        std::string field;
+        if (relocation.empty()) {
+            if (!value.operands.empty()) {
+                const auto& imm = std::get<machine::ImmediateOperand>(value.operands.front());
+                field = std::to_string(static_cast<std::int64_t>(imm.value));
+            }
+        } else {
+            const auto& operand = value.operands.front();
+            const auto* symbol = std::get_if<machine::SymbolOperand>(&operand);
+            field = std::string(relocation) + "(" +
+                (symbol ? symbol_expression(*symbol)
+                        : block_label(function, std::get<machine::BlockOperand>(operand).target)) +
+                ")";
+        }
+        const auto reg = reg_name(*out);
+        if (value.may_load) {
+            gp_used_ = true;
+            instruction(mnemonic, reg + "," + field + "(" + source() + ")");
+        } else {
+            auto operands = reg;
+            for (const auto use : value.uses)
+                operands += "," + reg_name(*assigned_gpr(function, use));
+            if (!field.empty()) operands += "," + field;
+            // The legacy hazard tracker counted a two-word LI once.
+            // Keep its padding until scheduling can move the two words.
+            if (opcode == Opcode::OriLow)
+                raw_instruction(mnemonic, operands, {}, /*registry_form=*/false,
+                                /*continuation=*/true);
+            else
+                instruction(mnemonic, operands);
+        }
+        return;
+    }
     if (opcode == Opcode::UnalignedLoadSigned ||
         opcode == Opcode::UnalignedLoadUnsigned ||
         opcode == Opcode::UnalignedStore) {
@@ -30337,7 +30628,7 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
                 doubleword_transfer(target)
             ? assigned_fpr(function, target) : std::nullopt;
         if (doubleword_transfer(target) &&
-            !(pair_fpr && (prefer_float_literal(immediate) ||
+            !(pair_fpr && (prefer_float_literal(options_, subtarget_, hir_.address_bits, immediate) ||
                            fpr_words_through_memory(subtarget_)))) {
             const auto low = static_cast<std::uint32_t>(immediate.value);
             const auto high = static_cast<std::uint32_t>(
@@ -30355,10 +30646,10 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
         }
         if (opcode == Opcode::Fconstant) {
             const auto destination = assigned_fpr(function, target);
-            if (destination && (prefer_float_literal(immediate) ||
+            if (destination && (prefer_float_literal(options_, subtarget_, hir_.address_bits, immediate) ||
                                 pair_fpr)) {
                 const auto& literal = float_literal(function, immediate);
-                if (const auto* base = literal_data_base()) {
+                if (const auto* base = literal_data_base(options_)) {
                     instruction(target.mode.bits == 32 ? "lwc1" : "ldc1",
                                 reg_name(*destination) + ",%gp_rel(" +
                                     literal.label + ")(" +
@@ -30399,9 +30690,9 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
             }
         } else {
             const auto destination = output_gpr(function, target, scratch_register_names[0]);
-            if (prefer_integer_literal(immediate)) {
+            if (prefer_integer_literal(options_, hir_.address_bits, immediate)) {
                 const auto& literal = integer_literal(function, immediate);
-                if (const auto* base = literal_data_base()) {
+                if (const auto* base = literal_data_base(options_)) {
                     instruction("ld", reg_name(destination) + ",%gp_rel(" +
                                           literal.label + ")(" +
                                           reg_name(base->base) + ")");
