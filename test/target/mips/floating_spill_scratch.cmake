@@ -26,7 +26,9 @@ foreach(path arithmetic convert reinterpret memory copies calls zero)
         endif()
     endforeach()
     string(REGEX MATCH "\nspill_${path}:[^;]*[.]end spill_${path}" code "${assembly}")
-    if(NOT code MATCHES "\n\tldc1\t[$]f[024],[0-9]+[(][$]sp[)]" OR
+    # An explicit reload can use an allocated volatile pair. Callee-saved
+    # register restores in the epilogue do not satisfy the spill check.
+    if(NOT code MATCHES "\n\tldc1\t[$]f([02468]|1[02468]),[0-9]+[(][$]sp[)]" OR
        NOT code MATCHES "[$]t[0-3],")
         message(FATAL_ERROR "spill_${path} lacks floating reloads alongside scratch colors")
     endif()

@@ -45,23 +45,22 @@ function(function_body name symbol result)
     set(${result} "${body}" PARENT_SCOPE)
 endfunction()
 
-# A frame reload into one of the scratches f0, f2, and f4, or a transfer
-# from a GPR other than $zero into one.
+# A transfer can use any available floating register.
 set(frame_reload "\n\t(lwc1|ldc1)\t[$]f[024],[0-9]+[(][$]sp[)]")
 set(scalar_frame_reload "\n\tlwc1\t[$]f[0-9]+,[0-9]+[(][$]sp[)]")
-set(gpr_transfer "\n\tmtc1\t[$][a-y][a-z0-9]*,[$]f[024]\n")
+set(gpr_transfer "\n\tmtc1\t[$][a-y][a-z0-9]*,[$]f[0-9]+\n")
 
 compile(o32 -mprofile=vr4300-o32)
 function_body(o32 scaled_rows body)
-if(body MATCHES "${frame_reload}" OR NOT body MATCHES "${gpr_transfer}")
+if(body MATCHES "${scalar_frame_reload}" OR NOT body MATCHES "${gpr_transfer}")
     message(FATAL_ERROR "o32 scaled_rows reloads its factors from the frame\n${body}")
 endif()
 # Across the call in its loop, across_calls keeps invariants in preserved
 # GPRs and in volatile ones, which it reloads from their cells after the
 # call.
 function_body(o32 across_calls body)
-if(NOT body MATCHES "\n\tmtc1\t[$](s[0-7]|fp),[$]f[024]\n" OR
-   NOT body MATCHES "\n\tmtc1\t[$](v[01]|a[0-3]|t[4-9]),[$]f[024]\n" OR
+if(NOT body MATCHES "\n\tmtc1\t[$](s[0-7]|fp),[$]f[0-9]+\n" OR
+   NOT body MATCHES "\n\tmtc1\t[$](v[01]|a[0-3]|t[4-9]),[$]f[0-9]+\n" OR
    NOT body MATCHES "\n\tlw\t[$](v[01]|a[0-3]|t[4-9]),[0-9]+[(][$]sp[)]\n")
     message(FATAL_ERROR "o32 across_calls lacks a preserved or a split volatile GPR home\n${body}")
 endif()
@@ -71,12 +70,15 @@ if(NOT body MATCHES "\n\tmfc1\t[$]t[0-9],[$]f[0-9]+\n" OR
     message(FATAL_ERROR "o32 word_mix keeps no integer in an FPR\n${body}")
 endif()
 function_body(o32 wide_rows body)
-if(NOT body MATCHES "${frame_reload}" OR body MATCHES "\n\td?mtc1\t[$][a-y]")
+# A frame factor can use any volatile even/odd pair after local splitting.
+# Exclude the restores of callee-saved pairs in the epilogue.
+set(double_frame_reload "\n\tldc1\t[$]f([02468]|1[02468]),[0-9]+[(][$]sp[)]")
+if(NOT body MATCHES "${double_frame_reload}" OR body MATCHES "\n\td?mtc1\t[$][a-y]")
     message(FATAL_ERROR "o32 wide_rows moves an FR=0 double through GPRs\n${body}")
 endif()
 
 function_body(o32 __cross_group_private_rows body)
-if(NOT body MATCHES "\n\tmtc1\t[$](s[0-7]|fp|t[0-3]),[$]f[024]\n")
+if(NOT body MATCHES "\n\tmtc1\t[$](s[0-7]|fp|t[0-3]),[$]f[0-9]+\n")
     message(FATAL_ERROR "o32 private_rows keeps no factor in a GPR home\n${body}")
 endif()
 
@@ -111,7 +113,7 @@ endif()
 compile(n64 -target mips64-unknown-elf -mabi=n64 -march=mips64)
 function_body(n64 wide_many body)
 if(body MATCHES "${frame_reload}" OR
-   NOT body MATCHES "\n\tdmtc1\t[$][1-9][0-9]?,[$]f[024]\n")
+   NOT body MATCHES "\n\tdmtc1\t[$][1-9][0-9]?,[$]f[0-9]+\n")
     message(FATAL_ERROR "n64 wide_many reloads its doubles from the frame\n${body}")
 endif()
 
@@ -123,3 +125,16 @@ foreach(cpu r4000 r3000)
         message(FATAL_ERROR "${cpu} scaled_rows keeps its factors out of the frame\n${body}")
     endif()
 endforeach()
+
+# The allocated load defines the GPR home. Arithmetic subsequently reads
+# that home through an explicit coprocessor transfer.
+execute_process(COMMAND "${CC}" -S -O2 -fno-eval-calls -mprofile=vr4300-o32
+    --print-machine-after=forward-spill-loads "${SOURCE}" -o "${OUTPUT}.direct.s"
+    RESULT_VARIABLE status ERROR_VARIABLE dump)
+if(NOT status EQUAL 0 OR
+   NOT dump MATCHES "home [$][a-z]+[0-9]*[)] = mips[.]pointer[.]load[.]signed" OR
+   NOT dump MATCHES "mips[.]store slot[^\n]+[(]home [$]" OR
+   NOT dump MATCHES "mips[.]mtc1 uses[(][^\n]+[(]home [$]" OR
+   NOT dump MATCHES "mips[.]mfc1 uses[(][^\n]+[(]home [$]f")
+    message(FATAL_ERROR "expected direct word accesses and both register-home transfers")
+endif()

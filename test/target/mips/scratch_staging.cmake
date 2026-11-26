@@ -15,9 +15,14 @@ function(read_machine_body function output)
 endfunction()
 
 read_machine_body(staged_loads loads -mprofile=n64)
-if(NOT loads MATCHES "%[0-9]+:i32 = mips[.]pointer[.]load[.]" OR
+# The high-pressure load has an allocated result with an explicit spill.
+# The independent group can still use both high scratch registers.
+string(REGEX MATCH "(%[0-9]+:i32[(][$][a-z0-9]+[)]) = mips[.]pointer[.]load[.][^\n]*\n  mips[.]store slot[0-9]+:i32, "
+       spill "${loads}")
+string(FIND "${loads}" "${spill}${CMAKE_MATCH_1} store" store)
+if(NOT spill OR store LESS 0 OR
    NOT loads MATCHES "integer -> [$]t2\n" OR NOT loads MATCHES "integer -> [$]t3\n")
-    message(FATAL_ERROR "staged_loads lost its staged load or its high scratch colors")
+    message(FATAL_ERROR "staged_loads lost its spilled load result or its high scratch colors")
 endif()
 
 read_machine_body(staged_select select -target mips-unknown-elf -march=mips32r2 -mabi=o32)

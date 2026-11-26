@@ -61,3 +61,16 @@ for line in after.splitlines():
         if value in stores and stores[value] != block:
             crossed_branch = True
 assert crossed_branch, 'no stored register forwarded across a branch'
+
+# Evicting a live-through register ends its old SSA range. The reload
+# starts a fresh range in the same register, backed by the saved word.
+pressure = ''.join(s for s in sections if s.startswith('split-local-spills'))
+ring = pressure.split('function integer_ring\n', 1)[1].split('\nfunction ', 1)[0]
+victims = re.findall(r'(slot\d+) spill [^\n]*"\$evict\.(\d+)"', ring)
+assert victims, 'integer_ring did not exercise a live-through eviction'
+for slot, victim in victims:
+    saved = re.search(rf'mips.store {slot}:i32, %{victim}:i32\((\$\w+)\)', ring)
+    assert saved, f'{slot} has no save of its victim'
+    reload = re.search(rf'%(\d+):i32\({re.escape(saved[1])}\) = mips.load.signed {slot}:i32',
+                       ring[saved.end():])
+    assert reload and reload[1] != victim, f'{slot} did not restore a new range in {saved[1]}'

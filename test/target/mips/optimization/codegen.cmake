@@ -346,15 +346,22 @@ function_body("${OUTPUT}.unroll_risc.s"
               mips_copy_edge_delay scheduled_copy_edge)
 function_body("${OUTPUT}.unroll_risc_no_delay.s"
               mips_copy_edge_delay empty_copy_edge)
-if(NOT scheduled_copy_edge MATCHES
-       "[\t ]beq[\t ][^\n]*\n[\t ]+addiu?[\t ][^\n]*\n[\t ]+move[\t ]" OR
-   NOT empty_copy_edge MATCHES
-       "[\t ]beq[\t ][^\n]*\n[\t ]+nop\n[\t ]+move[\t ]")
-    message(FATAL_ERROR
-        "a branch whose other edge carries copies did not fill its delay "
-        "slot or -fno-schedule-insns2 was ignored\n"
-        "scheduled:\n${scheduled_copy_edge}\ndisabled:\n${empty_copy_edge}")
-endif()
+# The backedge now targets a block containing its two PHI moves. Match
+# that edge in both builds even when layout changes the branch polarity.
+function(check_copy_edge_slot body slot)
+    string(REGEX MATCHALL
+        "\\.Lcross[.]mips[.][0-9_]+[.]bb[.][0-9]+:\n[\t ]+move[^\n]*\n[\t ]+move[\t ]"
+        edges "${body}")
+    foreach(edge IN LISTS edges)
+        string(REGEX MATCH "^[^:]+" label "${edge}")
+        if(body MATCHES "[\t ]b(eq|ne)[\t ][^\n]*,${label}\n[\t ]+${slot}")
+            return()
+        endif()
+    endforeach()
+    message(FATAL_ERROR "expected a branch to the PHI copies with ${slot} in its delay slot\n${body}")
+endfunction()
+check_copy_edge_slot("${scheduled_copy_edge}" "addiu?[\t ]")
+check_copy_edge_slot("${empty_copy_edge}" "nop")
 
 function_body("${OUTPUT}.enabled.s"
               mips_fp_latency_schedule scheduled_fp)

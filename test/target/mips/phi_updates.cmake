@@ -63,6 +63,9 @@ foreach(config "vr4300|-mprofile=vr4300-o32" "n64|-mprofile=n64"
         steps_in_place("${body}" in_place)
         string(FIND "${body}" "\tlbu\t" load)
         string(SUBSTRING "${body}" ${load} -1 loops)
+        # A PHI on a separate return edge can donate a result move to
+        # jr. That edge never enters the pointer loop.
+        string(REGEX REPLACE "\tjr\t[$]ra\n\tmove\t[^\n]*" "" loops "${loops}")
         if(NOT in_place OR loops MATCHES "\tmove\t")
             message(FATAL_ERROR
                 "${name} ${symbol} steps a pointer into another register "

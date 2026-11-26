@@ -37,9 +37,14 @@ foreach(mode O2 Os Oz no-slots)
         message(FATAL_ERROR "${mode} copied a floating-zero transfer\n${body}")
     endif()
     if(mode STREQUAL "O2")
-        if(NOT assembly MATCHES
-           "\n\tbc1[ft]l\t[^\n]+\n\txori\t[^\n]*,17\n")
-            message(FATAL_ERROR "missing copy-free exit operation in its slot")
+        # The loop either annuls the exit operation on its backedge, or
+        # takes the backedge through its rotate with the first move in
+        # the slot. In the latter layout the rotate falls into the loop.
+        string(REGEX MATCH "\\.Lcross[.]mips[.][0-9_]+[.]tmp[.][0-9]+:\n\tmove[^\n]*\n\tmove[^\n]*\n[^:]*:\n\tsub[.]s" rotate "${assembly}")
+        string(REGEX MATCH "^[^:]+" entry "${rotate}")
+        if(NOT assembly MATCHES "\n\tbc1[ft]l\t[^\n]+\n\txori\t[^\n]*,17\n" AND
+           (entry STREQUAL "" OR NOT assembly MATCHES "\n\tbc1[ft]l\t${entry}\n\tmove\t"))
+            message(FATAL_ERROR "neither the exit operation nor the loop-carried rotate filled its slot")
         endif()
         string(REGEX MATCH "[.]ent ([^\r\n]*_transfer_edge_homes)\n"
             home_declaration "${assembly}")

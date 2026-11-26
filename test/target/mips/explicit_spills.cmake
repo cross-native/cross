@@ -7,7 +7,7 @@ foreach(mode scheduled original)
     endif()
     execute_process(COMMAND "${CC}" -S -O2 -fno-eval-calls
         -fno-spill-to-registers -mprofile=vr4300-o32 ${flags}
-        --print-machine-after=materialize-slot-operands,forward-spill-loads "${SOURCE}" -o "${OUTPUT}.${mode}.s"
+        --print-machine-after=materialize-slot-operands,forward-spill-loads,split-local-spills "${SOURCE}" -o "${OUTPUT}.${mode}.s"
         RESULT_VARIABLE status OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr)
     if(NOT status EQUAL 0)
         message(FATAL_ERROR "${mode}: ${stdout}${stderr}")
