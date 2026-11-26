@@ -10022,6 +10022,51 @@ if(BUILD_TESTING)
             PROPERTIES LABELS "check.runtime;arch.mips;backend.native;feature.register_allocation;feature.abi;isa.mips64;profile.n64;endian.big;opt.${transport_level}"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endforeach()
+    foreach(split_case "mips32|mips32|o32|24Kf||OFF"
+                       "mips32r2|mips32r2|o32|24Kf||OFF"
+                       "mips32r6|mips32r6|o32|mips32r6-generic||ON"
+                       "r3000|r3000|o32|R4000||OFF"
+                       "vr4300|vr4300|o32|R4000||OFF"
+                       "n64_profile|vr4300|o32|R4000|-mprofile=n64|OFF"
+                       "x32|mips32r2|x32|24Kf||OFF")
+        string(REPLACE "|" ";" split_fields "${split_case}")
+        list(GET split_fields 0 split_name)
+        list(GET split_fields 1 split_cpu)
+        list(GET split_fields 2 split_abi)
+        list(GET split_fields 3 split_qemu)
+        list(GET split_fields 4 split_profile)
+        list(GET split_fields 5 split_release6)
+        foreach(endian b l)
+            if(endian STREQUAL b)
+                set(endian_label big)
+            else()
+                set(endian_label little)
+            endif()
+            set(name cross_mips_rematerialized_call_split_${split_name}_${endian_label}_O3)
+            add_test(NAME ${name}
+                COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/rematerialized_call_split.x
+                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${name}
+                    -DMIPS_CPUS=${split_cpu} -DMIPS_ENDIANS=${endian} -DMIPS_SINGLE_CASE=ON
+                    -DMIPS_RELEASE6=${split_release6} -DQEMU_CPU=${split_qemu} -DEXPECTED=P
+                    "-DCC_FLAGS=${split_profile};-O3;-mabi=${split_abi};-DCALL_ABI=\"${split_abi}\""
+                    -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+            set_tests_properties(${name} PROPERTIES
+                LABELS "check.runtime;arch.mips;backend.native;feature.register_allocation;isa.${split_cpu};profile.${split_abi};endian.${endian_label};opt.O3"
+                SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        endforeach()
+    endforeach()
+    add_test(NAME cross_mips_rematerialized_call_split_allegrex_little_O3
+        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc> -DLD=$<TARGET_FILE:cross_ld>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/rematerialized_call_split.x
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/rematerialized-call-split-allegrex
+            -DOPT_LEVEL=-O3 -DENDIAN=l -DPPSSPP=${CROSS_PPSSPP_HEADLESS}
+            "-DCC_FLAGS=-DCALL_ABI=\"eabi32\""
+            -P "${CMAKE_SOURCE_DIR}/test/target/mips/wide_division_allegrex.cmake")
+    set_tests_properties(cross_mips_rematerialized_call_split_allegrex_little_O3 PROPERTIES
+        LABELS "check.runtime;arch.mips;backend.native;feature.register_allocation;isa.allegrex;profile.eabi32;endian.little;opt.O3"
+        SKIP_REGULAR_EXPRESSION "skipping PSP runtime test")
     # The pressure palette includes a free frame pointer; scratch-dependent
     # constant motion is checked against the allocation it would displace.
     foreach(motion_mode O2 O3 O2-frame O2-no-motion)

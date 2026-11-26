@@ -9030,12 +9030,13 @@ private:
                         for (auto& across : insn.live_across_call) {
                             if (across != original_reg || across == current) continue;
                             across = *current;
-                            // A caller-clobbered range has its own spill
-                            // home. Its renamed successor needs one too.
-                            if (!homes[owner]) continue;
+                            // A renamed call split needs its own home, even
+                            // if the original used rematerialization. The
+                            // eviction cell already has the required width.
                             homes.resize(function.virtual_registers.size());
                             if (homes[across.id]) continue;
-                            auto slot = function.stack_slots[homes[owner]->value];
+                            const auto cell = homes[owner].value_or(*eviction_slots[owner]);
+                            auto slot = function.stack_slots[cell.value];
                             slot.id = {static_cast<std::uint32_t>(function.stack_slots.size())};
                             slot.spill_for = machine::VirtualRegisterId{across.id};
                             slot.frame_color.reset();

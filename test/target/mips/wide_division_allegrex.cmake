@@ -11,7 +11,7 @@ endfunction()
 if(ENDIAN STREQUAL "b")
     # PSP emulation is little endian; still check the big-endian expansion.
     run_checked("${CC}" -target mips-unknown-elf -march=allegrex -mabi=o32 ${OPT_LEVEL}
-                -fno-eval-calls -c "${SOURCE}" -o "${OUTPUT}/program.o")
+                -fno-eval-calls ${CC_FLAGS} -c "${SOURCE}" -o "${OUTPUT}/program.o")
     return()
 endif()
 run_checked("${CC}" -mprofile=psp-allegrex ${OPT_LEVEL} -fno-eval-calls
@@ -48,12 +48,12 @@ execute_process(COMMAND "${PPSSPP}" --graphics=software --timeout=10 -i -l
 set(log "${out}\n${err}")
 file(WRITE "${OUTPUT}/ppsspp.log" "${log}")
 if(NOT status EQUAL 0)
-    message(FATAL_ERROR "Allegrex division failed (${status})\n${log}")
+    message(FATAL_ERROR "Allegrex runtime failed (${status})\n${log}")
 endif()
 foreach(expect "Loadable Segment Copied to 08804000"
                "Importing Module LoadExecForUser"
                "sceKernel\\]?: ([^ \n]+ )?sceKernelExitGame")
     if(NOT log MATCHES "${expect}")
-        message(FATAL_ERROR "Allegrex division did not report '${expect}'\n${log}")
+        message(FATAL_ERROR "Allegrex runtime did not report '${expect}'\n${log}")
     endif()
 endforeach()
