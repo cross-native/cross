@@ -388,6 +388,10 @@ private:
         if (value.must_tail) out_ << " musttail";
         if (value.frame_effect) frame_effect(*value.frame_effect);
         out_ << '\n';
+        if (value.delay_slot) {
+            out_ << indent << "  delay-slot ";
+            instruction(*value.delay_slot, "");
+        }
     }
 
     void virtual_register(std::size_t id) {

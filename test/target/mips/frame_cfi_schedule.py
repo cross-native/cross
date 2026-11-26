@@ -24,6 +24,19 @@ output = Path(output)
 output.mkdir(parents=True, exist_ok=True)
 for profile in ("vr4300-o32", "r3000-o32"):
     switches = ("-O2", "-fno-shrink-wrap", "-fno-eval-calls", f"-mprofile={profile}")
+    def bundles(*flags):
+        return subprocess.run([cc, "-S", "-g", *switches, *flags,
+                               "--print-machine-after=bundle-fixed-delay-slots", source,
+                               "-o", str(output / f"{profile}.s")],
+                              capture_output=True, text=True, check=True).stderr
+
+    scheduled = bundles()
+    assert re.search(r"^  return [^\n]*\n    delay-slot \$sp:i32 = mips\.frame\.adjust ",
+                     scheduled, re.M), scheduled
+    fixed = bundles("-fno-schedule-insns2")
+    for transfer in (r"conditional-branch ", r"(?:[^\n]+ = )?call @mix"):
+        assert re.search(rf"^  {transfer}[^\n]*\n    delay-slot mips\.nop$", fixed, re.M), fixed
+
     obj = output / f"{profile}.o"
     run(cc, "-c", "-g", *switches, source, "-o", obj)
     assert "No errors." in run("llvm-dwarfdump", "--verify", obj)

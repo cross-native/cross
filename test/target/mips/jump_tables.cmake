@@ -86,7 +86,11 @@ foreach(case
     list(GET fields 5 options)
     separate_arguments(options UNIX_COMMAND "${options}")
     set(base "${OUTPUT}/${name}")
-    run_cc("${name} assembly" -S -${level} ${options} "${SOURCE}" -o "${base}.s")
+    execute_process(COMMAND "${CC}" -S -${level} ${options} --print-machine-after=bundle-fixed-delay-slots
+                    "${SOURCE}" -o "${base}.s" RESULT_VARIABLE status ERROR_VARIABLE machine)
+    if(NOT status EQUAL 0 OR NOT machine MATCHES "indirect-branch [^\n]*\n    delay-slot mips[.]nop\n")
+        message(FATAL_ERROR "${name}: missing indirect jump bundle\n${machine}")
+    endif()
     file(READ "${base}.s" assembly)
     function_body("${assembly}" ${function} body)
     if(NOT body MATCHES "\tsltiu\t[^\n]*,(9|16)\n" OR

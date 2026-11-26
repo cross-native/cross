@@ -355,6 +355,19 @@ bool verify_instruction(const Instruction& instruction, const Function& function
             "machine result composition requires a return or call of "
             "several pieces and no result extension");
     }
+    if (const auto& slot = instruction.delay_slot) {
+        const auto kind = instruction.kind;
+        if ((kind != InstructionKind::Branch && kind != InstructionKind::ConditionalBranch &&
+             kind != InstructionKind::IndirectBranch && kind != InstructionKind::Call &&
+             kind != InstructionKind::Return) ||
+            (slot->kind != InstructionKind::Target && slot->kind != InstructionKind::Copy) ||
+            slot->delay_slot) {
+            ok = fail(diagnostics, instruction.location, "invalid machine delay-slot bundle");
+        } else {
+            ok = verify_instruction(*slot, function, blocks_by_id, defined_virtuals,
+                                    diagnostics) && ok;
+        }
+    }
     if (instruction.patch) {
         if (instruction.kind != InstructionKind::Target ||
             instruction.patch->field_bits == 0 ||
@@ -628,25 +641,23 @@ bool verify(const Function& function, Diagnostics& diagnostics) {
             referenced_virtuals[value.id] = true;
         }
     };
-    for (const auto& block : function.blocks) {
-        for (const auto& instruction : block.instructions) {
-            for (const auto& definition : instruction.defs)
-                mark_virtual(definition);
-            for (const auto& use : instruction.uses) mark_virtual(use);
-            for (const auto& live : instruction.live_across_call)
-                mark_virtual(live);
-            for (const auto& operand : instruction.operands) {
-                if (const auto* reg =
-                        std::get_if<RegisterOperand>(&operand)) {
-                    mark_virtual(reg->value);
-                } else if (const auto* stack =
-                               std::get_if<StackSlotOperand>(&operand);
-                           stack && stack->slot.value < referenced_slots.size()) {
-                    referenced_slots[stack->slot.value] = true;
-                }
+    for_each_instruction(function, [&](const Instruction& instruction) {
+        for (const auto& definition : instruction.defs)
+            mark_virtual(definition);
+        for (const auto& use : instruction.uses) mark_virtual(use);
+        for (const auto& live : instruction.live_across_call)
+            mark_virtual(live);
+        for (const auto& operand : instruction.operands) {
+            if (const auto* reg =
+                    std::get_if<RegisterOperand>(&operand)) {
+                mark_virtual(reg->value);
+            } else if (const auto* stack =
+                           std::get_if<StackSlotOperand>(&operand);
+                       stack && stack->slot.value < referenced_slots.size()) {
+                referenced_slots[stack->slot.value] = true;
             }
         }
-    }
+    });
     std::unordered_set<std::uint32_t> spill_homes;
     for (std::size_t index = 0; index < function.stack_slots.size(); ++index) {
         const StackSlot& slot = function.stack_slots[index];

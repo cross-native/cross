@@ -13,6 +13,7 @@
 
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <string>
 #include <type_traits>
@@ -399,6 +400,9 @@ struct Instruction {
     // The selected result loads read a dynamic outgoing area after the call.
     bool deferred_frame_restore{};
     std::optional<FrameEffect> frame_effect;
+    // The word executed in this transfer's delay slot. A target NOP owns
+    // an empty slot. A null pointer leaves the transfer unbundled.
+    std::shared_ptr<const Instruction> delay_slot;
 };
 
 // The operands of argument `index` of a call: the first and their count.
@@ -556,7 +560,10 @@ struct Module {
 template <typename Visitor>
 void for_each_instruction(const Function& function, Visitor&& visitor) {
     for (const auto& block : function.blocks) {
-        for (const auto& instruction : block.instructions) visitor(instruction);
+        for (const auto& instruction : block.instructions) {
+            visitor(instruction);
+            if (instruction.delay_slot) visitor(*instruction.delay_slot);
+        }
     }
     if (function.frame.program) {
         for (const auto& instruction : function.frame.program->prologue) visitor(instruction);

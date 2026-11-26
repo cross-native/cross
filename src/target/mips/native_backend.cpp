@@ -138,6 +138,7 @@ enum class LoweringPass : std::uint16_t {
     MaterializeSlotOperands,
     ForwardSpillLoads,
     CrossjumpAllocatedTails,
+    BundleFixedDelaySlots,
 };
 
 // Physical GPR identities use the architectural register numbers.  Machine
@@ -18584,8 +18585,58 @@ private:
             [this](machine::Function& function) {
                 return split_allocated_materializations(function);
             });
+        passes.add(
+            {{LoweringPass::BundleFixedDelaySlots}, Stage::Scheduling,
+             "bundle-fixed-delay-slots"},
+            [this](machine::Function& function) {
+                return bundle_fixed_delay_slots(function);
+            });
         (void)passes.run(current_, native::MachinePrinter(
                                        options_, machine_names(), hir_, diagnostics_));
+    }
+
+    bool bundle_fixed_delay_slots(machine::Function& function) const {
+        using Kind = machine::InstructionKind;
+        bool changed = false;
+        for (auto& block : function.blocks) {
+            auto& code = block.instructions;
+            for (std::size_t i = 0; i < code.size(); ++i) {
+                auto& transfer = code[i];
+                if (transfer.delay_slot) continue;
+                // A computed jump always carries a NOP. With the filler
+                // disabled, so do conditional branches and ordinary calls.
+                bool empty = transfer.kind == Kind::IndirectBranch ||
+                    (!options_.schedule_insns2 && transfer.kind == Kind::ConditionalBranch);
+                if (!options_.schedule_insns2 && transfer.kind == Kind::Call) {
+                    const auto next = after_call(block, i);
+                    empty = !transfer.direct_callee ||
+                        (!options_.optimize_sibling_calls && !transfer.must_tail) ||
+                        next >= code.size() || code[next].kind != Kind::Return;
+                }
+                if (empty) {
+                    machine::Instruction nop;
+                    nop.opcode = Opcode::Nop;
+                    nop.location = transfer.location;
+                    nop.inline_site = transfer.inline_site;
+                    transfer.delay_slot = std::make_shared<const machine::Instruction>(std::move(nop));
+                    changed = true;
+                }
+            }
+            // Once the reload has moved into the body, this return emits
+            // its own epilogue in every layout. The release is its slot.
+            const auto epilogue = block_epilogue(block);
+            if (!epilogue.empty() && epilogue.back().opcode == Opcode::FrameAdjust &&
+                std::ranges::any_of(code, [](const auto& value) {
+                    return in_frame_region(value, machine::FrameRegion::BodyRestore);
+                })) {
+                const auto release = code.end() - 2;
+                code.back().delay_slot =
+                    std::make_shared<const machine::Instruction>(std::move(*release));
+                code.erase(release);
+                changed = true;
+            }
+        }
+        return changed;
     }
 
     bool split_allocated_materializations(machine::Function& function) const {
@@ -25472,7 +25523,8 @@ private:
         // placements use only the assembler scratch; keep its source assigned.
         const ValuePiece* stack_slot_piece = nullptr;
         std::string_view stack_slot_source;
-        if (!call.fixed_arguments && !tail && !spare && options_.schedule_insns2 && !dynamic_mark &&
+        if (!call.delay_slot && !call.fixed_arguments && !tail && !spare &&
+            options_.schedule_insns2 && !dynamic_mark &&
             steps.empty() && !far_calls() && !got_call(call) &&
             std::holds_alternative<machine::SymbolOperand>(call.operands.front()) &&
             signature->layout.call.implicit_register_values.empty() &&
@@ -25615,7 +25667,7 @@ private:
         }
         // A move waits in the delay slot only if no frame address placed
         // after the copy overwrites its source.
-        const bool delayed_argument =
+        const bool delayed_argument = !call.delay_slot &&
             delays_argument(function, steps, signature->layout, tail) &&
             std::none_of(addresses.begin(), addresses.end(),
                          [&](const auto& address) {
@@ -25628,7 +25680,7 @@ private:
             emit_argument_step(function, steps[index], call.location);
         }
         const bool delayed_address =
-            !tail && !delayed_argument && !spare && options_.schedule_insns2 &&
+            !call.delay_slot && !tail && !delayed_argument && !spare && options_.schedule_insns2 &&
             signature->layout.call.implicit_register_values.empty() &&
             !addresses.empty() &&
             single_address_instruction(function, *addresses.back().first,
@@ -25737,7 +25789,9 @@ private:
             frame_cfi().undefined(output_, 31);
             return_address_lost_ = true;
         }
-        if (delayed_argument) {
+        if (call.delay_slot) {
+            emit_delay_slot(function, *call.delay_slot, &call);
+        } else if (delayed_argument) {
             emit_argument_step(function, steps.back(), call.location);
         } else if (spare) {
             emit_delay_slot(function, *spare, &call);
@@ -26311,7 +26365,7 @@ private:
         const auto result = after_call(block, call_index);
         const bool tail = result < block.instructions.size() &&
             can_emit_tail_call(function, call, block.instructions[result]);
-        if (!options_.schedule_insns2 || (call.must_tail && !tail) ||
+        if (call.delay_slot || !options_.schedule_insns2 || (call.must_tail && !tail) ||
             call.kind != machine::InstructionKind::Call ||
             (tail && (frame_size_ != 0 || got_call(call) || far_calls()))) {
             return std::nullopt;
@@ -27315,6 +27369,7 @@ private:
         }
         const auto terminator_index = block.instructions.size() - 1;
         const auto& terminator = block.instructions[terminator_index];
+        if (terminator.delay_slot) return std::nullopt;
         if (terminator.kind == machine::InstructionKind::Return) {
             // Result placement and all body operations precede restores.
             if (duplicate_epilogue(function, block.id)) return std::nullopt;
@@ -29003,8 +29058,7 @@ private:
                           machine::BlockId predecessor,
                           const machine::Instruction* delay = nullptr,
                           std::string_view resume_after_compare = {},
-                          std::span<const machine::Instruction> epilogue = {},
-                          bool restored = false);
+                          std::span<const machine::Instruction> epilogue = {});
     void emit_function(machine::Function& function);
     void describe_homes(const machine::Function& function);
 
@@ -30585,6 +30639,10 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
         }
         return;
     }
+    if (opcode == Opcode::Nop) {
+        instruction("nop");
+        return;
+    }
     if (opcode == Opcode::Phi || opcode == Opcode::LifetimeStart ||
         opcode == Opcode::LifetimeEnd || opcode == Opcode::IntrinsicNoop) {
         return;
@@ -31763,12 +31821,12 @@ void AssemblyEmitter::emit_terminator(
     machine::BlockId predecessor,
     const machine::Instruction* delay,
     std::string_view resume_after_compare,
-    std::span<const machine::Instruction> epilogue,
-    bool restored) {
-    const bool planned_delay = delay != nullptr;
+    std::span<const machine::Instruction> epilogue) {
+    if (value.delay_slot) delay = value.delay_slot.get();
+    const bool planned_delay = delay && delay->opcode != Opcode::Nop;
     // A HI/LO writer within two instructions of MFHI/MFLO would need a NOP
     // in front of it; it runs before the branch instead.
-    if (delay && split_hilo_start(decode_opcode(delay->opcode)) &&
+    if (!value.delay_slot && delay && split_hilo_start(decode_opcode(delay->opcode)) &&
         hilo_write_barrier_ > 1) {
         emit_delay_slot(function, *delay);
         delay = nullptr;
@@ -31778,7 +31836,14 @@ void AssemblyEmitter::emit_terminator(
         else instruction("nop");
     };
     if (value.kind == machine::InstructionKind::Return) {
-        if (restored || duplicate_epilogue(function, predecessor)) {
+        if (value.delay_slot && value.delay_slot->frame_effect) {
+            place_return(function, value, true);
+            for (const auto& restore : epilogue) emit_frame_instruction(restore);
+            instruction("jr", "$ra");
+            emit_frame_instruction(*value.delay_slot, false);
+            return;
+        }
+        if (duplicate_epilogue(function, predecessor)) {
             place_return(function, value, true);
             const auto* release = emit_block_epilogue(epilogue);
             instruction("jr", "$ra");
@@ -31901,7 +31966,7 @@ void AssemblyEmitter::emit_terminator(
         } else if (next == yes) taken_edge = no;
         else if (next == no) taken_edge = yes;
         else if (!yes_copies) taken_edge = yes;
-        const auto planned = taken_edge
+        const auto planned = taken_edge && !value.delay_slot
             ? edge_delay_entries_.find(edge_key(predecessor, *taken_edge))
             : edge_delay_entries_.end();
         if (planned != edge_delay_entries_.end()) {
@@ -32064,7 +32129,7 @@ void AssemblyEmitter::emit_terminator(
                 emit_successor_delay_branch(function, predecessor, no);
                 return;
             }
-            if (options_.schedule_insns2 &&
+            if (!value.delay_slot && options_.schedule_insns2 &&
                 selects_branch_likely() &&
                 !unfilled_slots_.contains(predecessor.value)) {
                 if (next == yes && !yes_copies) {
@@ -32201,7 +32266,7 @@ void AssemblyEmitter::emit_terminator(
         // and the no-copy edge is the layout successor, place that move in
         // the annulled slot.  This removes both edge stubs without executing
         // the copy on the fallthrough path.
-        if (options_.schedule_insns2 &&
+        if (!value.delay_slot && options_.schedule_insns2 &&
             selects_branch_likely() &&
             !unfilled_slots_.contains(predecessor.value)) {
             const auto condition_gpr = input_gpr(
@@ -32310,7 +32375,7 @@ void AssemblyEmitter::emit_terminator(
         const auto condition_gpr = input_gpr(
             function, condition, scratch_register_names[0], value.location);
         instruction("bne", reg_name(condition_gpr) + ",$zero," + yes_edge);
-        instruction("nop");
+        emit_delay();
         emit_phi_edge_copies(function, predecessor, no,
                              branch_label(no));
         code_label(yes_edge);
@@ -32338,7 +32403,7 @@ void AssemblyEmitter::emit_terminator(
         const auto target = input_gpr(
             function, value.uses.front(), scratch_register_names[0], value.location);
         instruction("jr", reg_name(target));
-        instruction("nop");
+        emit_delay();
         return;
     }
     if (value.kind == machine::InstructionKind::Trap) {
@@ -32848,10 +32913,6 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
             emit_gp_frame_entry(function);
         }
         const auto epilogue = block_epilogue(*found);
-        const bool restored = !epilogue.empty() &&
-            std::ranges::any_of(found->instructions, [](const auto& value) {
-                return in_frame_region(value, machine::FrameRegion::BodyRestore);
-            });
         auto delay_plan = delay_slot_plan(function, *found);
         const auto given = given_delay_instruction(found->id);
         const auto taken = cross_block_delays_.find(found->id.value);
@@ -32965,7 +33026,8 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
                 !direct_return()) {
                 epilogue_location_ = value.location;
                 epilogue_site_ = value.inline_site;
-                if (!restored && !duplicate_epilogue(function, found->id)) {
+                if (!(value.delay_slot && value.delay_slot->frame_effect) &&
+                    !duplicate_epilogue(function, found->id)) {
                     shared_epilogue = epilogue;
                 }
             }
@@ -33086,7 +33148,7 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
                         successor_delay->second.resume_label;
                 }
                 emit_terminator(function, value, found->id, delay,
-                                resume_after_compare, epilogue, restored);
+                                resume_after_compare, epilogue);
             }
         }
         std::erase_if(deferred_locations_, [&](const DeferredLocations& deferred) {
