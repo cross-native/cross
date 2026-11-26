@@ -1628,7 +1628,19 @@ bool sink_past_calls(machine::Function& function,
             }
             for (const auto index : moved) code.erase(code.begin() + static_cast<std::ptrdiff_t>(index));
             call -= moved.size();
-            code.insert(code.begin() + static_cast<std::ptrdiff_t>(call + 1),
+            // Finish capturing fixed call results before inserting work.
+            // This keeps their live ranges short and the sunk work in the
+            // same scheduling region as the rest of its consumers.
+            auto insertion = call + 1;
+            while (insertion < code.size()) {
+                const auto& capture = code[insertion];
+                if (capture.kind != machine::InstructionKind::Copy || capture.uses.size() != 1 ||
+                    capture.uses.front().kind != machine::RegisterKind::Physical ||
+                    std::find(code[call].defs.begin(), code[call].defs.end(), capture.uses.front()) ==
+                        code[call].defs.end()) break;
+                ++insertion;
+            }
+            code.insert(code.begin() + static_cast<std::ptrdiff_t>(insertion),
                         std::make_move_iterator(sunk.begin()),
                         std::make_move_iterator(sunk.end()));
             changed = true;
@@ -2172,7 +2184,8 @@ bool eliminate_redundant_loads(machine::Function& function,
 
 bool eliminate_dead_definitions(
     machine::Function& function,
-    const MachineRegisterPredicate& definition_is_observable, bool copies) {
+    const MachineRegisterPredicate& definition_is_observable, bool copies,
+    const MachineInstructionPredicate& discardable_load) {
     const auto count = function.virtual_registers.size();
     bool any_changed = false;
     bool changed = true;
@@ -2203,7 +2216,8 @@ bool eliminate_dead_definitions(
                     if ((instruction.kind != machine::InstructionKind::Target &&
                          (!copies ||
                           instruction.kind != machine::InstructionKind::Copy)) ||
-                        instruction.may_load || instruction.may_store ||
+                        (instruction.may_load && (!discardable_load || !discardable_load(instruction))) ||
+                        instruction.may_store ||
                         instruction.has_side_effects || instruction.patch ||
                         instruction.defs.empty()) {
                         return false;
@@ -2355,8 +2369,16 @@ bool duplicate_tail_returns(
     for (auto& head : function.blocks) {
         auto& code = head.instructions;
         if (code.size() < 2 || head.successors.size() != 1 ||
-            code.back().kind != machine::InstructionKind::Branch ||
-            code[code.size() - 2].kind != machine::InstructionKind::Call) continue;
+            code.back().kind != machine::InstructionKind::Branch) continue;
+        auto call = code.size() - 2;
+        const auto& capture = code[call];
+        const bool copied = call != 0 && capture.kind == machine::InstructionKind::Copy &&
+            capture.uses.size() == 1 && capture.defs.size() == 1 && !capture.has_side_effects &&
+            capture.uses.front().kind == machine::RegisterKind::Physical &&
+            capture.defs.front().kind == machine::RegisterKind::Virtual &&
+            code[call - 1].defs == capture.uses;
+        if (copied) --call;
+        if (code[call].kind != machine::InstructionKind::Call) continue;
         auto& tail = function.blocks[head.successors.front().value];
         if (tail.id == head.id || tail.id == function.entry ||
             std::any_of(function.labels.begin(), function.labels.end(),
@@ -2387,11 +2409,26 @@ bool duplicate_tail_returns(
         }
         // SSA identity, rather than an allocated register coincidence, must
         // prove that the edge returns exactly what the call produces.
-        if (result.uses != code[code.size() - 2].defs) continue;
+        if (result.uses != (copied ? capture.defs : code[call].defs)) continue;
+        if (copied) {
+            result.uses = capture.uses;
+            for (auto& operand : result.operands) {
+                if (auto* reg = std::get_if<machine::RegisterOperand>(&operand);
+                    reg && reg->value == capture.defs.front()) reg->value = capture.uses.front();
+            }
+        }
         auto branch = std::move(code.back());
-        code.back() = std::move(result);
-        if (!can_tail_call(code, code.size() - 2)) {
-            code.back() = std::move(branch);
+        code.pop_back();
+        std::optional<machine::Instruction> removed;
+        if (copied) {
+            removed = std::move(code.back());
+            code.pop_back();
+        }
+        code.push_back(std::move(result));
+        if (!can_tail_call(code, call)) {
+            code.pop_back();
+            if (removed) code.push_back(std::move(*removed));
+            code.push_back(std::move(branch));
             continue;
         }
         head.successors.clear();

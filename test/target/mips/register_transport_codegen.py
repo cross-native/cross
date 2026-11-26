@@ -29,6 +29,51 @@ def no_memory(body):
     assert re.search(r'\.frame\s+\$(?:sp|29),0,', body), body
 
 
+def selection(path, name, *flags):
+    result = subprocess.run([cc, '-S', '-O2', '-target', 'mips-unknown-elf',
+                             '-march=vr4300', '-mabi=o32', *flags,
+                             '--print-machine-after=selection', path, '-o', '-'],
+                            capture_output=True, text=True, check=True)
+    return result.stderr.split('function ' + name + '\n', 1)[1].split('\nfunction ', 1)[0]
+
+
+# This model carries the double in successive GPRs starting at a1.
+received = selection(model_source, 'word_parameter', '--model=' + model)
+for reg in ['a0', 'a1', 'a2']:
+    assert 'copy uses($' + reg + ':i32)' in received, received
+stack = selection(pathlib.Path(source).with_name('frame_offsets.x'), 'measured')
+assert 'mips.incoming.load' in stack, stack
+
+results = selection(model_source, 'use_word_result', '--model=' + model)
+call, captures = results.split(' = call @word_result', 1)
+assert call.endswith('$v1:i32, $v0:i32'), results
+assert 'copy uses($v1:i32)' in captures and 'copy uses($v0:i32)' in captures, results
+
+
+# A mixed scalar result is captured before the dynamic call frame closes.
+mixed = selection(model_source, 'read_mixed', '--model=' + model)
+before, after = mixed.split(' = call @mixed_result', 1)
+assert before.endswith('$t0:i32'), mixed
+capture, _ = after.split('mips.outgoing.frame.close', 1)
+assert 'copy uses($t0:i32)' in capture and 'mips.outgoing.load' in capture, mixed
+
+def check_word_join(body):
+    # The low and high words can shift in either order before the join.
+    shifts = re.findall(r'\t(dsll32|dsrl32)\t', body.split('\tor\t', 1)[0])
+    assert sorted(shifts) == ['dsll32', 'dsll32', 'dsrl32'], body
+    assert re.search(r'\tor\t.*\n\tdmtc1\t', body), body
+
+
+# The sixth register takes one word of the doubleword and its other word
+# goes on the stack. The seventh argument uses the incoming first register.
+split = selection(model_source, 'relay_split', '--model=' + model)
+before = split.split(' = call @weigh_split', 1)[0]
+stores = [m.start() for m in re.finditer('mips.outgoing.store', before)]
+writes = [m.start() for m in re.finditer(r'\$[at][0-9]:i32 = copy', before)]
+assert len(stores) == 2 and writes and max(stores) < min(writes), split
+assert '$t5:i32 = copy' in before, split
+
+
 for endian, arch in [('big', 'mips'), ('little', 'mipsel')]:
     for cpu in ['vr4300', 'r3000', 'mips32r2']:
         flags = ['-target', arch + '-unknown-elf', '-march=' + cpu, '-mabi=o32']
@@ -42,7 +87,7 @@ for endian, arch in [('big', 'mips'), ('little', 'mipsel')]:
         body = function(assembly, 'send_double')
         if cpu == 'vr4300':
             no_memory(body)
-            assert re.search(r'\tdsll32\t.*\n\tdsll32\t.*\n\tdsrl32\t.*\n\tor\t.*\n\tdmtc1\t', body), body
+            check_word_join(body)
         elif cpu == 'mips32r2':
             assert '\tmtc1\t' in body and '\tmthc1\t' in body, body
         else:
@@ -59,6 +104,8 @@ for endian, arch in [('big', 'mips'), ('little', 'mipsel')]:
         assert '\tsw\t' in function(fallback, 'send_words')
         custom = compile_source(cpu + '-' + endian + '-model', model_source,
                                 flags + ['--model=' + model])
+        # An unused incoming stack argument needs no memory access.
+        assert len(re.findall(r'\tlw\t', function(custom, 'last_stack_word'))) == 1
         padded = compile_source(cpu + '-' + endian + '-padded', model_source,
                                  flags + ['-mabi=x32', '--model=' + model])
         no_memory(function(padded, 'send_padded'))
@@ -67,7 +114,7 @@ for endian, arch in [('big', 'mips'), ('little', 'mipsel')]:
             body = function(custom, 'send_packed')
             assert '\tdsrl32\t' in body, body
             body = function(custom, 'use_word_result').split('\tjal\tword_result', 1)[1]
-            assert re.search(r'\tdsll32\t.*\n\tdsll32\t.*\n\tdsrl32\t.*\n\tor\t.*\n\tdmtc1\t', body), body
+            check_word_join(body)
     for abi in ['n64', 'x64', 'x32']:
         target = arch if abi == 'x32' else ('mips64' if endian == 'big' else 'mips64el')
         flags = ['-target', target + '-unknown-elf', '-march=mips64', '-mabi=' + abi]

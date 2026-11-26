@@ -57,7 +57,9 @@ foreach(profile vr4300-o32 r3000-o32 n64 mips64-n64)
                 message(FATAL_ERROR "${profile} ${mode}: ${symbol} lost its first load\n${body}")
             endif()
             if(mode STREQUAL on)
-                if(NOT body MATCHES "${load}${save}")
+                # A transfer of an independent argument can also fill the load
+                # latency, which leaves the save free for the branch's slot.
+                if(NOT body MATCHES "${load}(\t(d?mtc1)\t[^\n]*\n|${save})")
                     message(FATAL_ERROR
                         "${profile}: no frame save separates ${symbol}'s first load from its reader\n${body}")
                 endif()

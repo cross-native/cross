@@ -108,3 +108,45 @@ abi "soft_o32" {
         applies_to = ["arguments"];
     }
 }
+
+# A word result lives on the stack. A doubleword uses one ordinary scratch
+# GPR as a fixed result register and returns the remaining word in memory.
+abi "mixed_results" {
+    architecture = "mips";
+    address_bits = 32;
+    compilation_selectable = true;
+    function_selectable = true;
+    argument_register_failure = "stack";
+    result_register_failure = "partial";
+    stack_layout = "packed";
+    argument_stack_base = 0;
+    stack_alignment = 8;
+    stack_slot_bytes = 4;
+    return_address_bytes = 0;
+    stack_order = ["arguments", "results"];
+    call_clobbers = [
+        "at", "v0", "v1", "a0", "a1", "a2", "a3",
+        "t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7",
+        "t8", "t9", "ra", "hi", "lo", "memory"
+    ];
+    bank "words" {
+        class = "integer";
+        register_bits = 32;
+        arguments = ["a0", "a1", "a2", "a3"];
+        results = ["t0"];
+    }
+    rule "stack-word" {
+        match = ["integer"];
+        max_bits = 32;
+        applies_to = ["results"];
+        action = "stack";
+    }
+    rule "words" {
+        match = ["integer", "pointer"];
+        action = "split";
+        bank = "words";
+        unit_bits = 32;
+        carrier_bits = 32;
+        extension = "sign";
+    }
+}

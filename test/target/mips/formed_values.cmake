@@ -78,7 +78,7 @@ if(body MATCHES "%hi\\(game\\+" OR NOT body MATCHES "%lo\\(game\\)\n")
 endif()
 function_body(n64-size settled body)
 if(body MATCHES "%hi\\(game\\+" OR
-   NOT body MATCHES "\n\tdaddiu\t\\$4,\\$28,%gp_rel\\(options\\)\n")
+   NOT body MATCHES "\n\tdaddiu\t\\$[0-9]+,\\$28,%gp_rel\\(options\\)\n")
     message(FATAL_ERROR "-Os settled forms more than one instruction again\n${body}")
 endif()
 

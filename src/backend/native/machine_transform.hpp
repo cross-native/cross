@@ -147,11 +147,13 @@ eliminate_redundant_loads(machine::Function& function,
 // Some targets temporarily represent values through implicit storage not yet
 // modeled as SSA uses (for example, chunked over-wide vectors). Such values
 // are retained when `definition_is_observable` returns true. With `copies`,
-// a copy into a virtual register that nothing reads is dead too.
+// a copy into a virtual register that nothing reads is dead too. Targets
+// may recognize loads from guaranteed, nonvolatile storage that have no
+// observable effect when their result is unused.
 [[nodiscard]] bool eliminate_dead_definitions(
     machine::Function& function,
     const MachineRegisterPredicate& definition_is_observable = {},
-    bool copies = false);
+    bool copies = false, const MachineInstructionPredicate& discardable_load = {});
 
 // Moves every instruction `is_capture` accepts to the start of the entry
 // block, keeping their order, so no other entry code can overwrite an

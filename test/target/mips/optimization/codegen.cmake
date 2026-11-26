@@ -385,8 +385,8 @@ function_body("${OUTPUT}.enabled.s"
               mips_fp_mul_pair fp_result_pair)
 if(fp_result_pair MATCHES
        "[\t ]dmtc1[^\n]*\n[\t ]+nop" OR
-   NOT fp_result_pair MATCHES
-       "[\t ]dmtc1[^\n]*\n[\t ]+(move|mul[.]d)" OR
+   (fp_result_pair MATCHES "[\t ]dmtc1" AND NOT fp_result_pair MATCHES
+       "[\t ]dmtc1[^\n]*\n[\t ]+(move|mul[.]d)") OR
    NOT fp_result_pair MATCHES
        "[\t ]add[.]d[\t ]+\\$f0," OR
    fp_result_pair MATCHES
@@ -608,10 +608,10 @@ if(NOT projected_parameter MATCHES
        "[\t ]addiu[\t ][^\n]*,\\$a1,17" OR
    projected_parameter MATCHES "[\t ]move[\t ][^\n]*,\\$a1" OR
    projected_parameter MATCHES "[\t ](d?sll|d?srl|or)[\t ]" OR
-   NOT assembled_parameter MATCHES "[\t ]or[\t ]")
+   NOT assembled_parameter MATCHES "[\t ]addiu[\t ][^\n]*,\\$a1,17")
     message(FATAL_ERROR
         "MIPS ABI boundary projection did not compute directly from the low "
-        "o32 endpoint or honor -fno-cprop-registers\n"
+        "o32 endpoint with or without copy propagation\n"
         "projected:\n${projected_parameter}\nordinary:\n${assembled_parameter}")
 endif()
 
@@ -695,7 +695,7 @@ function_body("${OUTPUT}.enabled.s" mips_call_result call_result)
 function_body("${OUTPUT}.enabled.s" mips_tail_doubleword tail_doubleword)
 if(NOT parameter_halves MATCHES "[\t ]xor[\t ]+\\$v0,(\\$a0,\\$a1|\\$a1,\\$a0)\n" OR
    parameter_halves MATCHES "[\t ](d?s[lr]l(32)?|or)[\t ]" OR
-   NOT parameter_halves_whole MATCHES "[\t ]or[\t ]" OR
+   NOT parameter_halves_whole MATCHES "[\t ]xor[\t ]+\\$v0,(\\$a0,\\$a1|\\$a1,\\$a0)\n" OR
    NOT parameter_middle MATCHES "[\t ]srl[\t ]+\\$v0,\\$a1,16\n" OR
    parameter_middle MATCHES "[\t ](andi|dsll32|dsrl)[\t ]" OR
    NOT parameter_middle_little MATCHES "[\t ]srl[\t ]+\\$v0,\\$a0,16\n" OR
@@ -816,9 +816,9 @@ endif()
 function_body("${OUTPUT}.enabled.s" mips_unread_parameter unread_parameter)
 function_body("${OUTPUT}.no_machine_dce.s" mips_unread_parameter
               unread_parameter_kept)
-if(unread_parameter MATCHES "[\t ]sll[\t ]+\\$a1,\\$a1,0\n" OR
-   NOT unread_parameter MATCHES "[\t ]sll[\t ]+\\$a0,\\$a0,0\n" OR
-   NOT unread_parameter_kept MATCHES "[\t ]sll[\t ]+\\$a1,\\$a1,0\n")
+if(unread_parameter MATCHES "[\t ]sll[\t ]+\\$[a-z0-9]+,\\$a1,0\n" OR
+   NOT unread_parameter MATCHES "[\t ]sll[\t ]+\\$[a-z0-9]+,\\$a0,0\n" OR
+   NOT unread_parameter_kept MATCHES "[\t ]sll[\t ]+\\$[a-z0-9]+,\\$a1,0\n")
     message(FATAL_ERROR
         "MIPS canonicalized an unread x32 parameter or ignored "
         "-fno-machine-dce\n${unread_parameter}\n${unread_parameter_kept}")

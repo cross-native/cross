@@ -366,6 +366,9 @@ struct Instruction {
     // to the function's ABI model and never appears in the operand stream.
     AbiStateId variadic_state;
     std::optional<ValueProjection> input_projection;
+    // An entry definition of a whole source parameter, for debug locations
+    // and facts about its ABI representation.
+    std::optional<std::uint32_t> source_parameter;
     // A record capture writes its one cell, or reads an unsigned byte unit
     // in record address order, or takes a caller-owned object's address.
     std::optional<StackSlotId> parameter_slot;
@@ -390,6 +393,11 @@ struct Instruction {
     // function's exception behavior never runs where the source does not.
     bool may_trap{};
     bool must_tail{};
+    // The call reads its argument registers directly. Each stack piece's
+    // operand gives the offset written by an explicit outgoing store.
+    bool fixed_arguments{};
+    // The selected result loads read a dynamic outgoing area after the call.
+    bool deferred_frame_restore{};
     std::optional<FrameEffect> frame_effect;
 };
 

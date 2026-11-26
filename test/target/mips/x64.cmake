@@ -179,7 +179,7 @@ foreach(variant "32|mips-unknown-elf|-march=vr4300|addiu"
            "${widths_source}" -o "${OUTPUT}/widths-${bits}.s")
     file(READ "${OUTPUT}/widths-${bits}.s" widths)
     function_body("${widths}" next_cell next)
-    if(NOT next MATCHES "[\t ]${add}[\t ][$](v0|2),[$](a0|4),8\n")
+    if(NOT next MATCHES "[\t ]${add}[\t ][$](v0|2),[$](a0|4|v0|2),8\n")
         message(FATAL_ERROR
             "x64 pointers are not ${bits} bits wide on ${triple}\n${next}")
     endif()

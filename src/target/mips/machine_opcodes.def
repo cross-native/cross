@@ -5,6 +5,7 @@ X(FrameSave, "mips.frame.save")
 X(FrameRestore, "mips.frame.restore")
 X(Parameter, "mips.parameter")
 X(Fparameter, "mips.fparameter")
+X(IncomingLoad, "mips.incoming.load")
 X(AggregateLoad, "mips.aggregate.load")
 X(AggregateStore, "mips.aggregate.store")
 X(AggregateIndexedLoad, "mips.aggregate.indexed.load")
@@ -154,4 +155,11 @@ X(Insert, "mips.insert")
 // A registry instruction form. Operand 0 is the form ID; the form's
 // operands follow, with a memory operand as base register and displacement.
 X(Machine, "mips.machine")
+// A scalar argument store at a classified stack offset, and the aligned
+// outgoing area an alloca function opens before its stores and copies.
+X(OutgoingStore, "mips.outgoing.store")
+X(OutgoingFrame, "mips.outgoing.frame")
 X(Invalid, "mips.invalid")
+X(OutgoingLoad, "mips.outgoing.load")
+X(CloseOutgoingFrame, "mips.outgoing.frame.close")
+X(IncomingStore, "mips.incoming.store")

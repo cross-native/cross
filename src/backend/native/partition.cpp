@@ -167,8 +167,23 @@ bool partition_cold_blocks(machine::Function& function, const PartitionPolicy& p
                 if (incoming && incoming->target == from) incoming->target = id;
             }
         }
+        auto& layout = part ? cold_layout : hot_layout;
+        auto position = layout.end();
+        // If the conditional has no fallthrough, put its cross-part jump
+        // there. This saves a second transfer and its delay slot on MIPS.
+        if (policy.jump_size > 1 && part == cold[from.value] &&
+            terminator.kind == machine::InstructionKind::ConditionalBranch) {
+            const auto predecessor = std::ranges::find(layout, from);
+            if (predecessor != layout.end()) {
+                const auto next = predecessor + 1;
+                if (next != layout.end() &&
+                    std::ranges::find(source.successors, *next) == source.successors.end()) {
+                    position = next;
+                }
+            }
+        }
+        layout.insert(position, id);
         function.blocks.push_back(std::move(block));
-        (part ? cold_layout : hot_layout).push_back(id);
         return id;
     };
     // Conditional branches of one part into a block without PHIs of the

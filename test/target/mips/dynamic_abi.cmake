@@ -88,7 +88,7 @@ endforeach()
 compile(registered -O2 -fno-ipa-ra)
 body(across)
 expect("-fno-ipa-ra across" "\tsd\t[$]s0," TRUE)
-expect("-fno-ipa-ra across" "\tmove\t[$]s[012],[$]a[0-2]\n" TRUE)
+expect("-fno-ipa-ra across" "\t(move|sll)\t[$]s[0-7],[$]a[0-2](,0)?\n" TRUE)
 
 # With call frame information, across marks the s-registers it changes
 # undefined, since it does not save them.

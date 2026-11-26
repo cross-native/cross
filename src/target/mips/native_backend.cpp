@@ -96,7 +96,6 @@ bool trap_order(const CompilerOptions& options, const hir::Function& entity) {
 enum class LoweringPass : std::uint16_t {
     HoistParameterCaptures,
     PropagateCopies,
-    FoldBoundaryProjections,
     SelectIntegerImmediates,
     ExpandSelects,
     SplitBoundaryPieces,
@@ -581,10 +580,10 @@ bool emits_nothing(const machine::Function& function,
     }
     const auto color = [&](machine::Register value)
         -> std::optional<machine::PhysicalRegisterId> {
+        if (value.kind == machine::RegisterKind::Physical)
+            return machine::PhysicalRegisterId{static_cast<std::uint16_t>(value.id)};
         if (value.kind != machine::RegisterKind::Virtual ||
-            value.id >= function.virtual_register_assignments.size() ||
-            function.virtual_register_classes[value.id] !=
-                machine::VirtualRegisterClass::Integer) {
+            value.id >= function.virtual_register_assignments.size()) {
             return std::nullopt;
         }
         return function.virtual_register_assignments[value.id];
@@ -1442,6 +1441,30 @@ std::optional<SignatureLayout> naked_signature_layout(
     return layout;
 }
 
+bool compatible_result_pieces(const std::vector<ValuePiece>& caller, const std::vector<ValuePiece>& callee) {
+    if (caller.size() != callee.size()) return false;
+    for (std::size_t index = 0;
+         index < caller.size(); ++index) {
+        const auto& left = caller[index];
+        const auto& right = callee[index];
+        if (left.location.kind != right.location.kind ||
+            left.location.reg != right.location.reg ||
+            left.location.stack_offset != right.location.stack_offset ||
+            left.value_bit_offset != right.value_bit_offset ||
+            left.value_bits != right.value_bits) {
+            return false;
+        }
+        // When the caller specifies only the value bits, a callee may
+        // additionally define the padding in the same GPR.
+        if ((left.carrier_bits != right.carrier_bits ||
+             left.extension != right.extension || left.promotion != right.promotion) &&
+            !(left.location.kind == LocationKind::Register && gpr_id(left.location.reg) &&
+              left.extension == AbiExtensionKind::None &&
+              left.promotion == AbiExtensionKind::None)) return false;
+    }
+    return true;
+}
+
 // The ABI and layout a call site uses: the callee's managed ABI for a direct
 // call, the registered ABI of the pointer type otherwise.
 std::optional<std::pair<const AbiEntry*, SignatureLayout>>
@@ -1560,23 +1583,33 @@ unsigned effective_piece_offset(const ValuePiece& piece,
                               : piece.value_bit_offset;
 }
 
-// The low and high words of a doubleword carried in integer registers.
-std::pair<const ValuePiece*, const ValuePiece*> doubleword_words(
-    const std::vector<ValuePiece>& pieces, ByteOrder order) {
-    const ValuePiece* low = nullptr;
-    const ValuePiece* high = nullptr;
-    if (pieces.size() != 2) return {low, high};
-    for (const auto& piece : pieces) {
-        if (piece.location.kind != LocationKind::Register ||
-            !gpr_id(piece.location.reg) || piece.indirect_value_bits != 0 ||
-            piece.value_bits != 32 || piece.carrier_bits < 32) continue;
-        const auto offset = effective_piece_offset(piece, 64, order);
-        if (offset == 0) low = &piece;
-        if (offset == 32) high = &piece;
-    }
-    if (!low || !high || low->location.reg == high->location.reg)
-        return {nullptr, nullptr};
-    return {low, high};
+// A word that LW loads from a stack piece is sign-canonical on MIPS III.
+bool canonical_stack_word(const Subtarget& subtarget, const ValuePiece& piece, unsigned bits) {
+    return piece.location.kind == LocationKind::Stack && bits == 32 &&
+        piece.carrier_bits == 32 && subtarget.has_feature(Feature::Mips3);
+}
+
+bool abi_supplies_canonical_word(const Subtarget& subtarget, const ValuePiece& piece,
+                                 unsigned bits) {
+    return bits == 32 && piece.carrier_bits == 32 &&
+        piece.extension == AbiExtensionKind::Sign &&
+        subtarget.has_feature(Feature::Mips3);
+}
+
+// Whether a whole value of `bits` arrives in the form that
+// canonicalize_integer_value() with `sign` gives it: a narrower value
+// promoted to its carrier, which a MIPS III register holds
+// sign-canonical when the carrier is a word that the ABI sign-extends
+// or that LW loads.
+bool abi_supplies_canonical(const Subtarget& subtarget, const ValuePiece& piece, unsigned bits,
+                            bool sign) {
+    if (abi_supplies_canonical_word(subtarget, piece, bits)) return true;
+    return bits < 32 && piece.value_bits == bits &&
+        piece.promotion == (sign ? AbiExtensionKind::Sign
+                                 : AbiExtensionKind::Zero) &&
+        (!subtarget.has_feature(Feature::Mips3) || piece.carrier_bits == 64 ||
+         piece.extension == AbiExtensionKind::Sign ||
+         piece.location.kind == LocationKind::Stack);
 }
 
 // A scalarized record may have just one carrier while its layout also has
@@ -2535,32 +2568,39 @@ private:
         return promoted;
     }
 
-    // Copies, appended to `code`, that place a return's pieces in their
-    // result registers, which `returned` then reads; false when a piece has
-    // no general register.
+    // Store memory pieces before writing fixed result registers.
     bool place_result_pieces(const std::vector<machine::Register>& pieces,
                              const std::vector<ValuePiece>& layout,
                              machine::Instruction& returned,
                              std::vector<machine::Instruction>& code) const {
+        if (layout.size() != pieces.size()) return false;
         std::vector<machine::Register> registers;
-        for (std::size_t index = 0; index < pieces.size(); ++index) {
-            const auto physical = index < layout.size() &&
-                    layout[index].location.kind == LocationKind::Register
-                ? gpr_id(layout[index].location.reg)
-                : std::nullopt;
-            if (!physical) return false;
-            registers.push_back(
-                machine::Register::physical_register(*physical, pieces[index].mode));
+        std::vector<machine::Instruction> stores, copies;
+        for (std::size_t i = 0; i < pieces.size(); ++i) {
+            const auto& piece = layout[i];
+            machine::Instruction part;
+            part.location = returned.location;
+            part.inline_site = returned.inline_site;
+            part.uses = {pieces[i]};
+            if (piece.location.kind == LocationKind::Stack) {
+                part.kind = machine::InstructionKind::Target;
+                part.opcode = Opcode::IncomingStore;
+                part.may_store = part.has_side_effects = true;
+                part.operands = {register_operand(pieces[i]),
+                    immediate_operand(piece.location.stack_offset, 0, {piece.carrier_bits})};
+                stores.push_back(std::move(part));
+            } else {
+                const auto reg = gpr_id(piece.location.reg);
+                if (!reg) return false;
+                const auto fixed = machine::Register::physical_register(*reg, pieces[i].mode);
+                registers.push_back(fixed);
+                part.kind = machine::InstructionKind::Copy;
+                part.defs = {fixed};
+                copies.push_back(std::move(part));
+            }
         }
-        for (std::size_t index = 0; index < pieces.size(); ++index) {
-            machine::Instruction copy;
-            copy.kind = machine::InstructionKind::Copy;
-            copy.location = returned.location;
-            copy.inline_site = returned.inline_site;
-            copy.defs = {registers[index]};
-            copy.uses = {pieces[index]};
-            code.push_back(std::move(copy));
-        }
+        for (auto* group : {&stores, &copies})
+            for (auto& part : *group) code.push_back(std::move(part));
         returned.uses = registers;
         returned.operands.clear();
         for (const auto value : registers) {
@@ -2571,75 +2611,529 @@ private:
         return true;
     }
 
-    // A call whose every argument one register carries takes them from
-    // Machine IR copies to those registers. Calls with records, cells,
-    // stack pieces, or arguments in several pieces keep the emitter's
-    // placement, which stages memory through scratch registers that an ABI
-    // may also pass arguments in; so do calls through $t9 and calls that
-    // allocate stack dynamically.
-    void place_call_arguments(const mir::ManagedValue& value,
-                              machine::Instruction& call) {
-        if (pic_ != PicModel::None || value.slot || dynamic_alloca_ ||
-            (value.callee && hir_.function(*value.callee).naked) ||
-            call.operands.size() != value.call_arguments.size() + 1) {
+    // Read the low value bits of a classified incoming location. Copies
+    // stay in the carrier's register class until a bit transfer is needed.
+    void receive_piece(machine::Register to, const ValuePiece& piece, bool sign,
+                       const AbiEntry* incoming, SourceLocation location,
+                       std::vector<machine::Instruction>& code) {
+        const auto bits = to.mode.bits;
+        const bool floating = current_.virtual_register_classes[to.id] ==
+            machine::VirtualRegisterClass::Floating;
+        const bool stack = piece.location.kind == LocationKind::Stack;
+        const bool fp_carrier = stack ? floating : fpr_id(piece.location.reg).has_value();
+        const bool normalize = !floating && !fp_carrier && bits < subtarget_.integer_register_bits() &&
+            !abi_supplies_canonical(subtarget_, piece, bits, sign) &&
+            !canonical_stack_word(subtarget_, piece, bits);
+        auto raw = to;
+        if (normalize || floating != fp_carrier) {
+            raw = create_integer_temporary(current_, to.mode, location, "abi.piece");
+            if (fp_carrier) current_.virtual_register_classes[raw.id] = machine::VirtualRegisterClass::Floating;
+        }
+        machine::Instruction capture;
+        capture.location = location;
+        capture.defs = {raw};
+        if (stack) {
+            capture.kind = machine::InstructionKind::Target;
+            capture.opcode = incoming ? Opcode::IncomingLoad : Opcode::OutgoingLoad;
+            capture.may_load = true;
+            const auto offset = incoming ? callee_stack_offset(piece, *incoming) : piece.location.stack_offset;
+            capture.operands = {immediate_operand(offset, 0,
+                {piece.carrier_bits}, piece.extension == AbiExtensionKind::Sign)};
+        } else {
+            capture.kind = machine::InstructionKind::Copy;
+            capture.uses = {machine::Register::physical_register(
+                *physical_register_id(piece.location.reg), raw.mode)};
+        }
+        code.push_back(std::move(capture));
+        if (floating != fp_carrier) {
+            code.push_back(register_instruction(Opcode::Freinterpret, to, {raw}, location));
+        } else if (normalize) {
+            code.push_back(register_instruction(bits == 32 ? Opcode::Trunc :
+                sign ? Opcode::Sext : Opcode::Zext, to, {raw}, location));
+        }
+    }
+
+    // Join the pieces of a scalar in significance order. On a word CPU,
+    // the two words of a double enter its FPR pair independently.
+    void receive_scalar(machine::Register to, const std::vector<ValuePiece>& pieces, bool sign,
+                        const AbiEntry* incoming, SourceLocation location,
+                        std::vector<machine::Instruction>& code) {
+        if (pieces.size() == 1) {
+            receive_piece(to, pieces.front(), sign, incoming, location, code);
             return;
         }
-        const auto site = classify_call_site(hir_, subtarget_, options_, call);
-        if (!site || site->second.call.arguments.size() != value.call_arguments.size() ||
-            !site->second.call.implicit_register_values.empty() ||
-            (!site->second.results.empty() && site->second.results.front().indirect)) {
-            return;
+        const bool floating = current_.virtual_register_classes[to.id] == machine::VirtualRegisterClass::Floating;
+        const auto order = subtarget_.target().data_layout.byte_order;
+        // Two aligned, packed stack words can be loaded as one doubleword.
+        if (floating && to.mode.bits == 64 && pieces.size() == 2 && subtarget_.has_feature(Feature::Mips2)) {
+            const auto& first = pieces[0].location.stack_offset < pieces[1].location.stack_offset ? pieces[0] : pieces[1];
+            const auto& next = &first == &pieces[0] ? pieces[1] : pieces[0];
+            if (first.location.kind == LocationKind::Stack && next.location.kind == LocationKind::Stack &&
+                first.value_bits == 32 && first.carrier_bits == 32 &&
+                next.value_bits == 32 && next.carrier_bits == 32 &&
+                (incoming ? callee_stack_offset(first, *incoming) : first.location.stack_offset) % 8 == 0 &&
+                next.location.stack_offset == first.location.stack_offset + 4 &&
+                effective_piece_offset(first, 64, order) == (order == ByteOrder::Little ? 0 : 32) &&
+                effective_piece_offset(next, 64, order) == (order == ByteOrder::Little ? 32 : 0)) {
+                auto packed = first;
+                packed.carrier_bits = packed.value_bits = 64;
+                receive_piece(to, packed, sign, incoming, location, code);
+                return;
+            }
         }
-        const auto own_layout = own_interface_layout(current_);
-        std::vector<std::optional<machine::PhysicalRegisterId>> registers;
-        for (std::size_t index = 0; index < value.call_arguments.size(); ++index) {
-            const auto& assignment = site->second.call.arguments[index];
-            const auto& argument = value.call_arguments[index];
-            // An argument that the callee does not read takes no register.
-            if (value.callee && planned_unread(hir_.function(*value.callee), index)) {
-                registers.push_back(std::nullopt);
-                continue;
-            }
-            const auto* operand = std::get_if<machine::RegisterOperand>(&call.operands[index + 1]);
-            if (!operand || argument.in_memory || !argument.value || assignment.indirect ||
-                assignment.pieces.size() != 1 || !assignment.shadows.empty() ||
-                is_aggregate(hir_, argument.type) ||
-                operand->value.kind != machine::RegisterKind::Virtual ||
-                operand->value.id >= current_.virtual_register_classes.size()) {
+        const auto word_bits = std::min<unsigned>(to.mode.bits, subtarget_.selected_integer_bits());
+        const machine::IntegerMode mode{static_cast<std::uint16_t>(word_bits)};
+        std::vector<std::optional<machine::Register>> words((to.mode.bits + word_bits - 1) / word_bits);
+        for (const auto& piece : pieces) {
+            const auto offset = effective_piece_offset(piece, to.mode.bits, subtarget_.target().data_layout.byte_order);
+            const auto shift = offset % word_bits;
+            if (offset >= to.mode.bits || shift + piece.value_bits > word_bits) {
+                diagnostics_.error(location, "MIPS scalar ABI piece crosses a native word");
                 return;
             }
-            const auto source = operand->value;
-            const bool floating = current_.virtual_register_classes[source.id] ==
-                machine::VirtualRegisterClass::Floating;
-            if ((!floating && current_.virtual_register_classes[source.id] !=
-                                  machine::VirtualRegisterClass::Integer) ||
-                !single_register_argument(assignment, floating, type_bits(hir_, argument.type),
-                                          source.mode.bits, subtarget_) ||
-                (floating && source.mode.bits > 32 && !subtarget_.has_feature(Feature::Mips2))) {
-                return;
+            auto part = create_integer_temporary(current_, {piece.value_bits}, location, "abi.piece");
+            receive_piece(part, piece, false, incoming, location, code);
+            if (part.mode != mode) {
+                auto extended = create_integer_temporary(current_, mode, location, "abi.part");
+                code.push_back(register_instruction(shift && shift + piece.value_bits == word_bits ?
+                    Opcode::Reinterpret : Opcode::Zext, extended, {part}, location));
+                part = extended;
             }
-            const auto& piece = assignment.pieces.front();
-            // A parameter passed on in the register it arrived in stays with
-            // the emitter, which knows that register still holds it.
-            const auto& passed = source_->values[argument.value->value];
-            if (passed.kind == mir::ValueKind::Parameter && own_layout &&
-                passed.parameter_index < own_layout->call.arguments.size() &&
-                own_layout->call.arguments[passed.parameter_index].pieces.size() == 1 &&
-                own_layout->call.arguments[passed.parameter_index].pieces.front().location.reg ==
-                    piece.location.reg) {
-                return;
+            if (shift) {
+                auto shifted = create_integer_temporary(current_, mode, location, "abi.part");
+                code.push_back(shift_instruction(Opcode::Shl, shifted, part, shift, location));
+                part = shifted;
             }
-            registers.push_back(floating ? fpr_id(piece.location.reg) : gpr_id(piece.location.reg));
-            if (!registers.back()) return;
+            auto& word = words[offset / word_bits];
+            if (word) {
+                auto joined = create_integer_temporary(current_, mode, location, "abi.part");
+                code.push_back(register_instruction(Opcode::Or, joined, {*word, part}, location));
+                part = joined;
+            }
+            word = part;
         }
+        for (auto& word : words) {
+            if (word) continue;
+            word = create_integer_temporary(current_, mode, location, "abi.zero");
+            code.push_back(constant_instruction(*word, 0, location));
+        }
+        if (words.size() == 2) {
+            code.push_back(register_instruction(Opcode::Freinterpret, to,
+                {*words.front(), *words.back()}, location));
+        } else if (floating) {
+            code.push_back(register_instruction(Opcode::Freinterpret, to, {*words.front()}, location));
+        } else {
+            // Define the logical result with the final join.
+            code.back().defs = {to};
+        }
+    }
+
+    // Select each scalar parameter directly from its ABI pieces. Register
+    // reads precede anything that may overwrite another incoming register.
+    std::size_t select_parameter_copies(const hir::Function& entity, const AbiEntry& abi) {
+        if (entity.naked || entity.parameters.empty()) return 0;
+        const auto layout = classify_function_interface(entity, abi);
+        if (!layout) return 0;
+        std::vector<machine::Instruction> captures;
+        for (auto& block : current_.blocks) {
+            std::vector<machine::Instruction> code;
+            for (auto& value : block.instructions) {
+                if (value.opcode != Opcode::Parameter && value.opcode != Opcode::Fparameter) {
+                    code.push_back(std::move(value));
+                    continue;
+                }
+                const auto index = std::get<machine::ImmediateOperand>(value.operands.front()).value;
+                const auto& parameter = entity.parameters[index];
+                const auto& assignment = layout->call.arguments[index];
+                if (value.defs.size() != 1 || value.parameter_address || value.parameter_byte_offset ||
+                    (parameter.mode == ParameterMode::In && is_aggregate(hir_, parameter.type))) {
+                    // Record captures still expand in the emitter. Expose the
+                    // incoming register each capture can read to allocation.
+                    const auto* field = value.parameter_byte_offset
+                        ? record_parameter_piece(assignment.pieces, *value.parameter_byte_offset, 1,
+                                                 nullptr, value.location) : nullptr;
+                    for (const auto& piece : assignment.pieces) {
+                        if ((field && field != &piece) || piece.location.kind != LocationKind::Register) continue;
+                        if (const auto reg = physical_register_id(piece.location.reg)) {
+                            value.uses.push_back(machine::Register::physical_register(*reg, {piece.carrier_bits}));
+                        }
+                    }
+                    code.push_back(std::move(value));
+                    continue;
+                }
+                const auto to = value.defs.front();
+                const bool pointer = parameter.mode != ParameterMode::In;
+                const auto bits = pointer ? hir_.address_bits : type_bits(hir_, parameter.type);
+                const bool sign = !value.input_projection && (pointer ||
+                    is_signed_integer(hir_, parameter.type) || is_address_value(hir_, parameter.type));
+                if (assignment.pieces.empty() || std::any_of(assignment.pieces.begin(), assignment.pieces.end(),
+                    [](const ValuePiece& piece) {
+                        return piece.location.kind == LocationKind::Register &&
+                            !physical_register_id(piece.location.reg);
+                    })) {
+                    diagnostics_.error(value.location, "MIPS scalar parameter has no usable ABI placement");
+                    continue;
+                }
+                std::vector<machine::Instruction> selected;
+                if (value.input_projection) {
+                    const auto projection = *value.input_projection;
+                    const auto piece = std::find_if(assignment.pieces.begin(), assignment.pieces.end(),
+                        [&](const ValuePiece& p) {
+                            return effective_piece_offset(p, bits, subtarget_.target().data_layout.byte_order) ==
+                                projection.bit_offset && p.value_bits == projection.bit_width;
+                        });
+                    if (piece == assignment.pieces.end()) {
+                        diagnostics_.error(value.location, "MIPS parameter word has no matching ABI piece");
+                        continue;
+                    }
+                    receive_piece(to, *piece, false, &abi, value.location, selected);
+                } else {
+                    receive_scalar(to, assignment.pieces, sign, &abi, value.location, selected);
+                }
+                if (selected.empty()) continue;
+                if (!value.input_projection) selected.back().source_parameter = static_cast<std::uint32_t>(index);
+                for (auto& part : selected) {
+                    part.debug_state = value.debug_state;
+                    part.inline_site = value.inline_site;
+                    (part.kind == machine::InstructionKind::Copy ? captures : code).push_back(std::move(part));
+                }
+            }
+            block.instructions = std::move(code);
+        }
+        auto& entry = current_.blocks[current_.entry.value].instructions;
+        entry.insert(entry.begin(), std::make_move_iterator(captures.begin()),
+                     std::make_move_iterator(captures.end()));
+        return captures.size();
+    }
+
+    // Scalar calls define their ABI registers. Read all of them before any
+    // conversion, including the extra result channels of a planned function.
+    void select_call_results() {
+        const auto& caller = hir_.function(current_.source);
+        const auto own = own_interface_layout(current_);
+        for (auto& block : current_.blocks) {
+            std::vector<machine::Instruction> code;
+            for (std::size_t i = 0; i < block.instructions.size(); ++i) {
+                auto& call = block.instructions[i];
+                if (call.kind != machine::InstructionKind::Call || call.defs.empty() ||
+                    call.result_slot || call.defs.front().kind != machine::RegisterKind::Virtual) {
+                    code.push_back(std::move(call));
+                    continue;
+                }
+                const auto callee = hir::call_signature(hir_, call.direct_callee, call.call_signature);
+                const auto site = classify_call_site(hir_, subtarget_, options_, call);
+                if (!site || !callee || is_aggregate(hir_, callee->result_type) ||
+                    is_vector(hir_, callee->result_type)) {
+                    code.push_back(std::move(call));
+                    continue;
+                }
+                const auto& results = site->second.results;
+                if (!results.empty() && (results.size() != 1 || results.front().indirect ||
+                    results.front().pieces.empty() ||
+                    std::any_of(results.front().pieces.begin(), results.front().pieces.end(),
+                        [](const ValuePiece& piece) {
+                            return piece.location.kind == LocationKind::Register &&
+                                   !physical_register_id(piece.location.reg);
+                        }))) {
+                    code.push_back(std::move(call));
+                    continue;
+                }
+                std::vector<machine::Instruction> after;
+                std::size_t definitions = 0;
+                if (!results.empty()) {
+                    const auto& pieces = results.front().pieces;
+                    if (call.result_composition == machine::ResultComposition::Pieces) {
+                        if (call.defs.size() != pieces.size()) {
+                            diagnostics_.error(call.location, "MIPS call result disagrees with its ABI pieces");
+                            return;
+                        }
+                        for (const auto& piece : pieces)
+                            receive_piece(call.defs[definitions++], piece, false, nullptr, call.location, after);
+                    } else {
+                        const bool sign = is_signed_integer(hir_, callee->result_type) ||
+                                          is_address_value(hir_, callee->result_type);
+                        receive_scalar(call.defs[definitions++], pieces, sign, nullptr, call.location, after);
+                        if (!after.empty()) call_result_types_.emplace(call.defs.front().id, callee->result_type);
+                    }
+                }
+                if (call.direct_callee) {
+                    const auto& entity = hir_.function(*call.direct_callee);
+                    for (std::size_t index = 0; index < entity.parameters.size(); ++index) {
+                        const auto channel = planned_output(entity, index);
+                        if (!channel) continue;
+                        const auto reg = physical_register_id(*channel);
+                        if (!reg || definitions >= call.defs.size()) {
+                            diagnostics_.error(call.location, "MIPS returned cell has no ABI register");
+                            return;
+                        }
+                        machine::Instruction copy;
+                        copy.location = call.location;
+                        copy.kind = machine::InstructionKind::Copy;
+                        copy.defs = {call.defs[definitions++]};
+                        copy.uses = {machine::Register::physical_register(*reg, copy.defs.front().mode)};
+                        after.push_back(std::move(copy));
+                    }
+                }
+                if (definitions != call.defs.size()) {
+                    diagnostics_.error(call.location, "MIPS scalar call result has no ABI channel");
+                    return;
+                }
+                std::stable_partition(after.begin(), after.end(), [](const auto& part) {
+                    return part.kind == machine::InstructionKind::Copy;
+                });
+                std::vector<machine::Register> fixed;
+                for (auto& part : after) {
+                    part.inline_site = call.inline_site;
+                    part.debug_state = call.debug_state;
+                    if (part.kind == machine::InstructionKind::Copy) fixed.push_back(part.uses.front());
+                }
+                const bool stack_result = std::any_of(after.begin(), after.end(), [](const auto& part) {
+                    return part.opcode == Opcode::OutgoingLoad;
+                });
+                // A result forwarded through identical registers stays there,
+                // whether frame lowering subsequently chooses a sibling call
+                // or an ordinary call and return.
+                if (!stack_result && i + 1 < block.instructions.size() && own && results.size() == 1 &&
+                    own->results.size() == 1 && !own->results.front().indirect &&
+                    caller.result_type == callee->result_type && call.defs.size() == 1 &&
+                    block.instructions[i + 1].kind == machine::InstructionKind::Return &&
+                    block.instructions[i + 1].uses == call.defs &&
+                    block.instructions[i + 1].result_extension == machine::ExtensionKind::None &&
+                    compatible_result_pieces(own->results.front().pieces, results.front().pieces)) {
+                    auto& returned = block.instructions[i + 1];
+                    returned.uses = fixed;
+                    returned.operands.clear();
+                    for (const auto reg : fixed) returned.operands.push_back(register_operand(reg));
+                    after.clear();
+                }
+                if (stack_result && dynamic_alloca_) {
+                    // Keep the aligned outgoing area alive through the reads.
+                    call.deferred_frame_restore = true;
+                    auto close = target_instruction(Opcode::CloseOutgoingFrame, call.location);
+                    close.has_side_effects = true;
+                    close.inline_site = call.inline_site;
+                    close.debug_state = call.debug_state;
+                    after.push_back(std::move(close));
+                }
+                call.defs = std::move(fixed);
+                call.result_composition = machine::ResultComposition::None;
+                code.push_back(std::move(call));
+                for (auto& part : after) code.push_back(std::move(part));
+            }
+            block.instructions = std::move(code);
+        }
+    }
+
+    bool floating_argument(machine::Register value) const {
+        return value.kind == machine::RegisterKind::Physical
+            ? value.id >= fpr_physical_base
+            : current_.virtual_register_classes[value.id] == machine::VirtualRegisterClass::Floating;
+    }
+
+    // Obtain the value of one classified piece in its carrier's bank.
+    // Legalized doublewords supply their word operands separately.
+    machine::Register argument_piece(const machine::Operand& operand, const ValuePiece& piece,
+                                     unsigned bits, bool extract, SourceLocation location,
+                                     std::vector<machine::Instruction>& code) {
+        machine::Register source;
+        if (const auto* reg = std::get_if<machine::RegisterOperand>(&operand)) {
+            source = reg->value;
+        } else {
+            source = create_integer_temporary(current_, {static_cast<std::uint16_t>(hir_.address_bits)},
+                                              location, "abi.address");
+            auto address = target_instruction(Opcode::StackAddress, location);
+            address.operands = {operand};
+            address.defs = {source};
+            code.push_back(std::move(address));
+        }
+        const bool stack = piece.location.kind == LocationKind::Stack;
+        if (!stack && source.kind == machine::RegisterKind::Physical &&
+            source.id == physical_register_id(piece.location.reg)->value) return source;
+
+        const auto convert = [&](machine::TargetOpcodeId opcode, unsigned width, bool fp = false) {
+            const auto to = create_integer_temporary(current_, {static_cast<std::uint16_t>(width)},
+                                                     location, "abi.argument");
+            if (fp) current_.virtual_register_classes[to.id] = machine::VirtualRegisterClass::Floating;
+            code.push_back(register_instruction(opcode, to, {source}, location));
+            source = to;
+        };
+        if (extract) {
+            const auto shift = effective_piece_offset(piece, bits, subtarget_.target().data_layout.byte_order);
+            // A word CPU transfers a double as two words. An FR=0
+            // double occupies a pair even on a doubleword CPU. An FR=1
+            // double occupies one register, so shift its 64-bit image.
+            const bool word_transfer = !subtarget_.has_feature(Feature::Mips3) || paired_fprs(subtarget_);
+            if (word_transfer && floating_argument(source) && source.mode.bits == 64 && piece.value_bits == 32) {
+                convert(Opcode::Freinterpret, 32);
+                code.back().input_projection = machine::ValueProjection{static_cast<std::uint16_t>(shift), 32};
+            } else {
+                if (floating_argument(source)) convert(Opcode::Freinterpret, source.mode.bits);
+                if (shift) {
+                    const auto part = create_integer_temporary(current_, source.mode, location, "abi.argument");
+                    code.push_back(shift_instruction(Opcode::ShrU, part, source, shift, location));
+                    source = part;
+                }
+                if (source.mode.bits != piece.value_bits) convert(Opcode::Trunc, piece.value_bits);
+            }
+        }
+        const bool fp_carrier = !stack && fpr_id(piece.location.reg).has_value();
+        if (!stack && fp_carrier != floating_argument(source)) {
+            convert(Opcode::Freinterpret, source.mode.bits, fp_carrier);
+        }
+        if (floating_argument(source)) return source;
+        const bool signed_word = piece.promotion == AbiExtensionKind::Sign &&
+            source.mode.bits == 32 && subtarget_.has_feature(Feature::Mips3);
+        if (!signed_word && piece.promotion != AbiExtensionKind::None &&
+            source.mode.bits < piece.carrier_bits) {
+            convert(piece.promotion == AbiExtensionKind::Sign ? Opcode::Sext : Opcode::Zext, piece.carrier_bits);
+        }
+        if (!stack && piece.extension != AbiExtensionKind::None &&
+            piece.carrier_bits < subtarget_.integer_register_bits() &&
+            !(piece.carrier_bits == 32 && piece.extension == AbiExtensionKind::Sign)) {
+            if (source.mode.bits != piece.carrier_bits) convert(Opcode::Trunc, piece.carrier_bits);
+            convert(piece.extension == AbiExtensionKind::Sign ? Opcode::Sext : Opcode::Zext,
+                    subtarget_.integer_register_bits());
+        }
+        return source;
+    }
+
+    // Select the register reads and memory writes of a scalar call together.
+    // Preparations and stack stores precede every write of a fixed register.
+    void select_call_arguments() {
+        for (auto& block : current_.blocks) {
+            std::vector<machine::Instruction> code;
+            for (auto& call : block.instructions) {
+                if (call.kind != machine::InstructionKind::Call || call.result_slot ||
+                    !call.call_memory_alignments.empty() || call.call_argument_types.empty()) {
+                    code.push_back(std::move(call));
+                    continue;
+                }
+                const auto signature = hir::call_signature(hir_, call.direct_callee, call.call_signature);
+                const auto site = classify_call_site(hir_, subtarget_, options_, call);
+                if (!signature || !site || signature->variadic ||
+                    !site->second.call.implicit_register_values.empty() ||
+                    (!site->second.results.empty() && site->second.results.front().indirect)) {
+                    code.push_back(std::move(call));
+                    continue;
+                }
+                const auto& arguments = site->second.call.arguments;
+                const auto* callee = call.direct_callee ? &hir_.function(*call.direct_callee) : nullptr;
+                const auto skip = [&](std::size_t index) {
+                    return callee && (planned_unread(*callee, index) ||
+                        (planned_output(*callee, index) && callee->parameters[index].mode == ParameterMode::Out));
+                };
+                bool supported = arguments.size() == call.call_argument_types.size();
+                for (std::size_t i = 0; supported && i < arguments.size(); ++i) {
+                    if (skip(i)) continue;
+                    const auto& assignment = arguments[i];
+                    const auto range = machine::call_argument_operands(call, i);
+                    const bool by_reference = i < signature->parameters.size() &&
+                        signature->parameters[i].mode != ParameterMode::In;
+                    supported = (by_reference || (!is_aggregate(hir_, call.call_argument_types[i]) &&
+                        !is_vector(hir_, call.call_argument_types[i]))) &&
+                        !assignment.indirect && !assignment.pieces.empty() && assignment.shadows.empty() &&
+                        (range.count == 1 || range.count == assignment.pieces.size());
+                    for (std::size_t j = 0; supported && j < assignment.pieces.size(); ++j) {
+                        const auto& piece = assignment.pieces[j];
+                        const auto& op = call.operands[range.first + (range.count == 1 ? 0 : j)];
+                        const auto* reg = std::get_if<machine::RegisterOperand>(&op);
+                        supported = (piece.location.kind == LocationKind::Stack || physical_register_id(piece.location.reg)) &&
+                            (reg || std::holds_alternative<machine::StackSlotOperand>(op));
+                        if (reg && !floating_argument(reg->value) && reg->value.mode.bits > subtarget_.selected_integer_bits())
+                            supported = false;
+                    }
+                }
+                if (!supported) {
+                    code.push_back(std::move(call));
+                    continue;
+                }
+                const auto location = call.location;
+                const auto first = code.size();
+                std::vector<machine::Instruction> stores, copies;
+                std::vector<machine::Operand> operands{call.operands.front()};
+                std::vector<std::uint16_t> counts;
+                for (std::size_t i = 0; i < arguments.size(); ++i) {
+                    const auto range = machine::call_argument_operands(call, i);
+                    const auto& pieces = arguments[i].pieces;
+                    if (skip(i)) {
+                        operands.push_back(immediate_operand(0, 0, machine::i32));
+                        counts.push_back(1);
+                        continue;
+                    }
+                    counts.push_back(static_cast<std::uint16_t>(pieces.size()));
+                    for (std::size_t j = 0; j < pieces.size(); ++j) {
+                        const auto& piece = pieces[j];
+                        const auto& op = call.operands[range.first + (range.count == 1 ? 0 : j)];
+                        const auto bits = i < signature->parameters.size() &&
+                            signature->parameters[i].mode != ParameterMode::In
+                            ? hir_.address_bits : type_bits(hir_, call.call_argument_types[i]);
+                        const bool extract = range.count == 1 &&
+                            (pieces.size() > 1 || piece.value_bits < bits);
+                        const auto source = argument_piece(op, piece, bits, extract, location, code);
+                        const bool stack = piece.location.kind == LocationKind::Stack;
+                        if (stack) {
+                            // A whole floating argument is its memory image even
+                            // when the ABI reserves a wider stack slot.
+                            const auto mode = floating_argument(source) ? source.mode : machine::IntegerMode{piece.carrier_bits};
+                            const auto offset = immediate_operand(piece.location.stack_offset, 0, mode);
+                            auto store = target_instruction(Opcode::OutgoingStore, location);
+                            store.may_store = store.has_side_effects = true;
+                            store.uses = {source};
+                            store.operands = {register_operand(source), offset};
+                            stores.push_back(std::move(store));
+                            operands.push_back(offset);
+                        } else {
+                            const auto fixed = machine::Register::physical_register(*physical_register_id(piece.location.reg), source.mode);
+                            if (fixed != source) {
+                                machine::Instruction copy;
+                                copy.kind = machine::InstructionKind::Copy;
+                                copy.location = location;
+                                copy.defs = {fixed};
+                                copy.uses = {source};
+                                copies.push_back(std::move(copy));
+                            }
+                            operands.push_back(register_operand(fixed));
+                        }
+                    }
+                }
+                if (dynamic_alloca_) {
+                    auto begin = target_instruction(Opcode::OutgoingFrame, location);
+                    begin.has_side_effects = true;
+                    begin.operands = {immediate_operand(site->second.call.outgoing_area_size, 0, machine::i32),
+                                      immediate_operand(site->second.call.outgoing_area_alignment, 0, machine::i32)};
+                    for (const auto reg : {1U, 8U, 9U})
+                        begin.clobbers.push_back(machine::Register::physical_register({reg}, machine::i64));
+                    code.push_back(std::move(begin));
+                }
+                for (auto* group : {&stores, &copies}) for (auto& part : *group) {
+                    code.push_back(std::move(part));
+                }
+                for (std::size_t k = first; k < code.size(); ++k) {
+                    code[k].inline_site = call.inline_site;
+                    code[k].debug_state = call.debug_state;
+                }
+                call.fixed_arguments = true;
+                call.operands = std::move(operands);
+                call.call_argument_pieces = std::move(counts);
+                call.uses.clear();
+                for (const auto& op : call.operands)
+                    if (const auto* reg = std::get_if<machine::RegisterOperand>(&op)) call.uses.push_back(reg->value);
+                code.push_back(std::move(call));
+            }
+            block.instructions = std::move(code);
+        }
+    }
+
+    void rematerialize_call_constants(const mir::ManagedValue& value, machine::Instruction& call) {
         // An integer constant takes a fresh register at each call, so it
         // occupies no register across the calls that pass it. The constants
         // come before every copy, since a home's store would pass through
         // scratch registers that an ABI may pass arguments in.
-        for (std::size_t index = 0;
-             options_.rematerialize && index < registers.size(); ++index) {
-            if (!registers[index]) continue;
-            auto& operand = std::get<machine::RegisterOperand>(call.operands[index + 1]);
+        if (!options_.rematerialize || call.operands.size() != value.call_arguments.size() + 1) return;
+        for (std::size_t index = 0; index < value.call_arguments.size(); ++index) {
+            auto* reg_operand = std::get_if<machine::RegisterOperand>(&call.operands[index + 1]);
+            if (!reg_operand || !value.call_arguments[index].value) continue;
+            auto& operand = *reg_operand;
             const auto argument = *value.call_arguments[index].value;
             const auto& passed = source_->values[argument.value];
             if (passed.kind != mir::ValueKind::ConstantInteger ||
@@ -2660,27 +3154,11 @@ private:
             prelude_.push_back(std::move(constant));
             operand.value = fresh;
         }
-        for (std::size_t index = 0; index < registers.size(); ++index) {
-            if (!registers[index]) continue;
-            auto& operand = std::get<machine::RegisterOperand>(call.operands[index + 1]);
-            const auto destination =
-                machine::Register::physical_register(*registers[index], operand.value.mode);
-            machine::Instruction copy;
-            copy.kind = machine::InstructionKind::Copy;
-            copy.location = value.location;
-            copy.defs = {destination};
-            copy.uses = {operand.value};
-            prelude_.push_back(std::move(copy));
-            operand.value = destination;
-        }
         call.uses.clear();
-        for (const auto& operand : call.operands) {
-            if (const auto* source = std::get_if<machine::RegisterOperand>(&operand))
-                call.uses.push_back(source->value);
-        }
+        for (const auto& operand : call.operands)
+            if (const auto* reg = std::get_if<machine::RegisterOperand>(&operand)) call.uses.push_back(reg->value);
     }
 
-    // A call passes each argument narrower than its carrier promoted.
     void promote_call_arguments(const mir::ManagedValue& value,
                                 machine::Instruction& call) {
         const auto narrow = [](const machine::Operand& operand) {
@@ -3879,7 +4357,7 @@ private:
                             value.call_arguments.end(), wide_argument)) {
                 lower_piece_call(value, result);
             } else {
-                place_call_arguments(value, result);
+                rematerialize_call_constants(value, result);
                 if (has_result(value)) result.defs.push_back(reg(value.id));
                 // The cells it returns follow the result, in parameter order.
                 for (std::size_t index = 0; value.callee && index < value.call_arguments.size();
@@ -5579,6 +6057,24 @@ private:
         }
         for (const auto& block : function.blocks) {
             for (const auto& instruction : block.instructions) {
+                if (instruction.kind == machine::InstructionKind::Copy && instruction.uses.size() == 1 &&
+                    instruction.uses.front().kind == machine::RegisterKind::Physical &&
+                    instruction.defs.size() == 1 && !instruction.has_side_effects) {
+                    if (const auto id = virtual_id(instruction.defs.front())) {
+                        const auto source = instruction.uses.front().id;
+                        problem.values[*id].endpoints.push_back(static_cast<std::uint16_t>(source));
+                    }
+                }
+                if (instruction.source_parameter && function_layout && instruction.defs.size() == 1 &&
+                    instruction.kind != machine::InstructionKind::Copy) {
+                    const auto& pieces = function_layout->call.arguments[*instruction.source_parameter].pieces;
+                    if (const auto id = virtual_id(instruction.defs.front());
+                        id && pieces.size() == 1 && pieces.front().location.kind == LocationKind::Register) {
+                        if (const auto reg = physical_register_id(pieces.front().location.reg)) {
+                            problem.values[*id].endpoints.push_back(static_cast<std::uint16_t>(reg->value));
+                        }
+                    }
+                }
                 if ((instruction.opcode == Opcode::Parameter ||
                      instruction.opcode == Opcode::Fparameter) &&
                     function_abi) {
@@ -5821,6 +6317,7 @@ private:
                         }
                     }
                 }
+                if (instruction.fixed_arguments) continue;
                 // Argument placement writes only the call's argument,
                 // hidden-result, and count registers (besides emitter
                 // scratches): first every multi-step placement in order,
@@ -7486,10 +7983,12 @@ private:
                     }
                     std::optional<std::uint16_t> target;
                     auto target_cost = preserved_register_cycles * unit;
+                    unsigned target_endpoints = 0;
                     for (const auto other : order.order) {
                         if (preserved({other.first})) continue;
                         std::uint64_t cost = 0;
                         bool fits = true;
+                        unsigned endpoints = 0;
                         for (const auto id : members) {
                             const auto& value = problem.values[id];
                             const auto candidate = std::find_if(value.candidates.begin(), value.candidates.end(),
@@ -7509,8 +8008,14 @@ private:
                                 break;
                             }
                             cost += split_cost(id, *candidate);
+                            if (std::find(value.endpoints.begin(), value.endpoints.end(), other.first) !=
+                                value.endpoints.end()) ++endpoints;
                         }
-                        if (fits && cost < target_cost) {
+                        // At equal split cost, keep values in their existing
+                        // ABI endpoints and avoid the boundary copies.
+                        if (fits && (cost < target_cost ||
+                            (target && cost == target_cost && endpoints > target_endpoints))) {
+                            target_endpoints = endpoints;
                             target = other.first;
                             target_cost = cost;
                         }
@@ -8971,140 +9476,6 @@ private:
         return changed;
     }
 
-    bool fold_boundary_projections(machine::Function& function) {
-        if (!options_.cprop_registers) return false;
-
-        const auto& entity = hir_.function(function.source);
-        const auto layout = own_interface_layout(function);
-        std::unordered_map<std::uint32_t, machine::Register> replacements;
-        std::unordered_set<std::uint32_t> removed_truncations;
-        bool changed = false;
-
-        for (auto& block : function.blocks) {
-            for (auto& parameter : block.instructions) {
-                if (decode_opcode(parameter.opcode) != Opcode::Parameter ||
-                    parameter.defs.size() != 1 ||
-                    parameter.defs.front().kind !=
-                        machine::RegisterKind::Virtual ||
-                    parameter.operands.empty()) {
-                    continue;
-                }
-                const auto* parameter_index =
-                    std::get_if<machine::ImmediateOperand>(
-                        &parameter.operands.front());
-                const auto source = parameter.defs.front();
-                if (!parameter_index || parameter.input_projection ||
-                    parameter_index->value >= entity.parameters.size() ||
-                    is_aggregate(hir_, entity.parameters[parameter_index->value].type) ||
-                    entity.parameters[parameter_index->value].mode !=
-                        ParameterMode::In ||
-                    source.id >= function.virtual_register_classes.size() ||
-                    function.virtual_register_classes[source.id] !=
-                        machine::VirtualRegisterClass::Integer) {
-                    continue;
-                }
-
-                std::vector<machine::Register> truncations;
-                bool eligible = true;
-                for (const auto& use_block : function.blocks) {
-                    for (const auto& consumer : use_block.instructions) {
-                        const auto occurrences = static_cast<unsigned>(
-                            std::count(consumer.uses.begin(),
-                                       consumer.uses.end(), source));
-                        if (occurrences == 0) continue;
-                        if (occurrences != 1 ||
-                            decode_opcode(consumer.opcode) != Opcode::Trunc ||
-                            consumer.kind !=
-                                machine::InstructionKind::Target ||
-                            consumer.uses.size() != 1 ||
-                            consumer.defs.size() != 1 ||
-                            consumer.defs.front().kind !=
-                                machine::RegisterKind::Virtual ||
-                            consumer.defs.front().mode.bits > 32 ||
-                            consumer.defs.front().mode.bits >=
-                                source.mode.bits ||
-                            consumer.defs.front().id >=
-                                function.virtual_register_classes.size() ||
-                            function.virtual_register_classes[
-                                consumer.defs.front().id] !=
-                                machine::VirtualRegisterClass::Integer ||
-                            (!truncations.empty() &&
-                             consumer.defs.front().mode !=
-                                 truncations.front().mode)) {
-                            eligible = false;
-                            break;
-                        }
-                        truncations.push_back(consumer.defs.front());
-                    }
-                    if (!eligible) break;
-                }
-                if (!eligible || truncations.empty()) continue;
-
-                // The capture takes the truncation's place only where an ABI
-                // piece carries exactly its bits; a narrower capture of a
-                // wider piece would hide the truncation's mask from the
-                // Machine IR folds.
-                const auto replacement = truncations.front();
-                const auto* assignment = layout &&
-                        parameter_index->value < layout->call.arguments.size()
-                    ? &layout->call.arguments[parameter_index->value]
-                    : nullptr;
-                if (!assignment || std::none_of(
-                        assignment->pieces.begin(), assignment->pieces.end(),
-                        [&](const ValuePiece& piece) {
-                            return piece.value_bits == replacement.mode.bits &&
-                                effective_piece_offset(
-                                    piece, source.mode.bits,
-                                    subtarget_.target().data_layout.byte_order) == 0;
-                        })) {
-                    continue;
-                }
-                parameter.defs.front() = replacement;
-                parameter.input_projection = machine::ValueProjection{
-                    0, replacement.mode.bits};
-                for (const auto truncation : truncations) {
-                    removed_truncations.insert(truncation.id);
-                    if (truncation != replacement) {
-                        replacements[truncation.id] = replacement;
-                    }
-                }
-                changed = true;
-            }
-        }
-        if (!changed) return false;
-
-        const auto replace = [&](machine::Register value) {
-            if (value.kind != machine::RegisterKind::Virtual) return value;
-            const auto found = replacements.find(value.id);
-            return found == replacements.end() ? value : found->second;
-        };
-        for (auto& block : function.blocks) {
-            for (auto& instruction : block.instructions) {
-                for (auto& use : instruction.uses) use = replace(use);
-                for (auto& live : instruction.live_across_call) {
-                    live = replace(live);
-                }
-                for (auto& operand : instruction.operands) {
-                    if (auto* reg =
-                            std::get_if<machine::RegisterOperand>(&operand)) {
-                        reg->value = replace(reg->value);
-                    }
-                }
-            }
-            std::erase_if(
-                block.instructions,
-                [&](const machine::Instruction& instruction) {
-                    return decode_opcode(instruction.opcode) == Opcode::Trunc &&
-                        instruction.defs.size() == 1 &&
-                        instruction.defs.front().kind ==
-                            machine::RegisterKind::Virtual &&
-                        removed_truncations.contains(
-                            instruction.defs.front().id);
-                });
-        }
-        return true;
-    }
-
     // The ABI assignment of the integer `in` parameter that `value` captures
     // whole, when the ABI carries it in several pieces.
     const ArgumentAssignment* piece_parameter(
@@ -9166,9 +9537,8 @@ private:
             bits > register_bits ||
             std::any_of(result.pieces.begin(), result.pieces.end(),
                         [&](const ValuePiece& piece) {
-                            return piece.location.kind !=
-                                       LocationKind::Register ||
-                                !gpr_id(piece.location.reg) ||
+                            return (piece.location.kind == LocationKind::Register &&
+                                    !gpr_id(piece.location.reg)) ||
                                 piece.value_bits == 0 ||
                                 piece.value_bits >= bits ||
                                 effective_piece_offset(piece, bits, order) +
@@ -9271,14 +9641,8 @@ private:
              piece.extension == AbiExtensionKind::Sign);
     }
 
-    // A call passes a scalar integer argument that its ABI carries in
-    // several word pieces as one operand per piece, a truncation of the bits
-    // the piece carries, and defines one register per piece of such a
-    // result, from which the whole value is composed. narrow_bit_ranges may
-    // then take each argument piece from a narrower value and each read of
-    // a result range from its piece, and dead-code elimination removes the
-    // composition that nothing reads. A result that the function returns as
-    // is keeps its form, so the call stays a tail call.
+    // Expose integer argument pieces to narrowing on calls whose record
+    // or variadic transport still requires the emitter's placement.
     bool split_call_pieces(machine::Function& function) {
         if (naked_) return false;
         const auto order = subtarget_.target().data_layout.byte_order;
@@ -9322,12 +9686,9 @@ private:
                 const auto add = [&](std::vector<machine::Instruction>& list,
                                      Opcode opcode, machine::Register input,
                                      machine::IntegerMode mode,
-                                     std::optional<std::uint64_t> amount,
-                                     std::optional<machine::Register> output =
-                                         std::nullopt) {
-                    const auto result = output ? *output
-                        : create_integer_temporary(function, mode,
-                                                   call.location, "call.piece");
+                                     std::optional<std::uint64_t> amount) {
+                    const auto result = create_integer_temporary(
+                        function, mode, call.location, "call.piece");
                     auto value = target_instruction(opcode, call.location);
                     value.inline_site = call.inline_site;
                     value.operands = {register_operand(input)};
@@ -9387,78 +9748,6 @@ private:
                     split_argument = true;
                 }
 
-                // The result, unless the function returns it as is.
-                std::vector<machine::Instruction> after;
-                const auto bits = type_bits(hir_, callee->result_type);
-                const bool returned = index + 1 < block.instructions.size() &&
-                    block.instructions[index + 1].kind ==
-                        machine::InstructionKind::Return &&
-                    call.defs.size() == 1 &&
-                    block.instructions[index + 1].uses == call.defs;
-                const bool result = call.defs.size() == 1 &&
-                    layout.results.size() == 1 &&
-                    scalar_integer(callee->result_type) &&
-                    integer(call.defs.front(), bits);
-                const auto& pieces = layout.results.empty()
-                    ? std::vector<ValuePiece>{}
-                    : layout.results.front().pieces;
-                const bool split_result = result && !returned &&
-                    !layout.results.front().indirect && pieces.size() >= 2 &&
-                    std::all_of(pieces.begin(), pieces.end(),
-                                [&](const ValuePiece& piece) {
-                                    return separable_piece(piece, bits, false);
-                                });
-                if (split_result) {
-                    // Each piece shifts into place; the top piece's bits
-                    // above the value fall off the shift, and the others
-                    // extend with zeros.
-                    const auto whole = call.defs.front();
-                    const machine::IntegerMode mode{
-                        static_cast<std::uint16_t>(bits)};
-                    std::vector<machine::Register> definitions;
-                    std::optional<machine::Register> composed;
-                    for (std::size_t piece = 0; piece < pieces.size();
-                         ++piece) {
-                        const auto definition = create_integer_temporary(
-                            function, {pieces[piece].value_bits},
-                            call.location, "call.result.piece");
-                        definitions.push_back(definition);
-                        const auto offset =
-                            effective_piece_offset(pieces[piece], bits, order);
-                        const bool top =
-                            offset + pieces[piece].value_bits == bits;
-                        auto part = add(after,
-                                        top && offset != 0
-                                            ? Opcode::Reinterpret
-                                            : Opcode::Zext,
-                                        definition, mode, std::nullopt);
-                        if (offset != 0) {
-                            part = add(after, Opcode::Shl, part, mode, offset);
-                        }
-                        if (!composed) {
-                            composed = part;
-                            continue;
-                        }
-                        const bool last = piece + 1 == pieces.size();
-                        const auto output = last
-                            ? whole
-                            : create_integer_temporary(function, mode,
-                                                       call.location,
-                                                       "call.piece");
-                        auto value = target_instruction(Opcode::Or,
-                                                        call.location);
-                        value.inline_site = call.inline_site;
-                        value.operands = {register_operand(*composed),
-                                          register_operand(part)};
-                        value.uses = {*composed, part};
-                        value.defs = {output};
-                        after.push_back(std::move(value));
-                        composed = output;
-                    }
-                    call.defs = std::move(definitions);
-                    call.result_composition =
-                        machine::ResultComposition::Pieces;
-                }
                 if (split_argument) {
                     call.operands = std::move(operands);
                     call.call_argument_pieces = std::move(counts);
@@ -9471,10 +9760,9 @@ private:
                         }
                     }
                 }
-                changed = changed || split_argument || split_result;
+                changed |= split_argument;
                 for (auto& value : before) rebuilt.push_back(std::move(value));
                 rebuilt.push_back(std::move(call));
-                for (auto& value : after) rebuilt.push_back(std::move(value));
             }
             block.instructions = std::move(rebuilt);
         }
@@ -10729,7 +11017,7 @@ private:
         unsigned depth = 0) const {
         KnownExtension known;
         if ((definition.kind != machine::InstructionKind::Target &&
-             definition.kind != machine::InstructionKind::Call) ||
+             definition.kind != machine::InstructionKind::Call && definition.kind != machine::InstructionKind::Copy) ||
             definition.defs.size() != 1 || definition.patch || depth > 8) {
             return known;
         }
@@ -10764,6 +11052,20 @@ private:
             }
             return known;
         };
+        if (definition.kind == machine::InstructionKind::Copy) {
+            const auto result = call_result_types_.find(definition.defs.front().id);
+            if (result != call_result_types_.end()) {
+                known = captured(result->second);
+                known.sign = std::min(known.sign, known.zero + 1);
+                return known;
+            }
+        }
+        if (definition.source_parameter) {
+            const auto& param = hir_.function(current_.source).parameters[*definition.source_parameter];
+            if (param.mode == ParameterMode::In) known = captured(param.type);
+            if (known.zero <= 64) known.sign = std::min(known.sign, known.zero + 1);
+            return known;
+        }
         if (definition.kind == machine::InstructionKind::Call) {
             const auto signature = hir::call_signature(
                 hir_, definition.direct_callee, definition.call_signature);
@@ -12115,7 +12417,6 @@ private:
 
         bool changed = false;
         // Floating constants and GPR-carried parameters that only stores read.
-        const auto layout = own_interface_layout(function);
         survey();
         std::vector<unsigned> stored(function.virtual_registers.size());
         std::vector<bool> volatile_store(stored.size());
@@ -12133,7 +12434,6 @@ private:
         struct StoredPiece {
             machine::Register value;
             unsigned offset{};
-            machine::Instruction capture;
         };
         std::vector<std::vector<StoredPiece>> split(stored.size());
         std::vector<std::optional<machine::Register>> retyped(
@@ -12141,7 +12441,7 @@ private:
         for (auto& block : function.blocks) {
             for (auto& value : block.instructions) {
                 if (value.kind != machine::InstructionKind::Target ||
-                    value.defs.size() != 1 || value.operands.empty() ||
+                    value.defs.size() != 1 ||
                     !floating(value.defs.front())) {
                     continue;
                 }
@@ -12150,51 +12450,20 @@ private:
                 const auto opcode = decode_opcode(value.opcode);
                 if (opcode == Opcode::Fconstant) {
                     if (!whole(value.defs.front())) continue;
-                } else if (opcode == Opcode::Fparameter) {
-                    const auto* index = std::get_if<machine::ImmediateOperand>(
-                        &value.operands.front());
-                    const auto bits = value.defs.front().mode.bits;
-                    if (!layout || !index || value.input_projection ||
-                        value.parameter_byte_offset || value.parameter_address ||
-                        value.parameter_memory || (bits != 32 && bits != 64) ||
-                        index->value >= layout->call.arguments.size()) continue;
-                    const auto& assignment = layout->call.arguments[index->value];
-                    if (assignment.indirect || assignment.pieces.empty() ||
-                        std::any_of(assignment.pieces.begin(), assignment.pieces.end(),
-                            [&](const ValuePiece& piece) {
-                                return piece.location.kind != LocationKind::Register ||
-                                    !gpr_id(piece.location.reg) ||
-                                    piece.carrier_bits > subtarget_.integer_register_bits() ||
-                                    piece.value_bits != (assignment.pieces.size() == 1 ? bits : 32U);
-                            })) continue;
-                    if (assignment.pieces.size() > 1) {
-                        if (bits != 64 || assignment.pieces.size() != 2 || volatile_store[id])
-                            continue;
-                        const auto order = subtarget_.target().data_layout.byte_order;
-                        const auto [low, high] = doubleword_words(assignment.pieces, order);
-                        if (!low || !high) continue;
-                        for (const auto& piece : assignment.pieces) {
-                            const auto begin = effective_piece_offset(piece, bits, order);
-                            const auto reg = create_integer_temporary(
-                                function, machine::i32, value.location, "stored.word");
-                            auto capture = value;
-                            capture.opcode = Opcode::Parameter;
-                            capture.defs = {reg};
-                            capture.input_projection = machine::ValueProjection{
-                                static_cast<std::uint16_t>(begin), 32};
-                            const auto offset = (order == ByteOrder::Little ? begin : 32U - begin) / 8U;
-                            split[id].push_back({reg, offset, std::move(capture)});
-                        }
-                        changed = true;
-                        continue;
-                    }
-                    if (pair(value.defs.front())) continue;
+                } else if (opcode == Opcode::Freinterpret && value.uses.size() == 2 &&
+                           value.defs.front().mode.bits == 64 && !volatile_store[id] &&
+                           std::all_of(value.uses.begin(), value.uses.end(), [&](auto word) {
+                               return integer(word) && word.mode.bits == 32;
+                           })) {
+                    const bool little = subtarget_.target().data_layout.byte_order == ByteOrder::Little;
+                    split[id] = {{value.uses[0], little ? 0U : 4U}, {value.uses[1], little ? 4U : 0U}};
+                    changed = true;
+                    continue;
                 } else continue;
                 const auto replacement = create_integer_temporary(
                     function, value.defs.front().mode, value.location,
                     "stored.bits");
-                value.opcode = opcode == Opcode::Fconstant
-                    ? Opcode::Constant : Opcode::Parameter;
+                value.opcode = Opcode::Constant;
                 value.defs = {replacement};
                 retyped[id] = replacement;
                 changed = true;
@@ -12207,7 +12476,6 @@ private:
                     const auto def = value.defs.size() == 1
                         ? virtual_id(value.defs.front()) : std::nullopt;
                     if (def && *def < split.size() && !split[*def].empty()) {
-                        for (const auto& piece : split[*def]) rewritten.push_back(piece.capture);
                         continue;
                     }
                     const auto index = stored_value(value);
@@ -12507,6 +12775,9 @@ private:
         case Opcode::AggregateLoad:
         case Opcode::AggregateStore:
         case Opcode::AggregateIndexedLoad:
+        case Opcode::IncomingLoad:
+        case Opcode::OutgoingLoad:
+        case Opcode::CloseOutgoingFrame:
         case Opcode::Parameter:
         case Opcode::Fparameter:
         case Opcode::Phi:
@@ -14208,7 +14479,7 @@ private:
             }
             return reads;
         }
-        if (instruction.kind != machine::InstructionKind::Call) return reads;
+        if (instruction.kind != machine::InstructionKind::Call || instruction.fixed_arguments) return reads;
         const auto site =
             classify_call_site(hir_, subtarget_, options_, instruction);
         if (!site) return reads;
@@ -17410,7 +17681,7 @@ private:
         for (auto& instruction : body) dispatch_block.instructions.push_back(std::move(instruction));
     }
 
-    void optimize_machine_function() {
+    void optimize_machine_function(std::size_t entry_copies) {
         native::MachineFunctionPassManager passes;
         using Stage = native::MachineStage;
         // Entry code such as an `inout` copy-in may use t-register scratches
@@ -17418,16 +17689,17 @@ private:
         passes.add(
             {{LoweringPass::HoistParameterCaptures}, Stage::Legalization,
              "hoist-parameter-captures"},
-            [](machine::Function& function) {
-                return native::hoist_entry_captures(
-                           function, [](const machine::Instruction& value) {
-                               const auto opcode = decode_opcode(value.opcode);
-                               return value.kind ==
-                                          machine::InstructionKind::Target && !value.parameter_memory &&
-                                      (opcode == Opcode::ReturnAddress ||
-                                       opcode == Opcode::Parameter ||
-                                       opcode == Opcode::Fparameter);
-                           }) != 0;
+            [entry_copies](machine::Function& function) {
+                const auto hoisted = native::hoist_entry_captures(function, [](const auto& value) {
+                    const auto opcode = decode_opcode(value.opcode);
+                    return value.kind == machine::InstructionKind::Target && !value.parameter_memory &&
+                        (opcode == Opcode::ReturnAddress || opcode == Opcode::IncomingLoad ||
+                         opcode == Opcode::Parameter || opcode == Opcode::Fparameter);
+                });
+                auto first = function.blocks[function.entry.value].instructions.begin();
+                auto middle = first + static_cast<std::ptrdiff_t>(hoisted);
+                std::rotate(first, middle, middle + static_cast<std::ptrdiff_t>(entry_copies));
+                return hoisted != 0;
             });
         passes.add(
             {{LoweringPass::PropagateCopies}, Stage::Canonicalization,
@@ -17442,12 +17714,6 @@ private:
                 };
                 return native::propagate_virtual_register_copies(
                     function, is_copy);
-            });
-        passes.add(
-            {{LoweringPass::FoldBoundaryProjections},
-             Stage::InstructionCombining, "fold-boundary-projections"},
-            [this](machine::Function& function) {
-                return fold_boundary_projections(function);
             });
         passes.add(
             {{LoweringPass::SelectIntegerImmediates},
@@ -17707,6 +17973,8 @@ private:
                                definition.id <
                                    implicit_parameter_storage.size() &&
                                implicit_parameter_storage[definition.id];
+                    }, false, [](const machine::Instruction& value) {
+                        return value.opcode == Opcode::IncomingLoad;
                     });
             });
         passes.add(
@@ -17756,6 +18024,7 @@ private:
                 native::CallSinkingPolicy policy;
                 policy.is_phi = phi_instruction;
                 policy.is_movable = [&](const machine::Instruction& value) {
+                    if (value.opcode == Opcode::IncomingLoad) return !binds_variadic_state(entity);
                     if (value.opcode != Opcode::Parameter && value.opcode != Opcode::Fparameter)
                         return carried_operation(function, value);
                     // A by-value scalar carried entirely on the stack has
@@ -17848,7 +18117,7 @@ private:
         passes.add(
             {{LoweringPass::EliminateIdentityCopies},
              Stage::RegisterAllocation, "eliminate-identity-copies"},
-            [](machine::Function& function) {
+            [this](machine::Function& function) {
                 // A copy into the register that already holds its source
                 // emits nothing.
                 const auto storage = [&](machine::Register value)
@@ -17863,10 +18132,34 @@ private:
                 };
                 bool changed = false;
                 for (auto& block : function.blocks) {
+                    std::array<unsigned, 32> contents;
+                    const auto reset = [&] {
+                        for (unsigned i = 0; i < contents.size(); ++i) contents[i] = i;
+                    };
+                    reset();
+                    // A shared return block can forward a captured call result
+                    // through a PHI. Keep the SSA definition for that proof.
+                    const auto& code = block.instructions;
+                    const machine::Instruction* edge_capture = code.size() >= 3 &&
+                        code.back().kind == machine::InstructionKind::Branch &&
+                        code[code.size() - 3].kind == machine::InstructionKind::Call
+                        ? &code[code.size() - 2] : nullptr;
                     changed |= std::erase_if(block.instructions, [&](const machine::Instruction& value) {
-                        return value.kind == machine::InstructionKind::Copy &&
+                        if (value.kind == machine::InstructionKind::Copy && !value.has_side_effects &&
+                            value.defs.size() == 1 && value.uses.size() == 1 && value.operands.empty()) {
+                            const auto dst = storage(value.defs.front());
+                            const auto src = storage(value.uses.front());
+                            if (dst && src && *dst < 32 && *src < 32 &&
+                                value.defs.front().mode == value.uses.front().mode &&
+                                value.defs.front().mode.bits <= subtarget_.selected_integer_bits()) {
+                                if (value.defs.front().kind == machine::RegisterKind::Physical &&
+                                    contents[*dst] == contents[*src]) return true;
+                                contents[*dst] = contents[*src];
+                            } else reset();
+                        } else reset();
+                        return &value != edge_capture && value.kind == machine::InstructionKind::Copy &&
                             value.defs.size() == 1 && value.uses.size() == 1 &&
-                            value.operands.empty() && !value.has_side_effects &&
+                            !value.source_parameter && value.operands.empty() && !value.has_side_effects &&
                             storage(value.defs.front()) &&
                             storage(value.defs.front()) == storage(value.uses.front());
                     }) != 0;
@@ -18242,7 +18535,7 @@ private:
             preserves({"f20", "f22", "f24", "f26", "f28", "f30"});
         const auto splittable = [&](const machine::Instruction& instruction) {
             const auto opcode = decode_opcode(instruction.opcode);
-            if ((opcode != Opcode::Parameter && opcode != Opcode::Fparameter) ||
+            if ((!instruction.source_parameter && opcode != Opcode::Parameter && opcode != Opcode::Fparameter) ||
                 instruction.defs.size() != 1 ||
                 instruction.defs.front().kind != machine::RegisterKind::Virtual) {
                 return false;
@@ -18417,7 +18710,7 @@ private:
         // Fixed parameter homes also serve full-body DWARF locations.
         for (const auto& block : function.blocks) for (const auto& instruction : block.instructions) {
             if (block.id != function.entry ||
-                (instruction.opcode != Opcode::Parameter && instruction.opcode != Opcode::Fparameter))
+                (!instruction.source_parameter && instruction.opcode != Opcode::Parameter && instruction.opcode != Opcode::Fparameter))
                 continue;
             for (auto def : instruction.defs) {
                 if (def.kind == machine::RegisterKind::Virtual) homes[def.id].reset();
@@ -18543,6 +18836,10 @@ private:
         native::DebugBindingSelection debug(source, current_);
         debug_selection_ = debug.active() ? &debug : nullptr;
         lower_blocks(source);
+        call_result_types_.clear();
+        select_call_arguments();
+        select_call_results();
+        const auto entry_copies = abi ? select_parameter_copies(entity, *abi) : 0;
         debug_selection_ = nullptr;
         debug.finish(hir_, subtarget_.target(),
                      [&](mir::ValueId value) -> std::optional<machine::Register> {
@@ -18556,7 +18853,7 @@ private:
         }
         select_frame_anchor(entity);
         odd_fpr_colors_ = permits_odd_fpr_colors(current_);
-        optimize_machine_function();
+        optimize_machine_function(entry_copies);
         return std::move(current_);
     }
 
@@ -18650,6 +18947,7 @@ private:
     // Whether the source function allocates stack dynamically.
     bool dynamic_alloca_{};
     // Numbers the selected instructions for -g's variable bindings.
+    std::unordered_map<std::uint32_t, hir::TypeId> call_result_types_;
     native::DebugBindingSelection* debug_selection_{};
     std::vector<std::optional<machine::VirtualRegisterId>> value_registers_;
     // The low and high halves of each 128-bit value, and the halves that
@@ -21529,80 +21827,17 @@ private:
 
     bool individually_direct_parameter_capture(
         const machine::Function& function, std::size_t index) const {
-        if (!active_signature_ ||
-            index >= active_signature_->layout.call.arguments.size()) {
-            return false;
-        }
-        const auto& entity = hir_.function(function.source);
-        if (index >= entity.parameters.size()) return false;
-        // An `out`/`inout` parameter arrives as its transport pointer.
-        const bool pointer = entity.parameters[index].mode != ParameterMode::In;
-        const auto& assignment =
-            active_signature_->layout.call.arguments[index];
-        // Nothing reads a parameter without a capture.
         const auto targets = parameter_targets(function, index);
         if (targets.empty()) return !stored_parameter(function, index);
-        if (!pointer && is_aggregate(hir_, entity.parameters[index].type)) {
-            bool projections = true;
-            for (const auto& block : function.blocks)
-                for (const auto& value : block.instructions)
-                    if ((value.opcode == Opcode::Parameter || value.opcode == Opcode::Fparameter) &&
-                        !value.operands.empty() &&
-                        std::get<machine::ImmediateOperand>(value.operands.front()).value == index)
-                        projections &= value.parameter_byte_offset.has_value() || value.parameter_address;
-            return projections && std::all_of(targets.begin(), targets.end(),
-                [&](auto value) { return assigned_gpr(function, value).has_value(); });
-        }
-        if (!pointer && is_floating(hir_, entity.parameters[index].type) &&
-            targets.size() == 1 &&
-            function.virtual_register_classes[targets.front().id] ==
-                machine::VirtualRegisterClass::Floating) {
-            if (!assigned_fpr(function, targets.front()))
-                return false;
-            if (type_bits(hir_, entity.parameters[index].type) == 64 &&
-                subtarget_.has_feature(Feature::Mips3) &&
-                incoming_registers_survive() &&
-                doubleword_words(assignment.pieces,
-                    subtarget_.target().data_layout.byte_order).first)
-                return true;
-            return assignment.pieces.size() == 1 &&
-                assignment.pieces.front().location.kind ==
-                    LocationKind::Register;
-        }
-        if (std::any_of(targets.begin(), targets.end(),
-                        [&](machine::Register target) {
-                            return !assigned_gpr(function, target);
-                        }) ||
-            assignment.pieces.empty() ||
-            std::any_of(assignment.pieces.begin(), assignment.pieces.end(),
-                        [](const ValuePiece& piece) {
-                            return piece.location.kind !=
-                                   LocationKind::Register;
-                        })) {
-            return false;
-        }
-        const auto bits = pointer
-            ? hir_.address_bits
-            : type_bits(hir_, entity.parameters[index].type);
-        // A wide parameter's captures each move one native piece.
-        if (bits > subtarget_.selected_integer_bits()) {
-            for (const auto& block : function.blocks) {
-                for (const auto& instruction : block.instructions) {
-                    const auto* operand = instruction.opcode == Opcode::Parameter &&
-                            !instruction.operands.empty()
-                        ? std::get_if<machine::ImmediateOperand>(
-                              &instruction.operands.front())
-                        : nullptr;
-                    if (operand && operand->value == index &&
-                        !instruction.input_projection) {
-                        return false;
-                    }
-                }
+        for (const auto& block : function.blocks) {
+            for (const auto& value : block.instructions) {
+                if (value.opcode != Opcode::Parameter && value.opcode != Opcode::Fparameter) continue;
+                if (std::get<machine::ImmediateOperand>(value.operands.front()).value == index &&
+                    !value.parameter_byte_offset && !value.parameter_address) return false;
             }
-            return true;
         }
-        return assignment.pieces.size() == 1 ||
-            (subtarget_.has_feature(Feature::Mips3) && bits <= 64);
+        return std::all_of(targets.begin(), targets.end(),
+            [&](auto value) { return assigned_gpr(function, value).has_value(); });
     }
 
     // Captures are emitted in parameter order. Direct captures never write
@@ -21648,22 +21883,6 @@ private:
             }
         }
         return true;
-    }
-
-    // An output pointer arriving in one register is read from it directly
-    // when incoming registers survive, so it needs no home.
-    bool output_pointer_in_register(const machine::Function& function,
-                                    std::size_t index) const {
-        const auto& entity = hir_.function(function.source);
-        if (!active_signature_ || !incoming_registers_survive() ||
-            index >= entity.parameters.size() ||
-            entity.parameters[index].mode == ParameterMode::In ||
-            index >= active_signature_->layout.call.arguments.size()) {
-            return false;
-        }
-        const auto& pieces = active_signature_->layout.call.arguments[index].pieces;
-        return pieces.size() == 1 &&
-            pieces.front().location.kind == LocationKind::Register;
     }
 
     const machine::Instruction* stored_parameter(const machine::Function& function,
@@ -21714,7 +21933,7 @@ private:
                 else if (work != piece->location.reg)
                     instruction("move", reg_name(work) + "," + reg_name(piece->location.reg));
             } else load_abi_piece(function, *piece, *active_signature_->abi, work, true);
-            if (!abi_supplies_canonical_word(*piece, target.mode.bits))
+            if (!abi_supplies_canonical_word(subtarget_, *piece, target.mode.bits))
                 canonicalize_integer_value(work, target.mode.bits, false);
         }
         store_vreg(function, target, work, value.location);
@@ -21743,8 +21962,9 @@ private:
         for (std::size_t index = 0;
              index < active_signature_->layout.call.arguments.size();
              ++index) {
-            if (direct_parameter_capture(function, index) ||
-                output_pointer_in_register(function, index)) continue;
+            const auto& parameter = hir_.function(function.source).parameters[index];
+            if (parameter.mode != ParameterMode::In || !is_aggregate(hir_, parameter.type) ||
+                direct_parameter_capture(function, index)) continue;
             const auto& assignment =
                 active_signature_->layout.call.arguments[index];
             for (const auto& piece : assignment.pieces) {
@@ -21800,8 +22020,9 @@ private:
         for (std::size_t index = 0;
              index < active_signature_->layout.call.arguments.size();
              ++index) {
-            if (direct_parameter_capture(function, index) ||
-                output_pointer_in_register(function, index)) continue;
+            const auto& parameter = hir_.function(function.source).parameters[index];
+            if (parameter.mode != ParameterMode::In || !is_aggregate(hir_, parameter.type) ||
+                direct_parameter_capture(function, index)) continue;
             const auto& assignment =
                 active_signature_->layout.call.arguments[index];
             for (const auto& piece : assignment.pieces) {
@@ -22788,35 +23009,6 @@ private:
         normalize_integer(target, source, bits, sign);
     }
 
-    // A word that LW loads from a stack piece is sign-canonical on MIPS III.
-    bool canonical_stack_word(const ValuePiece& piece, unsigned bits) const {
-        return piece.location.kind == LocationKind::Stack && bits == 32 &&
-            piece.carrier_bits == 32 && subtarget_.has_feature(Feature::Mips3);
-    }
-
-    bool abi_supplies_canonical_word(const ValuePiece& piece,
-                                     unsigned bits) const {
-        return bits == 32 && piece.carrier_bits == 32 &&
-            piece.extension == AbiExtensionKind::Sign &&
-            subtarget_.has_feature(Feature::Mips3);
-    }
-
-    // Whether a whole value of `bits` arrives in the form that
-    // canonicalize_integer_value() with `sign` gives it: a narrower value
-    // promoted to its carrier, which a MIPS III register holds
-    // sign-canonical when the carrier is a word that the ABI sign-extends
-    // or that LW loads.
-    bool abi_supplies_canonical(const ValuePiece& piece, unsigned bits,
-                                bool sign) const {
-        if (abi_supplies_canonical_word(piece, bits)) return true;
-        return bits < 32 && piece.value_bits == bits &&
-            piece.promotion == (sign ? AbiExtensionKind::Sign
-                                     : AbiExtensionKind::Zero) &&
-            (!subtarget_.has_feature(Feature::Mips3) || piece.carrier_bits == 64 ||
-             piece.extension == AbiExtensionKind::Sign ||
-             piece.location.kind == LocationKind::Stack);
-    }
-
     // A value of at most 32 bits is sign-canonical above bit 31: word
     // operations, narrow loads, and ANDI masks all produce that form.
     bool internal_value_matches_extension(const ValuePiece& piece,
@@ -22848,6 +23040,17 @@ private:
                             bits <= 16 ? (sign ? "lh" : "lhu") :
                             bits <= 32 ? "lw" : "ld";
         instruction(opcode, reg_name(target) + "," + memory_operand);
+    }
+
+    // A frame and its incoming area can each fit a signed displacement
+    // while their sum does not. Form the full address in that case.
+    std::string boundary_memory(std::string_view base, std::uint64_t offset,
+                                std::string_view scratch = "at") {
+        if (offset <= 32767) return memory(static_cast<std::int64_t>(offset), base);
+        load_immediate(scratch, offset, hir_.address_bits);
+        instruction(address_add(), reg_name(scratch) + "," + reg_name(base) +
+                                   "," + reg_name(scratch));
+        return memory(0, scratch);
     }
 
     void store_integer_memory(std::string_view source,
@@ -23209,9 +23412,13 @@ private:
     // A planned delay-slot instruction: one move or one target operation,
     // with its own source position.
     void emit_delay_slot(const machine::Function& function,
-                         const machine::Instruction& value) {
-        const auto location = std::exchange(pending_location_, value.location);
-        const auto site = std::exchange(pending_site_, value.inline_site);
+                         const machine::Instruction& value,
+                         const machine::Instruction* call = nullptr) {
+        // A debugger looks up the caller at the return PC minus one,
+        // inside the delay slot. Attribute that address to the call site.
+        const auto& origin = call ? *call : value;
+        const auto location = std::exchange(pending_location_, origin.location);
+        const auto site = std::exchange(pending_site_, origin.inline_site);
         if (value.kind == machine::InstructionKind::Copy) {
             emit_copy(function, value);
         } else {
@@ -23805,74 +24012,6 @@ private:
         }
     }
 
-    void assemble_incoming_integer(const machine::Function& function,
-                                   const std::vector<ValuePiece>& pieces,
-                                   const AbiEntry& abi, unsigned value_bits,
-                                   bool sign, bool parameter_entry) {
-        if (pieces.size() == 1 &&
-            effective_piece_offset(
-                pieces.front(), value_bits,
-                subtarget_.target().data_layout.byte_order) == 0 &&
-            pieces.front().value_bits >= value_bits) {
-            load_abi_piece(function, pieces.front(), abi, "t0",
-                           parameter_entry);
-            if (!abi_supplies_canonical(pieces.front(), value_bits, sign)) {
-                canonicalize_integer_value("t0", value_bits, sign);
-            }
-            return;
-        }
-        instruction("move", "$t0,$zero");
-        for (const auto& piece : pieces) {
-            load_abi_piece(function, piece, abi, "t1", parameter_entry);
-            if (piece.value_bits < 32) {
-                const auto mask = (std::uint64_t{1} << piece.value_bits) - 1U;
-                instruction("andi", "$t1,$t1," + std::to_string(mask));
-            } else if (piece.value_bits == 32 &&
-                       subtarget_.has_feature(Feature::Mips3)) {
-                instruction("dsll32", "$t1,$t1,0");
-                instruction("dsrl32", "$t1,$t1,0");
-            }
-            const auto shift = effective_piece_offset(
-                piece, value_bits, subtarget_.target().data_layout.byte_order);
-            if (shift != 0) {
-                instruction(value_bits > 32 ? "dsll" : "sll",
-                            "$t1,$t1," + std::to_string(shift));
-            }
-            instruction(value_bits > 32 ? "or" : "or", "$t0,$t0,$t1");
-        }
-        canonicalize_integer_value("t0", value_bits, sign);
-    }
-
-    void assemble_incoming_pair(const machine::Function& function,
-                                const std::vector<ValuePiece>& pieces,
-                                const AbiEntry& abi, unsigned value_bits,
-                                bool parameter_entry) {
-        instruction("move", "$t0,$zero");
-        instruction("move", "$t1,$zero");
-        for (const auto& piece : pieces) {
-            load_abi_piece(function, piece, abi, "t2", parameter_entry);
-            if (piece.value_bits < 32) {
-                const auto mask = (std::uint64_t{1} << piece.value_bits) - 1U;
-                instruction("andi", "$t2,$t2," + std::to_string(mask));
-            }
-            const auto shift = effective_piece_offset(
-                piece, value_bits,
-                subtarget_.target().data_layout.byte_order);
-            auto destination = std::string_view{"t0"};
-            auto word_shift = shift;
-            if (shift >= 32) {
-                destination = "t1";
-                word_shift -= 32;
-            }
-            if (word_shift != 0) {
-                instruction("sll", "$t2,$t2," +
-                                       std::to_string(word_shift));
-            }
-            instruction("or", reg_name(destination) + "," +
-                                  reg_name(destination) + ",$t2");
-        }
-    }
-
     void capture_parameter(const machine::Function& function,
                            const machine::Instruction& value) {
         if (!active_signature_ || (value.defs.empty() && !value.parameter_slot) ||
@@ -23918,310 +24057,9 @@ private:
             store_vreg(function, target, work, value.location);
             return;
         }
-        if (assignment.pieces.empty()) {
-            diagnostics_.error(value.location,
-                               "MIPS ABI parameter has no transport piece");
-            return;
-        }
-        if (parameter.mode != ParameterMode::In) {
-            // The managed body copies in and out through this pointer. A
-            // 32-bit ABI address carried by a MIPS-III 64-bit GPR must be
-            // canonical before it is dereferenced.
-            const auto& piece = assignment.pieces.front();
-            if (direct_parameter_capture(function, index)) {
-                const auto destination = assigned_gpr(function, target);
-                if (!destination) return;
-                if (*destination != piece.location.reg) {
-                    instruction("move", reg_name(*destination) + "," +
-                                            reg_name(piece.location.reg));
-                }
-                if (!abi_supplies_canonical_word(piece, hir_.address_bits)) {
-                    normalize_integer(*destination, hir_.address_bits, true);
-                }
-                return;
-            }
-            load_abi_piece(function, piece, *active_signature_->abi, "t0",
-                           !output_pointer_in_register(function, index));
-            normalize_integer("t0", hir_.address_bits, true);
-            store_vreg(function, target, "t0", value.location);
-            return;
-        }
-        if (is_aggregate(hir_, parameter.type)) {
-            for (const auto& piece : assignment.pieces) {
-                capture_aggregate_piece(function, target, piece,
-                                        *active_signature_->abi, true,
-                                        value.location,
-                                        natural_alignment(parameter.type));
-            }
-            return;
-        }
-        if (value.input_projection) {
-            const auto logical_bits = type_bits(hir_, parameter.type);
-            const auto projection_begin =
-                static_cast<unsigned>(value.input_projection->bit_offset);
-            const auto projection_end = projection_begin +
-                static_cast<unsigned>(value.input_projection->bit_width);
-            const auto selected = std::find_if(
-                assignment.pieces.begin(), assignment.pieces.end(),
-                [&](const ValuePiece& piece) {
-                    const auto piece_begin = effective_piece_offset(
-                        piece, logical_bits,
-                        subtarget_.target().data_layout.byte_order);
-                    return projection_begin >= piece_begin &&
-                        projection_end <= piece_begin + piece.value_bits;
-                });
-            if (selected == assignment.pieces.end()) {
-                diagnostics_.error(
-                    value.location,
-                    "MIPS projected parameter is not contained in one ABI "
-                    "transport piece");
-                return;
-            }
-            const auto piece_begin = effective_piece_offset(
-                *selected, logical_bits,
-                subtarget_.target().data_layout.byte_order);
-            const auto shift = projection_begin - piece_begin;
-            if (direct_parameter_capture(function, index) &&
-                selected->location.kind == LocationKind::Register) {
-                const auto destination = assigned_gpr(function, target);
-                if (!destination) return;
-                if (*destination != selected->location.reg) {
-                    instruction("move", reg_name(*destination) + "," +
-                                            reg_name(selected->location.reg));
-                }
-                if (shift != 0) {
-                    instruction(selected->carrier_bits > 32 ? "dsrl" : "srl",
-                                reg_name(*destination) + "," +
-                                    reg_name(*destination) + "," +
-                                    std::to_string(shift));
-                }
-                if (!abi_supplies_canonical_word(
-                        *selected, target.mode.bits)) {
-                    canonicalize_integer_value(
-                        *destination, target.mode.bits, false);
-                }
-                return;
-            }
-            // A stack piece loads straight into its value's register.
-            const auto assigned = selected->location.kind ==
-                    LocationKind::Stack
-                ? assigned_gpr(function, target)
-                : std::nullopt;
-            const std::string_view work = assigned ? *assigned : "t0";
-            load_abi_piece(function, *selected, *active_signature_->abi,
-                           work, true);
-            if (shift != 0) {
-                instruction(selected->carrier_bits > 32 ? "dsrl" : "srl",
-                            reg_name(work) + "," + reg_name(work) + "," +
-                                std::to_string(shift));
-            }
-            if (!abi_supplies_canonical_word(
-                    *selected, target.mode.bits) &&
-                !(shift == 0 && canonical_stack_word(*selected,
-                                                     target.mode.bits))) {
-                canonicalize_integer_value(
-                    work, target.mode.bits, false);
-            }
-            store_vreg(function, target, work, value.location);
-            return;
-        }
-        if (direct_parameter_capture(function, index)) {
-            const auto& piece = assignment.pieces.front();
-            if (value.opcode == Opcode::Fparameter) {
-                const auto destination = assigned_fpr(function, target);
-                if (!destination) return;
-                if (assignment.pieces.size() == 2) {
-                    const auto [low, high] = doubleword_words(
-                        assignment.pieces, subtarget_.target().data_layout.byte_order);
-                    compose_doubleword("t0", low->location.reg, high->location.reg);
-                    move_gpr_to_fpr("t0", *destination, target.mode.bits);
-                    return;
-                }
-                if (fpr(piece.location.reg)) {
-                    if (*destination != piece.location.reg) {
-                        instruction(target.mode.bits == 32 ? "mov.s" : "mov.d",
-                                    reg_name(*destination) + "," +
-                                        reg_name(piece.location.reg));
-                    }
-                } else {
-                    move_gpr_to_fpr(piece.location.reg, *destination,
-                                    target.mode.bits);
-                }
-                return;
-            }
-            const auto destination = assigned_gpr(function, target);
-            if (!destination) return;
-            if (assignment.pieces.size() == 1) {
-                if (*destination != piece.location.reg) {
-                    instruction("move", reg_name(*destination) + "," +
-                                            reg_name(piece.location.reg));
-                }
-                const auto bits = type_bits(hir_, parameter.type);
-                const bool sign = is_signed_integer(hir_, parameter.type) ||
-                    is_address_value(hir_, parameter.type);
-                if (!is_floating(hir_, parameter.type) &&
-                    !abi_supplies_canonical(piece, bits, sign)) {
-                    canonicalize_integer_value(*destination, bits, sign);
-                }
-                return;
-            }
-
-            // MIPS III can assemble an o32-style word sequence directly into
-            // one allocated 64-bit destination. Parameter colors exclude all
-            // live incoming endpoints, and $at is compiler-reserved, so this
-            // is a safe parallel entry capture without a stack home.
-            bool first = true;
-            const auto bits = type_bits(hir_, parameter.type);
-            if (bits == 64 && assignment.pieces.size() == 2) {
-                const ValuePiece* low = nullptr;
-                const ValuePiece* high = nullptr;
-                for (const auto& input : assignment.pieces) {
-                    const auto offset = effective_piece_offset(
-                        input, bits,
-                        subtarget_.target().data_layout.byte_order);
-                    if (input.value_bits == 32 && offset == 0) low = &input;
-                    if (input.value_bits == 32 && offset == 32) high = &input;
-                }
-                if (low && high) {
-                    compose_doubleword(*destination, low->location.reg,
-                                       high->location.reg);
-                    return;
-                }
-            }
-            for (const auto& input : assignment.pieces) {
-                auto work = std::string_view{"at"};
-                if (first) work = *destination;
-                if (work != input.location.reg) {
-                    instruction("move", reg_name(work) + "," +
-                                            reg_name(input.location.reg));
-                }
-                if (input.value_bits < 32) {
-                    const auto mask =
-                        (std::uint64_t{1} << input.value_bits) - 1U;
-                    instruction("andi", reg_name(work) + "," +
-                                            reg_name(work) + "," +
-                                            std::to_string(mask));
-                } else if (input.value_bits == 32) {
-                    instruction("dsll32", reg_name(work) + "," +
-                                               reg_name(work) + ",0");
-                    instruction("dsrl32", reg_name(work) + "," +
-                                               reg_name(work) + ",0");
-                }
-                const auto shift = effective_piece_offset(
-                    input, bits,
-                    subtarget_.target().data_layout.byte_order);
-                if (shift != 0) {
-                    instruction("dsll", reg_name(work) + "," +
-                                            reg_name(work) + "," +
-                                            std::to_string(shift));
-                }
-                if (!first) {
-                    instruction("or", reg_name(*destination) + "," +
-                                          reg_name(*destination) + "," +
-                                          reg_name(work));
-                }
-                first = false;
-            }
-            canonicalize_integer_value(
-                *destination, bits,
-                is_signed_integer(hir_, parameter.type) ||
-                    is_address_value(hir_, parameter.type));
-            return;
-        }
-        if (is_floating(hir_, parameter.type) &&
-            assignment.pieces.size() == 1 &&
-            assignment.pieces.front().location.kind ==
-                LocationKind::Register &&
-            fpr(assignment.pieces.front().location.reg)) {
-            const auto& piece = assignment.pieces.front();
-            const auto* home = named_slot(
-                function, parameter_home_name(piece.location.reg));
-            if (!home || !home->frame_offset) {
-                diagnostics_.error(
-                    value.location,
-                    "MIPS floating argument register has no frame home");
-                return;
-            }
-            instruction(piece.carrier_bits <= 32 ? "lwc1" : "ldc1",
-                        "$f0," + memory(*home->frame_offset));
-            store_fvreg(function, target, "f0", value.location);
-            return;
-        }
-        // A stack piece that holds the whole value is a copy of its memory
-        // image, which a 32-bit CPU cannot move through one GPR.
-        if (is_floating(hir_, parameter.type) &&
-            assignment.pieces.size() == 1 &&
-            assignment.pieces.front().location.kind == LocationKind::Stack &&
-            assignment.pieces.front().value_bits == target.mode.bits) {
-            const auto incoming = incoming_offset(static_cast<std::int64_t>(
-                assignment.pieces.front().location.stack_offset));
-            if (const auto destination = assigned_fpr(function, target)) {
-                instruction(target.mode.bits <= 32 ? "lwc1" : "ldc1",
-                            reg_name(*destination) + "," +
-                                save_memory(incoming));
-                return;
-            }
-            const auto offset = vreg_offset(function, target, value.location);
-            for (std::int64_t word = 0; word * 32 < target.mode.bits; ++word) {
-                instruction("lw", "$at," + save_memory(incoming + word * 4));
-                instruction("sw", "$at," + memory(offset + word * 4));
-            }
-            return;
-        }
-        const auto bits = type_bits(hir_, parameter.type);
-        if (bits > 32 && !subtarget_.has_feature(Feature::Mips3)) {
-            assemble_incoming_pair(function, assignment.pieces,
-                                   *active_signature_->abi, bits, true);
-            if (const auto destination = assigned_fpr(function, target)) {
-                move_words_to_fpr(function, target, "t0", "t1", *destination,
-                                  value.location);
-            } else {
-                store_vreg_pair(function, target, "t0", "t1",
-                                value.location);
-            }
-        } else {
-            // A stack piece that holds the whole integer loads straight into
-            // its value's register.
-            const auto& pieces = assignment.pieces;
-            const auto assigned = !is_floating(hir_, parameter.type) &&
-                    pieces.size() == 1 &&
-                    pieces.front().location.kind == LocationKind::Stack &&
-                    effective_piece_offset(
-                        pieces.front(), bits,
-                        subtarget_.target().data_layout.byte_order) == 0 &&
-                    pieces.front().value_bits >= bits
-                ? assigned_gpr(function, target)
-                : std::nullopt;
-            if (assigned) {
-                const auto& piece = pieces.front();
-                load_abi_piece(function, piece, *active_signature_->abi,
-                               *assigned, true);
-                const bool sign = is_signed_integer(hir_, parameter.type) ||
-                    is_address_value(hir_, parameter.type);
-                if (!abi_supplies_canonical(piece, bits, sign) &&
-                    !canonical_stack_word(piece, bits)) {
-                    canonicalize_integer_value(*assigned, bits, sign);
-                }
-                return;
-            }
-            assemble_incoming_integer(
-                function, assignment.pieces, *active_signature_->abi, bits,
-                is_signed_integer(hir_, parameter.type) ||
-                    is_address_value(hir_, parameter.type),
-                true);
-        }
-        if (bits > 32 && !subtarget_.has_feature(Feature::Mips3)) {
-            // The pair was written above, including floating bit transport.
-        } else if (value.opcode == Opcode::Fparameter) {
-            if (const auto destination = assigned_fpr(function, target)) {
-                move_gpr_to_fpr("t0", *destination, target.mode.bits);
-            } else {
-                const auto offset =
-                    vreg_offset(function, target, value.location);
-                store_integer_memory("t0", memory(offset), target.mode.bits);
-            }
-        } else {
-            store_vreg(function, target, "t0", value.location);
+        for (const auto& piece : assignment.pieces) {
+            capture_aggregate_piece(function, target, piece, *active_signature_->abi,
+                                    true, value.location, natural_alignment(parameter.type));
         }
     }
 
@@ -24508,166 +24346,11 @@ private:
         return true;
     }
 
-    // A doubleword from its two word pieces: the high word shifted up and
-    // the low word zero-extended through $at, reading each piece before
-    // writing the destination over it.
-    void compose_doubleword(std::string_view destination,
-                            std::string_view low, std::string_view high) {
-        if (destination == low) {
-            instruction("dsll32", "$at," + reg_name(low) + ",0");
-            instruction("dsrl32", "$at,$at,0");
-            instruction("dsll32", reg_name(destination) + "," +
-                                      reg_name(high) + ",0");
-        } else {
-            instruction("dsll32", reg_name(destination) + "," +
-                                      reg_name(high) + ",0");
-            instruction("dsll32", "$at," + reg_name(low) + ",0");
-            instruction("dsrl32", "$at,$at,0");
-        }
-        instruction("or", reg_name(destination) + "," +
-                              reg_name(destination) + ",$at");
-    }
-
-    // Moves each (target, source) GPR pair as one parallel copy, saving a
-    // register in $at to break a cycle.
-    void emit_parallel_gpr_moves(
-        std::vector<std::pair<std::string_view, std::string_view>> moves) {
-        std::erase_if(moves, [](const auto& move) {
-            return move.first == move.second;
-        });
-        while (!moves.empty()) {
-            const auto ready = std::find_if(
-                moves.begin(), moves.end(), [&](const auto& move) {
-                    return std::none_of(
-                        moves.begin(), moves.end(), [&](const auto& other) {
-                            return other.second == move.first;
-                        });
-                });
-            if (ready != moves.end()) {
-                instruction("move", reg_name(ready->first) + "," +
-                                        reg_name(ready->second));
-                moves.erase(ready);
-                continue;
-            }
-            const auto saved = moves.front().first;
-            instruction("move", "$at," + reg_name(saved));
-            for (auto& move : moves) {
-                if (move.second == saved) move.second = "at";
-            }
-        }
-    }
-
-    // A call's result pieces move from their ABI registers to their values'
-    // registers as one parallel copy, after an uncolored piece stores to its
-    // home; a piece whose carrier is not a sign-canonical word is then
-    // canonicalized.
-    void capture_result_pieces(const machine::Function& function,
-                               const machine::Instruction& call,
-                               const ActiveSignature& signature) {
-        if (signature.layout.results.size() != 1 ||
-            signature.layout.results.front().indirect ||
-            signature.layout.results.front().pieces.size() !=
-                call.defs.size() ||
-            std::any_of(signature.layout.results.front().pieces.begin(),
-                        signature.layout.results.front().pieces.end(),
-                        [](const ValuePiece& piece) {
-                            return piece.location.kind !=
-                                       LocationKind::Register ||
-                                !gpr_id(piece.location.reg);
-                        })) {
-            diagnostics_.error(call.location,
-                               "MIPS call result pieces disagree with its ABI "
-                               "result layout");
-            return;
-        }
-        const auto& pieces = signature.layout.results.front().pieces;
-        std::vector<std::pair<std::string_view, std::string_view>> moves;
-        for (std::size_t index = 0; index < pieces.size(); ++index) {
-            const auto& piece = pieces[index];
-            const auto definition = call.defs[index];
-            if (const auto assigned = assigned_gpr(function, definition)) {
-                moves.emplace_back(*assigned, piece.location.reg);
-                continue;
-            }
-            std::string_view source = piece.location.reg;
-            if (!abi_supplies_canonical_word(piece, definition.mode.bits)) {
-                canonicalize_integer_value("at", source,
-                                           definition.mode.bits, false);
-                source = "at";
-            }
-            store_vreg(function, definition, source, call.location);
-        }
-        emit_parallel_gpr_moves(moves);
-        for (std::size_t index = 0; index < pieces.size(); ++index) {
-            const auto assigned = assigned_gpr(function, call.defs[index]);
-            if (assigned && !abi_supplies_canonical_word(
-                                pieces[index], call.defs[index].mode.bits)) {
-                canonicalize_integer_value(*assigned,
-                                           call.defs[index].mode.bits, false);
-            }
-        }
-    }
-
-    // A call of a planned function that returns cells: its result, if
-    // any, and then each cell in parameter order move from their registers
-    // as one parallel copy, after an uncolored value stores to its home.
-    void capture_returned_cells(const machine::Function& function,
-                                const machine::Instruction& call,
-                                const ActiveSignature& signature) {
-        const auto& callee = hir_.function(*call.direct_callee);
-        std::vector<std::pair<machine::Register, std::string_view>> sources;
-        const ValuePiece* result = nullptr;
-        if (!is_void(hir_, callee.result_type)) {
-            if (signature.layout.results.size() != 1 ||
-                signature.layout.results.front().pieces.size() != 1 || call.defs.empty()) {
-                diagnostics_.error(call.location,
-                                   "MIPS returned cells need a one-register result");
-                return;
-            }
-            result = &signature.layout.results.front().pieces.front();
-            sources.emplace_back(call.defs.front(), result->location.reg);
-        }
-        for (std::size_t index = 0; index < callee.parameters.size(); ++index) {
-            if (const auto name = planned_output(callee, index)) {
-                if (sources.size() >= call.defs.size()) {
-                    diagnostics_.error(call.location,
-                                       "MIPS call defines fewer cells than its callee returns");
-                    return;
-                }
-                sources.emplace_back(call.defs[sources.size()], *name);
-            }
-        }
-        const auto bits = result ? type_bits(hir_, callee.result_type) : 0U;
-        const bool sign = result && (is_signed_integer(hir_, callee.result_type) ||
-                                     is_address_value(hir_, callee.result_type));
-        const bool canonical = !result || abi_supplies_canonical(*result, bits, sign);
-        std::vector<std::pair<std::string_view, std::string_view>> moves;
-        for (std::size_t index = 0; index < sources.size(); ++index) {
-            const auto [definition, source] = sources[index];
-            if (const auto assigned = assigned_gpr(function, definition)) {
-                moves.emplace_back(*assigned, source);
-            } else if (index == 0 && !canonical) {
-                canonicalize_integer_value("at", source, bits, sign);
-                store_vreg(function, definition, "at", call.location);
-            } else {
-                store_vreg(function, definition, source, call.location);
-            }
-        }
-        emit_parallel_gpr_moves(moves);
-        if (!canonical) {
-            if (const auto assigned = assigned_gpr(function, call.defs.front())) {
-                canonicalize_integer_value(*assigned, bits, sign);
-            }
-        }
-    }
-
+    // Results that still cross through record storage.
     void capture_call_result(const machine::Function& function,
                              const machine::Instruction& call,
                              const ActiveSignature& signature) {
-        if (call.direct_callee && returns_cells(hir_.function(*call.direct_callee))) {
-            capture_returned_cells(function, call, signature);
-            return;
-        }
+        if (!call.defs.empty() && call.defs.front().kind == machine::RegisterKind::Physical) return;
         if (call.result_slot && !signature.layout.results.empty() &&
             !signature.layout.results.front().indirect) {
             // The result's pieces store into the slot that receives it,
@@ -24693,10 +24376,6 @@ private:
             return;
         }
         if (call.defs.empty()) return;
-        if (call.result_composition == machine::ResultComposition::Pieces) {
-            capture_result_pieces(function, call, signature);
-            return;
-        }
         if (aggregate_vreg(function, call.defs.front()) &&
             !signature.layout.results.empty()) {
             const auto& result = signature.layout.results.front();
@@ -24709,103 +24388,7 @@ private:
             }
             return;
         }
-        if (signature.layout.results.empty() ||
-            signature.layout.results.front().pieces.empty() ||
-            signature.layout.results.front().indirect) {
-            diagnostics_.error(call.location,
-                               "MIPS indirect call results are not implemented yet");
-            return;
-        }
-        const auto target = call.defs.front();
-        const auto& assignment = signature.layout.results.front();
-        const auto callee =
-            *hir::call_signature(hir_, call.direct_callee, call.call_signature);
-        const auto bits = type_bits(hir_, callee.result_type);
-        if (!is_floating(hir_, callee.result_type) &&
-            assignment.pieces.size() == 1 &&
-            assignment.pieces.front().location.kind ==
-                LocationKind::Register &&
-            effective_piece_offset(
-                assignment.pieces.front(), bits,
-                subtarget_.target().data_layout.byte_order) == 0 &&
-            assignment.pieces.front().value_bits >= bits) {
-            const auto source = assignment.pieces.front().location.reg;
-            const bool sign = is_signed_integer(hir_, callee.result_type) ||
-                is_address_value(hir_, callee.result_type);
-            const bool canonical =
-                abi_supplies_canonical(assignment.pieces.front(), bits, sign);
-            if (const auto destination = assigned_gpr(function, target)) {
-                if (*destination != source) {
-                    instruction("move", reg_name(*destination) + "," +
-                                            reg_name(source));
-                }
-                if (!canonical) {
-                    canonicalize_integer_value(*destination, bits, sign);
-                }
-                return;
-            }
-            // A home stores a canonical result from its register.
-            if (canonical) {
-                store_vreg(function, target, source, call.location);
-                return;
-            }
-        }
-        if (is_floating(hir_, callee.result_type) &&
-            assignment.pieces.size() == 1 &&
-            assignment.pieces.front().location.kind == LocationKind::Register &&
-            fpr(assignment.pieces.front().location.reg)) {
-            store_fvreg(function, target,
-                        assignment.pieces.front().location.reg,
-                        call.location);
-            return;
-        }
-        // Two word pieces of a doubleword form it in its register.
-        if (bits == 64 && subtarget_.has_feature(Feature::Mips3) &&
-            assignment.pieces.size() == 2) {
-            const auto [low, high] = doubleword_words(
-                assignment.pieces, subtarget_.target().data_layout.byte_order);
-            const bool floating = is_floating(hir_, callee.result_type);
-            const auto destination = floating ? assigned_fpr(function, target)
-                                              : assigned_gpr(function, target);
-            if (low && high && destination) {
-                compose_doubleword(floating ? "t0" : *destination,
-                                   low->location.reg, high->location.reg);
-                if (floating) move_gpr_to_fpr("t0", *destination, target.mode.bits);
-                return;
-            }
-        }
-        if (bits > 32 && !subtarget_.has_feature(Feature::Mips3)) {
-            assemble_incoming_pair(function, assignment.pieces,
-                                   *signature.abi, bits, false);
-            if (const auto destination = assigned_fpr(function, target)) {
-                move_words_to_fpr(function, target, "t0", "t1", *destination,
-                                  call.location);
-            } else {
-                store_vreg_pair(function, target, "t0", "t1", call.location);
-            }
-        } else {
-            assemble_incoming_integer(
-                function, assignment.pieces, *signature.abi, bits,
-                is_signed_integer(hir_, callee.result_type) ||
-                    is_address_value(hir_, callee.result_type),
-                false);
-        }
-        if (bits > 32 && !subtarget_.has_feature(Feature::Mips3)) {
-            // Already stored as two ABI words.
-        } else if (is_floating(hir_, callee.result_type)) {
-            if (const auto destination = assigned_fpr(function, target)) {
-                move_gpr_to_fpr("t0", *destination, target.mode.bits);
-            } else if (const auto home = home_register_name(function, target)) {
-                instruction("move", reg_name(*home) + ",$t0");
-            } else {
-                store_integer_memory(
-                    "t0",
-                    memory(vreg_offset(function, target, call.location)),
-                    target.mode.bits);
-            }
-        } else {
-            store_vreg(function, target, "t0", call.location);
-        }
+        diagnostics_.error(call.location, "MIPS call result has no selected destination");
     }
 
     // -g: where the variables are before each instruction, from the
@@ -25131,7 +24714,7 @@ private:
         for (std::size_t index = 0; index < signature->layout.call.arguments.size(); ++index) {
             const auto& assignment = signature->layout.call.arguments[index];
             if (assignment.indirect) return false;
-            if (assignment.stack_size != 0) {
+            if (assignment.stack_size != 0 && !call.fixed_arguments) {
                 const auto operands = machine::call_argument_operands(call, index);
                 if (is_aggregate(hir_, call.call_argument_types[index]) ||
                     operands.count != 1 ||
@@ -25161,8 +24744,9 @@ private:
         // copy left it in.
         if (caller.result_type != callee.result_type ||
             result.result_extension != machine::ExtensionKind::None ||
-            call.defs.size() != 1 || result.uses.size() != 1 ||
-            !same_physical_assignment(function, call.defs.front(), result.uses.front()) ||
+            call.defs.empty() || call.defs.size() != result.uses.size() ||
+            !std::equal(call.defs.begin(), call.defs.end(), result.uses.begin(),
+                [&](auto left, auto right) { return same_physical_assignment(function, left, right); }) ||
             active_signature_->layout.results.size() != 1 ||
             signature->layout.results.size() != 1) {
             return false;
@@ -25175,26 +24759,7 @@ private:
             caller_result.pieces.size() != callee_result.pieces.size()) {
             return false;
         }
-        for (std::size_t index = 0;
-             index < caller_result.pieces.size(); ++index) {
-            const auto& left = caller_result.pieces[index];
-            const auto& right = callee_result.pieces[index];
-            if (left.location.kind != right.location.kind ||
-                left.location.reg != right.location.reg ||
-                left.location.stack_offset != right.location.stack_offset ||
-                left.value_bit_offset != right.value_bit_offset ||
-                left.value_bits != right.value_bits) {
-                return false;
-            }
-            // When the caller specifies only the value bits, a callee may
-            // additionally define the padding in the same GPR.
-            if ((left.carrier_bits != right.carrier_bits ||
-                 left.extension != right.extension || left.promotion != right.promotion) &&
-                !(left.location.kind == LocationKind::Register && gpr_id(left.location.reg) &&
-                  left.extension == AbiExtensionKind::None &&
-                  left.promotion == AbiExtensionKind::None)) return false;
-        }
-        return true;
+        return compatible_result_pieces(caller_result.pieces, callee_result.pieces);
     }
 
     // Whether argument `index` of `call` is a record that the call reads
@@ -25425,6 +24990,20 @@ private:
         }
     }
 
+    void open_call_frame(const machine::Function& function, const machine::StackSlot& mark,
+                         std::size_t size, std::size_t alignment, SourceLocation location) {
+        if (size > 32760 || alignment > 32768) {
+            diagnostics_.error(location, "MIPS dynamic outgoing call frame is too large");
+            return;
+        }
+        instruction(address_store(), "$sp," + memory(*mark.frame_offset));
+        instruction(address_add_immediate(), "$t0,$sp,-" + std::to_string(size));
+        load_immediate("t1", -static_cast<std::uint64_t>(alignment),
+                       hir_.address_bits);
+        instruction("and", "$t0,$t0,$t1");
+        emit_stack_probe(function);
+    }
+
     void emit_call(const machine::Function& function,
                    const machine::Instruction& call, bool tail = false,
                    const machine::Instruction* spare = nullptr,
@@ -25463,22 +25042,13 @@ private:
                 diagnostics_.error(call.location, "missing MIPS dynamic call stack home");
                 return;
             }
-            const auto size = signature->layout.call.outgoing_area_size;
-            const auto alignment = signature->layout.call.outgoing_area_alignment;
-            if (size > 32760 || alignment > 32768) {
-                diagnostics_.error(call.location, "MIPS dynamic outgoing call frame is too large");
-                return;
-            }
-            instruction(address_store(), "$sp," + memory(*dynamic_mark->frame_offset));
-            instruction(address_add_immediate(), "$t0,$sp,-" + std::to_string(size));
-            load_immediate("t1", -static_cast<std::uint64_t>(alignment),
-                           hir_.address_bits);
-            instruction("and", "$t0,$t0,$t1");
-            emit_stack_probe(function);
+            if (!call.fixed_arguments)
+                open_call_frame(function, *dynamic_mark, signature->layout.call.outgoing_area_size,
+                                signature->layout.call.outgoing_area_alignment, call.location);
         }
         // Store stack pieces before register placement, which can overwrite
         // their sources. If needed, t0 holds the incoming stack base.
-        if (tail) {
+        if (tail && !call.fixed_arguments) {
             const auto bias = direct_return() ? 0U : frame_size_;
             const bool far_stack = bias + signature->layout.call.outgoing_area_size > 32767 &&
                 std::any_of(arguments.begin(), arguments.end(),
@@ -25540,7 +25110,7 @@ private:
         // placements use only the assembler scratch; keep its source assigned.
         const ValuePiece* stack_slot_piece = nullptr;
         std::string_view stack_slot_source;
-        if (!tail && !spare && options_.schedule_insns2 && !dynamic_mark &&
+        if (!call.fixed_arguments && !tail && !spare && options_.schedule_insns2 && !dynamic_mark &&
             steps.empty() && !far_calls() && !got_call(call) &&
             std::holds_alternative<machine::SymbolOperand>(call.operands.front()) &&
             signature->layout.call.implicit_register_values.empty() &&
@@ -25593,7 +25163,7 @@ private:
             addresses;
         for (std::size_t index = 0;
              index < signature->layout.call.arguments.size(); ++index) {
-            if (memory_argument(call, index)) continue;
+            if (call.fixed_arguments || memory_argument(call, index)) continue;
             const auto& assignment =
                 signature->layout.call.arguments[index];
             const auto operands = machine::call_argument_operands(call, index);
@@ -25770,7 +25340,7 @@ private:
             }
             if (frame_delay) emit_frame_instruction(*frame_delay, false);
             else if (direct_return()) {
-                if (spare) emit_delay_slot(function, *spare);
+                if (spare) emit_delay_slot(function, *spare, &call);
                 else instruction("nop");
             }
             else {
@@ -25808,7 +25378,7 @@ private:
         if (delayed_argument) {
             emit_argument_step(function, steps.back(), call.location);
         } else if (spare) {
-            emit_delay_slot(function, *spare);
+            emit_delay_slot(function, *spare, &call);
         } else if (delayed_address) {
             place_pointer_piece(function, *addresses.back().first,
                                 *addresses.back().second, call.location);
@@ -25825,7 +25395,7 @@ private:
             instruction(address_load(), "$gp," + memory(gp_slot_offset(function)));
         }
         capture_call_result(function, call, *signature);
-        if (dynamic_mark) {
+        if (dynamic_mark && !call.deferred_frame_restore) {
             instruction(address_load(), "$sp," + memory(*dynamic_mark->frame_offset));
         }
         reload_call_live_registers(function, call, kept_in_home);
@@ -26130,6 +25700,7 @@ private:
         const machine::Function& function, const machine::Instruction& call,
         const SignatureLayout& layout) const {
         std::vector<ArgumentMove> moves;
+        if (call.fixed_arguments) return moves;
         for (std::size_t index = 0; index < layout.call.arguments.size() &&
                                     index < call.call_argument_types.size();
              ++index) {
@@ -26392,6 +25963,47 @@ private:
                                                     site->second)),
                             site->second, tail)) {
             return std::nullopt;
+        }
+        // The last instruction before a direct call can run in its slot.
+        // Only skip operations that emit nothing and register saves to
+        // their private slots. A fixed input then crosses no expansion
+        // that might use it as a scratch register.
+        if (call.fixed_arguments && !tail && !dynamic_stack_ &&
+            !far_calls() && !got_call(call) && call.live_across_call.empty() &&
+            std::holds_alternative<machine::SymbolOperand>(call.operands.front())) {
+            auto index = call_index;
+            while (index && (emits_nothing(function, block.instructions[index - 1]) ||
+                             prologue_save(block.instructions[index - 1]))) {
+                --index;
+            }
+            if (index) {
+                const auto& candidate = block.instructions[index - 1];
+                // The ordinary GPRs from $v0 through $t9 are available
+                // here. The jump writes $ra and the frame owns $sp.
+                if (candidate.kind == machine::InstructionKind::Copy && !candidate.patch &&
+                    candidate.defs.size() == 1 && candidate.uses.size() == 1 &&
+                    candidate.defs.front().kind == machine::RegisterKind::Virtual &&
+                    candidate.uses.front().kind == machine::RegisterKind::Physical &&
+                    candidate.uses.front().id >= 2 && candidate.uses.front().id < 26 &&
+                    !doubleword_transfer(candidate.defs.front()) &&
+                    call.call_memory_alignments.empty() && !call.result_slot) {
+                    const auto to = assigned_gpr(function, candidate.defs.front());
+                    if (to && *to != "ra") return index - 1;
+                }
+                if (candidate.kind == machine::InstructionKind::Target &&
+                    decode_opcode(candidate.opcode) == Opcode::OutgoingStore) {
+                    const auto& offset = std::get<machine::ImmediateOperand>(candidate.operands.back());
+                    const auto source = candidate.uses.front();
+                    const auto gpr = assigned_gpr(function, source);
+                    if (offset.value <= 32767 &&
+                        ((gpr && *gpr != "ra" &&
+                          offset.mode.bits <= subtarget_.selected_integer_bits()) ||
+                         (assigned_fpr(function, source) &&
+                          (offset.mode.bits == 32 || single_doubleword_fpr_access(false))))) {
+                        return index - 1;
+                    }
+                }
+            }
         }
         std::size_t first = call_index;
         while (first != 0 &&
@@ -26766,10 +26378,17 @@ private:
                             direct_return() || !fallthrough_epilogue)) {
                         return;
                     } else {
-                        for (const auto& piece : result.pieces) {
+                        const auto place = [&](ValuePiece piece) {
+                            std::string_view base = "sp";
+                            if (piece.location.kind == LocationKind::Stack && !direct_return()) {
+                                base = fixed_base();
+                                piece.location.stack_offset += frame_size_;
+                            }
+                            if (piece.location.kind == LocationKind::Stack)
+                                piece.location.stack_offset += active_signature_->abi->return_address_bytes;
                             if (is_floating(hir_, entity.result_type)) {
                                 place_floating_piece(function, source, piece,
-                                                     value.location);
+                                                     value.location, base);
                             } else if (
                                 value.result_extension ==
                                     machine::ExtensionKind::Zero &&
@@ -26789,16 +26408,21 @@ private:
                                         "zero",
                                         memory(static_cast<std::int64_t>(
                                                    piece.location.stack_offset),
-                                               "sp"),
+                                               base),
                                         piece.carrier_bits);
                                 }
                             } else {
                                 place_integer_piece(
                                     function, source, piece,
                                     type_bits(hir_, entity.result_type),
-                                    value.location, value.result_extension);
+                                    value.location, value.result_extension, base);
                             }
-                        }
+                        };
+                        // Store before a result register can overwrite its source.
+                        for (const auto& piece : result.pieces)
+                            if (piece.location.kind == LocationKind::Stack) place(piece);
+                        for (const auto& piece : result.pieces)
+                            if (piece.location.kind == LocationKind::Register) place(piece);
                     }
                 }
             }
@@ -26848,6 +26472,12 @@ private:
             return assigned_gpr(function, value).has_value();
         };
         if (candidate.kind == machine::InstructionKind::Copy) {
+            // A fixed input can also be an expansion scratch, such as
+            // $f0 in an unsigned conversion. Capture it before scanning
+            // past operations whose implicit writes are invisible here.
+            if (!candidate.uses.empty() &&
+                candidate.uses.front().kind == machine::RegisterKind::Physical &&
+                candidate.uses.front().id != 0) return false;
             // A move between two different assigned registers; MOV.D moves
             // an FR=0 pair at once, unlike a pair of GPRs.
             const auto definition = candidate.defs.empty() ? machine::Register{} : candidate.defs.front();
@@ -29194,6 +28824,8 @@ private:
     std::size_t emitted_instructions_{};
     std::unordered_map<std::string, std::size_t> label_words_;
     std::optional<std::size_t> last_transfer_word_;
+    // Stores whose call reuses the caller's incoming argument area.
+    std::unordered_set<const machine::Instruction*> sibling_stores_;
     std::uint32_t emitting_block_{};
     std::optional<std::uint32_t> short_loop_branch_;
     std::unordered_set<std::uint32_t> short_loop_blocks_;
@@ -30584,6 +30216,60 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
     }
     if (opcode == Opcode::Machine) {
         emit_machine_form(function, value);
+        return;
+    }
+    if (opcode == Opcode::OutgoingFrame || opcode == Opcode::CloseOutgoingFrame) {
+        const auto* mark = named_slot(function, "$dynamic.call.sp");
+        if (!mark || !mark->frame_offset) {
+            diagnostics_.error(value.location, "missing MIPS dynamic call stack home");
+            return;
+        }
+        if (opcode == Opcode::CloseOutgoingFrame) {
+            instruction(address_load(), "$sp," + memory(*mark->frame_offset));
+            return;
+        }
+        open_call_frame(function, *mark, std::get<machine::ImmediateOperand>(value.operands[0]).value,
+                        std::get<machine::ImmediateOperand>(value.operands[1]).value, value.location);
+        return;
+    }
+    if (opcode == Opcode::OutgoingStore || opcode == Opcode::IncomingStore) {
+        const auto& offset = std::get<machine::ImmediateOperand>(value.operands.back());
+        const bool result = opcode == Opcode::IncomingStore;
+        const bool incoming = result || sibling_stores_.contains(&value);
+        if (!incoming) require_frame();
+        const auto displacement = offset.value + (incoming && !direct_return() ? frame_size_ : 0) +
+                                  (result ? active_signature_->abi->return_address_bytes : 0);
+        const auto base = result && !direct_return() ? fixed_base() : std::string_view{"sp"};
+        const auto source = value.uses.front();
+        const bool fp = source.kind == machine::RegisterKind::Physical
+            ? source.id >= fpr_physical_base
+            : function.virtual_register_classes[source.id] == machine::VirtualRegisterClass::Floating;
+        if (fp) {
+            const auto reg = input_fpr(function, source, "f0", value.location);
+            instruction(offset.mode.bits == 32 ? "swc1" : "sdc1",
+                        reg_name(reg) + "," + boundary_memory(base, displacement));
+        } else {
+            const auto reg = input_gpr(function, source, "t0", value.location);
+            store_integer_memory(reg, boundary_memory(base, displacement, reg == "at" ? "t0" : "at"),
+                                 offset.mode.bits);
+        }
+        return;
+    }
+    if (opcode == Opcode::IncomingLoad || opcode == Opcode::OutgoingLoad) {
+        const auto& offset = std::get<machine::ImmediateOperand>(value.operands.front());
+        const auto target = value.defs.front();
+        const auto address = opcode == Opcode::IncomingLoad
+            ? boundary_memory(fixed_base(), frame_size_ + offset.value)
+            : boundary_memory("sp", offset.value);
+        if (function.virtual_register_classes[target.id] == machine::VirtualRegisterClass::Floating) {
+            const auto destination = output_fpr(function, target, "f0");
+            instruction(target.mode.bits == 32 ? "lwc1" : "ldc1", reg_name(destination) + "," + address);
+            commit_fpr(function, target, destination, value.location);
+        } else {
+            const auto destination = output_gpr(function, target, "at");
+            load_integer_memory(destination, address, offset.mode.bits, offset.is_signed);
+            commit_gpr(function, target, destination, value.location);
+        }
         return;
     }
     if (opcode == Opcode::Parameter || opcode == Opcode::Fparameter) {
@@ -32624,6 +32310,20 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
     skipped_layout_.clear();
     index_layout(function);
     lead_branch_targets(function);
+    sibling_stores_.clear();
+    for (const auto& block : function.blocks) {
+        bool sibling = false;
+        for (std::size_t i = block.instructions.size(); i-- > 0;) {
+            const auto& value = block.instructions[i];
+            if (value.kind == machine::InstructionKind::Call) {
+                const auto result = after_call(block, i);
+                sibling = value.fixed_arguments && result < block.instructions.size() &&
+                    can_emit_tail_call(function, value, block.instructions[result]);
+            } else if (sibling && value.opcode == Opcode::OutgoingStore) {
+                sibling_stores_.insert(&value);
+            }
+        }
+    }
     compute_physical_liveness(function);
     // Jump targets that the skipped blocks leave without a fallthrough
     // predecessor move after the block that jumps to them; then plan again.
@@ -33068,11 +32768,9 @@ void AssemblyEmitter::describe_homes(const machine::Function& function) {
         // A stack argument captured after a call only occupies its spill
         // home from that capture on. VariableLocations tracks that range.
         if (instruction.kind == machine::InstructionKind::Call) break;
-        if (instruction.kind != machine::InstructionKind::Target ||
-            (instruction.opcode != Opcode::Parameter &&
-             instruction.opcode != Opcode::Fparameter) ||
-            instruction.parameter_byte_offset || instruction.defs.empty() ||
-            instruction.operands.empty())
+        if ((!instruction.source_parameter &&
+             (instruction.opcode != Opcode::Parameter && instruction.opcode != Opcode::Fparameter)) ||
+            instruction.parameter_byte_offset || instruction.defs.empty())
             continue;
         const auto value = instruction.defs.front();
         if (value.kind != machine::RegisterKind::Virtual ||
@@ -33082,7 +32780,7 @@ void AssemblyEmitter::describe_homes(const machine::Function& function) {
         const auto* home = spill_slot(function, value);
         if (!home || home->elided || !home->frame_offset) continue;
         debug_->parameter_home(
-            std::get<machine::ImmediateOperand>(instruction.operands.front()).value,
+            instruction.source_parameter ? *instruction.source_parameter : std::get<machine::ImmediateOperand>(instruction.operands.front()).value,
             base, *home->frame_offset, instruction.parameter_address);
     }
 }

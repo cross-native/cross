@@ -42,6 +42,42 @@ global u32 integer_seed = 0x87654321u32;
     return padded_parameter(r);
 }
 
+[[abi("word_carriers"), noinline, runtime_only]]
+global u32 last_stack_word(u32 a, u32 b, u32 c, u32 d, u32 e, u32 f,
+                           u32 unused, u32 last) {
+    return last;
+}
+
+[[abi("word_carriers"), noinline, runtime_only]]
+global u32 weigh_split(u32 a, u32 b, u32 c, u32 d, u32 e, u64 pair, u32 last) {
+    return a + 3u32*b + 5u32*c + 7u32*d + 11u32*e +
+        13u32*(u32)(pair >> 32u32) + 17u32*(u32)pair + 19u32*last;
+}
+[[abi("word_carriers"), noinline, runtime_only]]
+global u32 relay_split(u32 a, u32 b, u32 c, u32 d, u32 e, u32 f) {
+    u64 pair = ((u64)a << 32u32) | (u64)b;
+    return 1u32 + weigh_split(b, c, d, e, f, pair, a);
+}
+
+[[abi("o32"), noinline, runtime_only]]
+global u32 keep_word(u32 x) { return x ^ 7u32; }
+
+[[abi("mixed_results"), noinline, runtime_only]]
+global u32 stack_word(u32 x) { return keep_word(x) + 1u32; }
+
+[[abi("mixed_results"), noinline, runtime_only]]
+global u64 mixed_result(u64 x) {
+    return x ^ (u64)keep_word((u32)(x >> 32u32));
+}
+
+[[noinline, runtime_only]]
+global u32 read_mixed(u32 count, u64 x) {
+    volatile u32 saved[count];
+    saved[count - 1u32] = stack_word(5u32);
+    u64 r = mixed_result(x);
+    return (r == 0x123456788888888fu64 && saved[count - 1u32] == 3u32) ? 0u32 : 1u32;
+}
+
 global u32 test_entry() {
     union double_view d;
     d.bits = floating_seed;
@@ -53,5 +89,7 @@ global u32 test_entry() {
     if (send_packed(h, b, s) != (u32)h + (u32)b * 65794u32 + s) return 3u32;
     if (send_cross_words(h, b, s) != ((u32)h + (u32)b * 2u32 + s) * 2u32) return 4u32;
     if (send_padded(s) != s || send_padded(0u32) != 0u32) return 5u32;
+    if (relay_split(1u32, 2u32, 3u32, 4u32, 5u32, 6u32) != 199u32) return 6u32;
+    if (read_mixed(5u32, 0x123456789abcdef0u64)) return 7u32;
     return 0u32;
 }
