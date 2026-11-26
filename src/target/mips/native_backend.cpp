@@ -745,7 +745,8 @@ machine::Instruction select_float_condition(const Subtarget& subtarget,
                                             const machine::Instruction& branch) {
     machine::Instruction compare;
     compare.opcode = Opcode::FloatCondition;
-    compare.condition_predicate = branch.condition_predicate;
+    compare.condition_predicate = branch.kind == machine::InstructionKind::ConditionalBranch
+        ? branch.condition_predicate : branch.opcode;
     compare.location = branch.location;
     compare.inline_site = branch.inline_site;
     compare.may_trap = branch.may_trap;
@@ -21595,6 +21596,19 @@ private:
     // slot. Secondary jumps and fused compares still use their edge record.
     enum class BranchSlot { Ordinary, Successor, Phi };
 
+    struct EdgeJump {
+        machine::Instruction transfer;
+        std::optional<SuccessorDelayEntry> resume;
+    };
+
+    struct ConditionMaterialization {
+        machine::Instruction compare;
+        std::optional<machine::Instruction> before;
+        std::optional<machine::Instruction> branch;
+        std::optional<machine::Instruction> after;
+        bool likely{};
+    };
+
     struct BlockPlan {
         // A donor remains in the allocated stream for debug locations and
         // existing frame/home queries, but its source position emits no code.
@@ -21603,6 +21617,8 @@ private:
         // Explicit operations before the exit, in scheduled order.
         std::vector<machine::Instruction> before_exit;
         std::optional<machine::Instruction> condition_branch;
+        std::optional<EdgeJump> edge_jump;
+        std::unordered_map<std::size_t, ConditionMaterialization> conditions;
         std::optional<SuccessorDelayEntry> resume;
         std::vector<SuccessorDelayEntry> edges;
         std::optional<machine::BlockId> taken_edge;
@@ -24402,11 +24418,10 @@ private:
                         std::string(target));
     }
 
-    // The 0 or 1 of the floating condition in `gpr`: MOVT/MOVF where the
-    // FPU selects on its condition, a branch elsewhere. Release 6's
-    // comparison leaves all ones or zero, which MFC1 reads.
+    // The branch forms are already bundled in the block's transfer plan.
     void condition_value(const machine::Function& function,
-                         std::string_view gpr, bool true_on_condition) {
+                         std::string_view gpr, bool true_on_condition,
+                         const ConditionMaterialization& plan) {
         if (release6(subtarget_)) {
             instruction("mfc1", reg_name(gpr) + ",$" +
                                     std::string(release6_condition_fpr(subtarget_)));
@@ -24414,25 +24429,17 @@ private:
                         reg_name(gpr) + "," + reg_name(gpr) + ",1");
             return;
         }
-        if (!conditional_select_instructions(subtarget_, {32, true, true}).empty()) {
+        if (!plan.branch) {
             instruction("li", reg_name(gpr) + ",1");
             instruction(true_on_condition ? "movf" : "movt",
                         reg_name(gpr) + ",$zero,$fcc0");
             return;
         }
-        // A likely branch taken for 0 clears the 1 in its slot, and the LI
-        // separates it from the compare; otherwise a branch taken for 1 sets
-        // it in its slot, and the fallthrough clears it.
         const auto done = local_label(function);
-        if (selects_branch_likely()) {
-            instruction("li", reg_name(gpr) + ",1");
-            floating_branch(!true_on_condition, done, true);
-            instruction("move", reg_name(gpr) + ",$zero");
-        } else {
-            floating_branch(true_on_condition, done);
-            instruction("li", reg_name(gpr) + ",1");
-            instruction("move", reg_name(gpr) + ",$zero");
-        }
+        if (plan.before) emit_target(function, *plan.before);
+        floating_branch(plan.branch->opcode == Opcode::BranchFloatTrue, done, plan.likely);
+        emit_target(function, *plan.branch->delay_slot);
+        if (plan.after) emit_target(function, *plan.after);
         code_label(done);
     }
 
@@ -28859,7 +28866,8 @@ private:
                               std::string_view jump = {},
                               std::string_view jump_opcode = "b");
     void emit_target(const machine::Function& function,
-                     const machine::Instruction& value);
+                     const machine::Instruction& value,
+                     const ConditionMaterialization* condition = nullptr);
     void emit_select_group(
         const machine::Function& function,
         std::span<const machine::Instruction> values);
@@ -28870,10 +28878,7 @@ private:
     std::optional<bool> emit_fused_order_compare(
         const machine::Function& function,
         const machine::Instruction& branch);
-    void emit_successor_delay_branch(
-        const machine::Function& function, const FunctionPlan& layout,
-        machine::BlockId predecessor, machine::BlockId successor,
-        const machine::Instruction* slot = nullptr);
+    void emit_edge_jump(const machine::Function& function, const EdgeJump& jump);
     struct ExitSlot {
         const machine::Instruction* occupant{};
         bool fixed{};
@@ -28893,6 +28898,7 @@ private:
     void plan_block_slots(machine::Function& function, const SlotPlanning& slots,
                           FunctionPlan& layout);
     void schedule_bound_transfers(machine::Function& function, const FunctionPlan& layout);
+    void select_transfer_templates(const machine::Function& function, FunctionPlan& layout);
     void lower_function_code(const machine::Function& function, const FunctionPlan& layout);
     bool may_end_short_loop(const machine::Function& function) const;
     bool plan_function_code(machine::Function& function);
@@ -29333,53 +29339,17 @@ void AssemblyEmitter::emit_floating_binary(
     const auto right_fpr = input_fpr(
         function, right, "f2", value.location);
     const auto opcode = decode_opcode(value.opcode);
-    if (opcode >= Opcode::Fadd && opcode <= Opcode::Fdiv) {
-        const auto target_fpr = output_fpr(function, target, "f4");
-        const auto operands = reg_name(target_fpr) + "," +
-            reg_name(left_fpr) + "," + reg_name(right_fpr);
-        switch (opcode) {
-        case Opcode::Fadd: instruction("add" + suffix, operands); break;
-        case Opcode::Fsub: instruction("sub" + suffix, operands); break;
-        case Opcode::Fmul: instruction("mul" + suffix, operands); break;
-        case Opcode::Fdiv: instruction("div" + suffix, operands); break;
-        default: break;
-        }
-        commit_fpr(function, target, target_fpr, value.location);
-        return;
-    }
-    bool true_on_condition = true;
-    const auto comparison_operands =
+    const auto target_fpr = output_fpr(function, target, "f4");
+    const auto operands = reg_name(target_fpr) + "," +
         reg_name(left_fpr) + "," + reg_name(right_fpr);
     switch (opcode) {
-    case Opcode::FcmpEq:
-        floating_compare("eq", suffix, comparison_operands);
-        break;
-    case Opcode::FcmpNe:
-        floating_compare("eq", suffix, comparison_operands);
-        true_on_condition = false;
-        break;
-    case Opcode::FcmpLt:
-        floating_compare("lt", suffix, comparison_operands);
-        break;
-    case Opcode::FcmpLe:
-        floating_compare("le", suffix, comparison_operands);
-        break;
-    case Opcode::FcmpGt:
-        floating_compare("lt", suffix,
-                         reg_name(right_fpr) + "," + reg_name(left_fpr));
-        break;
-    case Opcode::FcmpGe:
-        floating_compare("le", suffix,
-                         reg_name(right_fpr) + "," + reg_name(left_fpr));
-        break;
-    default:
-        diagnostics_.error(value.location,
-                           "unknown MIPS floating Machine IR operation");
-        return;
+    case Opcode::Fadd: instruction("add" + suffix, operands); break;
+    case Opcode::Fsub: instruction("sub" + suffix, operands); break;
+    case Opcode::Fmul: instruction("mul" + suffix, operands); break;
+    case Opcode::Fdiv: instruction("div" + suffix, operands); break;
+    default: break;
     }
-    const auto result_gpr = output_gpr(function, target, scratch_register_names[0]);
-    condition_value(function, result_gpr, true_on_condition);
-    commit_gpr(function, target, result_gpr, value.location);
+    commit_fpr(function, target, target_fpr, value.location);
 }
 
 // CLZ and DCLZ, CLO and DCLO; WSBH and ANDI for 16 bits, Allegrex's WSBW or
@@ -30273,7 +30243,8 @@ void AssemblyEmitter::emit_phi_edge_copies(
 }
 
 void AssemblyEmitter::emit_target(const machine::Function& function,
-                                  const machine::Instruction& value) {
+                                  const machine::Instruction& value,
+                                  const ConditionMaterialization* condition) {
     if (value.frame_effect) {
         emit_frame_instruction(value);
         return;
@@ -30284,6 +30255,22 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
         return reg.kind == machine::RegisterKind::Physical ? machine::PhysicalRegisterId{reg.id}
                                                            : *machine::storage_register(function, reg.id);
     };
+    if (condition) {
+        emit_target(function, condition->compare);
+        const auto target = value.defs.front();
+        const auto result = output_gpr(function, target, scratch_register_names[0]);
+        condition_value(function, result, opcode != Opcode::FcmpNe, *condition);
+        commit_gpr(function, target, result, value.location);
+        return;
+    }
+    if (opcode == Opcode::ImmediateOne) {
+        instruction("li", reg_name(gpr_name({value.defs.front().id})) + ",1");
+        return;
+    }
+    if (opcode == Opcode::OrderCondition) {
+        emit_fused_order_compare(function, value);
+        return;
+    }
     if (opcode == Opcode::FloatCondition) {
         const auto predicate = decode_opcode(value.condition_predicate);
         const auto bits = value.uses.front().mode.bits;
@@ -31137,30 +31124,14 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
         commit_fpr(function, target, destination, value.location);
         return;
     }
-    if (opcode == Opcode::Fneg || opcode == Opcode::Fiszero) {
+    if (opcode == Opcode::Fneg) {
         const auto source = value.uses.front();
-        const std::string suffix = source.mode.bits == 32 ? ".s" : ".d";
-        const auto source_fpr = input_fpr(
-            function, source, "f0", value.location);
-        if (opcode == Opcode::Fneg) {
-            const auto target = value.defs.front();
-            const auto destination = output_fpr(function, target, "f2");
-            instruction("neg" + suffix, reg_name(destination) + "," +
-                                            reg_name(source_fpr));
-            commit_fpr(function, target, destination, value.location);
-        } else {
-            if (source.mode.bits <= 32 ||
-                subtarget_.has_feature(Feature::Mips3)) {
-                move_gpr_to_fpr("zero", "f2", source.mode.bits);
-            } else {
-                zero_fpr_pair("f2");
-            }
-            floating_compare("eq", suffix, reg_name(source_fpr) + ",$f2");
-            const auto target = value.defs.front();
-            const auto destination = output_gpr(function, target, scratch_register_names[0]);
-            condition_value(function, destination, true);
-            commit_gpr(function, target, destination, value.location);
-        }
+        const auto source_fpr = input_fpr(function, source, "f0", value.location);
+        const auto target = value.defs.front();
+        const auto destination = output_fpr(function, target, "f2");
+        instruction(source.mode.bits == 32 ? "neg.s" : "neg.d",
+                    reg_name(destination) + "," + reg_name(source_fpr));
+        commit_fpr(function, target, destination, value.location);
         return;
     }
     if (opcode == Opcode::Clz || opcode == Opcode::Clo ||
@@ -31268,7 +31239,7 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
         emit_integer_binary(function, value);
         return;
     }
-    if (opcode >= Opcode::Fadd && opcode <= Opcode::FcmpGe) {
+    if (opcode >= Opcode::Fadd && opcode <= Opcode::Fdiv) {
         emit_floating_binary(function, value);
         return;
     }
@@ -31622,35 +31593,21 @@ std::optional<bool> AssemblyEmitter::emit_fused_order_compare(
         predicate == Opcode::CmpUlt || predicate == Opcode::CmpUgt;
 }
 
-void AssemblyEmitter::emit_successor_delay_branch(
-    const machine::Function& function, const FunctionPlan& layout,
-    machine::BlockId predecessor, machine::BlockId successor,
-    const machine::Instruction* slot) {
-    if (const auto* planned = layout.edge(predecessor, successor)) {
-        const auto* block = find_block(function, planned->successor);
-        if (block &&
-            planned->instruction < block->instructions.size()) {
-            instruction("b", resume_label(function, *planned));
-            const auto& candidate = slot ? *slot : block->instructions[planned->instruction];
-            const auto location = std::exchange(pending_location_, candidate.location);
-            const auto site = std::exchange(pending_site_, candidate.inline_site);
-            if (planned->fused_compare) {
-                const auto predicate = decode_opcode(candidate.condition_predicate);
-                if (floating_predicate(predicate)) {
-                    emit_target(function, layout.block(planned->successor).before_exit.front());
-                } else if (!emit_fused_order_compare(function, candidate)) {
-                    instruction("nop");
-                }
-            } else {
-                emit_successor_delay_instruction(function, candidate);
-            }
-            pending_location_ = location;
-            pending_site_ = site;
-            return;
-        }
+void AssemblyEmitter::emit_edge_jump(
+    const machine::Function& function, const EdgeJump& jump) {
+    const auto target = std::get<machine::BlockOperand>(jump.transfer.operands.front()).target;
+    instruction("b", jump.resume ? resume_label(function, *jump.resume)
+                                 : block_label(function, target));
+    const auto& slot = *jump.transfer.delay_slot;
+    if (jump.resume) {
+        const auto location = std::exchange(pending_location_, slot.location);
+        const auto site = std::exchange(pending_site_, slot.inline_site);
+        emit_successor_delay_instruction(function, slot);
+        pending_location_ = location;
+        pending_site_ = site;
+    } else {
+        emit_target(function, slot);
     }
-    instruction("b", block_label(function, successor));
-    instruction("nop");
 }
 
 AssemblyEmitter::ExitSlot AssemblyEmitter::plan_exit_slot(
@@ -31748,8 +31705,7 @@ void AssemblyEmitter::emit_terminator(
                 instruction("b", block_label(function, successor));
                 emit_delay_slot(function, *delay);
             } else {
-                emit_successor_delay_branch(function, layout, predecessor, successor,
-                                            planned_block.branch_slot == BranchSlot::Successor ? value.delay_slot.get() : nullptr);
+                emit_edge_jump(function, *planned_block.edge_jump);
             }
         } else if (delay) {
             emit_delay_slot(function, *delay);
@@ -31920,7 +31876,7 @@ void AssemblyEmitter::emit_terminator(
                         taken_delay->edge_target == yes, nullptr,
                         taken_resume, true)) {
                     if (neither_next) {
-                        emit_successor_delay_branch(function, layout, predecessor, no);
+                        emit_edge_jump(function, *planned.edge_jump);
                     }
                     return;
                 }
@@ -31946,7 +31902,7 @@ void AssemblyEmitter::emit_terminator(
                                        "malformed fused MIPS comparison branch");
                     return;
                 }
-                emit_successor_delay_branch(function, layout, predecessor, no);
+                emit_edge_jump(function, *planned.edge_jump);
                 return;
             }
             if (phi_slot) {
@@ -32033,7 +31989,7 @@ void AssemblyEmitter::emit_terminator(
                                     taken_resume);
             emit_successor_delay_instruction(function, *taken_candidate);
             if (neither_next) {
-                emit_successor_delay_branch(function, layout, predecessor, no);
+                emit_edge_jump(function, *planned.edge_jump);
             }
             return;
         }
@@ -32057,7 +32013,7 @@ void AssemblyEmitter::emit_terminator(
             instruction("bne", reg_name(condition_gpr) + ",$zero," +
                                    branch_label(yes));
             emit_delay();
-            emit_successor_delay_branch(function, layout, predecessor, no);
+            emit_edge_jump(function, *planned.edge_jump);
             return;
         }
         if (planned.inspect_likely_phi) {
@@ -32692,6 +32648,94 @@ void AssemblyEmitter::schedule_bound_transfers(machine::Function& function,
     scheduler_->schedule_bound_transfers(function, plan);
 }
 
+void AssemblyEmitter::select_transfer_templates(const machine::Function& function,
+                                               FunctionPlan& layout) {
+    using Kind = machine::InstructionKind;
+    const bool materialize_with_branch = !release6(subtarget_) &&
+        conditional_select_instructions(subtarget_, {32, true, true}).empty();
+    for (const auto id : layout.emitted_blocks) {
+        const auto& block = function.blocks[id.value];
+        if (block.instructions.empty()) continue;
+        auto& plan = layout.blocks[id.value];
+        const auto& exit = block.instructions.back();
+        const auto next = layout_successor(function, id);
+        std::optional<machine::BlockId> jump;
+        if (exit.kind == Kind::Branch) {
+            const auto target = std::get<machine::BlockOperand>(exit.operands.front()).target;
+            if (next != target && !edge_has_phi_copies(function, id, target)) jump = target;
+        } else if (exit.kind == Kind::ConditionalBranch) {
+            const auto yes = std::get<machine::BlockOperand>(exit.operands[1]).target;
+            const auto no = std::get<machine::BlockOperand>(exit.operands[2]).target;
+            if (next != yes && next != no && !edge_has_phi_copies(function, id, yes) &&
+                !edge_has_phi_copies(function, id, no)) jump = no;
+        }
+        if (jump) {
+            EdgeJump edge;
+            edge.transfer.kind = Kind::Branch;
+            edge.transfer.location = exit.location;
+            edge.transfer.inline_site = exit.inline_site;
+            edge.transfer.operands.push_back(machine::BlockOperand{*jump});
+            machine::Instruction slot;
+            slot.opcode = Opcode::Nop;
+            if (const auto* resume = layout.edge(id, *jump)) {
+                edge.resume = *resume;
+                const auto& donor = function.blocks[resume->successor.value]
+                                        .instructions[resume->instruction];
+                if (!resume->fused_compare) {
+                    slot = donor;
+                } else if (floating_predicate(decode_opcode(donor.condition_predicate))) {
+                    slot = layout.block(resume->successor).before_exit.front();
+                } else {
+                    slot = donor;
+                    slot.kind = Kind::Target;
+                    slot.opcode = Opcode::OrderCondition;
+                    slot.defs = {machine::Register::physical_register({1}, machine::i32)};
+                    slot.delay_slot.reset();
+                }
+            }
+            edge.transfer.delay_slot = std::make_shared<const machine::Instruction>(std::move(slot));
+            plan.edge_jump = std::move(edge);
+        }
+        for (std::size_t index = 0; index < block.instructions.size(); ++index) {
+            const auto& compare = block.instructions[index];
+            if (compare.kind != Kind::Target || compare.uses.empty() || compare.defs.empty() ||
+                !floating_predicate(decode_opcode(compare.opcode))) continue;
+            ConditionMaterialization materialization;
+            materialization.compare = select_float_condition(subtarget_, compare);
+            if (!materialize_with_branch) {
+                plan.conditions.emplace(index, std::move(materialization));
+                continue;
+            }
+            const auto destination = output_gpr(function, compare.defs.front(), scratch_register_names[0]);
+            const auto result = machine::Register::physical_register(*gpr_id(destination), machine::i32);
+            machine::Instruction one;
+            one.opcode = Opcode::ImmediateOne;
+            one.defs = {result};
+            machine::Instruction zero;
+            zero.opcode = Opcode::MoveGpr;
+            zero.defs = {result};
+            zero.uses = {machine::Register::physical_register({0}, machine::i32)};
+            materialization.likely = selects_branch_likely();
+            const bool truth = compare.opcode != Opcode::FcmpNe;
+            auto& branch = materialization.branch.emplace();
+            branch.kind = Kind::ConditionalBranch;
+            branch.opcode = truth != materialization.likely
+                ? Opcode::BranchFloatTrue : Opcode::BranchFloatFalse;
+            branch.uses = materialization.compare.defs;
+            if (materialization.likely) {
+                materialization.before = std::move(one);
+                branch.delay_slot =
+                    std::make_shared<const machine::Instruction>(std::move(zero));
+            } else {
+                branch.delay_slot =
+                    std::make_shared<const machine::Instruction>(std::move(one));
+                materialization.after = std::move(zero);
+            }
+            plan.conditions.emplace(index, std::move(materialization));
+        }
+    }
+}
+
 bool AssemblyEmitter::may_end_short_loop(const machine::Function& function) const {
     if (!subtarget_.has_feature(Feature::FixR5900)) return false;
     std::unordered_map<std::uint32_t, std::size_t> position;
@@ -32718,12 +32762,13 @@ bool AssemblyEmitter::may_end_short_loop(const machine::Function& function) cons
 
 bool AssemblyEmitter::lower_function_plan(machine::Function& function, bool measure) {
     if (!prepare_function(function)) return false;
-    const auto layout = plan_function(function);
+    auto layout = plan_function(function);
     if (options_.schedule_insns2 && options_.register_allocation &&
         options_.optimize_for == OptimizationGoal::Speed &&
         !subtarget_.has_feature(Feature::FixR5900)) {
         schedule_bound_transfers(function, layout);
     }
+    select_transfer_templates(function, layout);
     lower_function_code(function, layout);
     // Keep the donor stream available to the next short-loop plan.
     if (measure) {
@@ -33173,7 +33218,9 @@ void AssemblyEmitter::lower_function_code(const machine::Function& function,
                         continue;
                     }
                 }
-                emit_target(function, value);
+                const auto condition = planned.conditions.find(index);
+                emit_target(function, value,
+                            condition == planned.conditions.end() ? nullptr : &condition->second);
                 if (resumes_here) {
                     place_label(resume_label(function, *resume));
                 }
