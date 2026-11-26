@@ -37,12 +37,22 @@ expect_loads(rotated count_steps lw 2)
 expect_loads(rotated direct_steps lw 1)
 expect_loads(unrotated direct_steps lw 1)
 
-# The aliasing store must precede the second load, and an independent
-# instruction must issue before the compare reads that load.
-set(scheduled "\n\tsw\t[^\n]*\n([^\t\n][^\n]*\n)*\tlw\t([$][a-z0-9]+),[^\n]*\n\taddiu\t[^\n]*\n\tsltu\t[^,\n]*,([$][a-z0-9]+),")
-if(NOT count_steps_rotated MATCHES "${scheduled}" OR
-        NOT CMAKE_MATCH_2 STREQUAL CMAKE_MATCH_3)
-    message(FATAL_ERROR "counter reload lacks a scheduled instruction before its compare\n${count_steps_rotated}")
+# The aliasing store must precede the reload, and the compare must
+# read the reloaded register. On VR4300 the increment can cover the
+# load interlock or occupy the branch slot. A filled slot saves the
+# same issue cycle as placing the increment before the compare.
+set(reload "\n\tsw\t[^\n]*\n([^\t\n][^\n]*\n)*\tlw\t([$][a-z0-9]+),[^\n]*\n")
+set(compare "\tsltu\t[^,\n]*,([$][a-z0-9]+),[^\n]*\n")
+set(increment "\taddiu\t[^\n]*\n")
+if(count_steps_rotated MATCHES "${reload}${increment}${compare}" AND
+    CMAKE_MATCH_2 STREQUAL CMAKE_MATCH_3)
+    set(valid_schedule TRUE)
+elseif(count_steps_rotated MATCHES "${reload}${compare}\tbne\t[^\n]*\n${increment}" AND
+    CMAKE_MATCH_2 STREQUAL CMAKE_MATCH_3)
+    set(valid_schedule TRUE)
+endif()
+if(NOT valid_schedule)
+    message(FATAL_ERROR "counter reload lost its separator or a filled branch slot\n${count_steps_rotated}")
 endif()
 
 # The back-edge test uses the same register the loop stored.

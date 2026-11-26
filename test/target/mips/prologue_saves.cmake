@@ -59,9 +59,9 @@ foreach(profile vr4300-o32 r3000-o32 n64 mips64-n64)
             if(mode STREQUAL on)
                 # A transfer of an independent argument can also fill the load
                 # latency, which leaves the save free for the branch's slot.
-                if(NOT body MATCHES "${load}(\t(d?mtc1)\t[^\n]*\n|${save})")
+                if(NOT body MATCHES "${load}(\t(d?mtc1|move)\t[^\n]*\n|${save})")
                     message(FATAL_ERROR
-                        "${profile}: no frame save separates ${symbol}'s first load from its reader\n${body}")
+                        "${profile}: no save or argument transfer separates ${symbol}'s first load from its reader\n${body}")
                 endif()
             elseif(body MATCHES "${load}([^\n]*\n)*${save}")
                 message(FATAL_ERROR

@@ -210,6 +210,9 @@ std::vector<std::uint32_t> strongly_connected_components(std::size_t count,
     return component;
 }
 
+// For each source, the known successor IDs and their execution counts.
+using EdgeCounts = std::vector<std::vector<std::pair<std::uint32_t, std::uint64_t>>>;
+
 // Execution counts of every block of a graph whose blocks are numbered
 // densely, from those that `known` gives for some of them, by propagation
 // over edges (as LLVM's sample profile loader propagates weights, without
@@ -220,10 +223,12 @@ std::vector<std::uint32_t> strongly_connected_components(std::size_t count,
 // unknown edges of a block with a known count share what it leaves evenly.
 // Counts that disagree are clamped at zero; a block nothing reaches counts
 // zero. successors(block) returns a range of IDs with a `value` member.
+// The optional edge counts expose the same inferred flow to clients.
 template <class Successors>
 std::vector<std::uint64_t> infer_block_counts(
     std::size_t count, const Successors& successors,
-    const std::vector<std::optional<std::uint64_t>>& known) {
+    const std::vector<std::optional<std::uint64_t>>& known,
+    EdgeCounts* frequencies = nullptr) {
     struct Edge {
         std::uint32_t from{};
         std::uint32_t to{};
@@ -298,6 +303,12 @@ std::vector<std::uint64_t> infer_block_counts(
     }
     std::vector<std::uint64_t> result(count);
     for (std::size_t block = 0; block < count; ++block) result[block] = counts[block].value_or(0);
+    if (frequencies) {
+        frequencies->assign(count, {});
+        for (const auto& edge : edges) {
+            if (edge.weight) (*frequencies)[edge.from].emplace_back(edge.to, *edge.weight);
+        }
+    }
     return result;
 }
 

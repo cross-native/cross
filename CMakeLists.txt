@@ -2208,6 +2208,26 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/target/mips/load_latency.cmake")
     set_tests_properties(cross_mips_load_latency_codegen PROPERTIES
         LABELS "check.codegen;arch.mips;backend.native;feature.optimization;feature.model;feature.delay_slots;profile.o32;isa.vr4300;isa.r3000;endian.big;opt.O2")
+    foreach(schedule_case fixed_transfer_schedule successor_load_gap)
+        add_test(NAME cross_mips_${schedule_case}_runtime
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/${schedule_case}.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-${schedule_case}
+                -DEXPECTED=P -DCC_FLAGS=-fno-eval-calls
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_mips_${schedule_case}_runtime PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.optimization;feature.abi;profile.o32;isa.vr4300;isa.r3000;endian.big;endian.little;opt.O2"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        add_test(NAME cross_mips_${schedule_case}_codegen
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/${schedule_case}.x
+                -P "${CMAKE_SOURCE_DIR}/test/target/mips/${schedule_case}.cmake")
+        set_tests_properties(cross_mips_${schedule_case}_codegen PROPERTIES
+            LABELS "check.codegen;arch.mips;backend.native;feature.optimization;feature.abi;profile.o32;isa.vr4300;endian.big;opt.O2")
+    endforeach()
     # A pointer that steps past the byte it reads keeps one register: the
     # scheduler places the step after the load through the old pointer.
     # Results at -O2 and -O3, and the order at -O2.
