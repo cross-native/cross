@@ -1020,6 +1020,11 @@ TargetInfo with_instruction_costs(TargetInfo info) {
     info.integrated_assembler = &x86_64::assemble;
     info.cost_model.register_pressure = register_pressure;
     info.cost_model.memory_access = memory_access_instructions;
+    info.cost_model.select_memory_intrinsics = [](const CompilerOptions& options) {
+        return options.optimize_for == OptimizationGoal::MinimumSize &&
+            (options.emit == EmitKind::Assembly || options.emit == EmitKind::Object ||
+             options.emit == EmitKind::Link);
+    };
     return info;
 }
 

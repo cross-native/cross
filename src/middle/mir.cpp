@@ -9049,6 +9049,25 @@ bool verify_function(const ManagedFunction& function, const hir::Module& hir_mod
                                        : *hir_module.builtin(BuiltinType::U32))) {
                     fail(value.location, "invalid bit-intrinsic MIR operation");
                 }
+            } else if (value.kind == ValueKind::Intrinsic &&
+                       (value.intrinsic == IntrinsicOperation::Memcpy ||
+                        value.intrinsic == IntrinsicOperation::Memset)) {
+                const auto has_type = [&](std::size_t index, BuiltinType type) {
+                    return function.values[value.operands[index].value].type ==
+                        *hir_module.builtin(type);
+                };
+                const auto pointer = [&](std::size_t index) {
+                    return hir_module.type(function.values[value.operands[index].value].type).kind ==
+                        hir::Type::Kind::Pointer;
+                };
+                if (!void_type(hir_module, value.type) || value.operands.size() != 3 ||
+                    std::ranges::any_of(value.operands, [&](ValueId operand) {
+                        return operand.value >= function.values.size();
+                    }) || !pointer(0) || !has_type(2, BuiltinType::Uptr) ||
+                    !(value.intrinsic == IntrinsicOperation::Memcpy ? pointer(1) :
+                        has_type(1, BuiltinType::U8))) {
+                    fail(value.location, "invalid memory-intrinsic MIR operation");
+                }
             } else if (value.kind == ValueKind::Intrinsic) {
                 const bool expect =
                     value.intrinsic == IntrinsicOperation::Expect;

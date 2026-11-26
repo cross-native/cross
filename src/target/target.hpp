@@ -865,6 +865,9 @@ struct TargetCostModel {
     // The -mtune cycles from reloading an integer of that many bits from
     // the frame until it can be used: the latency of its load.
     unsigned (*integer_reload_latency)(const Subtarget&, unsigned bits){};
+    // Keep forward byte copy and fill as native operations where the target
+    // has a more compact form than the portable loop.
+    bool (*select_memory_intrinsics)(const CompilerOptions&){};
 };
 
 // Direct typed instruction-memory addressing. These are encoding constraints,

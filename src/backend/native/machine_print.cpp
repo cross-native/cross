@@ -299,6 +299,15 @@ private:
         // Uses that the register operands already show are not repeated.
         if (value.uses != operand_registers) registers(" uses", value.uses);
         if (!value.clobbers.empty()) registers(" clobbers", value.clobbers);
+        if (!value.ties.empty()) {
+            out_ << " ties(";
+            for (std::size_t index = 0; index < value.ties.size(); ++index) {
+                const auto& tie = value.ties[index];
+                out_ << (index ? ", " : "") << "def" << tie.definition
+                     << "=use" << tie.use;
+            }
+            out_ << ')';
+        }
         if (!value.constraints.empty()) {
             out_ << " constraints(";
             for (std::size_t index = 0; index < value.constraints.size(); ++index) {

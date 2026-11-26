@@ -324,6 +324,14 @@ struct OperandConstraint {
     PhysicalRegisterId unit;
 };
 
+// An instruction encoding requires the definition and use to name the
+// same storage. Selection can use distinct SSA operands until the tie is
+// satisfied by coalescing or a preparatory copy.
+struct OperandTie {
+    std::uint16_t definition{};
+    std::uint16_t use{};
+};
+
 struct Instruction {
     InstructionKind kind{InstructionKind::Target};
     TargetOpcodeId opcode;
@@ -335,6 +343,7 @@ struct Instruction {
     std::vector<Register> uses;
     std::vector<Register> clobbers;
     std::vector<OperandConstraint> constraints;
+    std::vector<OperandTie> ties;
     std::vector<Register> call_preserved_views;
     // Virtual registers whose assigned physical storage must survive this
     // call. A volatile allocation is split through its spill home immediately

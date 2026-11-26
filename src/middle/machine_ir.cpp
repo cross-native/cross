@@ -115,6 +115,13 @@ bool verify_instruction(const Instruction& instruction, const Function& function
         ok = verify_register(reg, function, defined_virtuals, false, diagnostics,
                              instruction.location) && ok;
     }
+    for (const auto& tie : instruction.ties) {
+        if (tie.definition >= instruction.defs.size() ||
+            tie.use >= instruction.uses.size() ||
+            instruction.defs[tie.definition].mode != instruction.uses[tie.use].mode) {
+            ok = fail(diagnostics, instruction.location, "invalid machine operand tie");
+        }
+    }
     using Constraint = OperandConstraint;
     for (const auto& constraint : instruction.constraints) {
         const auto& values = constraint.role == Constraint::Role::Def ? instruction.defs : instruction.uses;

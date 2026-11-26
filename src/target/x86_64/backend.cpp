@@ -230,6 +230,76 @@ public:
                         valid = false;
                     }
                     const auto opcode = decode_opcode(instruction.opcode);
+                    using machine::Register;
+                    using machine::RegisterKind;
+                    const auto physical = [](std::string_view name, machine::IntegerMode mode) {
+                        return Register::physical_register({find_register_view(name)->storage_id}, mode);
+                    };
+                    const auto color = [&](Register reg) -> std::optional<machine::PhysicalRegisterId> {
+                        return reg.kind == RegisterKind::Physical
+                            ? std::optional(machine::PhysicalRegisterId{reg.id})
+                            : function.virtual_register_assignments[reg.id];
+                    };
+                    const auto flags = Register::physical_register(flags_storage, machine::i64);
+                    const auto bad_operands = [&] {
+                        diagnostics.error(instruction.location,
+                                          "illegal selected x86-64 scalar operands");
+                        valid = false;
+                    };
+                    for (const auto& tie : instruction.ties) {
+                        const auto output = color(instruction.defs[tie.definition]);
+                        if (!output || output != color(instruction.uses[tie.use])) bad_operands();
+                    }
+                    const bool divide = opcode == Opcode::Divide || opcode == Opcode::DivideSigned;
+                    const bool multiply = opcode == Opcode::Product || opcode == Opcode::ProductSigned;
+                    const bool sign = opcode == Opcode::DividendSign;
+                    const bool zero = opcode == Opcode::DividendZero;
+                    if (divide || multiply || sign || zero) {
+                        if (instruction.defs.empty()) { bad_operands(); return; }
+                        const auto mode = instruction.defs.front().mode;
+                        const auto low = physical("rax", mode);
+                        const auto high = physical("rdx", mode);
+                        bool correct = mode.bits == 32 || mode.bits == 64;
+                        if (sign || zero) {
+                            correct &= instruction.defs == std::vector{high} &&
+                                instruction.uses == (sign ? std::vector{low} : std::vector<Register>{}) &&
+                                instruction.clobbers == (zero ? std::vector{flags} : std::vector<Register>{});
+                        } else {
+                            auto uses = std::vector{low};
+                            if (divide) uses.push_back(high);
+                            if (instruction.operands.size() != 1) { bad_operands(); return; }
+                            const auto& operand = instruction.operands.front();
+                            if (const auto* reg = std::get_if<machine::RegisterOperand>(&operand)) {
+                                uses.insert(uses.begin(), reg->value);
+                                correct &= color(reg->value).has_value() && reg->value.mode == mode;
+                            } else if (const auto* slot = std::get_if<machine::StackSlotOperand>(&operand)) {
+                                correct &= instruction.may_load && slot->mode == mode;
+                            } else correct = false;
+                            correct &= instruction.defs == std::vector{low, high} &&
+                                instruction.uses == uses && instruction.clobbers == std::vector{flags};
+                        }
+                        if (!correct) bad_operands();
+                    }
+                    if (opcode == Opcode::Shl || opcode == Opcode::ShrS || opcode == Opcode::ShrU ||
+                        opcode == Opcode::Rotl || opcode == Opcode::Rotr) {
+                        if (!instruction.defs.empty() && instruction.defs.front().mode.bits <= 64 &&
+                            (instruction.ties.size() != 1 || instruction.ties.front().definition != 0 ||
+                             instruction.ties.front().use != 0 || instruction.uses.size() != 2 ||
+                             instruction.uses[1] != physical("rcx", machine::i8) ||
+                             instruction.clobbers != std::vector{flags})) bad_operands();
+                    }
+                    if (opcode == Opcode::StringCopy || opcode == Opcode::StringFill) {
+                        const bool copy = opcode == Opcode::StringCopy;
+                        const auto destination = physical("rdi", machine::i64);
+                        const auto source = copy ? physical("rsi", machine::i64)
+                                                 : physical("rax", machine::i8);
+                        const auto count = physical("rcx", machine::i64);
+                        auto defs = std::vector{destination, count};
+                        if (copy) defs.push_back(source);
+                        if (instruction.defs != defs ||
+                            instruction.uses != std::vector{destination, source, count, flags} ||
+                            !instruction.may_store || instruction.may_load != copy) bad_operands();
+                    }
                     const bool frame_opcode =
                         opcode == Opcode::FrameAdjust || opcode == Opcode::FrameCopy ||
                         opcode == Opcode::FrameSave || opcode == Opcode::FrameRestore ||

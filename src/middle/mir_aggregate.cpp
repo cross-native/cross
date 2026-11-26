@@ -186,7 +186,20 @@ public:
         : function_(function), module_(module), subtarget_(subtarget),
           options_(options), target_(subtarget.target()),
           uptr_(*module.builtin(BuiltinType::Uptr)),
-          byte_(module.add_qualifiers(*module.builtin(BuiltinType::U8), false, false, true)) {}
+          byte_(module.add_qualifiers(*module.builtin(BuiltinType::U8), false, false, true)) {
+        select_memory_intrinsics_ = module_.address_bits == 64 &&
+            target_.cost_model.select_memory_intrinsics &&
+            target_.cost_model.select_memory_intrinsics(options_) &&
+            std::ranges::none_of(function_.slots, [](const auto& slot) {
+                return slot.physical_location.has_value();
+            });
+        if (select_memory_intrinsics_ &&
+            std::ranges::any_of(function_.values, [](const auto& value) {
+                return value.kind == ValueKind::SlotAddress;
+            })) {
+            local_pointers_.emplace(function_, module_, target_);
+        }
+    }
 
     bool run() {
         const bool dropped = drop_qualifier_conversions();
@@ -200,19 +213,33 @@ public:
     }
 
     bool run_memory() {
-        if (std::none_of(function_.values.begin(), function_.values.end(), memory_operation)) return false;
+        if (std::ranges::none_of(function_.values, [&](const auto& value) {
+                return expand_memory_operation(value);
+            })) return false;
         rebuild();
         remove_effectful_values(function_, dropped_);
         return true;
     }
 
 private:
-    static bool memory_operation(const ManagedValue& value) {
-        return value.kind == ValueKind::Intrinsic &&
-            (value.intrinsic == IntrinsicOperation::Memcpy ||
-             value.intrinsic == IntrinsicOperation::Memmove ||
-             value.intrinsic == IntrinsicOperation::Memset);
+    bool expand_memory_operation(const ManagedValue& value) const {
+        if (value.kind != ValueKind::Intrinsic) return false;
+        if (value.intrinsic == IntrinsicOperation::Memmove) return true;
+        if (value.intrinsic != IntrinsicOperation::Memcpy &&
+            value.intrinsic != IntrinsicOperation::Memset) return false;
+        // Keep the per-cell effects visible to source assignment checking
+        // and leave known lengths to the portable straight-line planner.
+        const auto local = [&](ValueId pointer) {
+            return local_pointers_ && !local_pointers_->targets(pointer).addresses.empty();
+        };
+        return !select_memory_intrinsics_ ||
+               function_.values[value.operands[2].value].kind == ValueKind::ConstantInteger ||
+               local(value.operands[0]) ||
+               (value.intrinsic == IntrinsicOperation::Memcpy && local(value.operands[1]));
     }
+
+    bool select_memory_intrinsics_{};
+    std::optional<LocalPointerAnalysis> local_pointers_;
 
     // Where a copy's units load: all where the record was loaded, each just
     // before its store in address order, or so in the direction that the
@@ -1167,7 +1194,7 @@ private:
                 const auto value = function_.values[id.value];
                 location_ = value.location;
                 inline_site_ = value.inline_site;
-                if (memory_operation(value)) {
+                if (expand_memory_operation(value)) {
                     expand_memory(value, original_block, position);
                     finish(value);
                     continue;

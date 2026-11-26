@@ -147,6 +147,8 @@ enum class LoweringPass : std::uint16_t {
     SplitEntryParameters,
     SelectRematerialization,
     SelectCfaAnchor,
+    SelectFixedScalarOperands,
+    ResolveFixedScalarMemory,
     AllocateRegisters,
     EliminateIdentityCopies,
     FoldPhiFlagBranches,
@@ -600,6 +602,41 @@ std::uint32_t align_up(std::uint32_t value, std::uint32_t alignment) {
     return (value + alignment - 1U) & ~(alignment - 1U);
 }
 
+bool division_or_high_product(machine::TargetOpcodeId opcode) {
+    return opcode == Opcode::Sdiv || opcode == Opcode::Udiv ||
+           opcode == Opcode::Srem || opcode == Opcode::Urem ||
+           opcode == Opcode::Sdivrem || opcode == Opcode::Udivrem ||
+           opcode == Opcode::Mulhs || opcode == Opcode::Mulhu ||
+           opcode == Opcode::WideningMultiply || opcode == Opcode::WideningMultiplySigned;
+}
+
+bool fixed_arithmetic(machine::TargetOpcodeId opcode) {
+    return opcode == Opcode::Divide || opcode == Opcode::DivideSigned ||
+           opcode == Opcode::Product || opcode == Opcode::ProductSigned ||
+           opcode == Opcode::DividendSign || opcode == Opcode::DividendZero;
+}
+
+std::string_view variable_shift(machine::TargetOpcodeId opcode) {
+    if (opcode == Opcode::Shl) return "shl";
+    if (opcode == Opcode::ShrS) return "sar";
+    if (opcode == Opcode::ShrU) return "shr";
+    if (opcode == Opcode::Rotl) return "rol";
+    if (opcode == Opcode::Rotr) return "ror";
+    return {};
+}
+
+std::string_view three_operand_shift(machine::TargetOpcodeId opcode) {
+    if (opcode == Opcode::Shlx) return "shlx";
+    if (opcode == Opcode::Sarx) return "sarx";
+    if (opcode == Opcode::Shrx) return "shrx";
+    return {};
+}
+
+machine::Register fixed_gpr(std::string_view name, machine::IntegerMode mode) {
+    return machine::Register::physical_register(
+        {find_register_view(name)->storage_id}, mode);
+}
+
 machine::Operand register_operand(machine::Register value) {
     return machine::RegisterOperand{value};
 }
@@ -899,6 +936,12 @@ bool fixed_register_copy(const machine::Instruction& instruction) {
     return instruction.kind == machine::InstructionKind::Copy &&
            instruction.defs.size() == 1 &&
            instruction.defs.front().kind == machine::RegisterKind::Physical;
+}
+
+bool copy_into_fixed_register(const machine::Instruction& instruction) {
+    return fixed_register_copy(instruction) ||
+        (instruction.opcode == Opcode::ScalarMove &&
+         instruction.defs.front().kind == machine::RegisterKind::Physical);
 }
 
 // Whether two registers name the same storage after allocation.
@@ -2507,8 +2550,12 @@ private:
         for (const auto& block : current_.blocks) {
             for (const auto& instruction : block.instructions) {
                 auto writes = instruction.clobbers;
-                if (fixed_register_copy(instruction) || instruction.opcode == Opcode::AbiLoad ||
-                    instruction.opcode == Opcode::AbiAddress || instruction.opcode == Opcode::AbiImmediate)
+                if (copy_into_fixed_register(instruction) || instruction.opcode == Opcode::AbiLoad ||
+                    instruction.opcode == Opcode::AbiAddress || instruction.opcode == Opcode::AbiImmediate ||
+                    fixed_arithmetic(instruction.opcode) ||
+                    instruction.opcode == Opcode::StringCopy ||
+                    instruction.opcode == Opcode::StringFill || !instruction.ties.empty() ||
+                    !three_operand_shift(instruction.opcode).empty())
                     writes.insert(writes.end(), instruction.defs.begin(), instruction.defs.end());
                 for (const auto& clobber : writes) {
                     if (clobber.kind !=
@@ -3624,6 +3671,21 @@ private:
             instruction.defs.push_back(reg(value.id));
             return instruction;
         }
+        if (value.kind == ValueKind::Intrinsic &&
+            (value.intrinsic == mir::IntrinsicOperation::Memcpy ||
+             value.intrinsic == mir::IntrinsicOperation::Memset)) {
+            const bool copy = value.intrinsic == mir::IntrinsicOperation::Memcpy;
+            auto instruction = target_instruction(
+                copy ? Opcode::MemoryCopy : Opcode::MemoryFill, value.location);
+            for (const auto operand : value.operands) {
+                const auto input = reg(operand);
+                instruction.uses.push_back(input);
+                instruction.operands.push_back(register_operand(input));
+            }
+            instruction.may_load = copy;
+            instruction.may_store = instruction.has_side_effects = true;
+            return instruction;
+        }
         if (value.kind == ValueKind::Intrinsic) {
             auto instruction = target_instruction(
                 value.intrinsic == mir::IntrinsicOperation::Expect
@@ -3932,6 +3994,28 @@ private:
             return instruction;
         }
         const bool floating = floating_value(value.operands.front());
+        if (!floating && value.binary == mir::BinaryOperation::Multiply &&
+            reg(value.id).mode.bits == 128) {
+            const auto& left = source_->values[value.operands[0].value];
+            const auto& right = source_->values[value.operands[1].value];
+            if (left.kind == ValueKind::Cast && right.kind == ValueKind::Cast &&
+                left.cast == right.cast &&
+                (left.cast == mir::CastOperation::ZeroExtend ||
+                 left.cast == mir::CastOperation::SignExtend)) {
+                const auto lhs = reg(left.operands.front());
+                const auto rhs = reg(right.operands.front());
+                if (lhs.mode == machine::i64 && rhs.mode == machine::i64) {
+                    auto instruction = target_instruction(
+                        left.cast == mir::CastOperation::SignExtend
+                            ? Opcode::WideningMultiplySigned : Opcode::WideningMultiply,
+                        value.location);
+                    instruction.uses = {lhs, rhs};
+                    instruction.defs = {reg(value.id)};
+                    instruction.operands = {register_operand(lhs), register_operand(rhs)};
+                    return instruction;
+                }
+            }
+        }
         auto instruction = target_instruction(
             floating ? floating_binary_opcode(value.binary)
                      : binary_opcode(value.binary),
@@ -8393,14 +8477,7 @@ private:
             instruction.opcode == Opcode::Fphi ||
             instruction.opcode == Opcode::Vphi ||
             has_property(instruction.opcode, OpcodeProperty::Floating) ||
-            instruction.opcode == Opcode::Sdiv ||
-            instruction.opcode == Opcode::Udiv ||
-            instruction.opcode == Opcode::Srem ||
-            instruction.opcode == Opcode::Urem ||
-            instruction.opcode == Opcode::Sdivrem ||
-            instruction.opcode == Opcode::Udivrem ||
-            instruction.opcode == Opcode::Mulhs ||
-            instruction.opcode == Opcode::Mulhu) {
+            division_or_high_product(instruction.opcode)) {
             return true;
         }
         return false;
@@ -9535,6 +9612,224 @@ private:
         if (changed) schedule_block_layout();
     }
 
+    // Local fixed-operand transport need not bias colors toward ABI endpoints.
+    static machine::Instruction integer_copy(const machine::Instruction& near,
+                                              machine::Register to, machine::Register from,
+                                              bool prefer_endpoint = false) {
+        auto result = boundary_copy(to, from, near);
+        result.debug_state = near.debug_state;
+        if (!prefer_endpoint) {
+            result.kind = machine::InstructionKind::Target;
+            result.opcode = Opcode::ScalarMove;
+        }
+        result.operands = {register_operand(from)};
+        return result;
+    }
+
+    void select_fixed_scalar_operands() {
+        const auto flags = machine::Register::physical_register(flags_storage, machine::i64);
+        for (auto& block : current_.blocks) {
+            std::vector<machine::Instruction> selected;
+            for (auto& operation : block.instructions) {
+                if (operation.opcode == Opcode::MemoryCopy ||
+                    operation.opcode == Opcode::MemoryFill) {
+                    const bool copy = operation.opcode == Opcode::MemoryCopy;
+                    const auto destination = fixed_gpr("rdi", machine::i64);
+                    const auto source = copy ? fixed_gpr("rsi", machine::i64)
+                                             : fixed_gpr("rax", machine::i8);
+                    const auto count = fixed_gpr("rcx", machine::i64);
+                    selected.push_back(integer_copy(operation, destination, operation.uses[0]));
+                    selected.push_back(integer_copy(operation, source, operation.uses[1]));
+                    selected.push_back(integer_copy(operation, count, operation.uses[2]));
+                    auto direction = target_instruction(Opcode::DirectionClear, operation.location);
+                    direction.inline_site = operation.inline_site;
+                    direction.debug_state = operation.debug_state;
+                    direction.clobbers = {flags};
+                    selected.push_back(std::move(direction));
+                    operation.opcode = copy ? Opcode::StringCopy : Opcode::StringFill;
+                    operation.uses = {destination, source, count, flags};
+                    operation.defs = {destination, count};
+                    operation.ties = {{0, 0}, {1, 2}};
+                    if (copy) {
+                        operation.defs.push_back(source);
+                        operation.ties.push_back({2, 1});
+                    }
+                    operation.operands = {register_operand(destination),
+                                          register_operand(source), register_operand(count)};
+                    selected.push_back(std::move(operation));
+                    continue;
+                }
+                if (!variable_shift(operation.opcode).empty() &&
+                    operation.uses.front().mode.bits <= 64) {
+                    const auto mode = operation.uses.front().mode;
+                    const auto opcode = operation.opcode;
+                    if (mode.bits >= 32 && selects_bmi2_shifts(subtarget_) &&
+                        opcode != Opcode::Rotl && opcode != Opcode::Rotr) {
+                        operation.opcode = opcode == Opcode::Shl ? Opcode::Shlx
+                            : opcode == Opcode::ShrS ? Opcode::Sarx : Opcode::Shrx;
+                    } else {
+                        const auto count = operation.uses[1];
+                        selected.push_back(integer_copy(
+                            operation, fixed_gpr("rcx", count.mode), count,
+                            opcode == Opcode::Rotl || opcode == Opcode::Rotr));
+                        const auto cl = fixed_gpr("rcx", machine::i8);
+                        operation.uses[1] = cl;
+                        operation.operands[1] = register_operand(cl);
+                        operation.clobbers = {flags};
+                        operation.ties = {{0, 0}};
+                    }
+                    selected.push_back(std::move(operation));
+                    continue;
+                }
+                if (!division_or_high_product(operation.opcode) ||
+                    operation.uses.front().mode.bits > 64) {
+                    selected.push_back(std::move(operation));
+                    continue;
+                }
+                const auto dividend = operation.uses[0];
+                const auto divisor = operation.uses[1];
+                const auto mode = dividend.mode;
+                if (mode.bits != 32 && mode.bits != 64) {
+                    diagnostics_.error(operation.location,
+                        "fixed x86 integer arithmetic requires 32-bit or 64-bit operands");
+                    selected.push_back(std::move(operation));
+                    continue;
+                }
+                const auto low = fixed_gpr("rax", mode);
+                const auto high = fixed_gpr("rdx", mode);
+                const auto copy = [&](machine::Register to, machine::Register from,
+                                      bool prefer_endpoint = false) {
+                    selected.push_back(integer_copy(operation, to, from, prefer_endpoint));
+                };
+                const auto prepare = [&](Opcode opcode) {
+                    auto result = target_instruction(opcode, operation.location);
+                    result.inline_site = operation.inline_site;
+                    result.debug_state = operation.debug_state;
+                    return result;
+                };
+                const bool widening = operation.opcode == Opcode::WideningMultiply ||
+                                      operation.opcode == Opcode::WideningMultiplySigned;
+                const bool product = widening || operation.opcode == Opcode::Mulhs ||
+                                     operation.opcode == Opcode::Mulhu;
+                const bool signed_form = operation.opcode == Opcode::Sdiv ||
+                                         operation.opcode == Opcode::Srem ||
+                                         operation.opcode == Opcode::Sdivrem ||
+                                         operation.opcode == Opcode::Mulhs ||
+                                         operation.opcode == Opcode::WideningMultiplySigned;
+                copy(low, dividend);
+                if (!product) {
+                    auto extend = prepare(signed_form ? Opcode::DividendSign : Opcode::DividendZero);
+                    extend.defs = {high};
+                    if (signed_form) extend.uses = {low};
+                    else extend.clobbers = {flags};
+                    selected.push_back(std::move(extend));
+                }
+                auto execute = prepare(product
+                    ? (signed_form ? Opcode::ProductSigned : Opcode::Product)
+                    : (signed_form ? Opcode::DivideSigned : Opcode::Divide));
+                execute.defs = {low, high};
+                execute.uses = {divisor, low};
+                execute.ties = {{0, 1}};
+                if (!product) {
+                    execute.uses.push_back(high);
+                    execute.ties.push_back({1, 2});
+                }
+                execute.operands = {register_operand(divisor)};
+                execute.clobbers = {flags};
+                execute.may_trap = operation.may_trap;
+                execute.has_side_effects = operation.has_side_effects;
+                selected.push_back(std::move(execute));
+                if (widening) {
+                    auto address = value_home(operation.defs.front());
+                    auto store_low = boundary_access(operation, address, low, 64, false);
+                    store_low.debug_state = operation.debug_state;
+                    selected.push_back(std::move(store_low));
+                    address.offset += 8;
+                    auto store_high = boundary_access(operation, address, high, 64, false);
+                    store_high.debug_state = operation.debug_state;
+                    store_high.defs = operation.defs;
+                    selected.push_back(std::move(store_high));
+                } else if (operation.defs.size() == 2) {
+                    copy(operation.defs[0], low, true);
+                    copy(operation.defs[1], high, true);
+                } else {
+                    const bool quotient = operation.opcode == Opcode::Sdiv ||
+                                          operation.opcode == Opcode::Udiv;
+                    copy(operation.defs.front(), quotient ? low : high);
+                }
+            }
+            block.instructions = std::move(selected);
+        }
+    }
+
+    void resolve_fixed_scalar_memory() {
+        std::vector<std::optional<machine::StackSlotId>> homes(current_.virtual_registers.size());
+        for (const auto& slot : current_.stack_slots) {
+            if (slot.spill_for) homes[slot.spill_for->value] = slot.id;
+        }
+        const auto storage = [&](machine::Register reg) {
+            if (reg.kind == machine::RegisterKind::Physical)
+                return std::optional(machine::PhysicalRegisterId{reg.id});
+            return current_.virtual_register_assignments[reg.id];
+        };
+        for (auto& block : current_.blocks) {
+            std::vector<machine::Instruction> code;
+            for (auto& instruction : block.instructions) {
+                const bool bmi2 = !three_operand_shift(instruction.opcode).empty();
+                const bool legacy_shift = !variable_shift(instruction.opcode).empty() &&
+                    !instruction.ties.empty();
+                if (bmi2 || legacy_shift) {
+                    const auto target = instruction.defs.front();
+                    const auto color = storage(target);
+                    const auto destination = color
+                        ? machine::Register::physical_register(*color, target.mode)
+                        : fixed_gpr("rax", target.mode);
+                    if (bmi2) {
+                        const auto count = instruction.uses[1];
+                        if (!storage(count)) {
+                            const auto scratch = fixed_gpr("rcx", count.mode);
+                            code.push_back(integer_copy(instruction, scratch, count));
+                            instruction.uses[1] = scratch;
+                            instruction.operands[1] = register_operand(scratch);
+                        }
+                    } else {
+                        const auto input = instruction.uses.front();
+                        if (storage(input) != machine::PhysicalRegisterId{destination.id})
+                            code.push_back(integer_copy(instruction, destination, input));
+                        instruction.operands.front() = register_operand(destination);
+                        instruction.uses.front() = destination;
+                    }
+                    if (bmi2 && !storage(instruction.uses.front())) {
+                        const auto source = instruction.uses.front();
+                        instruction.operands.front() = stack_operand(*homes[source.id], source.mode);
+                        instruction.uses.erase(instruction.uses.begin());
+                        instruction.may_load = true;
+                    }
+                    if (!color) {
+                        instruction.defs.front() = destination;
+                        auto spill = integer_copy(instruction, target, destination);
+                        code.push_back(std::move(instruction));
+                        code.push_back(std::move(spill));
+                        continue;
+                    }
+                }
+                const auto opcode = instruction.opcode;
+                if (opcode == Opcode::Divide || opcode == Opcode::DivideSigned ||
+                    opcode == Opcode::Product || opcode == Opcode::ProductSigned) {
+                    const auto source = instruction.uses.front();
+                    if (!storage(source)) {
+                        instruction.operands.front() = stack_operand(*homes[source.id], source.mode);
+                        instruction.uses.erase(instruction.uses.begin());
+                        for (auto& tie : instruction.ties) --tie.use;
+                        instruction.may_load = true;
+                    }
+                }
+                code.push_back(std::move(instruction));
+            }
+            block.instructions = std::move(code);
+        }
+    }
+
     // Whether allocation gives this function's values registers.
     bool allocates_registers() const {
         return options_.register_allocation &&
@@ -9988,16 +10283,12 @@ private:
                                          OpcodeProperty::Variadic)) {
                             return false;
                         }
-                        const auto base =
-                            binary_base_opcode(instruction.opcode);
-                        if (base == Opcode::Sdiv || base == Opcode::Udiv ||
-                            base == Opcode::Srem || base == Opcode::Urem ||
-                            base == Opcode::Sdivrem ||
-                            base == Opcode::Udivrem ||
-                            base == Opcode::Mulhs ||
-                            base == Opcode::Mulhu) {
-                            return false;
-                        }
+                        // Keep the existing palette boundary for functions
+                        // that may still need the legacy RDX scratch policy.
+                        if (rdx && fixed_arithmetic(instruction.opcode) &&
+                            std::ranges::any_of(instruction.defs, [&](auto def) {
+                                return def.id == rdx->storage_id;
+                            })) return false;
                         return std::none_of(
                                    instruction.defs.begin(),
                                    instruction.defs.end(),
@@ -10018,6 +10309,8 @@ private:
                     return true;
                 }
                 const auto& opcode = instruction.opcode;
+                if (opcode == Opcode::ScalarMove || fixed_arithmetic(opcode) ||
+                    !three_operand_shift(opcode).empty()) return true;
                 const auto base = binary_base_opcode(opcode);
                 const auto scalar_simd = [&] {
                     return std::none_of(
@@ -10126,11 +10419,6 @@ private:
                     base == Opcode::Xor || base == Opcode::Shl ||
                     base == Opcode::ShrS || base == Opcode::ShrU ||
                     base == Opcode::Rotl || base == Opcode::Rotr ||
-                    opcode == Opcode::Sdiv || opcode == Opcode::Udiv ||
-                    opcode == Opcode::Srem || opcode == Opcode::Urem ||
-                    opcode == Opcode::Sdivrem ||
-                    opcode == Opcode::Udivrem ||
-                    opcode == Opcode::Mulhs || opcode == Opcode::Mulhu ||
                     has_property(base, OpcodeProperty::Comparison) ||
                     !flags_condition(opcode).empty()) {
                     return std::none_of(
@@ -10539,6 +10827,9 @@ private:
                            jump_table;
                 }
                 const auto base = binary_base_opcode(instruction.opcode);
+                if (instruction.opcode == Opcode::ScalarMove ||
+                    fixed_arithmetic(instruction.opcode) ||
+                    !three_operand_shift(instruction.opcode).empty()) return true;
                 if (instruction.opcode == Opcode::Parameter ||
                     instruction.opcode == Opcode::Constant ||
                     instruction.opcode == Opcode::Fconstant ||
@@ -10564,14 +10855,6 @@ private:
                     base == Opcode::Shl || base == Opcode::ShrS ||
                     base == Opcode::ShrU || base == Opcode::Rotl ||
                     base == Opcode::Rotr ||
-                    instruction.opcode == Opcode::Sdiv ||
-                    instruction.opcode == Opcode::Udiv ||
-                    instruction.opcode == Opcode::Srem ||
-                    instruction.opcode == Opcode::Urem ||
-                    instruction.opcode == Opcode::Sdivrem ||
-                    instruction.opcode == Opcode::Udivrem ||
-                    instruction.opcode == Opcode::Mulhs ||
-                    instruction.opcode == Opcode::Mulhu ||
                     ((has_property(base, OpcodeProperty::Comparison) ||
                       has_property(base, OpcodeProperty::Test)) &&
                      !has_property(base, OpcodeProperty::Vector)) ||
@@ -10749,7 +11032,7 @@ private:
                             for (const auto id : live) {
                                 // The same value can keep its endpoint across
                                 // a copy that then emits no write.
-                                if (fixed_register_copy(*item) &&
+                                if (copy_into_fixed_register(*item) &&
                                     item->uses.front().kind == machine::RegisterKind::Virtual &&
                                     item->uses.front().id == id) continue;
                                 if (id < count) forbidden[id].insert(definition.id);
@@ -10770,87 +11053,12 @@ private:
                     }
                     live.erase(definition.id);
                 }
-                const bool scalar_division =
-                    item->opcode == Opcode::Sdiv ||
-                    item->opcode == Opcode::Udiv ||
-                    item->opcode == Opcode::Srem ||
-                    item->opcode == Opcode::Urem ||
-                    item->opcode == Opcode::Sdivrem ||
-                    item->opcode == Opcode::Udivrem ||
-                    item->opcode == Opcode::Mulhs ||
-                    item->opcode == Opcode::Mulhu;
-                if (scalar_division && rax && rcx && rdx) {
-                    // DIV/IDIV and a multiply-high's one-operand MUL/IMUL use
-                    // RDX:RAX. An allocated divisor (multiplier) is used
-                    // directly, so RCX remains available to values spanning
-                    // the operation. Keep those values out of the two actual
-                    // architectural endpoints while allowing the dying
-                    // dividend and the results to use them directly.
-                    for (const auto id : live) {
-                        if (id >= count) continue;
-                        forbidden[id].insert(rax->storage_id);
-                        forbidden[id].insert(rdx->storage_id);
-                    }
-                    if (item->uses.size() >= 2) {
-                        const auto divisor = item->uses[1];
-                        if (divisor.kind ==
-                                machine::RegisterKind::Virtual &&
-                            divisor.id < count) {
-                            // Loading the dividend into RAX and extending it
-                            // through RDX must not destroy the divisor before
-                            // the division instruction reads it.
-                            forbidden[divisor.id].insert(rax->storage_id);
-                            forbidden[divisor.id].insert(rdx->storage_id);
-                            if (current_.rematerialized_immediates[
-                                    divisor.id]) {
-                                // An immediate has no addressable spill home
-                                // and must be reconstructed in RCX.
-                                for (const auto id : live) {
-                                    if (id < count) {
-                                        forbidden[id].insert(
-                                            rcx->storage_id);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                const bool legacy_shift =
-                    (item->opcode == Opcode::Shl ||
-                     item->opcode == Opcode::ShrS ||
-                     item->opcode == Opcode::ShrU) &&
-                    !item->uses.empty() &&
-                    !(item->uses.front().mode.bits >= 32 &&
-                      selects_bmi2_shifts(subtarget_));
-                const bool count_in_cl =
-                    item->opcode == Opcode::Rotl ||
-                    item->opcode == Opcode::Rotr || legacy_shift;
-                if (count_in_cl && rcx) {
-                    // Variable rotates, and shifts without a BMI2 form, use
-                    // CL. The count may already reside there, but neither the
-                    // destructive result nor a value live across the
-                    // operation may occupy RCX.
-                    for (const auto id : live) {
-                        if (id < count) {
-                            forbidden[id].insert(rcx->storage_id);
-                        }
-                    }
-                    for (const auto& definition : item->defs) {
-                        if (definition.kind ==
-                                machine::RegisterKind::Virtual &&
-                            definition.id < count) {
-                            forbidden[definition.id].insert(rcx->storage_id);
-                        }
-                    }
-                    if (!item->uses.empty() &&
-                        item->uses.front().kind ==
-                            machine::RegisterKind::Virtual &&
-                        item->uses.front().id < count) {
-                        // The emitter materializes the count before copying
-                        // the destructive value, so that value cannot itself
-                        // reside in RCX.
-                        forbidden[item->uses.front().id].insert(
-                            rcx->storage_id);
+                for (const auto& tie : item->ties) {
+                    const auto target = item->defs[tie.definition];
+                    if (target.kind != machine::RegisterKind::Virtual) continue;
+                    for (std::size_t index = 0; index < item->uses.size(); ++index) {
+                        if (index != tie.use && fixed_register(item->uses[index]))
+                            forbidden[target.id].insert(item->uses[index].id);
                     }
                 }
                 if (!scratch_only_for_homes(*item) && rax && rcx) {
@@ -11038,36 +11246,6 @@ private:
         if (rax && rdx) {
             for (const auto& block : current_.blocks) {
                 for (const auto& instruction : block.instructions) {
-                    if (rcx &&
-                        (instruction.opcode == Opcode::Rotl ||
-                         instruction.opcode == Opcode::Rotr) &&
-                        instruction.uses.size() >= 2) {
-                        const auto count_value = instruction.uses[1];
-                        if (count_value.kind ==
-                                machine::RegisterKind::Virtual &&
-                            count_value.id < count &&
-                            !fixed_argument_endpoint_conflict[
-                                count_value.id]) {
-                            const machine::PhysicalRegisterId color{
-                                rcx->storage_id};
-                            if (fixed_argument_endpoints[count_value.id] &&
-                                *fixed_argument_endpoints[count_value.id] !=
-                                    color) {
-                                fixed_argument_endpoints[count_value.id]
-                                    .reset();
-                                fixed_argument_endpoint_conflict[
-                                    count_value.id] = true;
-                            } else {
-                                // CL is the architectural count endpoint for
-                                // a variable rotate. Keeping the SSA count in
-                                // RCX removes a move in recurrence-heavy hot
-                                // loops while the physical constraints above
-                                // still protect values spanning the rotate.
-                                fixed_argument_endpoints[count_value.id] =
-                                    color;
-                            }
-                        }
-                    }
                     if (fixed_register_copy(instruction) &&
                         instruction.uses.front().kind == machine::RegisterKind::Virtual) {
                         const auto id = instruction.uses.front().id;
@@ -11181,24 +11359,6 @@ private:
                                         endpoint->storage_id};
                             }
                         }
-                    }
-                    if (instruction.opcode != Opcode::Sdivrem &&
-                        instruction.opcode != Opcode::Udivrem) {
-                        continue;
-                    }
-                    if (!instruction.defs.empty() &&
-                        instruction.defs[0].kind ==
-                            machine::RegisterKind::Virtual &&
-                        instruction.defs[0].id < count) {
-                        fixed_result_endpoints[instruction.defs[0].id] =
-                            machine::PhysicalRegisterId{rax->storage_id};
-                    }
-                    if (instruction.defs.size() >= 2 &&
-                        instruction.defs[1].kind ==
-                            machine::RegisterKind::Virtual &&
-                        instruction.defs[1].id < count) {
-                        fixed_result_endpoints[instruction.defs[1].id] =
-                            machine::PhysicalRegisterId{rdx->storage_id};
                     }
                 }
             }
@@ -11694,8 +11854,8 @@ private:
             {"xmm3", "xmm4", "xmm5", "xmm6", "xmm7", "xmm8",
              "xmm9", "xmm10", "xmm11", "xmm12", "xmm13", "xmm14",
              "xmm15"}, true);
-        // A function whose every instruction is in the leaf set uses RDX
-        // only for division, which reserves it per instruction.
+        // In the leaf set, selected division and widening arithmetic
+        // declare their RDX writes.
         const bool integer_opcode_set_safe = std::all_of(
             current_.blocks.begin(), current_.blocks.end(),
             [&](const machine::Block& block) {
@@ -12422,6 +12582,7 @@ private:
                                 : item->uses.end();
                         if (!phi &&
                             item->kind != machine::InstructionKind::Call &&
+                            item->opcode != Opcode::ScalarMove &&
                             !fixed_register_copy(*item) &&
                             scratch_only_for_homes(*item) &&
                             (std::any_of(item->uses.begin(), staged_uses_end,
@@ -13371,6 +13532,8 @@ private:
             &MachineLowerer::select_rematerialization);
         add(LoweringPass::SelectCfaAnchor, Stage::RegisterAllocation,
             "select-cfa-anchor", &MachineLowerer::select_cfa_anchor);
+        add(LoweringPass::SelectFixedScalarOperands, Stage::Legalization,
+            "select-fixed-scalar-operands", &MachineLowerer::select_fixed_scalar_operands);
         add(LoweringPass::AllocateRegisters, Stage::RegisterAllocation,
             "allocate-registers", &MachineLowerer::allocate_registers);
         add(LoweringPass::EliminateIdentityCopies, Stage::RegisterAllocation,
@@ -13378,6 +13541,8 @@ private:
             &MachineLowerer::eliminate_identity_copies);
         add(LoweringPass::FoldPhiFlagBranches, Stage::RegisterAllocation,
             "fold-phi-flag-branches", &MachineLowerer::fold_phi_flag_branches);
+        add(LoweringPass::ResolveFixedScalarMemory, Stage::RegisterAllocation,
+            "resolve-fixed-scalar-memory", &MachineLowerer::resolve_fixed_scalar_memory);
         add(LoweringPass::PreserveBoundaryContract,
             Stage::RegisterAllocation, "preserve-boundary-contract",
             &MachineLowerer::preserve_boundary_contract);
@@ -24380,148 +24545,6 @@ private:
             store(function, target, destination);
             return;
         }
-        if (value.opcode == Opcode::Sdivrem ||
-            value.opcode == Opcode::Udivrem) {
-            if (bits < 32 || value.defs.size() != 2) {
-                diagnostics_.error(
-                    value.location,
-                    "malformed fused x86 integer division result");
-                return;
-            }
-            load(function, left, "rax");
-            const auto* assigned_divisor =
-                assigned_integer_register(function, right);
-            const bool direct_divisor = assigned_divisor &&
-                assigned_divisor->storage_name != "rax" &&
-                assigned_divisor->storage_name != "rdx";
-            const bool spilled_divisor = !assigned_divisor &&
-                right.kind == machine::RegisterKind::Virtual &&
-                right.id < function.rematerialized_immediates.size() &&
-                !function.rematerialized_immediates[right.id];
-            if (!direct_divisor && !spilled_divisor) {
-                load(function, right, "rcx");
-            }
-            const auto divisor = direct_divisor
-                ? register_name(assigned_divisor->storage_name, bits)
-                : spilled_divisor ? memory(vreg_offset(function, right))
-                                  : register_name("rcx", bits);
-            if (value.opcode == Opcode::Sdivrem) {
-                instruction(bits == 32 ? "cltd" : "cqto");
-                instruction("idiv" + std::string(1, suffix(bits)),
-                            divisor);
-            } else {
-                instruction("xor" + std::string(1, suffix(bits)),
-                            register_name("rdx", bits) + ", " +
-                                register_name("rdx", bits));
-                instruction("div" + std::string(1, suffix(bits)),
-                            divisor);
-            }
-            store(function, value.defs[0], "rax");
-            store(function, value.defs[1], "rdx");
-            return;
-        }
-        if (value.opcode == Opcode::Sdiv ||
-            value.opcode == Opcode::Udiv ||
-            value.opcode == Opcode::Srem ||
-            value.opcode == Opcode::Urem ||
-            value.opcode == Opcode::Mulhs ||
-            value.opcode == Opcode::Mulhu) {
-            if (bits < 32) {
-                diagnostics_.error(value.location,
-                                   "x86 integer division was not promoted to "
-                                   "at least 32 bits");
-                return;
-            }
-            load(function, left, "rax");
-            const auto* assigned_divisor =
-                assigned_integer_register(function, right);
-            const bool direct_divisor = assigned_divisor &&
-                assigned_divisor->storage_name != "rax" &&
-                assigned_divisor->storage_name != "rdx";
-            const bool spilled_divisor = !assigned_divisor &&
-                right.kind == machine::RegisterKind::Virtual &&
-                right.id < function.rematerialized_immediates.size() &&
-                !function.rematerialized_immediates[right.id];
-            if (!direct_divisor && !spilled_divisor) {
-                load(function, right, "rcx");
-            }
-            const auto divisor = direct_divisor
-                ? register_name(assigned_divisor->storage_name, bits)
-                : spilled_divisor ? memory(vreg_offset(function, right))
-                                  : register_name("rcx", bits);
-            if (value.opcode == Opcode::Mulhs ||
-                value.opcode == Opcode::Mulhu) {
-                instruction((value.opcode == Opcode::Mulhs ? "imul" : "mul") +
-                                std::string(1, suffix(bits)),
-                            divisor);
-            } else if (value.opcode == Opcode::Sdiv ||
-                       value.opcode == Opcode::Srem) {
-                instruction(bits == 32 ? "cltd" : "cqto");
-                instruction("idiv" + std::string(1, suffix(bits)),
-                            divisor);
-            } else {
-                instruction("xor" + std::string(1, suffix(bits)),
-                            register_name("rdx", bits) + ", " +
-                                register_name("rdx", bits));
-                instruction("div" + std::string(1, suffix(bits)),
-                            divisor);
-            }
-            store(function, target,
-                  value.opcode == Opcode::Sdiv ||
-                          value.opcode == Opcode::Udiv
-                      ? "rax" : "rdx");
-            return;
-        }
-        if (value.opcode == Opcode::Rotl ||
-            value.opcode == Opcode::Rotr) {
-            load(function, right, "rcx");
-            const auto* assigned_target =
-                assigned_integer_register(function, target);
-            const auto destination = assigned_target
-                ? std::string(assigned_target->storage_name)
-                : std::string("rax");
-            load(function, left, destination);
-            instruction(
-                (value.opcode == Opcode::Rotl ? "rol" : "ror") +
-                    std::string(1, suffix(bits)),
-                "%cl, " + register_name(destination, bits));
-            store(function, target, destination);
-            return;
-        }
-        if (value.opcode == Opcode::Shl ||
-            value.opcode == Opcode::ShrS ||
-            value.opcode == Opcode::ShrU) {
-            const auto opcode =
-                value.opcode == Opcode::Shl ? "shl" :
-                value.opcode == Opcode::ShrS ? "sar" : "shr";
-            if (bits >= 32 && selects_bmi2_shifts(subtarget_)) {
-                const auto left_register = source_register(left, "rax");
-                const auto right_register = source_register(right, "rcx");
-                const auto* assigned_target =
-                    assigned_integer_register(function, target);
-                const auto destination = assigned_target
-                    ? std::string(assigned_target->storage_name)
-                    : std::string("rax");
-                instruction(std::string(opcode) + "x" +
-                                std::string(1, suffix(bits)),
-                            register_name(right_register, bits) + ", " +
-                                register_name(left_register, bits) + ", " +
-                                register_name(destination, bits));
-                store(function, target, destination);
-            } else {
-                load(function, right, "rcx");
-                const auto* assigned_target =
-                    assigned_integer_register(function, target);
-                const auto destination = assigned_target
-                    ? std::string(assigned_target->storage_name)
-                    : std::string("rax");
-                load(function, left, destination);
-                instruction(opcode + std::string(1, suffix(bits)),
-                            "%cl, " + register_name(destination, bits));
-                store(function, target, destination);
-            }
-            return;
-        }
         std::string opcode;
         if (value.opcode == Opcode::Add) opcode = "add";
         else if (value.opcode == Opcode::Sub) opcode = "sub";
@@ -27686,6 +27709,57 @@ private:
 
     void emit_target(const machine::Function& function,
                      const machine::Instruction& value) {
+        if (value.opcode == Opcode::ScalarMove) {
+            emit_copy(function, value);
+            return;
+        }
+        if (value.opcode == Opcode::DirectionClear || value.opcode == Opcode::StringCopy ||
+            value.opcode == Opcode::StringFill) {
+            instruction(value.opcode == Opcode::DirectionClear ? "cld"
+                : value.opcode == Opcode::StringCopy ? "rep movsb" : "rep stosb");
+            return;
+        }
+        const auto selected_operand = [&](const machine::Operand& operand, unsigned bits) {
+            if (const auto* slot = std::get_if<machine::StackSlotOperand>(&operand))
+                return memory(slot_offset(function, slot->slot) + slot->offset);
+            const auto reg = std::get<machine::RegisterOperand>(operand).value;
+            const auto* storage = reg.kind == machine::RegisterKind::Physical
+                ? canonical_storage_view({reg.id}) : assigned_integer_register(function, reg);
+            return register_name(storage->storage_name, bits);
+        };
+        if (const auto mnemonic = three_operand_shift(value.opcode); !mnemonic.empty()) {
+            const auto target = value.defs.front();
+            const auto bits = target.mode.bits;
+            instruction(std::string(mnemonic) + suffix(bits),
+                selected_operand(value.operands[1], bits) + ", " +
+                selected_operand(value.operands[0], bits) + ", " +
+                selected_operand(register_operand(target), bits));
+            return;
+        }
+        if (!value.ties.empty() && !variable_shift(value.opcode).empty()) {
+            const auto bits = value.defs.front().mode.bits;
+            instruction(std::string(variable_shift(value.opcode)) + suffix(bits),
+                selected_operand(value.operands[1], 8) + ", " +
+                selected_operand(value.operands[0], bits));
+            return;
+        }
+        if (fixed_arithmetic(value.opcode)) {
+            const auto bits = value.defs.front().mode.bits;
+            if (value.opcode == Opcode::DividendSign) {
+                instruction(bits == 32 ? "cltd" : "cqto");
+            } else if (value.opcode == Opcode::DividendZero) {
+                const auto high = register_name("rdx", bits);
+                instruction("xor" + std::string(1, suffix(bits)), high + ", " + high);
+            } else {
+                const auto opcode = value.opcode == Opcode::Divide ? "div"
+                    : value.opcode == Opcode::DivideSigned ? "idiv"
+                    : value.opcode == Opcode::Product ? "mul" : "imul";
+                instruction(opcode + std::string(1, suffix(bits)),
+                            selected_operand(value.operands.front(), bits));
+            }
+            return;
+        }
+
         if (const auto fused = fused_adds_.find(&value);
             fused != fused_adds_.end()) {
             emit_fused_multiply_add(function, value, *fused->second);

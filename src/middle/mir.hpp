@@ -154,7 +154,7 @@ enum class IntrinsicOperation {
     Ctz,
     Popcount,
     Bswap,
-    // Lowering-only memory operations, expanded before MIR validation.
+    // Memory operations expanded to loops or selected directly by a target.
     Memcpy,
     Memmove,
     Memset,

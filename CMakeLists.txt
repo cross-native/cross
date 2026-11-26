@@ -13397,6 +13397,16 @@ if(BUILD_TESTING)
             set_tests_properties(${boundary_test} PROPERTIES
                 LABELS "check.runtime;arch.x86_64;backend.native;feature.abi;feature.model;opt.${boundary_level}")
         endforeach()
+        foreach(operand_abi sysv_abi ms_abi)
+            add_test(NAME cross_x86_64_fixed_operands_${operand_abi}
+                COMMAND "${Python3_EXECUTABLE}"
+                        "${CMAKE_SOURCE_DIR}/test/backend/machine/fixed_operands.py"
+                        --cc $<TARGET_FILE:cross_cc> --host "${CMAKE_CXX_COMPILER}"
+                        --abi ${operand_abi}
+                        --output "${CMAKE_CURRENT_BINARY_DIR}/fixed-operands-${operand_abi}")
+            set_tests_properties(cross_x86_64_fixed_operands_${operand_abi} PROPERTIES
+                LABELS "check.runtime;check.compile;arch.x86_64;backend.native;feature.abi;feature.register_allocation;opt.Oz")
+        endforeach()
         foreach(save_level O1 O2)
             add_test(NAME cross_x86_64_simd_save_cost_${save_level}
                 COMMAND "${CMAKE_COMMAND}"
