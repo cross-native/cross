@@ -21609,6 +21609,39 @@ private:
         bool likely{};
     };
 
+    struct PhiCopy {
+        machine::Register source;
+        machine::Register target;
+        SourceLocation location;
+        bool source_temporary{};
+        std::string_view temporary;
+        bool floating{};
+    };
+
+    struct PhiAction {
+        PhiCopy copy;
+        bool floating{};
+        bool save{};
+    };
+
+    struct PhiEdgeProgram {
+        std::vector<PhiAction> copies;
+        std::vector<PhiCopy> fallback_copies;
+        std::vector<PhiAction> paired_copies;
+        std::optional<machine::Instruction> transfer;
+        std::optional<PhiAction> copy_slot;
+        bool mixed{};
+        bool forwarded{};
+    };
+
+    struct FrameExit {
+        std::span<const machine::Instruction> restores;
+        machine::Instruction transfer;
+
+        auto begin() const { return restores.begin(); }
+        auto end() const { return restores.end(); }
+    };
+
     struct BlockPlan {
         // A donor remains in the allocated stream for debug locations and
         // existing frame/home queries, but its source position emits no code.
@@ -21618,6 +21651,9 @@ private:
         std::vector<machine::Instruction> before_exit;
         std::optional<machine::Instruction> condition_branch;
         std::optional<EdgeJump> edge_jump;
+        std::optional<FrameExit> epilogue;
+        bool inline_epilogue{};
+        bool falls_into_epilogue{};
         std::unordered_map<std::size_t, ConditionMaterialization> conditions;
         std::optional<SuccessorDelayEntry> resume;
         std::vector<SuccessorDelayEntry> edges;
@@ -21635,6 +21671,7 @@ private:
         std::vector<BlockPlan> blocks;
         std::vector<machine::BlockId> emitted_blocks;
         std::vector<InstructionPosition> bindings;
+        std::unordered_map<std::uint64_t, PhiEdgeProgram> phi_edges;
         std::uint32_t resume_labels{};
         bool partitioned{};
 
@@ -24217,6 +24254,12 @@ private:
             emit_frame_instruction(value);
         }
         return delayed ? &code.back() : nullptr;
+    }
+
+    const machine::Instruction* emit_block_epilogue(const FrameExit& epilogue) {
+        for (const auto& restore : epilogue) emit_frame_instruction(restore);
+        const auto& slot = *epilogue.transfer.delay_slot;
+        return slot.frame_effect ? &slot : nullptr;
     }
 
     void normalize_integer(std::string_view reg, unsigned bits,
@@ -28860,14 +28903,19 @@ private:
                             const machine::Instruction& value);
     void emit_atomic(const machine::Function& function,
                      const machine::Instruction& value);
-    void emit_phi_edge_copies(const machine::Function& function, const FunctionPlan& layout,
-                              machine::BlockId predecessor,
-                              machine::BlockId successor,
-                              std::string_view jump = {},
-                              std::string_view jump_opcode = "b");
+    PhiEdgeProgram select_phi_edge_program(const machine::Function& function,
+                                           const FunctionPlan& layout,
+                                           machine::BlockId predecessor, machine::BlockId successor,
+                                           std::optional<machine::Instruction> transfer);
+    bool emit_phi_edge_copies(const machine::Function& function, const FunctionPlan& layout,
+                               machine::BlockId predecessor, machine::BlockId successor,
+                               bool emit_transfer = false);
+    FrameExit select_frame_exit(std::span<const machine::Instruction> epilogue,
+                                const machine::Instruction& value) const;
+    void emit_frame_exit(const machine::Function& function, const FrameExit& epilogue);
     void emit_target(const machine::Function& function,
                      const machine::Instruction& value,
-                     const ConditionMaterialization* condition = nullptr);
+                     const ConditionMaterialization* materialization = nullptr);
     void emit_select_group(
         const machine::Function& function,
         std::span<const machine::Instruction> values);
@@ -28891,8 +28939,7 @@ private:
                           const machine::Instruction& value,
                           machine::BlockId predecessor,
                           ExitSlot slot,
-                          std::string_view resume_after_compare = {},
-                          std::span<const machine::Instruction> epilogue = {});
+                          std::string_view resume_after_compare = {});
     bool prepare_function(machine::Function& function);
     FunctionPlan plan_function(machine::Function& function);
     void plan_block_slots(machine::Function& function, const SlotPlanning& slots,
@@ -29840,27 +29887,18 @@ void AssemblyEmitter::emit_atomic(const machine::Function& function,
     store_bits(value.defs.front(), "t1");
 }
 
-// With a `jump` target the copies end with a transfer to it, whose delay
-// slot takes the final copy when that is one register move.
-void AssemblyEmitter::emit_phi_edge_copies(
+AssemblyEmitter::PhiEdgeProgram AssemblyEmitter::select_phi_edge_program(
     const machine::Function& function, const FunctionPlan& layout,
-    machine::BlockId predecessor,
-    machine::BlockId successor, std::string_view jump,
-    std::string_view jump_opcode) {
+    machine::BlockId predecessor, machine::BlockId successor,
+    std::optional<machine::Instruction> transfer) {
+    using Copy = PhiCopy;
+    using Action = PhiAction;
+    PhiEdgeProgram program;
     const auto* found = find_block(function, successor);
-    if (!found) return;
-    struct Copy {
-        machine::Register source;
-        machine::Register target;
-        SourceLocation location;
-        bool source_temporary{};
-        // In a copy of both banks, the scratch that holds the source.
-        std::string_view temporary{};
-        bool floating{};
-    };
+    auto& actions = program.copies;
     std::vector<Copy> copies;
     std::vector<Copy> floating_copies;
-    std::vector<Copy> fallback_copies;
+    auto& fallback_copies = program.fallback_copies;
     for (const auto& phi : found->instructions) {
         if (phi.kind != machine::InstructionKind::Target ||
             phi.opcode != Opcode::Phi || phi.defs.empty()) {
@@ -29906,52 +29944,27 @@ void AssemblyEmitter::emit_phi_edge_copies(
             (copy.target.kind == machine::RegisterKind::Virtual &&
              machine::home_register(function, copy.target.id));
     };
-    const bool mixed = std::any_of(copies.begin(), copies.end(), homed) ||
+    const bool mixed = program.mixed = std::any_of(copies.begin(), copies.end(), homed) ||
         std::any_of(floating_copies.begin(), floating_copies.end(), homed);
     // A value is where its color or its home register is, or else in its
     // frame home.
-    const auto location_key = [&](machine::Register value,
-                                  bool temporary) {
-        if (temporary) return std::string("temporary");
+    enum class CopyLocation { Virtual, Physical, Scratch };
+    const auto location_key = [&](machine::Register value, bool temporary) {
+        if (temporary) return std::pair{CopyLocation::Scratch, 0U};
         if (value.kind == machine::RegisterKind::Virtual) {
-            if (const auto storage = machine::storage_register(function, value.id)) {
-                return std::string("physical:") + std::to_string(storage->value);
-            }
+            if (const auto storage = machine::storage_register(function, value.id))
+                return std::pair{CopyLocation::Physical, storage->value};
         }
-        return std::string("virtual:") + std::to_string(value.id);
+        return std::pair{CopyLocation::Virtual, value.id};
     };
-    const auto save_target = [&](const Copy& copy) {
-        if (const auto target = assigned_gpr(function, copy.target)) {
-            instruction("move", "$at," + reg_name(*target));
-        } else {
-            load_vreg(function, copy.target, "at", copy.location);
-        }
+    const auto storage_name = [&](machine::Register value) -> std::optional<std::string_view> {
+        if (value.kind != machine::RegisterKind::Virtual) return std::nullopt;
+        const auto storage = machine::storage_register(function, value.id);
+        if (!storage) return std::nullopt;
+        return storage->value >= fpr_physical_base ? fpr_name(*storage) : gpr_name(*storage);
     };
-    const auto emit_copy = [&](const Copy& copy) {
-        if (copy.source_temporary) {
-            store_vreg(function, copy.target, "at", copy.location);
-            return;
-        }
-        if (const auto source = assigned_gpr(function, copy.source)) {
-            store_vreg(function, copy.target, *source, copy.location);
-            return;
-        }
-        if (const auto target = assigned_gpr(function, copy.target)) {
-            load_vreg(function, copy.source, *target, copy.location);
-            return;
-        }
-        copy_vreg(function, copy.target, copy.source, copy.location);
-    };
-
-    // Copies run in this order: the integer then the floating parallel
-    // copies, each a save of a cycle member into the scratch or a move.
-    struct Action {
-        Copy copy;
-        bool floating{};
-        bool save{};
-    };
-    std::vector<Action> actions;
-    const auto resolve = [&](std::vector<Copy>& pending, bool floating) {
+    const auto resolve = [&](std::vector<Copy>& pending, bool floating,
+                             std::vector<Action>& actions) {
         while (!pending.empty()) {
             std::optional<std::size_t> ready;
             for (std::size_t index = 0; index < pending.size(); ++index) {
@@ -29986,60 +29999,8 @@ void AssemblyEmitter::emit_phi_edge_copies(
             }
         }
     };
-    if (!mixed) resolve(copies, false);
+    if (!mixed) resolve(copies, false, actions);
 
-    const auto save_floating_target = [&](const Copy& copy) {
-        if (const auto target = assigned_fpr(function, copy.target)) {
-            instruction(copy.target.mode.bits == 32 ? "mov.s" : "mov.d",
-                        "$f2," + reg_name(*target));
-        } else {
-            load_fvreg(function, copy.target, "f2", copy.location);
-        }
-    };
-    const auto emit_floating_copy = [&](const Copy& copy) {
-        if (copy.source_temporary) {
-            store_fvreg(function, copy.target, "f2", copy.location);
-            return;
-        }
-        if (const auto source = assigned_fpr(function, copy.source)) {
-            store_fvreg(function, copy.target, *source, copy.location);
-            return;
-        }
-        if (const auto target = assigned_fpr(function, copy.target)) {
-            load_fvreg(function, copy.source, *target, copy.location);
-            return;
-        }
-        copy_vreg(function, copy.target, copy.source, copy.location);
-    };
-    const auto storage_name = [&](machine::Register value) -> std::optional<std::string_view> {
-        if (value.kind != machine::RegisterKind::Virtual) return std::nullopt;
-        const auto storage = machine::storage_register(function, value.id);
-        if (!storage) return std::nullopt;
-        return storage->value >= fpr_physical_base ? fpr_name(*storage) : gpr_name(*storage);
-    };
-    // The bits of the target's value from scratch `temporary`.
-    const auto put_bits = [&](const Copy& copy, std::string_view temporary) {
-        const bool from_fpr = fpr(temporary);
-        if (from_fpr == copy.floating) {
-            if (copy.floating) store_fvreg(function, copy.target, temporary, copy.location);
-            else store_vreg(function, copy.target, temporary, copy.location);
-            return;
-        }
-        const auto bits = copy.target.mode.bits > 32 ? 64U : 32U;
-        if (const auto storage = storage_name(copy.target)) {
-            if (fpr(*storage) == from_fpr) {
-                instruction(!from_fpr ? "move" : bits > 32 ? "mov.d" : "mov.s",
-                            reg_name(*storage) + "," + reg_name(temporary));
-            } else if (from_fpr) {
-                move_fpr_to_gpr(temporary, *storage, bits);
-            } else {
-                move_gpr_to_fpr(temporary, *storage, bits);
-            }
-        } else {
-            store_home_bits(temporary, bits,
-                            memory(vreg_offset(function, copy.target, copy.location)));
-        }
-    };
     if (mixed) {
         std::vector<Copy> pending = copies;
         pending.insert(pending.end(), floating_copies.begin(), floating_copies.end());
@@ -30070,44 +30031,13 @@ void AssemblyEmitter::emit_phi_edge_copies(
             actions.push_back({saved, saved.floating, true});
         }
     } else {
-        resolve(floating_copies, true);
+        resolve(floating_copies, true, actions);
     }
-    const auto run = [&](const Action& action) {
-        if (mixed) {
-            const auto& copy = action.copy;
-            if (action.save) {
-                if (const auto storage = storage_name(copy.target)) {
-                    instruction(copy.temporary == "at" ? "move"
-                                    : copy.source.mode.bits > 32 ? "mov.d" : "mov.s",
-                                reg_name(copy.temporary) + "," + reg_name(*storage));
-                } else if (copy.floating) {
-                    load_fvreg(function, copy.target, copy.temporary, copy.location);
-                } else {
-                    load_vreg(function, copy.target, copy.temporary, copy.location);
-                }
-            } else if (copy.source_temporary) {
-                put_bits(copy, copy.temporary);
-            } else if (copy.floating) {
-                emit_floating_copy(copy);
-            } else {
-                emit_copy(copy);
-            }
-            return;
-        }
-        if (action.floating) {
-            if (action.save) save_floating_target(action.copy);
-            else emit_floating_copy(action.copy);
-        } else if (action.save) {
-            save_target(action.copy);
-        } else {
-            emit_copy(action.copy);
-        }
-    };
     // A jump into a block of one operation of its own part runs that
     // operation in its delay slot and continues to the block's successor.
     std::optional<ForwardedOperation> forwarded;
-    if (options_.schedule_insns2 && jump_opcode == "b" &&
-        jump == block_label(function, successor) &&
+    if (options_.schedule_insns2 && transfer && transfer->kind == machine::InstructionKind::Branch &&
+        std::get<machine::BlockOperand>(transfer->operands.front()).target == successor &&
         framed_[predecessor.value] == framed_[successor.value] &&
         found->cold == find_block(function, predecessor)->cold) {
         forwarded = layout.block(successor).phi_forward;
@@ -30162,7 +30092,7 @@ void AssemblyEmitter::emit_phi_edge_copies(
             (register_units(subtarget_, function, copy.target) &
              register_units(subtarget_, function, first->uses)).any();
     };
-    const bool delay_last = !forwarded && !jump.empty() &&
+    const bool delay_last = !forwarded && transfer &&
         options_.schedule_insns2 && fallback_copies.empty() &&
         !actions.empty() && !actions.back().save &&
         (actions.back().floating
@@ -30170,29 +30100,148 @@ void AssemblyEmitter::emit_phi_edge_copies(
              : assigned_gpr(function, actions.back().copy.target).has_value()) &&
         (mixed ? mixed_slot_source(actions.back()) : slot_source(actions.back())) &&
         !reload_waits_at_target(actions.back());
-    for (std::size_t index = 0;
-         index + (delay_last ? 1U : 0U) < actions.size(); ++index) {
-        run(actions[index]);
-    }
-    const auto finish = [&] {
-        if (jump.empty()) return;
+    if (transfer) {
+        machine::Instruction slot;
+        slot.opcode = Opcode::Nop;
         if (forwarded) {
-            instruction("b", block_label(function, forwarded->target));
-            const auto& operation =
-                found->instructions[forwarded->instruction];
-            const auto location =
-                std::exchange(pending_location_, operation.location);
-            const auto site =
-                std::exchange(pending_site_, operation.inline_site);
-            emit_target(function, operation);
-            pending_location_ = location;
-            pending_site_ = site;
+            transfer->operands.front() = machine::BlockOperand{forwarded->target};
+            slot = found->instructions[forwarded->instruction];
+            program.forwarded = true;
+        } else if (delay_last) {
+            program.copy_slot = std::move(actions.back());
+            actions.pop_back();
+        }
+        if (!program.copy_slot)
+            transfer->delay_slot = std::make_shared<const machine::Instruction>(std::move(slot));
+        program.transfer = std::move(transfer);
+    }
+    // Uncolored doubles on 32-bit CPUs copy their memory images in parallel.
+    std::vector<Copy> pairs;
+    for (const auto& copy : fallback_copies) {
+        if (!aggregate_vreg(function, copy.target) && doubleword_transfer(copy.target))
+            pairs.push_back(copy);
+    }
+    resolve(pairs, false, program.paired_copies);
+    return program;
+}
+
+bool AssemblyEmitter::emit_phi_edge_copies(
+    const machine::Function& function, const FunctionPlan& layout,
+    machine::BlockId predecessor, machine::BlockId successor, bool emit_transfer) {
+    const auto found = layout.phi_edges.find(edge_key(predecessor, successor));
+    if (found == layout.phi_edges.end()) return false;
+    const auto& program = found->second;
+    using Copy = PhiCopy;
+    using Action = PhiAction;
+    const auto mixed = program.mixed;
+    const auto& fallback_copies = program.fallback_copies;
+    const auto save_target = [&](const Copy& copy) {
+        if (const auto target = assigned_gpr(function, copy.target)) {
+            instruction("move", "$at," + reg_name(*target));
+        } else {
+            load_vreg(function, copy.target, "at", copy.location);
+        }
+    };
+    const auto emit_copy = [&](const Copy& copy) {
+        if (copy.source_temporary) {
+            store_vreg(function, copy.target, "at", copy.location);
             return;
         }
-        instruction(jump_opcode, jump);
-        if (delay_last) run(actions.back());
-        else instruction("nop");
+        if (const auto source = assigned_gpr(function, copy.source)) {
+            store_vreg(function, copy.target, *source, copy.location);
+            return;
+        }
+        if (const auto target = assigned_gpr(function, copy.target)) {
+            load_vreg(function, copy.source, *target, copy.location);
+            return;
+        }
+        copy_vreg(function, copy.target, copy.source, copy.location);
     };
+
+    const auto save_floating_target = [&](const Copy& copy) {
+        if (const auto target = assigned_fpr(function, copy.target)) {
+            instruction(copy.target.mode.bits == 32 ? "mov.s" : "mov.d",
+                        "$f2," + reg_name(*target));
+        } else {
+            load_fvreg(function, copy.target, "f2", copy.location);
+        }
+    };
+    const auto emit_floating_copy = [&](const Copy& copy) {
+        if (copy.source_temporary) {
+            store_fvreg(function, copy.target, "f2", copy.location);
+            return;
+        }
+        if (const auto source = assigned_fpr(function, copy.source)) {
+            store_fvreg(function, copy.target, *source, copy.location);
+            return;
+        }
+        if (const auto target = assigned_fpr(function, copy.target)) {
+            load_fvreg(function, copy.source, *target, copy.location);
+            return;
+        }
+        copy_vreg(function, copy.target, copy.source, copy.location);
+    };
+    const auto storage_name = [&](machine::Register value) -> std::optional<std::string_view> {
+        if (value.kind != machine::RegisterKind::Virtual) return std::nullopt;
+        const auto storage = machine::storage_register(function, value.id);
+        if (!storage) return std::nullopt;
+        return storage->value >= fpr_physical_base ? fpr_name(*storage) : gpr_name(*storage);
+    };
+    // The bits of the target's value from scratch `temporary`.
+    const auto put_bits = [&](const Copy& copy, std::string_view temporary) {
+        const bool from_fpr = fpr(temporary);
+        if (from_fpr == copy.floating) {
+            if (copy.floating) store_fvreg(function, copy.target, temporary, copy.location);
+            else store_vreg(function, copy.target, temporary, copy.location);
+            return;
+        }
+        const auto bits = copy.target.mode.bits > 32 ? 64U : 32U;
+        if (const auto storage = storage_name(copy.target)) {
+            if (fpr(*storage) == from_fpr) {
+                instruction(!from_fpr ? "move" : bits > 32 ? "mov.d" : "mov.s",
+                            reg_name(*storage) + "," + reg_name(temporary));
+            } else if (from_fpr) {
+                move_fpr_to_gpr(temporary, *storage, bits);
+            } else {
+                move_gpr_to_fpr(temporary, *storage, bits);
+            }
+        } else {
+            store_home_bits(temporary, bits,
+                            memory(vreg_offset(function, copy.target, copy.location)));
+        }
+    };
+    const auto run = [&](const Action& action) {
+        if (mixed) {
+            const auto& copy = action.copy;
+            if (action.save) {
+                if (const auto storage = storage_name(copy.target)) {
+                    instruction(copy.temporary == "at" ? "move"
+                                    : copy.source.mode.bits > 32 ? "mov.d" : "mov.s",
+                                reg_name(copy.temporary) + "," + reg_name(*storage));
+                } else if (copy.floating) {
+                    load_fvreg(function, copy.target, copy.temporary, copy.location);
+                } else {
+                    load_vreg(function, copy.target, copy.temporary, copy.location);
+                }
+            } else if (copy.source_temporary) {
+                put_bits(copy, copy.temporary);
+            } else if (copy.floating) {
+                emit_floating_copy(copy);
+            } else {
+                emit_copy(copy);
+            }
+            return;
+        }
+        if (action.floating) {
+            if (action.save) save_floating_target(action.copy);
+            else emit_floating_copy(action.copy);
+        } else if (action.save) {
+            save_target(action.copy);
+        } else {
+            emit_copy(action.copy);
+        }
+    };
+    for (const auto& action : program.copies) run(action);
     for (const auto& copy : fallback_copies) {
         if (!aggregate_vreg(function, copy.target)) continue;
         const auto* temporary = named_slot(
@@ -30200,7 +30249,7 @@ void AssemblyEmitter::emit_phi_edge_copies(
         if (!temporary || !temporary->frame_offset) {
             diagnostics_.error(copy.location,
                                "MIPS aggregate PHI has no copy cell");
-            return;
+            return program.transfer.has_value();
         }
         copy_bytes(frame_base(), *temporary->frame_offset, frame_base(),
                    vreg_offset(function, copy.source, copy.location),
@@ -30208,7 +30257,6 @@ void AssemblyEmitter::emit_phi_edge_copies(
     }
     // Uncolored doubles on 32-bit CPUs copy their memory images in parallel;
     // a cycle member stays in t2/t3 until its destination is ready.
-    std::vector<Copy> pairs;
     for (const auto& copy : fallback_copies) {
         if (aggregate_vreg(function, copy.target)) {
             const auto* temporary = named_slot(
@@ -30217,34 +30265,42 @@ void AssemblyEmitter::emit_phi_edge_copies(
                        vreg_offset(function, copy.target, copy.location),
                        frame_base(), *temporary->frame_offset,
                        copy.target.mode.bits / 8U);
-        } else if (doubleword_transfer(copy.target)) {
-            pairs.push_back(copy);
+        } else if (!doubleword_transfer(copy.target)) {
+            copy_vreg(function, copy.target, copy.source, copy.location);
+        }
+    }
+    for (const auto& action : program.paired_copies) {
+        const auto& copy = action.copy;
+        if (action.save) {
+            load_vreg_pair(function, copy.target, scratch_register_names[2],
+                           scratch_register_names[3], copy.location);
+        } else if (copy.source_temporary) {
+            store_vreg_pair(function, copy.target, scratch_register_names[2],
+                            scratch_register_names[3], copy.location);
         } else {
             copy_vreg(function, copy.target, copy.source, copy.location);
         }
     }
-    if (!pairs.empty()) {
-        actions.clear();
-        resolve(pairs, false);
-        for (const auto& action : actions) {
-            const auto& copy = action.copy;
-            if (action.save) {
-                load_vreg_pair(function, copy.target, scratch_register_names[2],
-                               scratch_register_names[3], copy.location);
-            } else if (copy.source_temporary) {
-                store_vreg_pair(function, copy.target, scratch_register_names[2],
-                                scratch_register_names[3], copy.location);
-            } else {
-                copy_vreg(function, copy.target, copy.source, copy.location);
-            }
-        }
+    if (!program.transfer || !emit_transfer) {
+        if (program.copy_slot) run(*program.copy_slot);
+        return false;
     }
-    finish();
+    const auto& transfer = *program.transfer;
+    if (transfer.kind == machine::InstructionKind::Return) {
+        instruction("jr", reg_name(gpr_name({transfer.uses.front().id})));
+    } else {
+        const auto target = std::get<machine::BlockOperand>(transfer.operands.front()).target;
+        instruction("b", block_label(function, target));
+    }
+    if (program.copy_slot) run(*program.copy_slot);
+    else if (program.forwarded) emit_delay_slot(function, *transfer.delay_slot);
+    else emit_target(function, *transfer.delay_slot);
+    return true;
 }
 
 void AssemblyEmitter::emit_target(const machine::Function& function,
                                   const machine::Instruction& value,
-                                  const ConditionMaterialization* condition) {
+                                  const ConditionMaterialization* materialization) {
     if (value.frame_effect) {
         emit_frame_instruction(value);
         return;
@@ -30255,11 +30311,11 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
         return reg.kind == machine::RegisterKind::Physical ? machine::PhysicalRegisterId{reg.id}
                                                            : *machine::storage_register(function, reg.id);
     };
-    if (condition) {
-        emit_target(function, condition->compare);
+    if (materialization) {
+        emit_target(function, materialization->compare);
         const auto target = value.defs.front();
         const auto result = output_gpr(function, target, scratch_register_names[0]);
-        condition_value(function, result, opcode != Opcode::FcmpNe, *condition);
+        condition_value(function, result, opcode != Opcode::FcmpNe, *materialization);
         commit_gpr(function, target, result, value.location);
         return;
     }
@@ -31633,8 +31689,7 @@ void AssemblyEmitter::emit_terminator(
     const machine::Instruction& value,
     machine::BlockId predecessor,
     ExitSlot slot,
-    std::string_view resume_after_compare,
-    std::span<const machine::Instruction> epilogue) {
+    std::string_view resume_after_compare) {
     const auto& planned_block = layout.block(predecessor);
     const auto* delay = slot.occupant;
     const bool fixed_delay = slot.fixed;
@@ -31644,6 +31699,8 @@ void AssemblyEmitter::emit_terminator(
         else instruction("nop");
     };
     if (value.kind == machine::InstructionKind::Return) {
+        const FrameExit empty;
+        const auto& epilogue = planned_block.epilogue ? *planned_block.epilogue : empty;
         if (value.delay_slot && value.delay_slot->frame_effect) {
             place_return(function, value, true);
             for (const auto& restore : epilogue) emit_frame_instruction(restore);
@@ -31654,13 +31711,12 @@ void AssemblyEmitter::emit_terminator(
         if (duplicate_epilogue(function, predecessor)) {
             place_return(function, value, true);
             const auto* release = emit_block_epilogue(epilogue);
-            instruction("jr", "$ra");
+            instruction("jr", reg_name(gpr_name({epilogue.transfer.uses.front().id})));
             if (release) emit_frame_instruction(*release, false);
             else instruction("nop");
             return;
         }
-        const bool fallthrough_epilogue = frame_size_ != 0 && frame_active_ &&
-            last_in_layout(function, predecessor);
+        const bool fallthrough_epilogue = planned_block.falls_into_epilogue;
         epilogue_reached_ = epilogue_reached_ || fallthrough_epilogue;
         place_return(function, value, fallthrough_epilogue, delay);
         return;
@@ -31684,8 +31740,7 @@ void AssemblyEmitter::emit_terminator(
                 else emit_result_move(*placement, returned->uses.front());
             } else if (edge_has_phi_copies(function, predecessor,
                                            successor)) {
-                emit_phi_edge_copies(function, layout, predecessor, successor,
-                                     "$ra", "jr");
+                emit_phi_edge_copies(function, layout, predecessor, successor, true);
             } else {
                 instruction("jr", "$ra");
                 if (delay) emit_delay_slot(function, *delay);
@@ -31693,13 +31748,7 @@ void AssemblyEmitter::emit_terminator(
             }
             return;
         }
-        if (!delay && layout_successor(function, predecessor) != successor &&
-            edge_has_phi_copies(function, predecessor, successor)) {
-            emit_phi_edge_copies(function, layout, predecessor, successor,
-                                 block_label(function, successor));
-            return;
-        }
-        emit_phi_edge_copies(function, layout, predecessor, successor);
+        if (emit_phi_edge_copies(function, layout, predecessor, successor, true)) return;
         if (layout_successor(function, predecessor) != successor) {
             if (delay) {
                 instruction("b", block_label(function, successor));
@@ -31723,12 +31772,6 @@ void AssemblyEmitter::emit_terminator(
         const bool no_copies = edge_has_phi_copies(
             function, predecessor, no);
         const auto next = layout_successor(function, predecessor);
-        // An edge's copy stub that empty blocks lead into its target
-        // falls through instead of jumping over them.
-        const auto stub_jump = [&](machine::BlockId target) {
-            return falls_through_to(function, layout, predecessor, target)
-                ? std::string{} : block_label(function, target);
-        };
         // An ordinary transfer may use its PHI fallback after a HI/LO
         // writer has been moved out of the slot.
         const auto* phi_slot = planned_block.branch_slot == BranchSlot::Phi
@@ -31926,7 +31969,7 @@ void AssemblyEmitter::emit_terminator(
                         "malformed fused MIPS comparison branch");
                     return;
                 }
-                emit_phi_edge_copies(function, layout, predecessor, no);
+                emit_phi_edge_copies(function, layout, predecessor, no, true);
                 return;
             }
             if (next == yes && !no_copies) {
@@ -31937,7 +31980,7 @@ void AssemblyEmitter::emit_terminator(
                         "malformed fused MIPS comparison branch");
                     return;
                 }
-                emit_phi_edge_copies(function, layout, predecessor, yes);
+                emit_phi_edge_copies(function, layout, predecessor, yes, true);
                 return;
             }
             if (!yes_copies) {
@@ -31948,8 +31991,7 @@ void AssemblyEmitter::emit_terminator(
                         "malformed fused MIPS comparison branch");
                     return;
                 }
-                emit_phi_edge_copies(function, layout, predecessor, no,
-                                     stub_jump(no));
+                emit_phi_edge_copies(function, layout, predecessor, no, true);
                 return;
             }
             if (!no_copies) {
@@ -31960,8 +32002,7 @@ void AssemblyEmitter::emit_terminator(
                         "malformed fused MIPS comparison branch");
                     return;
                 }
-                emit_phi_edge_copies(function, layout, predecessor, yes,
-                                     stub_jump(yes));
+                emit_phi_edge_copies(function, layout, predecessor, yes, true);
                 return;
             }
             const auto yes_edge = local_label(function);
@@ -31971,11 +32012,9 @@ void AssemblyEmitter::emit_terminator(
                     "malformed fused MIPS comparison branch");
                 return;
             }
-            emit_phi_edge_copies(function, layout, predecessor, no,
-                                 branch_label(no));
+            emit_phi_edge_copies(function, layout, predecessor, no, true);
             code_label(yes_edge);
-            emit_phi_edge_copies(function, layout, predecessor, yes,
-                                 stub_jump(yes));
+            emit_phi_edge_copies(function, layout, predecessor, yes, true);
             return;
         }
         if (!yes_copies && !no_copies && taken_delay &&
@@ -32055,7 +32094,7 @@ void AssemblyEmitter::emit_terminator(
                                        branch_label(yes));
                 emit_delay();
             }
-            emit_phi_edge_copies(function, layout, predecessor, no);
+            emit_phi_edge_copies(function, layout, predecessor, no, true);
             return;
         }
         if (next == yes && !no_copies) {
@@ -32070,7 +32109,7 @@ void AssemblyEmitter::emit_terminator(
                                        branch_label(no));
                 emit_delay();
             }
-            emit_phi_edge_copies(function, layout, predecessor, yes);
+            emit_phi_edge_copies(function, layout, predecessor, yes, true);
             return;
         }
         if (!yes_copies) {
@@ -32085,8 +32124,7 @@ void AssemblyEmitter::emit_terminator(
                                        branch_label(yes));
                 emit_delay();
             }
-            emit_phi_edge_copies(function, layout, predecessor, no,
-                                 stub_jump(no));
+            emit_phi_edge_copies(function, layout, predecessor, no, true);
             return;
         }
         if (!no_copies) {
@@ -32101,8 +32139,7 @@ void AssemblyEmitter::emit_terminator(
                                       branch_label(no));
                 emit_delay();
             }
-            emit_phi_edge_copies(function, layout, predecessor, yes,
-                                 stub_jump(yes));
+            emit_phi_edge_copies(function, layout, predecessor, yes, true);
             return;
         }
         const auto yes_edge = local_label(function);
@@ -32110,10 +32147,9 @@ void AssemblyEmitter::emit_terminator(
             function, condition, scratch_register_names[0], value.location);
         instruction("bne", reg_name(condition_gpr) + ",$zero," + yes_edge);
         emit_delay();
-        emit_phi_edge_copies(function, layout, predecessor, no,
-                             branch_label(no));
+        emit_phi_edge_copies(function, layout, predecessor, no, true);
         code_label(yes_edge);
-        emit_phi_edge_copies(function, layout, predecessor, yes, stub_jump(yes));
+        emit_phi_edge_copies(function, layout, predecessor, yes, true);
         return;
     }
     if (value.kind == machine::InstructionKind::IndirectBranch) {
@@ -32648,26 +32684,106 @@ void AssemblyEmitter::schedule_bound_transfers(machine::Function& function,
     scheduler_->schedule_bound_transfers(function, plan);
 }
 
+AssemblyEmitter::FrameExit AssemblyEmitter::select_frame_exit(
+    std::span<const machine::Instruction> epilogue, const machine::Instruction& value) const {
+    FrameExit result;
+    auto& transfer = result.transfer;
+    transfer.kind = machine::InstructionKind::Return;
+    transfer.location = value.location;
+    transfer.inline_site = value.inline_site;
+    transfer.uses = {machine::Register::physical_register(
+        {31}, hir_.address_bits > 32 ? machine::i64 : machine::i32)};
+    result.restores = epilogue;
+    if (value.delay_slot && value.delay_slot->frame_effect) {
+        transfer.delay_slot = value.delay_slot;
+    } else if (!epilogue.empty() && epilogue.back().opcode == Opcode::FrameAdjust) {
+        result.restores = epilogue.first(epilogue.size() - 1);
+        transfer.delay_slot = std::make_shared<const machine::Instruction>(epilogue.back());
+    } else {
+        machine::Instruction nop;
+        nop.opcode = Opcode::Nop;
+        transfer.delay_slot = std::make_shared<const machine::Instruction>(std::move(nop));
+    }
+    return result;
+}
+
+void AssemblyEmitter::emit_frame_exit(const machine::Function& function, const FrameExit& epilogue) {
+    for (const auto& restore : epilogue.restores) emit_frame_instruction(restore);
+    instruction("jr", reg_name(gpr_name({epilogue.transfer.uses.front().id})));
+    const auto& slot = *epilogue.transfer.delay_slot;
+    if (slot.frame_effect) emit_frame_instruction(slot, false);
+    else emit_target(function, slot);
+}
+
 void AssemblyEmitter::select_transfer_templates(const machine::Function& function,
                                                FunctionPlan& layout) {
     using Kind = machine::InstructionKind;
     const bool materialize_with_branch = !release6(subtarget_) &&
         conditional_select_instructions(subtarget_, {32, true, true}).empty();
+    const auto active = frame_active_;
     for (const auto id : layout.emitted_blocks) {
+        frame_active_ = framed_[id.value];
         const auto& block = function.blocks[id.value];
         if (block.instructions.empty()) continue;
         auto& plan = layout.blocks[id.value];
         const auto& exit = block.instructions.back();
         const auto next = layout_successor(function, id);
+        const auto select_phi = [&](machine::BlockId target,
+                                    std::optional<machine::BlockId> destination, bool returns = false) {
+            std::optional<machine::Instruction> transfer;
+            if (destination || returns) {
+                auto& jump = transfer.emplace();
+                jump.kind = returns ? Kind::Return : Kind::Branch;
+                if (destination) jump.operands.push_back(machine::BlockOperand{*destination});
+                if (returns) jump.uses = {machine::Register::physical_register({31}, machine::i32)};
+                jump.location = exit.location;
+                jump.inline_site = exit.inline_site;
+            }
+            layout.phi_edges.emplace(edge_key(id, target),
+                select_phi_edge_program(function, layout, id, target, std::move(transfer)));
+        };
         std::optional<machine::BlockId> jump;
         if (exit.kind == Kind::Branch) {
             const auto target = std::get<machine::BlockOperand>(exit.operands.front()).target;
-            if (next != target && !edge_has_phi_copies(function, id, target)) jump = target;
+            const bool copies = edge_has_phi_copies(function, id, target);
+            if (next != target && !copies) jump = target;
+            if (copies) {
+                const auto* slot = plan.branch_slot == BranchSlot::Ordinary ? exit.delay_slot.get() : nullptr;
+                const bool filled = slot && slot->opcode != Opcode::Nop;
+                const auto* returned = inlined_return(function, id, target, filled);
+                select_phi(target, !returned && next != target && !slot
+                    ? std::optional{target} : std::nullopt, returned != nullptr);
+            }
         } else if (exit.kind == Kind::ConditionalBranch) {
             const auto yes = std::get<machine::BlockOperand>(exit.operands[1]).target;
             const auto no = std::get<machine::BlockOperand>(exit.operands[2]).target;
-            if (next != yes && next != no && !edge_has_phi_copies(function, id, yes) &&
-                !edge_has_phi_copies(function, id, no)) jump = no;
+            const bool yes_copies = edge_has_phi_copies(function, id, yes);
+            const bool no_copies = edge_has_phi_copies(function, id, no);
+            if (next != yes && next != no && !yes_copies && !no_copies) jump = no;
+            if (yes_copies) {
+                const bool falls_through = (!no_copies && next == yes) ||
+                    falls_through_to(function, layout, id, yes);
+                select_phi(yes, falls_through ? std::nullopt : std::optional{yes});
+            }
+            if (no_copies && no != yes) {
+                auto destination = no;
+                if (yes_copies) {
+                    for (std::size_t n = 0; n < function.blocks.size(); ++n) {
+                        const auto following = falls_into_successor(function, layout, destination);
+                        if (!following) break;
+                        destination = *following;
+                    }
+                }
+                select_phi(no, yes_copies || (next != no && !falls_through_to(function, layout, id, no))
+                    ? std::optional{destination} : std::nullopt);
+            }
+        } else if (exit.kind == Kind::Return) {
+            plan.inline_epilogue = (exit.delay_slot && exit.delay_slot->frame_effect) ||
+                duplicate_epilogue(function, id);
+            plan.falls_into_epilogue = frame_size_ != 0 && framed_[id.value] &&
+                last_in_layout(function, id);
+            if (plan.inline_epilogue || (function.frame.program && !direct_return()))
+                plan.epilogue = select_frame_exit(block_epilogue(block), exit);
         }
         if (jump) {
             EdgeJump edge;
@@ -32734,6 +32850,7 @@ void AssemblyEmitter::select_transfer_templates(const machine::Function& functio
             plan.conditions.emplace(index, std::move(materialization));
         }
     }
+    frame_active_ = active;
 }
 
 bool AssemblyEmitter::may_end_short_loop(const machine::Function& function) const {
@@ -33032,7 +33149,8 @@ void AssemblyEmitter::lower_function_code(const machine::Function& function,
     }
     // Each part ends with its own copy of the shared epilogue, if its
     // returns reach one.
-    std::span<const machine::Instruction> shared_epilogue;
+    const auto empty_epilogue = select_frame_exit({}, {});
+    const FrameExit* shared_epilogue = &empty_epilogue;
     const auto emit_shared_epilogue = [&] {
         frame_active_ = true;
         // The epilogue keeps what the return leaves in registers it does
@@ -33051,10 +33169,7 @@ void AssemblyEmitter::lower_function_code(const machine::Function& function,
         pending_site_ = epilogue_site_;
         if (function.frame.program) {
             if (cfi) frame_cfi().transition(output_, cfi_state_, cfi_body_);
-            const auto* delay = emit_block_epilogue(shared_epilogue);
-            instruction("jr", "$ra");
-            if (delay) emit_frame_instruction(*delay, false);
-            else instruction("nop");
+            emit_frame_exit(function, *shared_epilogue);
         } else {
             emit_late_frame_restores(function);
             instruction("jr", "$ra");
@@ -33176,10 +33291,8 @@ void AssemblyEmitter::lower_function_code(const machine::Function& function,
                 !direct_return()) {
                 epilogue_location_ = value.location;
                 epilogue_site_ = value.inline_site;
-                if (!(value.delay_slot && value.delay_slot->frame_effect) &&
-                    !duplicate_epilogue(function, found->id)) {
-                    shared_epilogue = epilogue;
-                }
+                if (planned.epilogue && !planned.inline_epilogue)
+                    shared_epilogue = &*planned.epilogue;
             }
             if (value.kind == machine::InstructionKind::Target) {
                 // A forwarded edge resumes at another block's label.
@@ -33261,7 +33374,7 @@ void AssemblyEmitter::lower_function_code(const machine::Function& function,
                         ? resume_label(function, *resume) : std::string{};
                 const auto slot = plan_exit_slot(function, planned, transfer);
                 emit_terminator(function, layout, transfer, found->id, slot,
-                                resume_after_compare, epilogue);
+                                resume_after_compare);
             }
         }
         std::erase_if(deferred_locations_, [&](const DeferredLocations& deferred) {
