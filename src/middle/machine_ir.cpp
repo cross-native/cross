@@ -753,6 +753,19 @@ bool verify(const Function& function, Diagnostics& diagnostics) {
             ok = fail(diagnostics, block.location,
                       "machine block with successors must end in an explicit terminator");
         }
+        for (const auto& program : block.edge_programs) {
+            if (block.successors.empty() ||
+                (program.target && !contains(block.successors, *program.target))) {
+                ok = fail(diagnostics, block.location, "machine edge program has no CFG edge");
+            }
+            for (const auto& instruction : program.instructions) {
+                if (is_terminator(instruction.kind) || instruction.kind == InstructionKind::Call) {
+                    ok = fail(diagnostics, instruction.location, "machine edge program transfers control");
+                }
+                ok = verify_instruction(instruction, function, blocks_by_id, defined_virtuals,
+                                        diagnostics) && ok;
+            }
+        }
         for (BlockId successor : block.successors) {
             if (!blocks_by_id.contains(successor.value)) {
                 ok = fail(diagnostics, block.location, "machine block has an unknown successor");

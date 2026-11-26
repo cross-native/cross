@@ -507,6 +507,13 @@ private:
         if (!value.reachable) out_ << " unreachable";
         out_ << '\n';
         for (const auto& item : value.instructions) instruction(item, "  ");
+        for (const auto& program : value.edge_programs) {
+            out_ << "  edge ";
+            if (program.target) out_ << block_name(*program.target);
+            else out_ << "before-branch";
+            out_ << '\n';
+            for (const auto& item : program.instructions) instruction(item, "    ");
+        }
     }
 
     std::ostream& out_;

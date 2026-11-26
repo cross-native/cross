@@ -1,0 +1,62 @@
+# Copyright (C) 2026 Cross contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+import argparse
+from pathlib import Path
+import re
+import subprocess
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--cc", required=True)
+parser.add_argument("--host", required=True)
+parser.add_argument("--abi", choices=("sysv_abi", "ms_abi"), required=True)
+parser.add_argument("--output", type=Path, required=True)
+args = parser.parse_args()
+fixture = Path(__file__).resolve().parent
+args.output.mkdir(parents=True, exist_ok=True)
+flags = ["-target", "x86_64-unknown-linux-gnu", f"-mabi={args.abi}",
+         "-O2", "-g", "-fno-eval-calls"]
+
+
+def run(*command):
+    result = subprocess.run(command, capture_output=True, text=True)
+    if result.returncode:
+        raise AssertionError(f"{command}\n{result.stdout}{result.stderr}")
+    return result.stderr
+
+
+def pressure(name, *extra):
+    obj = args.output / (name + ".o")
+    exe = args.output / name
+    code = run(args.cc, *flags, *extra, "--print-machine-after=final",
+               "-c", fixture / "scalar_spills.x", "-o", obj)
+    run(args.host, "-std=c++20", "-O2", f"-DTEST_MS_ABI={int(args.abi == 'ms_abi')}",
+        fixture / "scalar_spills.cpp", obj, "-o", exe)
+    run(exe)
+    return code
+
+
+allocated = pressure("allocated")
+before, after = re.split(r"\n[^\n]*\bcall\b[^\n]*scalar_spill_clobber[^\n]*\n", allocated)
+saves = re.findall(r"x86\.spill\.save (slot\d+:i64), (\$\w+:i64) store", before)
+if (not any(reg.startswith("$xmm") for _, reg in saves) or
+        not any(not reg.startswith("$xmm") for _, reg in saves)):
+    raise AssertionError(f"Expected caller saves in both banks\n{allocated}")
+for slot, reg in saves:
+    if f"{reg} = x86.spill.restore {slot} load" not in after:
+        raise AssertionError(f"Missing restore of {reg} from {slot}\n{allocated}")
+
+if not (re.search(r"edge bb\d+\n(?:    [^\n]+\n)*    \$xmm2:i64 = x86\.phi\.move \$xmm\d+", allocated) and
+        re.search(r"x86\.phi\.(?:exchange|bits) \$r", allocated)):
+    raise AssertionError(f"Expected GPR and SSE cycles in edge programs\n{allocated}")
+
+spilled = pressure("spilled", "-fno-register-allocation")
+if not re.search(r"\$rax:i64 = x86\.spill\.restore slot\d+:i64[^\n]*\n"
+                 r"  \$rcx:i64 = x86\.spill\.restore slot\d+:i64[^\n]*\n"
+                 r"  \$r10:i64 = x86\.spill\.restore slot\d+:i64[^\n]*\n"
+                 r"  x86\.scalar\.indexed\.store \$rax:i64, \$rcx:i64, \$r10:i64",
+                 spilled):
+    raise AssertionError(f"Expected explicit base, index and data reloads\n{spilled}")
+if not re.search(r"\$rax:i64 = x86\.spill\.restore slot\d+:i64[^\n]*\n"
+                 r"  indirect-branch \$rax:i64", spilled):
+    raise AssertionError(f"Expected an explicit computed-goto target reload\n{spilled}")

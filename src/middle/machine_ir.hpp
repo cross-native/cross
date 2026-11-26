@@ -477,6 +477,12 @@ struct FrameInfo {
     bool finalized{};
 };
 
+struct EdgeProgram {
+    // An absent target runs the copies before the branch condition.
+    std::optional<BlockId> target;
+    std::vector<Instruction> instructions;
+};
+
 struct Block {
     BlockId id;
     SourceLocation location;
@@ -493,6 +499,7 @@ struct Block {
     // layout lists every cold block after every hot one.
     bool cold{};
     bool reachable{};
+    std::vector<EdgeProgram> edge_programs;
 };
 
 // A variable of the function's MIR debug table and the register or constant
@@ -581,6 +588,8 @@ void for_each_instruction(const Function& function, Visitor&& visitor) {
             visitor(instruction);
             if (instruction.delay_slot) visitor(*instruction.delay_slot);
         }
+        for (const auto& program : block.edge_programs)
+            for (const auto& instruction : program.instructions) visitor(instruction);
     }
     if (function.frame.program) {
         for (const auto& instruction : function.frame.program->prologue) visitor(instruction);

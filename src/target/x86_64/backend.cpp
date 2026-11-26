@@ -250,6 +250,54 @@ public:
                         const auto output = color(instruction.defs[tie.definition]);
                         if (!output || output != color(instruction.uses[tie.use])) bad_operands();
                     }
+                    if (opcode == Opcode::SpillSave || opcode == Opcode::SpillRestore) {
+                        const bool reload = opcode == Opcode::SpillRestore;
+                        const auto& registers = reload ? instruction.defs : instruction.uses;
+                        if (registers.size() != 1 || instruction.operands.size() != (reload ? 1U : 2U)) {
+                            bad_operands();
+                            return;
+                        }
+                        const auto* slot = std::get_if<machine::StackSlotOperand>(&instruction.operands.front());
+                        const auto reg = registers.front();
+                        if (!slot || slot->mode != reg.mode || !color(reg) ||
+                            !function.stack_slots[slot->slot.value].spill_for ||
+                            instruction.may_load != reload || instruction.may_store == reload)
+                            bad_operands();
+                    }
+                    if (opcode == Opcode::ScalarPointerLoad || opcode == Opcode::ScalarPointerStore ||
+                        opcode == Opcode::ScalarIndexedLoad || opcode == Opcode::ScalarIndexedStore) {
+                        const bool load = opcode == Opcode::ScalarPointerLoad ||
+                                          opcode == Opcode::ScalarIndexedLoad;
+                        const bool indexed = opcode == Opcode::ScalarIndexedLoad ||
+                                             opcode == Opcode::ScalarIndexedStore;
+                        if (instruction.defs.size() != (load ? 1U : 0U) ||
+                            instruction.uses.size() != 1U + indexed + !load ||
+                            std::ranges::any_of(instruction.uses, [&](Register reg) { return !color(reg); }) ||
+                            (load && !color(instruction.defs.front())) ||
+                            !instruction.clobbers.empty() || instruction.may_load != load ||
+                            instruction.may_store == load) bad_operands();
+                    }
+                    if (opcode == Opcode::PhiMove || opcode == Opcode::PhiBits ||
+                        opcode == Opcode::PhiExchange || opcode == Opcode::PhiLiteral) {
+                        const auto fixed = [](const machine::Operand& operand) {
+                            const auto* reg = std::get_if<machine::RegisterOperand>(&operand);
+                            return reg && reg->value.kind == RegisterKind::Physical;
+                        };
+                        if (instruction.operands.size() != 2) {
+                            bad_operands();
+                            return;
+                        }
+                        const auto& from = instruction.operands[0];
+                        const auto& to = instruction.operands[1];
+                        const bool from_home = std::holds_alternative<machine::StackSlotOperand>(from);
+                        const bool to_home = std::holds_alternative<machine::StackSlotOperand>(to);
+                        if ((!fixed(from) && !from_home &&
+                             !(opcode == Opcode::PhiLiteral &&
+                               std::holds_alternative<machine::ImmediateOperand>(from))) ||
+                            (!fixed(to) && !to_home) || (from_home && to_home) ||
+                            instruction.may_load != from_home || instruction.may_store != to_home)
+                            bad_operands();
+                    }
                     const bool divide = opcode == Opcode::Divide || opcode == Opcode::DivideSigned;
                     const bool multiply = opcode == Opcode::Product || opcode == Opcode::ProductSigned;
                     const bool sign = opcode == Opcode::DividendSign;
