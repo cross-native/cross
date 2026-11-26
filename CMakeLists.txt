@@ -13440,6 +13440,21 @@ if(BUILD_TESTING)
                 LABELS "check.runtime;arch.x86_64;backend.native;feature.abi;feature.model;opt.${boundary_level}")
         endforeach()
         foreach(operand_abi sysv_abi ms_abi)
+            foreach(cmov_level O2 O3)
+                set(cmov_test cross_x86_64_cmov_add_${operand_abi}_${cmov_level})
+                add_test(NAME ${cmov_test}
+                    COMMAND "${CMAKE_COMMAND}"
+                        -DCC=$<TARGET_FILE:cross_cc>
+                        -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                        -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/machine/cmov_add.x
+                        -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                        -DENTRY=cmov_add_entry -DEXPECTED=0
+                        "-DCC_FLAGS=-${cmov_level};-fno-eval-calls;-DTEST_ABI=\"${operand_abi}\""
+                        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${cmov_test}
+                        -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+                set_tests_properties(${cmov_test} PROPERTIES
+                    LABELS "check.runtime;arch.x86_64;backend.native;feature.optimization;abi.${operand_abi};opt.${cmov_level}")
+            endforeach()
             add_test(NAME cross_x86_64_fixed_operands_${operand_abi}
                 COMMAND "${Python3_EXECUTABLE}"
                         "${CMAKE_SOURCE_DIR}/test/backend/machine/fixed_operands.py"

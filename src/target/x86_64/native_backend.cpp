@@ -18036,10 +18036,31 @@ private:
                 }
             }
         }
+        // Selection can read a value by its physical register without
+        // retaining its SSA name. Check register liveness as well as SSA uses.
+        const auto storage = [&](machine::Register reg) -> std::optional<std::size_t> {
+            if (reg.kind == machine::RegisterKind::Physical) return reg.id;
+            if (const auto assigned = machine::storage_register(function, reg.id))
+                return assigned->value;
+            return std::nullopt;
+        };
+        const auto live = native::compute_liveness(
+            function, flags_storage.value + 1, storage, phi_instruction);
         for (const auto& block : function.blocks) {
+            std::vector<bool> input_live_after(block.instructions.size());
+            native::walk_liveness(block, live.blocks[live.index(block.id)],
+                storage, phi_instruction, [&](std::size_t index, const auto&, const auto& after) {
+                    const auto& inst = block.instructions[index];
+                    if (inst.opcode == Opcode::AddImm && inst.uses.size() == 1) {
+                        const auto input = storage(inst.uses.front());
+                        input_live_after[index] = input && after.contains(*input);
+                    }
+                });
+
             std::unordered_map<std::uint32_t,
                                const machine::Instruction*> definitions;
-            for (const auto& second : block.instructions) {
+            for (std::size_t index = 0; index < block.instructions.size(); ++index) {
+                const auto& second = block.instructions[index];
                 const machine::Instruction* first{};
                 if (second.opcode == Opcode::AddImm &&
                     second.uses.size() == 1 &&
@@ -18077,6 +18098,8 @@ private:
                 const auto bits = intermediate.mode.bits;
                 const auto* immediate = std::get_if<
                     machine::ImmediateOperand>(&second.operands[1]);
+                const bool same_color = same_physical_assignment(
+                    function, intermediate, second.defs.front());
                 if ((bits != 32 && bits != 64) ||
                     intermediate.kind != machine::RegisterKind::Virtual ||
                     intermediate.id >= uses.size() ||
@@ -18087,9 +18110,8 @@ private:
                      !assigned_integer_register(function, first->uses[1])) ||
                     !assigned_integer_register(function,
                                                second.defs.front()) ||
-                    (!same_physical_assignment(
-                         function, intermediate, second.defs.front()) &&
-                     first + 1 != &second)) {
+                    (!same_color && (first + 1 != &second ||
+                        input_live_after[index]))) {
                     for (const auto definition : second.defs) {
                         if (definition.kind ==
                             machine::RegisterKind::Virtual) {
@@ -18128,6 +18150,19 @@ private:
                         }
                         continue;
                     }
+                }
+                // With a shared color, the fused instruction writes the
+                // final value early. Keep intervening readers and writers
+                // from observing a different register value.
+                const auto unit = storage(intermediate);
+                const auto touches = [&](machine::Register reg) { return storage(reg) == unit; };
+                if (same_color && std::any_of(first + 1, &second, [&](const auto& inst) {
+                        return std::ranges::any_of(inst.uses, touches) ||
+                               std::ranges::any_of(inst.defs, touches) ||
+                               std::ranges::any_of(inst.clobbers, touches);
+                    })) {
+                    definitions[second.defs.front().id] = &second;
+                    continue;
                 }
                 fused_integer_adds_.emplace(first, &second);
                 fused_integer_add_outputs_.insert(&second);
