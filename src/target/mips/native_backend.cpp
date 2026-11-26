@@ -708,24 +708,65 @@ bool trap_only(const machine::Instruction& value) {
     }
 }
 
-// Whether the condition of the compare of fused floating branch `branch`
-// reaches the branch late: without compare interlocks the branch must not
-// follow the compare, and with them it waits for a compare whose latency
-// exceeds a cycle.
-bool condition_reaches_branch_late(const Subtarget& subtarget,
-                                   const machine::Instruction& branch) {
-    if (!subtarget.has_feature(Feature::FpuCompareInterlocks)) return true;
+bool floating_predicate(Opcode opcode) {
+    return opcode == Opcode::Fiszero ||
+        (opcode >= Opcode::FcmpEq && opcode <= Opcode::FcmpGe);
+}
+
+constexpr machine::PhysicalRegisterId fcc0{64};
+
+unsigned condition_latency(const Subtarget& subtarget,
+                           const machine::Instruction& compare) {
     using I = Instruction;
-    const bool single = branch.uses[0].mode.bits <= 32;
-    auto compare = single ? I::CEqS : I::CEqD;
-    switch (decode_opcode(branch.condition_predicate)) {
+    const bool single = compare.uses.front().mode.bits <= 32;
+    const bool r6 = release6(subtarget);
+    auto opcode = r6 ? (single ? I::CmpEqS : I::CmpEqD)
+                     : (single ? I::CEqS : I::CEqD);
+    switch (decode_opcode(compare.condition_predicate)) {
     case Opcode::FcmpLt:
-    case Opcode::FcmpGt: compare = single ? I::CLtS : I::CLtD; break;
+    case Opcode::FcmpGt:
+        opcode = r6 ? (single ? I::CmpSltS : I::CmpSltD)
+                    : (single ? I::CLtS : I::CLtD);
+        break;
     case Opcode::FcmpLe:
-    case Opcode::FcmpGe: compare = single ? I::CLeS : I::CLeD; break;
+    case Opcode::FcmpGe:
+        opcode = r6 ? (single ? I::CmpSleS : I::CmpSleD)
+                    : (single ? I::CLeS : I::CLeD);
+        break;
     default: break;
     }
-    return subtarget.latency(compare) > 1;
+    const auto minimum = r6 || subtarget.has_feature(Feature::FpuCompareInterlocks) ? 1U : 2U;
+    return std::max(minimum, subtarget.latency(opcode));
+}
+
+// Split after allocation so this keeps the branch's existing input
+// assignments and Release 6's reserved condition register.
+machine::Instruction select_float_condition(const Subtarget& subtarget,
+                                            const machine::Instruction& branch) {
+    machine::Instruction compare;
+    compare.opcode = Opcode::FloatCondition;
+    compare.condition_predicate = branch.condition_predicate;
+    compare.location = branch.location;
+    compare.inline_site = branch.inline_site;
+    compare.may_trap = branch.may_trap;
+    compare.has_side_effects = branch.has_side_effects;
+    compare.uses = branch.uses;
+    const auto condition = release6(subtarget)
+        ? release6_condition_register(subtarget) : fcc0;
+    compare.defs.push_back(machine::Register::physical_register(
+        condition, release6(subtarget) ? compare.uses.front().mode : machine::i1));
+    for (const auto use : compare.uses) compare.operands.push_back(machine::RegisterOperand{use});
+    return compare;
+}
+
+machine::Instruction read_float_condition(machine::Instruction branch,
+                                          const machine::Instruction& compare) {
+    branch.condition_predicate = decode_opcode(compare.condition_predicate) == Opcode::FcmpNe
+        ? Opcode::BranchFloatFalse : Opcode::BranchFloatTrue;
+    branch.uses = compare.defs;
+    branch.operands.resize(3);
+    branch.operands.front() = machine::RegisterOperand{branch.uses.front()};
+    return branch;
 }
 
 // A copy into the register that holds its source, or the definition of a
@@ -773,7 +814,8 @@ void allocated_register_units(const Subtarget& subtarget, const machine::Functio
     }
     if (value.id == 0) return;
     visit(value.id);
-    if (!home && value.id >= fpr_physical_base && (value.id & 1U) == 0 &&
+    if (!home && value.id >= fpr_physical_base && value.id < fcc0.value &&
+        (value.id & 1U) == 0 &&
         occupies_fpr_pair(subtarget, value.mode.bits)) visit(value.id + 1);
 }
 
@@ -880,7 +922,7 @@ unsigned load_gap(const Subtarget& subtarget, const machine::Instruction& load,
                                  ? 1U : 2U) - 1U;
 }
 
-using PhysicalSet = std::bitset<64>;
+using PhysicalSet = std::bitset<fcc0.value + 1>;
 
 PhysicalSet register_units(const Subtarget& subtarget, const machine::Function& function,
                            machine::Register value) {
@@ -1009,7 +1051,9 @@ public:
             if (value->kind != machine::InstructionKind::Call)
                 for (const auto reg : value->clobbers) write(reg, cycle_);
         }
-        const auto gap = load_gap(subtarget_, *value, &function_);
+        const auto gap = value->opcode == Opcode::FloatCondition
+            ? condition_latency(subtarget_, *value) - 1
+            : load_gap(subtarget_, *value, &function_);
         if (gap || cycle_ < last_ready_)
             for (const auto reg : value->defs) write(reg, cycle_ + gap + 1);
         ++cycle_;
@@ -1040,7 +1084,7 @@ private:
 
     const Subtarget& subtarget_;
     const machine::Function& function_;
-    std::array<unsigned, 64> ready_{};
+    std::array<unsigned, PhysicalSet{}.size()> ready_{};
     unsigned cycle_{};
     unsigned last_ready_{};
     unsigned stalls_{};
@@ -18107,7 +18151,7 @@ private:
                     kind == machine::InstructionKind::Return
                 ? 1U : 0U;
             compare_slot = fused_floating_branch(code[end]) &&
-                condition_reaches_branch_late(subtarget_, code[end]);
+                condition_latency(subtarget_, code[end]) > 1;
             if (compare_slot) ++slots;
         }
         // What the emitter's scan may move after the branch: an operation
@@ -21556,7 +21600,9 @@ private:
         // existing frame/home queries, but its source position emits no code.
         // The optional consumer identifies where its location change is deferred.
         std::unordered_map<std::size_t, std::optional<InstructionPosition>> moved;
-        std::unique_ptr<const machine::Instruction> compare_gap;
+        // Explicit operations before the exit, in scheduled order.
+        std::vector<machine::Instruction> before_exit;
+        std::optional<machine::Instruction> condition_branch;
         std::optional<SuccessorDelayEntry> resume;
         std::vector<SuccessorDelayEntry> edges;
         std::optional<machine::BlockId> taken_edge;
@@ -24259,100 +24305,35 @@ private:
         }
     }
 
-    // Emits the compare of fused floating branch `branch` and returns
-    // whether the branch condition holds when the compare's condition does.
-    std::optional<bool> emit_branch_compare(const machine::Function& function,
-                                            const machine::Instruction& branch) {
-        const auto predicate = decode_opcode(branch.condition_predicate);
-        if (branch.uses.empty()) return std::nullopt;
-        auto left = input_fpr(function, branch.uses[0], "f0", branch.location);
-        std::string_view right;
-        bool truth_on_condition = true;
-        std::string_view comparison;
-        const auto suffix = branch.uses[0].mode.bits == 32
-            ? std::string{".s"} : std::string{".d"};
-        if (predicate == Opcode::Fiszero) {
-            right = "f2";
-            if (branch.uses[0].mode.bits <= 32 ||
-                subtarget_.has_feature(Feature::Mips3)) {
-                move_gpr_to_fpr("zero", "f2", branch.uses[0].mode.bits);
-            } else {
-                zero_fpr_pair("f2");
-            }
-            comparison = "eq";
-        } else {
-            if (branch.uses.size() < 2) return std::nullopt;
-            right = input_fpr(function, branch.uses[1], "f2", branch.location);
-            switch (predicate) {
-            case Opcode::FcmpEq: comparison = "eq"; break;
-            case Opcode::FcmpNe:
-                comparison = "eq";
-                truth_on_condition = false;
-                break;
-            case Opcode::FcmpLt: comparison = "lt"; break;
-            case Opcode::FcmpLe: comparison = "le"; break;
-            case Opcode::FcmpGt:
-                comparison = "lt";
-                std::swap(left, right);
-                break;
-            case Opcode::FcmpGe:
-                // Not !(a < b), which a NaN satisfies.
-                comparison = "le";
-                std::swap(left, right);
-                break;
-            default: return std::nullopt;
-            }
-        }
-        floating_compare(comparison, suffix,
-                         reg_name(left) + "," + reg_name(right));
-        return truth_on_condition;
+    // The allocated scheduler can advance a producer before one independent
+    // operation, leaving the consumer and its delay slot at the exit. The
+    // slot scan uses the same search to reserve that operation before binding.
+    bool can_hide_condition_latency(const machine::Function& function,
+                                    const machine::Instruction& compare) const {
+        return options_.schedule_insns2 && compare.uses.size() == 2 &&
+            condition_latency(subtarget_, compare) > 1 &&
+            std::ranges::all_of(compare.uses, [&](const auto use) {
+                return assigned_fpr(function, use).has_value();
+            });
     }
 
-    // Whether `branch`, which ends a block, is a fused floating branch that
-    // runs an instruction of its block between its compare and the branch,
-    // which the compare's condition reaches late
-    // (condition_reaches_branch_late).
-    bool compare_slot_branch(const machine::Function& function,
-                             const machine::Instruction& branch) const {
-        if (!options_.schedule_insns2 ||
-            branch.kind != machine::InstructionKind::ConditionalBranch ||
-            branch.condition_predicate.empty() || branch.uses.size() != 2) {
-            return false;
-        }
-        const auto predicate = decode_opcode(branch.condition_predicate);
-        return predicate >= Opcode::FcmpEq && predicate <= Opcode::FcmpGe &&
-            condition_reaches_branch_late(subtarget_, branch) &&
-            assigned_fpr(function, branch.uses[0]) &&
-            assigned_fpr(function, branch.uses[1]);
-    }
-
-    // The instruction of `block` that moves between the compare of its
-    // fused floating branch and the branch (compare_slot_branch), and the
-    // displacement a moved load adds: the last one that can move past the
-    // rest of the block and the compare, scanned as for a delay slot, which
-    // takes another. `moved(index)` tells whether an instruction goes to a
-    // slot elsewhere. An instruction that a predecessor's slot runs before
-    // resuming after it stays, and so does a compare that it runs.
-    template <typename Moved>
-    std::optional<std::pair<std::size_t, std::int64_t>> scan_compare_gap(
+    std::optional<std::pair<std::size_t, std::int64_t>> schedule_exit_producer(
         const machine::Function& function, const machine::Block& block,
-        const SuccessorDelayEntry* entry, Moved moved) const {
-        const bool lends = entry != nullptr;
+        const BlockPlan& plan, const machine::Instruction& producer,
+        const machine::Instruction& consumer) const {
         if (block.instructions.size() < 2 ||
-            !compare_slot_branch(function, block.instructions.back()) ||
-            (lends && (entry->fused_compare || entry->forward))) {
+            !can_hide_condition_latency(function, producer) ||
+            producer.defs != consumer.uses ||
+            (plan.resume && (plan.resume->fused_compare || plan.resume->forward))) {
             return std::nullopt;
         }
         std::vector<const machine::Instruction*> sequence;
         std::vector<std::size_t> indices;
         std::optional<std::size_t> lent;
         bool saves = false;
-        for (std::size_t index = 0; index + 1 < block.instructions.size();
-             ++index) {
-            if (moved(index)) continue;
-            if (lends && index == entry->instruction) {
-                lent = sequence.size();
-            }
+        for (std::size_t index = 0; index + 1 < block.instructions.size(); ++index) {
+            if (plan.moved.contains(index)) continue;
+            if (plan.resume && index == plan.resume->instruction) lent = sequence.size();
             sequence.push_back(&block.instructions[index]);
             indices.push_back(index);
             saves = saves || movable_frame_save(block.instructions[index]);
@@ -24366,10 +24347,19 @@ private:
                     indices.begin());
             }
         }
+        // The exit's original inputs describe the reads crossed by the
+        // candidate. The selected producer adds the condition write.
         const auto found = scan_delay_candidates(
             function, sequence, sequence.size(), block.instructions.back(),
             block.id, lent, sequence.size(), frame_kept_from);
         if (!found) return std::nullopt;
+        const auto& candidate = block.instructions[indices[found->first]];
+        const auto writes = register_units(subtarget_, function, producer.defs);
+        if ((writes & (register_units(subtarget_, function, candidate.uses) |
+                       register_units(subtarget_, function, candidate.defs) |
+                       register_units(subtarget_, function, candidate.clobbers))).any()) {
+            return std::nullopt;
+        }
         return std::pair{indices[found->first], found->second};
     }
 
@@ -24379,7 +24369,8 @@ private:
     // same predicate and exceptions keeps a quiet condition's name and
     // gives a signaling one an S.
     void floating_compare(std::string_view condition, std::string_view suffix,
-                          std::string_view operands) {
+                          std::string_view operands,
+                          std::string_view result = {}) {
         if (!release6(subtarget_)) {
             instruction("c." + std::string(condition) + std::string(suffix), operands);
             return;
@@ -24392,7 +24383,7 @@ private:
         const auto found = std::find_if(conditions.begin(), conditions.end(),
                                         [&](const auto& entry) { return entry.first == condition; });
         instruction("cmp." + std::string(found->second) + std::string(suffix),
-                    "$" + std::string(release6_condition_fpr(subtarget_)) + "," +
+                    reg_name(result.empty() ? release6_condition_fpr(subtarget_) : result) + "," +
                         std::string(operands));
     }
 
@@ -24400,14 +24391,14 @@ private:
     // on release6_condition_fpr on Release 6, which has no branch-likely
     // forms.
     void floating_branch(bool on_condition, std::string_view target,
-                         bool likely = false) {
+                         bool likely = false, std::string_view condition = {}) {
         if (!release6(subtarget_)) {
             instruction(std::string(on_condition ? "bc1t" : "bc1f") + (likely ? "l" : ""),
                         target);
             return;
         }
         instruction(on_condition ? "bc1nez" : "bc1eqz",
-                    "$" + std::string(release6_condition_fpr(subtarget_)) + "," +
+                    reg_name(condition.empty() ? release6_condition_fpr(subtarget_) : condition) + "," +
                         std::string(target));
     }
 
@@ -27221,7 +27212,9 @@ private:
         // the load's latency needs (branch_load_gap).
         std::optional<std::size_t> reserved;
         auto kept_from = sequence.size();
-        const bool has_compare_slot = compare_slot_branch(function, terminator);
+        const bool has_compare_slot = terminator.kind == machine::InstructionKind::ConditionalBranch &&
+            floating_predicate(decode_opcode(terminator.condition_predicate)) &&
+            can_hide_condition_latency(function, terminator);
         const bool speed_gap = !has_compare_slot &&
             options_.optimize_for == OptimizationGoal::Speed;
         const auto gap = saves || speed_gap
@@ -28995,9 +28988,6 @@ private:
     std::unordered_set<std::uint32_t> stored_homes_;
     // The layout of the call whose delay slot candidates are scanned.
     const SignatureLayout* call_slot_layout_ = nullptr;
-    // The truth sense of the fused floating branch whose compare its block
-    // emitted before the block's last instruction.
-    std::optional<bool> early_compare_truth_;
     // Registry forms in this function and whether any form accesses
     // physical registers outside its operands.
     std::vector<const InstructionEntry*> hazard_forms_;
@@ -30294,6 +30284,28 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
         return reg.kind == machine::RegisterKind::Physical ? machine::PhysicalRegisterId{reg.id}
                                                            : *machine::storage_register(function, reg.id);
     };
+    if (opcode == Opcode::FloatCondition) {
+        const auto predicate = decode_opcode(value.condition_predicate);
+        const auto bits = value.uses.front().mode.bits;
+        auto left = input_fpr(function, value.uses.front(), "f0", value.location);
+        std::string_view right = "f2";
+        if (predicate == Opcode::Fiszero) {
+            if (bits <= 32 || subtarget_.has_feature(Feature::Mips3))
+                move_gpr_to_fpr("zero", right, bits);
+            else
+                zero_fpr_pair(right);
+        } else {
+            right = input_fpr(function, value.uses[1], "f2", value.location);
+        }
+        if (predicate == Opcode::FcmpGt || predicate == Opcode::FcmpGe)
+            std::swap(left, right);
+        const auto comparison = predicate == Opcode::FcmpLt || predicate == Opcode::FcmpGt
+            ? "lt" : predicate == Opcode::FcmpLe || predicate == Opcode::FcmpGe ? "le" : "eq";
+        floating_compare(comparison, bits <= 32 ? ".s" : ".d",
+                         reg_name(left) + "," + reg_name(right),
+                         fpr_name({value.defs.front().id}));
+        return;
+    }
     if (opcode == Opcode::MoveGpr || opcode == Opcode::MovS || opcode == Opcode::MovD) {
         const auto dst = physical_storage(value.defs.front());
         const auto src = physical_storage(value.uses.front());
@@ -31624,11 +31636,9 @@ void AssemblyEmitter::emit_successor_delay_branch(
             const auto site = std::exchange(pending_site_, candidate.inline_site);
             if (planned->fused_compare) {
                 const auto predicate = decode_opcode(candidate.condition_predicate);
-                const auto truth = predicate >= Opcode::FcmpEq &&
-                        predicate <= Opcode::FcmpGe
-                    ? emit_branch_compare(function, candidate)
-                    : emit_fused_order_compare(function, candidate);
-                if (!truth) {
+                if (floating_predicate(predicate)) {
+                    emit_target(function, layout.block(planned->successor).before_exit.front());
+                } else if (!emit_fused_order_compare(function, candidate)) {
                     instruction("nop");
                 }
             } else {
@@ -31885,23 +31895,18 @@ void AssemblyEmitter::emit_terminator(
                     return true;
                 }
 
-                if (predicate == Opcode::Fiszero ||
-                    (predicate >= Opcode::FcmpEq &&
-                     predicate <= Opcode::FcmpGe)) {
-                    const auto truth_on_condition = early_compare_truth_
-                        ? std::exchange(early_compare_truth_, std::nullopt)
-                        : emit_branch_compare(function, value);
-                    if (!truth_on_condition) return false;
-                    // The successor may have lent its compare to an
-                    // unconditional jump's slot. Keep the resume before the
-                    // condition's hazard padding, which both entries need.
+                if (predicate == Opcode::BranchFloatTrue ||
+                    predicate == Opcode::BranchFloatFalse) {
+                    // A donated compare resumes before its condition's
+                    // hazard padding, which both entries need.
                     if (!resume_after_compare.empty()) {
                         place_label(std::string(resume_after_compare));
                     }
-                    floating_branch(branch_on_truth == *truth_on_condition,
+                    floating_branch(branch_on_truth == (predicate == Opcode::BranchFloatTrue),
                                     destination,
                                     (copy && annul_copy) ||
-                                        (use_taken_delay && likely_slot));
+                                        (use_taken_delay && likely_slot),
+                                    fpr_name({value.uses.front().id}));
                     selected_delay();
                     return true;
                 }
@@ -32196,7 +32201,6 @@ bool AssemblyEmitter::prepare_function(machine::Function& function) {
     active_signature_ = classify_entity(entity, function.location, {}, true);
     if (!active_signature_) return false;
     anchor_ = {};
-    early_compare_truth_.reset();
     emitted_instructions_ = 0;
     index_layout(function);
     index_spill_homes(function);
@@ -32552,18 +32556,27 @@ void AssemblyEmitter::plan_block_slots(machine::Function& function,
                 if (!tail || direct_return()) bind_nop(transfer, code[index]);
             }
         }
-        if (const auto compare = scan_compare_gap(function, block,
-                planned.resume ? &*planned.resume : nullptr,
-                [&](std::size_t index) { return planned.moved.contains(index); })) {
-            planned.compare_gap = std::make_unique<const machine::Instruction>(
-                moved_delay_instruction(code[compare->first], compare->second));
-            planned.moved.emplace(compare->first, exit);
+        if (terminator.kind == Kind::ConditionalBranch &&
+            floating_predicate(decode_opcode(terminator.condition_predicate))) {
+            planned.before_exit.push_back(select_float_condition(subtarget_, terminator));
+            auto branch = read_float_condition(terminator, planned.before_exit.front());
+            if (const auto scheduled = schedule_exit_producer(
+                    function, block, planned, planned.before_exit.front(), branch)) {
+                planned.before_exit.push_back(
+                    moved_delay_instruction(code[scheduled->first], scheduled->second));
+                planned.moved.emplace(scheduled->first, exit);
+            }
+            planned.condition_branch = std::move(branch);
         }
     }
     for (auto& [position, occupant] : bindings) {
         auto& transfer = function.blocks[position.block.value].instructions[position.index];
         transfer.delay_slot = std::make_shared<const machine::Instruction>(std::move(occupant));
         layout.bindings.push_back(position);
+    }
+    for (const auto id : layout.emitted_blocks) {
+        if (auto& branch = layout.blocks[id.value].condition_branch)
+            branch->delay_slot = function.blocks[id.value].instructions.back().delay_slot;
     }
 }
 
@@ -32656,13 +32669,15 @@ void AssemblyEmitter::schedule_bound_transfers(machine::Function& function,
             const bool at_exit = i + 1 == code.size() && !path_exits.empty();
             if (at_exit && value.kind == machine::InstructionKind::Branch &&
                 !path_exits.front().issues_slot) break;
-            timing.issue(&value);
+            if (at_exit && bound.condition_branch) {
+                for (const auto& prefix : bound.before_exit) timing.issue(&prefix);
+                timing.issue(&*bound.condition_branch);
+            } else {
+                timing.issue(&value);
+            }
             if (value.kind == machine::InstructionKind::Call) {
                 timing.issue(value.delay_slot.get());
                 timing.enter_callee(value);
-            } else if (at_exit && bound.compare_gap) {
-                timing.issue(bound.compare_gap.get());
-                timing.issue();
             }
         }
         if (path_exits.empty()) return static_cast<double>(timing.cycles());
@@ -33074,7 +33089,6 @@ void AssemblyEmitter::lower_function_code(const machine::Function& function,
         const auto epilogue = block_epilogue(*found);
         const auto& planned = layout.block(block_id);
         const auto* resume = planned.resume ? &*planned.resume : nullptr;
-        early_compare_truth_.reset();
         for (std::size_t index = 0;
              index < found->instructions.size(); ++index) {
             const auto& value = found->instructions[index];
@@ -33181,26 +33195,25 @@ void AssemblyEmitter::lower_function_code(const machine::Function& function,
             } else if (value.kind == machine::InstructionKind::Copy) {
                 emit_copy(function, value);
             } else {
-                if (planned.compare_gap && index + 1 == found->instructions.size()) {
-                    // The compare, then the moved instruction, then the
-                    // branch that reads the compare's condition.
-                    early_compare_truth_ = emit_branch_compare(function, value);
-                    const auto& moved_slot = *planned.compare_gap;
-                    pending_location_ = moved_slot.location;
-                    pending_site_ = moved_slot.inline_site;
-                    if (moved_slot.kind == machine::InstructionKind::Copy) {
-                        emit_copy(function, moved_slot);
-                    } else {
-                        emit_target(function, moved_slot);
+                const auto& transfer = planned.condition_branch ? *planned.condition_branch : value;
+                if (planned.condition_branch) {
+                    for (const auto& prefix : planned.before_exit) {
+                        pending_location_ = prefix.location;
+                        pending_site_ = prefix.inline_site;
+                        if (prefix.kind == machine::InstructionKind::Copy) {
+                            emit_copy(function, prefix);
+                        } else {
+                            emit_target(function, prefix);
+                        }
                     }
-                    pending_location_ = value.location;
-                    pending_site_ = value.inline_site;
+                    pending_location_ = transfer.location;
+                    pending_site_ = transfer.inline_site;
                 }
                 const auto resume_after_compare =
                     resume && resume->instruction == index && resume->fused_compare
                         ? resume_label(function, *resume) : std::string{};
-                const auto slot = plan_exit_slot(function, planned, value);
-                emit_terminator(function, layout, value, found->id, slot,
+                const auto slot = plan_exit_slot(function, planned, transfer);
+                emit_terminator(function, layout, transfer, found->id, slot,
                                 resume_after_compare, epilogue);
             }
         }
