@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 
 using u64 = std::uint64_t;
 
@@ -15,6 +17,11 @@ using u64 = std::uint64_t;
 extern "C" ABI double scalar_spill_pressure(u64*, const u64*, const double*,
                                            std::size_t, u64);
 extern "C" ABI u64 scalar_spill_dispatch(u64, const u64*);
+extern "C" ABI std::int64_t scalar_spill_compare_cast(std::int64_t, std::int64_t,
+    std::int16_t, std::int16_t, double, double);
+extern "C" ABI double scalar_spill_float_select(double, double, double, double);
+extern "C" ABI double scalar_spill_contract(double, double, double);
+extern "C" ABI u64 scalar_spill_unsigned_roundtrip(u64);
 
 static u64 mix(u64 value) {
     return (value ^ (value >> 21)) * UINT64_C(0xbf58476d1ce4e5b9);
@@ -75,6 +82,20 @@ int main() {
             if (scalar_spill_dispatch(value, input.data()) !=
                 (value & 1 ? value ^ data : value + data)) return 2;
         }
+    }
+    const auto nan = std::numeric_limits<double>::quiet_NaN();
+    if (scalar_spill_compare_cast(-7, 2, -301, 53, 1.5, 1.5) != 65536 - 301 ||
+        scalar_spill_compare_cast(9, -5, -301, 53, nan, nan) != 53 ||
+        scalar_spill_compare_cast(9, 9, -301, 53, 0.0, -0.0) != 65536 + 53) return 3;
+    const auto rounded = 1.0 + 0x1p-30;
+    if (scalar_spill_float_select(2.0, 4.0, rounded, -7.25) != 1.0 ||
+        scalar_spill_float_select(nan, 4.0, rounded, -7.25) != -7.25 ||
+        scalar_spill_float_select(4.0, 2.0, rounded, -7.25) != -7.25) return 4;
+#if TEST_CONTRACT
+    if (scalar_spill_contract(1 + 0x1p-27, 1 - 0x1p-27, -1.0) != -0x1p-54) return 5;
+#endif
+    for (const auto value : {u64{17}, (u64{1} << 63) + 4096}) {
+        if (scalar_spill_unsigned_roundtrip(value) != value) return 6;
     }
     return 0;
 }

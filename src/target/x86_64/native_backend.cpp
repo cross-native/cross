@@ -1041,6 +1041,59 @@ std::string_view tail_call_failure(
     const Subtarget&, const CompilerOptions&, bool, const machine::Function&,
     const std::vector<machine::Instruction>&, std::size_t);
 
+// A contraction reads the product's operands at the add. Any intervening
+// write to an aliased register or reused spill home prevents the fold.
+bool operands_intact(const CopyLocations& locations, const machine::Instruction& first,
+                     const machine::Instruction& second) {
+    const auto storage = [&](machine::Register reg) {
+        auto key = locations(reg);
+        if (key.kind == CopyLocation::Kind::Fixed) key.kind = CopyLocation::Kind::Physical;
+        return key;
+    };
+    for (const auto* between = &first + 1; between != &second; ++between) {
+        if (between->kind == machine::InstructionKind::Call) return false;
+        for (const auto operand : first.uses) {
+            const auto held = storage(operand);
+            const auto writes = [&](machine::Register reg) { return storage(reg) == held; };
+            if (std::any_of(between->defs.begin(), between->defs.end(), writes) ||
+                std::any_of(between->clobbers.begin(), between->clobbers.end(), writes)) return false;
+        }
+    }
+    return true;
+}
+
+template <typename Eligible>
+auto find_contractions(const machine::Function& function, Opcode add, Opcode multiply,
+                       const Eligible& eligible) {
+    std::unordered_map<const machine::Instruction*, const machine::Instruction*> matches;
+    const CopyLocations locations(function);
+    std::vector<unsigned> reads(function.virtual_registers.size());
+    for (const auto& block : function.blocks)
+        for (const auto& value : block.instructions)
+            for (const auto use : value.uses)
+                if (use.kind == machine::RegisterKind::Virtual) ++reads[use.id];
+
+    for (const auto& block : function.blocks) {
+        std::unordered_map<std::uint32_t, const machine::Instruction*> products;
+        for (const auto& value : block.instructions) {
+            if (value.opcode == add && value.uses.size() == 2 && eligible(value)) {
+                for (const auto use : value.uses) {
+                    if (use.kind != machine::RegisterKind::Virtual || reads[use.id] != 1) continue;
+                    const auto product = products.find(use.id);
+                    if (product != products.end() && operands_intact(locations, *product->second, value)) {
+                        matches.emplace(&value, product->second);
+                        break;
+                    }
+                }
+            }
+            if (value.opcode == multiply && value.uses.size() == 2 && value.defs.size() == 1 &&
+                value.defs.front().kind == machine::RegisterKind::Virtual && eligible(value))
+                products.emplace(value.defs.front().id, &value);
+        }
+    }
+    return matches;
+}
+
 class MachineLowerer {
 public:
     MachineLowerer(const mir::ManagedModule& managed,
@@ -12998,35 +13051,34 @@ private:
             for (const auto& operation : block.instructions)
                 for (const auto use : operation.uses)
                     if (use.kind == machine::RegisterKind::Virtual) ++reads[use.id];
-        // Leave potential multiply/add pairs available for the contraction
-        // pass, including an intermediate whose eventual operation has no home.
-        std::vector<bool> contract(current_.virtual_registers.size());
-        if (floating_contraction(options_) && subtarget_.has_feature(Feature::Fma)) {
-            for (const auto& block : current_.blocks) {
-                std::unordered_set<std::uint32_t> products;
-                for (const auto& operation : block.instructions) {
-                    if (operation.opcode == Opcode::Fmul && operation.defs.size() == 1 &&
-                        operation.defs.front().kind == machine::RegisterKind::Virtual &&
-                        operation.defs.front().mode.bits <= 64)
-                        products.insert(operation.defs.front().id);
-                    if (operation.opcode != Opcode::Fadd || operation.defs.empty() ||
-                        operation.defs.front().kind != machine::RegisterKind::Virtual ||
-                        operation.defs.front().mode.bits > 64) continue;
-                    for (const auto use : operation.uses) {
-                        if (use.kind == machine::RegisterKind::Virtual && reads[use.id] == 1 &&
-                            products.contains(use.id)) {
-                            contract[use.id] = true;
-                            contract[operation.defs.front().id] = true;
-                        }
-                    }
-                }
+        const auto scalar_result = [](const machine::Instruction& value) {
+            return value.defs.size() == 1 && value.defs.front().mode.bits <= 64;
+        };
+        const auto fmas = floating_contraction(options_) && subtarget_.has_feature(Feature::Fma)
+            ? find_contractions(current_, Opcode::Fadd, Opcode::Fmul, scalar_result)
+            : decltype(find_contractions(current_, Opcode::Fadd, Opcode::Fmul, scalar_result)){};
+        std::unordered_set<const machine::Instruction*> fused_products;
+        if (!fmas.empty()) {
+            std::vector<bool> elided(current_.virtual_registers.size());
+            for (const auto& match : fmas) {
+                fused_products.insert(match.second);
+                elided[match.second->defs.front().id] = true;
             }
+            for (auto& state : current_.debug_states)
+                for (auto& binding : state)
+                    if (binding.value && binding.value->kind == machine::RegisterKind::Virtual &&
+                        elided[binding.value->id]) binding.value.reset();
         }
         for (auto& block : current_.blocks) {
             std::vector<machine::Instruction> code;
             code.reserve(block.instructions.size());
             bool fused_input = false;
+            bool shared_test = false;
             for (auto& operation : block.instructions) {
+                if (fused_products.contains(&operation)) continue;
+                const bool test_ready = std::exchange(shared_test,
+                    &operation != &block.instructions.back() &&
+                    same_fused_select_condition(operation, *(&operation + 1)));
                 const bool fused_output = std::exchange(fused_input, false);
                 // An adjacent LEA fold can bypass the intermediate's home.
                 // Its real result is already in a register.
@@ -13075,6 +13127,71 @@ private:
                     save.defs.push_back(value);
                     return save;
                 };
+                const auto xmm = [&](std::string_view name, machine::IntegerMode mode) {
+                    return machine::Register::physical_register(
+                        {find_register_view(name)->storage_id}, mode);
+                };
+                const auto literal = [&](machine::Register reg) {
+                    return reg.kind == machine::RegisterKind::Virtual &&
+                        current_.rematerialized_immediates[reg.id]
+                        ? &*current_.rematerialized_immediates[reg.id] : nullptr;
+                };
+                const auto move_to = [&](machine::Register value, machine::Register scratch) {
+                    if (!assigned(value)) {
+                        if (const auto* immediate = literal(value)) {
+                            auto form = target_instruction(Opcode::PhiLiteral, operation.location);
+                            form.debug_state = operation.debug_state;
+                            form.inline_site = operation.inline_site;
+                            form.defs = {scratch};
+                            form.operands = {*immediate, register_operand(scratch)};
+                            code.push_back(std::move(form));
+                            return scratch;
+                        }
+                    }
+                    return load_into(value, scratch);
+                };
+                const auto place = [&](machine::Register value, machine::Register scratch) {
+                    return assigned(value) ? value : move_to(value, scratch);
+                };
+                const auto finish = [&](machine::Register target, machine::Register scratch) {
+                    if (assigned(target)) {
+                        code.push_back(std::move(operation));
+                    } else {
+                        operation.defs.front() = scratch;
+                        auto save = save_value(target, scratch);
+                        code.push_back(std::move(operation));
+                        code.push_back(std::move(save));
+                    }
+                };
+                const auto make = [&](Opcode opcode) {
+                    auto form = target_instruction(opcode, operation.location);
+                    form.debug_state = operation.debug_state;
+                    form.inline_site = operation.inline_site;
+                    return form;
+                };
+                if (const auto fused = fmas.find(&operation); fused != fmas.end()) {
+                    const auto& multiply = *fused->second;
+                    const auto target = operation.defs.front();
+                    const auto addend = operation.uses[0] == multiply.defs.front()
+                        ? operation.uses[1] : operation.uses[0];
+                    const auto dest = move_to(multiply.uses[0], xmm("xmm0", target.mode));
+                    const auto second = move_to(addend, xmm("xmm1", target.mode));
+                    const auto third = move_to(multiply.uses[1], xmm("xmm2", target.mode));
+                    operation.opcode = Opcode::ScalarFma;
+                    operation.uses = {dest, second, third};
+                    operation.operands = {register_operand(dest), register_operand(second), register_operand(third)};
+                    operation.ties = {{0, 0}};
+                    if (assigned(target) == dest) {
+                        code.push_back(std::move(operation));
+                    } else {
+                        operation.defs.front() = dest;
+                        auto save = assigned(target) ? integer_copy(operation, target, dest)
+                                                     : save_value(target, dest);
+                        code.push_back(std::move(operation));
+                        code.push_back(std::move(save));
+                    }
+                    continue;
+                }
                 if (operation.kind == machine::InstructionKind::IndirectBranch &&
                     !native::jump_table_index(operation)) {
                     const auto target = operation.uses.front();
@@ -13149,8 +13266,7 @@ private:
                     }
                 }
                 if (!scalar_float_arithmetic(operation.opcode).empty() &&
-                    operation.defs.front().mode.bits <= 64 &&
-                    !contract[operation.defs.front().id]) {
+                    operation.defs.front().mode.bits <= 64) {
                     auto lhs = operation.uses[0];
                     auto rhs = operation.uses[1];
                     const auto target = operation.defs.front();
@@ -13159,27 +13275,8 @@ private:
                         target_color && assigned(rhs) == target_color && assigned(lhs) != target_color &&
                         (operation.opcode == Opcode::Fsub || operation.opcode == Opcode::Fdiv);
                     if (!target_color || !assigned(lhs) || !assigned(rhs) || legacy_overlap) {
-                        const auto literal = [&](machine::Register reg) {
-                            return reg.kind == machine::RegisterKind::Virtual &&
-                                current_.rematerialized_immediates[reg.id]
-                                ? &*current_.rematerialized_immediates[reg.id] : nullptr;
-                        };
                         const auto fp = [&](std::string_view name) {
-                            return machine::Register::physical_register(
-                                {find_register_view(name)->storage_id}, target.mode);
-                        };
-                        const auto place = [&](machine::Register value, machine::Register scratch) {
-                            if (const auto color = assigned(value)) return *color;
-                            if (const auto* immediate = literal(value)) {
-                                auto form = target_instruction(Opcode::PhiLiteral, operation.location);
-                                form.debug_state = operation.debug_state;
-                                form.inline_site = operation.inline_site;
-                                form.defs = {scratch};
-                                form.operands = {*immediate, register_operand(scratch)};
-                                code.push_back(std::move(form));
-                                return scratch;
-                            }
-                            return load_into(value, scratch);
+                            return xmm(name, target.mode);
                         };
                         const bool commutative = operation.opcode == Opcode::Fadd ||
                                                  operation.opcode == Opcode::Fmul;
@@ -13191,9 +13288,9 @@ private:
                             if (commutative) std::swap(lhs, rhs);
                             else destination = fp("xmm0");
                         }
-                        auto left = place(lhs, literal(lhs)
+                        auto left = *assigned(place(lhs, literal(lhs)
                             ? (target_color && assigned(rhs) != target_color ? destination : fp("xmm2"))
-                            : fp("xmm0"));
+                            : fp("xmm0")));
                         machine::Operand right;
                         std::optional<machine::Register> right_reg;
                         if (rhs == lhs) {
@@ -13204,7 +13301,7 @@ private:
                             right = *immediate;
                             operation.may_load = true;
                         } else if (literal(rhs)) {
-                            right_reg = place(rhs, left == fp("xmm2") ? fp("xmm1") : fp("xmm2"));
+                            right_reg = assigned(place(rhs, left == fp("xmm2") ? fp("xmm1") : fp("xmm2")));
                         } else {
                             right = slot(rhs);
                             operation.may_load = true;
@@ -13288,6 +13385,358 @@ private:
                             operation.uses[index] = scratch;
                         }
                     }
+                }
+                if (operation.opcode == Opcode::Fselect) {
+                    const auto target = operation.defs.front();
+                    const auto mode = target.mode;
+                    const auto x0 = xmm("xmm0", mode);
+                    const auto x1 = xmm("xmm1", mode);
+                    const auto x2 = xmm("xmm2", mode);
+                    const bool avx = subtarget_.has_feature(Feature::Avx);
+                    const bool fused = !operation.condition_predicate.empty();
+                    const bool literals = !fused && operation.uses.size() == 1;
+                    const auto destination = assigned(target);
+                    const auto emit = [&](Opcode opcode, machine::Register dest,
+                                          std::initializer_list<machine::Register> inputs, bool tied = false) {
+                        auto step = make(opcode);
+                        step.defs = {dest};
+                        step.uses = inputs;
+                        for (const auto input : inputs) step.operands.push_back(register_operand(input));
+                        if (tied) step.ties = {{0, 0}};
+                        code.push_back(std::move(step));
+                    };
+                    auto result = x0;
+                    if (fused) {
+                        auto left = operation.uses[0];
+                        auto right = operation.uses[1];
+                        const auto pred = operation.condition_predicate;
+                        if (pred == Opcode::FcmpGt || pred == Opcode::FcmpGe) std::swap(left, right);
+                        const auto lhs = avx ? place(left, x1) : move_to(left, x0);
+                        const auto rhs = place(right, avx ? x2 : x1);
+                        emit(Opcode::ScalarMaskCompare, x0, {lhs, rhs}, !avx);
+                        code.back().condition_predicate = pred;
+                    } else {
+                        const auto condition = operation.uses.front();
+                        const auto acc = fixed_gpr("rax", mode);
+                        if (condition.mode.bits < 32) {
+                            auto extend = make(Opcode::Zext);
+                            extend.defs = {fixed_gpr("rax", machine::i32)};
+                            extend.uses = {condition};
+                            if (assigned(condition)) extend.operands = {register_operand(condition)};
+                            else {
+                                extend.operands = {slot(condition)};
+                                extend.may_load = true;
+                            }
+                            code.push_back(std::move(extend));
+                        } else {
+                            load_into(condition, fixed_gpr("rax", condition.mode));
+                        }
+                        emit(Opcode::ScalarMaskNegate, acc, {acc}, true);
+                        code.back().clobbers = {
+                            machine::Register::physical_register(flags_storage, machine::i64)};
+                        if (literals) {
+                            const auto truth = std::get<machine::ImmediateOperand>(operation.operands[1]).value;
+                            const auto falsity = std::get<machine::ImmediateOperand>(operation.operands[2]).value;
+                            const auto alu = [&](Opcode opcode, std::uint64_t imm) {
+                                emit(opcode, acc, {acc}, true);
+                                code.back().operands.push_back(immediate_operand(imm, 0, machine::i32));
+                                code.back().clobbers = {
+                                    machine::Register::physical_register(flags_storage, machine::i64)};
+                            };
+                            const auto difference = static_cast<std::uint32_t>(truth ^ falsity);
+                            if (difference != std::numeric_limits<std::uint32_t>::max())
+                                alu(Opcode::AndImm, difference);
+                            if (falsity != 0) alu(Opcode::XorImm, falsity);
+                            result = destination.value_or(x0);
+                        }
+                        emit(Opcode::ScalarMaskBits, result, {acc});
+                    }
+                    if (!literals) {
+                        const auto plan = select_instructions(subtarget_, {mode.bits, true, fused});
+                        const auto planned = [&](Instruction instruction) {
+                            return std::find(plan.begin(), plan.end(), InstructionCostId{instruction}) != plan.end();
+                        };
+                        const auto truth = operation.uses[operation.uses.size() - 2];
+                        const auto falsity = operation.uses.back();
+                        if (planned(Instruction::Vblendvps) || planned(Instruction::Vblendvpd)) {
+                            const auto lhs = place(falsity, x2);
+                            const auto rhs = place(truth, x1);
+                            result = destination.value_or(x1);
+                            emit(Opcode::ScalarMaskBlend, result, {lhs, rhs, x0});
+                        } else if (planned(Instruction::Blendvps) || planned(Instruction::Blendvpd)) {
+                            const auto rhs = place(truth, x2);
+                            result = destination && destination != assigned(rhs) ? *destination : x1;
+                            move_to(falsity, result);
+                            emit(Opcode::ScalarMaskBlend, result, {result, rhs, x0}, true);
+                        } else {
+                            const auto lhs = place(falsity, x2);
+                            if (!avx) code.push_back(integer_copy(operation, x1, x0));
+                            emit(Opcode::ScalarMaskAndNot, x1, {avx ? x0 : x1, lhs}, !avx);
+                            const auto rhs = place(truth, x2);
+                            emit(Opcode::ScalarMaskAnd, x0, {x0, rhs}, !avx);
+                            emit(Opcode::ScalarMaskOr, x0, {x0, x1}, !avx);
+                        }
+                    }
+                    if (destination) {
+                        if (*destination != result) code.push_back(integer_copy(operation, target, result));
+                        else code.back().defs = {target};
+                    } else {
+                        code.push_back(save_value(target, result));
+                    }
+                    continue;
+                }
+                if (operation.opcode == Opcode::Select) {
+                    const auto target = operation.defs.front();
+                    const auto assigned_target = assigned(target);
+                    const auto dest = assigned_target.value_or(fixed_gpr("rax", target.mode));
+                    const auto scratch = fixed_gpr(dest.id == fixed_gpr("rax", target.mode).id
+                        ? "rcx" : "rax", target.mode);
+                    const auto flags = machine::Register::physical_register(flags_storage, machine::i64);
+                    const bool borrow = operation.condition_predicate == Opcode::SubBorrowImm;
+                    const auto left_arm = operation.uses[operation.uses.size() - 2];
+                    const auto right_arm = operation.uses.back();
+                    // Pick the arm already in the destination for the initial value.
+                    const bool invert = !borrow && assigned_target && assigned(left_arm) == assigned_target;
+                    const auto initial = invert || borrow ? left_arm : right_arm;
+                    const auto alternative = invert || borrow ? right_arm : left_arm;
+                    if (borrow) {
+                        const bool keep = std::get<machine::ImmediateOperand>(operation.operands[1]).value != 0;
+                        operation.condition_predicate = keep ? Opcode::FlagsUge : Opcode::FlagsUlt;
+                    } else if (flags_condition(operation.condition_predicate).empty() && !test_ready) {
+                        auto test = make(Opcode::ScalarSelectTest);
+                        test.defs = {flags};
+                        test.condition_predicate = operation.condition_predicate;
+                        const auto lhs = operation.uses.front();
+                        const auto lhs_reg = place(lhs, fixed_gpr("rax", lhs.mode));
+                        test.uses = {lhs_reg};
+                        test.operands = {register_operand(lhs_reg)};
+                        if (!operation.condition_predicate.empty()) {
+                            if (has_property(operation.condition_predicate, OpcodeProperty::Immediate)) {
+                                test.operands.push_back(operation.operands[1]);
+                            } else {
+                                const auto rhs = operation.uses[1];
+                                test.uses.push_back(rhs);
+                                if (assigned(rhs)) test.operands.push_back(register_operand(rhs));
+                                else {
+                                    test.operands.push_back(slot(rhs));
+                                    test.may_load = true;
+                                }
+                            }
+                        }
+                        code.push_back(std::move(test));
+                    }
+                    auto right = assigned(alternative);
+                    if (right && right->id == dest.id && assigned(initial) != dest) {
+                        right = load_into(alternative, scratch);
+                    }
+                    load_into(initial, dest);
+                    if (borrow) {
+                        auto subtract = make(Opcode::SubImm);
+                        subtract.defs = {dest};
+                        subtract.uses = {dest};
+                        subtract.clobbers = {flags};
+                        subtract.ties = {{0, 0}};
+                        subtract.operands = {register_operand(dest), immediate_operand(1, 0, dest.mode)};
+                        code.push_back(std::move(subtract));
+                    }
+                    const auto zero_extend = [&](machine::Register reg) {
+                        auto extend = make(Opcode::Zext);
+                        auto dword = reg;
+                        dword.mode = machine::i32;
+                        extend.defs = {dword};
+                        extend.uses = {reg};
+                        extend.operands = {register_operand(reg)};
+                        code.push_back(std::move(extend));
+                    };
+                    if (dest.mode.bits < 32) {
+                        zero_extend(dest);
+                        if (!right) right = load_into(alternative, scratch);
+                        if (*right != dest) zero_extend(*right);
+                    }
+                    operation.opcode = invert ? Opcode::ScalarCmovInverted : Opcode::ScalarCmov;
+                    operation.uses = {dest, right.value_or(alternative), flags};
+                    operation.operands = {register_operand(dest),
+                        right ? register_operand(*right) : machine::Operand(slot(alternative))};
+                    operation.ties = {{0, 0}};
+                    operation.clobbers.clear();
+                    operation.may_load = !right;
+                    finish(target, dest);
+                    continue;
+                }
+                if ((operation.opcode == Opcode::Iszero || operation.opcode == Opcode::Fiszero) &&
+                    operation.uses.front().mode.bits <= 64) {
+                    const auto source = operation.uses.front();
+                    const auto target = operation.defs.front();
+                    const auto flags = machine::Register::physical_register(flags_storage, machine::i64);
+                    if (operation.opcode == Opcode::Iszero) {
+                        const auto dest = assigned(target).value_or(fixed_gpr("rax", target.mode));
+                        const auto input = move_to(source,
+                            machine::Register::physical_register({dest.id}, source.mode));
+                        auto test = make(Opcode::ScalarSelectTest);
+                        test.defs = {flags};
+                        test.uses = {input};
+                        test.operands = {register_operand(input)};
+                        code.push_back(std::move(test));
+                        operation.opcode = Opcode::FlagsEq;
+                        operation.uses = {flags};
+                        operation.operands.clear();
+                        operation.clobbers.clear();
+                    } else {
+                        const auto input = place(source, xmm("xmm0", source.mode));
+                        const auto zero = xmm("xmm1", source.mode);
+                        auto clear = make(Opcode::PhiLiteral);
+                        clear.defs = {zero};
+                        clear.operands = {immediate_operand(0, 0, source.mode), register_operand(zero)};
+                        code.push_back(std::move(clear));
+                        operation.opcode = Opcode::FcmpEq;
+                        operation.uses = {input, zero};
+                        operation.operands = {register_operand(input), register_operand(zero),
+                            register_operand(fixed_gpr("rdx", machine::i8))};
+                    }
+                    finish(target, fixed_gpr("rax", target.mode));
+                    continue;
+                }
+                const auto predicate = x86_64::base_opcode(operation.opcode);
+                const bool flags_result = !flags_condition(operation.opcode).empty();
+                const bool integer_test = predicate == Opcode::TestEq || predicate == Opcode::TestNe;
+                const bool comparison = has_property(predicate, OpcodeProperty::Comparison);
+                if (operation.kind == machine::InstructionKind::Target &&
+                    !has_property(predicate, OpcodeProperty::Vector) &&
+                    operation.defs.size() == 1 && (flags_result || integer_test || comparison) &&
+                    (operation.uses.empty() || operation.uses.front().mode.bits <= 64)) {
+                    const auto target = operation.defs.front();
+                    if (!flags_result) {
+                        const bool fp = has_property(predicate, OpcodeProperty::Floating);
+                        const bool pointer = has_property(operation.opcode, OpcodeProperty::Memory);
+                        const bool immediate = has_property(operation.opcode, OpcodeProperty::Immediate);
+                        const bool swapped = predicate == Opcode::FcmpLt || predicate == Opcode::FcmpLe;
+                        const unsigned lhs = swapped ? 1U : 0U;
+                        const unsigned rhs = swapped ? 0U : 1U;
+                        const auto left = operation.uses[lhs];
+                        const auto left_reg = place(left, fp ? xmm(swapped ? "xmm1" : "xmm0", left.mode)
+                            : fixed_gpr(pointer ? "rdx" : "rax", left.mode));
+                        operation.uses[lhs] = left_reg;
+                        operation.operands[lhs] = register_operand(left_reg);
+                        if (!pointer && !immediate) {
+                            const auto right = operation.uses[rhs];
+                            if (right != left && !assigned(right) && !literal(right)) {
+                                operation.operands[rhs] = slot(right);
+                                operation.may_load = true;
+                            } else {
+                                const auto reg = right == left ? left_reg : place(right,
+                                    fp ? xmm(swapped ? "xmm0" : "xmm1", right.mode) : fixed_gpr("rcx", right.mode));
+                                operation.uses[rhs] = reg;
+                                operation.operands[rhs] = register_operand(reg);
+                            }
+                        }
+                    }
+                    if (predicate == Opcode::FcmpEq || predicate == Opcode::FcmpNe)
+                        operation.operands.push_back(register_operand(fixed_gpr("rdx", machine::i8)));
+                    finish(target, fixed_gpr("rax", target.mode));
+                    continue;
+                }
+                const bool to_fp = operation.opcode == Opcode::Sitofp || operation.opcode == Opcode::Uitofp;
+                const bool from_fp = operation.opcode == Opcode::Fptosi || operation.opcode == Opcode::Fptoui;
+                if ((to_fp || from_fp) && operation.uses.front().mode.bits <= 64 &&
+                    operation.defs.front().mode.bits <= 64) {
+                    const auto source = operation.uses.front();
+                    const auto target = operation.defs.front();
+                    const bool sign = operation.opcode == Opcode::Sitofp || operation.opcode == Opcode::Fptosi;
+                    const bool wide_unsigned = !sign && (to_fp ? source.mode.bits : target.mode.bits) == 64;
+                    const auto fp_mode = to_fp ? target.mode : source.mode;
+                    const auto x0 = xmm("xmm0", fp_mode);
+                    const auto acc = fixed_gpr("rax", to_fp ? machine::i64 : target.mode);
+                    const auto output = to_fp ? x0 : acc;
+                    const auto flags = machine::Register::physical_register(flags_storage, machine::i64);
+                    if (wide_unsigned) {
+                        const auto input = move_to(source, to_fp ? acc : x0);
+                        operation.opcode = to_fp ? Opcode::ScalarUintToFloat : Opcode::ScalarFloatToUint;
+                        operation.uses = {input};
+                        operation.operands = {register_operand(input)};
+                        operation.clobbers = {flags, fixed_gpr("r10", machine::i64), input};
+                        if (from_fp) operation.clobbers.push_back(xmm("xmm1", fp_mode));
+                        if (assigned(target) == output) {
+                            code.push_back(std::move(operation));
+                        } else {
+                            operation.defs = {output};
+                            auto save = assigned(target) ? integer_copy(operation, target, output)
+                                                         : save_value(target, output);
+                            code.push_back(std::move(operation));
+                            code.push_back(std::move(save));
+                        }
+                    } else {
+                        const auto dest = assigned(target).value_or(output);
+                        const bool clear = to_fp && source.mode.bits >= 32;
+                        if (to_fp && (source.mode.bits < 32 || !sign)) {
+                            auto extend = make(sign ? Opcode::Sext : Opcode::Zext);
+                            extend.defs = {acc};
+                            extend.uses = {source};
+                            if (assigned(source)) extend.operands = {register_operand(source)};
+                            else {
+                                extend.operands = {slot(source)};
+                                extend.may_load = true;
+                            }
+                            operation.uses = {acc};
+                            operation.operands = {register_operand(acc)};
+                            code.push_back(std::move(extend));
+                        } else if (assigned(source)) {
+                            operation.operands = {register_operand(source)};
+                        } else if (literal(source)) {
+                            const auto reg = move_to(source, x0);
+                            operation.uses = {reg};
+                            operation.operands = {register_operand(reg)};
+                        } else {
+                            operation.operands = {slot(source)};
+                            operation.may_load = true;
+                        }
+                        if (clear) {
+                            auto zero = make(Opcode::ScalarClearFloat);
+                            zero.defs = {dest};
+                            code.push_back(std::move(zero));
+                            operation.uses.push_back(dest);
+                            operation.ties = {{0, 1}};
+                        }
+                        operation.opcode = to_fp ? Opcode::ScalarIntToFloat : Opcode::ScalarFloatToInt;
+                        finish(target, output);
+                    }
+                    continue;
+                }
+                if ((operation.opcode == Opcode::Trunc || operation.opcode == Opcode::Sext ||
+                     operation.opcode == Opcode::Zext || operation.opcode == Opcode::Reinterpret ||
+                     operation.opcode == Opcode::Freinterpret || operation.opcode == Opcode::Fextend ||
+                     operation.opcode == Opcode::Ftruncate) &&
+                    operation.uses.front().mode.bits <= 64 && operation.defs.front().mode.bits <= 64) {
+                    const auto source = operation.uses.front();
+                    const auto target = operation.defs.front();
+                    const auto floating = [&](machine::Register reg) {
+                        return reg.kind == machine::RegisterKind::Virtual &&
+                            current_.virtual_register_classes[reg.id] == machine::VirtualRegisterClass::Floating;
+                    };
+                    const bool from_float = floating(source);
+                    const bool to_float = floating(target);
+                    const auto output = to_float ? xmm("xmm0", target.mode) : fixed_gpr("rax", target.mode);
+                    const bool bitcast = from_float != to_float;
+                    const bool staged_extension = !options_.peephole2 && assigned(source) &&
+                        source.mode.bits < target.mode.bits &&
+                        (operation.opcode == Opcode::Sext ||
+                         (operation.opcode == Opcode::Zext && source.mode.bits < 32));
+                    if (staged_extension) {
+                        auto dest = assigned(target).value_or(output);
+                        dest.mode = source.mode;
+                        operation.uses.front() = load_into(source, dest);
+                        operation.operands.front() = register_operand(dest);
+                    } else if ((!from_float && !to_float && !assigned(source)) ||
+                               (bitcast && !assigned(source) && !literal(source))) {
+                        operation.operands.front() = slot(source);
+                        operation.may_load = true;
+                    } else {
+                        const auto reg = place(source, from_float ? xmm("xmm0", source.mode)
+                            : fixed_gpr("rax", source.mode));
+                        operation.uses.front() = reg;
+                        operation.operands.front() = register_operand(reg);
+                    }
+                    finish(target, output);
+                    continue;
                 }
                 const auto opcode = operation.opcode;
                 const bool load = opcode == Opcode::PointerLoad || opcode == Opcode::IndexedLoad;
@@ -14941,7 +15390,8 @@ public:
                         base == Opcode::And || base == Opcode::Or ||
                         base == Opcode::Xor || op == Opcode::Mul || shifted ||
                         op == Opcode::Neg || op == Opcode::Not ||
-                        op == Opcode::Select || op == Opcode::Constant ||
+                        op == Opcode::ScalarCmov || op == Opcode::ScalarCmovInverted ||
+                        op == Opcode::Constant ||
                         op == Opcode::PointerLoad || op == Opcode::ScalarPointerLoad ||
                         op == Opcode::IndexedLoad || op == Opcode::ScalarIndexedLoad ||
                         op == Opcode::Load ||
@@ -17237,102 +17687,13 @@ private:
         return 128;
     }
 
-    // Whether the operands of `first` keep their registers until `second`,
-    // a later instruction of the same block that then reads them in its
-    // place: no instruction between them is a call or writes one of those
-    // registers.
-    bool operands_intact(const machine::Function& function,
-                         const machine::Instruction& first,
-                         const machine::Instruction& second) const {
-        const auto writes = [&](const machine::Instruction& between,
-                                machine::PhysicalRegisterId held) {
-            const auto physical = [&](machine::Register reg) {
-                if (reg.kind == machine::RegisterKind::Physical) {
-                    return reg.id == held.value;
-                }
-                return reg.kind == machine::RegisterKind::Virtual &&
-                       reg.id < function.virtual_register_assignments.size() &&
-                       function.virtual_register_assignments[reg.id] == held;
-            };
-            return std::any_of(between.defs.begin(), between.defs.end(),
-                               physical) ||
-                   std::any_of(between.clobbers.begin(),
-                               between.clobbers.end(), physical);
-        };
-        for (const auto* between = &first + 1; between != &second;
-             ++between) {
-            if (between->kind == machine::InstructionKind::Call) return false;
-            for (const auto operand : first.uses) {
-                if (operand.kind != machine::RegisterKind::Virtual ||
-                    operand.id >= function.virtual_register_assignments.size()) {
-                    continue;
-                }
-                const auto held =
-                    function.virtual_register_assignments[operand.id];
-                if (held && writes(*between, *held)) return false;
-            }
-        }
-        return true;
-    }
-
     void plan_fused_multiply_adds(const machine::Function& function) {
         fused_adds_.clear();
         fused_multiplications_.clear();
-        if (!floating_contraction(options_) ||
-            !subtarget_.has_feature(Feature::Fma)) {
-            return;
-        }
-        std::vector<unsigned> uses(function.virtual_registers.size());
-        for (const auto& block : function.blocks) {
-            for (const auto& value : block.instructions) {
-                for (const auto& use : value.uses) {
-                    if (use.kind == machine::RegisterKind::Virtual &&
-                        use.id < uses.size()) {
-                        ++uses[use.id];
-                    }
-                }
-            }
-        }
-        for (const auto& block : function.blocks) {
-            std::unordered_map<std::uint32_t,
-                               const machine::Instruction*> definitions;
-            for (const auto& value : block.instructions) {
-                const bool scalar_add = value.opcode == Opcode::Fadd &&
-                    !value.defs.empty() && value.defs.front().mode.bits <= 64;
-                const bool vector_add = value.opcode == Opcode::Vadd &&
-                    vector_shape(value).floating;
-                if ((scalar_add || vector_add) && value.uses.size() == 2) {
-                    for (const auto use : value.uses) {
-                        if (use.kind != machine::RegisterKind::Virtual ||
-                            use.id >= uses.size() || uses[use.id] != 1) {
-                            continue;
-                        }
-                        const auto found = definitions.find(use.id);
-                        if (found == definitions.end()) continue;
-                        const auto* multiply = found->second;
-                        if ((scalar_add && multiply->opcode != Opcode::Fmul) ||
-                            (vector_add &&
-                             (multiply->opcode != Opcode::Vmul ||
-                              !vector_shape(*multiply).floating))) {
-                            continue;
-                        }
-                        if (multiply->uses.size() != 2 ||
-                            multiply->defs.size() != 1 ||
-                            !operands_intact(function, *multiply, value)) {
-                            continue;
-                        }
-                        fused_adds_.emplace(&value, multiply);
-                        fused_multiplications_.insert(multiply);
-                        break;
-                    }
-                }
-                for (const auto& definition : value.defs) {
-                    if (definition.kind == machine::RegisterKind::Virtual) {
-                        definitions[definition.id] = &value;
-                    }
-                }
-            }
-        }
+        if (!floating_contraction(options_) || !subtarget_.has_feature(Feature::Fma)) return;
+        fused_adds_ = find_contractions(function, Opcode::Vadd, Opcode::Vmul,
+            [&](const auto& value) { return vector_shape(value).floating; });
+        for (const auto& [add, multiply] : fused_adds_) fused_multiplications_.insert(multiply);
     }
 
     void plan_fused_integer_address_adds(
@@ -17659,15 +18020,6 @@ private:
         const auto multiplied = multiply.defs.front();
         const auto addend = add.uses[0] == multiplied ? add.uses[1]
                                                      : add.uses[0];
-        if (add.opcode == Opcode::Fadd) {
-            load_float(function, multiply.uses[0], "xmm0");
-            load_float(function, addend, "xmm1");
-            load_float(function, multiply.uses[1], "xmm2");
-            instruction("vfmadd132" + float_suffix(add.defs.front()),
-                        "%xmm2, %xmm1, %xmm0");
-            store_float(function, add.defs.front(), "xmm0");
-            return;
-        }
         const auto shape = vector_shape(add);
         const auto width = floating_operation_width(add, false);
         const auto suffix = shape.element_bits == 32 ? "ps" : "pd";
@@ -20051,6 +20403,17 @@ private:
         return canonical_storage_view(physical);
     }
 
+    std::string scalar_operand(const machine::Function& function,
+                               const machine::Operand& operand) const {
+        if (const auto* slot = std::get_if<machine::StackSlotOperand>(&operand))
+            return memory(slot_offset(function, slot->slot) + slot->offset);
+        const auto reg = std::get<machine::RegisterOperand>(operand).value;
+        const auto* view = selected_view(function, reg);
+        if (view->register_class == RegisterClass::simd)
+            return "%" + simd_register(*view, 128);
+        return register_name(view->storage_name, reg.mode.bits);
+    }
+
     void emit_scalar_access(const machine::Function& function,
                             const machine::Instruction& value) {
         const auto opcode = value.opcode;
@@ -21378,18 +21741,8 @@ private:
             store_float(function, target, destination);
             return;
         }
-        const auto source_register = [&](machine::Register source,
-                                         std::string_view scratch) {
-            if (const auto* assigned =
-                    assigned_simd_register(function, source)) {
-                return std::string(assigned->name);
-            }
-            load_float(function, source, scratch);
-            return std::string(scratch);
-        };
-        const auto left_register = source_register(left, "xmm0");
-        const auto right_register = right == left
-            ? left_register : source_register(right, "xmm1");
+        const auto left_operand = scalar_operand(function, value.operands[0]);
+        const auto right_operand = scalar_operand(function, value.operands[1]);
         // The relational operators are signaling comparisons. A less-than
         // compares the swapped operands with an above condition, which an
         // unordered pair fails, so only equality needs the parity flag.
@@ -21399,8 +21752,8 @@ private:
                              value.opcode == Opcode::FcmpLe;
         instruction(std::string(subtarget_.has_feature(Feature::Avx) ? "v" : "") +
                         (quiet ? "ucomi" : "comi") + suffix,
-                    swapped ? "%" + left_register + ", %" + right_register
-                            : "%" + right_register + ", %" + left_register);
+                    swapped ? left_operand + ", " + right_operand
+                            : right_operand + ", " + left_operand);
         std::string condition;
         if (value.opcode == Opcode::FcmpEq) condition = "e";
         else if (value.opcode == Opcode::FcmpNe) condition = "ne";
@@ -21415,20 +21768,14 @@ private:
                     std::string(opcode_name(value.opcode)) + "'");
             return;
         }
-        const auto* assigned_target =
-            assigned_integer_register(function, target);
-        const auto destination = assigned_target
-            ? std::string(assigned_target->storage_name)
-            : std::string("rax");
-        instruction("set" + condition, register_name(destination, 8));
-        if (value.opcode == Opcode::FcmpNe) {
-            instruction("setp", "%dl");
-            instruction("orb", "%dl, " + register_name(destination, 8));
-        } else if (value.opcode == Opcode::FcmpEq) {
-            instruction("setnp", "%dl");
-            instruction("andb", "%dl, " + register_name(destination, 8));
+        const auto destination = register_name(selected_view(function, target)->storage_name, 8);
+        instruction("set" + condition, destination);
+        if (quiet) {
+            const auto parity = scalar_operand(function, value.operands[2]);
+            const bool unequal = value.opcode == Opcode::FcmpNe;
+            instruction(unequal ? "setp" : "setnp", parity);
+            instruction(unequal ? "orb" : "andb", parity + ", " + destination);
         }
-        store(function, target, destination);
     }
 
     void emit_float_unary(const machine::Function& function,
@@ -21503,24 +21850,6 @@ private:
             store_float(function, target, destination);
             return;
         }
-        const auto zero_opcode = source.mode.bits == 32 ? "xorps" : "xorpd";
-        instruction(subtarget_.has_feature(Feature::Avx)
-                        ? std::string("v") + zero_opcode
-                        : std::string(zero_opcode),
-                    subtarget_.has_feature(Feature::Avx)
-                        ? "%xmm1, %xmm1, %xmm1" : "%xmm1, %xmm1");
-        instruction((subtarget_.has_feature(Feature::Avx) ? "vucomi" : "ucomi") +
-                        suffix,
-                    "%xmm1, %" + source_register);
-        const auto* assigned_target =
-            assigned_integer_register(function, target);
-        const auto destination = assigned_target
-            ? std::string(assigned_target->storage_name)
-            : std::string("rax");
-        instruction("sete", register_name(destination, 8));
-        instruction("setnp", "%dl");
-        instruction("andb", "%dl, " + register_name(destination, 8));
-        store(function, target, destination);
     }
 
     // $::sqrt, $::fabs, $::copysign, $::fmin, and $::fmax. Scalar forms keep
@@ -22136,15 +22465,17 @@ private:
             }
             return;
         }
-        load_float(function, source, "xmm0");
-        const auto opcode =
-            value.opcode == Opcode::Fextend ? "cvtss2sd" : "cvtsd2ss";
-        instruction(subtarget_.has_feature(Feature::Avx)
-                        ? std::string("v") + opcode
-                        : std::string(opcode),
-                    subtarget_.has_feature(Feature::Avx)
-                        ? "%xmm0, %xmm0, %xmm0" : "%xmm0, %xmm0");
-        store_float(function, target, "xmm0");
+        const auto from = scalar_operand(function, value.operands.front());
+        const auto to = scalar_operand(function, machine::RegisterOperand{target});
+        if (value.opcode == Opcode::Freinterpret) {
+            if (from != to) copy_float_register(from.substr(1), to.substr(1));
+        } else {
+            const auto opcode = value.opcode == Opcode::Fextend ? "cvtss2sd" : "cvtsd2ss";
+            if (subtarget_.has_feature(Feature::Avx))
+                instruction(std::string("v") + opcode, from + ", " + from + ", " + to);
+            else
+                instruction(opcode, from + ", " + to);
+        }
     }
 
     void normalize_integer_in_rax(unsigned bits, bool signed_integer) {
@@ -22624,63 +22955,17 @@ private:
             }
             return;
         }
-        // A signed word or doubleword converts from its own register, and a
-        // 32-bit unsigned value from its zero-extending copy in RAX, into the
-        // result's register.
-        if ((target.mode.bits == 32 || target.mode.bits == 64) &&
-            (source.mode.bits == 64 ? signed_integer : source.mode.bits == 32)) {
-            const auto* assigned_source =
-                assigned_integer_register(function, source);
-            const bool direct = signed_integer && assigned_source;
-            const auto source_register = direct
-                ? std::string(assigned_source->storage_name) : std::string("rax");
-            const auto width = signed_integer ? source.mode.bits : 64U;
-            if (!direct) {
-                const bool moved = !assigned_source ||
-                                   assigned_source->storage_name != "rax";
-                load(function, source, "rax");
-                if (!signed_integer && !moved) instruction("movl", "%eax, %eax");
-            }
-            const auto* assigned_target = assigned_simd_register(function, target);
-            const auto destination = assigned_target
-                ? std::string(assigned_target->name) : std::string("xmm0");
-            const auto opcode = std::string(target.mode.bits == 32 ? "cvtsi2ss"
-                                                                   : "cvtsi2sd") +
-                                (width == 32 ? "l" : "q");
-            // The conversion merges into the rest of its register; clearing
-            // it first breaks the dependency on that register's last value.
-            if (subtarget_.has_feature(Feature::Avx)) {
-                instruction("vxorps", "%" + destination + ", %" + destination +
-                                          ", %" + destination);
-                instruction("v" + opcode, register_name(source_register, width) +
-                                              ", %" + destination + ", %" +
-                                              destination);
-            } else {
-                instruction("xorps", "%" + destination + ", %" + destination);
-                instruction(opcode, register_name(source_register, width) +
-                                        ", %" + destination);
-            }
-            store_float(function, target, destination);
-            return;
-        }
         load(function, source, "rax");
         normalize_integer_in_rax(source.mode.bits, signed_integer);
-        if (target.mode.bits == 80 || target.mode.bits == 128) {
-            integer_register_to_f80(function, target, signed_integer,
-                                    source.mode.bits);
-            if (target.mode.bits == 128) {
-                auto f80_source = target;
-                f80_source.mode = {80};
-                auto conversion = value;
-                conversion.uses = {f80_source};
-                conversion.defs = {target};
-                emit_f80_extend_to_f128(function, conversion);
-            }
-            return;
+        integer_register_to_f80(function, target, signed_integer, source.mode.bits);
+        if (target.mode.bits == 128) {
+            auto f80_source = target;
+            f80_source.mode = {80};
+            auto conversion = value;
+            conversion.uses = {f80_source};
+            conversion.defs = {target};
+            emit_f80_extend_to_f128(function, conversion);
         }
-        integer_register_to_float(function, signed_integer,
-                                  source.mode.bits, target.mode.bits);
-        store_float(function, target, "xmm0");
     }
 
     void emit_float_to_integer(const machine::Function& function,
@@ -22695,7 +22980,6 @@ private:
                 "x86-64 native floating-to-integer conversion has an unsupported type");
             return;
         }
-        const bool signed_integer = value.opcode == Opcode::Fptosi;
         if (target.mode.bits == 128) {
             auto f128_source = source;
             if (source.mode.bits != 128) {
@@ -22716,14 +23000,33 @@ private:
             emit_f80_to_integer(function, value);
             return;
         }
-        if (source.mode.bits == 128) {
-            emit_f128_to_integer(function, value);
-            return;
+        emit_f128_to_integer(function, value);
+    }
+
+    void emit_scalar_conversion(const machine::Function& function,
+                                const machine::Instruction& value) {
+        const auto target = value.defs.front();
+        const bool avx = subtarget_.has_feature(Feature::Avx);
+        if (value.opcode == Opcode::ScalarUintToFloat) {
+            integer_register_to_float(function, false, 64, target.mode.bits);
+        } else if (value.opcode == Opcode::ScalarFloatToUint) {
+            float_register_to_integer(function, false, 64, value.uses.front().mode.bits);
+        } else if (value.opcode == Opcode::ScalarClearFloat) {
+            const auto dest = scalar_operand(function, machine::RegisterOperand{target});
+            instruction(avx ? "vxorps" : "xorps", dest + ", " + dest + (avx ? ", " + dest : ""));
+        } else {
+            const auto input = scalar_operand(function, value.operands.front());
+            if (value.opcode == Opcode::ScalarIntToFloat) {
+                const auto dest = scalar_operand(function, machine::RegisterOperand{target});
+                const auto opcode = "cvtsi2" + float_suffix(target) +
+                    (value.uses.front().mode.bits == 32 ? "l" : "q");
+                if (avx && !value.ties.empty()) instruction("v" + opcode, input + ", " + dest + ", " + dest);
+                else instruction(opcode, input + ", " + dest);
+            } else {
+                instruction("cvtt" + float_suffix(value.uses.front()) + "2siq",
+                    input + ", " + register_name(selected_view(function, target)->storage_name, 64));
+            }
         }
-        load_float(function, source, "xmm0");
-        float_register_to_integer(function, signed_integer,
-                                  target.mode.bits, source.mode.bits);
-        store(function, target, "rax");
     }
 
     void emit_constant(const machine::Function& function,
@@ -23738,18 +24041,8 @@ private:
         const auto destination = assigned
             ? std::string(assigned->storage_name) : std::string("rax");
         load(function, source, destination);
-        if (value.opcode == Opcode::Neg) {
-            instruction("neg" + std::string(1, suffix(source.mode.bits)),
-                        register_name(destination, source.mode.bits));
-        } else if (value.opcode == Opcode::Not) {
-            instruction("not" + std::string(1, suffix(source.mode.bits)),
-                        register_name(destination, source.mode.bits));
-        } else {
-            instruction("test" + std::string(1, suffix(source.mode.bits)),
-                        register_name(destination, source.mode.bits) + ", " +
-                            register_name(destination, source.mode.bits));
-            instruction("sete", register_name(destination, 8));
-        }
+        instruction(std::string(value.opcode == Opcode::Neg ? "neg" : "not") + suffix(source.mode.bits),
+                    register_name(destination, source.mode.bits));
         store(function, target, destination);
     }
 
@@ -23757,47 +24050,46 @@ private:
                    const machine::Instruction& value) {
         const auto source = value.uses.front();
         const auto target = value.defs.front();
-        // A scalar reinterpret may cross the integer and SIMD allocation
-        // banks. Treat it as an exact bit transfer rather than routing the
-        // SIMD value through integer load/store helpers, which would require
-        // a spill home even when both values have physical assignments.
-        if (value.opcode == Opcode::Reinterpret &&
-            source.mode.bits <= 64 && target.mode.bits <= 64 &&
-            floating_register(function, source) !=
-                floating_register(function, target)) {
-            // Both in registers: one MOVD/MOVQ between the banks.
-            const bool to_integer = floating_register(function, source);
-            const auto* simd = assigned_simd_register(
-                function, to_integer ? source : target);
-            const auto* integer = assigned_integer_register(
-                function, to_integer ? target : source);
-            const auto bits = target.mode.bits;
-            if (simd && integer && (bits == 32 || bits == 64)) {
-                const auto gpr = register_name(integer->storage_name, bits);
-                const auto xmm = "%" + std::string(simd->name);
-                instruction(bits == 32 ? "movd" : "movq",
-                            to_integer ? xmm + ", " + gpr : gpr + ", " + xmm);
-                return;
-            }
-            load_atomic_bits(function, source, "rax");
-            store_atomic_bits(function, target, "rax");
-            return;
-        }
         const auto source_bits = source.mode.bits;
         const auto target_bits = target.mode.bits;
-        if (source_bits <= 64 && target_bits <= 64 &&
-            (value.opcode == Opcode::Trunc ||
-             value.opcode == Opcode::Reinterpret ||
-             source_bits == target_bits)) {
-            const auto* assigned_target =
-                assigned_integer_register(function, target);
-            const auto destination = assigned_target
-                ? std::string(assigned_target->storage_name)
-                : std::string("rax");
-            if (!same_physical_assignment(function, source, target)) {
-                load(function, source, destination);
+        if (source_bits <= 64 && target_bits <= 64) {
+            const auto& operand = value.operands.front();
+            const bool in_memory = std::holds_alternative<machine::StackSlotOperand>(operand);
+            const auto* output = selected_view(function, target);
+            const auto* input = in_memory ? nullptr : selected_view(function, source);
+            const auto destination = output->storage_name;
+            const bool simd_output = output->register_class == RegisterClass::simd;
+            if (input && (input->register_class == RegisterClass::simd) != simd_output) {
+                instruction(target_bits == 32 ? "movd" : "movq",
+                            scalar_operand(function, operand) + ", " +
+                            scalar_operand(function, machine::RegisterOperand{target}));
+                return;
             }
-            store(function, target, destination);
+            const bool sign = value.opcode == Opcode::Sext;
+            if ((sign || value.opcode == Opcode::Zext) && source_bits < target_bits) {
+                if (!sign && options_.peephole2 && source_bits == 32 && input == output &&
+                    source.kind == machine::RegisterKind::Virtual &&
+                    zero_extended_dwords_.contains(source.id)) return;
+                const auto opcode = source_bits == 8
+                    ? (sign ? (target_bits <= 32 ? "movsbl" : "movsbq") : "movzbl")
+                    : source_bits == 16
+                    ? (sign ? (target_bits <= 32 ? "movswl" : "movswq") : "movzwl")
+                    : sign ? "movslq" : "movl";
+                instruction(opcode, scalar_operand(function, operand) + ", " +
+                    register_name(destination, sign && target_bits == 64 ? 64 : 32));
+            } else if (input != output) {
+                if (simd_output) {
+                    instruction("mov" + float_suffix(target), scalar_operand(function, operand) +
+                                ", " + scalar_operand(function, machine::RegisterOperand{target}));
+                } else {
+                    // A register truncation can copy the full source without
+                    // introducing a partial write of the destination.
+                    const auto width = input ? source_bits : target_bits;
+                    instruction("mov" + std::string(1, suffix(width)),
+                        (input ? register_name(input->storage_name, width) : scalar_operand(function, operand)) +
+                        ", " + register_name(destination, width));
+                }
+            }
             return;
         }
         const auto* assigned_target = target_bits <= 64
@@ -23805,33 +24097,9 @@ private:
         const auto destination = assigned_target
             ? std::string(assigned_target->storage_name)
             : std::string("rax");
-        // Moving a 32-bit value into another register clears its upper half.
         const auto* assigned_source = assigned_integer_register(function, source);
         const bool moved =
             !assigned_source || assigned_source->storage_name != destination;
-        if (options_.peephole2 && assigned_source && source_bits < target_bits &&
-            target_bits <= 64 &&
-            (value.opcode == Opcode::Sext || value.opcode == Opcode::Zext)) {
-            const bool sign = value.opcode == Opcode::Sext;
-            const auto from = register_name(assigned_source->storage_name,
-                                            source_bits);
-            const auto to = register_name(destination, target_bits <= 32 ? 32 : 64);
-            if (source_bits == 32 && !sign) {
-                if (moved || !zero_extended_dwords_.contains(source.id)) {
-                    instruction("movl", from + ", " + register_name(destination, 32));
-                }
-            } else {
-                const auto opcode = source_bits == 8
-                    ? (sign ? (target_bits <= 32 ? "movsbl" : "movsbq") : "movzbl")
-                    : source_bits == 16
-                    ? (sign ? (target_bits <= 32 ? "movswl" : "movswq") : "movzwl")
-                    : "movslq";
-                instruction(opcode, from + ", " +
-                    (!sign ? register_name(destination, 32) : to));
-            }
-            store(function, target, destination);
-            return;
-        }
         load(function, source, destination, "rdx");
         if (value.opcode == Opcode::Sext && target_bits > source_bits) {
             if (source_bits == 8) {
@@ -24180,45 +24448,14 @@ private:
         const auto immediate_text = bits == 64
             ? std::to_string(signed_value)
             : std::to_string(immediate.value);
-        if (base == Opcode::TestEq || base == Opcode::TestNe) {
-            const auto* assigned_source =
-                resident(source);
-            const auto source_register = assigned_source
-                ? std::string(assigned_source->storage_name)
-                : std::string("rax");
-            if (!assigned_source) load_input(source_register);
-            const auto test_bits = masked_test_bits(bits, immediate);
-            instruction("test" + std::string(1, suffix(test_bits)),
-                        "$" + (test_bits == 64 ? immediate_text
-                                               : std::to_string(immediate.value)) +
-                            ", " + register_name(source_register, test_bits));
-            const auto* assigned_target =
-                resident(target);
-            const auto destination = assigned_target
-                ? std::string(assigned_target->storage_name)
-                : std::string("rax");
-            instruction(base == Opcode::TestEq ? "sete" : "setne",
-                        register_name(destination, 8));
-            save_output(destination);
-            return;
-        }
-        if (const auto code = condition_code(base); !code.empty()) {
-            const auto* assigned_source =
-                resident(source);
-            const auto source_register = assigned_source
-                ? std::string(assigned_source->storage_name)
-                : std::string("rax");
-            if (!assigned_source) load_input(source_register);
-            instruction("cmp" + std::string(1, suffix(bits)),
-                        "$" + immediate_text + ", " +
-                            register_name(source_register, bits));
-            const auto* assigned_target =
-                resident(target);
-            const auto destination = assigned_target
-                ? std::string(assigned_target->storage_name)
-                : std::string("rax");
-            instruction("set" + code, register_name(destination, 8));
-            save_output(destination);
+        const bool test = base == Opcode::TestEq || base == Opcode::TestNe;
+        if (const auto code = test ? (base == Opcode::TestEq ? "e" : "ne") : condition_code(base);
+            !code.empty()) {
+            const auto width = test ? masked_test_bits(bits, immediate) : bits;
+            instruction(std::string(test ? "test" : "cmp") + suffix(width),
+                        "$" + (width == 64 ? immediate_text : std::to_string(immediate.value)) +
+                        ", " + register_name(selected_view(function, source)->storage_name, width));
+            instruction("set" + code, register_name(selected_view(function, target)->storage_name, 8));
             return;
         }
 
@@ -24457,7 +24694,7 @@ private:
         const machine::Instruction& value) {
         if ((value.condition_predicate != Opcode::TestEqImm &&
              value.condition_predicate != Opcode::TestNeImm) ||
-            value.uses.size() < 3 || value.operands.size() < 2) {
+            value.uses.empty() || value.operands.size() < 2) {
             return false;
         }
         const auto source = value.uses.front();
@@ -24559,394 +24796,90 @@ private:
     // and MOVD. The mask then blends the operands with the form
     // select_instructions chooses; XMM1 and XMM2 stage the operands that
     // live in their frame homes.
-    void emit_float_select(const machine::Function& function,
-                           const machine::Instruction& value) {
-        const bool fused = !value.condition_predicate.empty();
-        // Two constants folded into immediates leave the boolean as the
-        // only use.
-        const bool constant_operands = !fused && value.uses.size() == 1 &&
-                                       value.operands.size() == 3;
-        if (value.defs.size() != 1 ||
-            value.uses.size() != (fused ? 4U : constant_operands ? 1U : 3U)) {
-            diagnostics_.error(value.location,
-                               "malformed x86 floating select instruction");
-            return;
-        }
+    void emit_scalar_mask(const machine::Function& function, const machine::Instruction& value) {
         const auto target = value.defs.front();
-        const unsigned bits = target.mode.bits;
-        // The selected values; for folded constants these name the boolean
-        // and are not read.
-        const auto falsity = value.uses.back();
-        const auto truth =
-            value.uses[value.uses.size() - (constant_operands ? 1U : 2U)];
-        if ((bits != 32 && bits != 64) ||
-            (!constant_operands &&
-             (truth.mode.bits != bits || falsity.mode.bits != bits))) {
-            diagnostics_.error(value.location,
-                               "x86 floating select requires equal f32 or "
-                               "f64 operands");
-            return;
-        }
         const bool avx = subtarget_.has_feature(Feature::Avx);
-        const std::string scalar = bits == 32 ? "ss" : "sd";
-        const std::string packed = bits == 32 ? "ps" : "pd";
-        const auto plan = select_instructions(subtarget_, {bits, true, fused});
-        const auto planned = [&](Instruction instruction) {
-            return std::find(plan.begin(), plan.end(),
-                             InstructionCostId{instruction}) != plan.end();
-        };
-        const bool vex_blend =
-            planned(Instruction::Vblendvps) || planned(Instruction::Vblendvpd);
-        const bool legacy_blend =
-            planned(Instruction::Blendvps) || planned(Instruction::Blendvpd);
-        const auto source = [&](machine::Register reg,
-                                std::string_view scratch) {
-            if (const auto* assigned = assigned_simd_register(function, reg)) {
-                return std::string(assigned->name);
-            }
-            load_float(function, reg, scratch);
-            return std::string(scratch);
-        };
-
-        if (fused) {
-            auto left = value.uses[0];
-            auto right = value.uses[1];
-            std::string predicate;
-            switch (decode_opcode(value.condition_predicate)) {
-            case Opcode::FcmpEq: predicate = "eq"; break;
-            case Opcode::FcmpNe: predicate = "neq"; break;
-            case Opcode::FcmpLt: predicate = "lt"; break;
-            case Opcode::FcmpLe: predicate = "le"; break;
-            case Opcode::FcmpGt: predicate = "lt"; std::swap(left, right); break;
-            case Opcode::FcmpGe: predicate = "le"; std::swap(left, right); break;
-            default:
-                diagnostics_.error(value.location,
-                                   "malformed fused x86 floating select");
-                return;
-            }
-            if (avx) {
-                const auto lhs = source(left, "xmm1");
-                const auto rhs = source(right, "xmm2");
-                instruction("vcmp" + predicate + scalar,
-                            "%" + rhs + ", %" + lhs + ", %xmm0");
-            } else {
-                load_float(function, left, "xmm0");
-                const auto rhs = source(right, "xmm1");
-                instruction("cmp" + predicate + scalar,
-                            "%" + rhs + ", %xmm0");
-            }
-        } else {
-            // The boolean, negated, is the mask in RAX.
-            const auto condition = value.uses.front();
-            if (condition.mode.bits == 8 || condition.mode.bits == 16) {
-                const auto* assigned =
-                    assigned_integer_register(function, condition);
-                instruction(condition.mode.bits == 8 ? "movzbl" : "movzwl",
-                            (assigned
-                                 ? register_name(assigned->storage_name,
-                                                 condition.mode.bits)
-                                 : memory(vreg_offset(function, condition))) +
-                                ", %eax");
-            } else {
-                load(function, condition, "rax");
-            }
-            const std::string accumulator = bits == 32 ? "%eax" : "%rax";
-            instruction(bits == 32 ? "negl" : "negq", accumulator);
-            const auto move =
-                std::string(avx ? "v" : "") + (bits == 32 ? "movd" : "movq");
-            if (constant_operands) {
-                // F ^ (mask & (T ^ F)) in EAX, then into the destination.
-                const auto truth_bits = static_cast<std::uint32_t>(
-                    std::get<machine::ImmediateOperand>(value.operands[1])
-                        .value);
-                const auto falsity_bits = static_cast<std::uint32_t>(
-                    std::get<machine::ImmediateOperand>(value.operands[2])
-                        .value);
-                const auto difference = truth_bits ^ falsity_bits;
-                if (difference != std::numeric_limits<std::uint32_t>::max()) {
-                    instruction("andl", "$" + std::to_string(difference) +
-                                            ", %eax");
-                }
-                if (falsity_bits != 0) {
-                    instruction("xorl", "$" + std::to_string(falsity_bits) +
-                                            ", %eax");
-                }
-                const auto* assigned_target =
-                    assigned_simd_register(function, target);
-                const auto destination = assigned_target
-                    ? std::string(assigned_target->name) : std::string("xmm0");
-                instruction(move, accumulator + ", %" + destination);
-                store_float(function, target, destination);
-                return;
-            }
-            instruction(move, accumulator + ", %xmm0");
-        }
-
-        const auto* assigned_target = assigned_simd_register(function, target);
-        if (vex_blend) {
-            const auto selected = source(truth, "xmm1");
-            const auto otherwise = source(falsity, "xmm2");
-            const auto destination = assigned_target
-                ? std::string(assigned_target->name) : std::string("xmm1");
-            // AT&T orders the VEX blend mask, src2, src1, dest: set mask
-            // bits take src2.
-            instruction("vblendv" + packed,
-                        "%xmm0, %" + selected + ", %" + otherwise + ", %" +
-                            destination);
-            store_float(function, target, destination);
+        const std::string_view prefix = avx ? "v" : "";
+        const auto dest = scalar_operand(function, machine::RegisterOperand{target});
+        const auto source = [&](std::size_t index) { return scalar_operand(function, value.operands[index]); };
+        const auto packed = target.mode.bits == 32 ? "ps" : "pd";
+        if (value.opcode == Opcode::ScalarMaskNegate) {
+            instruction(target.mode.bits == 32 ? "negl" : "negq", dest);
             return;
         }
-        if (legacy_blend) {
-            // BLENDVPS takes its mask in XMM0: dest = mask ? src : dest.
-            const auto selected = source(truth, "xmm2");
-            const auto destination =
-                assigned_target &&
-                        !same_physical_assignment(function, target, truth)
-                    ? std::string(assigned_target->name)
-                    : std::string("xmm1");
-            load_float(function, falsity, destination);
-            instruction("blendv" + packed,
-                        "%xmm0, %" + selected + ", %" + destination);
-            store_float(function, target, destination);
+        if (value.opcode == Opcode::ScalarMaskBits) {
+            instruction(std::string(prefix) + (target.mode.bits == 32 ? "movd" : "movq"),
+                        source(0) + ", " + dest);
             return;
         }
-        // (mask & truth) | (~mask & falsity) in XMM0.
-        const auto otherwise = source(falsity, "xmm2");
-        if (avx) {
-            instruction("vandn" + packed,
-                        "%" + otherwise + ", %xmm0, %xmm1");
-        } else {
-            instruction("movaps", "%xmm0, %xmm1");
-            instruction("andn" + packed, "%" + otherwise + ", %xmm1");
+        if (value.opcode == Opcode::ScalarMaskBlend) {
+            const bool vex = value.ties.empty();
+            instruction(std::string(vex ? "vblendv" : "blendv") + packed,
+                        source(2) + ", " + source(1) + ", " + (vex ? source(0) + ", " : "") + dest);
+            return;
         }
-        const auto selected = source(truth, "xmm2");
-        if (avx) {
-            instruction("vand" + packed, "%" + selected + ", %xmm0, %xmm0");
-            instruction("vor" + packed, "%xmm1, %xmm0, %xmm0");
+        std::string opcode(prefix);
+        if (value.opcode == Opcode::ScalarMaskCompare) {
+            const auto pred = value.condition_predicate;
+            opcode += pred == Opcode::FcmpEq ? "cmpeq" : pred == Opcode::FcmpNe ? "cmpneq" :
+                      (pred == Opcode::FcmpLt || pred == Opcode::FcmpGt) ? "cmplt" : "cmple";
+            opcode += float_suffix(target);
         } else {
-            instruction("and" + packed, "%" + selected + ", %xmm0");
-            instruction("or" + packed, "%xmm1, %xmm0");
+            opcode += value.opcode == Opcode::ScalarMaskAnd ? "and" :
+                      value.opcode == Opcode::ScalarMaskAndNot ? "andn" : "or";
+            opcode += packed;
         }
-        store_float(function, target, "xmm0");
+        instruction(opcode, source(1) + ", " + (avx ? source(0) + ", " : "") + dest);
     }
 
-    void emit_borrow_select(const machine::Function& function,
-                            const machine::Instruction& value) {
-        const auto tested = value.uses[0];
-        const auto other = value.uses[1];
-        const auto target = value.defs.front();
-        const auto bits = target.mode.bits;
-        const auto* keep = std::get_if<machine::ImmediateOperand>(
-            &value.operands[1]);
-        const auto* assigned_target =
-            assigned_integer_register(function, target);
-        const auto destination = assigned_target
-            ? std::string(assigned_target->storage_name)
-            : std::string("rax");
-        const auto scratch = destination == "rax" ? std::string("rcx")
-                                                  : std::string("rax");
-        // The other arm must survive the decrement of the destination.
-        std::string other_register = scratch;
-        const auto* assigned_other = assigned_integer_register(function, other);
-        if (assigned_other && assigned_other->storage_name != destination) {
-            other_register = assigned_other->storage_name;
-        } else {
-            load(function, other, scratch);
-        }
-        load(function, tested, destination);
-        instruction("sub" + std::string(1, suffix(bits)),
-                    "$1, " + register_name(destination, bits));
-        instruction(std::string(keep && keep->value != 0 ? "cmovae" : "cmovb") +
-                        std::string(1, suffix(bits)),
-                    register_name(other_register, bits) + ", " +
-                        register_name(destination, bits));
-        store(function, target, destination);
+    std::string select_condition(machine::TargetOpcodeId predicate) const {
+        const auto base = x86_64::base_opcode(predicate);
+        if (base == Opcode::TestEq) return "e";
+        if (base == Opcode::TestNe || predicate.empty()) return "ne";
+        return condition_code(base);
     }
 
-    void emit_select(const machine::Function& function,
-                     const machine::Instruction& value) {
-        if (value.condition_predicate == Opcode::SubBorrowImm &&
-            value.uses.size() == 2 && value.defs.size() == 1 &&
-            value.operands.size() == 3) {
-            emit_borrow_select(function, value);
-            return;
-        }
-        if (value.uses.size() < 3 || value.defs.size() != 1) {
-            diagnostics_.error(value.location,
-                               "malformed x86 select instruction");
-            return;
-        }
-        const auto truth = value.uses[value.uses.size() - 2];
-        const auto falsity = value.uses.back();
-        const auto target = value.defs.front();
-        const auto bits = target.mode.bits;
-        if (bits == 0 || bits > 64 || truth.mode.bits != bits ||
-            falsity.mode.bits != bits) {
-            diagnostics_.error(value.location,
-                               "x86 select requires equal scalar operands no "
-                               "wider than 64 bits");
-            return;
-        }
-
-        std::string truth_code = "ne";
-        std::string falsity_code = "e";
-        if (!flags_condition(value.condition_predicate).empty()) {
-            truth_code = condition_code(value.condition_predicate);
-            falsity_code = inverse_condition_code(truth_code);
-        } else if (value.condition_predicate.empty()) {
-            const auto condition = value.uses.front();
-            const auto* assigned_condition =
-                assigned_integer_register(function, condition);
-            const auto condition_register = assigned_condition
-                ? std::string(assigned_condition->storage_name)
-                : std::string("rax");
-            if (!assigned_condition) {
-                load(function, condition, condition_register);
-            }
-            instruction(
-                "test" + std::string(1, suffix(condition.mode.bits)),
-                register_name(condition_register,
-                              condition.mode.bits) +
-                    ", " + register_name(condition_register,
-                                          condition.mode.bits));
-        } else {
-            const auto base =
-                x86_64::base_opcode(value.condition_predicate);
-            const auto left = value.uses.front();
-            const bool test_predicate =
-                base == Opcode::TestEq || base == Opcode::TestNe;
-            truth_code = test_predicate
-                ? (base == Opcode::TestEq ? "e" : "ne")
-                : condition_code(base);
-            falsity_code = inverse_condition_code(truth_code);
-            if (truth_code.empty() || falsity_code.empty() ||
-                left.mode.bits > 64) {
-                diagnostics_.error(
-                    value.location,
-                    "malformed fused x86 comparison select");
-                return;
-            }
-            const auto* assigned_left =
-                assigned_integer_register(function, left);
-            const auto left_register = assigned_left
-                ? std::string(assigned_left->storage_name)
-                : std::string("rax");
-            if (!assigned_left) load(function, left, left_register);
-            std::string right_operand;
-            unsigned comparison_bits = left.mode.bits;
-            bool signed_zero_test = false;
-            if (has_property(value.condition_predicate,
-                             OpcodeProperty::Immediate)) {
-                if (value.operands.size() < 2 ||
-                    !std::holds_alternative<machine::ImmediateOperand>(
-                        value.operands[1])) {
-                    diagnostics_.error(
-                        value.location,
-                        "fused x86 comparison select has no immediate");
-                    return;
-                }
-                const auto& immediate =
-                    std::get<machine::ImmediateOperand>(value.operands[1]);
-                if (test_predicate) {
-                    comparison_bits =
-                        masked_test_bits(left.mode.bits, immediate);
+    void emit_scalar_select_test(const machine::Function& function,
+                                 const machine::Instruction& value) {
+        if (early_select_tests_.erase(&value)) return;
+        const auto predicate = x86_64::base_opcode(value.condition_predicate);
+        const auto left = value.uses.front();
+        unsigned bits = left.mode.bits;
+        const bool masked = predicate == Opcode::TestEq || predicate == Opcode::TestNe;
+        bool test = masked || value.condition_predicate.empty();
+        std::string right;
+        if (value.operands.size() > 1) {
+            if (const auto* immediate = std::get_if<machine::ImmediateOperand>(&value.operands[1])) {
+                if (masked) bits = masked_test_bits(bits, *immediate);
+                if (immediate->value == 0 && immediate->high == 0 &&
+                    (predicate == Opcode::CmpSlt || predicate == Opcode::CmpSge)) {
+                    test = true;
                 } else {
-                    signed_zero_test = immediate.value == 0 &&
-                        immediate.high == 0 &&
-                        (base == Opcode::CmpSlt ||
-                         base == Opcode::CmpSge);
+                    right = "$" + (left.mode.bits == 64
+                        ? std::to_string(static_cast<std::int64_t>(immediate->value))
+                        : std::to_string(immediate->value));
                 }
-                right_operand = "$" +
-                    (left.mode.bits == 64
-                         ? std::to_string(static_cast<std::int64_t>(
-                               immediate.value))
-                         : std::to_string(immediate.value));
             } else {
-                if (value.uses.size() != 4) {
-                    diagnostics_.error(
-                        value.location,
-                        "fused x86 comparison select has no right operand");
-                    return;
-                }
-                const auto right = value.uses[1];
-                const auto* assigned_right =
-                    assigned_integer_register(function, right);
-                const auto right_register = assigned_right
-                    ? std::string(assigned_right->storage_name)
-                    : std::string("rcx");
-                if (!assigned_right) load(function, right, right_register);
-                right_operand =
-                    register_name(right_register, left.mode.bits);
-            }
-            const bool condition_ready =
-                shared_select_flags_.contains(&value) ||
-                (test_predicate && early_select_tests_.contains(&value));
-            if (!condition_ready) {
-                const auto left_operand =
-                    register_name(left_register, comparison_bits);
-                instruction((test_predicate || signed_zero_test
-                                 ? "test" : "cmp") +
-                                std::string(1, suffix(comparison_bits)),
-                            (signed_zero_test
-                                 ? left_operand
-                                 : right_operand) +
-                                ", " + left_operand);
+                right = scalar_operand(function, value.operands[1]);
             }
         }
+        const auto name = register_name(selected_view(function, left)->storage_name, bits);
+        instruction(std::string(test ? "test" : "cmp") + suffix(bits),
+                    (right.empty() ? name : right) + ", " + name);
+    }
 
-        const auto* assigned_target =
-            assigned_integer_register(function, target);
-        const auto destination = assigned_target
-            ? std::string(assigned_target->storage_name)
-            : std::string("rax");
-        const auto encoded_bits = bits < 32 ? 32U : bits;
-        const auto prepare = [&](machine::Register source,
-                                 std::string_view preferred) {
-            const auto* assigned =
-                assigned_integer_register(function, source);
-            const auto result = assigned
-                ? std::string(assigned->storage_name)
-                : std::string(preferred);
-            if (!assigned) load(function, source, result);
-            if (bits == 8) {
-                instruction("movzbl",
-                            register_name(result, 8) + ", " +
-                                register_name(result, 32));
-            } else if (bits == 16) {
-                instruction("movzwl",
-                            register_name(result, 16) + ", " +
-                                register_name(result, 32));
-            }
-            return result;
-        };
-        const auto scratch = destination == "rax"
-            ? std::string("rcx") : std::string("rax");
-        if (same_physical_assignment(function, target, truth)) {
-            (void)prepare(truth, destination);
-            const auto source = prepare(falsity, scratch);
-            instruction("cmov" + falsity_code +
-                            std::string(1, suffix(encoded_bits)),
-                        register_name(source, encoded_bits) + ", " +
-                            register_name(destination, encoded_bits));
-        } else {
-            load(function, falsity, destination);
-            if (bits == 8) {
-                instruction("movzbl",
-                            register_name(destination, 8) + ", " +
-                                register_name(destination, 32));
-            } else if (bits == 16) {
-                instruction("movzwl",
-                            register_name(destination, 16) + ", " +
-                                register_name(destination, 32));
-            }
-            const auto source = prepare(truth, scratch);
-            instruction("cmov" + truth_code +
-                            std::string(1, suffix(encoded_bits)),
-                        register_name(source, encoded_bits) + ", " +
-                            register_name(destination, encoded_bits));
-        }
-        store(function, target, destination);
-        early_select_tests_.erase(&value);
+    void emit_scalar_cmov(const machine::Function& function,
+                          const machine::Instruction& value) {
+        const auto target = value.defs.front();
+        const auto bits = std::max<unsigned>(32, target.mode.bits);
+        const auto code = select_condition(value.condition_predicate);
+        const auto& right = value.operands[1];
+        const auto source = std::holds_alternative<machine::StackSlotOperand>(right)
+            ? scalar_operand(function, right)
+            : register_name(selected_view(function, value.uses[1])->storage_name, bits);
+        instruction("cmov" + (value.opcode == Opcode::ScalarCmovInverted ? inverse_condition_code(code) : code) +
+                        suffix(bits), source + ", " +
+                        register_name(selected_view(function, target)->storage_name, bits));
     }
 
     void emit_binary(const machine::Function& function,
@@ -24960,16 +24893,10 @@ private:
             const auto target = value.defs.front();
             if (const auto code = condition_code(x86_64::base_opcode(value.opcode));
                 !code.empty()) {
-                const auto address = std::get<0>(folded_memory_operand(function, value));
-                const auto* assigned = assigned_integer_register(function, lhs);
-                const auto reg = assigned ? std::string(assigned->storage_name) : std::string("rdx");
-                if (!assigned) load(function, lhs, reg);
                 instruction("cmp" + std::string(1, suffix(lhs.mode.bits)),
-                            address + ", " + register_name(reg, lhs.mode.bits));
-                const auto* result = assigned_integer_register(function, target);
-                const auto destination = result ? std::string(result->storage_name) : std::string("rax");
-                instruction("set" + code, register_name(destination, 8));
-                store(function, target, destination);
+                            std::get<0>(folded_memory_operand(function, value)) + ", " +
+                            scalar_operand(function, value.operands.front()));
+                instruction("set" + code, register_name(selected_view(function, target)->storage_name, 8));
                 return;
             }
             const auto bits = lhs.mode.bits;
@@ -25043,29 +24970,11 @@ private:
             return;
         }
         const auto bits = left.mode.bits;
-        const auto source_register = [&](machine::Register source,
-                                         std::string_view scratch) {
-            if (const auto* assigned =
-                    assigned_integer_register(function, source)) {
-                return std::string(assigned->storage_name);
-            }
-            load(function, source, scratch);
-            return std::string(scratch);
-        };
         if (const auto code = condition_code(value.opcode); !code.empty()) {
-            const auto left_register = source_register(left, "rax");
-            const auto right_register = right == left
-                ? left_register : source_register(right, "rcx");
             instruction("cmp" + std::string(1, suffix(bits)),
-                        register_name(right_register, bits) + ", " +
-                            register_name(left_register, bits));
-            const auto* assigned_target =
-                assigned_integer_register(function, target);
-            const auto destination = assigned_target
-                ? std::string(assigned_target->storage_name)
-                : std::string("rax");
-            instruction("set" + code, register_name(destination, 8));
-            store(function, target, destination);
+                        scalar_operand(function, value.operands[1]) + ", " +
+                        scalar_operand(function, value.operands[0]));
+            instruction("set" + code, register_name(selected_view(function, target)->storage_name, 8));
             return;
         }
         const auto opcode = scalar_arithmetic(value.opcode);
@@ -28255,6 +28164,13 @@ private:
             emit_spill_transfer(function, value);
             return;
         }
+        if (value.opcode == Opcode::ScalarFma) {
+            instruction("vfmadd132" + float_suffix(value.defs.front()),
+                        scalar_operand(function, value.operands[2]) + ", " +
+                        scalar_operand(function, value.operands[1]) + ", " +
+                        scalar_operand(function, value.operands[0]));
+            return;
+        }
         if (value.opcode == Opcode::ScalarMove) {
             const auto source = value.uses.front();
             const auto target = value.defs.front();
@@ -28517,10 +28433,15 @@ private:
         } else if (value.opcode == Opcode::Vselect ||
                    value.opcode == Opcode::VselectSign) {
             emit_vector_select(function, value);
-        } else if (value.opcode == Opcode::Select) {
-            emit_select(function, value);
-        } else if (value.opcode == Opcode::Fselect) {
-            emit_float_select(function, value);
+        } else if (value.opcode == Opcode::ScalarSelectTest) {
+            emit_scalar_select_test(function, value);
+        } else if (value.opcode == Opcode::ScalarCmov || value.opcode == Opcode::ScalarCmovInverted) {
+            emit_scalar_cmov(function, value);
+        } else if (value.opcode == Opcode::ScalarMaskCompare || value.opcode == Opcode::ScalarMaskNegate ||
+                   value.opcode == Opcode::ScalarMaskBits || value.opcode == Opcode::ScalarMaskBlend ||
+                   value.opcode == Opcode::ScalarMaskAnd || value.opcode == Opcode::ScalarMaskAndNot ||
+                   value.opcode == Opcode::ScalarMaskOr) {
+            emit_scalar_mask(function, value);
         } else if (value.opcode == Opcode::Neg ||
                    value.opcode == Opcode::Not ||
                    value.opcode == Opcode::Iszero) {
@@ -28541,10 +28462,8 @@ private:
             emit_float_unary(function, value);
         } else if (!flags_condition(value.opcode).empty()) {
             const auto target = value.defs.front();
-            const auto* assigned = assigned_integer_register(function, target);
-            const auto destination = assigned ? assigned->storage_name : "rax";
-            instruction("set" + condition_code(value.opcode), register_name(destination, 8));
-            store(function, target, destination);
+            instruction("set" + condition_code(value.opcode),
+                        register_name(selected_view(function, target)->storage_name, 8));
         } else if (value.opcode == Opcode::Sext ||
                    value.opcode == Opcode::Zext ||
                    value.opcode == Opcode::Trunc ||
@@ -28553,16 +28472,17 @@ private:
         } else if (value.opcode == Opcode::Fextend ||
                    value.opcode == Opcode::Ftruncate ||
                    value.opcode == Opcode::Freinterpret) {
-            if (value.opcode == Opcode::Freinterpret) {
-                if (same_physical_assignment(
-                        function, value.uses.front(), value.defs.front())) {
-                    return;
-                }
+            if (value.opcode == Opcode::Freinterpret && value.defs.front().mode.bits > 64) {
+                if (same_physical_assignment(function, value.uses.front(), value.defs.front())) return;
                 load_float(function, value.uses.front(), "xmm0");
                 store_float(function, value.defs.front(), "xmm0");
                 return;
             }
             emit_float_cast(function, value);
+        } else if (value.opcode == Opcode::ScalarIntToFloat || value.opcode == Opcode::ScalarFloatToInt ||
+                   value.opcode == Opcode::ScalarUintToFloat || value.opcode == Opcode::ScalarFloatToUint ||
+                   value.opcode == Opcode::ScalarClearFloat) {
+            emit_scalar_conversion(function, value);
         } else if (value.opcode == Opcode::Sitofp ||
                    value.opcode == Opcode::Uitofp) {
             emit_integer_to_float(function, value);
@@ -28704,17 +28624,6 @@ private:
             }
         }
         early_select_tests_.clear();
-        shared_select_flags_.clear();
-        for (std::size_t index = 1; index < value.instructions.size();
-             ++index) {
-            if (same_fused_select_condition(value.instructions[index - 1],
-                                            value.instructions[index])) {
-                // MOV/MOVZX/CMOV and spill loads/stores emitted by the first
-                // select preserve EFLAGS, so an adjacent select with the
-                // same typed comparison can consume those flags directly.
-                shared_select_flags_.insert(&value.instructions[index]);
-            }
-        }
         std::vector<const machine::Instruction*> early_test_before(
             value.instructions.size());
         if (options_.compare_select_fusion && options_.schedule_insns &&
@@ -28727,7 +28636,7 @@ private:
                          Opcode::TestEqImm &&
                      selection.condition_predicate !=
                          Opcode::TestNeImm) ||
-                    selection.opcode != Opcode::Select ||
+                    selection.opcode != Opcode::ScalarSelectTest ||
                     selection.uses.empty()) {
                     continue;
                 }
@@ -29534,7 +29443,6 @@ private:
     std::unordered_set<const machine::Instruction*>
         speculative_vector_advance_adds_;
     std::unordered_set<const machine::Instruction*> early_select_tests_;
-    std::unordered_set<const machine::Instruction*> shared_select_flags_;
     std::unordered_set<std::uint32_t> zero_extended_dwords_;
     std::unordered_set<std::uint32_t> loop_headers_;
 };

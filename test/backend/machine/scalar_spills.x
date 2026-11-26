@@ -36,3 +36,25 @@ add:
 mix:
     return value ^ input[(value >> 1) & 15u64];
 }
+
+[[noinline]]
+global i64 scalar_spill_compare_cast(in i64 lhs, in i64 rhs, in i16 yes, in i16 no,
+                                    in f64 x, in f64 y) {
+    const i16 selected = lhs < rhs ? yes : no;
+    return (i64)selected + (i64)(x == y) * 65536i64;
+}
+
+[[noinline]]
+global f64 scalar_spill_float_select(in f64 x, in f64 y, in f64 yes, in f64 no) {
+    return x < y ? (f64)(f32)yes : no;
+}
+
+[[noinline]]
+global f64 scalar_spill_contract(in f64 lhs, in f64 rhs, in f64 addend) {
+    return lhs * rhs + addend;
+}
+
+[[noinline]]
+global u64 scalar_spill_unsigned_roundtrip(in u64 input) {
+    return (u64)(f64)input;
+}
