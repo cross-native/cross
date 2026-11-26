@@ -19804,7 +19804,7 @@ public:
                 ? &unit_literals_[entity.unit_index] : nullptr;
             stack_usage_ = {};
             if (!settle_short_loops(function)) continue;
-            emit_with_layout(function);
+            emit_planned_function(function);
             if (!short_loop_blocks_.empty()) {
                 diagnostics_.error(function.location,
                                    "internal error: -mfix-r5900 left an "
@@ -19860,7 +19860,7 @@ private:
         const auto errors = diagnostics_.errors();
         for (;;) {
             short_loop_blocks_.clear();
-            emit_with_layout(function);
+            emit_planned_function(function, true);
             output_.str({});
             next_label_ = 0;
             stack_usage_ = {};
@@ -19883,7 +19883,7 @@ private:
     struct SuccessorDelayEntry {
         machine::BlockId successor;
         std::size_t instruction{};
-        std::uint32_t resume_label{};
+        std::uint32_t resume_id{};
         bool fused_compare{};
         bool elide_original{};
         std::optional<machine::BlockId> forward;
@@ -19892,6 +19892,76 @@ private:
         // too, where its result is dead.
         bool speculative{};
     };
+    // A preceding block donates to the transfer in its unique successor.
+    struct CrossBlockDelay {
+        machine::BlockId source;
+        std::size_t instruction{};
+        std::int64_t displacement{};
+    };
+    struct FallthroughDelay {
+        machine::BlockId block;
+        std::size_t instruction{};
+    };
+
+    struct SlotPlanning {
+        std::unordered_map<std::uint64_t, SuccessorDelayEntry> edges;
+        std::unordered_map<std::uint32_t, SuccessorDelayEntry> resume;
+        std::unordered_map<std::uint32_t, CrossBlockDelay> preceding;
+        std::unordered_map<std::uint32_t, FallthroughDelay> fallthrough;
+        std::unordered_map<std::uint32_t, std::size_t> lent;
+        std::unordered_set<std::uint32_t> returned;
+        std::unordered_set<std::uint32_t> forwarded;
+        std::uint32_t resume_labels{};
+    };
+
+    struct ForwardedOperation {
+        std::size_t instruction{};
+        machine::BlockId target;
+    };
+
+    struct InstructionPosition {
+        machine::BlockId block;
+        std::size_t index{};
+    };
+
+    // The original branch is also the owner of an eligible primary edge
+    // slot. Secondary jumps and fused compares still use their edge record.
+    enum class BranchSlot { Ordinary, Successor, Phi };
+
+    struct BlockPlan {
+        // A donor remains in the allocated stream for debug locations and
+        // existing frame/home queries, but its source position emits no code.
+        // The optional consumer identifies where its location change is deferred.
+        std::unordered_map<std::size_t, std::optional<InstructionPosition>> moved;
+        std::unique_ptr<const machine::Instruction> compare_gap;
+        std::optional<SuccessorDelayEntry> resume;
+        std::vector<SuccessorDelayEntry> edges;
+        std::optional<machine::BlockId> taken_edge;
+        std::optional<ForwardedOperation> phi_forward;
+        std::shared_ptr<const machine::Instruction> phi_slot;
+        bool inspect_likely_phi{};
+        bool forwarded_or_returned{};
+        bool filled_from_neighbor{};
+        std::optional<InstructionPosition> slot_source;
+        BranchSlot branch_slot{BranchSlot::Ordinary};
+    };
+
+    struct FunctionPlan {
+        std::vector<BlockPlan> blocks;
+        std::vector<machine::BlockId> emitted_blocks;
+        std::vector<InstructionPosition> bindings;
+        std::uint32_t resume_labels{};
+        bool partitioned{};
+
+        const BlockPlan& block(machine::BlockId id) const { return blocks[id.value]; }
+
+        const SuccessorDelayEntry* edge(machine::BlockId from, machine::BlockId to) const {
+            const auto& edges = block(from).edges;
+            const auto found = std::ranges::find(edges, to, &SuccessorDelayEntry::edge_target);
+            return found == edges.end() ? nullptr : &*found;
+        }
+    };
+
     // Edge plans are keyed by source and CFG target: a conditional branch
     // with both destinations out of line plans each of its edges.
     static std::uint64_t edge_key(machine::BlockId source,
@@ -21959,8 +22029,8 @@ private:
     }
 
     struct AssignedPhiCopy {
-        std::string_view source;
-        std::string_view target;
+        machine::Register source;
+        machine::Register target;
     };
 
     std::optional<AssignedPhiCopy> single_assigned_gpr_phi_copy(
@@ -21999,7 +22069,9 @@ private:
                 if (!scalar_integer || !source_gpr || !target_gpr || result) {
                     return std::nullopt;
                 }
-                result = AssignedPhiCopy{*source_gpr, *target_gpr};
+                result = AssignedPhiCopy{
+                    machine::Register::physical_register(*gpr_id(*source_gpr), source->value.mode),
+                    machine::Register::physical_register(*gpr_id(*target_gpr), target.mode)};
                 break;
             }
         }
@@ -22019,7 +22091,7 @@ private:
                              const SuccessorDelayEntry& entry) const {
         return entry.forward
             ? block_label(function, *entry.forward)
-            : numbered_label(function, resume_label_base_ + entry.resume_label);
+            : numbered_label(function, resume_label_base_ + entry.resume_id);
     }
 
     const machine::StackSlot* spill_slot(
@@ -23265,14 +23337,13 @@ private:
     // slot elsewhere. An instruction that a predecessor's slot runs before
     // resuming after it stays, and so does a compare that it runs.
     template <typename Moved>
-    std::optional<std::pair<std::size_t, std::int64_t>> compare_slot_plan(
+    std::optional<std::pair<std::size_t, std::int64_t>> scan_compare_gap(
         const machine::Function& function, const machine::Block& block,
-        Moved moved) const {
-        const auto entry = successor_delay_entries_.find(block.id.value);
-        const bool lends = entry != successor_delay_entries_.end();
+        const SuccessorDelayEntry* entry, Moved moved) const {
+        const bool lends = entry != nullptr;
         if (block.instructions.size() < 2 ||
             !compare_slot_branch(function, block.instructions.back()) ||
-            (lends && (entry->second.fused_compare || entry->second.forward))) {
+            (lends && (entry->fused_compare || entry->forward))) {
             return std::nullopt;
         }
         std::vector<const machine::Instruction*> sequence;
@@ -23282,7 +23353,7 @@ private:
         for (std::size_t index = 0; index + 1 < block.instructions.size();
              ++index) {
             if (moved(index)) continue;
-            if (lends && index == entry->second.instruction) {
+            if (lends && index == entry->instruction) {
                 lent = sequence.size();
             }
             sequence.push_back(&block.instructions[index]);
@@ -25431,7 +25502,6 @@ private:
 
     void emit_call(const machine::Function& function,
                    const machine::Instruction& call, bool tail = false,
-                   const machine::Instruction* spare = nullptr,
                    const std::unordered_set<std::uint32_t>& kept_in_home = {},
                    std::span<const machine::Instruction> epilogue = {}) {
         auto signature = classify_call(call);
@@ -25535,7 +25605,7 @@ private:
         // placements use only the assembler scratch; keep its source assigned.
         const ValuePiece* stack_slot_piece = nullptr;
         std::string_view stack_slot_source;
-        if (!call.delay_slot && !call.fixed_arguments && !tail && !spare &&
+        if (!call.delay_slot && !call.fixed_arguments && !tail &&
             options_.schedule_insns2 && !dynamic_mark &&
             steps.empty() && !far_calls() && !got_call(call) &&
             std::holds_alternative<machine::SymbolOperand>(call.operands.front()) &&
@@ -25686,13 +25756,12 @@ private:
                              return address.second->location.reg ==
                                  argument_location(function, steps.back().move);
                          });
-        if (spare && delayed_argument) emit_delay_slot(function, *spare);
         for (std::size_t index = 0;
              index + (delayed_argument ? 1U : 0U) < steps.size(); ++index) {
             emit_argument_step(function, steps[index], call.location);
         }
         const bool delayed_address =
-            !call.delay_slot && !tail && !delayed_argument && !spare && options_.schedule_insns2 &&
+            !call.delay_slot && !tail && !delayed_argument && options_.schedule_insns2 &&
             signature->layout.call.implicit_register_values.empty() &&
             !addresses.empty() &&
             single_address_instruction(function, *addresses.back().first,
@@ -25766,7 +25835,7 @@ private:
             }
             if (frame_delay) emit_frame_instruction(*frame_delay, false);
             else if (direct_return()) {
-                if (spare) emit_delay_slot(function, *spare, &call);
+                if (call.delay_slot) emit_delay_slot(function, *call.delay_slot, &call);
                 else instruction("nop");
             }
             else {
@@ -25805,8 +25874,6 @@ private:
             emit_delay_slot(function, *call.delay_slot, &call);
         } else if (delayed_argument) {
             emit_argument_step(function, steps.back(), call.location);
-        } else if (spare) {
-            emit_delay_slot(function, *spare, &call);
         } else if (delayed_address) {
             place_pointer_piece(function, *addresses.back().first,
                                 *addresses.back().second, call.location);
@@ -26370,7 +26437,7 @@ private:
     // The instruction a call or frameless tail's otherwise empty delay slot takes
     // when no argument move fills it: the last one before the call that
     // every instruction after it lets pass.
-    std::optional<std::size_t> call_slot_candidate(
+    std::optional<std::size_t> scan_call_slot(
         const machine::Function& function, const machine::Block& block,
         std::size_t call_index) {
         const auto& call = block.instructions[call_index];
@@ -26652,8 +26719,14 @@ private:
                       bool fallthrough_epilogue,
                       const machine::Instruction* delay = nullptr) {
         const auto& entity = hir_.function(function.source);
-        // A result that needs at most one move fills the transfer's delay
-        // slot with that move or with the planned instruction.
+        // A bundled return has finished its result placement in the
+        // body or carries the final result move in the slot.
+        if (delay && (direct_return() || !fallthrough_epilogue)) {
+            if (direct_return()) instruction("jr", "$ra");
+            else branch_to_epilogue();
+            emit_delay_slot(function, *delay);
+            return;
+        }
         if (options_.schedule_insns2 &&
             (direct_return() || !fallthrough_epilogue)) {
             if (const auto placement =
@@ -26662,8 +26735,6 @@ private:
                 else branch_to_epilogue();
                 if (const auto& move = *placement) {
                     emit_result_move(*move, value.uses.front());
-                } else if (delay) {
-                    emit_delay_slot(function, *delay);
                 } else {
                     instruction("nop");
                 }
@@ -26855,11 +26926,9 @@ private:
                 }
             }
         }
-        if (direct_return()) {
-            instruction("jr", "$ra");
-            instruction("nop");
-        } else if (!fallthrough_epilogue) {
-            branch_to_epilogue();
+        if (direct_return() || !fallthrough_epilogue) {
+            if (direct_return()) instruction("jr", "$ra");
+            else branch_to_epilogue();
             instruction("nop");
         }
     }
@@ -27368,11 +27437,10 @@ private:
     // now follows increments of its base register adds `displacement`.
     struct DelayPlan {
         std::size_t candidate{};
-        std::size_t terminator{};
         std::int64_t displacement{};
     };
 
-    std::optional<DelayPlan> delay_slot_plan(
+    std::optional<DelayPlan> scan_local_slot(
         const machine::Function& function,
         const machine::Block& block, bool allow_saves = false) const {
         if (!options_.schedule_insns2 || block.instructions.empty() ||
@@ -27440,7 +27508,7 @@ private:
                  last.opcode == Opcode::AddGotOfst) &&
                 last.defs.front().kind == machine::RegisterKind::Virtual &&
                 assigned_gpr(function, last.defs.front()).value_or("ra") != "ra") {
-                return DelayPlan{sequence.size() - 1, terminator_index, 0};
+                return DelayPlan{sequence.size() - 1, 0};
             }
         }
         if (!found) return std::nullopt;
@@ -27531,7 +27599,7 @@ private:
                 }
             }
         }
-        return DelayPlan{found->first, terminator_index, found->second};
+        return DelayPlan{found->first, found->second};
     }
 
     // The last of `sequence[0, limit)` that can move past the rest of
@@ -27707,8 +27775,8 @@ private:
 
     // A branch whose own block offers no delay-slot instruction can take one
     // from the block that falls into it, when that is its only predecessor.
-    void plan_cross_block_delays(const machine::Function& function) {
-        cross_block_delays_.clear();
+    void plan_cross_block_delays(const machine::Function& function, SlotPlanning& slots) {
+        slots.preceding.clear();
         if (!options_.schedule_insns2) return;
         for (const auto& block : function.blocks) {
             if (block.instructions.empty() || block.id == function.entry ||
@@ -27717,7 +27785,7 @@ private:
                 function.frame.prologue_block == block.id ||
                 block.instructions.back().kind ==
                     machine::InstructionKind::Return ||
-                delay_slot_plan(function, block) ||
+                scan_local_slot(function, block) ||
                 std::any_of(function.labels.begin(), function.labels.end(),
                             [&](const machine::Function::LocalLabel& label) {
                                 return label.block == block.id;
@@ -27749,7 +27817,7 @@ private:
                 function, sequence, limit, block.instructions.back(),
                 block.id);
             if (found) {
-                cross_block_delays_.emplace(
+                slots.preceding.emplace(
                     block.id.value,
                     CrossBlockDelay{predecessor->id, found->first,
                                     found->second});
@@ -27903,7 +27971,7 @@ private:
             const auto& branch = source.instructions.back();
             if ((branch.kind != machine::InstructionKind::ConditionalBranch &&
                  branch.kind != machine::InstructionKind::Branch) ||
-                delay_slot_plan(function, source)) {
+                scan_local_slot(function, source)) {
                 continue;
             }
             const auto next = layout_successor(function, source.id);
@@ -28186,16 +28254,16 @@ private:
     // taken edge. A branch-likely slot planned for the taken edge yields
     // only when that edge leaves the branch's loop and the fallthrough
     // stays in it.
-    void plan_fallthrough_delays(const machine::Function& function) {
-        fallthrough_delays_.clear();
+    void plan_fallthrough_delays(const machine::Function& function, SlotPlanning& slots) {
+        slots.fallthrough.clear();
         if (!options_.schedule_insns2 || live_in_.empty()) return;
         const auto depths = native::loop_depths(function);
         for (const auto& block : function.blocks) {
             if (block.instructions.empty() ||
                 skipped_layout_.contains(block.id.value) ||
                 unfilled_slots_.contains(block.id.value) ||
-                delay_slot_plan(function, block) ||
-                cross_block_delays_.contains(block.id.value)) {
+                scan_local_slot(function, block) ||
+                slots.preceding.contains(block.id.value)) {
                 continue;
             }
             const auto& branch = block.instructions.back();
@@ -28226,7 +28294,7 @@ private:
             }
             const bool exits = depths[taken.value] < depths[block.id.value] &&
                 depths[next->value] >= depths[block.id.value];
-            if (edge_delay_entries_.contains(edge_key(block.id, taken)) &&
+            if (slots.edges.contains(edge_key(block.id, taken)) &&
                 !exits) {
                 continue;
             }
@@ -28236,8 +28304,8 @@ private:
                    no_output_prefix(function, instructions[first])) {
                 ++first;
             }
-            const auto own = delay_slot_plan(function, *fallthrough);
-            const auto given = given_delay_instruction(fallthrough->id);
+            const auto own = scan_local_slot(function, *fallthrough);
+            const auto given = given_delay_instruction(slots, fallthrough->id);
             const auto live_taken = live_on_edge(function, block.id, taken);
             // The first operation, or a later one that may run before the
             // operations ahead of it.
@@ -28265,12 +28333,12 @@ private:
                         return value.kind == machine::InstructionKind::Call;
                     });
                 if (call != instructions.end() &&
-                    call_slot_candidate(function, *fallthrough,
+                    scan_call_slot(function, *fallthrough,
                                         static_cast<std::size_t>(call - instructions.begin())) ==
                         index) {
                     continue;
                 }
-                fallthrough_delays_.emplace(block.id.value,
+                slots.fallthrough.emplace(block.id.value,
                                             FallthroughDelay{*next, index});
                 break;
             }
@@ -28279,25 +28347,25 @@ private:
 
     // Keeps the fallthrough delays whose block the emitted layout places
     // right after the branch, and records what each such block lends.
-    void settle_fallthrough_delays(const machine::Function& function) {
-        lent_delays_.clear();
+    void settle_fallthrough_delays(const machine::Function& function, SlotPlanning& slots) {
+        slots.lent.clear();
         std::vector<machine::BlockId> emitted;
         for (const auto block : function.layout) {
-            if (!elided_returns_.contains(block.value) &&
-                !forwarded_blocks_.contains(block.value) &&
+            if (!slots.returned.contains(block.value) &&
+                !slots.forwarded.contains(block.value) &&
                 !skipped_layout_.contains(block.value)) {
                 emitted.push_back(block);
             }
         }
-        std::erase_if(fallthrough_delays_, [&](const auto& entry) {
+        std::erase_if(slots.fallthrough, [&](const auto& entry) {
             const auto at = std::find(emitted.begin(), emitted.end(),
                                       machine::BlockId{entry.first});
             return at == emitted.end() || at + 1 == emitted.end() ||
                 *(at + 1) != entry.second.block;
         });
-        for (const auto& [branch, delay] : fallthrough_delays_) {
+        for (const auto& [branch, delay] : slots.fallthrough) {
             (void)branch;
-            lent_delays_.emplace(delay.block.value, delay.instruction);
+            slots.lent.emplace(delay.block.value, delay.instruction);
         }
     }
 
@@ -28390,9 +28458,9 @@ private:
     }
 
     // The cross-block candidate that `block` gives away, if any.
-    std::optional<std::size_t> given_delay_instruction(
-        machine::BlockId block) const {
-        for (const auto& [target, delay] : cross_block_delays_) {
+    static std::optional<std::size_t> given_delay_instruction(
+        const SlotPlanning& slots, machine::BlockId block) {
+        for (const auto& [target, delay] : slots.preceding) {
             (void)target;
             if (delay.source == block) return delay.instruction;
         }
@@ -28421,8 +28489,8 @@ private:
 
     // A return block needs no code when every edge into it returns
     // directly. Planning follows each predecessor's frame state.
-    void plan_elided_returns(const machine::Function& function) {
-        elided_returns_.clear();
+    void plan_elided_returns(const machine::Function& function, SlotPlanning& slots) {
+        slots.returned.clear();
         if (!options_.schedule_insns2) return;
         const bool active = frame_active_;
         std::unordered_map<std::uint32_t, unsigned> inlined;
@@ -28438,8 +28506,8 @@ private:
                 block.instructions.back().operands.front()).target;
             frame_active_ = framed_[block.id.value];
             if (inlined_return(function, block.id, successor,
-                               delay_slot_plan(function, block) ||
-                                   cross_block_delays_.contains(
+                               scan_local_slot(function, block) ||
+                                   slots.preceding.contains(
                                        block.id.value))) {
                 ++inlined[successor.value];
                 returning.insert(block.id.value);
@@ -28449,7 +28517,7 @@ private:
         // Edges that pass through empty blocks or skip forwarded ones reach
         // these blocks without being their predecessors.
         std::unordered_set<std::uint32_t> resumed;
-        for (const auto& [key, edge] : edge_delay_entries_) {
+        for (const auto& [key, edge] : slots.edges) {
             if (returning.contains(static_cast<std::uint32_t>(key >> 32))) {
                 continue;
             }
@@ -28465,7 +28533,7 @@ private:
                              [&](const machine::Function::LocalLabel& label) {
                                  return label.block == block.id;
                              })) {
-                elided_returns_.insert(block.id.value);
+                slots.returned.insert(block.id.value);
             }
         }
     }
@@ -28569,17 +28637,15 @@ private:
     // Whether a block emits no code and only falls into its layout
     // successor, so that control reaching its label reaches the successor.
     std::optional<machine::BlockId> falls_into_successor(
-        const machine::Function& function, machine::BlockId id) const {
+        const machine::Function& function, const FunctionPlan& layout,
+        machine::BlockId id) const {
         const auto* block = find_block(function, id);
         const auto next = block ? branch_after(function, *block, 0)
                                 : std::nullopt;
         if (!next || layout_successor(function, id) != *next ||
-            elided_returns_.contains(id.value) ||
-            forwarded_blocks_.contains(id.value) ||
-            elided_returns_.contains(next->value) ||
-            forwarded_blocks_.contains(next->value) ||
-            cross_block_delays_.contains(id.value) ||
-            fallthrough_delays_.contains(id.value) ||
+            layout.block(id).forwarded_or_returned ||
+            layout.block(*next).forwarded_or_returned ||
+            layout.block(id).filled_from_neighbor ||
             inlined_return(function, id, *next, false)) {
             return std::nullopt;
         }
@@ -28590,27 +28656,22 @@ private:
     // without code between them: the blocks laid out between only fall
     // into the next.
     bool falls_through_to(const machine::Function& function,
-                          machine::BlockId block,
+                          const FunctionPlan& layout, machine::BlockId block,
                           machine::BlockId target) const {
         auto next = layout_successor(function, block);
         for (std::size_t step = 0; next && *next != target &&
                                    step < function.blocks.size();
              ++step) {
-            next = falls_into_successor(function, *next);
+            next = falls_into_successor(function, layout, *next);
         }
-        return next && *next == target &&
-            !elided_returns_.contains(target.value) &&
-            !forwarded_blocks_.contains(target.value);
+        return next && *next == target && !layout.block(target).forwarded_or_returned;
     }
 
     // A block whose code is one operation that a jump's delay slot can run
     // before the jump continues to the block's successor.
-    struct ForwardedOperation {
-        std::size_t instruction{};
-        machine::BlockId target;
-    };
     std::optional<ForwardedOperation> forwarded_operation(
-        const machine::Function& function, machine::BlockId id) const {
+        const machine::Function& function, const SlotPlanning& slots,
+        machine::BlockId id) const {
         const auto* block = find_block(function, id);
         if (!block) return std::nullopt;
         std::size_t index = 0;
@@ -28630,8 +28691,8 @@ private:
         const auto target = branch_after(function, *block, index + 1);
         // The successor's own delay slot may keep the operation, but a block
         // that only this one reaches may not have taken it.
-        if (!target || cross_block_delays_.contains(target->value) ||
-            given_delay_instruction(id) == index) {
+        if (!target || slots.preceding.contains(target->value) ||
+            given_delay_instruction(slots, id) == index) {
             return std::nullopt;
         }
         return ForwardedOperation{index, *target};
@@ -28641,7 +28702,7 @@ private:
     // and then continues to the branch's other successor can execute that
     // operation in a branch-likely delay slot and fall through to the other
     // successor directly. Such arms leave the emitted layout.
-    void forward_fallthrough_arms(const machine::Function& function) {
+    void forward_fallthrough_arms(const machine::Function& function, SlotPlanning& slots) {
         if (!options_.schedule_insns2 || !selects_branch_likely()) return;
         for (const auto source_id : function.layout) {
             if (skipped_layout_.contains(source_id.value)) continue;
@@ -28649,7 +28710,7 @@ private:
             const auto* source = find_block(function, source_id);
             const auto* arm = arm_id ? find_block(function, *arm_id) : nullptr;
             if (!source || !arm || source->instructions.empty() ||
-                cross_block_delays_.contains(source->id.value) ||
+                slots.preceding.contains(source->id.value) ||
                 unfilled_slots_.contains(source->id.value) ||
                 arm->predecessors.size() != 1 ||
                 framed_[source->id.value] != framed_[arm->id.value]) {
@@ -28670,7 +28731,7 @@ private:
             }
             const auto other = yes->target == arm->id ? no->target
                                                       : yes->target;
-            const auto forwarded = forwarded_operation(function, arm->id);
+            const auto forwarded = forwarded_operation(function, slots, arm->id);
             if (layout_successor(function, arm->id) != other ||
                 edge_has_phi_copies(function, source->id, arm->id) ||
                 edge_has_phi_copies(function, source->id, other) ||
@@ -28678,7 +28739,7 @@ private:
                 continue;
             }
             skip_layout(function, arm->id, true);
-            if (delay_slot_plan(function, *source)) {
+            if (scan_local_slot(function, *source)) {
                 skip_layout(function, arm->id, false);
             }
         }
@@ -28758,10 +28819,10 @@ private:
         return false;
     }
 
-    void plan_successor_delay_slots(const machine::Function& function) {
-        edge_delay_entries_.clear();
-        successor_delay_entries_.clear();
-        forwarded_blocks_.clear();
+    void plan_successor_delay_slots(const machine::Function& function, SlotPlanning& slots) {
+        slots.edges.clear();
+        slots.resume.clear();
+        slots.forwarded.clear();
         if (!options_.schedule_insns2) return;
         // The blocks with an edge to each block.
         std::vector<std::vector<machine::BlockId>> sources(function.blocks.size());
@@ -28858,35 +28919,35 @@ private:
             // operation may also stay in the successor's own delay slot,
             // but not in one of a block that only the successor reaches.
             std::optional<machine::BlockId> forward;
-            if (const auto forwarded = forwarded_operation(function, target);
+            if (const auto forwarded = forwarded_operation(function, slots, target);
                 !fused_compare && forwarded &&
                 forwarded->instruction == *candidate_index) {
                 forward = forwarded->target;
             }
             if (!forward) {
                 if (const auto successor_plan =
-                        delay_slot_plan(function, *successor);
+                        scan_local_slot(function, *successor);
                     (successor_plan &&
                      successor_plan->candidate == *candidate_index) ||
-                    given_delay_instruction(target) == *candidate_index) {
+                    given_delay_instruction(slots, target) == *candidate_index) {
                     return;
                 }
             }
 
-            auto entry = successor_delay_entries_.find(target.value);
-            if (entry == successor_delay_entries_.end()) {
+            auto entry = slots.resume.find(target.value);
+            if (entry == slots.resume.end()) {
                 SuccessorDelayEntry planned{
                     target, *candidate_index,
-                    forward ? 0 : planned_resume_labels_++,
+                    forward ? 0 : slots.resume_labels++,
                     fused_compare, false, forward, target};
-                entry = successor_delay_entries_
+                entry = slots.resume
                             .emplace(target.value, std::move(planned))
                             .first;
             }
             auto edge = entry->second;
             edge.edge_target = edge_target;
             edge.speculative = speculative_against.has_value();
-            edge_delay_entries_.emplace(edge_key(source.id, edge_target),
+            slots.edges.emplace(edge_key(source.id, edge_target),
                                         std::move(edge));
         };
         for (const auto& source : function.blocks) {
@@ -28894,8 +28955,8 @@ private:
             const auto& branch = source.instructions.back();
             if (branch.kind == machine::InstructionKind::Branch) {
                 if (branch.operands.size() != 1 ||
-                    delay_slot_plan(function, source) ||
-                    cross_block_delays_.contains(source.id.value)) {
+                    scan_local_slot(function, source) ||
+                    slots.preceding.contains(source.id.value)) {
                     continue;
                 }
                 const auto* target = std::get_if<machine::BlockOperand>(
@@ -28913,9 +28974,9 @@ private:
             const auto* no = std::get_if<machine::BlockOperand>(
                 &branch.operands[2]);
             if (!yes || !no || yes->target == no->target ||
-                delay_slot_plan(function, source) ||
-                cross_block_delays_.contains(source.id.value) ||
-                fallthrough_delays_.contains(source.id.value)) {
+                scan_local_slot(function, source) ||
+                slots.preceding.contains(source.id.value) ||
+                slots.fallthrough.contains(source.id.value)) {
                 continue;
             }
             // Only the secondary jump of a branch whose slot stays empty
@@ -28986,7 +29047,7 @@ private:
         // When every incoming edge executes the same target instruction in
         // its delay slot, no ordinary entry can reach the original copy.
         // Remove that copy rather than trading one NOP for duplicated code.
-        for (auto& [target, entry] : successor_delay_entries_) {
+        for (auto& [target, entry] : slots.resume) {
             if (entry.fused_compare || entry.successor.value != target ||
                 successor_zero_transfer(
                     function, function.blocks[target].instructions[entry.instruction]) ||
@@ -29002,9 +29063,9 @@ private:
             bool every_predecessor_planned = true;
             for (const auto source : sources[entry.successor.value]) {
                 has_predecessor = true;
-                const auto planned = edge_delay_entries_.find(
+                const auto planned = slots.edges.find(
                     edge_key(source, entry.successor));
-                if (planned == edge_delay_entries_.end() ||
+                if (planned == slots.edges.end() ||
                     planned->second.successor != entry.successor ||
                     planned->second.instruction != entry.instruction ||
                     planned->second.fused_compare != entry.fused_compare) {
@@ -29016,14 +29077,14 @@ private:
                 has_predecessor && every_predecessor_planned;
             // Nothing reaches a forwarded block that every edge skips.
             if (entry.elide_original && entry.forward) {
-                forwarded_blocks_.insert(target);
+                slots.forwarded.insert(target);
             }
         }
-        for (auto& [source, entry] : edge_delay_entries_) {
+        for (auto& [source, entry] : slots.edges) {
             (void)source;
             const auto canonical =
-                successor_delay_entries_.find(entry.successor.value);
-            if (canonical != successor_delay_entries_.end()) {
+                slots.resume.find(entry.successor.value);
+            if (canonical != slots.resume.end()) {
                 entry.elide_original = canonical->second.elide_original;
             }
         }
@@ -29043,7 +29104,7 @@ private:
                             const machine::Instruction& value);
     void emit_atomic(const machine::Function& function,
                      const machine::Instruction& value);
-    void emit_phi_edge_copies(const machine::Function& function,
+    void emit_phi_edge_copies(const machine::Function& function, const FunctionPlan& layout,
                               machine::BlockId predecessor,
                               machine::BlockId successor,
                               std::string_view jump = {},
@@ -29061,27 +29122,32 @@ private:
         const machine::Function& function,
         const machine::Instruction& branch);
     void emit_successor_delay_branch(
-        const machine::Function& function,
-        machine::BlockId predecessor,
-        machine::BlockId successor);
+        const machine::Function& function, const FunctionPlan& layout,
+        machine::BlockId predecessor, machine::BlockId successor,
+        const machine::Instruction* slot = nullptr);
     void emit_terminator(const machine::Function& function,
+                          const FunctionPlan& layout,
                           const machine::Instruction& value,
                           machine::BlockId predecessor,
-                          const machine::Instruction* delay = nullptr,
                           std::string_view resume_after_compare = {},
                           std::span<const machine::Instruction> epilogue = {});
-    struct FunctionLayout {
-        std::vector<machine::BlockId> emitted_blocks;
-        bool partitioned{};
-    };
-
     bool prepare_function(machine::Function& function);
-    FunctionLayout plan_function_layout(machine::Function& function);
-    void emit_function(const machine::Function& function, const FunctionLayout& layout);
-    void emit_with_layout(machine::Function& function) {
+    FunctionPlan plan_function(machine::Function& function);
+    void plan_block_slots(machine::Function& function, const SlotPlanning& slots,
+                          FunctionPlan& layout);
+    void emit_function(const machine::Function& function, const FunctionPlan& layout);
+    void emit_planned_function(machine::Function& function, bool retry = false) {
         if (!prepare_function(function)) return;
-        const auto layout = plan_function_layout(function);
+        const auto layout = plan_function(function);
         emit_function(function, layout);
+        // A short-loop measurement may invalidate the choice. Keep the
+        // original donor stream and discard only the bindings from this run.
+        if (retry) {
+            for (const auto& binding : layout.bindings) {
+                function.blocks[binding.block.value].instructions[binding.index]
+                    .delay_slot.reset();
+            }
+        }
     }
     void describe_homes(const machine::Function& function);
 
@@ -29163,7 +29229,6 @@ private:
     bool saves_ra_{};
     bool has_call_{};
     std::uint32_t next_label_{};
-    std::uint32_t planned_resume_labels_{};
     std::uint32_t resume_label_base_{};
     unsigned hilo_write_barrier_{};
     bool fpu_multiply_pending_{};
@@ -29230,15 +29295,6 @@ private:
     // through it.
     SourceLocation epilogue_location_;
     std::optional<mir::InlineSiteId> epilogue_site_;
-    std::unordered_map<std::uint64_t, SuccessorDelayEntry>
-        edge_delay_entries_;
-    std::unordered_map<std::uint32_t, SuccessorDelayEntry>
-        successor_delay_entries_;
-    // Return blocks that every predecessor returns from directly.
-    std::unordered_set<std::uint32_t> elided_returns_;
-    // Blocks of one operation that every predecessor executes in a delay
-    // slot before branching on past them.
-    std::unordered_set<std::uint32_t> forwarded_blocks_;
     // Blocks the emitted layout omits.
     std::unordered_set<std::uint32_t> skipped_layout_;
     // Each block's place in the layout, by block, and the places the
@@ -29248,27 +29304,12 @@ private:
     // Each virtual register's first home slot, by register
     // (index_spill_homes).
     std::vector<std::optional<std::size_t>> spill_homes_;
-    // Delay-slot instructions taken from the block that falls into a branch.
-    struct CrossBlockDelay {
-        machine::BlockId source;
-        std::size_t instruction{};
-        std::int64_t displacement{};
-    };
-    std::unordered_map<std::uint32_t, CrossBlockDelay> cross_block_delays_;
     // Physical registers live into each block after its PHIs, by block id;
     // empty when the function's registers are not all modeled.
     std::vector<PhysicalSet> live_in_;
     // The static object address each GlobalAddress register holds.
     std::unordered_map<std::uint32_t, machine::SymbolOperand>
         static_addresses_;
-    // Delay-slot operations taken from the block a conditional branch falls
-    // through to, by branch block, and the operation each such block lends.
-    struct FallthroughDelay {
-        machine::BlockId block;
-        std::size_t instruction{};
-    };
-    std::unordered_map<std::uint32_t, FallthroughDelay> fallthrough_delays_;
-    std::unordered_map<std::uint32_t, std::size_t> lent_delays_;
     // -mfix-r5900: the blocks whose branch keeps a NOP in its delay slot;
     // and, while a function is emitted, its instruction words so far, the
     // word each branch target label precedes, the word of the last branch
@@ -30119,7 +30160,8 @@ void AssemblyEmitter::emit_atomic(const machine::Function& function,
 // With a `jump` target the copies end with a transfer to it, whose delay
 // slot takes the final copy when that is one register move.
 void AssemblyEmitter::emit_phi_edge_copies(
-    const machine::Function& function, machine::BlockId predecessor,
+    const machine::Function& function, const FunctionPlan& layout,
+    machine::BlockId predecessor,
     machine::BlockId successor, std::string_view jump,
     std::string_view jump_opcode) {
     const auto* found = find_block(function, successor);
@@ -30385,7 +30427,7 @@ void AssemblyEmitter::emit_phi_edge_copies(
         jump == block_label(function, successor) &&
         framed_[predecessor.value] == framed_[successor.value] &&
         found->cold == find_block(function, predecessor)->cold) {
-        forwarded = forwarded_operation(function, successor);
+        forwarded = layout.block(successor).phi_forward;
     }
     // A register move or an interlocked frame-home load is one instruction.
     const auto slot_source = [&](const Action& action) {
@@ -31805,21 +31847,18 @@ std::optional<bool> AssemblyEmitter::emit_fused_order_compare(
 }
 
 void AssemblyEmitter::emit_successor_delay_branch(
-    const machine::Function& function,
-    machine::BlockId predecessor,
-    machine::BlockId successor) {
-    const auto planned =
-        edge_delay_entries_.find(edge_key(predecessor, successor));
-    if (planned != edge_delay_entries_.end()) {
-        const auto* block = find_block(function, planned->second.successor);
+    const machine::Function& function, const FunctionPlan& layout,
+    machine::BlockId predecessor, machine::BlockId successor,
+    const machine::Instruction* slot) {
+    if (const auto* planned = layout.edge(predecessor, successor)) {
+        const auto* block = find_block(function, planned->successor);
         if (block &&
-            planned->second.instruction < block->instructions.size()) {
-            instruction("b", resume_label(function, planned->second));
-            const auto& candidate =
-                block->instructions[planned->second.instruction];
+            planned->instruction < block->instructions.size()) {
+            instruction("b", resume_label(function, *planned));
+            const auto& candidate = slot ? *slot : block->instructions[planned->instruction];
             const auto location = std::exchange(pending_location_, candidate.location);
             const auto site = std::exchange(pending_site_, candidate.inline_site);
-            if (planned->second.fused_compare) {
+            if (planned->fused_compare) {
                 const auto predicate = decode_opcode(candidate.condition_predicate);
                 const auto truth = predicate >= Opcode::FcmpEq &&
                         predicate <= Opcode::FcmpGe
@@ -31842,16 +31881,18 @@ void AssemblyEmitter::emit_successor_delay_branch(
 
 void AssemblyEmitter::emit_terminator(
     const machine::Function& function,
+    const FunctionPlan& layout,
     const machine::Instruction& value,
     machine::BlockId predecessor,
-    const machine::Instruction* delay,
     std::string_view resume_after_compare,
     std::span<const machine::Instruction> epilogue) {
-    if (value.delay_slot) delay = value.delay_slot.get();
+    const auto& planned_block = layout.block(predecessor);
+    auto* delay = planned_block.branch_slot == BranchSlot::Ordinary ? value.delay_slot.get() : nullptr;
+    const bool fixed_delay = delay && !planned_block.slot_source;
     const bool planned_delay = delay && delay->opcode != Opcode::Nop;
     // A HI/LO writer within two instructions of MFHI/MFLO would need a NOP
     // in front of it; it runs before the branch instead.
-    if (!value.delay_slot && delay && split_hilo_start(decode_opcode(delay->opcode)) &&
+    if (!fixed_delay && delay && split_hilo_start(decode_opcode(delay->opcode)) &&
         hilo_write_barrier_ > 1) {
         emit_delay_slot(function, *delay);
         delay = nullptr;
@@ -31895,13 +31936,13 @@ void AssemblyEmitter::emit_terminator(
                 if (delay) emit_delay_slot(function, *delay);
             }
             if (placement || copy) {
-                emit_phi_edge_copies(function, predecessor, successor);
+                emit_phi_edge_copies(function, layout, predecessor, successor);
                 instruction("jr", "$ra");
                 if (copy) emit_copy(function, *copy);
                 else emit_result_move(*placement, returned->uses.front());
             } else if (edge_has_phi_copies(function, predecessor,
                                            successor)) {
-                emit_phi_edge_copies(function, predecessor, successor,
+                emit_phi_edge_copies(function, layout, predecessor, successor,
                                      "$ra", "jr");
             } else {
                 instruction("jr", "$ra");
@@ -31912,18 +31953,18 @@ void AssemblyEmitter::emit_terminator(
         }
         if (!delay && layout_successor(function, predecessor) != successor &&
             edge_has_phi_copies(function, predecessor, successor)) {
-            emit_phi_edge_copies(function, predecessor, successor,
+            emit_phi_edge_copies(function, layout, predecessor, successor,
                                  block_label(function, successor));
             return;
         }
-        emit_phi_edge_copies(function, predecessor, successor);
+        emit_phi_edge_copies(function, layout, predecessor, successor);
         if (layout_successor(function, predecessor) != successor) {
             if (delay) {
                 instruction("b", block_label(function, successor));
                 emit_delay_slot(function, *delay);
             } else {
-                emit_successor_delay_branch(
-                    function, predecessor, successor);
+                emit_successor_delay_branch(function, layout, predecessor, successor,
+                                            planned_block.branch_slot == BranchSlot::Successor ? value.delay_slot.get() : nullptr);
             }
         } else if (delay) {
             emit_delay_slot(function, *delay);
@@ -31944,36 +31985,20 @@ void AssemblyEmitter::emit_terminator(
         // An edge's copy stub that empty blocks lead into its target
         // falls through instead of jumping over them.
         const auto stub_jump = [&](machine::BlockId target) {
-            return falls_through_to(function, predecessor, target)
+            return falls_through_to(function, layout, predecessor, target)
                 ? std::string{} : block_label(function, target);
         };
-        // Without branch-likely forms, the one move of the taken edge runs
-        // in an otherwise empty ordinary slot where the fallthrough edge
-        // does not read its register.
-        const auto spare_copy = [&](machine::BlockId taken,
-                                    machine::BlockId fallthrough)
-            -> std::optional<AssignedPhiCopy> {
-            if (!options_.schedule_insns2 || delay ||
-                selects_branch_likely() ||
-                unfilled_slots_.contains(predecessor.value)) {
-                return std::nullopt;
-            }
-            const auto copy =
-                single_assigned_gpr_phi_copy(function, predecessor, taken);
-            const auto target = copy ? gpr_id(copy->target) : std::nullopt;
-            if (!target ||
-                live_on_edge(function, predecessor, fallthrough)
-                    .test(target->value)) {
-                return std::nullopt;
-            }
-            return copy;
-        };
+        // An ordinary transfer may use its PHI fallback after a HI/LO
+        // writer has been moved out of the slot.
+        const auto* phi_slot = planned_block.branch_slot == BranchSlot::Phi
+            ? value.delay_slot.get()
+            : (planned_block.inspect_likely_phi || !delay) ? planned_block.phi_slot.get() : nullptr;
         // A branch to an empty block that falls into its successor names
         // the block where code resumes.
         const auto branch_label = [&](machine::BlockId target) {
             for (std::size_t step = 0; step < function.blocks.size();
                  ++step) {
-                const auto next = falls_into_successor(function, target);
+                const auto next = falls_into_successor(function, layout, target);
                 if (!next) break;
                 target = *next;
             }
@@ -31985,23 +32010,13 @@ void AssemblyEmitter::emit_terminator(
         // or, when neither is, the true edge, or the copy-free one of an
         // edge pair that needs a copy stub.
         const bool neither_next = next != yes && next != no;
-        std::optional<machine::BlockId> taken_edge;
-        if (yes_copies != no_copies) {
-            taken_edge = yes_copies ? no : yes;
-        } else if (next == yes) taken_edge = no;
-        else if (next == no) taken_edge = yes;
-        else if (!yes_copies) taken_edge = yes;
-        const auto planned = taken_edge && !value.delay_slot
-            ? edge_delay_entries_.find(edge_key(predecessor, *taken_edge))
-            : edge_delay_entries_.end();
-        if (planned != edge_delay_entries_.end()) {
-            const auto* successor = find_block(function, planned->second.successor);
-            if (successor &&
-                planned->second.instruction <
-                    successor->instructions.size()) {
-                taken_delay = &planned->second;
-                taken_candidate = &successor->instructions[
-                    planned->second.instruction];
+        const auto& planned = layout.block(predecessor);
+        if (planned.taken_edge && !fixed_delay) {
+            taken_delay = layout.edge(predecessor, *planned.taken_edge);
+            if (taken_delay) {
+                taken_candidate = planned.branch_slot == BranchSlot::Successor ? value.delay_slot.get()
+                    : &find_block(function, taken_delay->successor)
+                           ->instructions[taken_delay->instruction];
             }
         }
         const bool likely_slot = !taken_delay || !taken_delay->speculative;
@@ -32012,8 +32027,7 @@ void AssemblyEmitter::emit_terminator(
             const auto emit_fused_branch = [&, this](
                                                machine::BlockId target,
                                                bool branch_on_truth,
-                                               const AssignedPhiCopy* copy =
-                                                   nullptr,
+                                               const machine::Instruction* copy = nullptr,
                                                std::string_view target_label =
                                                    {},
                                                bool use_taken_delay = false,
@@ -32023,8 +32037,7 @@ void AssemblyEmitter::emit_terminator(
                     : std::string{target_label};
                 const auto selected_delay = [&] {
                     if (copy) {
-                        instruction("move", reg_name(copy->target) + "," +
-                                                reg_name(copy->source));
+                        emit_delay_slot(function, *copy);
                     } else if (use_taken_delay && taken_candidate) {
                         emit_successor_delay_instruction(function, *taken_candidate);
                     } else {
@@ -32127,7 +32140,7 @@ void AssemblyEmitter::emit_terminator(
                         taken_delay->edge_target == yes, nullptr,
                         taken_resume, true)) {
                     if (neither_next) {
-                        emit_successor_delay_branch(function, predecessor, no);
+                        emit_successor_delay_branch(function, layout, predecessor, no);
                     }
                     return;
                 }
@@ -32153,35 +32166,14 @@ void AssemblyEmitter::emit_terminator(
                                        "malformed fused MIPS comparison branch");
                     return;
                 }
-                emit_successor_delay_branch(function, predecessor, no);
+                emit_successor_delay_branch(function, layout, predecessor, no);
                 return;
             }
-            if (!value.delay_slot && options_.schedule_insns2 &&
-                selects_branch_likely() &&
-                !unfilled_slots_.contains(predecessor.value)) {
-                if (next == yes && !yes_copies) {
-                    if (const auto copy = single_assigned_gpr_phi_copy(
-                            function, predecessor, no)) {
-                        if (emit_fused_branch(no, false, &*copy)) return;
-                    }
-                } else if (next == no && !no_copies) {
-                    if (const auto copy = single_assigned_gpr_phi_copy(
-                            function, predecessor, yes)) {
-                        if (emit_fused_branch(yes, true, &*copy)) return;
-                    }
-                }
-            }
-            if (next == yes && !yes_copies) {
-                if (const auto copy = spare_copy(no, yes)) {
-                    if (emit_fused_branch(no, false, &*copy, {}, false, false)) {
-                        return;
-                    }
-                }
-            } else if (next == no && !no_copies) {
-                if (const auto copy = spare_copy(yes, no)) {
-                    if (emit_fused_branch(yes, true, &*copy, {}, false, false)) {
-                        return;
-                    }
+            if (phi_slot) {
+                const bool truth = next == no;
+                if (emit_fused_branch(truth ? yes : no, truth, phi_slot,
+                                      {}, false, planned.inspect_likely_phi)) {
+                    return;
                 }
             }
             // A branch-likely slot may run the copy-free taken edge's first
@@ -32198,7 +32190,7 @@ void AssemblyEmitter::emit_terminator(
                         "malformed fused MIPS comparison branch");
                     return;
                 }
-                emit_phi_edge_copies(function, predecessor, no);
+                emit_phi_edge_copies(function, layout, predecessor, no);
                 return;
             }
             if (next == yes && !no_copies) {
@@ -32209,7 +32201,7 @@ void AssemblyEmitter::emit_terminator(
                         "malformed fused MIPS comparison branch");
                     return;
                 }
-                emit_phi_edge_copies(function, predecessor, yes);
+                emit_phi_edge_copies(function, layout, predecessor, yes);
                 return;
             }
             if (!yes_copies) {
@@ -32220,7 +32212,7 @@ void AssemblyEmitter::emit_terminator(
                         "malformed fused MIPS comparison branch");
                     return;
                 }
-                emit_phi_edge_copies(function, predecessor, no,
+                emit_phi_edge_copies(function, layout, predecessor, no,
                                      stub_jump(no));
                 return;
             }
@@ -32232,7 +32224,7 @@ void AssemblyEmitter::emit_terminator(
                         "malformed fused MIPS comparison branch");
                     return;
                 }
-                emit_phi_edge_copies(function, predecessor, yes,
+                emit_phi_edge_copies(function, layout, predecessor, yes,
                                      stub_jump(yes));
                 return;
             }
@@ -32243,10 +32235,10 @@ void AssemblyEmitter::emit_terminator(
                     "malformed fused MIPS comparison branch");
                 return;
             }
-            emit_phi_edge_copies(function, predecessor, no,
+            emit_phi_edge_copies(function, layout, predecessor, no,
                                  branch_label(no));
             code_label(yes_edge);
-            emit_phi_edge_copies(function, predecessor, yes,
+            emit_phi_edge_copies(function, layout, predecessor, yes,
                                  stub_jump(yes));
             return;
         }
@@ -32261,7 +32253,7 @@ void AssemblyEmitter::emit_terminator(
                                     taken_resume);
             emit_successor_delay_instruction(function, *taken_candidate);
             if (neither_next) {
-                emit_successor_delay_branch(function, predecessor, no);
+                emit_successor_delay_branch(function, layout, predecessor, no);
             }
             return;
         }
@@ -32285,51 +32277,30 @@ void AssemblyEmitter::emit_terminator(
             instruction("bne", reg_name(condition_gpr) + ",$zero," +
                                    branch_label(yes));
             emit_delay();
-            emit_successor_delay_branch(function, predecessor, no);
+            emit_successor_delay_branch(function, layout, predecessor, no);
             return;
         }
-        // A branch-likely executes its delay slot only on the taken edge.
-        // When the taken edge needs exactly one assigned-register PHI copy
-        // and the no-copy edge is the layout successor, place that move in
-        // the annulled slot.  This removes both edge stubs without executing
-        // the copy on the fallthrough path.
-        if (!value.delay_slot && options_.schedule_insns2 &&
-            selects_branch_likely() &&
-            !unfilled_slots_.contains(predecessor.value)) {
+        if (planned.inspect_likely_phi) {
+            // Keep the condition staging before the copy test. The
+            // original branch-likely path prepares it even if it has no
+            // usable PHI copy.
             const auto condition_gpr = input_gpr(
                 function, condition, scratch_register_names[0], value.location);
-            if (next == yes && !yes_copies) {
-                if (const auto copy = single_assigned_gpr_phi_copy(
-                        function, predecessor, no)) {
-                    instruction("beqzl", reg_name(condition_gpr) + "," +
-                                             branch_label(no));
-                    instruction("move", reg_name(copy->target) + "," +
-                                            reg_name(copy->source));
-                    return;
-                }
-            } else if (next == no && !no_copies) {
-                if (const auto copy = single_assigned_gpr_phi_copy(
-                        function, predecessor, yes)) {
-                    instruction("bnezl", reg_name(condition_gpr) + "," +
-                                             branch_label(yes));
-                    instruction("move", reg_name(copy->target) + "," +
-                                            reg_name(copy->source));
-                    return;
-                }
-            }
-        }
-        if ((next == yes && !yes_copies) || (next == no && !no_copies)) {
-            const bool truth = next == no;
-            if (const auto copy = spare_copy(truth ? yes : no,
-                                             truth ? no : yes)) {
-                instruction(truth ? "bne" : "beq",
-                            reg_name(input_gpr(function, condition, scratch_register_names[0],
-                                               value.location)) +
-                                ",$zero," + branch_label(truth ? yes : no));
-                instruction("move", reg_name(copy->target) + "," +
-                                        reg_name(copy->source));
+            if (phi_slot) {
+                const bool truth = next == no;
+                instruction(truth ? "bnezl" : "beqzl",
+                            reg_name(condition_gpr) + "," + branch_label(truth ? yes : no));
+                emit_delay_slot(function, *phi_slot);
                 return;
             }
+        } else if (phi_slot) {
+            const bool truth = next == no;
+            instruction(truth ? "bne" : "beq",
+                        reg_name(input_gpr(function, condition, scratch_register_names[0],
+                                           value.location)) +
+                            ",$zero," + branch_label(truth ? yes : no));
+            emit_delay_slot(function, *phi_slot);
+            return;
         }
         // When the laid-out edge owns the PHI copies and the taken edge does
         // not, branch directly to the copy-free destination and perform the
@@ -32348,7 +32319,7 @@ void AssemblyEmitter::emit_terminator(
                                        branch_label(yes));
                 emit_delay();
             }
-            emit_phi_edge_copies(function, predecessor, no);
+            emit_phi_edge_copies(function, layout, predecessor, no);
             return;
         }
         if (next == yes && !no_copies) {
@@ -32363,7 +32334,7 @@ void AssemblyEmitter::emit_terminator(
                                        branch_label(no));
                 emit_delay();
             }
-            emit_phi_edge_copies(function, predecessor, yes);
+            emit_phi_edge_copies(function, layout, predecessor, yes);
             return;
         }
         if (!yes_copies) {
@@ -32378,7 +32349,7 @@ void AssemblyEmitter::emit_terminator(
                                        branch_label(yes));
                 emit_delay();
             }
-            emit_phi_edge_copies(function, predecessor, no,
+            emit_phi_edge_copies(function, layout, predecessor, no,
                                  stub_jump(no));
             return;
         }
@@ -32394,7 +32365,7 @@ void AssemblyEmitter::emit_terminator(
                                       branch_label(no));
                 emit_delay();
             }
-            emit_phi_edge_copies(function, predecessor, yes,
+            emit_phi_edge_copies(function, layout, predecessor, yes,
                                  stub_jump(yes));
             return;
         }
@@ -32403,10 +32374,10 @@ void AssemblyEmitter::emit_terminator(
             function, condition, scratch_register_names[0], value.location);
         instruction("bne", reg_name(condition_gpr) + ",$zero," + yes_edge);
         emit_delay();
-        emit_phi_edge_copies(function, predecessor, no,
+        emit_phi_edge_copies(function, layout, predecessor, no,
                              branch_label(no));
         code_label(yes_edge);
-        emit_phi_edge_copies(function, predecessor, yes, stub_jump(yes));
+        emit_phi_edge_copies(function, layout, predecessor, yes, stub_jump(yes));
         return;
     }
     if (value.kind == machine::InstructionKind::IndirectBranch) {
@@ -32575,11 +32546,11 @@ bool AssemblyEmitter::prepare_function(machine::Function& function) {
     return true;
 }
 
-AssemblyEmitter::FunctionLayout AssemblyEmitter::plan_function_layout(
+AssemblyEmitter::FunctionPlan AssemblyEmitter::plan_function(
     machine::Function& function) {
     // Before the body, entry homes run outside any shrink-wrapped frame.
     const auto active = std::exchange(frame_active_, !function.frame.prologue_block);
-    planned_resume_labels_ = 0;
+    SlotPlanning slots;
     traps_in_place_ = trap_order(options_, hir_.function(function.source));
     // Blocks that every edge skips leave the emitted layout, which changes
     // their neighbors' plans; replan until the skipped blocks are exactly
@@ -32606,41 +32577,235 @@ AssemblyEmitter::FunctionLayout AssemblyEmitter::plan_function_layout(
     // predecessor move after the block that jumps to them; then plan again.
     for (unsigned placement = 0;; ++placement) {
         for (unsigned round = 0;; ++round) {
-            plan_cross_block_delays(function);
-            if (round < 3) forward_fallthrough_arms(function);
-            fallthrough_delays_.clear();
-            plan_successor_delay_slots(function);
-            plan_fallthrough_delays(function);
-            if (!fallthrough_delays_.empty()) {
-                plan_successor_delay_slots(function);
+            plan_cross_block_delays(function, slots);
+            if (round < 3) forward_fallthrough_arms(function, slots);
+            slots.fallthrough.clear();
+            plan_successor_delay_slots(function, slots);
+            plan_fallthrough_delays(function, slots);
+            if (!slots.fallthrough.empty()) {
+                plan_successor_delay_slots(function, slots);
             }
-            if (forwarded_blocks_ == skipped_layout_ ||
+            if (slots.forwarded == skipped_layout_ ||
                 (round >= 3 && skipped_layout_.empty())) {
                 break;
             }
             if (round >= 3) skipped_layout_.clear();
-            else skipped_layout_ = forwarded_blocks_;
+            else skipped_layout_ = slots.forwarded;
             index_layout(function);
         }
         if (placement >= 2 || !place_jump_targets(function)) break;
     }
-    plan_elided_returns(function);
-    settle_fallthrough_delays(function);
-    frame_active_ = active;
-    FunctionLayout layout;
+    plan_elided_returns(function, slots);
+    settle_fallthrough_delays(function, slots);
+    FunctionPlan layout;
+    layout.blocks.resize(function.blocks.size());
+    layout.resume_labels = slots.resume_labels;
+    for (const auto& [key, edge] : slots.edges) {
+        layout.blocks[key >> 32].edges.push_back(edge);
+    }
+    for (const auto& [block, resume] : slots.resume) {
+        layout.blocks[block].resume = resume;
+    }
+    for (const auto& block : function.blocks) {
+        auto& planned = layout.blocks[block.id.value];
+        planned.forwarded_or_returned = slots.returned.contains(block.id.value) ||
+            slots.forwarded.contains(block.id.value);
+        planned.filled_from_neighbor = slots.preceding.contains(block.id.value) ||
+            slots.fallthrough.contains(block.id.value);
+        planned.phi_forward = forwarded_operation(function, slots, block.id);
+    }
     layout.partitioned = std::ranges::any_of(function.blocks, &machine::Block::cold);
     for (const auto id : function.layout) {
         const auto* block = find_block(function, id);
-        if (block && block->reachable && !elided_returns_.contains(id.value) &&
-            !forwarded_blocks_.contains(id.value) && !skipped_layout_.contains(id.value)) {
+        if (block && block->reachable && !slots.returned.contains(id.value) &&
+            !slots.forwarded.contains(id.value) && !skipped_layout_.contains(id.value)) {
             layout.emitted_blocks.push_back(id);
         }
     }
+    plan_block_slots(function, slots, layout);
+    frame_active_ = active;
     return layout;
 }
 
+void AssemblyEmitter::plan_block_slots(machine::Function& function,
+                                       const SlotPlanning& slots,
+                                       FunctionPlan& layout) {
+    struct Binding {
+        InstructionPosition transfer;
+        machine::Instruction occupant;
+    };
+    std::vector<Binding> bindings;
+    const auto bind_nop = [&](InstructionPosition transfer, const machine::Instruction& value) {
+        machine::Instruction nop;
+        nop.opcode = Opcode::Nop;
+        nop.location = value.location;
+        nop.inline_site = value.inline_site;
+        bindings.push_back({transfer, std::move(nop)});
+    };
+    // All searches read the original donor stream. Publish the bundles
+    // together, after resolving conflicts with the settled CFG choices.
+    for (const auto id : layout.emitted_blocks) {
+        const auto& block = *find_block(function, id);
+        const auto& code = block.instructions;
+        if (code.empty()) continue;
+        auto& planned = layout.blocks[id.value];
+        frame_active_ = framed_[id.value];
+
+        auto local = scan_local_slot(function, block);
+        const auto preceding = slots.preceding.find(id.value);
+        const auto fallthrough = slots.fallthrough.find(id.value);
+        if (!local && !planned.filled_from_neighbor && planned.edges.empty()) {
+            local = scan_local_slot(function, block, true);
+        }
+        const InstructionPosition exit{id, code.size() - 1};
+        const auto& terminator = code.back();
+        bool straightforward_conditional = false;
+        using Kind = machine::InstructionKind;
+        if (terminator.kind == Kind::ConditionalBranch) {
+            const auto yes = std::get<machine::BlockOperand>(terminator.operands[1]).target;
+            const auto no = std::get<machine::BlockOperand>(terminator.operands[2]).target;
+            const bool yes_copies = edge_has_phi_copies(function, id, yes);
+            const bool no_copies = edge_has_phi_copies(function, id, no);
+            straightforward_conditional = !yes_copies && !no_copies;
+            const auto next = layout_successor(function, id);
+            if (yes_copies != no_copies) {
+                planned.taken_edge = yes_copies ? no : yes;
+            } else if (next == yes) planned.taken_edge = no;
+            else if (next == no || !yes_copies) planned.taken_edge = yes;
+
+            if (!terminator.delay_slot && options_.schedule_insns2 &&
+                !unfilled_slots_.contains(id.value) && !straightforward_conditional) {
+                planned.inspect_likely_phi = selects_branch_likely();
+                if ((next == yes && !yes_copies) || (next == no && !no_copies)) {
+                    const auto from = next == no ? yes : no;
+                    if (const auto copy = single_assigned_gpr_phi_copy(function, id, from);
+                        copy && (planned.inspect_likely_phi ||
+                            !live_on_edge(function, id, *next).test(copy->target.id))) {
+                        machine::Instruction move;
+                        move.kind = Kind::Copy;
+                        move.defs = {copy->target};
+                        move.uses = {copy->source};
+                        move.location = terminator.location;
+                        move.inline_site = terminator.inline_site;
+                        planned.phi_slot =
+                            std::make_shared<const machine::Instruction>(std::move(move));
+                    }
+                }
+            }
+        }
+        const auto bind_exit = [&](InstructionPosition source, std::int64_t displacement = 0) {
+            const auto& candidate = find_block(function, source.block)->instructions[source.index];
+            bindings.push_back({exit, moved_delay_instruction(candidate, displacement)});
+            planned.slot_source = source;
+        };
+        if (local) {
+            bind_exit({id, local->candidate}, local->displacement);
+            planned.moved.emplace(local->candidate, exit);
+        } else if (preceding != slots.preceding.end()) {
+            const auto& donor = preceding->second;
+            bind_exit({donor.source, donor.instruction}, donor.displacement);
+        } else if (fallthrough != slots.fallthrough.end()) {
+            const auto& donor = fallthrough->second;
+            bind_exit({donor.block, donor.instruction});
+        }
+        if (planned.phi_slot && !planned.slot_source) {
+            bindings.push_back({exit, *planned.phi_slot});
+            planned.branch_slot = BranchSlot::Phi;
+        }
+        if (planned.branch_slot != BranchSlot::Phi && !terminator.delay_slot && !planned.slot_source && planned.taken_edge) {
+            if (const auto* edge = layout.edge(id, *planned.taken_edge);
+                edge && !edge->fused_compare) {
+                const auto& donor = find_block(function, edge->successor)
+                                        ->instructions[edge->instruction];
+                bindings.push_back({exit, donor});
+                planned.branch_slot = BranchSlot::Successor;
+            } else if (!edge && straightforward_conditional) {
+                bind_nop(exit, terminator);
+            }
+        } else if (terminator.kind == Kind::Branch &&
+                   !terminator.delay_slot && !planned.slot_source) {
+            const auto target = std::get<machine::BlockOperand>(terminator.operands.front()).target;
+            if (layout_successor(function, id) != target &&
+                !edge_has_phi_copies(function, id, target) &&
+                !inlined_return(function, id, target, false)) {
+                if (const auto* edge = layout.edge(id, target)) {
+                    if (!edge->fused_compare) {
+                        bindings.push_back({exit, find_block(function, edge->successor)
+                                                      ->instructions[edge->instruction]});
+                        planned.branch_slot = BranchSlot::Successor;
+                    }
+                } else {
+                    bind_nop(exit, terminator);
+                }
+            }
+        } else if (!terminator.delay_slot && !planned.slot_source &&
+                   terminator.kind == Kind::Return &&
+                   !duplicate_epilogue(function, id) && return_transfers(function, id)) {
+            const auto placement = simple_result_placement(function, terminator);
+            if (placement && !placement->has_value()) {
+                bind_nop(exit, terminator);
+            } else if (placement && options_.schedule_insns2) {
+                const auto& result = **placement;
+                const auto target = physical_register_id(result.target);
+                const auto source = physical_register_id(result.source);
+                if (target && source) {
+                    machine::Instruction move;
+                    move.kind = Kind::Copy;
+                    const auto mode = terminator.uses.front().mode;
+                    move.defs = {machine::Register::physical_register(*target, mode)};
+                    move.uses = {machine::Register::physical_register(*source, mode)};
+                    move.location = terminator.location;
+                    move.inline_site = terminator.inline_site;
+                    bindings.push_back({exit, std::move(move)});
+                }
+            }
+        }
+        if (const auto given = given_delay_instruction(slots, id)) {
+            std::optional<InstructionPosition> consumer;
+            for (const auto& [target, delay] : slots.preceding) {
+                if (delay.source != id) continue;
+                const auto* destination = find_block(function, {target});
+                if (destination && !destination->instructions.empty()) {
+                    consumer = InstructionPosition{{target}, destination->instructions.size() - 1};
+                }
+            }
+            planned.moved.emplace(*given, consumer);
+        }
+        if (const auto lent = slots.lent.find(id.value); lent != slots.lent.end()) {
+            planned.moved.insert_or_assign(lent->second, std::nullopt);
+        }
+        for (std::size_t index = 0; index < code.size(); ++index) {
+            if (code[index].kind != machine::InstructionKind::Call) continue;
+            const auto candidate = scan_call_slot(function, block, index);
+            const InstructionPosition transfer{id, index};
+            if (candidate && !planned.moved.contains(*candidate) &&
+                (!planned.resume || planned.resume->instruction != *candidate)) {
+                bindings.push_back({transfer, code[*candidate]});
+                planned.moved.emplace(*candidate, transfer);
+            } else if (code[index].fixed_arguments && !code[index].delay_slot) {
+                const auto next = after_call(block, index);
+                const bool tail = next < code.size() &&
+                    can_emit_tail_call(function, code[index], code[next]);
+                if (!tail || direct_return()) bind_nop(transfer, code[index]);
+            }
+        }
+        if (const auto compare = scan_compare_gap(function, block,
+                planned.resume ? &*planned.resume : nullptr,
+                [&](std::size_t index) { return planned.moved.contains(index); })) {
+            planned.compare_gap = std::make_unique<const machine::Instruction>(
+                moved_delay_instruction(code[compare->first], compare->second));
+            planned.moved.emplace(compare->first, exit);
+        }
+    }
+    for (auto& [position, occupant] : bindings) {
+        auto& transfer = function.blocks[position.block.value].instructions[position.index];
+        transfer.delay_slot = std::make_shared<const machine::Instruction>(std::move(occupant));
+        layout.bindings.push_back(position);
+    }
+}
+
 void AssemblyEmitter::emit_function(const machine::Function& function,
-                                    const FunctionLayout& layout) {
+                                    const FunctionPlan& layout) {
     const auto& entity = hir_.function(function.source);
     if (!safe_assembly_text(function.symbol) ||
         (entity.section && !safe_assembly_text(*entity.section))) {
@@ -32841,7 +33006,7 @@ void AssemblyEmitter::emit_function(const machine::Function& function,
     epilogue_label_ = label_prefix(function) + ".return";
     epilogue_reached_ = false;
     resume_label_base_ = next_label_;
-    next_label_ += planned_resume_labels_;
+    next_label_ += layout.resume_labels;
     prepare_variable_locations(function);
 
     // The labels of a split function by part. Its parts reach each other
@@ -32850,10 +33015,10 @@ void AssemblyEmitter::emit_function(const machine::Function& function,
         for (const auto& block : function.blocks) {
             label_parts_[block_label(function, block.id)] = block.cold;
         }
-        for (const auto& [target, entry] : successor_delay_entries_) {
-            (void)target;
-            label_parts_.emplace(resume_label(function, entry),
-                                 find_block(function, entry.successor)->cold);
+        for (const auto& block : layout.blocks) {
+            if (!block.resume) continue;
+            label_parts_.emplace(resume_label(function, *block.resume),
+                                 find_block(function, block.resume->successor)->cold);
         }
         label_parts_[epilogue_label_] = false;
         label_parts_[epilogue_label_ + ".cold"] = true;
@@ -32960,56 +33125,9 @@ void AssemblyEmitter::emit_function(const machine::Function& function,
             emit_gp_frame_entry(function);
         }
         const auto epilogue = block_epilogue(*found);
-        auto delay_plan = delay_slot_plan(function, *found);
-        const auto given = given_delay_instruction(found->id);
-        const auto taken = cross_block_delays_.find(found->id.value);
-        const auto fallthrough_delay =
-            fallthrough_delays_.find(found->id.value);
-        // The operation the branch laid out before this block runs.
-        if (!delay_plan && taken == cross_block_delays_.end() &&
-            fallthrough_delay == fallthrough_delays_.end() &&
-            std::ranges::none_of(found->successors, [&](auto target) {
-                return edge_delay_entries_.contains(edge_key(found->id, target));
-            })) {
-            delay_plan = delay_slot_plan(function, *found, true);
-        }
-        const auto lent_delay = lent_delays_.find(found->id.value);
-        const auto lent = lent_delay != lent_delays_.end()
-            ? std::optional<std::size_t>{lent_delay->second}
-            : std::nullopt;
-        // Each call whose argument copy leaves its delay slot empty takes
-        // an earlier instruction of its block that no other slot takes.
-        std::unordered_map<std::size_t, std::size_t> call_slots;
-        std::unordered_set<std::size_t> call_slot_sources;
-        const auto successor_entry =
-            successor_delay_entries_.find(found->id.value);
-        for (std::size_t index = 0; index < found->instructions.size();
-             ++index) {
-            if (found->instructions[index].kind !=
-                machine::InstructionKind::Call) {
-                continue;
-            }
-            const auto candidate =
-                call_slot_candidate(function, *found, index);
-            if (!candidate ||
-                (delay_plan && *candidate == delay_plan->candidate) ||
-                (given && *candidate == *given) ||
-                (lent && *candidate == *lent) ||
-                (successor_entry != successor_delay_entries_.end() &&
-                 successor_entry->second.instruction == *candidate)) {
-                continue;
-            }
-            call_slots.emplace(index, *candidate);
-            call_slot_sources.insert(*candidate);
-        }
-        machine::Instruction moved_delay;
+        const auto& planned = layout.block(block_id);
+        const auto* resume = planned.resume ? &*planned.resume : nullptr;
         early_compare_truth_.reset();
-        const auto compare_slot = compare_slot_plan(
-            function, *found, [&](std::size_t index) {
-                return (delay_plan && index == delay_plan->candidate) ||
-                    (given && index == *given) || (lent && index == *lent) ||
-                    call_slot_sources.contains(index);
-            });
         for (std::size_t index = 0;
              index < found->instructions.size(); ++index) {
             const auto& value = found->instructions[index];
@@ -33018,35 +33136,14 @@ void AssemblyEmitter::emit_function(const machine::Function& function,
             std::erase_if(deferred_locations_, [&](const DeferredLocations& deferred) {
                 return deferred.block == found->id.value && deferred.consumer < index;
             });
-            if ((delay_plan && index == delay_plan->candidate) ||
-                (given && index == *given) || (lent && index == *lent) ||
-                call_slot_sources.contains(index) ||
-                (compare_slot && index == compare_slot->first)) {
-                // An operation a later delay slot runs leaves the variables
-                // where they were before it until that slot.
-                if (locations_ && !(lent && index == *lent)) {
-                    std::optional<std::pair<std::uint32_t, std::size_t>> consumer;
-                    if ((delay_plan && index == delay_plan->candidate) ||
-                        (compare_slot && index == compare_slot->first)) {
-                        consumer = {found->id.value, found->instructions.size() - 1};
-                    } else if (given && index == *given) {
-                        for (const auto& [target, delay] : cross_block_delays_) {
-                            if (delay.source != found->id) continue;
-                            const auto* block = find_block(function, {target});
-                            if (block && !block->instructions.empty())
-                                consumer = {target, block->instructions.size() - 1};
-                        }
-                    } else {
-                        for (const auto& [call, source] : call_slots) {
-                            if (source == index) consumer = {found->id.value, call};
-                        }
-                    }
-                    if (consumer) {
-                        deferred_locations_.push_back(
-                            {consumer->first, consumer->second,
-                             locations_->written(found->instructions[index]),
-                             found->id.value, index});
-                    }
+            if (const auto moved = planned.moved.find(index); moved != planned.moved.end()) {
+                // Keep a moved operation's variable writes pending until
+                // its planned consumer runs.
+                if (locations_ && moved->second) {
+                    const auto& consumer = *moved->second;
+                    deferred_locations_.push_back(
+                        {consumer.block.value, consumer.index,
+                         locations_->written(value), found->id.value, index});
                 }
                 continue;
             }
@@ -33079,16 +33176,11 @@ void AssemblyEmitter::emit_function(const machine::Function& function,
                 }
             }
             if (value.kind == machine::InstructionKind::Target) {
-                const auto successor_delay =
-                    successor_delay_entries_.find(found->id.value);
                 // A forwarded edge resumes at another block's label.
-                const bool resumes_here =
-                    successor_delay != successor_delay_entries_.end() &&
-                    successor_delay->second.instruction == index &&
-                    !successor_delay->second.fused_compare &&
-                    !successor_delay->second.forward;
-                if (resumes_here && successor_delay->second.elide_original) {
-                    place_label(resume_label(function, successor_delay->second));
+                const bool resumes_here = resume && resume->instruction == index &&
+                    !resume->fused_compare && !resume->forward;
+                if (resumes_here && resume->elide_original) {
+                    place_label(resume_label(function, *resume));
                     continue;
                 }
                 if (options_.compare_select_fusion &&
@@ -33122,16 +33214,14 @@ void AssemblyEmitter::emit_function(const machine::Function& function,
                 }
                 emit_target(function, value);
                 if (resumes_here) {
-                    place_label(resume_label(function, successor_delay->second));
+                    place_label(resume_label(function, *resume));
                 }
             } else if (value.kind == machine::InstructionKind::Call) {
                 const auto result = after_call(*found, index);
                 if (result < found->instructions.size() &&
                     can_emit_tail_call(function, value,
                                        found->instructions[result])) {
-                    const auto slot = call_slots.find(index);
-                    emit_call(function, value, true, slot == call_slots.end()
-                        ? nullptr : &found->instructions[slot->second], {}, epilogue);
+                    emit_call(function, value, true, {}, epilogue);
                     index = result;
                 } else if (value.must_tail) {
                     diagnostics_.error(
@@ -33139,23 +33229,16 @@ void AssemblyEmitter::emit_function(const machine::Function& function,
                         "MIPS cannot satisfy musttail for this ABI, argument layout, or frame state");
                     return;
                 } else {
-                    const auto slot = call_slots.find(index);
-                    emit_call(function, value, false,
-                              slot == call_slots.end()
-                                  ? nullptr
-                                  : &found->instructions[slot->second],
-                              kept_in_home(function, *found, index));
+                    emit_call(function, value, false, kept_in_home(function, *found, index));
                 }
             } else if (value.kind == machine::InstructionKind::Copy) {
                 emit_copy(function, value);
             } else {
-                if (compare_slot && index + 1 == found->instructions.size()) {
+                if (planned.compare_gap && index + 1 == found->instructions.size()) {
                     // The compare, then the moved instruction, then the
                     // branch that reads the compare's condition.
                     early_compare_truth_ = emit_branch_compare(function, value);
-                    const auto moved_slot = moved_delay_instruction(
-                        found->instructions[compare_slot->first],
-                        compare_slot->second);
+                    const auto& moved_slot = *planned.compare_gap;
                     pending_location_ = moved_slot.location;
                     pending_site_ = moved_slot.inline_site;
                     if (moved_slot.kind == machine::InstructionKind::Copy) {
@@ -33166,35 +33249,10 @@ void AssemblyEmitter::emit_function(const machine::Function& function,
                     pending_location_ = value.location;
                     pending_site_ = value.inline_site;
                 }
-                const machine::Instruction* delay = nullptr;
-                if (delay_plan && index == delay_plan->terminator) {
-                    moved_delay = moved_delay_instruction(
-                        found->instructions[delay_plan->candidate],
-                        delay_plan->displacement);
-                    delay = &moved_delay;
-                } else if (taken != cross_block_delays_.end() &&
-                           index + 1 == found->instructions.size()) {
-                    const auto* source = find_block(function, taken->second.source);
-                    moved_delay = moved_delay_instruction(
-                        source->instructions[taken->second.instruction],
-                        taken->second.displacement);
-                    delay = &moved_delay;
-                } else if (fallthrough_delay != fallthrough_delays_.end() &&
-                           index + 1 == found->instructions.size()) {
-                    const auto& lender = fallthrough_delay->second;
-                    delay = &find_block(function, lender.block)
-                                 ->instructions[lender.instruction];
-                }
-                std::string resume_after_compare;
-                const auto successor_delay =
-                    successor_delay_entries_.find(found->id.value);
-                if (successor_delay != successor_delay_entries_.end() &&
-                    successor_delay->second.instruction == index &&
-                    successor_delay->second.fused_compare) {
-                    resume_after_compare =
-                        resume_label(function, successor_delay->second);
-                }
-                emit_terminator(function, value, found->id, delay,
+                const auto resume_after_compare =
+                    resume && resume->instruction == index && resume->fused_compare
+                        ? resume_label(function, *resume) : std::string{};
+                emit_terminator(function, layout, value, found->id,
                                 resume_after_compare, epilogue);
             }
         }
@@ -33211,7 +33269,7 @@ void AssemblyEmitter::emit_function(const machine::Function& function,
                            "internal error: MIPS function reads $gp it did not set up");
     }
     native::finish_function_code(emitted_instructions_ != 0, [&](const auto& trap) {
-        emit_terminator(function, trap, function.entry);
+        emit_terminator(function, layout, trap, function.entry);
     });
     if (cfi) output_ << ".cfi_endproc\n";
     if (debug_) {
