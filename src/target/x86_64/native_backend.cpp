@@ -9922,7 +9922,9 @@ private:
         std::vector<std::unordered_set<std::uint32_t>> live_out(current_.blocks.size());
         for (const auto& block : current_.blocks) {
             liveness.blocks[liveness.index(block.id)].out.each(
-                [&](auto id) { live_out[block.id.value].insert(id); });
+                [&](auto id) {
+                    live_out[block.id.value].insert(static_cast<std::uint32_t>(id));
+                });
         }
 
         const auto* rax = find_register_view("rax");
@@ -11947,6 +11949,13 @@ private:
                       return interference[left].size() >
                              interference[right].size();
                   });
+        const auto returns = std::count_if(
+            current_.blocks.begin(), current_.blocks.end(),
+            [](const machine::Block& block) {
+                return !block.instructions.empty() &&
+                       block.instructions.back().kind == machine::InstructionKind::Return;
+            });
+        const auto simd_save_cost = static_cast<std::uint64_t>(returns) + 1;
         const auto color_value = [&](std::uint32_t id) {
             if (current_.virtual_register_assignments[id]) return;
             const bool simd_class =
@@ -12084,6 +12093,22 @@ private:
                         return false;
                     }
                     if (forbidden[value].contains(color.value)) return false;
+                    // A fresh preserved SIMD color needs a full-width store
+                    // and one restore at every exit. Charge that code against
+                    // the value's loop-weighted spill accesses. A previously
+                    // allocated color can still be reused at no save cost.
+                    if (simd_save_cost > 2 && spill_weight[value] <= simd_save_cost &&
+                        color_view && color_view->register_class == RegisterClass::simd &&
+                        !current_.frame.elide_incoming_saves &&
+                        !function_may_clobber(*color_view) &&
+                        std::find(current_.callee_saved_registers.begin(),
+                                  current_.callee_saved_registers.end(), color) ==
+                            current_.callee_saved_registers.end() &&
+                        std::find(current_.virtual_register_assignments.begin(),
+                                  current_.virtual_register_assignments.end(), color) ==
+                            current_.virtual_register_assignments.end()) {
+                        return false;
+                    }
                     if (call_forbidden[value].contains(color.value)) {
                         if (!split_allowed[value]) return false;
                         const bool simd_value =
@@ -12367,7 +12392,8 @@ private:
                                                in_home);
                         });
                     if (staged_copy) {
-                        liveness.blocks[liveness.index(block.id)].in.each(check);
+                        liveness.blocks[liveness.index(block.id)].in.each(
+                            [&](auto id) { check(static_cast<std::uint32_t>(id)); });
                         for (const auto& instruction : block.instructions) {
                             if (!is_phi(instruction)) continue;
                             for (const auto& reg : instruction.defs) {

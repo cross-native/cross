@@ -13397,6 +13397,18 @@ if(BUILD_TESTING)
             set_tests_properties(${boundary_test} PROPERTIES
                 LABELS "check.runtime;arch.x86_64;backend.native;feature.abi;feature.model;opt.${boundary_level}")
         endforeach()
+        foreach(save_level O1 O2)
+            add_test(NAME cross_x86_64_simd_save_cost_${save_level}
+                COMMAND "${CMAKE_COMMAND}"
+                        -DCC=$<TARGET_FILE:cross_cc>
+                        -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                        -DLEVEL=${save_level}
+                        -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/machine
+                        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/simd-save-cost-${save_level}
+                        -P "${CMAKE_SOURCE_DIR}/test/backend/machine/simd_save.cmake")
+            set_tests_properties(cross_x86_64_simd_save_cost_${save_level} PROPERTIES
+                LABELS "check.runtime;check.compile;arch.x86_64;backend.native;feature.abi;feature.register_allocation;opt.${save_level}")
+        endforeach()
         foreach(view_isa avx2 avx512)
             add_test(NAME cross_x86_64_preserved_views_${view_isa}
                 COMMAND "${Python3_EXECUTABLE}"
