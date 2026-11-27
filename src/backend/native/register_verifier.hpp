@@ -17,7 +17,6 @@ struct ParallelSwap {
     const std::vector<ParallelSwap>& swaps, Diagnostics& diagnostics);
 
 struct AllocationVerification {
-    bool implicit_spills{};
     SelectConstraints constraints;
     std::function<bool(machine::Register)> registerless;
 };

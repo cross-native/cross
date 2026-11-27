@@ -1,4 +1,5 @@
 // Copyright (C) 2026 Cross contributors
+#include <span>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "middle/machine_ir.hpp"
@@ -239,7 +240,21 @@ bool verify_instruction(const Instruction& instruction, const Function& function
                 argument_operands +=
                     call_argument_operands(instruction, index).count;
             }
-            if (argument_operands + 1 != instruction.operands.size()) {
+            const auto fields = argument_operands + 1;
+            const auto object_cell = [&](const Operand& operand) {
+                const auto* cell = std::get_if<StackSlotOperand>(&operand);
+                if (!cell || cell->slot.value >= function.stack_slots.size()) return false;
+                const auto& slot = function.stack_slots[cell->slot.value];
+                if (slot.elided || !slot.spill_for || slot.spill_for->value >= function.virtual_registers.size() || slot.spill_for->value >= function.virtual_register_classes.size()) return false;
+                const auto owner = *slot.spill_for;
+                if (function.virtual_register_classes[owner.value] != VirtualRegisterClass::Memory ||
+                    cell->offset != 0 || cell->mode != function.virtual_registers[owner.value]) return false;
+                const auto value = Register::virtual_register(owner, cell->mode);
+                return std::ranges::find(instruction.uses, value) != instruction.uses.end() ||
+                    std::ranges::find(instruction.defs, value) != instruction.defs.end();
+            };
+            if (fields > instruction.operands.size() || !std::ranges::all_of(
+                    std::span(instruction.operands).subspan(fields), object_cell)) {
                 ok = fail(diagnostics, instruction.location,
                           "machine call argument type metadata disagrees "
                           "with operands");

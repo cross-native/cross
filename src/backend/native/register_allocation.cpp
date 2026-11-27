@@ -86,28 +86,35 @@ AllocationProblem build_allocation_problem(const machine::Function& function,
         if (!virtual_reg(reg) || (reg.id < spilled.size() && spilled[reg.id])) return std::nullopt;
         return reg.id;
     }, policy.is_phi);
-    const bool track_physical = !policy.implicit_spills || policy.physical_operands;
-    const auto physical = track_physical ? unit_liveness(function, file.units.size(), policy.is_phi) : MachineLiveness{};
+    const auto physical = unit_liveness(function, file.units.size(), policy.is_phi);
     const bool weighted = policy.priority == AllocationPriority::Weight;
-    const auto loop = weighted || !policy.implicit_spills ? loops(function, result.live) : LoopInfo{};
+    const auto loop = loops(function, result.live);
+    std::vector<bool> uses_register(count);
     result.values.resize(count);
     result.copies_of.resize(count);
     for (std::uint32_t id = 0; id < count; ++id) {
         auto& value = result.values[id];
-        value.forbidden = policy.implicit_spills ? DenseSet(file.units.size()) : file.reserved;
+        value.forbidden = file.reserved;
         value.unspillable = id < unspillable.size() && unspillable[id];
         if (id < spilled.size() && spilled[id]) continue;
         const auto cls = file.class_for(function.virtual_register_classes[id], function.virtual_registers[id].bits);
-        if (cls) value.candidates = file.classes[*cls].order;
+        if (!cls) continue;
+        value.candidates = file.classes[*cls].order;
+        // With an empty primary palette a value can still occupy a register
+        // in a transfer bank. Keep its live-range interference for that bank.
+        uses_register[id] = !value.candidates.empty() || std::ranges::any_of(file.transfers, [&](const auto& transfer) {
+            return transfer.from == *cls && transfer.bits >= function.virtual_registers[id].bits &&
+                transfer.to < file.classes.size() && !file.classes[transfer.to].order.empty();
+        });
     }
     const auto edge = [&](Register a, Register b) {
         if (a.kind == b.kind && a.id == b.id) return;
-        if (!policy.implicit_spills && ((virtual_reg(a) && result.values[a.id].candidates.empty()) ||
-            (virtual_reg(b) && result.values[b.id].candidates.empty()))) return;
+        if ((virtual_reg(a) && !uses_register[a.id]) ||
+            (virtual_reg(b) && !uses_register[b.id])) return;
         if (virtual_reg(a) && virtual_reg(b)) {
             result.values[a.id].neighbors.push_back(b.id);
             result.values[b.id].neighbors.push_back(a.id);
-        } else if (track_physical) {
+        } else {
             if (virtual_reg(a)) result.values[a.id].forbidden.insert(b.id);
             else if (virtual_reg(b)) result.values[b.id].forbidden.insert(a.id);
         }
@@ -125,15 +132,12 @@ AllocationProblem build_allocation_problem(const machine::Function& function,
     };
     for (std::size_t b = 0; b < function.blocks.size(); ++b) {
         const auto& block = function.blocks[b];
-        std::vector<DenseSet> physical_after;
-        if (track_physical) {
-            physical_after.assign(block.instructions.size(), DenseSet(file.units.size()));
-            walk_liveness(block, physical.blocks[b], [](Register reg) -> std::optional<std::size_t> {
-                return !virtual_reg(reg) ? std::optional<std::size_t>(reg.id) : std::nullopt;
-            }, policy.is_phi, [&](std::size_t i, const LiveSet&, const LiveSet& after) {
-                after.each([&](std::size_t unit) { physical_after[i].insert(unit); });
-            });
-        }
+        std::vector<DenseSet> physical_after(block.instructions.size(), DenseSet(file.units.size()));
+        walk_liveness(block, physical.blocks[b], [](Register reg) -> std::optional<std::size_t> {
+            return !virtual_reg(reg) ? std::optional<std::size_t>(reg.id) : std::nullopt;
+        }, policy.is_phi, [&](std::size_t i, const LiveSet&, const LiveSet& after) {
+            after.each([&](std::size_t unit) { physical_after[i].insert(unit); });
+        });
         walk_liveness(block, result.live.blocks[b], virtual_identity, policy.is_phi,
             [&](std::size_t index, const LiveSet& before, const LiveSet& after) {
                 const auto& instruction = block.instructions[index];
@@ -171,7 +175,7 @@ AllocationProblem build_allocation_problem(const machine::Function& function,
                         if (instruction.kind == InstructionKind::Call && !virtual_reg(def)) return;
                         edge(def, other);
                     });
-                    if (track_physical && virtual_reg(def)) {
+                    if (virtual_reg(def)) {
                         physical_after[index].each([&](std::size_t unit) {
                             if (!source || virtual_reg(*source) || source->id != unit) result.values[def.id].forbidden.insert(unit);
                         });
@@ -185,7 +189,7 @@ AllocationProblem build_allocation_problem(const machine::Function& function,
                     across.each([&](std::size_t id) {
                         result.values[id].calls.push_back(call);
                         if (weighted) result.values[id].call_weight += loop.weights[b];
-                        if (track_physical) result.values[id].forbidden.unite(physical_after[index]);
+                        result.values[id].forbidden.unite(physical_after[index]);
                     });
                 } else {
                     for (auto clobber : instruction.clobbers) {
@@ -193,18 +197,15 @@ AllocationProblem build_allocation_problem(const machine::Function& function,
                         for (auto use : instruction.uses) {
                             if (virtual_reg(use)) result.values[use.id].forbidden.insert(clobber.id);
                         }
-                        if (policy.implicit_spills) for (auto def : instruction.defs) {
-                            if (virtual_reg(def)) result.values[def.id].forbidden.insert(clobber.id);
-                        }
                     }
                 }
-                if (!policy.implicit_spills && source && instruction.defs.size() == 1) affinity(instruction.defs.front(), *source, false);
-                if (!policy.implicit_spills && policy.preferred_uses && instruction.defs.size() == 1) {
+                if (source && instruction.defs.size() == 1) affinity(instruction.defs.front(), *source, false);
+                if (policy.preferred_uses && instruction.defs.size() == 1) {
                     for (const auto use : policy.preferred_uses(instruction)) {
                         affinity(instruction.defs.front(), instruction.uses[use], false);
                     }
                 }
-                if (!policy.implicit_spills && phi && !instruction.defs.empty()) {
+                if (phi && !instruction.defs.empty()) {
                     for (std::size_t i = 0; i + 1 < instruction.operands.size(); i += 2) {
                         const auto predecessor = std::get<machine::BlockOperand>(instruction.operands[i]).target;
                         const auto incoming = std::get<machine::RegisterOperand>(instruction.operands[i + 1]).value;

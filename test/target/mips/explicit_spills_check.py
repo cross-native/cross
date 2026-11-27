@@ -74,3 +74,14 @@ for slot, victim in victims:
     reload = re.search(rf'%(\d+):i32\({re.escape(saved[1])}\) = mips.load.signed {slot}:i32',
                        ring[saved.end():])
     assert reload and reload[1] != victim, f'{slot} did not restore a new range in {saved[1]}'
+
+# Every scalar read and write in this no-allocation leaf uses a selected
+# short range. The durable frame homes still belong to the original values.
+frame = Path(prefix + '.frame.mir').read_text().split('function word_step\n', 1)[1].split('\nfunction ', 1)[0]
+declarations, code = frame.split('\nbb0 ', 1)
+homes = set(re.findall(r'spill-for (%\d+) ', declarations))
+colored = set(re.findall(r'^  (%\d+):i\d+ integer -> ', declarations, re.M))
+assert homes and colored
+assert re.search(r'mips\.store slot\d+:i32,', code)
+assert re.search(r'mips\.load\.signed slot\d+:i32', code)
+assert set(re.findall(r'(%\d+):', code)) <= colored, 'frame operand reached an instruction without a short range'

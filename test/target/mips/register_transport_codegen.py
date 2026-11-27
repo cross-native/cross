@@ -37,6 +37,18 @@ def selection(path, name, *flags):
     return result.stderr.split('function ' + name + '\n', 1)[1].split('\nfunction ', 1)[0]
 
 
+# An o32 double after an integer argument arrives in two GPRs. Both
+# FPR writes are selected, including the dependency on the low half.
+for cpu in ('r3000', 'mips32r2'):
+    selected = subprocess.run(
+        [cc, '-S', '-O2', '-target', 'mips-unknown-elf', '-march=' + cpu,
+         '-mabi=o32', '--print-machine-after=bundle-fixed-delay-slots',
+         source, '-o', '-'], capture_output=True, text=True, check=True)
+    body = selected.stderr.split('function x_double\n', 1)[1].split('\nfunction ', 1)[0]
+    assert 'mips.mtc1 ' in body and 'mips.mtc1.high ' in body, body
+    assert not re.search(r'i64\(\$f\d+\) = mips[.]freinterpret [^\n]+,', body), body
+
+
 # A forwarded hidden result passes the captured pointer and returns it in v0.
 forwarded = selection(source, 'x_forward_hidden')
 assert 'copy uses($a0:i32)' in forwarded, forwarded

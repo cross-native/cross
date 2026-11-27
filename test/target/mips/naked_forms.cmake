@@ -88,7 +88,8 @@ foreach(case
         "2|vr4300|target instruction '[$]::_wait' requires feature 'mips32'"
         "3|vr4300|target instruction '[$]::_beq' transfers control and is only available in a naked function"
         "4|vr4300|calls to a MIPS naked function with out or inout parameters are not implemented"
-        "5|r3000|MIPS naked function has an interface outside registers that hold its values")
+        "5|r3000|MIPS naked function has an interface outside registers that hold its values"
+        "6|vr4300|naked function writes '[$]t0'.*outside its clobber contract")
     string(REGEX MATCH "^([0-9]+)[|]([a-z0-9]+)[|](.*)$" ignored "${case}")
     set(index "${CMAKE_MATCH_1}")
     set(cpu "${CMAKE_MATCH_2}")

@@ -26,10 +26,6 @@ struct AllocationPolicy {
     // calls takes a color that crosses them intact from neighbors whose
     // splits cost less (AllocationValue::split_weight).
     bool evict_splits{};
-    bool implicit_spills{}; // The target emits accesses to uncolored values' homes.
-    // With implicit spills, still keep values out of physical registers that
-    // explicit operands hold live.
-    bool physical_operands{};
     SelectConstraints constraints;
     bool enabled{true};
     InstructionPredicate is_phi;

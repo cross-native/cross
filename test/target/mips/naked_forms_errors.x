@@ -49,4 +49,13 @@ global void wide(in u64 value "a0") {
 global void caller(in u64 start) {
     wide(start);
 }
+#elif NAKED_ERROR == 6
+// A selected constant word needs a GPR even if its result lives in an FPR.
+[[naked, clobber()]]
+global f32 literal() -> "f4" {
+    register f32 result "f4";
+    register u32 link "ra";
+    result = 3.25f32;
+    $::_jr(link);
+}
 #endif

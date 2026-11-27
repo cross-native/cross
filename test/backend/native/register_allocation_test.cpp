@@ -501,41 +501,43 @@ bool home_verifier_test() {
     return ok;
 }
 
-bool implicit_home_verifier_test() {
+bool spill_contract_test() {
     auto file = tiny_file(2);
     native::CallPreservation own{{0, 0}};
-    native::AllocationVerification policy; policy.implicit_spills = true;
     machine::Function f; f.blocks.resize(1);
     f.virtual_registers.assign(2, machine::i64);
     f.virtual_register_classes.assign(2, machine::VirtualRegisterClass::Integer);
     f.virtual_register_assignments.resize(2);
-    for (unsigned i = 0; i < 2; ++i) {
-        machine::StackSlot slot; slot.id = {i}; slot.kind = machine::StackSlotKind::Spill;
-        slot.size = slot.alignment = 8; slot.spill_for = machine::VirtualRegisterId{i};
-        slot.frame_color = i; f.stack_slots.push_back(slot);
-        machine::Instruction def; def.opcode = 2; def.defs = {reg(i)};
-        f.blocks[0].instructions.push_back(def);
-    }
+    machine::StackSlot cell; cell.id = {0}; cell.kind = machine::StackSlotKind::Spill;
+    cell.size = cell.alignment = 8; cell.spill_for = machine::VirtualRegisterId{0};
+    f.stack_slots = {cell};
+    machine::Instruction def; def.opcode = 2; def.defs = {reg(0)};
     machine::Instruction call; call.kind = machine::InstructionKind::Call;
     auto narrow = phys(0); narrow.mode = machine::i32;
     call.call_preserved_views = {narrow};
-    f.blocks[0].instructions.push_back(call);
-    machine::Instruction use; use.opcode = 2; use.uses = {reg(0), reg(1)};
-    f.blocks[0].instructions.push_back(use);
+    machine::Instruction use; use.opcode = 2; use.uses = {reg(0)};
+    f.blocks[0].instructions = {def, call, use};
     const auto verify = [&] {
         std::ostringstream errors; Diagnostics diagnostics(errors);
-        return native::verify_allocation(f, file, own, is_phi, diagnostics, policy);
+        return native::verify_allocation(f, file, own, is_phi, diagnostics);
     };
-    bool ok = expect(verify(), "unassigned values can live in distinct implicit homes");
-    f.stack_slots[1].frame_color = 0;
-    ok &= expect(!verify(), "home verifier independently rejects overlapping implicit lifetimes");
-    f.stack_slots[1].frame_color = 1;
+    bool ok = expect(!verify(), "an ordinary operand must have an assigned register");
     f.virtual_register_assignments[0] = machine::PhysicalRegisterId{0};
-    ok &= expect(!verify(), "home verifier rejects an unmarked partial-width call crossing");
-    f.blocks[0].instructions[2].live_across_call = {reg(0)};
-    ok &= expect(verify(), "marked implicit call split retains a full-width home");
+    ok &= expect(!verify(), "a partial-width preservation cannot carry a full-width value");
+    call.live_across_call = {reg(0)};
+    f.blocks[0].instructions[1] = call;
+    ok &= expect(!verify(), "a split annotation alone cannot carry the high bits");
+    const auto transfer = [](unsigned slot, machine::Register value, bool load) {
+        machine::Instruction access; access.kind = machine::InstructionKind::Copy;
+        access.may_load = load; access.may_store = !load;
+        (load ? access.defs : access.uses) = {value};
+        access.operands = {machine::StackSlotOperand{{slot}, 0, machine::i64}};
+        return access;
+    };
+    f.blocks[0].instructions = {def, transfer(0, reg(0), false), call, transfer(0, phys(0), true), use};
+    ok &= expect(verify(), "full-width transfers preserve a live register across the call");
     f.stack_slots[0].size = 4;
-    ok &= expect(!verify(), "home verifier rejects a narrow call-split home");
+    ok &= expect(!verify(), "a narrow cell cannot preserve a full-width register");
     f = {}; f.blocks.resize(1); f.blocks[0].instructions = {call};
     own.preserved_bits[0] = 64;
     ok &= expect(!verify(), "incoming preserved high bits need a save without allocated values");
@@ -563,11 +565,10 @@ bool implicit_home_verifier_test() {
         slot.size = slot.alignment = 8; slot.spill_for = machine::VirtualRegisterId{i};
         slot.frame_color = 0; f.stack_slots.push_back(slot);
     }
-    machine::Instruction def; def.opcode = 2; def.defs = {reg(0)};
-    f.blocks[0].instructions = {def};
+    f.blocks[0].instructions = {transfer(0, phys(0), false)};
     machine::Instruction phi; phi.opcode = 1; phi.defs = {reg(1)}; phi.uses = {reg(0)};
     phi.operands = {machine::BlockOperand{{0}}, machine::RegisterOperand{reg(0)}};
-    use.uses = {reg(1)}; f.blocks[1].instructions = {phi, use};
+    f.blocks[1].instructions = {phi, transfer(1, phys(0), true)};
     ok &= expect(verify(), "a PHI result may share the home of its own incoming value");
     // A second PHI takes value 2, whose home the first PHI's result shares.
     f.virtual_registers.assign(4, machine::i64);
@@ -580,24 +581,29 @@ bool implicit_home_verifier_test() {
     }
     f.stack_slots[0].frame_color = 1;
     f.stack_slots[2].frame_color = 0;
-    machine::Instruction other_def = def; other_def.defs = {reg(2)};
-    f.blocks[0].instructions = {def, other_def};
+    f.blocks[0].instructions.push_back(transfer(2, phys(1), false));
     machine::Instruction other_phi = phi; other_phi.defs = {reg(3)}; other_phi.uses = {reg(2)};
     other_phi.operands = {machine::BlockOperand{{0}}, machine::RegisterOperand{reg(2)}};
-    machine::Instruction both = use; both.uses = {reg(1), reg(3)};
-    f.blocks[1].instructions = {phi, other_phi, both};
-    ok &= expect(!verify(), "a PHI result cannot share the home of another PHI's incoming value");
+    f.blocks[1].instructions = {phi, other_phi, transfer(1, phys(0), true), transfer(3, phys(1), true)};
+    ok &= expect(verify(), "a parallel PHI may consume a cell before another result takes it");
+    f.stack_slots[3].frame_color = f.stack_slots[1].frame_color;
+    ok &= expect(!verify(), "live parallel PHI results cannot share a cell");
+    f.stack_slots[3].frame_color = 3;
     f.stack_slots[2].frame_color = 2;
     ok &= expect(verify(), "distinct incoming and result PHI homes are valid");
     f.stack_slots.resize(2);
     f.virtual_registers.resize(2); f.virtual_register_classes.resize(2);
     f.virtual_register_assignments.resize(2);
-    f.blocks[0].instructions = {def};
+    f.blocks[0].instructions = {transfer(0, phys(0), false)};
     f.stack_slots[0].frame_color = 0;
     f.stack_slots[1].frame_color = 1;
-    machine::Instruction call_with_homes; call_with_homes.opcode = 2;
-    call_with_homes.defs = {reg(1)}; call_with_homes.uses = {reg(0)};
-    f.blocks[1].instructions = {call_with_homes, use};
+    f.virtual_register_classes.assign(2, machine::VirtualRegisterClass::Memory);
+    machine::Instruction fields; fields.opcode = 2;
+    fields.defs = {reg(1)}; fields.uses = {reg(0)};
+    fields.may_store = fields.may_load = true;
+    fields.operands = {machine::StackSlotOperand{{0}, 0, machine::i64},
+                       machine::StackSlotOperand{{1}, 0, machine::i64}};
+    f.blocks[1].instructions = {fields, transfer(1, phys(0), true)};
     ok &= expect(verify(), "a result may take a home apart from its last operand's");
     f.stack_slots[1].frame_color = 0;
     ok &= expect(!verify(), "a result's home cannot share the home of an operand it reads");
@@ -690,4 +696,4 @@ bool preservation_test() {
                   p.preserves({1}, 32) && !p.preserves({2}, 64), "preserved view widths");
 }
 }
-int main() { return liveness_test() && preservation_test() && register_file_test() && pair_candidate_test() && verifier_test() && allocation_test() && constraint_test() && degree_eviction_test() && split_eviction_test() && phi_cycle_test(false) && phi_cycle_test(true) && mixed_phi_cycle_test(false) && mixed_phi_cycle_test(true) && unswappable_phi_cycle_test() && parallel_verifier_test() && home_verifier_test() && implicit_home_verifier_test() && home_color_test() ? 0 : 1; }
+int main() { return liveness_test() && preservation_test() && register_file_test() && pair_candidate_test() && verifier_test() && allocation_test() && constraint_test() && degree_eviction_test() && split_eviction_test() && phi_cycle_test(false) && phi_cycle_test(true) && mixed_phi_cycle_test(false) && mixed_phi_cycle_test(true) && unswappable_phi_cycle_test() && parallel_verifier_test() && home_verifier_test() && spill_contract_test() && home_color_test() ? 0 : 1; }

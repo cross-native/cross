@@ -3874,6 +3874,18 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/target/mips/pressure_spills.cmake")
     set_tests_properties(cross_mips_pressure_spills_codegen PROPERTIES
         LABELS "check.compile;arch.mips;backend.native;feature.register_allocation;isa.vr4300;endian.big;opt.O2;opt.Oz")
+    add_test(NAME cross_mips_explicit_spills_o32_O0
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/explicit_spills.x
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/explicit-spills-o32-O0
+            -DEXPECTED=P "-DMIPS_CPUS=vr4300;r3000"
+            "-DCC_FLAGS=-O0;-fno-register-allocation;-fno-eval-calls"
+            -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+    set_tests_properties(cross_mips_explicit_spills_o32_O0 PROPERTIES
+        LABELS "check.runtime;arch.mips;backend.native;feature.register_allocation;isa.vr4300;isa.r3000;endian.big;endian.little;opt.O0"
+        SKIP_REGULAR_EXPRESSION "skipping MIPS")
     foreach(spill_mode optimized frame unscheduled)
         set(spill_flags -O2 -fno-eval-calls)
         if(spill_mode STREQUAL frame)
@@ -4467,7 +4479,7 @@ if(BUILD_TESTING)
                 -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/call_splits.x
                 -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
                 -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-call-splits-${split_level}
-                -DEXPECTED=P "-DCC_FLAGS=-${split_level};-fno-eval-calls"
+                -DEXPECTED=P "-DCC_FLAGS=-${split_level};-fno-eval-calls;-DTEST_O32_VIEW"
                 -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
         set_tests_properties(cross_mips_call_splits_runtime_${split_level} PROPERTIES
             LABELS "check.runtime;arch.mips;backend.native;feature.register_allocation;feature.calls;profile.o32;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${split_level}"
@@ -9983,7 +9995,7 @@ if(BUILD_TESTING)
         LABELS "check.compile;arch.mips;backend.native;feature.register_allocation;isa.vr4300;isa.mips32r2;profile.o32;endian.big;opt.O2")
     # Values live across a call whose ABI preserves t0/t1 stay out of the
     # registers that compose its result.
-    foreach(transport_level O2 O3)
+    foreach(transport_level O1 O2 O3)
         foreach(transport_case "vr4300|vr4300||R4000|u64|x64|1"
                                "r3000|r3000||R4000|u32|x32|0"
                                "n64|vr4300|-mprofile=n64|R4000|u64|x64|1"

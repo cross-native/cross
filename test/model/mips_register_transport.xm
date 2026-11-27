@@ -135,6 +135,11 @@ abi "mixed_results" {
         arguments = ["a0", "a1", "a2", "a3"];
         results = ["t0"];
     }
+    rule "stack-floating" {
+        match = ["floating"];
+        applies_to = ["results"];
+        action = "stack";
+    }
     rule "stack-word" {
         match = ["integer"];
         max_bits = 32;

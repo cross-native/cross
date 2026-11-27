@@ -78,6 +78,19 @@ global u32 read_mixed(u32 count, u64 x) {
     return (r == 0x123456788888888fu64 && saved[count - 1u32] == 3u32) ? 0u32 : 1u32;
 }
 
+[[abi("mixed_results"), noinline, runtime_only]]
+global f64 stack_double(u32 x) { return -(f64)x - 0.25; }
+
+[[abi("word_carriers"), noinline, runtime_only]]
+global u64 widen_unsigned(u16 x) { return (u64)x; }
+[[abi("word_carriers"), noinline, runtime_only]]
+global i64 widen_signed(i16 x) { return (i64)x; }
+
+[[abi("o32"), noinline, runtime_only]]
+global f32 single_result(u32 x) { return (f32)x + 0.5f32; }
+[[abi("o32"), noinline, runtime_only]]
+global f64 double_result(u32 x) { return (f64)x - 1.25; }
+
 global u32 test_entry() {
     union double_view d;
     d.bits = floating_seed;
@@ -91,5 +104,9 @@ global u32 test_entry() {
     if (send_padded(s) != s || send_padded(0u32) != 0u32) return 5u32;
     if (relay_split(1u32, 2u32, 3u32, 4u32, 5u32, 6u32) != 199u32) return 6u32;
     if (read_mixed(5u32, 0x123456789abcdef0u64)) return 7u32;
+    if (widen_unsigned(0xff81u16) != 0xff81u64) return 8u32;
+    if (widen_signed(-129i16) != -129i64) return 9u32;
+    if (single_result(123u32) != 123.5f32 || double_result(77u32) != 75.75) return 10u32;
+    if (stack_double(35u32) != -35.25) return 11u32;
     return 0u32;
 }
