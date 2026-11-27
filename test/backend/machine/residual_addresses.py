@@ -19,32 +19,39 @@ def main():
     source = Path(__file__).parent
     native = source.parent / "native"
     args.output.mkdir(parents=True, exist_ok=True)
-    objects = []
-    for name, forms in (
-        ("relocation_models", ("x86.address.relocmovq",) if args.model == "small"
-         else ("x86.address.relocmovabsq", "x86.address.reloclabel")),
-        ("tls_models", ("x86.address.segmentmovq", "x86.address.segmentaddq")),
-    ):
-        obj = args.output / (name + ".o")
-        result = subprocess.run(
-            [args.cc, "-target", "x86_64-unknown-linux-gnu", f"-mabi={args.abi}",
-             f"-mcmodel={args.model}", "-fPIC", "-O2", "--print-machine-after=final",
-             "-c", native / (name + ".x"), "-o", obj], capture_output=True, text=True,
-        )
-        (args.output / (name + ".machine")).write_text(result.stderr)
-        if result.returncode:
-            raise RuntimeError(f"compilation failed for {name}")
-        for form in forms:
-            if form not in result.stderr:
-                raise RuntimeError(f"missing selected form {form} in {name}")
-        objects.append(obj)
+    for use_plt in (True, False):
+        plt_flag = "-fplt" if use_plt else "-fno-plt"
+        if args.model == "large":
+            encoding = "x86.call.indirect slot"
+        else:
+            encoding = ("x86.call.plt" if use_plt else "x86.call.got") + " @external_function"
+        objects = []
+        for name, forms in (
+            ("relocation_models", (encoding, "x86.address.relocmovq") if args.model == "small"
+             else (encoding, "x86.address.relocmovabsq", "x86.address.reloclabel")),
+            ("tls_models", ("x86.address.segmentmovq", "x86.address.segmentaddq")),
+        ):
+            obj = args.output / (name + plt_flag + ".o")
+            result = subprocess.run(
+                [args.cc, "-target", "x86_64-unknown-linux-gnu", f"-mabi={args.abi}",
+                 f"-mcmodel={args.model}", "-fPIC", plt_flag, "-O2", "-fno-optimize-sibling-calls",
+                 "--print-machine-after=final", "-c", native / (name + ".x"), "-o", obj],
+                capture_output=True, text=True,
+            )
+            (args.output / (name + plt_flag + ".machine")).write_text(result.stderr)
+            if result.returncode:
+                raise RuntimeError(f"compilation failed for {name} with {plt_flag}")
+            for form in forms:
+                if form not in result.stderr:
+                    raise RuntimeError(f"missing selected form {form} in {name}")
+            objects.append(obj)
 
-    executable = args.output / "residual-addresses"
-    subprocess.run(
-        [args.cxx, "-std=c++20", "-pthread", f"-DTEST_MS_ABI={int(args.abi == 'ms_abi')}",
-         source / "residual_addresses.cpp", *objects, "-o", executable], check=True,
-    )
-    subprocess.run([executable], check=True)
+        executable = args.output / ("residual-addresses" + plt_flag)
+        subprocess.run(
+            [args.cxx, "-std=c++20", "-pthread", f"-DTEST_MS_ABI={int(args.abi == 'ms_abi')}",
+             source / "residual_addresses.cpp", *objects, "-o", executable], check=True,
+        )
+        subprocess.run([executable], check=True)
 
 
 if __name__ == "__main__":

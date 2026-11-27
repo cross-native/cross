@@ -29,6 +29,8 @@ TEST_ABI double residual_float_math(float, float, const float*);
 TEST_ABI std::int32_t residual_round_trip(std::int32_t);
 TEST_ABI double residual_phi(bool, bool);
 TEST_ABI void residual_wide_copy(unsigned __int128*, const unsigned __int128*, std::int8_t);
+TEST_ABI std::uint32_t residual_dispatch(std::uint8_t, std::uint32_t);
+TEST_ABI std::uint32_t residual_exhaustive_dispatch(std::uint32_t, std::uint32_t);
 }
 
 int main() {
@@ -64,4 +66,16 @@ int main() {
     unsigned __int128 output = 0;
     residual_wide_copy(&output, &input, -4);
     if (output != input - 4) return 8;
+
+    constexpr std::uint32_t value = 79;
+    const std::uint32_t expected[] = {
+        value + 11, value * 5, value ^ 21, value - 17, value >> 2,
+        value | 128, value / 3, value & 31, ~value,
+    };
+    for (unsigned key = 0; key < 256; ++key) {
+        if (residual_dispatch(static_cast<std::uint8_t>(key), value) !=
+                (key < 9 ? expected[key] : 101)) return 9;
+        if (residual_exhaustive_dispatch(key | 0xf0000000U, value) != expected[key & 7])
+            return 10;
+    }
 }

@@ -41,7 +41,7 @@ for isa, flags, required, width in (
                "--print-machine-after=final", "-c", fixture / "simd_operands.x", "-o", obj)
     for form in (rf"x86\.packed\.reload slot\d+(?:\+\d+)?:i{width}",
                  rf"x86\.packed\.spill slot\d+(?:\+\d+)?:i{width}",
-                 r"edge bb\d+\n(?:    [^\n]+\n)*    [^\n]*x86\.packed\.move",
+                 r"  [^\n]*x86\.packed\.move[^\n]*\n(?:  [^\n]+\n)*  (?:branch|conditional-branch)",
                  r"x86\.vphi"):
         assert re.search(form, code), f"Missing {form} in {isa}\n{code}"
     if isa in ("avx2", "split"):

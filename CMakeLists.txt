@@ -13352,7 +13352,7 @@ if(BUILD_TESTING)
                         --abi "${scalar_abi}" --level "${scalar_level}"
                         --output "${CMAKE_CURRENT_BINARY_DIR}/${scalar_test}")
                 set_tests_properties(${scalar_test} PROPERTIES
-                    LABELS "check.runtime;arch.x86_64;backend.native;feature.atomics;feature.floating;feature.integer128;abi.${scalar_abi};opt.${scalar_level}")
+                    LABELS "check.runtime;arch.x86_64;backend.native;feature.atomics;feature.control;feature.floating;feature.integer128;abi.${scalar_abi};opt.${scalar_level}")
             endforeach()
         endforeach()
         foreach(address_abi sysv_abi ms_abi)
@@ -13365,7 +13365,7 @@ if(BUILD_TESTING)
                         --abi "${address_abi}" --model "${address_model}"
                         --output "${CMAKE_CURRENT_BINARY_DIR}/${address_test}")
                 set_tests_properties(${address_test} PROPERTIES
-                    LABELS "check.runtime;arch.x86_64;backend.native;feature.pic;feature.tls;abi.${address_abi};opt.O2")
+                    LABELS "check.runtime;arch.x86_64;backend.native;feature.calls;feature.pic;feature.tls;abi.${address_abi};opt.O2")
             endforeach()
         endforeach()
         foreach(sibling_abi sysv_abi ms_abi)

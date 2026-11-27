@@ -40,6 +40,25 @@ def main():
                 raise RuntimeError(f"missing selected form {form} in {filename.name}")
         objects.append(obj)
 
+    dispatch = args.output / "residual_dispatch.o"
+    result = subprocess.run(
+        [args.cc, "-target", "x86_64-unknown-linux-gnu", f"-mabi={args.abi}",
+         f"-{args.level}", "-fjump-tables", "--print-machine-after=final",
+         "-c", source / "residual_dispatch.x", "-o", dispatch],
+        capture_output=True, text=True,
+    )
+    (args.output / "residual_dispatch.machine").write_text(result.stderr)
+    if result.returncode:
+        raise RuntimeError("dense dispatch failed to compile")
+    forms = ("x86.layout.jcc",)
+    if args.level == "O2":
+        forms += ("x86.layout.table.address", "x86.layout.table.offset",
+                  "x86.layout.jmp.indirect")
+    for form in forms:
+        if form not in result.stderr:
+            raise RuntimeError(f"missing selected form {form} in dense dispatch")
+    objects.append(dispatch)
+
     executable = args.output / "residual-scalars"
     subprocess.run(
         [args.cxx, "-std=c++20", f"-DTEST_MS_ABI={int(args.abi == 'ms_abi')}",

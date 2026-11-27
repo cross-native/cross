@@ -7,7 +7,6 @@
 #include "middle/mir_transform.hpp"
 #include "middle/shrink_wrap.hpp"
 #include "backend/native/debug_info.hpp"
-#include "backend/native/function_code.hpp"
 #include "backend/native/frame_cfi.hpp"
 #include "backend/native/jump_tables.hpp"
 #include "backend/native/machine_liveness.hpp"
@@ -1406,6 +1405,26 @@ enum class AddressRelocation {
 
 enum class ThreadSegment { Fs, Gs };
 
+machine::Instruction layout_step(const machine::Instruction& source, Opcode opcode) {
+    machine::Instruction selected;
+    selected.opcode = opcode;
+    selected.location = source.location;
+    selected.inline_site = source.inline_site;
+    selected.debug_state = source.debug_state;
+    return selected;
+}
+
+machine::Instruction layout_branch(const machine::Instruction& source, machine::Operand target,
+                                   machine::TargetOpcodeId condition = {}) {
+    auto selected = layout_step(source, condition.empty() ? Opcode::LayoutJump : Opcode::LayoutBranch);
+    selected.operands = {std::move(target)};
+    selected.condition_predicate = condition;
+    if (!condition.empty())
+        selected.uses = {machine::Register::physical_register(flags_storage, machine::i64)};
+    selected.has_side_effects = true;
+    return selected;
+}
+
 class SimdSelection {
     using Reg = machine::Register;
     using Mode = machine::IntegerMode;
@@ -1536,6 +1555,73 @@ public:
         return true;
     }
 
+    void vector_literal(std::size_t pool_index) {
+        const auto target = value_.defs.front();
+        const auto bits = static_cast<unsigned>(target.mode.bits);
+        const auto width = color(target) ? bits : std::min(bits, memory_vector_width(subtarget_, target));
+        const auto op = width == 512 ? Op::VectorLiteralVmovdqu64 :
+            width == 256 || avx() ? Op::VectorLiteralVmovdqu : Op::VectorLiteralMovdqu;
+        code_.emplace_back(value_).defs.clear(); // Retain the bytes as a pool record.
+        const auto start = code_.size();
+        for (unsigned chunk = 0; chunk < bits / width; ++chunk) {
+            const auto work = resident(target, width).value_or(xmm(0, width));
+            form(op, {imm(pool_index), imm(chunk * (width / 8U))}, r(work)).may_load = true;
+            store_vector(target, work, chunk);
+        }
+        bind_result(start);
+    }
+
+    void layout_test() {
+        const auto input = value_.uses.front();
+        const auto work = color(input).value_or(gpr("rax", input.mode.bits));
+        load_integer(input, work);
+        form(compare_form(input.mode.bits, true), {r(work), r(work)}).defs = {flags()};
+    }
+
+    template<class EdgeTarget>
+    void layout_dispatch(const machine::JumpTable& table, std::uint32_t table_index,
+                         EdgeTarget edge, std::optional<machine::BlockId> next) {
+        const auto count = table.entries.size() - (table.bounded ? 0U : 1U);
+        const auto input = value_.uses.front();
+        const auto bits = input.mode.bits;
+        const auto selector = color(input).value_or(gpr("rax", bits));
+        load_integer(input, selector);
+        const auto branch = [&](Op predicate, machine::BlockId target) {
+            code_.push_back(layout_branch(value_, machine::BlockOperand{edge(target)}, predicate));
+        };
+        if (prefer_direct_dense_dispatch(options_, count)) {
+            for (std::size_t index = 0; index < count; ++index) {
+                form(compare_form(bits, false), {imm(index), r(selector)}).defs = {flags()};
+                branch(Op::FlagsEq, table.entries[index]);
+            }
+            const auto fallback = edge(table.fallback);
+            if (fallback != next)
+                code_.push_back(layout_branch(value_, machine::BlockOperand{fallback}));
+            return;
+        }
+
+        if (bits < 64)
+            form(extension(bits, 32, false), {r(selector)}, r(view(selector, 32)));
+        const auto wide = view(selector, 64);
+        if (table.bounded) {
+            form(Op::SimdCmpq, {imm(count - 1), r(wide)}).defs = {flags()};
+            branch(Op::FlagsUgt, table.fallback);
+        }
+        const auto base = gpr("rbx", 64);
+        const auto offset = value_.clobbers.size() == 1 ? wide : gpr("rsi", 64);
+        auto& address = form(Op::LayoutTableAddress,
+            {machine::SymbolOperand{"jump.table." + std::to_string(table_index),
+                                    0, false, {}, {}, {}, table_index}}, r(base));
+        address.may_load = false;
+        auto& load = form(Op::LayoutTableOffset, {r(offset)});
+        load.defs = {offset};
+        load.uses.clear();
+        load.may_load = true;
+        append_address(load, base, wide, 4, machine::ImmediateOperand{0, 0, machine::i64, true});
+        wide_form(Op::SimdAddq, {r(base)}, r(offset), true);
+        form(Op::LayoutJumpIndirect, {r(offset)}).has_side_effects = true;
+    }
+
     bool residual_scalar(const std::unordered_set<std::uint32_t>& zero_extended,
                          bool literal_pool, Diagnostics& diagnostics) {
         const auto start = code_.size();
@@ -1582,7 +1668,7 @@ public:
         } else {
             return false;
         }
-        bind_result(start);
+        bind_result(start, true);
         return true;
     }
 
@@ -1855,23 +1941,27 @@ private:
     void scalar_copy(bool literal_pool) {
         const auto source = value_.uses.front();
         const auto target = value_.defs.front();
-        const auto bits = target.mode.bits;
         const auto from = color(source);
         const auto to = color(target);
         if (source.kind == machine::RegisterKind::Physical &&
             target.kind == machine::RegisterKind::Physical && value_.opcode == Op::ScalarMove) {
+            const auto bits = target.mode.bits;
             form(floating(source) && floating(target) ? Op::SimdMovaps : integer_move(bits),
                  {r(view(source, bits))}, r(target));
         } else if (floating(source) != floating(target) &&
                    (source.kind == machine::RegisterKind::Physical || target.kind == machine::RegisterKind::Physical)) {
+            const auto bits = target.kind == machine::RegisterKind::Physical ? source.mode.bits : target.mode.bits;
             const auto literal = literal_pool && !from ? rematerialized_immediate(function_, source) : nullptr;
-            const auto op = bits == 64 ? Op::SimdMovq
-                : (from && to) || (from && floating(source)) || (!from && floating(target))
-                    ? Op::SimdMovd : Op::SimdMovl;
-            form(literal && literal->value ? Op::ScalarLiteralMov : op,
-                 {from ? r(view(*from, bits)) : literal && literal->value ? Operand{*literal} : Operand{slot(source, bits)}},
-                 to ? r(*to) : Operand{slot(target, bits)});
+            const auto output = to ? r(view(*to, bits)) : Operand{slot(target, bits)};
+            if (literal && literal->value) {
+                form(bits == 64 ? Op::ScalarLiteralMovq : Op::ScalarLiteralMovl, {*literal}, output).may_load = true;
+            } else {
+                const bool simd_operand = (from && floating(source)) || (to && floating(target));
+                const auto op = bits == 64 ? Op::SimdMovq : simd_operand ? Op::SimdMovd : Op::SimdMovl;
+                form(op, {from ? r(view(*from, bits)) : Operand{slot(source, bits)}}, output);
+            }
         } else if (!same_storage(function_, source, target)) {
+            const auto bits = target.mode.bits;
             if (floating(target)) {
                 const auto work = to.value_or(source.kind == machine::RegisterKind::Physical ? source : xmm(0, bits));
                 load_float(source, work);
@@ -2894,22 +2984,25 @@ private:
         }
     }
 
-    void bind_result(std::size_t start) {
+    void bind_result(std::size_t start, bool preserve_capture = false) {
         for (const auto def : value_.defs) {
             if (def.kind != machine::RegisterKind::Virtual) continue;
-            const bool capture = value_.parameter_byte_offset || value_.parameter_address;
-            if (code_.size() == start || (capture && !code_.back().defs.empty())) {
+            const bool separate_capture = preserve_capture &&
+                (value_.parameter_byte_offset || value_.parameter_address);
+            if (code_.size() == start || (separate_capture && !code_.back().defs.empty())) {
                 auto& marker = step(Op::IntrinsicNoop);
                 if (const auto assigned = color(def)) marker.uses = {*assigned};
             }
             auto& selected = code_.back();
             if (std::ranges::find(selected.defs, def) == selected.defs.end())
                 selected.defs.push_back(def);
-            selected.source_parameter = value_.source_parameter;
-            selected.parameter_byte_offset = value_.parameter_byte_offset;
-            selected.parameter_address = value_.parameter_address;
-            selected.parameter_memory = value_.parameter_memory;
-            selected.input_projection = value_.input_projection;
+            if (preserve_capture) {
+                selected.source_parameter = value_.source_parameter;
+                selected.parameter_byte_offset = value_.parameter_byte_offset;
+                selected.parameter_address = value_.parameter_address;
+                selected.parameter_memory = value_.parameter_memory;
+                selected.input_projection = value_.input_projection;
+            }
         }
     }
 
@@ -22316,6 +22409,64 @@ public:
             select_integer_arithmetic(function);
             select_storage(function);
             select_residual_scalars(function);
+            select_vector_literals(function);
+        }
+    }
+
+    static auto spill_slots(const machine::Function& function) {
+        std::vector<std::optional<machine::StackSlotId>> homes(function.virtual_registers.size());
+        for (const auto& slot : function.stack_slots)
+            if (slot.spill_for && !homes[slot.spill_for->value]) homes[slot.spill_for->value] = slot.id;
+        return homes;
+    }
+
+    void prepare_control() {
+        for (auto& function : module_.functions) {
+            index_storage(function);
+            const auto align = aligned_loop_headers(function);
+            const bool wide = uses_wide_vectors(function);
+            const auto framed = machine::framed_blocks(function);
+            const auto depths = options_.cprop_registers && options_.optimize_for == OptimizationGoal::Speed
+                ? native::loop_depths(function) : std::vector<unsigned>{};
+            const auto homes = spill_slots(function);
+            std::vector<DeferredEdgeStub> stubs;
+            unsigned next_label = 0;
+            for (std::size_t index = 0; index < function.layout.size(); ++index) {
+                auto& owner = function.blocks[function.layout[index].value];
+                if (owner.instructions.empty()) continue;
+                const auto next = index + 1 < function.layout.size() &&
+                        block(function, function.layout[index + 1]).cold == owner.cold
+                    ? std::optional(function.layout[index + 1]) : std::nullopt;
+                std::vector<machine::Instruction> code;
+                code.reserve(owner.instructions.size());
+                if (!owner.cold && align.contains(owner.id.value))
+                    code.emplace_back(layout_step(owner.instructions.front(), Opcode::LayoutAlign)).operands =
+                        {immediate_operand(options_.loop_alignment, 0, machine::i64)};
+                if (wide && owner.id == function.entry)
+                    code.push_back(layout_step(owner.instructions.front(), Opcode::LayoutVexEncoding));
+                for (std::size_t offset = 0; offset < owner.instructions.size(); ++offset) {
+                    const auto& value = owner.instructions[offset];
+                    if (value.kind == machine::InstructionKind::Call) {
+                        code.push_back(value);
+                        select_call_transfer(function, value, homes, code, framed[owner.id.value], wide);
+                        if (value.tail_transfer) {
+                            // The tail jump replaces the rest of the block's code.
+                            code.push_back(owner.instructions.back());
+                            break;
+                        }
+                    } else if (offset + 1 == owner.instructions.size() &&
+                               value.kind != machine::InstructionKind::Target) {
+                        select_block_transfer(function, owner, value, next, homes, depths, code,
+                                              stubs, next_label, framed[owner.id.value], wide);
+                        code.push_back(value);
+                    } else {
+                        code.push_back(value);
+                    }
+                }
+                owner.instructions = std::move(code);
+            }
+            place_edge_stubs(function, stubs);
+            select_empty_body_trap(function);
         }
     }
 
@@ -22329,12 +22480,14 @@ public:
             return result;
         }
         for (auto& function : module_.functions) {
-            copy_loop_depths_ = options_.cprop_registers &&
-                    options_.optimize_for == OptimizationGoal::Speed
-                ? native::loop_depths(function) : std::vector<unsigned>{};
             next_label_ = 0;
             collect_float_literals(function);
             collect_vector_literals(function);
+            emitted_tables_.clear();
+            for (const auto id : function.layout)
+                for (const auto& op : function.blocks[id.value].instructions)
+                    if (op.opcode == Opcode::LayoutTableAddress)
+                        emitted_tables_.push_back(*std::get<machine::SymbolOperand>(op.operands.front()).jump_table);
             stack_usage_ = {};
             emit_function(function);
             emit_read_only_data(function);
@@ -23195,13 +23348,8 @@ private:
         std::string label;
     };
 
-    struct JumpTable {
-        std::string label;
-        std::vector<std::string> targets;
-    };
-
     struct DeferredEdgeStub {
-        std::string label;
+        machine::BlockId block;
         machine::BlockId predecessor;
         machine::BlockId successor;
     };
@@ -23291,9 +23439,7 @@ private:
 
     void select_integer_arithmetic(machine::Function& function) {
         plan_fused_integer_address_adds(function);
-        std::vector<std::optional<machine::StackSlotId>> homes(function.virtual_registers.size());
-        for (const auto& slot : function.stack_slots)
-            if (slot.spill_for && !homes[slot.spill_for->value]) homes[slot.spill_for->value] = slot.id;
+        const auto homes = spill_slots(function);
         std::vector<bool> elided(function.virtual_registers.size());
         for (auto& block : function.blocks) {
             std::vector<machine::Instruction> code;
@@ -23354,9 +23500,7 @@ private:
     }
 
     void select_storage(machine::Function& function) {
-        std::vector<std::optional<machine::StackSlotId>> homes(function.virtual_registers.size());
-        for (const auto& slot : function.stack_slots)
-            if (slot.spill_for && !homes[slot.spill_for->value]) homes[slot.spill_for->value] = slot.id;
+        const auto homes = spill_slots(function);
         unsigned next_anchor = 0;
         for (const auto id : function.layout) {
             auto& block = *std::ranges::find(function.blocks, id, &machine::Block::id);
@@ -23458,9 +23602,7 @@ private:
             }
         }
 
-        std::vector<std::optional<machine::StackSlotId>> homes(function.virtual_registers.size());
-        for (const auto& slot : function.stack_slots)
-            if (slot.spill_for && !homes[slot.spill_for->value]) homes[slot.spill_for->value] = slot.id;
+        const auto homes = spill_slots(function);
         const auto select = [&](std::vector<machine::Instruction>& body) {
             std::vector<machine::Instruction> code;
             code.reserve(body.size());
@@ -23477,10 +23619,30 @@ private:
         }
     }
 
+    void select_vector_literals(machine::Function& function) {
+        collect_vector_literals(function);
+        if (vector_literals_.empty()) return;
+        const auto homes = spill_slots(function);
+        for (auto& block : function.blocks) {
+            if (std::ranges::none_of(block.instructions, [](const auto& op) {
+                    return op.opcode == Opcode::Vconstant;
+                })) continue;
+            std::vector<machine::Instruction> code;
+            code.reserve(block.instructions.size());
+            for (auto& op : block.instructions) {
+                if (op.opcode == Opcode::Vconstant) {
+                    const auto index = static_cast<std::size_t>(find_vector_literal(op) - vector_literals_.data());
+                    SimdSelection(function, subtarget_, options_, homes, op, code).vector_literal(index);
+                } else {
+                    code.push_back(std::move(op));
+                }
+            }
+            block.instructions = std::move(code);
+        }
+    }
+
     void prepare_predicates(machine::Function& function) {
-        std::vector<std::optional<machine::StackSlotId>> homes(function.virtual_registers.size());
-        for (const auto& slot : function.stack_slots)
-            if (slot.spill_for && !homes[slot.spill_for->value]) homes[slot.spill_for->value] = slot.id;
+        const auto homes = spill_slots(function);
         for (auto& owner : function.blocks) {
             if (owner.instructions.empty()) continue;
             const auto& branch = owner.instructions.back();
@@ -23663,18 +23825,6 @@ private:
                        : std::nullopt;
     }
 
-    std::optional<std::string> float_literal_memory(
-        const machine::Function& function,
-        machine::Register value) const {
-        if (value.kind == machine::RegisterKind::Virtual &&
-            value.id < function.virtual_register_assignments.size() &&
-            function.virtual_register_assignments[value.id]) {
-            return std::nullopt;
-        }
-        const auto* immediate = rematerialized_immediate(function, value);
-        return immediate ? float_literal_memory(*immediate) : std::nullopt;
-    }
-
     // A function in a section named after its link name.
     bool own_section(const hir::Function& entity) const {
         return options_.function_sections || entity.retain ||
@@ -23686,7 +23836,7 @@ private:
     // most aligned first.
     void emit_read_only_data(const machine::Function& function) {
         if (byte_swap_literal_bytes_ == 0 && float_literals_.empty() &&
-            vector_literals_.empty() && jump_tables_.empty()) {
+            vector_literals_.empty() && emitted_tables_.empty()) {
             return;
         }
         const auto& entity = hir_.function(function.source);
@@ -23739,14 +23889,13 @@ private:
                                                           : ".quad ")
                     << literal.immediate.value << '\n';
         }
-        if (!jump_tables_.empty()) output_ << ".p2align 2\n";
-        for (const auto& table : jump_tables_) {
-            output_ << table.label << ":\n";
-            for (const auto& target : table.targets) {
-                output_ << "\t.long " << target << '-' << table.label << '\n';
-            }
+        if (!emitted_tables_.empty()) output_ << ".p2align 2\n";
+        for (const auto index : emitted_tables_) {
+            const auto label = jump_table_label(function, index);
+            output_ << label << ":\n";
+            for (const auto target : function.jump_tables[index].entries)
+                output_ << "\t.long " << block_label(function, target) << '-' << label << '\n';
         }
-        jump_tables_.clear();
     }
 
     std::string assembly_symbol(std::string_view link_name) const {
@@ -23900,9 +24049,19 @@ private:
         return ".Lcross.machine." + hir::label_stem(hir_.function(function.source));
     }
 
+    static bool is_edge_stub(const machine::Block& block) {
+        return !block.instructions.empty() && block.instructions.front().opcode == Opcode::LayoutStub;
+    }
+
     std::string block_label(const machine::Function& function,
                             machine::BlockId block) const {
-        return label_prefix(function) + "." + std::to_string(block.value);
+        return label_prefix(function) +
+            (is_edge_stub(function.blocks[block.value]) ? ".edge.stub." : ".") +
+            std::to_string(block.value);
+    }
+
+    std::string jump_table_label(const machine::Function& function, std::uint32_t index) const {
+        return label_prefix(function) + ".jump.table." + std::to_string(index);
     }
 
     std::string private_label(const machine::Function& function,
@@ -24131,17 +24290,6 @@ private:
         });
     }
 
-    std::vector<std::int32_t> edge_offsets(
-        const machine::Function& function) const {
-        std::vector<std::int32_t> result;
-        for (const auto& slot : function.stack_slots) {
-            if (slot.name.starts_with("$edge") && slot.frame_offset) {
-                result.push_back(*slot.frame_offset);
-            }
-        }
-        return result;
-    }
-
     void verify_preserved_vector_encoding(std::string_view opcode,
                                           std::string_view operands) {
         if (!check_vector_encoding_ || !opcode.starts_with('v')) return;
@@ -24174,7 +24322,6 @@ private:
 
     void instruction(std::string_view opcode,
                      std::string_view operands = {}) {
-        ++emitted_instructions_;
         if (unavailable_.contains(opcode) &&
             reported_unavailable_.insert(std::string(opcode)).second) {
             diagnostics_.error(pending_location_,
@@ -24198,54 +24345,6 @@ private:
         output_ << '\t' << opcode;
         if (!operands.empty()) output_ << '\t' << operands;
         output_ << '\n';
-    }
-
-    void load(const machine::Function& function, machine::Register source,
-              std::string_view low, std::string_view high = "rdx") {
-        if (const auto* assigned =
-                assigned_integer_register(function, source)) {
-            if (assigned->storage_name == low) return;
-            instruction(
-                "mov" + std::string(1, suffix(source.mode.bits)),
-                register_name(assigned->storage_name, source.mode.bits) +
-                    ", " + register_name(low, source.mode.bits));
-            return;
-        }
-        const auto offset = vreg_offset(function, source);
-        if (source.mode.bits == 128) {
-            instruction("movq", memory(offset) + ", " +
-                                    register_name(low, 64));
-            instruction("movq", memory(offset + 8) + ", " +
-                                    register_name(high, 64));
-            return;
-        }
-        instruction("mov" + std::string(1, suffix(source.mode.bits)),
-                    memory(offset) + ", " +
-                        register_name(low, source.mode.bits));
-    }
-
-    void store(const machine::Function& function, machine::Register target,
-               std::string_view low, std::string_view high = "rdx") {
-        if (const auto* assigned =
-                assigned_integer_register(function, target)) {
-            if (assigned->storage_name == low) return;
-            instruction(
-                "mov" + std::string(1, suffix(target.mode.bits)),
-                register_name(low, target.mode.bits) + ", " +
-                    register_name(assigned->storage_name, target.mode.bits));
-            return;
-        }
-        const auto offset = vreg_offset(function, target);
-        if (target.mode.bits == 128) {
-            instruction("movq", register_name(low, 64) + ", " +
-                                    memory(offset));
-            instruction("movq", register_name(high, 64) + ", " +
-                                    memory(offset + 8));
-            return;
-        }
-        instruction("mov" + std::string(1, suffix(target.mode.bits)),
-                    register_name(low, target.mode.bits) + ", " +
-                        memory(offset));
     }
 
     void emit_integer_load(unsigned bits, const std::string& address,
@@ -24274,36 +24373,6 @@ private:
     // A floating copy between registers moves the whole register: MOVAPS
     // is renamed away, while MOVSS or MOVSD would merge into, and so wait
     // for, the destination's previous value.
-    std::string vector_register(machine::Register value, unsigned index,
-                                unsigned width = 128) const {
-        const auto prefix = width == 512 ? "zmm" : width == 256 ? "ymm"
-                                                               : "xmm";
-        if (active_function_ && value.mode.bits == width) {
-            if (const auto* assigned =
-                    assigned_simd_register(*active_function_, value)) {
-                const auto name = std::string_view(assigned->name);
-                const auto number = name.find_first_of("0123456789");
-                if (number != std::string_view::npos) {
-                    return std::string(prefix) +
-                           std::string(name.substr(number));
-                }
-            }
-        }
-        return std::string(prefix) + std::to_string(index);
-    }
-
-    bool vector_is_assigned(const machine::Function& function,
-                            machine::Register value,
-                            unsigned width) const {
-        return value.mode.bits == width &&
-               assigned_simd_register(function, value) != nullptr;
-    }
-
-    unsigned vector_chunks(machine::Register value,
-                           unsigned width = 128) const {
-        return static_cast<unsigned>(value.mode.bits) / width;
-    }
-
     std::string vector_move_opcode(unsigned width) const {
         if (width == 512) return "vmovdqu64";
         if (width == 256 || subtarget_.has_feature(Feature::Avx)) return "vmovdqu";
@@ -24326,19 +24395,6 @@ private:
         }
     }
 
-    void store_vector(const machine::Function& function,
-                       machine::Register target, unsigned index,
-                       unsigned chunk = 0, unsigned width = 128) {
-        const auto reg_name = vector_register(target, index, width);
-        if (vector_is_assigned(function, target, width)) return;
-        instruction(vector_move_opcode(width),
-                    "%" + reg_name + ", " +
-                        memory(vreg_offset(function, target) +
-                               static_cast<std::int32_t>(
-                               chunk * (width / 8U))));
-    }
-
-    // Loads a 32- or 64-bit floating lane into XMM0.
     void plan_fused_integer_address_adds(
         const machine::Function& function) {
         fused_integer_adds_.clear();
@@ -24626,32 +24682,6 @@ private:
         }
     }
 
-    // A vector of constant lanes loads from its literal, chunk by chunk
-    // where the value lives in its home.
-    void emit_vector_constant(const machine::Function& function,
-                              const machine::Instruction& value) {
-        const auto target = value.defs.front();
-        const auto* literal = find_vector_literal(value);
-        if (!literal) {
-            diagnostics_.error(value.location,
-                               "vector constant has no literal-pool entry");
-            return;
-        }
-        const auto total = static_cast<unsigned>(target.mode.bits);
-        const auto width = vector_is_assigned(function, target, total)
-            ? total : std::min(total, memory_vector_width(subtarget_, target));
-        for (unsigned chunk = 0; chunk < vector_chunks(target, width);
-             ++chunk) {
-            const auto offset = chunk * (width / 8U);
-            instruction(vector_move_opcode(width),
-                        literal->label +
-                            (offset == 0 ? std::string{}
-                                         : "+" + std::to_string(offset)) +
-                            "(%rip), %" + vector_register(target, 0, width));
-            store_vector(function, target, 0, chunk, width);
-        }
-    }
-
     // -g: where the variables are before each instruction, from the
     // registers allocation assigned and the homes of the values without one.
     void prepare_variable_locations(const machine::Function& function) {
@@ -24824,22 +24854,6 @@ private:
         return {};
     }
 
-    static std::string inverse_condition_code(std::string_view code) {
-        if (code == "s") return "ns";
-        if (code == "ns") return "s";
-        if (code == "e") return "ne";
-        if (code == "ne") return "e";
-        if (code == "l") return "ge";
-        if (code == "le") return "g";
-        if (code == "g") return "le";
-        if (code == "ge") return "l";
-        if (code == "b") return "ae";
-        if (code == "be") return "a";
-        if (code == "a") return "be";
-        if (code == "ae") return "b";
-        return {};
-    }
-
     static bool writes_selected_dword(const machine::Instruction& value) {
         switch (decode_opcode(value.opcode)) {
         case Opcode::SimdMovl: case Opcode::SimdAddl: case Opcode::SimdSubl:
@@ -24922,45 +24936,6 @@ private:
                bits == 256 ? "vmovdqu" : "movdqu";
     }
 
-    void emit_call_transfer(const machine::Function& function,
-                            const hir::Function& callee,
-                            const machine::SymbolOperand& symbol,
-                            SourceLocation location) {
-        const auto call_symbol = assembly_symbol(symbol.name);
-        if (options_.code_model == CodeModel::Large) {
-            const auto slot = named_slot_offset(function, "$large.call.target");
-            if (!slot) {
-                diagnostics_.error(
-                    location,
-                    "large-code-model call has no addressable target slot");
-                return;
-            }
-            instruction("call", "*" + memory(*slot));
-        } else if (externally_preemptible(callee)) {
-            instruction(
-                "call",
-                options_.use_plt
-                    ? call_symbol + "@PLT"
-                    : "*" + call_symbol + "@GOTPCREL(%rip)");
-        } else {
-            instruction("call", call_symbol);
-        }
-    }
-
-    void emit_tail_call_transfer(const hir::Function& callee,
-                                 const machine::SymbolOperand& symbol) {
-        const auto call_symbol = assembly_symbol(symbol.name);
-        if (externally_preemptible(callee)) {
-            instruction(
-                "jmp",
-                options_.use_plt
-                    ? call_symbol + "@PLT"
-                    : "*" + call_symbol + "@GOTPCREL(%rip)");
-        } else {
-            instruction("jmp", call_symbol);
-        }
-    }
-
     bool preserves_upper_vector_bits(
         std::optional<hir::FunctionId> direct,
         std::optional<hir::TypeId> signature = std::nullopt) const {
@@ -24975,47 +24950,21 @@ private:
         return false;
     }
 
-    void emit_fixed_call(const machine::Function& function,
-                         const machine::Instruction& value) {
-        if (uses_wide_vectors_ &&
-            std::ranges::none_of(value.uses, [](machine::Register reg) {
-                return reg.kind == machine::RegisterKind::Physical && reg.mode.bits > 128;
-            }) && !preserves_upper_vector_bits(value.direct_callee, value.call_signature))
-            instruction("vzeroupper");
-        if (value.direct_callee) {
-            const auto& callee = hir_.function(*value.direct_callee);
-            const auto& symbol = std::get<machine::SymbolOperand>(value.operands.front());
-            if (value.tail_transfer) {
-                emit_frame_exit(function);
-                emit_tail_call_transfer(callee, symbol);
-            } else {
-                emit_call_transfer(function, callee, symbol, value.location);
-            }
+    void emit_call_encoding(const machine::Function& function,
+                            const machine::Instruction& value) {
+        const auto& operand = value.operands.front();
+        std::string target;
+        if (const auto* symbol = std::get_if<machine::SymbolOperand>(&operand)) {
+            target = assembly_symbol(symbol->name);
+            if (value.opcode == Opcode::CallPlt || value.opcode == Opcode::TailPlt)
+                target += "@PLT";
+            else if (value.opcode == Opcode::CallGot || value.opcode == Opcode::TailGot)
+                target = "*" + target + "@GOTPCREL(%rip)";
         } else {
-            const auto target =
-                std::get<machine::RegisterOperand>(value.operands.front()).value;
-            const auto* assigned = assigned_integer_register(function, target);
-            if (value.tail_transfer) {
-                emit_frame_exit(function);
-                instruction("jmp", "*%" + std::string(canonical_storage_view({target.id})->storage_name));
-            } else {
-                instruction("call", assigned ? "*%" + std::string(assigned->storage_name)
-                                              : "*" + memory(vreg_offset(function, target)));
-            }
+            target = "*" + scalar_operand(function, operand);
         }
-    }
-
-    void emit_call(const machine::Function& function,
-                   const machine::Instruction& value) {
-        if (locations_) {
-            debug_->variable_locations(output_, locations_->during_call({emitting_block_},
-                                                                        emitting_index_));
-        }
-        if (!value.fixed_arguments) {
-            diagnostics_.error(value.location, "x86-64 cannot select the call transport");
-            return;
-        }
-        emit_fixed_call(function, value);
+        const auto op = decode_opcode(value.opcode);
+        instruction(op >= Opcode::TailDirect ? "jmp" : "call", target);
     }
 
     // The scalar phi copies of the edge from `predecessor` to `successor`,
@@ -25537,15 +25486,365 @@ private:
         return found == programs.end() ? nullptr : &*found;
     }
 
+    std::unordered_set<std::uint32_t> aligned_loop_headers(const machine::Function& function) const {
+        std::unordered_set<std::uint32_t> loop_headers;
+        if (options_.loop_alignment > 1) {
+            // A block a later block branches back to starts a loop in the
+            // layout. It is aligned when its padding runs once per entry:
+            // it is the loop's header, or nothing falls through into it.
+            std::unordered_map<std::uint32_t, std::size_t> layout_position;
+            for (std::size_t index = 0; index < function.layout.size();
+                 ++index) {
+                layout_position.emplace(function.layout[index].value, index);
+            }
+            static const std::vector<machine::BlockId> no_edges;
+            const Dominance dominance(
+                blocks_by_id_.size(), function.entry.value,
+                [&](std::uint32_t id) -> const std::vector<machine::BlockId>& {
+                    return blocks_by_id_[id] ? blocks_by_id_[id]->successors
+                                             : no_edges;
+                },
+                [&](std::uint32_t id) -> const std::vector<machine::BlockId>& {
+                    return blocks_by_id_[id] ? blocks_by_id_[id]->predecessors
+                                             : no_edges;
+                });
+            const auto entered_by_fallthrough = [&](std::size_t index) {
+                if (index == 0) return false;
+                const auto& previous =
+                    block(function, function.layout[index - 1]);
+                const auto target = function.layout[index];
+                return (previous.instructions.empty() ||
+                        previous.instructions.back().kind !=
+                            machine::InstructionKind::IndirectBranch) &&
+                       std::find(previous.successors.begin(),
+                                 previous.successors.end(),
+                                 target) != previous.successors.end();
+            };
+            for (std::size_t index = 0; index < function.layout.size();
+                 ++index) {
+                const auto& source =
+                    block(function, function.layout[index]);
+                for (const auto successor : source.successors) {
+                    const auto found =
+                        layout_position.find(successor.value);
+                    if (found != layout_position.end() &&
+                        found->second <= index &&
+                        (dominance.dominates(successor.value,
+                                             source.id.value) ||
+                         !entered_by_fallthrough(found->second))) {
+                        loop_headers.insert(successor.value);
+                    }
+                }
+            }
+        }
+        return loop_headers;
+    }
+
+    void select_empty_body_trap(machine::Function& function) {
+        const auto emits_code = [](const machine::Instruction& value) {
+            if (value.kind != machine::InstructionKind::Target || phi_instruction(value)) return false;
+            switch (decode_opcode(value.opcode)) {
+            case Opcode::AtomicCompilerFence: case Opcode::IntrinsicNoop: case Opcode::LifetimeStart:
+            case Opcode::LifetimeEnd: case Opcode::Vconstant: case Opcode::SimdLiteralAnchor:
+            case Opcode::SimdSwapLiteralAnchor: case Opcode::PatchFieldEnd: case Opcode::FrameLabels:
+            case Opcode::FrameLabel: case Opcode::LateLabel: case Opcode::LayoutAlign:
+            case Opcode::LayoutLabel: case Opcode::LayoutVexEncoding: case Opcode::LayoutStub:
+                return false;
+            default:
+                return true;
+            }
+        };
+        if (std::ranges::any_of(function.frame.program->prologue, emits_code)) return;
+        for (const auto id : function.layout)
+            if (std::ranges::any_of(function.blocks[id.value].instructions, emits_code)) return;
+        auto& code = function.blocks[function.layout.back().value].instructions;
+        auto trap = code.empty() ? machine::Instruction{} : layout_step(code.back(), Opcode::FrameTrap);
+        trap.opcode = Opcode::FrameTrap;
+        trap.has_side_effects = true;
+        const auto at = !code.empty() && code.back().kind != machine::InstructionKind::Target
+            ? std::prev(code.end()) : code.end();
+        code.insert(at, std::move(trap));
+    }
+
+    bool uses_wide_vectors(const machine::Function& function) const {
+        if (!subtarget_.has_feature(Feature::Avx)) return false;
+        for (std::size_t id = 0; id < function.virtual_register_classes.size(); ++id)
+            if (function.virtual_register_classes[id] == machine::VirtualRegisterClass::Vector &&
+                function.virtual_registers[id].bits > 128)
+                return true;
+        return false;
+    }
+
+    bool needs_upper_clear(const machine::Instruction& transfer,
+                           std::optional<hir::FunctionId> callee) const {
+        return std::ranges::none_of(transfer.uses, [](machine::Register reg) {
+            return reg.kind == machine::RegisterKind::Physical && reg.mode.bits > 128;
+        }) && !preserves_upper_vector_bits(callee, transfer.call_signature);
+    }
+
+    void select_call_transfer(const machine::Function& function, const machine::Instruction& call,
+                              const std::vector<std::optional<machine::StackSlotId>>& homes,
+                              std::vector<machine::Instruction>& code, bool in_frame, bool wide) {
+        if (!call.fixed_arguments) {
+            diagnostics_.error(call.location, "x86-64 cannot select the call transport");
+            return;
+        }
+        if (wide && needs_upper_clear(call, call.direct_callee))
+            code.push_back(layout_step(call, Opcode::LayoutVzeroupper));
+        if (call.tail_transfer && in_frame)
+            code.push_back(layout_step(call, Opcode::LayoutFrameExit));
+
+        auto operand = call.operands.front();
+        auto op = Opcode::CallDirect;
+        if (call.direct_callee) {
+            if (!call.tail_transfer && options_.code_model == CodeModel::Large) {
+                const auto cell = std::ranges::find(function.stack_slots, "$large.call.target",
+                                                    &machine::StackSlot::name);
+                if (cell == function.stack_slots.end()) {
+                    diagnostics_.error(call.location, "large-code-model call has no addressable target slot");
+                    return;
+                }
+                operand = machine::StackSlotOperand{cell->id, 0, machine::i64};
+                op = Opcode::CallIndirect;
+            } else if (externally_preemptible(hir_.function(*call.direct_callee))) {
+                op = options_.use_plt ? Opcode::CallPlt : Opcode::CallGot;
+            }
+        } else {
+            const auto target = std::get<machine::RegisterOperand>(operand).value;
+            if (const auto physical = register_unit(function, target)) {
+                operand = register_operand(machine::Register::physical_register(
+                    {static_cast<std::uint32_t>(*physical)}, machine::i64));
+            } else {
+                operand = machine::StackSlotOperand{*homes[target.id], 0, machine::i64};
+            }
+            op = Opcode::CallIndirect;
+        }
+        if (call.tail_transfer)
+            op = op == Opcode::CallDirect ? Opcode::TailDirect : op == Opcode::CallPlt ? Opcode::TailPlt :
+                 op == Opcode::CallGot ? Opcode::TailGot : Opcode::TailIndirect;
+        auto& transfer = code.emplace_back(layout_step(call, op));
+        transfer.operands.push_back(std::move(operand));
+        if (const auto* reg = std::get_if<machine::RegisterOperand>(&transfer.operands.front()))
+            transfer.uses = {reg->value};
+        transfer.may_load = op == Opcode::CallGot || op == Opcode::TailGot ||
+            std::holds_alternative<machine::StackSlotOperand>(transfer.operands.front());
+        transfer.has_side_effects = true;
+    }
+
+    bool bypasses_loop_work(const machine::Function& function, machine::BlockId source,
+                            machine::BlockId copied, machine::BlockId work,
+                            std::span<const unsigned> depths) const {
+        if (depths.empty() || depths[source.value] == 0 || depths[copied.value] != depths[source.value] ||
+            depths[work.value] != depths[source.value]) return false;
+        const auto& successors = block(function, work).successors;
+        if (std::ranges::find(successors, copied) == successors.end()) return false;
+        return std::ranges::any_of(scalar_edge_copies(function, source, copied), [&](const auto& copy) {
+            const auto target = copy.second->defs.front();
+            return copy.second->opcode == Opcode::Phi && target.mode.bits >= 32 &&
+                   target.mode.bits <= 64 && !same_physical_assignment(function, copy.first, target);
+        });
+    }
+
+    void select_block_transfer(machine::Function& function, const machine::Block& owner,
+                               const machine::Instruction& transfer, std::optional<machine::BlockId> next,
+                               const std::vector<std::optional<machine::StackSlotId>>& homes,
+                               std::span<const unsigned> depths, std::vector<machine::Instruction>& code,
+                               std::vector<DeferredEdgeStub>& stubs, unsigned& next_label,
+                               bool in_frame, bool wide) {
+        const auto copy_edge = [&](std::optional<machine::BlockId> target) {
+            if (const auto* program = edge_program(function, owner.id, target))
+                code.insert(code.end(), program->instructions.begin(), program->instructions.end());
+        };
+        const auto jump = [&](machine::BlockId target) {
+            code.push_back(layout_branch(transfer, machine::BlockOperand{target}));
+        };
+        const auto branch = [&](machine::BlockId target, machine::TargetOpcodeId predicate) {
+            code.push_back(layout_branch(transfer, machine::BlockOperand{target}, predicate));
+        };
+        const auto fallthrough_or_jump = [&](machine::BlockId target) {
+            if (target != next) jump(target);
+        };
+        const auto stub = [&](machine::BlockId target) {
+            const auto found = std::ranges::find_if(stubs, [&](const auto& edge) {
+                return edge.predecessor == owner.id && edge.successor == target;
+            });
+            if (found != stubs.end()) return found->block;
+            const machine::BlockId id{static_cast<std::uint32_t>(function.blocks.size() + stubs.size())};
+            stubs.push_back({id, owner.id, target});
+            return id;
+        };
+        switch (transfer.kind) {
+        case machine::InstructionKind::Return: {
+            if (transfer.result_slot || transfer.returned_memory_alignment ||
+                std::ranges::any_of(transfer.uses, [](machine::Register reg) {
+                    return reg.kind != machine::RegisterKind::Physical;
+                })) {
+                diagnostics_.error(transfer.location, "x86-64 cannot select the automatic return transport");
+                return;
+            }
+            if (wide && needs_upper_clear(transfer, function.source))
+                code.push_back(layout_step(transfer, Opcode::LayoutVzeroupper));
+            if (in_frame) code.push_back(layout_step(transfer, Opcode::LayoutFrameExit));
+            auto& ret = code.emplace_back(layout_step(transfer, Opcode::LayoutReturn));
+            ret.operands = transfer.operands;
+            ret.uses = transfer.uses;
+            ret.has_side_effects = true;
+            return;
+        }
+        case machine::InstructionKind::Trap:
+            code.push_back(layout_step(transfer, Opcode::FrameTrap));
+            code.back().has_side_effects = true;
+            return;
+        case machine::InstructionKind::Branch:
+            copy_edge(owner.successors.front());
+            fallthrough_or_jump(owner.successors.front());
+            return;
+        case machine::InstructionKind::IndirectBranch: {
+            if (const auto index = native::jump_table_index(transfer)) {
+                auto& table = function.jump_tables[*index];
+                const auto edge_target = [&](machine::BlockId target) {
+                    return edge_requires_copies(function, owner.id, target) ? stub(target) : target;
+                };
+                SimdSelection(function, subtarget_, options_, homes, transfer, code)
+                    .layout_dispatch(table, static_cast<std::uint32_t>(*index), edge_target, next);
+                const auto count = table.entries.size() - (table.bounded ? 0U : 1U);
+                if (!prefer_direct_dense_dispatch(options_, count)) {
+                    for (auto& target : table.entries) target = edge_target(target);
+                    table.fallback = edge_target(table.fallback);
+                }
+            } else {
+                auto& indirect = code.emplace_back(layout_step(transfer, Opcode::LayoutJumpIndirect));
+                const auto address = machine::Register::physical_register(
+                    {static_cast<std::uint32_t>(*register_unit(function, transfer.uses.front()))}, machine::i64);
+                indirect.operands = {register_operand(address)};
+                indirect.uses = {address};
+                indirect.has_side_effects = true;
+            }
+            return;
+        }
+        case machine::InstructionKind::ConditionalBranch:
+            break;
+        default:
+            return;
+        }
+
+        const auto truth = owner.successors[0];
+        const auto falsity = owner.successors[1];
+        const bool speculative_advance = transfer.condition_predicate == Opcode::FlagsBackedgeEq ||
+                                         transfer.condition_predicate == Opcode::FlagsBackedgeUlt;
+        copy_edge(std::nullopt);
+        auto true_pred = transfer.condition_predicate;
+        if (true_pred.empty()) {
+            SimdSelection(function, subtarget_, options_, homes, transfer, code).layout_test();
+            true_pred = Opcode::FlagsNe;
+        }
+        const auto false_pred = inverse_flags(true_pred);
+        if (speculative_advance) {
+            branch(truth, true_pred);
+            copy_edge(falsity);
+            fallthrough_or_jump(falsity);
+            return;
+        }
+
+        const bool truth_copies = edge_requires_copies(function, owner.id, truth);
+        const bool falsity_copies = edge_requires_copies(function, owner.id, falsity);
+        if (truth != falsity) {
+            if (!truth_copies && !falsity_copies) {
+                if (next == truth) branch(falsity, false_pred);
+                else {
+                    branch(truth, true_pred);
+                    fallthrough_or_jump(falsity);
+                }
+                return;
+            }
+            // Keep a copy-free fallthrough unless inlining the other edge
+            // avoids a round trip on a loop recurrence.
+            if (!truth_copies && falsity_copies) {
+                if (next == truth && !bypasses_loop_work(function, owner.id, falsity, truth, depths))
+                    branch(stub(falsity), false_pred);
+                else {
+                    branch(truth, true_pred);
+                    copy_edge(falsity);
+                    fallthrough_or_jump(falsity);
+                }
+                return;
+            }
+            if (truth_copies && !falsity_copies) {
+                if (next == falsity && !bypasses_loop_work(function, owner.id, truth, falsity, depths))
+                    branch(stub(truth), true_pred);
+                else {
+                    branch(falsity, false_pred);
+                    copy_edge(truth);
+                    fallthrough_or_jump(truth);
+                }
+                return;
+            }
+        }
+        const bool true_fallthrough = next == truth && truth != falsity;
+        const auto label = immediate_operand(next_label++, 0, machine::i64);
+        code.push_back(layout_branch(transfer, label, true_fallthrough ? true_pred : false_pred));
+        const auto first = true_fallthrough ? falsity : truth;
+        const auto second = true_fallthrough ? truth : falsity;
+        copy_edge(first);
+        fallthrough_or_jump(first);
+        code.emplace_back(layout_step(transfer, Opcode::LayoutLabel)).operands = {label};
+        copy_edge(second);
+        fallthrough_or_jump(second);
+    }
+
+    void place_edge_stubs(machine::Function& function, const std::vector<DeferredEdgeStub>& stubs) {
+        for (const auto& edge : stubs) {
+            auto& from = function.blocks[edge.predecessor.value];
+            auto& to = function.blocks[edge.successor.value];
+            auto& transfer = from.instructions.back();
+            for (auto& successor : from.successors)
+                if (successor == edge.successor) successor = edge.block;
+            for (auto& operand : transfer.operands)
+                if (auto* target = std::get_if<machine::BlockOperand>(&operand);
+                    target && target->target == edge.successor)
+                    target->target = edge.block;
+            for (auto& predecessor : to.predecessors)
+                if (predecessor == edge.predecessor) predecessor = edge.block;
+            for (auto& phi : to.instructions) {
+                if (!phi_instruction(phi)) continue;
+                for (auto& operand : phi.operands)
+                    if (auto* predecessor = std::get_if<machine::BlockOperand>(&operand);
+                        predecessor && predecessor->target == edge.predecessor)
+                        predecessor->target = edge.block;
+            }
+            machine::Block block;
+            block.id = edge.block;
+            block.location = transfer.location;
+            block.label = "edge.stub";
+            block.predecessors = {edge.predecessor};
+            block.successors = {edge.successor};
+            block.cold = from.cold;
+            block.reachable = from.reachable;
+            const auto program = std::ranges::find(from.edge_programs, edge.successor, &machine::EdgeProgram::target);
+            block.instructions.push_back(layout_step(transfer, Opcode::LayoutStub));
+            block.instructions.insert(block.instructions.end(),
+                std::make_move_iterator(program->instructions.begin()),
+                std::make_move_iterator(program->instructions.end()));
+            from.edge_programs.erase(program);
+            block.instructions.push_back(layout_branch(transfer, machine::BlockOperand{edge.successor}));
+            auto& end = block.instructions.emplace_back(transfer);
+            end.kind = machine::InstructionKind::Branch;
+            end.opcode = {};
+            end.operands = {machine::BlockOperand{edge.successor}};
+            end.uses.clear();
+            end.clobbers.clear();
+            end.condition_predicate = {};
+            const auto at = block.cold ? function.layout.end() :
+                std::ranges::find_if(function.layout, [&](auto id) { return function.blocks[id.value].cold; });
+            function.layout.insert(at, block.id);
+            function.blocks.push_back(std::move(block));
+        }
+        for (auto& block : function.blocks) block.edge_programs.clear();
+    }
+
     bool edge_requires_copies(const machine::Function& function, machine::BlockId from,
                               machine::BlockId to) const {
         return edge_program(function, from, to) != nullptr;
-    }
-
-    void emit_edge_copies(const machine::Function& function, machine::BlockId from,
-                          std::optional<machine::BlockId> to) {
-        if (const auto* program = edge_program(function, from, to))
-            for (const auto& copy : program->instructions) emit_target(function, copy);
     }
 
     void emit_location_move(const machine::Function& function, const machine::Instruction& value) {
@@ -25583,7 +25882,6 @@ private:
 
     // A shrink-wrapped exit that runs before the prologue has no frame.
     void emit_frame_exit(const machine::Function& function) {
-        if (!frame_active_) return;
         // The teardown keeps what is in registers the function does not
         // restore.
         if (locations_) {
@@ -25602,284 +25900,48 @@ private:
             emit_frame_instruction(function, instruction);
     }
 
-    void emit_epilogue(const machine::Function& function,
-                       const machine::Instruction& value) {
-        // A result wider than 128 bits in a register keeps its upper lanes.
-        const bool wide_result = std::ranges::any_of(value.uses, [](machine::Register reg) {
-            return reg.kind == machine::RegisterKind::Physical && reg.mode.bits > 128;
-        });
-        if (value.result_slot || value.returned_memory_alignment ||
-            std::ranges::any_of(value.uses, [](machine::Register reg) {
-                return reg.kind != machine::RegisterKind::Physical;
-            })) {
-            diagnostics_.error(value.location,
-                               "x86-64 cannot select the automatic return transport");
-            return;
+    void emit_layout(const machine::Function& function, const machine::Instruction& value) {
+        switch (decode_opcode(value.opcode)) {
+        case Opcode::LayoutFrameExit:
+            emit_frame_exit(function);
+            break;
+        case Opcode::LayoutLabel:
+        case Opcode::LayoutJump:
+        case Opcode::LayoutBranch: {
+            const auto& target = value.operands.front();
+            const auto label = std::holds_alternative<machine::BlockOperand>(target)
+                ? block_label(function, std::get<machine::BlockOperand>(target).target)
+                : label_prefix(function) + ".edge." +
+                    std::to_string(std::get<machine::ImmediateOperand>(target).value);
+            if (value.opcode == Opcode::LayoutLabel) output_ << label << ":\n";
+            else instruction(value.opcode == Opcode::LayoutJump ? "jmp" :
+                "j" + std::string(flags_condition(value.condition_predicate)), label);
+            break;
         }
-        if (uses_wide_vectors_ && !wide_result &&
-            !preserves_upper_vector_bits(function.source)) instruction("vzeroupper");
-        emit_frame_exit(function);
-        const auto* pop = value.operands.empty() ? nullptr
-            : std::get_if<machine::ImmediateOperand>(&value.operands.back());
-        if (pop) {
-            instruction("retq", "$" + std::to_string(pop->value));
-        } else {
-            instruction("retq");
+        case Opcode::LayoutJumpIndirect:
+            instruction("jmp", "*" + scalar_operand(function, value.operands.front()));
+            break;
+        case Opcode::LayoutReturn: {
+            const auto* pop = value.operands.empty() ? nullptr
+                : std::get_if<machine::ImmediateOperand>(&value.operands.back());
+            if (pop) instruction("retq", "$" + std::to_string(pop->value));
+            else instruction("retq");
+            break;
         }
-    }
-
-    void emit_terminator(const machine::Function& function,
-                         const machine::Block& owner,
-                         const machine::Instruction& value,
-                         std::optional<machine::BlockId> next_block) {
-        if (value.kind == machine::InstructionKind::Return) {
-            emit_epilogue(function, value);
-            return;
-        }
-        if (value.kind == machine::InstructionKind::Unreachable) {
-            return;
-        }
-        if (value.kind == machine::InstructionKind::Trap) {
-            instruction("ud2");
-            return;
-        }
-        if (value.kind == machine::InstructionKind::Branch) {
-            const auto successor =
-                std::get<machine::BlockOperand>(
-                    value.operands.front()).target;
-            emit_edge_copies(function, owner.id, successor);
-            if (!next_block || successor != *next_block) {
-                instruction("jmp", block_label(function, successor));
-            }
-            return;
-        }
-        if (value.kind == machine::InstructionKind::ConditionalBranch) {
-            const auto truth =
-                std::get<machine::BlockOperand>(value.operands[1]).target;
-            const auto falsity =
-                std::get<machine::BlockOperand>(value.operands[2]).target;
-            const bool speculative_advance = value.condition_predicate == Opcode::FlagsBackedgeEq ||
-                                             value.condition_predicate == Opcode::FlagsBackedgeUlt;
-            emit_edge_copies(function, owner.id, std::nullopt);
-            std::string truth_code = "ne";
-            std::string falsity_code = "e";
-            if (!flags_condition(value.condition_predicate).empty()) {
-                truth_code = condition_code(value.condition_predicate);
-                falsity_code = inverse_condition_code(truth_code);
-            } else {
-                const auto condition = value.uses.front();
-                const auto* assigned_condition =
-                    assigned_integer_register(function, condition);
-                const auto condition_register = assigned_condition
-                    ? std::string(assigned_condition->storage_name)
-                    : std::string("rax");
-                if (!assigned_condition) {
-                    load(function, condition, condition_register);
-                }
-                instruction("test" +
-                                std::string(1, suffix(condition.mode.bits)),
-                            register_name(condition_register,
-                                          condition.mode.bits) +
-                                ", " + register_name(condition_register,
-                                                      condition.mode.bits));
-            }
-            if (speculative_advance) {
-                instruction("j" + truth_code,
-                            block_label(function, truth));
-                emit_edge_copies(function, owner.id, falsity);
-                if (!next_block || falsity != *next_block) {
-                    instruction("jmp", block_label(function, falsity));
-                }
-                return;
-            }
-            const auto truth_copies =
-                edge_requires_copies(function, owner.id, truth);
-            const auto falsity_copies =
-                edge_requires_copies(function, owner.id, falsity);
-            if (truth != falsity && !truth_copies && !falsity_copies) {
-                if (next_block && *next_block == truth) {
-                    instruction("j" + falsity_code,
-                                block_label(function, falsity));
-                } else if (next_block && *next_block == falsity) {
-                    instruction("j" + truth_code,
-                                block_label(function, truth));
-                } else {
-                    instruction("j" + truth_code,
-                                block_label(function, truth));
-                    instruction("jmp", block_label(function, falsity));
-                }
-                return;
-            }
-            // A loop join bypassing optional update work can carry a
-            // recurrence copy. Inline it rather than taking a stub round trip.
-            const auto bypasses_loop_work = [&](machine::BlockId copied,
-                                                 machine::BlockId work) {
-                if (copy_loop_depths_.empty() || copy_loop_depths_[owner.id.value] == 0 ||
-                    copy_loop_depths_[copied.value] != copy_loop_depths_[owner.id.value] ||
-                    copy_loop_depths_[work.value] != copy_loop_depths_[owner.id.value]) return false;
-                const auto& successors = block(function, work).successors;
-                if (std::find(successors.begin(), successors.end(), copied) == successors.end()) return false;
-                const auto copies = scalar_edge_copies(function, owner.id, copied);
-                return std::any_of(copies.begin(), copies.end(), [&](const auto& copy) {
-                    return copy.second->opcode == Opcode::Phi &&
-                        copy.second->defs.front().mode.bits >= 32 &&
-                        copy.second->defs.front().mode.bits <= 64 &&
-                        !same_physical_assignment(function, copy.first, copy.second->defs.front());
-                });
-            };
-            // Put copies for a cold edge in a function-tail stub when the
-            // copy-free successor is already the next layout block.  This
-            // preserves the hot fallthrough and avoids forcing either an
-            // extra jump or an always-taken forward branch through a loop.
-            if (truth != falsity && next_block &&
-                *next_block == truth && !truth_copies && falsity_copies &&
-                !bypasses_loop_work(falsity, truth)) {
-                const auto stub = private_label(function, "edge.stub");
-                instruction("j" + falsity_code, stub);
-                deferred_edge_stubs_.push_back(
-                    {stub, owner.id, falsity});
-                return;
-            }
-            if (truth != falsity && next_block &&
-                *next_block == falsity && truth_copies && !falsity_copies &&
-                !bypasses_loop_work(truth, falsity)) {
-                const auto stub = private_label(function, "edge.stub");
-                instruction("j" + truth_code, stub);
-                deferred_edge_stubs_.push_back(
-                    {stub, owner.id, truth});
-                return;
-            }
-            // Keep the copy-free edge as the direct branch target when only
-            // the other edge carries phi copies.  Materializing a private
-            // edge label for this common loop shape otherwise turns the hot
-            // path into a conditional branch followed by an unconditional
-            // jump on every iteration.
-            if (truth != falsity && !truth_copies && falsity_copies) {
-                instruction("j" + truth_code,
-                            block_label(function, truth));
-                emit_edge_copies(function, owner.id, falsity);
-                if (!next_block || falsity != *next_block) {
-                    instruction("jmp", block_label(function, falsity));
-                }
-                return;
-            }
-            if (truth != falsity && truth_copies && !falsity_copies) {
-                instruction("j" + falsity_code,
-                            block_label(function, falsity));
-                emit_edge_copies(function, owner.id, truth);
-                if (!next_block || truth != *next_block) {
-                    instruction("jmp", block_label(function, truth));
-                }
-                return;
-            }
-            if (next_block && *next_block == truth && truth != falsity) {
-                const auto true_edge = private_label(function, "true.edge");
-                instruction("j" + truth_code, true_edge);
-                emit_edge_copies(function, owner.id, falsity);
-                instruction("jmp", block_label(function, falsity));
-                output_ << true_edge << ":\n";
-                emit_edge_copies(function, owner.id, truth);
-            } else {
-                const auto false_edge = private_label(function, "false.edge");
-                instruction("j" + falsity_code, false_edge);
-                emit_edge_copies(function, owner.id, truth);
-                if (!next_block || truth != *next_block) {
-                    instruction("jmp", block_label(function, truth));
-                }
-                output_ << false_edge << ":\n";
-                emit_edge_copies(function, owner.id, falsity);
-                if (!next_block || falsity != *next_block) {
-                    instruction("jmp", block_label(function, falsity));
-                }
-            }
-            return;
-        }
-        if (value.kind == machine::InstructionKind::IndirectBranch) {
-            const auto edge_target = [&](machine::BlockId target) {
-                if (!edge_requires_copies(function, owner.id, target))
-                    return block_label(function, target);
-                for (const auto& stub : deferred_edge_stubs_)
-                    if (stub.predecessor == owner.id && stub.successor == target) return stub.label;
-                const auto stub = private_label(function, "edge.stub");
-                deferred_edge_stubs_.push_back({stub, owner.id, target});
-                return stub;
-            };
-            if (const auto table_index = native::jump_table_index(value)) {
-                if (*table_index >= function.jump_tables.size() ||
-                    value.uses.size() != 1) {
-                    diagnostics_.error(
-                        value.location,
-                        "malformed x86 dense jump-table branch");
-                    return;
-                }
-                const auto& descriptor = function.jump_tables[*table_index];
-                const bool exhaustive = !descriptor.bounded;
-                const auto count =
-                    descriptor.entries.size() - (exhaustive ? 1U : 0U);
-                const auto selector = value.uses.front();
-                const auto* assigned =
-                    assigned_integer_register(function, selector);
-                auto selector_register = assigned
-                    ? std::string(assigned->storage_name)
-                    : std::string("rax");
-                if (!assigned) load(function, selector, selector_register);
-                const auto fallback = descriptor.fallback;
-                if (prefer_direct_dense_dispatch(options_, count)) {
-                    for (std::size_t index = 0; index < count; ++index) {
-                        const auto target = descriptor.entries[index];
-                        instruction(
-                            "cmp" + std::string(
-                                1, suffix(selector.mode.bits)),
-                            "$" + std::to_string(index) + ", " +
-                                register_name(selector_register,
-                                              selector.mode.bits));
-                        instruction("je", edge_target(target));
-                    }
-                    if (!next_block || fallback != *next_block ||
-                        edge_requires_copies(function, owner.id, fallback)) {
-                        instruction("jmp", edge_target(fallback));
-                    }
-                    return;
-                }
-                // Dispatch addresses use the full register even when the
-                // selector came from a narrow argument, reload, or truncation.
-                if (selector.mode.bits < 64) {
-                    instruction(selector.mode.bits == 8 ? "movzbl" :
-                                    selector.mode.bits == 16 ? "movzwl" : "movl",
-                                register_name(selector_register, selector.mode.bits) +
-                                    ", " + register_name(selector_register, 32));
-                }
-                if (!exhaustive) {
-                    instruction(
-                        "cmpq",
-                        "$" + std::to_string(count - 1) + ", " +
-                            register_name(selector_register, 64));
-                    instruction("ja", edge_target(fallback));
-                }
-                JumpTable table;
-                table.label = private_label(function, "jump.table");
-                for (const auto target : descriptor.entries) {
-                    table.targets.push_back(edge_target(target));
-                }
-                const auto offset_register = value.clobbers.size() == 1
-                    ? selector_register : std::string("rsi");
-                instruction("leaq", table.label + "(%rip), %rbx");
-                instruction("movslq", "(%rbx,%" + selector_register +
-                                          ",4), %" + offset_register);
-                instruction("addq", "%rbx, %" + offset_register);
-                instruction("jmp", "*%" + offset_register);
-                jump_tables_.push_back(std::move(table));
-                return;
-            }
-            const auto target = selected_view(function, value.uses.front())->storage_name;
-            instruction("jmp", "*%" + std::string(target));
+        case Opcode::LayoutAlign:
+        case Opcode::LayoutVexEncoding:
+        case Opcode::LayoutStub:
+            break; // Records consumed by the block and function printers.
+        default:
+            emit_call_encoding(function, value);
+            break;
         }
     }
 
     // Selected SIMD operands are in assembly order. Indexed addresses
     // remain separate frame/base, index, scale and displacement operands.
     void emit_simd_form(const machine::Function& function, const machine::Instruction& value) {
-        enum class Layout { Plain, HighByte, Masked, Literal, FrameIndexed, Address, CompareAddress, X87Address, LeaIndexed, SwapMask, X87Binary, Condition, FloatBinary, VexFloatBinary };
+        enum class Layout { Plain, HighByte, Masked, Literal, FrameIndexed, Address, CompareAddress, X87Address, LeaIndexed, SwapMask, X87Binary, Condition, FloatBinary, VexFloatBinary, VectorLiteral };
         std::string_view mnemonic;
         Layout layout{};
         switch (decode_opcode(value.opcode)) {
@@ -25918,7 +25980,8 @@ private:
             if (const auto* slot = std::get_if<machine::StackSlotOperand>(&operand))
                 return memory(slot_offset(function, slot->slot) + slot->offset);
             if (const auto* symbol = std::get_if<machine::SymbolOperand>(&operand))
-                return symbol_with_addend(*symbol) + "(%rip)";
+                return (symbol->jump_table ? jump_table_label(function, *symbol->jump_table)
+                                           : symbol_with_addend(*symbol)) + "(%rip)";
             if (const auto* label = std::get_if<machine::BlockOperand>(&operand))
                 return block_label(function, label->target) + "(%rip)";
             if (const auto* stack = std::get_if<machine::AbiStackOperand>(&operand))
@@ -25951,6 +26014,11 @@ private:
         } else if (layout == Layout::Literal) {
             append(float_literal_memory(std::get<machine::ImmediateOperand>(value.operands.front())).value());
             append(render_register(reg(1)));
+        } else if (layout == Layout::VectorLiteral) {
+            const auto offset = integer(1);
+            append(vector_literals_[integer(0)].label +
+                   (offset ? "+" + std::to_string(offset) : std::string{}) + "(%rip)");
+            append(render_register(reg(2)));
         } else if (layout == Layout::FrameIndexed) {
             const std::size_t at = value.may_store ? 1 : 0;
             const auto& slot = std::get<machine::StackSlotOperand>(value.operands[at]);
@@ -26145,6 +26213,10 @@ private:
                     "j" + condition_code(value.condition_predicate), label);
             return;
         }
+        if (selected >= Opcode::LayoutAlign && selected <= Opcode::TailIndirect) {
+            emit_layout(function, value);
+            return;
+        }
         if (explicit_simd_form(value.opcode)) {
             emit_simd_form(function, value);
             return;
@@ -26302,21 +26374,18 @@ private:
         } else if (value.opcode == Opcode::IntrinsicNoop) {
             return;
         } else if (value.opcode == Opcode::Vconstant) {
-            emit_vector_constant(function, value);
+            return; // Literal-pool record.
         } else {
             diagnostics_.error(value.location, "unselected x86-64 operation '" +
                 std::string(opcode_name(value.opcode)) + "'");
         }
     }
 
-    void emit_block(const machine::Function& function,
-                    const machine::Block& value,
-                    std::optional<machine::BlockId> next_block) {
-        // Loops of a cold part keep their place.
-        if (loop_headers_.contains(value.id.value) &&
-            options_.loop_alignment > 1 && !value.cold) {
-            output_ << ".p2align "
-                    << std::countr_zero(options_.loop_alignment) << '\n';
+    void emit_block(const machine::Function& function, const machine::Block& value) {
+        if (!value.instructions.empty() && value.instructions.front().opcode == Opcode::LayoutAlign) {
+            const auto alignment = std::get<machine::ImmediateOperand>(
+                value.instructions.front().operands.front()).value;
+            output_ << ".p2align " << std::countr_zero(alignment) << '\n';
         }
         output_ << block_label(function, value.id) << ":\n";
         for (const auto& label : function.labels) {
@@ -26349,11 +26418,25 @@ private:
         for (std::size_t index = 0; index < value.instructions.size();
              ++index) {
             const auto& instruction_value = value.instructions[index];
+            if (instruction_value.opcode == Opcode::LayoutAlign ||
+                instruction_value.opcode == Opcode::LayoutVexEncoding ||
+                instruction_value.opcode == Opcode::LayoutStub) continue;
+            switch (instruction_value.kind) {
+            case machine::InstructionKind::Branch:
+            case machine::InstructionKind::ConditionalBranch:
+            case machine::InstructionKind::IndirectBranch:
+            case machine::InstructionKind::Return:
+            case machine::InstructionKind::Unreachable:
+            case machine::InstructionKind::Trap:
+                continue; // CFG boundary, preceded by its selected code.
+            default:
+                break;
+            }
             pending_location_ = instruction_value.location;
             pending_site_ = instruction_value.inline_site;
             emitting_block_ = value.id.value;
             emitting_index_ = index;
-            if (locations_) {
+            if (locations_ && !is_edge_stub(value)) {
                 debug_->variable_locations(output_, locations_->before(value.id, index),
                                            &locations_->writing(value.id, index));
             }
@@ -26365,11 +26448,19 @@ private:
                 emit_target(function, instruction_value);
                 break;
             case machine::InstructionKind::Call:
-                if (instruction_value.tail_transfer) {
-                    emit_fixed_call(function, instruction_value);
-                    return;
+                if (locations_ && !instruction_value.tail_transfer)
+                    debug_->variable_locations(output_, locations_->during_call(value.id, index));
+                // These selected instructions are part of the call boundary for debug.
+                while (index + 1 < value.instructions.size()) {
+                    const auto& selected = value.instructions[index + 1];
+                    const auto op = decode_opcode(selected.opcode);
+                    if (op != Opcode::LayoutVzeroupper && op != Opcode::LayoutFrameExit &&
+                        !(op >= Opcode::CallDirect && op <= Opcode::TailIndirect)) break;
+                    ++index;
+                    emit_target(function, selected);
+                    if (op >= Opcode::CallDirect && op <= Opcode::TailIndirect) break;
                 }
-                emit_call(function, instruction_value);
+                if (instruction_value.tail_transfer) return;
                 break;
             case machine::InstructionKind::Branch:
             case machine::InstructionKind::ConditionalBranch:
@@ -26377,8 +26468,6 @@ private:
             case machine::InstructionKind::Return:
             case machine::InstructionKind::Unreachable:
             case machine::InstructionKind::Trap:
-                emit_terminator(function, value, instruction_value,
-                                next_block);
                 break;
             case machine::InstructionKind::Scratch:
                 diagnostics_.error(instruction_value.location, "unmaterialized allocation scratch");
@@ -26410,7 +26499,6 @@ private:
     }
 
     void emit_function(machine::Function& function) {
-        emitted_instructions_ = 0;
         active_function_ = &function;
         check_vector_encoding_ = false;
         unsavable_vector_views_.fill(false);
@@ -26429,70 +26517,10 @@ private:
         index_storage(function);
         frame_active_ = true;
         const auto& entity = hir_.function(function.source);
-        // Without AVX, wide vectors live in XMM halves and leave no upper
-        // register state to clear.
-        uses_wide_vectors_ = false;
-        for (std::size_t id = 0;
-             subtarget_.has_feature(Feature::Avx) &&
-             id < function.virtual_registers.size() &&
-             id < function.virtual_register_classes.size(); ++id) {
-            if (function.virtual_register_classes[id] ==
-                    machine::VirtualRegisterClass::Vector &&
-                function.virtual_registers[id].bits > 128) {
-                uses_wide_vectors_ = true;
-                break;
-            }
-        }
-        loop_headers_.clear();
-        if (options_.loop_alignment > 1) {
-            // A block a later block branches back to starts a loop in the
-            // layout. It is aligned when its padding runs once per entry:
-            // it is the loop's header, or nothing falls through into it.
-            std::unordered_map<std::uint32_t, std::size_t> layout_position;
-            for (std::size_t index = 0; index < function.layout.size();
-                 ++index) {
-                layout_position.emplace(function.layout[index].value, index);
-            }
-            static const std::vector<machine::BlockId> no_edges;
-            const Dominance dominance(
-                blocks_by_id_.size(), function.entry.value,
-                [&](std::uint32_t id) -> const std::vector<machine::BlockId>& {
-                    return blocks_by_id_[id] ? blocks_by_id_[id]->successors
-                                             : no_edges;
-                },
-                [&](std::uint32_t id) -> const std::vector<machine::BlockId>& {
-                    return blocks_by_id_[id] ? blocks_by_id_[id]->predecessors
-                                             : no_edges;
-                });
-            const auto entered_by_fallthrough = [&](std::size_t index) {
-                if (index == 0) return false;
-                const auto& previous =
-                    block(function, function.layout[index - 1]);
-                const auto target = function.layout[index];
-                return (previous.instructions.empty() ||
-                        previous.instructions.back().kind !=
-                            machine::InstructionKind::IndirectBranch) &&
-                       std::find(previous.successors.begin(),
-                                 previous.successors.end(),
-                                 target) != previous.successors.end();
-            };
-            for (std::size_t index = 0; index < function.layout.size();
-                 ++index) {
-                const auto& source =
-                    block(function, function.layout[index]);
-                for (const auto successor : source.successors) {
-                    const auto found =
-                        layout_position.find(successor.value);
-                    if (found != layout_position.end() &&
-                        found->second <= index &&
-                        (dominance.dominates(successor.value,
-                                             source.id.value) ||
-                         !entered_by_fallthrough(found->second))) {
-                        loop_headers_.insert(successor.value);
-                    }
-                }
-            }
-        }
+        const auto& entry = block(function, function.entry);
+        uses_wide_vectors_ = std::ranges::any_of(entry.instructions, [](const auto& value) {
+            return value.opcode == Opcode::LayoutVexEncoding;
+        });
         if (!safe_assembly_text(function.symbol) ||
             (entity.section && !safe_assembly_text(*entity.section))) {
             diagnostics_.error(function.location,
@@ -26609,27 +26637,7 @@ private:
         if (debug_) debug_->end_prologue();
         stack_usage_ = {program.addresses->stack_usage, program.addresses->dynamic};
 
-        edge_temporaries_ = edge_offsets(function);
-        deferred_edge_stubs_.clear();
         prepare_variable_locations(function);
-        // Each part ends with the edge stubs of its branches.
-        const auto emit_edge_stubs = [&](bool cold) {
-            for (const auto& stub : deferred_edge_stubs_) {
-                if (block(function, stub.predecessor).cold != cold) continue;
-                frame_active_ = framed_[stub.predecessor.value];
-                output_ << stub.label << ":\n";
-                if (cfi_)
-                    frame_cfi().transition(output_, cfi_state_,
-                                           frame_active_ ? cfi_body_ : frame_cfi().entry());
-                if (const auto& from = block(function, stub.predecessor).instructions;
-                    !from.empty()) {
-                    pending_location_ = from.back().location;
-                    pending_site_ = from.back().inline_site;
-                }
-                emit_edge_copies(function, stub.predecessor, stub.successor);
-                instruction("jmp", block_label(function, stub.successor));
-            }
-        };
         // The cold part (-freorder-blocks-and-partition) is a local function
         // of its own in .text.unlikely, with its own FDE.
         const auto cold_symbol = assembly_symbol(function.symbol + ".cold");
@@ -26638,7 +26646,6 @@ private:
             const auto& current = block(function, function.layout[index]);
             if (current.cold && !cold_part) {
                 if (locations_) debug_->variable_locations(output_, {});
-                emit_edge_stubs(false);
                 const auto cold_section = assembly_section_directive(
                     format_, {own_section(entity) ? ".text.unlikely." + function.symbol
                                                   : std::string(".text.unlikely"),
@@ -26659,18 +26666,10 @@ private:
                 }
                 cold_part = true;
             }
-            const auto next = index + 1 < function.layout.size() &&
-                    block(function, function.layout[index + 1]).cold == current.cold
-                ? std::optional<machine::BlockId>(function.layout[index + 1])
-                : std::nullopt;
-            emit_block(function, current, next);
+            emit_block(function, current);
         }
         if (locations_) debug_->variable_locations(output_, {});
         locations_.reset();
-        emit_edge_stubs(cold_part);
-        native::finish_function_code(emitted_instructions_ != 0, [&](const auto& trap) {
-            emit_terminator(function, block(function, function.entry), trap, std::nullopt);
-        });
         if (cfi_) output_ << ".cfi_endproc\n";
         if (seh) output_ << ".seh_endproc\n";
         // Slot homes hold their variables in every block of a frame that is
@@ -26773,9 +26772,7 @@ private:
     std::vector<FloatLiteral>* shared_literals_{};
     std::string swap16_label_;
     std::vector<VectorLiteral> vector_literals_;
-    std::vector<JumpTable> jump_tables_;
-    std::vector<DeferredEdgeStub> deferred_edge_stubs_;
-    std::vector<unsigned> copy_loop_depths_;
+    std::vector<std::uint32_t> emitted_tables_;
     std::uint32_t next_label_{};
     std::array<std::string, static_cast<unsigned>(FrameLabel::Count)> frame_labels_;
     bool uses_wide_vectors_{};
@@ -26787,7 +26784,6 @@ private:
     bool frame_active_{true};
     std::string current_operation_;
     const machine::Function* active_function_{};
-    std::size_t emitted_instructions_{};
     // Index of each virtual register's first spill home in the active function.
     std::vector<std::size_t> spill_homes_;
     // -g: where the variables of the function being emitted are, and the
@@ -26799,7 +26795,6 @@ private:
     // active function.
     std::vector<const machine::Block*> blocks_by_id_;
     std::optional<CopyLocations> copy_locations_;
-    std::vector<std::int32_t> edge_temporaries_;
     // Phi copies already run before their predecessor's branch, by
     // (predecessor block, phi result).
     std::set<std::pair<std::uint32_t, std::uint32_t>> hoisted_edge_copies_;
@@ -26810,7 +26805,6 @@ private:
     std::unordered_map<const machine::Instruction*,
                        SpeculativeVectorAdvance>
         speculative_vector_advances_;
-    std::unordered_set<std::uint32_t> loop_headers_;
 };
 
 } // namespace
@@ -26846,6 +26840,7 @@ machine::Module lower_managed_machine(const mir::ManagedModule& managed,
         emitter.prepare_frames();
         emitter.partition_functions();
         emitter.prepare_phi_copies();
+        emitter.prepare_control();
     }
     return result;
 }

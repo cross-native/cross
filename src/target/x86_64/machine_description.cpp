@@ -12,32 +12,33 @@ namespace cross::x86_64 {
 namespace {
 
 constexpr OpcodeProperty properties(std::string_view name) {
+    name.remove_prefix(4); // All target opcodes start with "x86.".
     auto result = OpcodeProperty::None;
-    if (name.starts_with("x86.cmp.") || name.starts_with("x86.fcmp.") ||
-        name.starts_with("x86.vcmp.")) {
+    if (name.starts_with("cmp.") || name.starts_with("fcmp.") ||
+        name.starts_with("vcmp.")) {
         result = result | OpcodeProperty::Comparison;
     }
-    if (name.starts_with("x86.test.") || name.starts_with("x86.vtest.")) {
+    if (name.starts_with("test.") || name.starts_with("vtest.")) {
         result = result | OpcodeProperty::Test;
     }
-    if (name.starts_with("x86.f") && !name.starts_with("x86.fixed.") &&
-        !name.starts_with("x86.frame.") && !name.starts_with("x86.flags.")) {
+    if (name.starts_with("f") && !name.starts_with("fixed.") &&
+        !name.starts_with("frame.") && !name.starts_with("flags.")) {
         result = result | OpcodeProperty::Floating;
     }
-    if (name.starts_with("x86.v")) result = result | OpcodeProperty::Vector;
-    if (name.starts_with("x86.vreduce.")) {
+    if (name.starts_with("v")) result = result | OpcodeProperty::Vector;
+    if (name.starts_with("vreduce.")) {
         result = result | OpcodeProperty::Reduction;
     }
-    if (name.starts_with("x86.atomic.")) {
+    if (name.starts_with("atomic.")) {
         result = result | OpcodeProperty::Atomic;
     }
-    if (name.starts_with("x86.stack.") || name.starts_with("x86.frame.")) {
+    if (name.starts_with("stack.") || name.starts_with("frame.")) {
         result = result | OpcodeProperty::Stack;
     }
-    if (name.starts_with("x86.aggregate.")) {
+    if (name.starts_with("aggregate.")) {
         result = result | OpcodeProperty::Aggregate;
     }
-    if (name.starts_with("x86.variadic.")) {
+    if (name.starts_with("variadic.")) {
         result = result | OpcodeProperty::Variadic;
     }
     if (name.ends_with(".imm")) {
