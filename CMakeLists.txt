@@ -2184,6 +2184,45 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/target/mips/hazard_schedule.cmake")
     set_tests_properties(cross_mips_hazard_schedule_codegen PROPERTIES
         LABELS "check.codegen;arch.mips;backend.native;feature.optimization;feature.floating;feature.errata;profile.n64;profile.o32;isa.vr4300;endian.big;opt.O2")
+    # A multiply in a branch slot must still execute when HI/LO spacing
+    # needs padding between its branch and an earlier MFLO.
+    foreach(cpu r3000 r6000 vr4300 mips32 mips32r2 mips64)
+        set(hilo_levels O2)
+        if(cpu STREQUAL r3000)
+            list(APPEND hilo_levels O3 Os Oz)
+        endif()
+        foreach(level IN LISTS hilo_levels)
+            foreach(endian big little)
+                set(name cross_mips_hilo_delay_slot_${cpu}_${endian}_${level})
+                set(output ${CMAKE_CURRENT_BINARY_DIR}/${name})
+                set(labels "check.runtime;arch.mips;backend.native;feature.optimization;feature.delay_slots;isa.${cpu};endian.${endian};opt.${level}")
+                if(cpu STREQUAL mips64)
+                    add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
+                        -DCC=$<TARGET_FILE:cross_cc>
+                        -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/hilo_delay_slot.x
+                        -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_n64_entry_start.s
+                        -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld
+                        -DOUTPUT=${output} -DN64_ENDIAN=${endian}
+                        "-DEXTRA_FLAGS=-${level} -fno-eval-calls"
+                        -P ${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake)
+                    list(APPEND labels profile.n64)
+                else()
+                    string(SUBSTRING "${endian}" 0 1 endian_flag)
+                    add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
+                        -DCC=$<TARGET_FILE:cross_cc>
+                        -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/hilo_delay_slot.x
+                        -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                        -DOUTPUT=${output} -DMIPS_CPUS=${cpu} -DMIPS_ENDIANS=${endian_flag}
+                        -DMIPS_SINGLE_CASE=ON -DQEMU_CPU=MIPS64R2-generic
+                        -DEXPECTED=P "-DCC_FLAGS=-${level};-fno-eval-calls"
+                        -P ${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake)
+                    list(APPEND labels profile.o32)
+                endif()
+                set_tests_properties(${name} PROPERTIES
+                    LABELS "${labels}" SKIP_REGULAR_EXPRESSION "skipping MIPS")
+            endforeach()
+        endforeach()
+    endforeach()
     # A load's first reader follows it one instruction later on the VR4300,
     # whose loads take two cycles, and never next on the R3000, which does
     # not interlock them. Results at -O2 and -O3, and the order at -O2.

@@ -128,6 +128,16 @@ public:
     // Resolve each prefix before attaching its debug rows. The printer
     // receives the complete plan after the last word is lowered.
     std::span<PlannedCode> append(PlannedWord word) {
+        if (word.effects.writes_hilo && hilo_ &&
+            previous_flow_ != WordFlow::Next && previous_flow_ != WordFlow::NoSlot) {
+            // A transfer has already paid one instruction of the HI/LO
+            // gap. Put the remaining NOP before it to keep the slot intact.
+            const auto transfer = std::find_if(code_.rbegin(), code_.rend(),
+                [](const auto& record) { return std::holds_alternative<PlannedWord>(record); });
+            auto padding = make_padding(Instruction::Nop, std::get<PlannedWord>(*transfer));
+            code_.insert(transfer.base() - 1, std::move(padding));
+            --hilo_;
+        }
         const auto first = code_.size();
         inspect(word);
         code_.emplace_back(std::move(word));
@@ -227,13 +237,18 @@ private:
         previous_flow_ = flow;
     }
 
-    void pad(Instruction opcode, const PlannedWord& before) {
+    static PlannedWord make_padding(Instruction opcode, const PlannedWord& before) {
         PlannedWord padding;
         padding.kind = PlannedWord::Kind::Padding;
         padding.padding = opcode;
         padding.directive_offset = before.directive_offset;
         padding.block = before.block;
         padding.effects.events.set(static_cast<unsigned>(HazardEvent::Instruction));
+        return padding;
+    }
+
+    void pad(Instruction opcode, const PlannedWord& before) {
+        auto padding = make_padding(opcode, before);
         separate(padding.effects, padding.flow);
         code_.emplace_back(std::move(padding));
     }
