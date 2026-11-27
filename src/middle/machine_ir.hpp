@@ -155,6 +155,11 @@ struct ImmediateOperand {
                            const ImmediateOperand&) = default;
 };
 
+struct TargetRelocationId {
+    std::uint16_t value{};
+    friend bool operator==(TargetRelocationId, TargetRelocationId) = default;
+};
+
 // The target chooses the relocation spelling and code model.  The symbol name
 // is the canonical HIR linkage name when the operand originates in Cross.
 struct SymbolOperand {
@@ -167,6 +172,7 @@ struct SymbolOperand {
     // The function's own jump table of this index, whose assembler label
     // the target spells as `name`.
     std::optional<std::uint32_t> jump_table{};
+    TargetRelocationId relocation{};
     friend bool operator==(const SymbolOperand&,
                            const SymbolOperand&) = default;
 };
@@ -477,6 +483,9 @@ struct FrameProgram {
     std::vector<Instruction> prologue;
     std::vector<Instruction> epilogue;
     std::vector<FrameUnwindRecord> entry_unwind;
+    // ABI initialization placed immediately before or after the stack setup.
+    std::vector<Instruction> before_prologue;
+    std::vector<Instruction> after_prologue;
     std::optional<FrameAddresses> addresses;
     // Realignment and probing use stack effects beyond the common linear
     // displacement model.

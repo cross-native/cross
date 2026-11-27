@@ -1223,7 +1223,8 @@ std::optional<StackAccess> allocated_stack_access(const machine::Function& funct
     case Opcode::IncomingLoad:
     case Opcode::OutgoingLoad:
     case Opcode::OutgoingStore: {
-        const auto& offset = std::get<machine::ImmediateOperand>(value.operands.back());
+        const auto& offset = std::get<machine::ImmediateOperand>(
+            value.operands[opcode == Opcode::OutgoingStore ? 1 : 0]);
         const bool floating_load = value.may_load && function.virtual_register_classes[
             value.defs.front().id] == machine::VirtualRegisterClass::Floating;
         const auto bits = floating_load ? value.defs.front().mode.bits : offset.mode.bits;
@@ -22872,6 +22873,24 @@ std::uint32_t align_up(std::uint32_t value, std::uint32_t alignment) {
     return (value + alignment - 1U) & ~(alignment - 1U);
 }
 
+enum class ControlRelocation : std::uint16_t {
+    Unspecified, Jump26, Hi, Lo, Highest, Higher, Call16, Got, GotPage, GotOfst,
+    GpRelNegHi, GpRelNegLo,
+};
+
+std::string_view control_relocation_name(machine::TargetRelocationId id) {
+    static constexpr std::string_view names[] = {
+        "", "jump26", "hi", "lo", "highest", "higher", "call16", "got",
+        "got_page", "got_ofst", "hi(%neg(%gp_rel))", "lo(%neg(%gp_rel))",
+    };
+    return names[id.value];
+}
+
+static machine::SymbolOperand relocated(machine::SymbolOperand symbol, ControlRelocation kind) {
+    symbol.relocation.value = static_cast<std::uint16_t>(kind);
+    return symbol;
+}
+
 class AssemblyEmitter {
 public:
     AssemblyEmitter(const mir::ManagedModule& managed,
@@ -22996,20 +23015,22 @@ public:
         return true;
     }
 
-    void select_pinned_frame(machine::Function& function) {
-        if (hir_.function(function.source).naked) return;
+    void select_final_frames_and_calls(machine::Function& function) {
+        const bool naked = hir_.function(function.source).naked;
         frame_active_ = true;
         dynamic_stack_ = has_dynamic_stack(function);
         index_layout(function);
         index_spill_homes(function);
-        if (!function.frame.program) {
-            active_signature_ = classify_entity(
-                hir_.function(function.source), function.location, {}, true);
-            if (!active_signature_ || !finalize_frame(function)) return;
+        active_signature_ = classify_entity(hir_.function(function.source), function.location, {}, true);
+        if (!active_signature_) return;
+        if (!naked && !function.frame.program) {
+            if (!finalize_frame(function)) return;
             select_frame_program(function, true);
-            active_signature_.reset();
         }
-        if (dynamic_stack_) select_dynamic_frames(function);
+        if (!naked && dynamic_stack_) select_dynamic_frames(function);
+        select_calls(function);
+        select_boundary_locations(function);
+        active_signature_.reset();
     }
 
     // Block entry and exit sequences preserve the ABI work that still
@@ -23256,6 +23277,8 @@ private:
         bool copy_stub{};
     };
 
+    enum class ReturnRoute { Direct, InlineFrame, SharedJump, SharedFallthrough };
+
     struct BlockPlan {
         // A donor remains in the allocated stream for debug locations and
         // existing frame/home queries, but its source position emits no code.
@@ -23268,8 +23291,10 @@ private:
         std::optional<ConditionalTransfer> phi_branch;
         std::optional<EdgeJump> edge_jump;
         std::optional<FrameExit> epilogue;
-        bool inline_epilogue{};
-        bool falls_into_epilogue{};
+        ReturnRoute return_route{ReturnRoute::Direct};
+        std::optional<machine::Instruction> return_word;
+        bool returns_on_edge{};
+        const machine::Instruction* edge_result{};
         std::unordered_map<std::size_t, ConditionMaterialization> conditions;
         std::unordered_map<std::size_t, LocalProgram> programs;
         std::optional<SuccessorDelayEntry> resume;
@@ -23291,6 +23316,7 @@ private:
         std::unordered_map<std::uint64_t, PhiEdgeProgram> phi_edges;
         std::uint32_t resume_labels{};
         bool partitioned{};
+        std::array<std::optional<FrameExit>, 2> shared_epilogues;
 
         const BlockPlan& block(machine::BlockId id) const { return blocks[id.value]; }
 
@@ -24551,22 +24577,6 @@ private:
         if (lacked) unavailable_.insert("rdhwr");
     }
 
-    // The callee's address in $t9 for an abicalls call: from a GOT page
-    // entry for a function of local binding, else through %call16.
-    void load_callee_address(const machine::Instruction& call,
-                             const machine::SymbolOperand& callee) {
-        gp_used_ = true;
-        const auto symbol = assembly_symbol(callee.name);
-        const auto* entity = call.direct_callee ? &hir_.function(*call.direct_callee) : nullptr;
-        if (pic_ == PicModel::Pic && entity && entity->definition &&
-            entity->linkage != Linkage::Global && !entity->weak && !entity->weakref_target) {
-            const auto low = got_high("t9", symbol, true);
-            instruction(address_add_immediate(), "$t9,$t9," + low);
-            return;
-        }
-        instruction(address_load(), "$t9,%call16(" + symbol + ")($gp)");
-    }
-
     // Whether an abicalls call to a symbol reaches it through the GOT and
     // $t9: every such call of PIC code, and calls of -mno-shared code to
     // functions the group does not define, or defines weak.
@@ -24702,41 +24712,52 @@ private:
         }
     }
 
-    std::int64_t gp_slot_offset(const machine::Function& function) const {
-        const auto* slot = named_slot(function, "$gp.home");
+    machine::FrameAddressOperand call_frame_address(
+        const machine::Function& function, std::string_view name) const {
+        auto address = function.frame.program->addresses->local;
+        const auto* slot = named_slot(function, name);
         if (!slot || !slot->frame_offset) {
-            diagnostics_.error(function.location, "internal error: MIPS $gp has no frame home");
-            return 0;
-        }
-        return *slot->frame_offset;
-    }
-
-    // $gp from $t9, the entry address: through _gp_disp, which the linker
-    // gives relative to the first instruction, or n64's %neg(%gp_rel); or
-    // in -mno-shared code from __gnu_local_gp.
-    void emit_gp_setup(const machine::Function& function) {
-        if (pic_ == PicModel::Executable) {
-            instruction("lui", "$gp,%hi(__gnu_local_gp)");
-            instruction("addiu", "$gp,$gp,%lo(__gnu_local_gp)");
-        } else if (!wide_addresses_) {
-            instruction("lui", "$gp,%hi(_gp_disp)");
-            instruction("addiu", "$gp,$gp,%lo(_gp_disp)");
-            instruction("addu", "$gp,$gp,$t9");
+            diagnostics_.error(function.location, name == "$gp.home"
+                ? "internal error: MIPS $gp has no frame home"
+                : "missing MIPS dynamic call stack home");
         } else {
-            const auto symbol = assembly_symbol(function.symbol);
-            instruction("lui", "$gp,%hi(%neg(%gp_rel(" + symbol + ")))");
-            instruction("daddu", "$gp,$gp,$t9");
-            instruction("daddiu", "$gp,$gp,%lo(%neg(%gp_rel(" + symbol + ")))");
+            address.offset += *slot->frame_offset;
+        }
+        return address;
+    }
+
+    void select_gp_entry(machine::Function& function) {
+        if (!gp_setup_ || !function.frame.program) return;
+        using enum ControlRelocation;
+        using enum Opcode;
+        const auto gp = control_register("gp");
+        const auto t9 = control_register("t9");
+        auto& frame = *function.frame.program;
+        auto& setup = gp_after_prologue_ ? frame.after_prologue : frame.before_prologue;
+        if (pic_ == PicModel::Executable || !wide_addresses_) {
+            machine::SymbolOperand base;
+            base.name = pic_ == PicModel::Executable ? "__gnu_local_gp" : "_gp_disp";
+            setup.push_back(control_word(LateLui, {gp}, {}, relocated(base, Hi)));
+            setup.push_back(control_word(LateAddiu, {gp}, {gp}, relocated(base, Lo)));
+            if (pic_ != PicModel::Executable)
+                setup.push_back(control_word(LateAddu, {gp}, {gp, t9}));
+        } else {
+            machine::SymbolOperand base;
+            base.name = function.symbol;
+            setup.push_back(control_word(LateLui, {gp}, {}, relocated(base, GpRelNegHi)));
+            setup.push_back(control_word(LateDaddu, {gp}, {gp, t9}));
+            setup.push_back(control_word(LateDaddiu, {gp}, {gp}, relocated(base, GpRelNegLo)));
+        }
+        if (!gp_reloads_.empty()) {
+            const auto address = call_frame_address(function, "$gp.home");
+            frame.after_prologue.push_back(
+                control_word(wide_addresses_ ? LateSd : LateSw, {}, {gp, address.base}, address));
         }
     }
 
-    // After the frame is allocated: $gp when the prologue saved the
-    // incoming value, and the home it is reloaded from after calls.
     void emit_gp_frame_entry(const machine::Function& function) {
-        if (gp_after_prologue_) emit_gp_setup(function);
-        if (!gp_reloads_.empty()) {
-            instruction(address_store(), "$gp," + memory(gp_slot_offset(function)));
-        }
+        for (const auto& word : function.frame.program->after_prologue)
+            emit_control_word(word, control_mnemonic(decode_opcode(word.opcode)));
     }
 
     std::string_view address_add_immediate() const {
@@ -24775,11 +24796,6 @@ private:
     // Returns before a shrink-wrapped prologue, or from a frameless
     // function, jump back directly instead of through the epilogue.
     bool direct_return() const { return frame_size_ == 0 || !frame_active_; }
-
-    void branch_to_epilogue() {
-        epilogue_reached_ = true;
-        instruction("b", epilogue_label_);
-    }
 
     std::string memory(std::int64_t offset) const {
         return memory(offset, frame_base());
@@ -25513,6 +25529,22 @@ private:
                 operands += std::to_string(static_cast<std::int64_t>(imm->value));
             } else if (const auto* address = std::get_if<machine::FrameAddressOperand>(&operand)) {
                 operands += memory(address->offset, gpr_name({address->base.id}));
+            } else if (const auto* symbol = std::get_if<machine::SymbolOperand>(&operand)) {
+                using enum ControlRelocation;
+                const auto name = symbol_expression(*symbol);
+                switch (static_cast<ControlRelocation>(symbol->relocation.value)) {
+                case GpRelNegHi: operands += "%hi(%neg(%gp_rel(" + name + ")))"; break;
+                case GpRelNegLo: operands += "%lo(%neg(%gp_rel(" + name + ")))"; break;
+                case Jump26: case Unspecified: operands += name; break;
+                default:
+                    operands += "%" + std::string(control_relocation_name(symbol->relocation)) +
+                                "(" + name + ")";
+                    break;
+                }
+                if (word.may_load) {
+                    operands += "(" + reg_name(gpr_name({word.uses.back().id})) + ")";
+                    gp_used_ = true;
+                }
             } else if (const auto* target = std::get_if<machine::BlockOperand>(&operand)) {
                 operands += labels[target->target.value];
             }
@@ -25522,7 +25554,10 @@ private:
             encoded(table_word(mnemonic, {word.defs.front().id, word.uses.front().id}),
                     std::string(mnemonic) + " " + operands);
         } else {
+            const bool absolute = word.opcode == Opcode::LateJalPic0 || word.opcode == Opcode::LateJPic0;
+            if (absolute) output_ << ".option pic0\n";
             instruction(mnemonic, operands);
+            if (absolute) output_ << ".option pic2\n";
         }
         emit_frame_unwind(word);
     }
@@ -25672,26 +25707,6 @@ private:
         }
     }
 
-    const machine::Instruction* emit_block_epilogue(
-        std::span<const machine::Instruction> code) {
-        const bool delayed = !code.empty() && code.back().opcode == Opcode::FrameAdjust;
-        for (const auto& value : code.first(code.size() - delayed)) {
-            emit_frame_instruction(value);
-        }
-        return delayed ? &code.back() : nullptr;
-    }
-
-    const machine::Instruction* emit_block_epilogue(const FrameExit& epilogue) {
-        for (const auto& restore : epilogue) emit_frame_instruction(restore);
-        const auto& slot = *epilogue.transfer.delay_slot;
-        return slot.frame_effect ? &slot : nullptr;
-    }
-
-    void normalize_integer(std::string_view reg, unsigned bits,
-                           bool sign) {
-        normalize_integer(reg, reg, bits, sign);
-    }
-
     static std::string_view control_mnemonic(Opcode opcode) {
         switch (opcode) {
 #define CONTROL(name, spelling, mnemonic) case Opcode::name: return mnemonic;
@@ -25726,13 +25741,17 @@ private:
             if (reg.id != control_hi && reg.id != control_lo)
                 word.operands.emplace_back(machine::RegisterOperand{reg});
         };
+        const bool link = opcode == Opcode::LateJal || opcode == Opcode::LateJalPic0 ||
+                          opcode == Opcode::LateJalr;
         // Coprocessor writes name their GPR source first.
         if (opcode == Opcode::LateMtc1 || opcode == Opcode::LateDmtc1) {
             operand(word.uses.front());
             operand(word.defs.front());
         } else {
-            for (const auto reg : word.defs) operand(reg);
-            const auto address = field && std::holds_alternative<machine::FrameAddressOperand>(*field);
+            if (!link) for (const auto reg : word.defs) operand(reg);
+            const auto address = field &&
+                (std::holds_alternative<machine::FrameAddressOperand>(*field) ||
+                 (word.may_load && std::holds_alternative<machine::SymbolOperand>(*field)));
             for (const auto reg : std::span(word.uses).first(word.uses.size() - address)) operand(reg);
         }
         if (field) word.operands.push_back(std::move(*field));
@@ -26517,138 +26536,211 @@ private:
         return compatible_result_pieces(caller_result.pieces, callee_result.pieces);
     }
 
-    void emit_call(const machine::Function& function,
-                   const machine::Instruction& call, bool tail = false,
-                   std::span<const machine::Instruction> epilogue = {}) {
-        auto signature = classify_call(call);
-        if (!signature) return;
-        const auto& arguments = signature->layout.call.arguments;
-        if (arguments.size() != call.call_argument_types.size() ||
-            std::any_of(arguments.begin(), arguments.end(),
-                        [&](const ArgumentAssignment& assignment) {
-                            const auto operands =
-                                machine::call_argument_operands(
-                                    call, static_cast<std::size_t>(
-                                              &assignment - arguments.data()));
-                            return operands.count != 1 &&
-                                operands.count != assignment.pieces.size();
-                        })) {
-            diagnostics_.error(call.location,
-                               "MIPS call operands disagree with ABI layout");
-            return;
-        }
-        if (!tail) {
-            if (locations_) {
-                show_locations(function, locations_->during_call({emitting_block_}, emitting_index_),
-                               {emitting_block_}, emitting_index_);
+    void select_calls(machine::Function& function) {
+        using namespace machine;
+        using enum Opcode;
+        using enum ControlRelocation;
+        analyze_gp(function);
+        select_gp_entry(function);
+        const auto at = control_register("at"), t9 = control_register("t9");
+        const auto gp = control_register("gp"), sp = control_register("sp");
+        const auto ra = control_register("ra");
+        const auto load = wide_addresses_ ? LateLd : LateLw;
+        const auto framed = framed_blocks(function);
+        for (auto& block : function.blocks) {
+            if (!block.reachable) continue;
+            for (std::size_t index = 0; index < block.instructions.size(); ++index) {
+                auto& call = block.instructions[index];
+                if (call.kind != InstructionKind::Call) continue;
+                const auto result = after_call(block, index);
+                call.tail_transfer = result < block.instructions.size() &&
+                    can_emit_tail_call(function, call, block.instructions[result]);
+                const bool tail = call.tail_transfer;
+                if (!tail && call.must_tail) {
+                    diagnostics_.error(call.location,
+                        "MIPS cannot satisfy musttail for this ABI, argument layout, or frame state");
+                    continue;
+                }
+                auto signature = classify_call(call);
+                if (!signature) continue;
+                const auto& arguments = signature->layout.call.arguments;
+                if (arguments.size() != call.call_argument_types.size() ||
+                    std::any_of(arguments.begin(), arguments.end(), [&](const auto& assignment) {
+                        const auto operands = call_argument_operands(
+                            call, static_cast<std::size_t>(&assignment - arguments.data()));
+                        return operands.count != 1 && operands.count != assignment.pieces.size();
+                    })) {
+                    diagnostics_.error(call.location, "MIPS call operands disagree with ABI layout");
+                    continue;
+                }
+                const auto* symbol = std::get_if<SymbolOperand>(&call.operands.front());
+                const auto* reg = std::get_if<RegisterOperand>(&call.operands.front());
+                if (!symbol && !reg) continue;
+                const bool through_t9 = reg ? pic_ != PicModel::None : got_call(call);
+                if (through_t9 && layout_uses_register(signature->layout, "t9")) {
+                    diagnostics_.error(call.location,
+                        "the call passes a value in $t9, which an -mabicalls "
+                        "call takes for the callee's address");
+                    continue;
+                }
+                if (tail && !symbol) {
+                    diagnostics_.error(call.location, "indirect MIPS tail calls are not selected");
+                    continue;
+                }
+
+                std::vector<machine::Instruction> code;
+                auto emit = [&](Opcode op, std::vector<Register> defs = {},
+                                std::vector<Register> uses = {}, std::optional<Operand> field = {}) {
+                    code.push_back(control_word(op, std::move(defs), std::move(uses), std::move(field)));
+                };
+                if (through_t9 && symbol) {
+                    const auto* entity = call.direct_callee ? &hir_.function(*call.direct_callee) : nullptr;
+                    if (pic_ == PicModel::Pic && entity && entity->definition &&
+                        entity->linkage != Linkage::Global && !entity->weak && !entity->weakref_target) {
+                        emit(load, {t9}, {gp}, relocated(*symbol, wide_addresses_ ? GotPage : Got));
+                        emit(address_adjustment(), {t9}, {t9},
+                             relocated(*symbol, wide_addresses_ ? GotOfst : Lo));
+                    } else {
+                        emit(load, {t9}, {gp}, relocated(*symbol, Call16));
+                    }
+                }
+
+                auto epilogue = block_epilogue(block);
+                if (function.frame.program && function.frame.program->target_stack_effects)
+                    epilogue = std::span{std::as_const(function.frame.program->epilogue)};
+                std::shared_ptr<const machine::Instruction> release;
+                if (tail && function.frame.local_size != 0 && framed[block.id.value]) {
+                    if (!epilogue.empty() && epilogue.back().opcode == FrameAdjust) {
+                        release = std::make_shared<const machine::Instruction>(epilogue.back());
+                        epilogue = epilogue.first(epilogue.size() - 1);
+                    } else {
+                        release = std::make_shared<const machine::Instruction>(
+                            control_word(address_adjustment(), {sp}, {sp},
+                                         control_immediate(function.frame.local_size)));
+                    }
+                    code.insert(code.end(), epilogue.begin(), epilogue.end());
+                }
+                const std::vector<Register> link = tail ? std::vector<Register>{} : std::vector{ra};
+                if (reg) {
+                    const auto target = control_register(gpr_operand(function, reg->value));
+                    if (through_t9 && target != t9) emit(LateMove, {t9}, {target});
+                    emit(LateJalr, link, {through_t9 ? t9 : target});
+                } else if (through_t9) {
+                    emit(tail ? LateJr : LateJalr, link, {t9});
+                } else if (far_calls()) {
+                    if (large_code_model()) {
+                        emit(LateLui, {at}, {}, relocated(*symbol, Highest));
+                        emit(LateDaddiu, {at}, {at}, relocated(*symbol, Higher));
+                        emit(LateDsll, {at}, {at}, control_immediate(16));
+                        emit(LateDaddiu, {at}, {at}, relocated(*symbol, Hi));
+                        emit(LateDsll, {at}, {at}, control_immediate(16));
+                    } else {
+                        emit(LateLui, {at}, {}, relocated(*symbol, Hi));
+                    }
+                    emit(address_adjustment(), {at}, {at}, relocated(*symbol, Lo));
+                    emit(tail ? LateJr : LateJalr, link, {at});
+                } else {
+                    const auto op = pic_ == PicModel::None
+                        ? (tail ? LateJ : LateJal) : (tail ? LateJPic0 : LateJalPic0);
+                    emit(op, link, {}, relocated(*symbol, Jump26));
+                }
+                code.back().delay_slot = std::move(release);
+                if (!tail && gp_reloads_.contains(&call)) {
+                    const auto address = call_frame_address(function, "$gp.home");
+                    emit(load, {gp}, {address.base}, address);
+                }
+                if (!tail && dynamic_stack_ && !call.deferred_frame_restore) {
+                    const auto address = call_frame_address(function, "$dynamic.call.sp");
+                    emit(load, {sp}, {address.base}, address);
+                }
+                call.local_program = std::make_shared<const std::vector<machine::Instruction>>(std::move(code));
             }
         }
-        const machine::StackSlot* dynamic_mark = nullptr;
-        if (dynamic_stack_) {
-            for (const auto& slot : function.stack_slots) {
-                if (slot.name == "$dynamic.call.sp") dynamic_mark = &slot;
-            }
-            if (!dynamic_mark || !dynamic_mark->frame_offset) {
-                diagnostics_.error(call.location, "missing MIPS dynamic call stack home");
-                return;
+    }
+
+    static bool selected_call_transfer(Opcode opcode) {
+        return opcode >= Opcode::LateJal && opcode <= Opcode::LateJr;
+    }
+
+    void select_boundary_locations(machine::Function& function) const {
+        using namespace machine;
+        const auto sp = control_register("sp");
+        const auto fixed = function.frame.program ? *function.frame.program->addresses->fixed_save_base : sp;
+        const auto framed = framed_blocks(function);
+        for (auto& block : function.blocks) {
+            const bool active = framed[block.id.value] && function.frame.local_size != 0;
+            bool sibling = false;
+            for (auto it = block.instructions.rbegin(); it != block.instructions.rend(); ++it) {
+                auto& value = *it;
+                if (value.kind == InstructionKind::Call) {
+                    sibling = value.fixed_arguments && value.tail_transfer;
+                    continue;
+                }
+                auto base = sp;
+                std::uint64_t extra = 0;
+                switch (decode_opcode(value.opcode)) {
+                case Opcode::IncomingAddress:
+                case Opcode::IncomingLoad:
+                    base = fixed;
+                    extra = function.frame.local_size;
+                    break;
+                case Opcode::IncomingStore:
+                    base = active ? fixed : sp;
+                    extra = active_signature_->abi->return_address_bytes;
+                    [[fallthrough]];
+                case Opcode::OutgoingStore:
+                    if (active && (sibling || value.opcode == Opcode::IncomingStore))
+                        extra += function.frame.local_size;
+                    break;
+                case Opcode::OutgoingLoad:
+                    break;
+                default:
+                    continue;
+                }
+                const auto& logical = std::get<ImmediateOperand>(value.operands.back());
+                const auto displacement = logical.value + extra;
+                value.operands.emplace_back(RegisterOperand{base});
+                value.operands.emplace_back(ImmediateOperand{displacement, 0, base.mode});
             }
         }
-        const auto* callee_symbol =
-            std::get_if<machine::SymbolOperand>(&call.operands.front());
-        const auto* callee_register =
-            std::get_if<machine::RegisterOperand>(&call.operands.front());
-        if (!callee_symbol && !callee_register) return;
-        // An abicalls call through a pointer or the GOT gives the callee its
-        // address in $t9, from which a PIC callee computes its $gp.
-        const bool through_t9 = callee_register ? pic_ != PicModel::None : got_call(call);
-        if (through_t9 && layout_uses_register(signature->layout, "t9")) {
-            diagnostics_.error(call.location,
-                               "the call passes a value in $t9, which an -mabicalls "
-                               "call takes for the callee's address");
-            return;
+    }
+
+    void emit_selected_call(const machine::Function& function,
+                            const machine::Instruction& call) {
+        if (!call.local_program) return;
+        if (!call.tail_transfer && locations_) {
+            show_locations(function, locations_->during_call({emitting_block_}, emitting_index_),
+                           {emitting_block_}, emitting_index_);
         }
-        // -mno-shared code reaches the functions it defines with `jal` and
-        // `j`, which GNU as would rewrite in PIC mode.
-        const auto absolute_jump = [&](std::string_view opcode) {
-            if (pic_ != PicModel::None) output_ << ".option pic0\n";
-            instruction(opcode, assembly_symbol(callee_symbol->name));
-            if (pic_ != PicModel::None) output_ << ".option pic2\n";
-        };
-        if (tail) {
-            if (!callee_symbol) {
-                diagnostics_.error(call.location,
-                                   "indirect MIPS tail calls are not selected");
-                return;
+        const auto remembered = cfi_state_;
+        bool remembers = false;
+        for (const auto& word : *call.local_program) {
+            const auto opcode = decode_opcode(word.opcode);
+            const bool transfer = selected_call_transfer(opcode);
+            if (call.tail_transfer && !remembers && (word.frame_effect || transfer)) {
+                if (cfi_) output_ << ".cfi_remember_state\n";
+                if (locations_) debug_->variable_locations(output_, {});
+                remembers = true;
             }
-            // The callee's address comes from the GOT before the epilogue
-            // restores an incoming $gp.
-            if (through_t9) load_callee_address(call, *callee_symbol);
-            if (cfi_) output_ << ".cfi_remember_state\n";
-            const auto remembered = cfi_state_;
-            const machine::Instruction* frame_delay = nullptr;
-            if (locations_) debug_->variable_locations(output_, {});
-            if (!direct_return()) {
-                frame_delay = emit_block_epilogue(
-                    pinned_frame_ ? std::span{function.frame.program->epilogue} : epilogue);
+            emit_target(function, word);
+            if (!transfer) continue;
+
+            if (!call.tail_transfer && cfi_ && function.frame.elide_incoming_saves && !return_address_lost_) {
+                frame_cfi().undefined(output_, 31);
+                return_address_lost_ = true;
             }
-            // With far calls the callee may lie outside the 256 MB
-            // region a direct jump can name.  $at is the emitter's own
-            // scratch and never carries an argument or a live value here.
-            if (through_t9) {
-                instruction("jr", "$t9");
-            } else if (far_calls()) {
-                materialize_symbol_address(
-                    "at", assembly_symbol(callee_symbol->name));
-                instruction("jr", "$at");
+            if (word.delay_slot) {
+                if (word.delay_slot->frame_effect) emit_frame_instruction(*word.delay_slot, false);
+                else emit_target(function, *word.delay_slot);
+            } else if (call.delay_slot) {
+                emit_delay_slot(function, *call.delay_slot, &call);
             } else {
-                absolute_jump("j");
+                instruction("nop");
             }
-            if (frame_delay) emit_frame_instruction(*frame_delay, false);
-            else if (direct_return()) {
-                if (call.delay_slot) emit_delay_slot(function, *call.delay_slot, &call);
-                else instruction("nop");
-            }
-            else {
-                instruction(address_add_immediate(),
-                            "$sp,$sp," + std::to_string(frame_size_));
-            }
-            if (cfi_) {
-                output_ << ".cfi_restore_state\n";
-                cfi_state_ = remembered;
-            }
-            return;
         }
-        if (callee_register) {
-            const auto target = gpr_operand(function, callee_register->value);
-            if (through_t9 && target != "t9") {
-                instruction("move", "$t9," + reg_name(target));
-            }
-            instruction("jalr", through_t9 ? std::string("$t9") : reg_name(target));
-        } else if (through_t9) {
-            load_callee_address(call, *callee_symbol);
-            instruction("jalr", "$t9");
-        } else if (far_calls()) {
-            materialize_symbol_address("at",
-                                       assembly_symbol(callee_symbol->name));
-            instruction("jalr", "$at");
-        } else {
-            absolute_jump("jal");
-        }
-        // A frame that does not save $ra loses the incoming value here.
-        if (cfi_ && function.frame.elide_incoming_saves && !return_address_lost_) {
-            frame_cfi().undefined(output_, 31);
-            return_address_lost_ = true;
-        }
-        if (call.delay_slot) {
-            emit_delay_slot(function, *call.delay_slot, &call);
-        } else {
-            instruction("nop");
-        }
-        if (gp_reloads_.contains(&call)) {
-            instruction(address_load(), "$gp," + memory(gp_slot_offset(function)));
-        }
-        if (dynamic_mark && !call.deferred_frame_restore) {
-            instruction(address_load(), "$sp," + memory(*dynamic_mark->frame_offset));
+        if (remembers && cfi_) {
+            output_ << ".cfi_restore_state\n";
+            cfi_state_ = remembered;
         }
     }
 
@@ -27054,9 +27146,7 @@ private:
         const machine::Function& function, const machine::Block& block,
         std::size_t call_index) {
         const auto& call = block.instructions[call_index];
-        const auto result = after_call(block, call_index);
-        const bool tail = result < block.instructions.size() &&
-            can_emit_tail_call(function, call, block.instructions[result]);
+        const bool tail = call.tail_transfer;
         if (call.delay_slot || !options_.schedule_insns2 || (call.must_tail && !tail) ||
             call.kind != machine::InstructionKind::Call ||
             (tail && (frame_size_ != 0 || got_call(call) || far_calls()))) {
@@ -27288,14 +27378,6 @@ private:
         return words <= 8;
     }
 
-    void emit_return_transfer(const machine::Function& function, bool fallthrough_epilogue,
-                              const machine::Instruction* delay) {
-        if (!direct_return() && fallthrough_epilogue) return;
-        if (direct_return()) instruction("jr", "$ra");
-        else branch_to_epilogue();
-        if (delay) emit_delay_slot(function, *delay);
-        else instruction("nop");
-    }
 
     // Whether a branch tests a floating comparison that may trap in place
     // (`strict`).
@@ -29500,7 +29582,6 @@ private:
     struct ExitSlot {
         const machine::Instruction* occupant{};
         bool fixed{};
-        bool had_donor{};
     };
     ExitSlot plan_exit_slot(const machine::Function& function, const BlockPlan& block,
                             const machine::Instruction& transfer);
@@ -29520,6 +29601,7 @@ private:
     bool may_end_short_loop(const machine::Function& function) const;
     bool plan_function_code(machine::Function& function);
     bool lower_function_plan(machine::Function& function, bool measure);
+    void print_final_layout(const machine::Function& function, const FunctionPlan& layout);
     void describe_homes(const machine::Function& function);
 
     const mir::ManagedModule& managed_;
@@ -29622,8 +29704,6 @@ private:
     std::unordered_map<std::uint32_t, UnitLiterals> unit_literals_;
     UnitLiterals* shared_literals_{};
     std::string epilogue_label_;
-    // Whether a branch or a fall-through reaches the shared epilogue.
-    bool epilogue_reached_{};
     // Whether the function's operations that may raise a trapped floating
     // exception keep their order (trap_order).
     bool traps_in_place_{};
@@ -30329,9 +30409,9 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
         emit_control_program(function, *value.local_program);
         return;
     }
-    const auto mnemonic = control_mnemonic(decode_opcode(value.opcode));
-    if (!mnemonic.empty()) {
-        emit_control_word(value, mnemonic);
+    const auto control = control_mnemonic(decode_opcode(value.opcode));
+    if (!control.empty()) {
+        emit_control_word(value, control);
         return;
     }
     if (value.defs.size() == 1 && formed_value(function, value.defs.front())) return;
@@ -30576,13 +30656,9 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
         return r;
     };
     if (opcode == Opcode::OutgoingStore || opcode == Opcode::IncomingStore) {
-        const auto& offset = std::get<machine::ImmediateOperand>(value.operands.back());
-        const bool result = opcode == Opcode::IncomingStore;
-        const bool incoming = result || sibling_stores_.contains(&value);
-        if (!incoming) require_frame();
-        const auto displacement = offset.value + (incoming && !direct_return() ? frame_size_ : 0) +
-                                  (result ? active_signature_->abi->return_address_bytes : 0);
-        const auto base = result && !direct_return() ? fixed_base() : std::string_view{"sp"};
+        const auto& offset = std::get<machine::ImmediateOperand>(value.operands[1]);
+        const auto displacement = std::get<machine::ImmediateOperand>(value.operands.back()).value;
+        const auto base = gpr_name({std::get<machine::RegisterOperand>(value.operands[2]).value.id});
         const auto source = boundary_data(value.uses.front(), offset.mode.bits);
         const bool fp = source.kind == machine::RegisterKind::Physical
             ? source.id >= fpr_physical_base
@@ -30601,9 +30677,9 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
     if (opcode == Opcode::IncomingLoad || opcode == Opcode::OutgoingLoad) {
         const auto& offset = std::get<machine::ImmediateOperand>(value.operands.front());
         const auto target = boundary_data(value.defs.front(), offset.mode.bits);
-        const auto address = opcode == Opcode::IncomingLoad
-            ? boundary_memory(fixed_base(), frame_size_ + offset.value)
-            : boundary_memory("sp", offset.value);
+        const auto base = gpr_name({std::get<machine::RegisterOperand>(value.operands[1]).value.id});
+        const auto address = boundary_memory(
+            base, std::get<machine::ImmediateOperand>(value.operands[2]).value);
         const bool fp = target.kind == machine::RegisterKind::Physical
             ? target.id >= fpr_physical_base
             : function.virtual_register_classes[target.id] == machine::VirtualRegisterClass::Floating;
@@ -31173,8 +31249,9 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
     if (opcode == Opcode::IncomingAddress) {
         const auto target = value.defs.front();
         const auto dest = gpr_operand(function, target);
-        const auto offset = std::get<machine::ImmediateOperand>(value.operands.front()).value + frame_size_;
-        instruction(address_add_immediate(), reg_name(dest) + "," + reg_name(fixed_base()) + "," +
+        const auto base = gpr_name({std::get<machine::RegisterOperand>(value.operands[1]).value.id});
+        const auto offset = std::get<machine::ImmediateOperand>(value.operands[2]).value;
+        instruction(address_add_immediate(), reg_name(dest) + "," + reg_name(base) + "," +
                     std::to_string(static_cast<std::int64_t>(offset)));
         return;
     }
@@ -31246,8 +31323,7 @@ AssemblyEmitter::ExitSlot AssemblyEmitter::plan_exit_slot(
     const machine::Instruction& transfer) {
     const auto* occupant = block.branch_slot == BranchSlot::Ordinary
         ? transfer.delay_slot.get() : nullptr;
-    ExitSlot slot{occupant, occupant && !block.slot_source,
-                  occupant && occupant->opcode != Opcode::Nop};
+    ExitSlot slot{occupant, occupant && !block.slot_source};
     // Keep the bundle intact when the branch alone cannot separate a
     // tentative slot writer from the most recent MFHI or MFLO.
     if (!slot.fixed && occupant && split_hilo_start(decode_opcode(occupant->opcode)) &&
@@ -31267,49 +31343,42 @@ void AssemblyEmitter::emit_terminator(
     std::string_view resume_after_compare) {
     const auto& planned_block = layout.block(predecessor);
     const auto* delay = slot.occupant;
-    const bool planned_delay = slot.had_donor;
     const auto emit_delay = [&] {
         if (delay) emit_delay_slot(function, *delay);
         else instruction("nop");
     };
     if (value.kind == machine::InstructionKind::Return) {
-        const FrameExit empty;
-        const auto& epilogue = planned_block.epilogue ? *planned_block.epilogue : empty;
-        if (value.delay_slot && value.delay_slot->frame_effect) {
-            for (const auto& restore : epilogue) emit_frame_instruction(restore);
-            instruction("jr", "$ra");
-            emit_frame_instruction(*value.delay_slot, false);
-            return;
+        switch (planned_block.return_route) {
+        case ReturnRoute::InlineFrame:
+            emit_frame_exit(function, *planned_block.epilogue);
+            break;
+        case ReturnRoute::Direct:
+        case ReturnRoute::SharedJump:
+            emit_target(function, *planned_block.return_word);
+            emit_delay();
+            break;
+        case ReturnRoute::SharedFallthrough:
+            break;
         }
-        if (duplicate_epilogue(function, predecessor)) {
-            const auto* release = emit_block_epilogue(epilogue);
-            instruction("jr", reg_name(gpr_name({epilogue.transfer.uses.front().id})));
-            if (release) emit_frame_instruction(*release, false);
-            else instruction("nop");
-            return;
-        }
-        const bool fallthrough_epilogue = planned_block.falls_into_epilogue;
-        epilogue_reached_ = epilogue_reached_ || fallthrough_epilogue;
-        emit_return_transfer(function, fallthrough_epilogue, delay);
         return;
     }
     if (value.kind == machine::InstructionKind::Branch) {
         const auto successor =
             std::get<machine::BlockOperand>(value.operands.front()).target;
-        if (inlined_return(function, predecessor, successor, planned_delay)) {
-            const auto* copy = result_copy(*find_block(function, successor));
+        if (planned_block.returns_on_edge) {
+            const auto* copy = planned_block.edge_result;
             if (copy || edge_has_phi_copies(function, predecessor, successor)) {
                 if (delay) emit_delay_slot(function, *delay);
             }
             if (copy) {
                 emit_phi_edge_copies(function, layout, predecessor, successor);
-                instruction("jr", "$ra");
+                emit_target(function, *planned_block.return_word);
                 emit_copy(function, *copy);
             } else if (edge_has_phi_copies(function, predecessor,
                                            successor)) {
                 emit_phi_edge_copies(function, layout, predecessor, successor, true);
             } else {
-                instruction("jr", "$ra");
+                emit_target(function, *planned_block.return_word);
                 if (delay) emit_delay_slot(function, *delay);
                 else instruction("nop");
             }
@@ -31523,9 +31592,7 @@ AssemblyEmitter::FunctionPlan AssemblyEmitter::plan_function(
         for (std::size_t i = block.instructions.size(); i-- > 0;) {
             const auto& value = block.instructions[i];
             if (value.kind == machine::InstructionKind::Call) {
-                const auto result = after_call(block, i);
-                sibling = value.fixed_arguments && result < block.instructions.size() &&
-                    can_emit_tail_call(function, value, block.instructions[result]);
+                sibling = value.fixed_arguments && value.tail_transfer;
             } else if (sibling && value.opcode == Opcode::OutgoingStore) {
                 sibling_stores_.insert(&value);
             }
@@ -31725,9 +31792,7 @@ void AssemblyEmitter::plan_block_slots(machine::Function& function,
                 bindings.push_back({transfer, code[*candidate]});
                 planned.moved.emplace(*candidate, transfer);
             } else if (code[index].fixed_arguments && !code[index].delay_slot) {
-                const auto next = after_call(block, index);
-                const bool tail = next < code.size() &&
-                    can_emit_tail_call(function, code[index], code[next]);
+                const bool tail = code[index].tail_transfer;
                 if (!tail || direct_return()) bind_nop(transfer, code[index]);
             }
         }
@@ -31928,10 +31993,15 @@ void AssemblyEmitter::select_transfer_templates(const machine::Function& functio
             const auto target = std::get<machine::BlockOperand>(exit.operands.front()).target;
             const bool copies = edge_has_phi_copies(function, id, target);
             if (next != target && !copies) jump = target;
+            const auto* slot = plan.branch_slot == BranchSlot::Ordinary ? exit.delay_slot.get() : nullptr;
+            const bool filled = slot && slot->opcode != Opcode::Nop;
+            const auto* returned = inlined_return(function, id, target, filled);
+            if (returned) {
+                plan.returns_on_edge = true;
+                plan.edge_result = result_copy(function.blocks[target.value]);
+                plan.return_word = control_word(Opcode::LateJr, {}, {control_register("ra")});
+            }
             if (copies) {
-                const auto* slot = plan.branch_slot == BranchSlot::Ordinary ? exit.delay_slot.get() : nullptr;
-                const bool filled = slot && slot->opcode != Opcode::Nop;
-                const auto* returned = inlined_return(function, id, target, filled);
                 select_phi(target, !returned && next != target && !slot
                     ? std::optional{target} : std::nullopt, returned != nullptr);
             }
@@ -31977,14 +32047,32 @@ void AssemblyEmitter::select_transfer_templates(const machine::Function& functio
                     ? std::optional{destination} : std::nullopt);
             }
         } else if (exit.kind == Kind::Return) {
-            plan.inline_epilogue = (exit.delay_slot && exit.delay_slot->frame_effect) ||
-                duplicate_epilogue(function, id);
-            plan.falls_into_epilogue = frame_size_ != 0 && framed_[id.value] &&
-                last_in_layout(function, id);
-            if (plan.inline_epilogue || (function.frame.program && !direct_return()))
-                plan.epilogue = select_frame_exit(
-                    pinned_frame_ ? std::span{function.frame.program->epilogue} : block_epilogue(block),
-                    exit);
+            const bool tail = std::ranges::any_of(block.instructions, &machine::Instruction::tail_transfer);
+            if (!tail) {
+                const bool inline_frame = (exit.delay_slot && exit.delay_slot->frame_effect) ||
+                    duplicate_epilogue(function, id);
+                if (inline_frame || !direct_return()) {
+                    plan.epilogue = select_frame_exit(
+                        pinned_frame_ ? std::span{function.frame.program->epilogue} : block_epilogue(block),
+                        exit);
+                }
+                if (inline_frame) {
+                    plan.return_route = ReturnRoute::InlineFrame;
+                } else if (direct_return()) {
+                    plan.return_word = control_word(Opcode::LateJr, {}, {control_register("ra")});
+                } else {
+                    layout.shared_epilogues[block.cold] = *plan.epilogue;
+                    if (last_in_layout(function, id)) {
+                        plan.return_route = ReturnRoute::SharedFallthrough;
+                    } else {
+                        plan.return_route = ReturnRoute::SharedJump;
+                        machine::SymbolOperand target;
+                        target.name = label_prefix(function) + ".return" + (block.cold ? ".cold" : "");
+                        plan.return_word = control_word(Opcode::LateB, {}, {},
+                                                        std::move(target));
+                    }
+                }
+            }
         }
         if (jump) {
             EdgeJump edge;
@@ -32166,6 +32254,7 @@ bool AssemblyEmitter::lower_function_plan(machine::Function& function, bool meas
         schedule_bound_transfers(function, layout);
     }
     select_transfer_templates(function, layout);
+    if (!measure) print_final_layout(function, layout);
     lower_function_code(function, layout);
     // Keep the donor stream available to the next short-loop plan.
     if (measure) {
@@ -32174,6 +32263,39 @@ bool AssemblyEmitter::lower_function_plan(machine::Function& function, bool meas
         }
     }
     return true;
+}
+
+void AssemblyEmitter::print_final_layout(const machine::Function& function,
+                                         const FunctionPlan& layout) {
+    if (std::ranges::none_of(options_.print_machine_after, [](const auto& point) {
+            return point == "final" || point == "all";
+        })) return;
+
+    auto dump = function;
+    for (const auto id : layout.emitted_blocks) {
+        auto& code = dump.blocks[id.value].instructions;
+        if (code.empty()) continue;
+        const auto& plan = layout.block(id);
+        std::vector<machine::Instruction> words;
+        if (plan.return_route == ReturnRoute::InlineFrame) {
+            const auto& exit = *plan.epilogue;
+            words.assign(exit.restores.begin(), exit.restores.end());
+            words.push_back(exit.transfer);
+        } else if (plan.return_word) {
+            words.push_back(*plan.return_word);
+            if (plan.edge_result) {
+                words.back().delay_slot = std::make_shared<const machine::Instruction>(*plan.edge_result);
+            } else {
+                words.back().delay_slot = code.back().delay_slot;
+            }
+        }
+        if (!words.empty()) {
+            code.back().local_program =
+                std::make_shared<const std::vector<machine::Instruction>>(std::move(words));
+        }
+    }
+    native::MachinePrinter(options_, machine_names(), hir_, diagnostics_)
+        .print(native::MachinePoint::Final, dump);
 }
 
 bool AssemblyEmitter::plan_function_code(machine::Function& function) {
@@ -32328,7 +32450,9 @@ void AssemblyEmitter::lower_function_code(const machine::Function& function,
         output_ << ".cfi_startproc\n";
         describe_unsaved_registers(function);
     }
-    if (gp_setup_ && !gp_after_prologue_) emit_gp_setup(function);
+    if (function.frame.program) {
+        for (const auto& word : function.frame.program->before_prologue) emit_target(function, word);
+    }
     if (function.frame.program && !function.frame.prologue_block) {
         if (pinned_frame_) {
             for (const auto& word : function.frame.program->prologue) emit_target(function, word);
@@ -32344,7 +32468,6 @@ void AssemblyEmitter::lower_function_code(const machine::Function& function,
     }
     if (debug_) debug_->end_prologue();
     epilogue_label_ = label_prefix(function) + ".return";
-    epilogue_reached_ = false;
     resume_label_base_ = next_label_;
     next_label_ += layout.resume_labels;
     prepare_variable_locations(function);
@@ -32365,8 +32488,6 @@ void AssemblyEmitter::lower_function_code(const machine::Function& function,
     }
     // Each part ends with its own copy of the shared epilogue, if its
     // returns reach one.
-    const auto empty_epilogue = select_frame_exit({}, {});
-    const FrameExit* shared_epilogue = &empty_epilogue;
     const auto emit_shared_epilogue = [&] {
         frame_active_ = true;
         // The epilogue keeps what the return leaves in registers it does
@@ -32379,7 +32500,8 @@ void AssemblyEmitter::lower_function_code(const machine::Function& function,
                                     [&](machine::PhysicalRegisterId saved) { return saved.value == reg; });
             }));
         }
-        if (!epilogue_reached_) return;
+        const auto& shared_epilogue = layout.shared_epilogues[emitting_cold_];
+        if (!shared_epilogue) return;
         code_label(epilogue_label_);
         pending_location_ = epilogue_location_;
         pending_site_ = epilogue_site_;
@@ -32415,8 +32537,7 @@ void AssemblyEmitter::lower_function_code(const machine::Function& function,
         }
         emitting_cold_ = true;
         epilogue_label_ += ".cold";
-        epilogue_reached_ = false;
-    };
+        };
 
     for (const auto block_id : layout.emitted_blocks) {
         const auto* found = find_block(function, block_id);
@@ -32454,7 +32575,6 @@ void AssemblyEmitter::lower_function_code(const machine::Function& function,
             emit_frame_entry(*found);
             emit_gp_frame_entry(function);
         }
-        const auto epilogue = block_epilogue(*found);
         const auto& planned = layout.block(block_id);
         const auto* resume = planned.resume ? &*planned.resume : nullptr;
         for (std::size_t index = 0;
@@ -32499,8 +32619,6 @@ void AssemblyEmitter::lower_function_code(const machine::Function& function,
                 !direct_return()) {
                 epilogue_location_ = value.location;
                 epilogue_site_ = value.inline_site;
-                if (planned.epilogue && !planned.inline_epilogue)
-                    shared_epilogue = &*planned.epilogue;
             }
             if (value.kind == machine::InstructionKind::Target) {
                 // A forwarded edge resumes at another block's label.
@@ -32522,20 +32640,8 @@ void AssemblyEmitter::lower_function_code(const machine::Function& function,
                     place_label(resume_label(function, *resume));
                 }
             } else if (value.kind == machine::InstructionKind::Call) {
-                const auto result = after_call(*found, index);
-                if (result < found->instructions.size() &&
-                    can_emit_tail_call(function, value,
-                                       found->instructions[result])) {
-                    emit_call(function, value, true, epilogue);
-                    index = result;
-                } else if (value.must_tail) {
-                    diagnostics_.error(
-                        value.location,
-                        "MIPS cannot satisfy musttail for this ABI, argument layout, or frame state");
-                    return;
-                } else {
-                    emit_call(function, value);
-                }
+                emit_selected_call(function, value);
+                if (value.tail_transfer) index = after_call(*found, index);
             } else if (value.kind == machine::InstructionKind::Copy) {
                 emit_copy(function, value);
             } else {
@@ -33609,7 +33715,7 @@ machine::Module lower_managed_machine(
         }).run();
     if (diagnostics.errors() == 0) {
         AssemblyEmitter pinned_frames(managed, hir_module, subtarget, options, diagnostics);
-        for (auto& function : module.functions) pinned_frames.select_pinned_frame(function);
+        for (auto& function : module.functions) pinned_frames.select_final_frames_and_calls(function);
     }
     return module;
 }
@@ -33640,9 +33746,11 @@ ElfAbiTag elf_abi_tag(const AbiEntry& abi) {
 
 native::MachineNames machine_names() {
     return {opcode_name, [](machine::PhysicalRegisterId id, machine::IntegerMode) {
+                if (id.value == 65) return std::string("hi");
+                if (id.value == 66) return std::string("lo");
                 const auto gpr = gpr_name(id);
                 return std::string(gpr.empty() ? fpr_name(id) : gpr);
-            }};
+            }, control_relocation_name};
 }
 
 } // namespace cross::mips

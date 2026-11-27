@@ -646,6 +646,8 @@ public:
         return valid;
     }
 
+    bool prints_final_machine_layout() const override { return true; }
+
     mir::ManagedAssembly emit_machine_assembly(machine::Module& machine_module,
                                       const mir::ManagedModule& managed_module,
                                       const hir::Module& hir_module,

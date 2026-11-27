@@ -26,10 +26,12 @@ mir::ManagedAssembly run_machine_pipeline(
         !audit_standalone(module, hir_module, diagnostics)) {
         return {};
     }
-    const MachinePrinter printer(options, backend.machine_names(), hir_module,
-                                 diagnostics);
-    for (const auto& function : module.functions) {
-        printer.print(MachinePoint::Final, function);
+    if (!backend.prints_final_machine_layout()) {
+        const MachinePrinter printer(options, backend.machine_names(), hir_module,
+                                     diagnostics);
+        for (const auto& function : module.functions) {
+            printer.print(MachinePoint::Final, function);
+        }
     }
     return backend.emit_machine_assembly_with_debug(
         module, managed_module, hir_module, subtarget, options, debug,

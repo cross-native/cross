@@ -29,6 +29,7 @@ struct MachineNames {
     std::string_view (*opcode)(machine::TargetOpcodeId) noexcept {};
     std::string (*physical_register)(machine::PhysicalRegisterId,
                                      machine::IntegerMode) {};
+    std::string_view (*relocation)(machine::TargetRelocationId) {};
 };
 
 // Writes `function` as text; `module` names its types and callees.

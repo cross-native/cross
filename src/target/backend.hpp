@@ -102,6 +102,10 @@ public:
         return true;
     }
 
+    // Targets that plan layout with their assembly lowering print the final
+    // dump after that plan has been selected.
+    [[nodiscard]] virtual bool prints_final_machine_layout() const { return false; }
+
     [[nodiscard]] virtual mir::ManagedAssembly emit_machine_assembly(
         machine::Module& machine_module,
         const mir::ManagedModule& managed_module,

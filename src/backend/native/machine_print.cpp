@@ -217,6 +217,8 @@ private:
                        std::get_if<machine::SymbolOperand>(&value)) {
             out_ << '@' << symbol->name;
             offset(symbol->addend);
+            if (symbol->relocation.value != 0 && names_.relocation)
+                out_ << " reloc(" << names_.relocation(symbol->relocation) << ')';
         } else if (const auto* target =
                        std::get_if<machine::BlockOperand>(&value)) {
             out_ << block_name(target->target);
@@ -519,7 +521,9 @@ private:
         out_ << "  prologue";
         frame_unwind(program.entry_unwind);
         out_ << '\n';
+        for (const auto& value : program.before_prologue) instruction(value, "    ");
         for (const auto& value : program.prologue) instruction(value, "    ");
+        for (const auto& value : program.after_prologue) instruction(value, "    ");
         out_ << "  epilogue\n";
         for (const auto& value : program.epilogue) instruction(value, "    ");
     }
