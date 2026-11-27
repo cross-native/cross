@@ -31,7 +31,7 @@ for width in (8, 16, 32, 64):
     ), f"missing selected {width}-bit patch layout"
 
 local = dump("branch_forms", "mips32r2")
-for form in ("mips.float.unordered", "mips.insn.cvt.s.w", "mips.insn.cvt.d.w", "mips.ll", "mips.sc"):
+for form in ("mips.insn.c.un.", "mips.insn.cvt.s.w", "mips.insn.cvt.d.w", "mips.ll", "mips.sc"):
     assert form in local, f"missing {form}"
 assert re.search(r"conditional-branch @\.L\S+\.tmp\.\d+ .*predicate mips\.b", local)
 assert "mips.control.label @.L" in local

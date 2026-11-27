@@ -205,9 +205,18 @@ struct FrameAddressOperand {
     friend bool operator==(const FrameAddressOperand&, const FrameAddressOperand&) = default;
 };
 
+// A pool reference keeps the literal bits until emission interns the symbol.
+struct LiteralPoolOperand {
+    ImmediateOperand value;
+    TargetRelocationId relocation{};
+    std::int64_t addend{};
+    bool floating{};
+    friend bool operator==(const LiteralPoolOperand&, const LiteralPoolOperand&) = default;
+};
+
 using Operand = std::variant<RegisterOperand, ImmediateOperand, SymbolOperand,
                              BlockOperand, StackSlotOperand, AbiStackOperand,
-                             FrameAddressOperand>;
+                             FrameAddressOperand, LiteralPoolOperand>;
 
 enum class StackSlotKind { Local, Spill, OutgoingArgument, IncomingArgument, CalleeSave };
 

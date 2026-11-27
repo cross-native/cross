@@ -22873,23 +22873,28 @@ std::uint32_t align_up(std::uint32_t value, std::uint32_t alignment) {
     return (value + alignment - 1U) & ~(alignment - 1U);
 }
 
-enum class ControlRelocation : std::uint16_t {
+enum class MipsRelocation : std::uint16_t {
     Unspecified, Jump26, Hi, Lo, Highest, Higher, Call16, Got, GotPage, GotOfst,
-    GpRelNegHi, GpRelNegLo,
+    GpRelNegHi, GpRelNegLo, GpRel,
 };
 
-std::string_view control_relocation_name(machine::TargetRelocationId id) {
+std::string_view mips_relocation_name(machine::TargetRelocationId id) {
     static constexpr std::string_view names[] = {
         "", "jump26", "hi", "lo", "highest", "higher", "call16", "got",
-        "got_page", "got_ofst", "hi(%neg(%gp_rel))", "lo(%neg(%gp_rel))",
+        "got_page", "got_ofst", "hi(%neg(%gp_rel))", "lo(%neg(%gp_rel))", "gp_rel",
     };
     return names[id.value];
 }
 
-static machine::SymbolOperand relocated(machine::SymbolOperand symbol, ControlRelocation kind) {
-    symbol.relocation.value = static_cast<std::uint16_t>(kind);
+static machine::TargetRelocationId relocation_id(MipsRelocation kind) {
+    return {static_cast<std::uint16_t>(kind)};
+}
+
+static machine::SymbolOperand relocated(machine::SymbolOperand symbol, MipsRelocation kind) {
+    symbol.relocation = relocation_id(kind);
     return symbol;
 }
+
 template<typename Emit>
 void integer_normalization(const Subtarget& subtarget, unsigned bits, bool sign, bool move, Emit emit) {
     using enum Opcode;
@@ -22914,7 +22919,7 @@ void integer_normalization(const Subtarget& subtarget, unsigned bits, bool sign,
 }
 
 enum class DataForm {
-    Result, Inputs, InPlace, ToFpr, Load, Store, EncodedResult, EncodedInPlace, Divide, HiloDivide,
+    Result, Inputs, InPlace, ToFpr, Load, Store, EncodedResult, EncodedInPlace, Divide, HiloDivide, Fcc, PoolLoad,
 };
 
 DataForm data_form(Opcode opcode) {
@@ -22950,7 +22955,34 @@ public:
             return true;
         }
         if (value.kind != machine::InstructionKind::Target) return false;
-        if (op >= O::Add && op <= O::CmpUge) {
+        if (op == O::FloatCondition || op == O::UnorderedCondition || op == O::OrderedLessCondition) {
+            condition(op);
+        } else if (op == O::Fconstant) {
+            const auto& imm = std::get<machine::ImmediateOperand>(value.operands.front());
+            if (imm.value || imm.high)
+                diagnostics_.error(value.location, "MIPS constant needs selected materialization words");
+            else zero_float(def());
+        } else if (op == O::Mtc1High) {
+            const auto dst = def();
+            const bool high = feature(Feature::Mips32r2);
+            auto& w = word(high ? O::DataMthc1 : O::DataMtc1,
+                           {use(), high ? dst : reg(dst.id + 1)});
+            w.uses.push_back(use(1));
+        } else if (bank_transfer(op)) {
+            if (op == O::Mtc1 || op == O::Dmtc1)
+                word(op == O::Dmtc1 ? O::DataDmtc1 : O::DataMtc1, {use(), def()});
+            else word(op == O::Dmfc1 ? O::DataDmfc1 : O::DataMfc1, {def(), use()});
+        } else if (op >= O::FloadPoolLo && op <= O::FloadPool) {
+            const auto reloc = op == O::FloadPoolGp ? MipsRelocation::GpRel :
+                op == O::FloadPoolGot ? MipsRelocation::GotOfst :
+                op == O::FloadPoolLo ? MipsRelocation::Lo : MipsRelocation::Unspecified;
+            const auto offset = value.operands.size() == 2 ?
+                std::get<machine::ImmediateOperand>(value.operands.back()).value : 0;
+            word(wide(def()) ? O::DataPoolLdc1 : O::DataPoolLwc1,
+                 {def(), use(), machine::Operand{machine::LiteralPoolOperand{
+                     std::get<machine::ImmediateOperand>(value.operands.front()), relocation_id(reloc),
+                     static_cast<std::int64_t>(offset), true}}});
+        } else if (op >= O::Add && op <= O::CmpUge) {
             binary(op);
         } else if (split_hilo_start(op)) {
             hilo(op, use(), use(1));
@@ -23020,7 +23052,7 @@ private:
         w.location = value_->location;
         w.inline_site = value_->inline_site;
         const auto form = data_form(op);
-        w.may_load = form == DataForm::Load;
+        w.may_load = form == DataForm::Load || form == DataForm::PoolLoad;
         w.may_store = form == DataForm::Store;
         for (const auto& field : fields) {
             const auto index = w.operands.size();
@@ -23210,6 +23242,40 @@ private:
                 default: break;
                 }
             });
+    }
+
+
+    void zero_float(R dst) {
+        if (!wide(dst) || feature(Feature::Mips3)) {
+            word(wide(dst) ? O::DataDmtc1 : O::DataMtc1, {zero(), dst});
+            return;
+        }
+        const auto low = reg(dst.id);
+        word(O::DataMtc1, {zero(), low});
+        if (fpr_words_through_memory(subtarget_)) word(O::DataCvtDW, {dst, low});
+        else if (feature(Feature::Mips32r2)) word(O::DataMthc1, {zero(), dst}).uses.push_back(low);
+        else word(O::DataMtc1, {zero(), reg(dst.id + 1)});
+    }
+
+    void condition(O op) {
+        auto left = use();
+        const auto pred = decode_opcode(value_->condition_predicate);
+        const bool d = wide(left), r6 = release6(subtarget_);
+        auto right = reg(fpr_physical_base + 2, left.mode);
+        if (op == O::FloatCondition && pred == O::Fiszero) zero_float(right);
+        else right = use(1);
+        if (pred == O::FcmpGt || pred == O::FcmpGe) std::swap(left, right);
+        O selected;
+        if (op == O::UnorderedCondition)
+            selected = r6 ? (d ? O::DataCmpUnD : O::DataCmpUnS) : (d ? O::DataCUnD : O::DataCUnS);
+        else if (op == O::OrderedLessCondition)
+            selected = r6 ? (d ? O::DataCmpLtD : O::DataCmpLtS) : (d ? O::DataCOltD : O::DataCOltS);
+        else if (pred == O::FcmpGt || pred == O::FcmpLt)
+            selected = r6 ? (d ? O::DataCmpSltD : O::DataCmpSltS) : (d ? O::DataCLtD : O::DataCLtS);
+        else if (pred == O::FcmpGe || pred == O::FcmpLe)
+            selected = r6 ? (d ? O::DataCmpSleD : O::DataCmpSleS) : (d ? O::DataCLeD : O::DataCLeS);
+        else selected = r6 ? (d ? O::DataCmpEqD : O::DataCmpEqS) : (d ? O::DataCEqD : O::DataCEqS);
+        word(selected, {def(), left, right}).may_trap = value_->may_trap;
     }
 
     void cast(O op) {
@@ -25145,7 +25211,7 @@ private:
 
     void select_gp_entry(machine::Function& function) {
         if (!gp_setup_ || !function.frame.program) return;
-        using enum ControlRelocation;
+        using enum MipsRelocation;
         using enum Opcode;
         const auto gp = control_register("gp");
         const auto t9 = control_register("t9");
@@ -25942,14 +26008,14 @@ private:
             } else if (const auto* address = std::get_if<machine::FrameAddressOperand>(&operand)) {
                 operands += memory(address->offset, gpr_name({address->base.id}));
             } else if (const auto* symbol = std::get_if<machine::SymbolOperand>(&operand)) {
-                using enum ControlRelocation;
+                using enum MipsRelocation;
                 const auto name = symbol_expression(*symbol);
-                switch (static_cast<ControlRelocation>(symbol->relocation.value)) {
+                switch (static_cast<MipsRelocation>(symbol->relocation.value)) {
                 case GpRelNegHi: operands += "%hi(%neg(%gp_rel(" + name + ")))"; break;
                 case GpRelNegLo: operands += "%lo(%neg(%gp_rel(" + name + ")))"; break;
                 case Jump26: case Unspecified: operands += name; break;
                 default:
-                    operands += "%" + std::string(control_relocation_name(symbol->relocation)) +
+                    operands += "%" + std::string(mips_relocation_name(symbol->relocation)) +
                                 "(" + name + ")";
                     break;
                 }
@@ -26251,30 +26317,6 @@ private:
         return std::pair{indices[found->first], found->second};
     }
 
-    // C.cond.fmt with the condition `condition` (C.cond.fmt's name, as
-    // "olt") and `suffix` (".s" or ".d"). Release 6 has CMP.cond.fmt, which
-    // writes the result to release6_condition_fpr: its condition with the
-    // same predicate and exceptions keeps a quiet condition's name and
-    // gives a signaling one an S.
-    void floating_compare(std::string_view condition, std::string_view suffix,
-                          std::string_view operands,
-                          std::string_view result = {}) {
-        if (!release6(subtarget_)) {
-            instruction("c." + std::string(condition) + std::string(suffix), operands);
-            return;
-        }
-        static constexpr std::array<std::pair<std::string_view, std::string_view>, 16>
-            conditions{{{"f", "af"}, {"un", "un"}, {"eq", "eq"}, {"ueq", "ueq"},
-                        {"olt", "lt"}, {"ult", "ult"}, {"ole", "le"}, {"ule", "ule"},
-                        {"sf", "saf"}, {"ngle", "sun"}, {"seq", "seq"}, {"ngl", "sueq"},
-                        {"lt", "slt"}, {"nge", "sult"}, {"le", "sle"}, {"ngt", "sule"}}};
-        const auto found = std::find_if(conditions.begin(), conditions.end(),
-                                        [&](const auto& entry) { return entry.first == condition; });
-        instruction("cmp." + std::string(found->second) + std::string(suffix),
-                    reg_name(result.empty() ? release6_condition_fpr(subtarget_) : result) + "," +
-                        std::string(operands));
-    }
-
     // BC1T or BC1F on the condition of floating_compare: BC1NEZ or BC1EQZ
     // on release6_condition_fpr on Release 6, which has no branch-likely
     // forms.
@@ -26298,18 +26340,6 @@ private:
         emit_target(function, *plan.branch->delay_slot);
         if (plan.after) emit_target(function, *plan.after);
         emit_local_word(function, plan.label);
-    }
-
-    // +0.0 in the f64 register pair of `fpr`, without 64-bit GPRs.
-    void zero_fpr_pair(std::string_view fpr) {
-        instruction("mtc1", "$zero," + reg_name(fpr));
-        if (fpr_words_through_memory(subtarget_)) {
-            instruction("cvt.d.w", reg_name(fpr) + "," + reg_name(fpr));
-        } else if (subtarget_.has_feature(Feature::Mips32r2)) {
-            instruction("mthc1", "$zero," + reg_name(fpr));
-        } else {
-            instruction("mtc1", "$zero," + reg_name(pair_partner(fpr)));
-        }
     }
 
     // Loads a `bits`-wide constant as a 64-bit register holds it: a word
@@ -26887,7 +26917,7 @@ private:
     void select_calls(machine::Function& function) {
         using namespace machine;
         using enum Opcode;
-        using enum ControlRelocation;
+        using enum MipsRelocation;
         analyze_gp(function);
         select_gp_entry(function);
         const auto at = control_register("at"), t9 = control_register("t9");
@@ -30134,9 +30164,19 @@ bool AssemblyEmitter::print_data_words(const machine::Function& function, const 
         const auto form = data_form(op);
         const bool raw = form == DataForm::EncodedResult || form == DataForm::EncodedInPlace;
         const auto mnemonic = opcode_name(op).substr(std::string_view("mips.insn.").size());
+        if (form == DataForm::PoolLoad) {
+            const auto& pool = std::get<machine::LiteralPoolOperand>(word.operands[2]);
+            const auto& literal = float_literal(function, pool.value);
+            const auto field = !pool.relocation.value ? std::to_string(pool.addend) :
+                "%" + std::string(mips_relocation_name(pool.relocation)) + "(" + literal.label +
+                (pool.addend ? "+" + std::to_string(pool.addend) : "") + ")";
+            instruction(mnemonic, reg_name(fpr_name({word.defs.front().id})) + "," + field +
+                        "(" + reg_name(gpr_name({word.uses.front().id})) + ")");
+            continue;
+        }
         std::string text;
         std::vector<std::int64_t> fields;
-        for (const auto& operand : word.operands) {
+        for (const auto& operand : std::span(word.operands).subspan(form == DataForm::Fcc ? 1 : 0)) {
             if (!text.empty()) text += ',';
             if (const auto* r = std::get_if<machine::RegisterOperand>(&operand)) {
                 const auto id = r->value.id;
@@ -30386,29 +30426,6 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
         }
         return;
     }
-    if (opcode == Opcode::Mtc1High) {
-        auto dst = physical_storage(value.defs.front());
-        const auto src = physical_storage(value.uses.front());
-        const bool high = subtarget_.has_feature(Feature::Mips32r2);
-        if (!high) ++dst.value;
-        instruction(high ? "mthc1" : "mtc1", reg_name(gpr_name(src)) + "," + reg_name(fpr_name(dst)));
-        return;
-    }
-    if (opcode >= Opcode::FloadPoolLo && opcode <= Opcode::FloadPool) {
-        const auto& imm = std::get<machine::ImmediateOperand>(value.operands.front());
-        const auto& literal = float_literal(function, imm);
-        const std::string_view relocation = opcode == Opcode::FloadPoolGp ? "%gp_rel" :
-            opcode == Opcode::FloadPoolGot ? "%got_ofst" : "%lo";
-        const auto offset = value.operands.size() == 2 ?
-            std::get<machine::ImmediateOperand>(value.operands.back()).value : 0;
-        const auto label = literal.label + (offset ? "+" + std::to_string(offset) : "");
-        const auto field = opcode == Opcode::FloadPool ? std::to_string(offset) :
-            std::string(relocation) + "(" + label + ")";
-        instruction(value.defs.front().mode.bits == 32 ? "lwc1" : "ldc1",
-                    reg_name(fpr_name(physical_storage(value.defs.front()))) + "," + field +
-                    "(" + reg_name(gpr_name(physical_storage(value.uses.front()))) + ")");
-        return;
-    }
     if (print_data_words(function, value)) return;
     if (materialization) {
         emit_target(function, materialization->compare);
@@ -30456,36 +30473,6 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
                     reg_name(gpr_operand(function, value.uses.front())) + ")");
         return;
     }
-    if (opcode == Opcode::UnorderedCondition || opcode == Opcode::OrderedLessCondition) {
-        const auto left = value.uses.front(), right = value.uses.back();
-        floating_compare(opcode == Opcode::UnorderedCondition ? "un" : "olt",
-                         left.mode.bits == 32 ? ".s" : ".d",
-                         reg_name(fpr_operand(function, left)) + "," + reg_name(fpr_operand(function, right)),
-                         fpr_name({value.defs.front().id}));
-        return;
-    }
-    if (opcode == Opcode::FloatCondition) {
-        const auto predicate = decode_opcode(value.condition_predicate);
-        const auto bits = value.uses.front().mode.bits;
-        auto left = fpr_operand(function, value.uses.front());
-        std::string_view right = "f2";
-        if (predicate == Opcode::Fiszero) {
-            if (bits <= 32 || subtarget_.has_feature(Feature::Mips3))
-                move_gpr_to_fpr("zero", right, bits);
-            else
-                zero_fpr_pair(right);
-        } else {
-            right = fpr_operand(function, value.uses[1]);
-        }
-        if (predicate == Opcode::FcmpGt || predicate == Opcode::FcmpGe)
-            std::swap(left, right);
-        const auto comparison = predicate == Opcode::FcmpLt || predicate == Opcode::FcmpGt
-            ? "lt" : predicate == Opcode::FcmpLe || predicate == Opcode::FcmpGe ? "le" : "eq";
-        floating_compare(comparison, bits <= 32 ? ".s" : ".d",
-                         reg_name(left) + "," + reg_name(right),
-                         fpr_name({value.defs.front().id}));
-        return;
-    }
     if (opcode == Opcode::MoveGpr || opcode == Opcode::MovS || opcode == Opcode::MovD) {
         const auto dst = physical_storage(value.defs.front());
         const auto src = physical_storage(value.uses.front());
@@ -30493,15 +30480,6 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
         instruction(integer ? "move" : opcode == Opcode::MovS ? "mov.s" : "mov.d",
                     reg_name(integer ? gpr_name(dst) : fpr_name(dst)) + "," +
                     reg_name(integer ? gpr_name(src) : fpr_name(src)));
-        return;
-    }
-    if (bank_transfer(opcode)) {
-        const bool to_fpr = opcode == Opcode::Mtc1 || opcode == Opcode::Dmtc1;
-        const auto dst = physical_storage(value.defs.front());
-        const auto src = physical_storage(value.uses.front());
-        const unsigned bits = opcode == Opcode::Dmtc1 || opcode == Opcode::Dmfc1 ? 64 : 32;
-        if (to_fpr) move_gpr_to_fpr(gpr_name(src), fpr_name(dst), bits);
-        else move_fpr_to_gpr(fpr_name(src), gpr_name(dst), bits);
         return;
     }
     if (opcode >= Opcode::Lui && opcode <= Opcode::Sltiu) {
@@ -30629,8 +30607,7 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
         diagnostics_.error(value.location, "unselected MIPS parameter reached assembly emission");
         return;
     }
-    if (opcode == Opcode::Constant || opcode == Opcode::Fconstant ||
-        opcode == Opcode::Patch) {
+    if (opcode == Opcode::Constant || opcode == Opcode::Patch) {
         if (value.defs.empty() || value.operands.empty()) return;
         const auto target = value.defs.front();
         const auto& immediate =
@@ -30661,14 +30638,7 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
 
             return;
         }
-        if (opcode == Opcode::Fconstant && immediate.value == 0 &&
-            immediate.high == 0) {
-            const auto destination = fpr_operand(function, target);
-            if (doubleword_transfer(target)) zero_fpr_pair(destination);
-            else move_gpr_to_fpr("zero", destination, target.mode.bits);
-            return;
-        }
-        if (opcode == Opcode::Fconstant || doubleword_transfer(target)) {
+        if (doubleword_transfer(target)) {
             diagnostics_.error(value.location, "MIPS constant needs selected materialization words");
             return;
         } else {
@@ -31006,7 +30976,7 @@ machine::Instruction AssemblyEmitter::select_layout_jump(
     const auto cross_part = function.blocks[from.value].cold != function.blocks[destination.value].cold;
     machine::SymbolOperand label;
     label.name = resume ? resume_label(function, *resume) : block_label(function, to);
-    if (cross_part) label = relocated(std::move(label), ControlRelocation::Jump26);
+    if (cross_part) label = relocated(std::move(label), MipsRelocation::Jump26);
     return control_word(cross_part ? Opcode::LateJ : Opcode::LateB, {}, {}, std::move(label));
 }
 
@@ -33628,7 +33598,7 @@ native::MachineNames machine_names() {
                 if (id.value == 66) return std::string("lo");
                 const auto gpr = gpr_name(id);
                 return id == fcc0 ? std::string{"fcc0"} : std::string(gpr.empty() ? fpr_name(id) : gpr);
-            }, control_relocation_name};
+            }, mips_relocation_name};
 }
 
 } // namespace cross::mips

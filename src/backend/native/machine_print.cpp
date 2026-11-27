@@ -207,6 +207,11 @@ private:
         if (bits != 0) out_ << ':' << (value.is_signed ? 's' : 'u') << bits;
     }
 
+    void relocation(machine::TargetRelocationId id) {
+        if (id.value && names_.relocation)
+            out_ << " reloc(" << names_.relocation(id) << ')';
+    }
+
     void operand(const machine::Operand& value) {
         if (const auto* item = std::get_if<machine::RegisterOperand>(&value)) {
             reg(item->value);
@@ -217,8 +222,13 @@ private:
                        std::get_if<machine::SymbolOperand>(&value)) {
             out_ << '@' << symbol->name;
             offset(symbol->addend);
-            if (symbol->relocation.value != 0 && names_.relocation)
-                out_ << " reloc(" << names_.relocation(symbol->relocation) << ')';
+            relocation(symbol->relocation);
+        } else if (const auto* pool = std::get_if<machine::LiteralPoolOperand>(&value)) {
+            out_ << (pool->floating ? "float-pool(" : "integer-pool(");
+            immediate(pool->value);
+            out_ << ')';
+            offset(pool->addend);
+            relocation(pool->relocation);
         } else if (const auto* target =
                        std::get_if<machine::BlockOperand>(&value)) {
             out_ << block_name(target->target);
