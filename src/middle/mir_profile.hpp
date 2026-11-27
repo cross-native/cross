@@ -5,6 +5,7 @@
 // Discriminators for line tables and sample profiles, and the block counts
 // that a sample profile (-fprofile-sample-use) gives a function.
 
+#include "common/sample_profile.hpp"
 #include "middle/mir.hpp"
 
 #include <cstdint>
@@ -30,7 +31,7 @@ void assign_discriminators(ManagedModule& module);
 // count, and a line without a count of its own on which the profiled
 // program inlined calls counts their entries. Empty without a profile or a
 // record of the function.
-[[nodiscard]] std::vector<std::uint64_t> sample_block_counts(
+[[nodiscard]] std::vector<sample::BlockCount> sample_block_counts(
     const ManagedModule& module, const ManagedFunction& function,
     const hir::Module& hir_module);
 

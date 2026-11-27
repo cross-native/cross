@@ -97,6 +97,23 @@ foreach(config "vr4300|-mprofile=vr4300-o32" "x86_64|-target;x86_64-unknown-linu
             message(FATAL_ERROR "${target} ${name}: a function has a cold part\n${assembly}")
         endif()
     endforeach()
+    # cold_likely has one inferred execution on the cold arm. An actual
+    # observation of one execution is evidence and keeps that arm hot.
+    set(observed "${out}.observed.prof")
+    file(WRITE "${observed}"
+        "cold_likely:4000000:2000000\n 0: 2000000\n 2: 2000000\n 3: 1999999\n 5: 1\n 6: 1\n")
+    compile(observed -S -O2 "-fprofile-sample-use=${observed}" -o "${out}.observed.s")
+    file(READ "${out}.observed.s" assembly)
+    if(assembly MATCHES "\ncold_likely\\.cold:")
+        message(FATAL_ERROR "${target}: cold_likely moved a directly sampled arm")
+    endif()
+    set(sparse "${out}.sparse.prof")
+    file(WRITE "${sparse}" "cold_likely:4000:2000\n 0: 2000\n 2: 2000\n 3: 1999\n")
+    compile(sparse -S -O2 "-fprofile-sample-use=${sparse}" -o "${out}.sparse.s")
+    file(READ "${out}.sparse.s" assembly)
+    if(assembly MATCHES "\ncold_likely\\.cold:")
+        message(FATAL_ERROR "${target}: cold_likely moved an arm with a measurable residual")
+    endif()
     compile(none-off -S -O2 -fno-reorder-blocks-and-partition -o "${out}.none-off.s")
     file(READ "${out}.none.s" with)
     file(READ "${out}.none-off.s" without)

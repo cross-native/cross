@@ -851,7 +851,7 @@ std::optional<std::vector<std::uint64_t>> profile_frequencies(
     bool any = false;
     for (std::uint32_t block = 0; block < count; ++block) {
         if (function.blocks[block].id.value != block) return std::nullopt;
-        known[block] = function.blocks[block].count;
+        known[block] = function.blocks[block].sampled_executions();
         any = any || known[block].has_value();
     }
     if (!any) return std::nullopt;

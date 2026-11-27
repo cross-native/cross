@@ -530,7 +530,7 @@ private:
             out_ << " succs";
             for (const auto id : value.successors) out_ << ' ' << block_name(id);
         }
-        if (value.count) out_ << " count " << *value.count;
+        if (value.count) out_ << " count " << value.count->executions;
         if (value.cold) out_ << " cold";
         if (!value.reachable) out_ << " unreachable";
         out_ << '\n';

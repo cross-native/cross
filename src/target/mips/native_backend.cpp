@@ -997,7 +997,7 @@ EdgeCounts profiled_edges(const machine::Function& function) {
             return block.count.has_value();
         })) return edges;
     std::vector<std::optional<std::uint64_t>> counts;
-    for (const auto& block : function.blocks) counts.push_back(block.count);
+    for (const auto& block : function.blocks) counts.push_back(block.sampled_executions());
     infer_block_counts(function.blocks.size(), [&](auto id) -> const auto& {
         return function.blocks[id].successors;
     }, counts, &edges);
@@ -8698,7 +8698,7 @@ private:
                 std::swap(pred.successors[0], pred.successors[1]);
                 arm.count.reset();
                 if (pred.id.value < counts.size())
-                    for (const auto& [id, n] : counts[pred.id.value]) if (id == b) arm.count = n;
+                    for (const auto& [id, n] : counts[pred.id.value]) if (id == b) arm.count = sample::BlockCount{n};
                 std::swap(direct.inputs, bypass->inputs);
                 std::swap(direct.code, bypass->code);
             }
@@ -8719,7 +8719,7 @@ private:
                     split.cold = pred.cold || function.blocks[b].cold;
                     split.reachable = true;
                     if (pred.id.value < counts.size())
-                        for (const auto& [id, hits] : counts[pred.id.value]) if (id == b) split.count = hits;
+                        for (const auto& [id, hits] : counts[pred.id.value]) if (id == b) split.count = sample::BlockCount{hits};
                     machine::Instruction jump;
                     jump.kind = K::Branch;
                     jump.location = branch.location;
@@ -8734,7 +8734,7 @@ private:
                     const auto weight = [&](machine::BlockId a, machine::BlockId dest) {
                         const auto& block = function.blocks[a.value];
                         if (std::ranges::find(block.successors, dest) == block.successors.end()) return 0.;
-                        const auto hits = block.count.value_or(a.value < size ? frequencies[a.value] : 1);
+                        const auto hits = block.sampled_executions().value_or(a.value < size ? frequencies[a.value] : 1);
                         return static_cast<double>(hits) * edge_probability(counts, block, dest);
                     };
                     const auto hits = weight(pred.id, target_id);
@@ -32769,7 +32769,7 @@ std::vector<CallLiveness> call_liveness(const mir::ManagedModule& managed,
         if (number[block] < 0) connect(block);
     }
 
-    const auto counts = size_goal ? std::vector<std::uint64_t>{}
+    const auto counts = size_goal ? std::vector<sample::BlockCount>{}
                                   : mir::sample_block_counts(managed, function, module);
     std::vector<CallLiveness> result;
     for (std::size_t index = 0; index < blocks; ++index) {
@@ -32782,7 +32782,7 @@ std::vector<CallLiveness> call_liveness(const mir::ManagedModule& managed,
             if (value.kind == mir::ValueKind::Call) {
                 unsigned count = 0;
                 for (const auto word : live) count += static_cast<unsigned>(std::popcount(word));
-                const std::uint64_t frequency = index < counts.size() ? counts[index]
+                const std::uint64_t frequency = index < counts.size() ? counts[index].executions
                     : size_goal || !looped[index] ? 1U : 8U;
                 result.push_back({*id, value.callee, count, frequency});
             }

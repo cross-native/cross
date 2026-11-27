@@ -32,8 +32,8 @@ struct PartitionPolicy {
                                  const hir::Function& entity);
 
 // -freorder-blocks-and-partition: the blocks other than the entry that the
-// function's profile counts (Block::count, completed by infer_block_counts)
-// show never ran form its cold part, laid out after every hot block, except
+// profile counts put at zero, including tiny inferred remainders with
+// enough traffic on both sides, form the cold part after every hot block, except
 // a region of them, connected by edges, that holds no more instructions
 // than the jumps that would reach it. Each part holds a second half of a
 // paired relocation for each of its first halves: where the hot part lacks

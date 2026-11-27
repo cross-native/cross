@@ -61,6 +61,12 @@ struct Record {
     [[nodiscard]] std::uint64_t calls_on(std::uint32_t offset, std::string_view callee) const;
 };
 
+struct BlockCount {
+    std::uint64_t executions{};
+    // A local sample supplies the count. Otherwise flow supplies it.
+    bool observed{};
+};
+
 struct Profile {
     std::map<std::string, Record, std::less<>> functions;
 

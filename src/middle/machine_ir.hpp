@@ -7,6 +7,7 @@
 // CFG, virtual-register, and frame invariants declared here.
 
 #include "common/diagnostic.hpp"
+#include "common/sample_profile.hpp"
 #include "middle/hir.hpp"
 #include "middle/mir.hpp"
 #include "middle/mir_analysis.hpp"
@@ -530,7 +531,11 @@ struct Block {
     // With -g, the MIR blocks whose selected code the block holds.
     std::vector<mir::BlockId> origins;
     // How often the block ran, from a sample profile (-fprofile-sample-use).
-    std::optional<std::uint64_t> count;
+    std::optional<sample::BlockCount> count;
+    [[nodiscard]] std::optional<std::uint64_t> sampled_executions() const {
+        if (!count) return std::nullopt;
+        return count->executions;
+    }
     // In the function's cold part (-freorder-blocks-and-partition), which
     // the target emits in a section of its own after the hot part: the
     // layout lists every cold block after every hot one.

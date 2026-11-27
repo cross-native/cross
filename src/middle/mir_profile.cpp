@@ -180,7 +180,7 @@ std::optional<std::uint64_t> sampled_call_count(const ManagedModule& module,
         code->record->calls_on(at->offset, hir_module.function(*call.callee).link_symbol));
 }
 
-std::vector<std::uint64_t> sample_block_counts(const ManagedModule& module,
+std::vector<sample::BlockCount> sample_block_counts(const ManagedModule& module,
                                                const ManagedFunction& function,
                                                const hir::Module& hir_module) {
     if (!module.sample_profile) return {};
@@ -210,12 +210,18 @@ std::vector<std::uint64_t> sample_block_counts(const ManagedModule& module,
         observe(value.terminator.location, value.terminator.inline_site);
     }
     reconcile_diamond_counts(function, known);
-    return infer_block_counts(
+    const auto counts = infer_block_counts(
         count,
         [&](std::uint32_t block) -> const std::vector<BlockId>& {
             return function.blocks[block].terminator.successors;
         },
         known);
+    std::vector<sample::BlockCount> result;
+    result.reserve(count);
+    for (std::size_t block = 0; block < count; ++block) {
+        result.push_back({counts[block], known[block].has_value()});
+    }
+    return result;
 }
 
 std::vector<std::uint64_t> block_frequencies(const ManagedModule& module,
@@ -223,7 +229,12 @@ std::vector<std::uint64_t> block_frequencies(const ManagedModule& module,
                                              const hir::Module& hir_module,
                                              std::uint64_t entry, unsigned iterations) {
     auto counts = sample_block_counts(module, function, hir_module);
-    if (!counts.empty() && counts[function.entry.value] != 0) return counts;
+    if (!counts.empty() && counts[function.entry.value].executions != 0) {
+        std::vector<std::uint64_t> result;
+        result.reserve(counts.size());
+        for (const auto count : counts) result.push_back(count.executions);
+        return result;
+    }
     const auto count = function.blocks.size();
     std::vector<bool> traps(count), calls(count);
     for (std::size_t index = 0; index < count; ++index) {

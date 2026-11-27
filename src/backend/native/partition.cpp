@@ -30,7 +30,7 @@ bool partition_cold_blocks(machine::Function& function, const PartitionPolicy& p
     bool profiled = false;
     for (std::uint32_t block = 0; block < count; ++block) {
         if (function.blocks[block].id.value != block) return false;
-        known[block] = function.blocks[block].count;
+        known[block] = function.blocks[block].sampled_executions();
         profiled = profiled || known[block].has_value();
     }
     if (!profiled || function.entry.value >= count) return false;
@@ -40,9 +40,25 @@ bool partition_cold_blocks(machine::Function& function, const PartitionPolicy& p
             return function.blocks[block].successors;
         },
         known);
+    // Flow subtraction can leave a small positive remainder on a block
+    // with no samples of its own. Require enough traffic at the entrance
+    // and on both sides of the block to treat that remainder as zero.
+    constexpr std::uint64_t precision_denominator = 100000;
+    const auto entry_precision = counts[function.entry.value] / precision_denominator;
+    const auto is_cold = [&](std::uint32_t id) {
+        const auto executions = counts[id];
+        if (executions == 0) return true;
+        const auto& block = function.blocks[id];
+        if (executions > entry_precision || (block.count && block.count->observed)) return false;
+        const auto supports_zero = [&](machine::BlockId neighbor) {
+            return counts[neighbor.value] / precision_denominator >= executions;
+        };
+        return std::ranges::any_of(block.predecessors, supports_zero) &&
+               std::ranges::any_of(block.successors, supports_zero);
+    };
     std::vector<bool> cold(count);
     for (std::uint32_t block = 0; block < count; ++block) {
-        cold[block] = counts[block] == 0 && block != function.entry.value &&
+        cold[block] = block != function.entry.value && is_cold(block) &&
             !(policy.stays && policy.stays({block}));
     }
     // Cold blocks connected by edges form regions. One that holds no more
@@ -144,7 +160,7 @@ bool partition_cold_blocks(machine::Function& function, const PartitionPolicy& p
         block.location = terminator.location;
         block.predecessors = {from};
         block.successors = {to};
-        block.count = 0;
+        block.count = sample::BlockCount{};
         block.cold = part;
         block.reachable = true;
         machine::Instruction jump;
