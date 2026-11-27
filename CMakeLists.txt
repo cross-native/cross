@@ -9951,6 +9951,27 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.mips;backend.native;feature.register_allocation;isa.${scratch_spill_cpu};profile.${scratch_spill_abi};endian.big;endian.little;opt.O2"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endforeach()
+    foreach(remat_profile vr4300-o32 n64)
+        foreach(remat_endian big little)
+            if(remat_endian STREQUAL big)
+                set(endian b)
+            else()
+                set(endian l)
+            endif()
+            set(name cross_mips_rematerialized_constant_${remat_profile}_${remat_endian})
+            add_test(NAME ${name}
+                COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/rematerialized_constant.x
+                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${name}
+                    -DMIPS_CPUS=vr4300 -DMIPS_ENDIANS=${endian} -DMIPS_SINGLE_CASE=ON
+                    -DEXPECTED=P "-DCC_FLAGS=-O2;-fno-eval-calls;-mprofile=${remat_profile}"
+                    -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+            set_tests_properties(${name} PROPERTIES
+                LABELS "check.runtime;arch.mips;backend.native;feature.register_allocation;isa.vr4300;profile.o32;endian.${remat_endian};opt.O2"
+                SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        endforeach()
+    endforeach()
     add_test(NAME cross_mips_scratch_spill_results_codegen
         COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
             -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/scratch_spill_results.x

@@ -8922,9 +8922,14 @@ private:
             if (const auto found = recipes.find(old.id); found != recipes.end()) {
                 auto recipe = found->second;
                 recipe.defs = {reg};
-                // A word-sized immediate writes only its named destination.
-                if (recipe.opcode == Opcode::Constant && reg.mode.bits <= 32)
-                    recipe.clobbers.clear();
+                // Constants formed directly in the destination need no
+                // scratch. A literal-pool load may form its address in t0.
+                if (recipe.opcode == Opcode::Constant) {
+                    const auto& immediate =
+                        std::get<machine::ImmediateOperand>(recipe.operands.front());
+                    if (!prefer_integer_literal(options_, hir_.address_bits, immediate))
+                        recipe.clobbers.clear();
+                }
                 recipe.location = near.location;
                 recipe.inline_site = near.inline_site;
                 recipe.debug_state = near.debug_state;
