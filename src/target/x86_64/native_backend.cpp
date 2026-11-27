@@ -192,7 +192,6 @@ enum class LoweringPass : std::uint16_t {
     EliminateIdentityCopies,
     FoldPhiFlagBranches,
     PreserveBoundaryContract,
-    CreateWidePhiTemporary,
     MaterializeCallSaves,
     MaterializeScalarSpills,
     MaterializeSimdOperands,
@@ -1740,46 +1739,6 @@ public:
         }
         store_integer(target, work);
         code_.back().defs.push_back(target);
-    }
-
-    bool wide_phi_copy(Diagnostics& diagnostics) {
-        const auto op = value_.opcode;
-        if (op != Op::PhiWideMove && op != Op::PhiWideSave && op != Op::PhiWideRestore)
-            return false;
-        const auto source = std::get<machine::RegisterOperand>(value_.operands[0]).value;
-        const auto target = std::get<machine::RegisterOperand>(value_.operands[1]).value;
-        const auto bits = target.mode.bits;
-        auto from = slot(source, 8);
-        auto to = slot(target, 8);
-        if (op != Op::PhiWideMove) {
-            const auto temporary = std::ranges::find(function_.stack_slots, "$edge.parallel", &machine::StackSlot::name);
-            if (temporary == function_.stack_slots.end()) {
-                diagnostics.error(value_.location, "wide machine phi cycle has no parallel copy temporary");
-                return true;
-            }
-            const machine::StackSlotOperand scratch{temporary->id, 0, machine::i8};
-            if (op == Op::PhiWideSave) {
-                from = to;
-                to = scratch;
-            } else {
-                from = scratch;
-            }
-        }
-        if (bits == 128 && function_.virtual_register_classes[target.id] == machine::VirtualRegisterClass::Floating) {
-            const auto temp = xmm(0);
-            form(Op::ScalarMovdqu, {offset_address(from, 0, 128)}, r(temp));
-            form(Op::ScalarMovdqu, {r(temp)}, offset_address(to, 0, 128));
-        } else if (bits == 128) {
-            const auto rax = gpr("rax", 64);
-            const auto rdx = gpr("rdx", 64);
-            form(Op::SimdMovq, {offset_address(from, 0, 64)}, r(rax));
-            form(Op::SimdMovq, {offset_address(from, 8, 64)}, r(rdx));
-            form(Op::SimdMovq, {r(rax)}, offset_address(to, 0, 64));
-            form(Op::SimdMovq, {r(rdx)}, offset_address(to, 8, 64));
-        } else {
-            copy_storage(from, to, representation_bytes(target.mode));
-        }
-        return true;
     }
 
     void fused_address_add(const machine::Instruction& final) {
@@ -20945,6 +20904,7 @@ private:
                 });
         }
         select_sibling_calls(dynamic_stack);
+        prepare_edge_programs();
         std::size_t largest_outgoing = 0;
         std::size_t largest_outgoing_alignment = 16;
         bool has_call = false;
@@ -21087,96 +21047,7 @@ private:
         current_.frame.finalized = true;
     }
 
-    void create_wide_phi_temporary_if_needed() {
-        const CopyLocations location_key(current_);
-        struct Copy {
-            machine::Register source;
-            machine::Register target;
-            bool wide{};
-            bool source_temporary{};
-        };
-        unsigned largest{};
-        for (const auto& block : current_.blocks) {
-            for (const auto predecessor : block.predecessors) {
-                std::vector<Copy> copies;
-                for (const auto& instruction : block.instructions) {
-                    if ((instruction.opcode != Opcode::Phi &&
-                         instruction.opcode != Opcode::Fphi &&
-                         instruction.opcode != Opcode::Vphi) ||
-                        instruction.defs.empty()) {
-                        continue;
-                    }
-                    for (std::size_t index = 0;
-                         index + 1 < instruction.operands.size(); index += 2) {
-                        const auto* incoming =
-                            std::get_if<machine::BlockOperand>(
-                                &instruction.operands[index]);
-                        const auto* source =
-                            std::get_if<machine::RegisterOperand>(
-                                &instruction.operands[index + 1]);
-                        if (!incoming || !source ||
-                            incoming->target != predecessor) {
-                            continue;
-                        }
-                        const auto target = instruction.defs.front();
-                        if (location_key(source->value) !=
-                            location_key(target)) {
-                            copies.push_back({
-                                source->value, target,
-                                instruction.opcode == Opcode::Vphi ||
-                                    target.mode.bits > 64 || block_phi_mode(target.mode),
-                                false});
-                        }
-                        break;
-                    }
-                }
-                while (!copies.empty()) {
-                    const auto ready = std::find_if(
-                        copies.begin(), copies.end(), [&](const Copy& copy) {
-                            const auto target = location_key(copy.target);
-                            return std::none_of(
-                                copies.begin(), copies.end(),
-                                [&](const Copy& candidate) {
-                                    return location_key(
-                                               candidate.source,
-                                               candidate.source_temporary) ==
-                                        target;
-                                });
-                        });
-                    if (ready != copies.end()) {
-                        copies.erase(ready);
-                        continue;
-                    }
-
-                    // This mirrors the emitter's cycle breaker. Only a cycle
-                    // whose chosen preserved destination is wider than the
-                    // reserved scalar scratch needs a frame temporary.
-                    const auto preserved = location_key(copies.front().target);
-                    if (copies.front().wide) {
-                        largest = std::max(
-                            largest, mode_bytes(copies.front().target.mode));
-                    }
-                    for (auto& copy : copies) {
-                        if (location_key(copy.source,
-                                         copy.source_temporary) == preserved) {
-                            copy.source = copies.front().target;
-                            copy.source_temporary = true;
-                        }
-                    }
-                }
-            }
-        }
-        if (largest == 0) return;
-        machine::StackSlot temporary;
-        temporary.id = {static_cast<std::uint32_t>(
-            current_.stack_slots.size())};
-        temporary.kind = machine::StackSlotKind::Spill;
-        temporary.size = std::max(16U, largest);
-        temporary.alignment = 16;
-        temporary.location = current_.location;
-        temporary.name = "$edge.parallel";
-        current_.stack_slots.push_back(std::move(temporary));
-    }
+    void prepare_edge_programs();
 
     // Diagnoses the first value of an automatic interface that its ABI
     // model cannot place. Manual interfaces and private dynamic plans place
@@ -21467,9 +21338,6 @@ private:
         add(LoweringPass::PreserveBoundaryContract,
             Stage::RegisterAllocation, "preserve-boundary-contract",
             &MachineLowerer::preserve_boundary_contract);
-        add(LoweringPass::CreateWidePhiTemporary,
-            Stage::RegisterAllocation, "create-wide-phi-temporary",
-            &MachineLowerer::create_wide_phi_temporary_if_needed);
         add(LoweringPass::MaterializeScalarSpills, Stage::RegisterAllocation,
             "materialize-scalar-spills", &MachineLowerer::materialize_scalar_spills);
         add(LoweringPass::MaterializeCallSaves, Stage::RegisterAllocation,
@@ -22360,42 +22228,48 @@ public:
         }
     }
 
-    void prepare_phi_copies() {
+    void plan_edge_programs(machine::Function& function) {
+        index_storage(function);
+        copy_locations_.emplace(function);
+
+        std::optional<native::MachineLiveness> live;
+        for (auto& source : function.blocks) {
+            if (source.instructions.empty() || source.successors.empty()) continue;
+            const auto& branch = source.instructions.back();
+            // A speculative vector advance has a single-use backedge
+            // result, so it cannot share a copy with the exit.
+            if (branch.kind == machine::InstructionKind::ConditionalBranch) {
+                machine::EdgeProgram prefix;
+                const auto truth = source.successors[0];
+                const auto falsity = source.successors[1];
+                if (flags_condition(branch.condition_predicate).empty())
+                    hoist_shared_edge_copies(function, source.id, branch, truth, falsity,
+                                             prefix.instructions);
+                hoist_dead_edge_copies(function, source.id, branch, truth, falsity,
+                                       prefix.instructions);
+                if (!prefix.instructions.empty()) source.edge_programs.push_back(std::move(prefix));
+            }
+            std::vector<machine::BlockId> lowered;
+            for (const auto target : source.successors) {
+                if (std::ranges::find(lowered, target) != lowered.end()) continue;
+                lowered.push_back(target);
+                auto code = lower_edge_copies(function, source.id, target, branch, live);
+                if (code.empty()) continue;
+                // Source MIR keeps locals of addressable entries in their cells.
+                if (branch.kind == machine::InstructionKind::IndirectBranch &&
+                    !native::jump_table_index(branch)) {
+                    diagnostics_.error(branch.location, "computed goto edge requires phi copies");
+                }
+                source.edge_programs.push_back({target, std::move(code)});
+            }
+        }
+    }
+
+    void select_block_instructions() {
         for (auto& function : module_.functions) {
             index_storage(function);
-            copy_locations_.emplace(function);
-            hoisted_edge_copies_.clear();
             plan_fused_integer_address_adds(function);
             plan_speculative_vector_advances(function);
-            for (auto& source : function.blocks) {
-                if (source.instructions.empty() || source.successors.empty()) continue;
-                const auto& branch = source.instructions.back();
-                if (branch.kind == machine::InstructionKind::ConditionalBranch &&
-                    !speculative_vector_advances_.contains(&branch)) {
-                    machine::EdgeProgram prefix;
-                    const auto truth = source.successors[0];
-                    const auto falsity = source.successors[1];
-                    if (flags_condition(branch.condition_predicate).empty())
-                        hoist_shared_edge_copies(function, source.id, branch, truth, falsity,
-                                                 prefix.instructions);
-                    hoist_dead_edge_copies(function, source.id, branch, truth, falsity,
-                                           prefix.instructions);
-                    if (!prefix.instructions.empty()) source.edge_programs.push_back(std::move(prefix));
-                }
-                std::vector<machine::BlockId> lowered;
-                for (const auto target : source.successors) {
-                    if (std::ranges::find(lowered, target) != lowered.end()) continue;
-                    lowered.push_back(target);
-                    auto code = lower_edge_copies(function, source.id, target, branch);
-                    if (code.empty()) continue;
-                    // Source MIR keeps locals of addressable entries in their cells.
-                    if (branch.kind == machine::InstructionKind::IndirectBranch &&
-                        !native::jump_table_index(branch)) {
-                        diagnostics_.error(branch.location, "computed goto edge requires phi copies");
-                    }
-                    source.edge_programs.push_back({target, std::move(code)});
-                }
-            }
             prepare_predicates(function);
             select_integer_arithmetic(function);
             select_storage(function);
@@ -23170,11 +23044,20 @@ private:
         return !(result && *result && result->indirect);
     }
 
-    // Blocks needing the frame, including PHI copies of values that the
-    // emitter cycles through the frame's wide temporary.
+    // Edge scratch saves and cycle homes also need a framed predecessor.
     std::vector<bool> frame_uses(const machine::Function& function) const {
         auto result = machine::frame_blocks(function, phi_instruction);
         for (const auto& block : function.blocks) {
+            for (const auto& edge : block.edge_programs) {
+                for (const auto& move : edge.instructions) {
+                    if (move.may_load || move.may_store || std::ranges::any_of(move.defs, [&](auto reg) {
+                            return std::ranges::find(function.callee_saved_registers,
+                                machine::PhysicalRegisterId{reg.id}) != function.callee_saved_registers.end();
+                        })) {
+                        result[block.id.value] = true;
+                    }
+                }
+            }
             for (const auto& instruction : block.instructions) {
                 if (!phi_instruction(instruction) ||
                     (instruction.opcode != Opcode::Vphi &&
@@ -23518,14 +23401,7 @@ private:
                 }
             }
             block.instructions = std::move(code);
-            for (auto& edge : block.edge_programs) {
-                std::vector<machine::Instruction> selected;
-                selected.reserve(edge.instructions.size());
-                for (auto& op : edge.instructions)
-                    if (!SimdSelection(function, subtarget_, options_, homes, op, selected).wide_phi_copy(diagnostics_))
-                        selected.push_back(std::move(op));
-                edge.instructions = std::move(selected);
-            }
+
         }
     }
 
@@ -25053,8 +24929,7 @@ private:
                             })) {
                 continue;
             }
-            append_scalar_phi_copy(function, code, branch, source, target,
-                                   phi->opcode == Opcode::Fphi, false);
+            append_direct_phi_copy(function, code, branch, source, target, decode_opcode(phi->opcode));
             hoisted_edge_copies_.insert({predecessor.value, target.id});
             hoisted_edge_copies_.insert(
                 {predecessor.value, shared->second->defs.front().id});
@@ -25139,7 +25014,7 @@ private:
                     return false;
                 };
                 if (live(live, predecessor, other)) continue;
-                append_scalar_phi_copy(function, code, branch, source, target, false, false);
+                append_direct_phi_copy(function, code, branch, source, target, Opcode::Phi);
                 hoisted_edge_copies_.insert({predecessor.value, target.id});
             }
         };
@@ -25147,322 +25022,308 @@ private:
         try_edge(false_copies, truth);
     }
 
+    machine::Operand phi_operand(const machine::Function& function, machine::Register value) const {
+        if (const auto unit = register_unit(function, value)) {
+            return register_operand(machine::Register::physical_register(
+                {static_cast<std::uint32_t>(*unit)}, value.mode));
+        }
+        return stack_operand(function.stack_slots[spill_homes_[value.id]].id, value.mode);
+    }
+
+    machine::Operand phi_source(const machine::Function& function, machine::Register value,
+                                Opcode phi) const {
+        if (value.kind == machine::RegisterKind::Virtual && !register_unit(function, value)) {
+            if (const auto* literal = rematerialized_immediate(function, value);
+                literal && ((phi == Opcode::Fphi && value.mode.bits <= 64) ||
+                            (phi == Opcode::Vphi && is_rematerialized_zero_vector(function, value)))) {
+                return *literal;
+            }
+        }
+        return phi_operand(function, value);
+    }
+
+    void append_direct_phi_copy(const machine::Function& function, std::vector<machine::Instruction>& code,
+                                const machine::Instruction& branch, machine::Register source,
+                                machine::Register target, Opcode phi) {
+        auto from = phi_source(function, source, phi);
+        const auto op = std::holds_alternative<machine::ImmediateOperand>(from)
+            ? Opcode::PhiLiteral : Opcode::PhiMove;
+        append_location_move(code, branch, op, from, phi_operand(function, target));
+    }
+
+    // A temporary has its own location in the parallel assignment. Allocate its
+    // frame home on first use, before frame layout, at the largest size requested.
+    static machine::StackSlotOperand edge_home(machine::Function& function, std::string_view name,
+                                               machine::IntegerMode mode) {
+        auto slot = std::ranges::find(function.stack_slots, name, &machine::StackSlot::name);
+        if (slot == function.stack_slots.end()) {
+            auto& home = function.stack_slots.emplace_back();
+            home.id = {static_cast<std::uint32_t>(function.stack_slots.size() - 1)};
+            home.kind = machine::StackSlotKind::Spill;
+            home.name = name;
+            home.location = function.location;
+            slot = std::prev(function.stack_slots.end());
+        }
+        slot->size = std::max(slot->size, mode_bytes(mode));
+        slot->alignment = std::max(slot->alignment, mode_alignment(mode));
+        return {slot->id, 0, mode};
+    }
+
     struct PhiCopy {
-        machine::Register source;
-        machine::Register target;
-        bool floating{};
-        bool vector{};
-        bool source_temporary{};
+        machine::Operand from, to;
+        CopyLocation source, target;
+        machine::IntegerMode mode;
+        Opcode phi;
+        std::vector<machine::Instruction> moves;
     };
 
-    machine::Operand phi_operand(const machine::Function& function, machine::Register reg) const {
-        if (reg.kind == machine::RegisterKind::Physical) return register_operand(reg);
-        if (const auto assignment = function.virtual_register_assignments[reg.id])
-            return register_operand(machine::Register::physical_register(*assignment, reg.mode));
-        return stack_operand(function.stack_slots[spill_homes_[reg.id]].id, reg.mode);
-    }
-
-    void append_scalar_phi_copy(const machine::Function& function,
-                                std::vector<machine::Instruction>& code,
-                                const machine::Instruction& branch,
-                                machine::Register source, machine::Register target,
-                                bool floating, bool temporary) {
-        auto to = phi_operand(function, target);
-        const auto scratch = [&](std::string_view name, machine::IntegerMode mode) {
-            return register_operand(machine::Register::physical_register(
-                {find_register_view(name)->storage_id}, mode));
+    // Only the staging operands in this short instruction sequence are
+    // virtual. Their IDs name preferred physical registers until the parallel
+    // assignment has selected noninterfering registers for this transfer.
+    std::vector<machine::Instruction> expand_phi_copy(const PhiCopy& copy,
+                                                       const machine::Instruction& branch) const {
+        std::vector<machine::Instruction> code;
+        const auto scratch = [](std::string_view name, machine::IntegerMode mode) {
+            return register_operand(machine::Register::virtual_register({find_register_view(name)->storage_id}, mode));
         };
-        const auto move = [&](machine::Operand from, machine::Operand destination, Opcode opcode = Opcode::PhiMove) {
-            append_location_move(code, branch, opcode, std::move(from), std::move(destination));
+        const auto chunk = [](machine::Operand operand, unsigned offset, machine::IntegerMode mode) {
+            if (auto* slot = std::get_if<machine::StackSlotOperand>(&operand)) {
+                slot->offset += static_cast<std::int32_t>(offset);
+                slot->mode = mode;
+            }
+            return operand;
         };
-        const auto* target_reg = std::get_if<machine::RegisterOperand>(&to);
-        if (temporary) {
-            if (floating) {
-                move(scratch("xmm2", target.mode), to);
-            } else if (target_reg) {
-                auto full = *target_reg;
-                full.value.mode = machine::i64;
-                move(scratch("xmm2", machine::i64), full, Opcode::PhiBits);
-            } else if (target.mode.bits > 16) {
-                move(scratch("xmm2", target.mode), to, Opcode::PhiBits);
-            } else {
-                move(scratch("xmm2", machine::i32), scratch("rax", machine::i32), Opcode::PhiBits);
-                move(scratch("rax", target.mode), to);
+        const auto move = [&](Opcode op, machine::Operand from, machine::Operand to) {
+            append_location_move(code, branch, op, std::move(from), std::move(to));
+        };
+        const bool stack_source = std::holds_alternative<machine::StackSlotOperand>(copy.from);
+        const bool stack_target = std::holds_alternative<machine::StackSlotOperand>(copy.to);
+        const bool immediate = std::holds_alternative<machine::ImmediateOperand>(copy.from);
+        if (copy.phi == Opcode::Phi && copy.mode.bits == 128) {
+            const auto lo = scratch("rax", machine::i64), hi = scratch("rdx", machine::i64);
+            move(Opcode::PhiMove, chunk(copy.from, 0, machine::i64), lo);
+            move(Opcode::PhiMove, chunk(copy.from, 8, machine::i64), hi);
+            move(Opcode::PhiMove, lo, chunk(copy.to, 0, machine::i64));
+            move(Opcode::PhiMove, hi, chunk(copy.to, 8, machine::i64));
+            return code;
+        }
+        const auto simd_register = [](const machine::Operand& operand) {
+            const auto* reg = std::get_if<machine::RegisterOperand>(&operand);
+            return reg && canonical_storage_view({reg->value.id})->register_class == RegisterClass::simd;
+        };
+        const bool vector = copy.phi == Opcode::Vphi;
+        const auto bytes = representation_bytes(copy.mode);
+        const auto limit = vector ? memory_vector_width(subtarget_, {machine::RegisterKind::Virtual, 0, copy.mode}) / 8U : 16U;
+        for (unsigned offset = 0; offset < bytes;) {
+            const auto size = std::min(limit, std::bit_floor(bytes - offset));
+            const machine::IntegerMode width{static_cast<std::uint16_t>(size * 8)};
+            const auto from = chunk(copy.from, offset, width), to = chunk(copy.to, offset, width);
+            const bool packed = vector || size >= 16;
+            const bool floating = copy.phi == Opcode::Fphi && copy.mode.bits <= 64;
+            auto op = packed ? Opcode::PackedMove : Opcode::PhiMove;
+            if (copy.phi == Opcode::Phi && (simd_register(from) || simd_register(to))) {
+                // An integer cycle parked in an XMM register uses MOVD/Q.
+                // Byte and word frame homes instead park in a GPR.
+                op = Opcode::PhiBits;
             }
-            return;
-        }
-        if (floating && !assigned_simd_register(function, source)) {
-            if (const auto* literal = rematerialized_immediate(function, source)) {
-                const machine::Operand destination = target_reg ? to : machine::Operand{scratch("xmm2", target.mode)};
-                move(*literal, destination, Opcode::PhiLiteral);
-                if (!target_reg) move(destination, to);
-                return;
-            }
-        }
-        auto from = phi_operand(function, source);
-        if (!target_reg && std::holds_alternative<machine::StackSlotOperand>(from)) {
-            const auto stage = scratch(floating ? "xmm0" : "rax", target.mode);
-            move(from, stage);
-            move(stage, to);
-        } else {
-            move(from, to);
-        }
-    }
-
-    void append_wide_simd_phi(const machine::Function& function,
-                              std::vector<machine::Instruction>& code,
-                              const machine::Instruction& branch, const PhiCopy& copy,
-                              bool save) {
-        const auto value = save ? copy.target : copy.source;
-        const bool temporary = save || copy.source_temporary;
-        const auto temp = temporary
-            ? std::ranges::find(function.stack_slots, "$edge.parallel", &machine::StackSlot::name)
-            : function.stack_slots.end();
-        if (temporary && temp == function.stack_slots.end()) {
-            diagnostics_.error(branch.location, "wide machine phi cycle has no parallel copy temporary");
-            return;
-        }
-        const bool literal = copy.vector && !temporary && is_rematerialized_zero_vector(function, value);
-        const auto from = literal ? machine::Operand{}
-            : !save && temporary ? stack_operand(temp->id, copy.target.mode) : phi_operand(function, value);
-        auto to = save ? stack_operand(temp->id, copy.target.mode) : phi_operand(function, copy.target);
-        if (!copy.vector) {
-            const auto st0 = register_operand(x87_top());
-            append_location_move(code, branch, Opcode::X87SlotLoad, from, st0);
-            append_location_move(code, branch, Opcode::X87SlotStore, st0, to);
-            return;
-        }
-
-        const machine::IntegerMode width{
-            static_cast<std::uint16_t>(memory_vector_width(subtarget_, copy.target))};
-        for (unsigned offset = 0; offset < copy.target.mode.bits / 8U; offset += width.bits / 8U) {
-            const auto chunk = [&](machine::Operand operand) {
-                if (auto* slot = std::get_if<machine::StackSlotOperand>(&operand)) {
-                    slot->mode = width;
-                    slot->offset += static_cast<std::int32_t>(offset);
-                }
-                return operand;
-            };
-            const auto source = chunk(from);
-            const auto target = chunk(to);
-            const bool stack_target = std::holds_alternative<machine::StackSlotOperand>(target);
-            const auto scratch = register_operand(vector_scratch(0, width));
-            if (literal) {
-                const auto reg = stack_target ? scratch : target;
-                machine::Instruction zero;
-                zero.opcode = Opcode::PackedZero;
-                zero.location = branch.location;
-                zero.inline_site = branch.inline_site;
-                zero.debug_state = branch.debug_state;
-                zero.defs = {std::get<machine::RegisterOperand>(reg).value};
+            const bool stage = stack_target && (immediate || stack_source);
+            const auto dest = stage ? scratch(packed || floating ? (immediate && !vector ? "xmm2" : "xmm0") : "rax", width) : to;
+            if (vector && immediate) {
+                auto zero = layout_step(branch, Opcode::PackedZero);
+                zero.defs = {std::get<machine::RegisterOperand>(dest).value};
                 code.push_back(std::move(zero));
-                if (stack_target) append_location_move(code, branch, Opcode::PackedMove, reg, target);
-            } else if (stack_target && std::holds_alternative<machine::StackSlotOperand>(source)) {
-                append_location_move(code, branch, Opcode::PackedMove, source, scratch);
-                append_location_move(code, branch, Opcode::PackedMove, scratch, target);
             } else {
-                append_location_move(code, branch, Opcode::PackedMove, source, target);
+                move(immediate ? Opcode::PhiLiteral : op, from, dest);
             }
+            if (stage) move(op, dest, to);
+            offset += size;
         }
+        return code;
     }
 
-    std::vector<machine::Instruction> lower_edge_copies(const machine::Function& function,
+    std::vector<machine::Instruction> lower_edge_copies(machine::Function& function,
                                                          machine::BlockId predecessor,
                                                          machine::BlockId successor,
-                                                         const machine::Instruction& branch) {
-        const auto& destination = block(function, successor);
+                                                         const machine::Instruction& branch,
+                                                         std::optional<native::MachineLiveness>& live) {
         std::vector<machine::Instruction> code;
-        const auto& location_key = *copy_locations_;
         std::vector<PhiCopy> copies;
-        for (const auto& value : destination.instructions) {
-            if (value.kind != machine::InstructionKind::Target ||
-                (value.opcode != Opcode::Phi && value.opcode != Opcode::Fphi &&
-                 value.opcode != Opcode::Vphi)) {
+        native::LiveSet written;
+        const auto& location = *copy_locations_;
+        for (const auto& [source, phi] : scalar_edge_copies(function, predecessor, successor)) {
+            const auto target = phi->defs.front();
+            const auto key = [&](machine::Register value) {
+                if (const auto unit = register_unit(function, value))
+                    return CopyLocation{CopyLocation::Kind::Physical, static_cast<std::uint32_t>(*unit)};
+                return location(value);
+            };
+            const auto src = key(source), dst = key(target);
+            if (src == dst || hoisted_edge_copies_.contains({predecessor.value, target.id})) {
+                if (const auto unit = register_unit(function, target)) written.insert(*unit);
                 continue;
             }
-            for (std::size_t index = 0;
-                 index + 1 < value.operands.size(); index += 2) {
-                const auto& incoming =
-                    std::get<machine::BlockOperand>(value.operands[index]);
-                if (incoming.target != predecessor) continue;
-                const auto source =
-                    std::get<machine::RegisterOperand>(
-                        value.operands[index + 1]).value;
-                if (source == value.defs.front() ||
-                    location_key(source) == location_key(value.defs.front()) ||
-                    hoisted_edge_copies_.contains(
-                        {predecessor.value, value.defs.front().id})) {
-                    break;
-                }
-                copies.push_back({source, value.defs.front(),
-                                  value.opcode == Opcode::Fphi,
-                                  value.opcode == Opcode::Vphi, false});
-                break;
-            }
+            const auto op = decode_opcode(phi->opcode);
+            auto& copy = copies.emplace_back(PhiCopy{phi_source(function, source, op), phi_operand(function, target),
+                                                      src, dst, target.mode, op, {}});
+            copy.moves = expand_phi_copy(copy, branch);
         }
+        if (copies.empty()) return code;
 
-        const auto wide = [](const PhiCopy& copy) {
-            return copy.vector || copy.target.mode.bits > 64 || block_phi_mode(copy.target.mode);
+        // Only live-through registers and completed results survive every
+        // remaining transfer. Pending sources (including a parked cycle) also
+        // exclude their registers until their last reader has run.
+        if (!live) live = native::unit_liveness(function, flags_storage.value + 1, phi_instruction, true);
+        written.unite(live->blocks[live->index(successor)].in);
+        const auto blocked = [&](std::uint32_t id) {
+            return written.contains(id) || std::ranges::any_of(copies, [&](const PhiCopy& copy) {
+                const auto* source = std::get_if<machine::RegisterOperand>(&copy.from);
+                return source && source->value.id == id;
+            });
         };
-        const auto add_wide = [&](const PhiCopy& copy, Opcode opcode) {
-            machine::Instruction transfer;
-            transfer.opcode = opcode;
-            transfer.location = branch.location;
-            transfer.inline_site = branch.inline_site;
-            transfer.debug_state = branch.debug_state;
-            transfer.operands = {register_operand(copy.source), register_operand(copy.target)};
-            transfer.may_load = transfer.may_store = true;
-            code.push_back(std::move(transfer));
-        };
-        const auto explicit_simd = [](const PhiCopy& copy) {
-            return copy.vector || (copy.floating && copy.target.mode.bits == 80);
-        };
-        const auto save_target = [&](const PhiCopy& copy) {
-            if (explicit_simd(copy)) {
-                append_wide_simd_phi(function, code, branch, copy, true);
-                return;
+        const unsigned simd_width = subtarget_.has_feature(Feature::Avx512f) ? 512
+                                  : subtarget_.has_feature(Feature::Avx) ? 256 : 128;
+        const auto choose = [&](bool simd, const RegisterView* preferred, const native::LiveSet& occupied, bool borrow) -> const RegisterView* {
+            const auto available = [&](const RegisterView* reg) {
+                if (!reg || occupied.contains(reg->storage_id) || (simd ? reg->register_class != RegisterClass::simd || reg->storage_id >= 32
+                                  : reg->register_class != RegisterClass::integer) ||
+                    reg->storage_name == "rsp" || reg->storage_name == "rbp" ||
+                    function.frame.cfa_anchor_register == machine::PhysicalRegisterId{reg->storage_id} ||
+                    register_reserved(subtarget_.target(), options_, *abi_model(function.abi), reg->storage_name) ||
+                    std::ranges::any_of(function.stack_slots, [&](const auto& slot) {
+                        return slot.hard_register && machine_register_view(*slot.hard_register)->storage_id == reg->storage_id;
+                    })) return false;
+                return borrow || (!blocked(reg->storage_id) &&
+                    (([&] {
+                         const auto range = preserved_register_range(hir_, dynamic_plans_, function.source, std::nullopt, *reg);
+                         return range.begin == range.end || range.begin >= (simd ? simd_width : 64U);
+                     }()) ||
+                     std::ranges::any_of(function.stack_slots, [&](const auto& slot) {
+                         return slot.saved_register && slot.saved_register->id == reg->storage_id &&
+                                slot.size * 8 >= (simd ? simd_width : 64U);
+                     })));
+            };
+            if (available(preferred)) return preferred;
+            for (const auto* reg : canonical_register_views()) {
+                if (available(reg)) return reg;
             }
-            if (wide(copy)) {
-                add_wide(copy, Opcode::PhiWideSave);
-                return;
-            }
-            auto from = phi_operand(function, copy.target);
-            auto width = copy.target.mode;
-            if (!copy.floating) {
-                if (auto* reg = std::get_if<machine::RegisterOperand>(&from)) {
-                    reg->value.mode = width = machine::i64;
-                } else {
-                    auto& slot = std::get<machine::StackSlotOperand>(from);
-                    width = slot.mode = copy.target.mode.bits > 32 ? machine::i64 : machine::i32;
+            return nullptr;
+        };
+        const auto move = [&](Opcode op, machine::Operand from, machine::Operand to) {
+            append_location_move(code, branch, op, std::move(from), std::move(to));
+        };
+        const auto emit = [&](std::vector<machine::Instruction> moves) {
+            native::LiveSet occupied;
+            std::vector<std::pair<machine::RegisterOperand, machine::StackSlotOperand>> borrowed;
+            std::unordered_map<std::uint32_t, std::uint32_t> assignments;
+            for (const auto& step : moves) {
+                for (const auto def : step.defs) {
+                    if (def.kind != machine::RegisterKind::Virtual || assignments.contains(def.id)) continue;
+                    const auto* preferred = canonical_storage_view({def.id});
+                    const bool simd = preferred->register_class == RegisterClass::simd;
+                    auto* reg = choose(simd, preferred, occupied, false);
+                    if (!reg) {
+                        reg = choose(simd, preferred, occupied, true);
+                        if (!reg) {
+                            diagnostics_.error(branch.location, "no unreserved register for machine phi transfer");
+                            return;
+                        }
+                        const machine::RegisterOperand full{machine::Register::physical_register({reg->storage_id},
+                            {static_cast<std::uint16_t>(simd ? simd_width : 64)})};
+                        const auto slot = edge_home(function, "$edge.scratch." + std::string(preferred->name), full.value.mode);
+                        move(simd ? Opcode::PackedMove : Opcode::PhiMove, full, slot);
+                        borrowed.emplace_back(full, slot);
+                    }
+                    occupied.insert(reg->storage_id);
+                    assignments.emplace(def.id, reg->storage_id);
                 }
             }
-            const auto target = machine::Register::physical_register(
-                {find_register_view("xmm2")->storage_id}, width);
-            append_location_move(code, branch, copy.floating ? Opcode::PhiMove : Opcode::PhiBits,
-                            from, register_operand(target));
-        };
-        const auto emit_copy = [&](const PhiCopy& copy) {
-            if (explicit_simd(copy)) {
-                append_wide_simd_phi(function, code, branch, copy, false);
-            } else if (wide(copy)) {
-                add_wide(copy, copy.source_temporary ? Opcode::PhiWideRestore : Opcode::PhiWideMove);
-            } else {
-                append_scalar_phi_copy(function, code, branch, copy.source, copy.target,
-                                       copy.floating, copy.source_temporary);
+            const auto assign = [&](machine::Register& reg) {
+                if (reg.kind == machine::RegisterKind::Virtual)
+                    reg = machine::Register::physical_register({assignments.at(reg.id)}, reg.mode);
+            };
+            for (auto& step : moves) {
+                for (auto& def : step.defs) assign(def);
+                for (auto& use : step.uses) assign(use);
+                for (auto& op : step.operands) {
+                    if (auto* reg = std::get_if<machine::RegisterOperand>(&op)) assign(reg->value);
+                }
+                code.push_back(std::move(step));
             }
+            for (const auto& [reg, slot] : borrowed)
+                move(reg.value.mode.bits > 64 ? Opcode::PackedMove : Opcode::PhiMove, slot, reg);
         };
 
         while (!copies.empty()) {
-            std::optional<std::size_t> ready;
-            for (std::size_t index = 0; index < copies.size(); ++index) {
-                const auto target = location_key(copies[index].target, false);
-                const bool target_is_source = std::any_of(
-                    copies.begin(), copies.end(), [&](const PhiCopy& candidate) {
-                        return location_key(candidate.source,
-                                            candidate.source_temporary) ==
-                               target;
+            auto ready = copies.end();
+            for (auto it = copies.begin(); it != copies.end(); ++it) {
+                if (std::ranges::any_of(copies, [&](const PhiCopy& reader) { return reader.source == it->target; }))
+                    continue;
+                if (ready == copies.end()) ready = it;
+                // Prefer consuming a pending source before reassigning a
+                // staging register. A live-through or completed result cannot
+                // be freed by reordering and is handled by scratch selection.
+                if (std::ranges::none_of(it->moves, [&](const auto& step) {
+                    return std::ranges::any_of(step.defs, [&](auto reg) {
+                        return reg.kind == machine::RegisterKind::Virtual && !written.contains(reg.id) && blocked(reg.id);
                     });
-                if (!target_is_source) {
-                    ready = index;
+                })) {
+                    ready = it;
                     break;
                 }
             }
-            if (ready) {
-                emit_copy(copies[*ready]);
-                copies.erase(copies.begin() +
-                             static_cast<std::ptrdiff_t>(*ready));
+            if (ready != copies.end()) {
+                emit(std::move(ready->moves));
+                if (const auto* reg = std::get_if<machine::RegisterOperand>(&ready->to)) written.insert(reg->value.id);
+                copies.erase(ready);
                 continue;
             }
 
-            // A two-register integer cycle is exactly an x86 XCHG.  Besides
-            // being smaller than saving through XMM2, this also avoids the
-            // artificial dependency chain on loop-entry swaps created by
-            // coalescing an incoming argument with the return register.
-            std::optional<std::size_t> exchange_partner;
-            if (!copies.front().floating && !copies.front().vector &&
-                !copies.front().source_temporary &&
-                copies.front().source.mode.bits == 64 &&
-                copies.front().target.mode.bits == 64) {
-                for (std::size_t index = 1; index < copies.size(); ++index) {
-                    if (copies[index].floating || copies[index].vector ||
-                        copies[index].source_temporary ||
-                        copies[index].source.mode.bits != 64 ||
-                        copies[index].target.mode.bits != 64) {
-                        continue;
-                    }
-                    if (location_key(copies.front().source, false) ==
-                            location_key(copies[index].target, false) &&
-                        location_key(copies.front().target, false) ==
-                            location_key(copies[index].source, false)) {
-                        exchange_partner = index;
-                        break;
-                    }
-                }
+            // With no sinks, the remaining moves form disjoint cycles. A
+            // register swap needs no scratch. Otherwise redirect the readers
+            // of one location to an explicit register or frame temporary.
+            auto& first = copies.front();
+            const auto reader = std::ranges::find(copies, first.target, &PhiCopy::source);
+            if (first.phi == Opcode::Phi && reader->phi == Opcode::Phi &&
+                first.mode == machine::i64 && reader->mode == machine::i64 &&
+                reader->target == first.source && std::holds_alternative<machine::RegisterOperand>(first.from) &&
+                std::holds_alternative<machine::RegisterOperand>(first.to)) {
+                move(Opcode::PhiExchange, first.from, first.to);
+                written.insert(std::get<machine::RegisterOperand>(first.from).value.id);
+                written.insert(std::get<machine::RegisterOperand>(first.to).value.id);
+                copies.erase(reader);
+                copies.erase(copies.begin());
+                continue;
             }
-            if (exchange_partner) {
-                const auto* source = assigned_integer_register(
-                    function, copies.front().source);
-                const auto* target = assigned_integer_register(
-                    function, copies.front().target);
-                if (source && target &&
-                    source->storage_id != target->storage_id) {
-                    append_location_move(code, branch, Opcode::PhiExchange,
-                                    phi_operand(function, copies.front().source),
-                                    phi_operand(function, copies.front().target));
-                    copies.erase(copies.begin() +
-                        static_cast<std::ptrdiff_t>(*exchange_partner));
-                    copies.erase(copies.begin());
-                    continue;
-                }
+            auto save = *reader;
+            // Integer register cycles can park the full GPR in an XMM
+            // register. MOVD/Q also serves 32- and 64-bit frame homes.
+            const bool integer = save.phi == Opcode::Phi;
+            const bool xmm_cycle = !integer || (save.mode.bits >= 32 ||
+                (std::holds_alternative<machine::RegisterOperand>(save.from) &&
+                 std::holds_alternative<machine::RegisterOperand>(save.to)));
+            const auto* scratch = save.mode.bits <= 64 && !block_phi_mode(save.mode)
+                ? choose(xmm_cycle, find_register_view(xmm_cycle ? "xmm2" : "rax"), {}, false) : nullptr;
+            if (scratch && integer && xmm_cycle && std::holds_alternative<machine::RegisterOperand>(save.from)) {
+                save.mode = machine::i64;
+                std::get<machine::RegisterOperand>(save.from).value.mode = save.mode;
             }
-
-            // Every remaining destination is also a source: break one cycle
-            // with a class-specific scratch register, or the single wide
-            // frame temporary when the value cannot fit a scalar scratch.
-            // The restore lands in the target of the copy that reads the
-            // saved location; RAX is free for a narrow home there only when
-            // the whole cycle lives in homes, so prefer another point.
-            const auto narrow_home = [&](const PhiCopy& copy) {
-                return !copy.floating && !copy.vector &&
-                       copy.target.mode.bits <= 16 &&
-                       !assigned_integer_register(function, copy.target);
-            };
-            for (auto& candidate : copies) {
-                const auto saved_key = location_key(candidate.target, false);
-                const auto reader = std::find_if(
-                    copies.begin(), copies.end(), [&](const PhiCopy& copy) {
-                        return location_key(copy.source,
-                                            copy.source_temporary) ==
-                               saved_key;
-                    });
-                if (reader != copies.end() && !narrow_home(*reader)) {
-                    std::swap(copies.front(), candidate);
-                    break;
-                }
+            if (scratch) {
+                save.to = register_operand(machine::Register::physical_register({scratch->storage_id}, save.mode));
+                save.target = {CopyLocation::Kind::Physical, scratch->storage_id};
+            } else {
+                save.to = edge_home(function, "$edge.parallel", save.mode);
+                save.target = {CopyLocation::Kind::Temporary};
             }
-            const auto preserved = location_key(copies.front().target, false);
-            // The location still holds the value another copy in this set
-            // reads, and that consumer, not the copy about to overwrite it,
-            // describes the live value's class and width.  Saving with the
-            // writer's mode would truncate a wider value that happens to
-            // share the register.
-            auto saved = copies.front();
-            for (const auto& copy : copies) {
-                if (location_key(copy.source, copy.source_temporary) !=
-                    preserved) {
-                    continue;
-                }
-                saved.target = copy.source;
-                saved.floating = copy.floating;
-                saved.vector = copy.vector;
-                break;
-            }
-            save_target(saved);
+            emit(expand_phi_copy(save, branch));
             for (auto& copy : copies) {
-                if (location_key(copy.source, copy.source_temporary) ==
-                    preserved) {
-                    copy.source = copies.front().target;
-                    copy.source_temporary = true;
+                if (copy.source == save.source) {
+                    copy.from = save.to;
+                    if (scratch && integer && xmm_cycle && std::holds_alternative<machine::RegisterOperand>(copy.to)) {
+                        copy.mode = machine::i64;
+                        std::get<machine::RegisterOperand>(copy.to).value.mode = copy.mode;
+                    }
+                    copy.source = save.target;
+                    copy.moves = expand_phi_copy(copy, branch);
                 }
             }
         }
@@ -26799,6 +26660,14 @@ private:
         speculative_vector_advances_;
 };
 
+void MachineLowerer::prepare_edge_programs() {
+    if (std::ranges::none_of(current_.blocks, [](const auto& block) {
+            return std::ranges::any_of(block.instructions, phi_instruction);
+        })) return;
+    AssemblyEmitter emitter(result_, hir_, manual_plans_, dynamic_plans_, subtarget_, options_, diagnostics_);
+    emitter.plan_edge_programs(current_);
+}
+
 } // namespace
 
 std::optional<unsigned> call_transport(const hir::Module& module, const hir::Function& callee,
@@ -26831,7 +26700,7 @@ machine::Module lower_managed_machine(const mir::ManagedModule& managed,
                                 options, diagnostics);
         emitter.prepare_frames();
         emitter.partition_functions();
-        emitter.prepare_phi_copies();
+        emitter.select_block_instructions();
         emitter.prepare_control();
     }
     return result;

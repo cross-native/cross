@@ -13371,6 +13371,24 @@ if(BUILD_TESTING)
     else()
         set(scratch_host_abi sysv_abi)
     endif()
+    foreach(level Os Oz)
+        foreach(abi sysv_abi ms_abi x)
+            set(wide_phi_flags -${level} -mabi=${abi} "-DHOST_ABI=\"${scratch_host_abi}\"")
+            add_test(NAME cross_runtime_wide_phi_edges_${level}_${abi}
+                COMMAND "${CMAKE_COMMAND}"
+                        -DCC=$<TARGET_FILE:cross_cc>
+                        -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                        -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/wide_phi_edges.x
+                        -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/wide-phi-edges-${level}-${abi}
+                        -DENTRY=wide_phi_entry
+                        -DEXPECTED=0
+                        "-DCC_FLAGS=${wide_phi_flags}"
+                        -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+            set_tests_properties(cross_runtime_wide_phi_edges_${level}_${abi} PROPERTIES
+                LABELS "check.runtime;arch.x86_64;backend.native;feature.register_allocation;feature.abi;opt.${level}")
+        endforeach()
+    endforeach()
     foreach(level O0 O2)
         foreach(abi ms_abi x)
             set(scratch_flags -${level} -mabi=${abi} "-DHOST_ABI=\"${scratch_host_abi}\"")
