@@ -73,3 +73,12 @@ foreach(target x86 aarch64 mips)
     expect(${target}-Oz equal_103 "${${target}_divide}" FALSE)
     expect(${target}-Oz pairs32 "${${target}_exit}" FALSE)
 endforeach()
+
+# With LEA selection disabled, successive subtracts that combine to 2^31
+# must still assemble as a signed immediate.
+execute_process(COMMAND "${CC}" -c -O2 -fno-eval-calls -fno-peephole2
+    ${x86_flags} "${SOURCE}" -o "${OUTPUT}/x86-no-peephole.o"
+    RESULT_VARIABLE status OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr)
+if(NOT status EQUAL 0)
+    message(FATAL_ERROR "x86 subtract boundary failed to assemble\n${stdout}\n${stderr}")
+endif()

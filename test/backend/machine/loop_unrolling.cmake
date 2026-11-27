@@ -10,7 +10,7 @@ endforeach()
 function(compile_assembly flags suffix variable)
     separate_arguments(arguments NATIVE_COMMAND "${flags}")
     execute_process(
-        COMMAND "${CC}" -S -O3 -fno-eval-calls ${arguments}
+        COMMAND "${CC}" -S -O3 -fno-eval-calls ${arguments} ${ARGN}
                 -target x86_64-unknown-linux-gnu "${SOURCE}"
                 -o "${OUTPUT}.${suffix}.s"
         RESULT_VARIABLE status
@@ -24,6 +24,7 @@ function(compile_assembly flags suffix variable)
     endif()
     file(READ "${OUTPUT}.${suffix}.s" assembly)
     set(${variable} "${assembly}" PARENT_SCOPE)
+    set(${variable}_machine "${compile_stderr}" PARENT_SCOPE)
 endfunction()
 
 function(extract_function assembly symbol variable)
@@ -44,7 +45,8 @@ function(extract_function assembly symbol variable)
 endfunction()
 
 compile_assembly("-fno-unroll-loops" scalar scalar_assembly)
-compile_assembly("-funroll-loops" unrolled unrolled_assembly)
+compile_assembly("-funroll-loops" unrolled unrolled_assembly
+                 --print-machine-after=select-binary-immediates)
 compile_assembly("-funroll-loops -fno-cprop-registers" no-cprop no_cprop_assembly)
 compile_assembly("-funroll-loops -fno-peephole2" no-peephole no_peephole_assembly)
 extract_function("${scalar_assembly}" unroll_power scalar_power)
@@ -86,20 +88,30 @@ if(NOT unrolled_read MATCHES "andq[\t ]+[$]-2" OR
         "two-way memory-reading unroll or indexed memory fold is missing\n"
         "${unrolled_read}")
 endif()
-# The two cloned unsigned-add iterations must form one independent group and
-# update the loop-carried accumulator once.  The second update below belongs
-# to the scalar cleanup loop, whose accumulator may be the result register.
-# A left-deep recurrence has four updates in the unrolled body and loses the
-# memory-level parallelism exposed by cloning.
-string(REGEX MATCHALL "addq[\t ]+[^,\n]+,[\t ]*%r[ad]x"
-       add_recurrence_updates "${unrolled_add_read}")
-list(LENGTH add_recurrence_updates add_recurrence_update_count)
+# The pair of iterations adds the bias twice to an independent sum, then
+# feeds one addition into the loop-carried accumulator on the backedge.
+string(REGEX MATCH "\nfunction unroll_add_read\n[^#]*" recurrence
+       "${unrolled_assembly_machine}")
+set(value "%[0-9]+:i64")
+string(REGEX MATCH "(${value}) = x86\\.add (${value}), (${value})\n"
+       doubled_bias "${recurrence}")
+set(bias "${CMAKE_MATCH_1}")
+if(NOT doubled_bias OR NOT CMAKE_MATCH_2 STREQUAL CMAKE_MATCH_3)
+    message(FATAL_ERROR "unrolled addition is missing the doubled bias\n${recurrence}")
+endif()
+string(REGEX MATCH "(${value}) = x86\\.add ${bias}, ${value}\n"
+       grouped_add "${recurrence}")
+set(group "${CMAKE_MATCH_1}")
+string(REGEX MATCH "(${value}) = x86\\.add (${value}), ${group}\n"
+       recurrence_add "${recurrence}")
+set(update "${CMAKE_MATCH_1}")
+set(accumulator "${CMAKE_MATCH_2}")
 if(NOT unrolled_add_read MATCHES "andq[\t ]+[$]-2" OR
-   NOT unrolled_add_read MATCHES "leaq[\t ]+\\(%r8,%r8\\)" OR
-   NOT add_recurrence_update_count EQUAL 2)
+   NOT grouped_add OR NOT recurrence_add OR
+   NOT recurrence MATCHES "${accumulator} = x86\\.phi [^\n]*${update}\n")
     message(FATAL_ERROR
         "unsigned add recurrence was not grouped before its backedge update\n"
-        "${unrolled_add_read}")
+        "${recurrence}")
 endif()
 if(NOT unrolled_masked_read MATCHES "andq[\t ]+[$]-4" OR
    NOT unrolled_masked_read MATCHES "[\t ]cmov[a-z]+[\t ]" OR

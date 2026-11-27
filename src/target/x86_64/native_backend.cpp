@@ -12534,35 +12534,27 @@ private:
                                                second->value)) & mask;
                                     const auto negative =
                                         (std::uint64_t{0} - combined) & mask;
-                                    const bool add_encodable = bits < 64 ||
-                                        combined <= static_cast<std::uint64_t>(
-                                            std::numeric_limits<
-                                                std::int32_t>::max()) ||
-                                        negative <= static_cast<std::uint64_t>(
-                                            std::numeric_limits<
-                                                std::int32_t>::max()) + 1U;
-                                    if (add_encodable) {
+                                    auto immediate = *second;
+                                    immediate.value = combined;
+                                    auto subtrahend = immediate;
+                                    subtrahend.value = negative;
+                                    if (encodable_binary_immediate(
+                                            Opcode::Add, immediate, bits)) {
                                         instruction.uses.front() =
                                             prior.uses.front();
                                         instruction.operands.front() =
                                             prior.operands.front();
-                                        auto immediate = *second;
-                                        immediate.value = combined;
-                                        immediate.high = 0;
                                         if (combined == 0) {
                                             instruction.opcode =
                                                 Opcode::Reinterpret;
                                             instruction.operands.resize(1);
-                                        } else if (negative != 0 &&
-                                                   negative < combined &&
-                                                   negative <=
-                                                       std::numeric_limits<
-                                                           std::uint32_t>::max()) {
+                                        } else if (negative < combined &&
+                                                   encodable_binary_immediate(
+                                                       Opcode::Sub, subtrahend, bits)) {
                                             instruction.opcode =
                                                 Opcode::SubImm;
-                                            immediate.value = negative;
                                             instruction.operands[1] =
-                                                immediate;
+                                                subtrahend;
                                         } else {
                                             instruction.opcode =
                                                 Opcode::AddImm;
