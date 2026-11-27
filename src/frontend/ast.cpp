@@ -777,6 +777,34 @@ const RecordDecl* RecordSourceIndex::definition(const Program& program, const No
     return nullptr;
 }
 
+void Program::EnumeratorIndex::extend(const Program& program) {
+    for (; indexed_ < program.enumerations.size(); ++indexed_) {
+        const auto& enumeration = program.enumerations[indexed_];
+        for (std::size_t index = 0; index < enumeration.enumerators.size(); ++index) {
+            const auto& enumerator = enumeration.enumerators[index];
+            const EnumerationPosition position{indexed_, index};
+            if (!enumeration.local) names_[enumerator.name].push_back(position);
+            bindings_.try_emplace(enumerator.binding, position);
+        }
+    }
+}
+
+std::span<const Program::EnumerationPosition>
+Program::EnumeratorIndex::named(const Program& program, std::string_view name) {
+    extend(program);
+    const auto found = names_.find(name);
+    if (found == names_.end()) return {};
+    return found->second;
+}
+
+std::optional<Program::EnumerationPosition>
+Program::EnumeratorIndex::bound(const Program& program, const ValueBinding& binding) {
+    extend(program);
+    const auto found = bindings_.find(binding);
+    if (found == bindings_.end()) return std::nullopt;
+    return found->second;
+}
+
 std::shared_ptr<const RecordDecl> Program::record_definition(const NominalTypeKey& key) const {
     if (evaluation_record_definition) {
         // A nested layout query may replace the scoped provider while running.

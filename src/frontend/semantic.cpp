@@ -159,8 +159,9 @@ bool same_function_entity(const FunctionDecl& left, const FunctionDecl& right) {
 const Attribute* function_entity_attribute(const Program& program,
     const FunctionDecl& function, std::string_view name) {
     if (const auto* attribute = function.attribute(name)) return attribute;
-    for (const auto* declarations : {&program.functions, &program.evaluation_definitions})
-        for (const auto& declaration : *declarations)
+    for (const auto declarations : {program.functions_named(function.name),
+                                     program.evaluation_definitions_named(function.name)})
+        for (const auto* declaration : declarations)
             if (same_function_entity(function, *declaration))
                 if (const auto* attribute = declaration->attribute(name)) return attribute;
     return nullptr;
@@ -183,7 +184,7 @@ const Attribute* object_entity_attribute(const Program& program, const ObjectDec
         return nullptr;
     };
     if (const auto* attribute = own(object)) return attribute;
-    for (const auto& declaration : program.objects)
+    for (const auto* declaration : program.objects_named(object.name))
         if (same_object_entity(object, *declaration))
             if (const auto* attribute = own(*declaration)) return attribute;
     return nullptr;
@@ -982,7 +983,7 @@ const char* constant_object_error(const Program& program, const ObjectDecl& obje
         constant = constant || type->is_const;
     }
     if (!constant) return "is not const";
-    for (const auto& declaration : program.objects) {
+    for (const auto* declaration : program.objects_named(object.name)) {
         if (!same_object_entity(*declaration, object)) continue;
         for (const auto& attribute : declaration->attributes) {
             if (attribute.name == "weak" || attribute.name == "weakref") return "is weak";
@@ -1012,15 +1013,13 @@ std::optional<std::string> value_namespace(
         name, fallback_namespace.empty() && caller ? caller->source_namespace : fallback_namespace,
         caller ? caller->imports : std::vector<std::string>{});
     for (const auto& candidate : candidates) {
-        for (const auto& object : program.objects)
-            if (object->name == candidate && visible(*object)) return candidate;
-        for (const auto* declarations : {&program.functions, &program.evaluation_definitions})
-            for (const auto& function : *declarations)
-                if (function->name == candidate && visible(*function)) return candidate;
-        for (const auto& enumeration : program.enumerations)
-            for (const auto& enumerator : enumeration.enumerators)
-                if (!enumeration.local &&
-                    enumerator.name == candidate) return candidate;
+        for (const auto* object : program.objects_named(candidate))
+            if (visible(*object)) return candidate;
+        for (const auto declarations : {program.functions_named(candidate),
+                                         program.evaluation_definitions_named(candidate)})
+            for (const auto* function : declarations)
+                if (visible(*function)) return candidate;
+        if (!program.enumerator_index.named(program, candidate).empty()) return candidate;
     }
     return std::nullopt;
 }
@@ -1034,22 +1033,19 @@ FunctionDecl* resolve_function(Program& program, const FunctionDecl* caller,
     const auto selected = value_namespace(program, caller, name);
     if (!selected) return nullptr;
     const auto unit = lookup_source_unit(name, caller);
-    const auto exact = [&](std::string_view qualified) -> FunctionDecl* {
-        FunctionDecl* shared = nullptr;
-        for (const auto* declarations : {&program.functions, &program.evaluation_definitions}) {
-            for (const auto& candidate : *declarations) {
-                if (candidate->name != qualified || !predicate(*candidate)) continue;
-                if (candidate->linkage == Linkage::Static) {
-                    if (unit.empty() || candidate->source_unit == unit)
-                        return candidate.get();
-                } else if (!shared) {
-                    shared = candidate.get();
-                }
+    FunctionDecl* shared = nullptr;
+    for (const auto declarations : {program.functions_named(*selected),
+                                     program.evaluation_definitions_named(*selected)}) {
+        for (auto* candidate : declarations) {
+            if (!predicate(*candidate)) continue;
+            if (candidate->linkage == Linkage::Static) {
+                if (unit.empty() || candidate->source_unit == unit) return candidate;
+            } else if (!shared) {
+                shared = candidate;
             }
         }
-        return shared;
-    };
-    return exact(*selected);
+    }
+    return shared;
 }
 
 std::uint64_t stable_hash(std::string_view text) {
@@ -3436,6 +3432,7 @@ bool expand_generics(Program& program, Diagnostics& diagnostics,
                            return !function->generic_parameters.empty();
                        }),
         program.functions.end());
+    program.function_index = {};
     std::erase_if(program.records, [](const auto& record) {
         return (record.nominal_identity && record.nominal_identity->generic_owner) ||
             !record.generic_parameters.empty();
@@ -3444,6 +3441,7 @@ bool expand_generics(Program& program, Diagnostics& diagnostics,
     std::erase_if(program.enumerations, [](const auto& enumeration) {
         return enumeration.nominal_identity && enumeration.nominal_identity->generic_owner;
     });
+    program.enumerator_index = {};
     return diagnostics.errors() == 0;
 }
 
@@ -4341,17 +4339,13 @@ const ObjectDecl* resolve_object(const Program& program,
     const auto definition = [](const ObjectDecl& object) {
         return object.initializer || object.linkage != Linkage::Group;
     };
-    const auto exact = [&](std::string_view qualified) -> const ObjectDecl* {
-        const ObjectDecl* shared{};
-        for (const auto& candidate : program.objects) {
-            if (candidate->name != qualified) continue;
-            if (candidate->linkage == Linkage::Static) {
-                if (unit.empty() || candidate->source_unit == unit) return candidate.get();
-            } else if (!shared || (!definition(*shared) && definition(*candidate))) shared = candidate.get();
-        }
-        return shared;
-    };
-    return exact(*selected);
+    const ObjectDecl* shared{};
+    for (const auto* candidate : program.objects_named(*selected)) {
+        if (candidate->linkage == Linkage::Static) {
+            if (unit.empty() || candidate->source_unit == unit) return candidate;
+        } else if (!shared || (!definition(*shared) && definition(*candidate))) shared = candidate;
+    }
+    return shared;
 }
 
 struct ResolvedEnumerator {
@@ -4362,13 +4356,11 @@ struct ResolvedEnumerator {
 std::optional<ResolvedEnumerator> exact_enumerator(
     const Program& program, std::string_view name) {
     std::optional<ResolvedEnumerator> result;
-    for (const auto& enumeration : program.enumerations) {
-        for (const auto& enumerator : enumeration.enumerators) {
-            if (enumeration.local || enumeration.repeated) continue;
-            if (enumerator.name != name) continue;
-            if (result) return std::nullopt;
-            result = ResolvedEnumerator{&enumeration, &enumerator};
-        }
+    for (const auto position : program.enumerator_index.named(program, name)) {
+        const auto& enumeration = program.enumerations[position.declaration];
+        if (enumeration.repeated) continue;
+        if (result) return std::nullopt;
+        result = ResolvedEnumerator{&enumeration, &enumeration.enumerators[position.enumerator]};
     }
     return result;
 }
@@ -4377,10 +4369,10 @@ std::optional<ResolvedEnumerator> resolve_enumerator(
     const Program& program, const FunctionDecl* caller,
     std::string_view current_namespace, NameUse name) {
     if (name.context && name.context->value_binding.kind == ValueBinding::Kind::Enumerator) {
-        for (const auto& enumeration : program.enumerations)
-            for (const auto& enumerator : enumeration.enumerators)
-                if (enumerator.binding == name.context->value_binding)
-                    return ResolvedEnumerator{&enumeration, &enumerator};
+        if (const auto position = program.enumerator_index.bound(program, name.context->value_binding)) {
+            const auto& enumeration = program.enumerations[position->declaration];
+            return ResolvedEnumerator{&enumeration, &enumeration.enumerators[position->enumerator]};
+        }
         return {};
     }
     const auto selected = value_namespace(program, caller, name, current_namespace);
@@ -6260,13 +6252,14 @@ EvaluationTask<bool> normalize_initializer_indices_async(Expr& source,
 }
 
 bool complete_source_array_extent(const TypePtr& type, std::uint64_t count,
-    unsigned address_bits, SourceLocation location, const SourceReport& report) {
+    Program& program, SourceLocation location, const SourceReport& report) {
     if (!count) report(location, "an omitted array bound requires a nonempty initializer");
     else if (count > std::numeric_limits<std::uint32_t>::max())
         report(location, "inferred array bound exceeds the language limit");
-    else if (!fits_unsigned(UInt128{count}, address_bits))
+    else if (!fits_unsigned(UInt128{count}, program.address_bits))
         report(location, "inferred array bound exceeds the target uptr limit");
     else {
+        if (type->lanes != count) program.change_constant_address_layout();
         type->lanes = static_cast<std::uint32_t>(count);
         type->array_extent_dependency = Type::ArrayExtentDependency::None;
         return true;
@@ -6291,7 +6284,7 @@ EvaluationTask<bool> prepare_inferred_array_async(VariableDecl& declaration, Pro
         const auto text = source.string_value.empty() ? decode_string_literal(source.text)
             : std::optional<std::string>(source.string_value);
         if (!text) { report(source.location, "invalid string initializer"); co_return false; }
-        co_return complete_source_array_extent(type, text->size() + 1, program.address_bits, source.location, report);
+        co_return complete_source_array_extent(type, text->size() + 1, program, source.location, report);
     }
     if (declaration.storage_static && source.kind != Expr::Kind::AggregateInitializer &&
         type->element && type->element->kind == Type::Kind::Builtin &&
@@ -6319,7 +6312,7 @@ EvaluationTask<bool> prepare_inferred_array_async(VariableDecl& declaration, Pro
             co_return false;
         }
         co_return complete_source_array_extent(type, probe.value->value.low,
-            program.address_bits, source.location, report);
+            program, source.location, report);
     }
     // Other forms retain their dedicated source checks; they are not brace-list
     // extent inference.
@@ -6332,7 +6325,7 @@ EvaluationTask<bool> prepare_inferred_array_async(VariableDecl& declaration, Pro
     };
     mark_initializer_bases(*normalized.source, type, program, type_of);
     if (const auto extent = initializer_base_extent(*normalized.source, type, type_of))
-        co_return complete_source_array_extent(type, *extent, program.address_bits, source.location, report);
+        co_return complete_source_array_extent(type, *extent, program, source.location, report);
     if (!(co_await normalize_initializer_indices_async(*normalized.source, normalized.deferred_indices,
             types, constant, report))) co_return false;
     if (!program.evaluation_initializer_types) {
@@ -6346,7 +6339,7 @@ EvaluationTask<bool> prepare_inferred_array_async(VariableDecl& declaration, Pro
         co_return false;
     }
     if (plan.outer_extent_deferred) type->array_extent_dependency = Type::ArrayExtentDependency::ExpansionContext;
-    else if (!complete_source_array_extent(type, plan.minimum_elements, program.address_bits, source.location, report))
+    else if (!complete_source_array_extent(type, plan.minimum_elements, program, source.location, report))
         co_return false;
     // An invocation owns this declaration graph. Keep normalized designators
     // for the later source/layout pass and execution instead of running their
@@ -7335,7 +7328,7 @@ private:
 
     void complete_initializer_array(const TypePtr& destination, std::uint64_t count,
                                     SourceLocation location) {
-        complete_source_array_extent(destination, count, program_.address_bits, location,
+        complete_source_array_extent(destination, count, program_, location,
             [&](SourceLocation at, std::string message) { error(at, std::move(message)); });
     }
 
@@ -8850,7 +8843,10 @@ public:
                 fail(source.location, "materialized byte array has an invalid target-sized bound");
                 co_return false;
             }
-            if (!destination->lanes) destination->lanes = static_cast<std::uint32_t>(size);
+            if (!destination->lanes) {
+                destination->lanes = static_cast<std::uint32_t>(size);
+                program_.change_constant_address_layout();
+            }
             co_return true;
         }
         const auto converted = co_await static_conversion_async(std::move(*value), destination, source.location);
@@ -9230,8 +9226,10 @@ public:
             count = bytes->value.low;
         }
         if (count && count <= std::numeric_limits<std::uint32_t>::max() &&
-            fits_unsigned(UInt128{count}, program_.address_bits))
+            fits_unsigned(UInt128{count}, program_.address_bits)) {
             type->lanes = static_cast<std::uint32_t>(count);
+            program_.change_constant_address_layout();
+        }
     }
 
     EvaluationTask<Preparation> prepare_layout_async(const TypePtr& type, EvaluationLayoutKind kind) {
@@ -9274,6 +9272,7 @@ public:
             }
             type->lanes = *bound;
             type->array_extent_dependency = Type::ArrayExtentDependency::None;
+            program_.change_constant_address_layout();
             co_return element;
         }
         if (type->kind != Type::Kind::Record) co_return Preparation::Ready;
@@ -9296,6 +9295,7 @@ public:
                 fail(error->location, error->message);
                 co_return Preparation::Invalid;
             }
+            program_.constant_address_layout_revision.reset();
             found = record_views_->emplace(key, PreparedRecord{
                 std::make_shared<RecordDecl>(copy_evaluation_declaration(*definition))}).first;
         }
@@ -9394,6 +9394,7 @@ public:
         }
         type->lanes = *extent.lanes;
         type->vector_extent_dependency = Type::VectorExtentDependency::None;
+        program_.change_constant_address_layout();
         co_return Preparation::Ready;
     }
 
@@ -9426,7 +9427,10 @@ public:
                 result = Preparation::Invalid;
                 continue;
             }
-            type->alignment = std::max(type->alignment, *alignment);
+            if (type->alignment < *alignment) {
+                type->alignment = *alignment;
+                program_.change_constant_address_layout();
+            }
         }
         preparing_type_bounds_.erase(type.get());
         co_return result;
@@ -9589,6 +9593,7 @@ public:
                                     fail(issue->location, issue->message);
                                     co_return false;
                                 }
+                                program_.constant_address_layout_revision.reset();
                                 found = record_views_->emplace(key, PreparedRecord{
                                     std::make_shared<RecordDecl>(copy_evaluation_declaration(*definition))}).first;
                             }
@@ -9673,6 +9678,7 @@ public:
                 }
                 source->lanes = *extent;
                 source->array_extent_dependency = Type::ArrayExtentDependency::None;
+                program_.change_constant_address_layout();
             }
         }
         for (const auto& requirement : function.required_types) {
@@ -14473,7 +14479,7 @@ private:
         type = clone_type(type);
         if (const auto extent = initializer_base_extent(*normalized, type,
                 [&](const Expr& value) { return expression_type(value, false); })) {
-            if (!complete_source_array_extent(type, *extent, program_.address_bits, initializer.location,
+            if (!complete_source_array_extent(type, *extent, program_, initializer.location,
                     [&](SourceLocation at, std::string message) { fail(at, std::move(message)); }))
                 co_return nullptr;
             co_return type;
@@ -14484,7 +14490,7 @@ private:
                  plan.error_message.empty() ? "invalid aggregate initializer" : plan.error_message);
             co_return nullptr;
         }
-        if (!complete_source_array_extent(type, plan.minimum_elements, program_.address_bits,
+        if (!complete_source_array_extent(type, plan.minimum_elements, program_,
                 initializer.location, [&](SourceLocation at, std::string message) { fail(at, std::move(message)); }))
             co_return nullptr;
         co_return type;
@@ -14750,7 +14756,7 @@ private:
     // The declaration of an object's entity that defines it.
     const ObjectDecl& object_definition(const ObjectDecl& object) const {
         if (object.initializer) return object;
-        for (const auto& declaration : program_.objects)
+        for (const auto* declaration : program_.objects_named(object.name))
             if (declaration->initializer && same_object_entity(*declaration, object)) return *declaration;
         return object;
     }
@@ -18138,9 +18144,8 @@ bool contains_relocation_candidate(const Expr& expression,
     const auto object_named = [&](const Expr& name) -> const ObjectDecl* {
         const auto selected = value_namespace(program, nullptr, name, source_namespace);
         if (!selected) return nullptr;
-        for (const auto& object : program.objects)
-            if (object->name == *selected && (object->compound_literal || !constant_object_error(program, *object)))
-                return object.get();
+        for (const auto* object : program.objects_named(*selected))
+            if (object->compound_literal || !constant_object_error(program, *object)) return object;
         return nullptr;
     };
     // The type of the part of a constant object that `node` reads, with the
@@ -18187,8 +18192,8 @@ bool contains_relocation_candidate(const Expr& expression,
             break;
         case Expr::Kind::Name:
             if (const auto selected = value_namespace(program, nullptr, *node, source_namespace))
-                for (const auto& object : program.objects)
-                    if (object->name == *selected && object->type)
+                for (const auto* object : program.objects_named(*selected))
+                    if (object->type)
                         return object->type->kind == Type::Kind::Array || object->type->kind == Type::Kind::Pointer;
             return false;
         default: break;
@@ -18234,11 +18239,9 @@ bool contains_relocation_candidate(const Expr& expression,
         if (node->kind == Expr::Kind::Name) {
             if (node->name_context && node->name_context->label_address) return true;
             const auto selected = value_namespace(program, nullptr, *node, source_namespace);
-            if (selected && std::any_of(program.objects.begin(), program.objects.end(),
-                    [&](const auto& object) {
-                        return object->name == *selected && object->type &&
-                               object->type->kind == Type::Kind::Array;
-                    })) return true;
+            if (selected && std::ranges::any_of(program.objects_named(*selected),
+                    [](const auto* object) { return object->type && object->type->kind == Type::Kind::Array; }))
+                return true;
         }
         // A cast function designator is its code address, like `&function`.
         if (node->kind == Expr::Kind::Cast && node->left) {
@@ -18246,8 +18249,7 @@ bool contains_relocation_candidate(const Expr& expression,
             while (operand->kind == Expr::Kind::Parenthesized && operand->left) operand = operand->left.get();
             const auto selected = operand->kind == Expr::Kind::Name
                 ? value_namespace(program, nullptr, *operand, source_namespace) : std::nullopt;
-            if (selected && std::any_of(program.functions.begin(), program.functions.end(),
-                    [&](const auto& function) { return function->name == *selected; })) return true;
+            if (selected && !program.functions_named(*selected).empty()) return true;
         }
         for (auto argument = node->arguments.rbegin(); argument != node->arguments.rend(); ++argument)
             pending.push_back(argument->get());
@@ -19922,9 +19924,9 @@ FunctionDecl* checker_function(Program& program, const FunctionDecl& function,
         if (!entry || entry->kind != CoreBuiltinKind::Checker || program.checker_library_unit.empty())
             return nullptr;
         const auto name = fresh_identifier_name(*program.checker_library_namespace) + "::" + spelling.substr(3);
-        for (const auto& candidate : program.functions)
-            if (candidate->source_unit == program.checker_library_unit && candidate->name == name &&
-                candidate->attribute("checker")) return candidate.get();
+        for (auto* candidate : program.functions_named(name))
+            if (candidate->source_unit == program.checker_library_unit &&
+                candidate->attribute("checker")) return candidate;
         return nullptr;
     }
     return resolve_function(program, &function, NameUse(spelling, attribute.location),
@@ -20361,7 +20363,7 @@ private:
             [](const FunctionDecl&) { return true; });
         if (!callee) co_return;
         std::vector<FunctionDecl*> checkers;
-        for (const auto& declaration : program_.functions) {
+        for (const auto* declaration : program_.functions_named(callee->name)) {
             if (!same_function_entity(*callee, *declaration)) continue;
             for (const auto& attribute : declaration->attributes) {
                 if (attribute.name != "check") continue;
@@ -20565,12 +20567,18 @@ EvaluationTask<bool> expand_evaluation_impl_async(Program& program, Diagnostics&
     CheckerEvaluators checkers;
     // These functions disappear before runtime HIR declaration merging. Check
     // their source interfaces here, without assigning a physical call ABI.
-    for (std::size_t i = 0; i < program.functions.size(); ++i) {
-        const auto& left = *program.functions[i];
-        for (std::size_t j = i + 1; j < program.functions.size(); ++j) {
-            const auto& right = *program.functions[j];
-            if ((!left.has_meta_signature() && !right.has_meta_signature()) ||
-                !same_function_entity(left, right)) continue;
+    std::unordered_set<std::string_view> meta_names;
+    for (const auto& function : program.functions)
+        if (function->has_meta_signature()) meta_names.insert(function->name);
+    std::unordered_map<std::string_view, std::size_t> next_declaration;
+    for (const auto& function : program.functions) {
+        const auto& left = *function;
+        if (!meta_names.contains(left.name)) continue;
+        const auto declarations = program.functions_named(left.name);
+        const bool left_meta = left.has_meta_signature();
+        for (const auto* declaration : declarations.subspan(++next_declaration[left.name])) {
+            const auto& right = *declaration;
+            if ((!left_meta && !right.has_meta_signature()) || !same_function_entity(left, right)) continue;
             if (left.body && right.body)
                 diagnostics.error(right.location, "duplicate definition of meta helper '" + right.name + "'");
             else if (left.linkage != right.linkage ||
@@ -20603,6 +20611,11 @@ EvaluationTask<bool> expand_evaluation_impl_async(Program& program, Diagnostics&
             if (stopped()) co_return false;
         }
     }
+    program.constant_address_layout_revision = 0;
+    struct InvalidateAddressLayout {
+        Program& program;
+        ~InvalidateAddressLayout() { program.constant_address_layout_revision.reset(); }
+    } invalidate_address_layout{program};
     for (std::size_t index = 0; index < program.functions.size(); ++index) {
         auto* function = program.functions[index].get();
         if (!function->body) continue;
@@ -20765,7 +20778,7 @@ EvaluationTask<bool> expand_evaluation_impl_async(Program& program, Diagnostics&
                     "function with a meta type in its signature must be static");
         }
         if (!function->body && !(function->has_meta_signature() &&
-            std::any_of(program.functions.begin(), program.functions.end(), [&](const auto& candidate) {
+            std::ranges::any_of(program.functions_named(function->name), [&](const auto* candidate) {
                 return candidate->body && same_function_entity(*function, *candidate);
             }))) {
             diagnostics.error(
@@ -20843,8 +20856,10 @@ EvaluationTask<bool> expand_evaluation_impl_async(Program& program, Diagnostics&
                     diagnostics.error(object->initializer->location,
                         "explicit byte-array bound must equal the embedded byte count");
                 } else {
-                    if (object->type->lanes == 0)
+                    if (object->type->lanes == 0) {
                         object->type->lanes = static_cast<std::uint32_t>(bytes->size());
+                        program.change_constant_address_layout();
+                    }
                     auto replacement = std::make_unique<Expr>();
                     replacement->kind = Expr::Kind::ByteSequence;
                     replacement->location = object->initializer->location;
@@ -20918,9 +20933,12 @@ EvaluationTask<bool> expand_evaluation_impl_async(Program& program, Diagnostics&
                 Evaluator evaluator(program, diagnostics, owner, source_namespace);
                 co_await evaluator.complete_initializer_extent_async(object->type);
             }
+            const auto previous_lanes = object->type ? object->type->lanes : 0;
             infer_initializer_array_bound(object->type,
                                           object->initializer.get(),
                                           diagnostics);
+            if (object->type && object->type->lanes != previous_lanes)
+                program.change_constant_address_layout();
             if (object->type && object->type->kind == Type::Kind::Array &&
                 object->type->lanes == 0)
                 diagnostics.error(object->initializer->location,
@@ -20963,6 +20981,7 @@ EvaluationTask<bool> expand_evaluation_impl_async(Program& program, Diagnostics&
                            return true;
                        }),
         program.functions.end());
+    program.function_index = {};
     for (auto& function : program.functions) {
         std::erase_if(function->attributes, [](const Attribute& attribute) {
             return attribute.name == "runtime_only";
@@ -21884,6 +21903,7 @@ bool expand_semantics(Program& program, Diagnostics& diagnostics,
     std::erase_if(program.enumerations, [&](const EnumDecl& enumeration) {
         return enumeration.carried && !defined.insert(enumeration.nominal_key()).second;
     });
+    program.enumerator_index = {};
     if (!validate_attribute_names(program, diagnostics)) return false;
     if (!validate_check_attributes(program, diagnostics)) return false;
     SourceWarnings(program, diagnostics).run();
@@ -22000,9 +22020,10 @@ void discard_unreferenced_invocation_specializations(Program& program) {
             for (const auto& child : statement->statements) statements.push_back(child.get());
         }
     }
-    std::erase_if(program.functions, [&](const auto& function) {
-        return function->invocation_specialization && !live.contains(function.get());
-    });
+    if (std::erase_if(program.functions, [&](const auto& function) {
+            return function->invocation_specialization && !live.contains(function.get());
+        }))
+        program.function_index = {};
 }
 
 ContinuationTask<bool> finalize_target_constants_async(Program& program, Diagnostics& diagnostics,
@@ -22340,6 +22361,7 @@ ContinuationTask<bool> resolve_vector_bound_async(Program& program, const TypePt
     }
     type->lanes = *extent.lanes;
     type->vector_extent_dependency = Type::VectorExtentDependency::None;
+    program.change_constant_address_layout();
     co_return true;
 }
 
@@ -22369,7 +22391,10 @@ ContinuationTask<bool> resolve_alignment_requests_async(Program& program, const 
             valid = false;
             continue;
         }
-        type->alignment = std::max(type->alignment, *alignment);
+        if (type->alignment < *alignment) {
+            type->alignment = *alignment;
+            program.change_constant_address_layout();
+        }
     }
     co_return valid;
 }

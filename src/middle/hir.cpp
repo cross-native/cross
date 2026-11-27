@@ -302,7 +302,9 @@ public:
         co_return std::move(module_);
     }
 
-    ContinuationTask<Module> constant_context_async() {
+    ContinuationTask<Module> constant_context_async(ConstantContextProofs* proofs) {
+        constant_context_proofs_ = proofs;
+        if (proofs && program_.evaluation_prepare_type) proofs->reusable = false;
         collect_record_shells();
         co_await finish_records_async();
         if (resource_failed()) co_return std::move(module_);
@@ -693,12 +695,25 @@ private:
         }
     }
 
+    void retain_constant_probe(const Attribute& attribute) {
+        if (!constant_context_proofs_ || !constant_context_proofs_->reusable ||
+            !attribute.expression_argument || attribute.expression_argument->evaluated_integer) return;
+        auto* expression = attribute.expression_argument.get();
+        while (expression->kind == Expr::Kind::Parenthesized && expression->left)
+            expression = expression->left.get();
+        if (expression->kind == Expr::Kind::Integer)
+            constant_context_proofs_->literals.push_back(attribute.expression_argument);
+        else
+            constant_context_proofs_->reusable = false;
+    }
+
     ContinuationTask<unsigned> parse_alignment_async(const std::vector<Attribute>& attributes,
                              std::string_view subject, std::string_view source_namespace) {
         unsigned result = 1;
         for (const auto& attribute : attributes) {
             if (resource_failed()) co_return result;
             if (attribute.name != "aligned") continue;
+            retain_constant_probe(attribute);
             const auto queries = record_layout_queries(attribute.location);
             LayoutServiceScope services(*this, attribute.location);
             const auto value = co_await evaluate_alignment_attribute_async(
@@ -723,6 +738,7 @@ private:
             }
             auto value = attribute.expression_argument->evaluated_integer;
             if (!value) {
+                retain_constant_probe(attribute);
                 const auto queries = record_layout_queries(attribute.location);
                 LayoutServiceScope services(*this, attribute.location);
                 value = co_await evaluate_target_integer_constant_async(program_,
@@ -764,6 +780,7 @@ private:
             }
             auto value = attribute->expression_argument->evaluated_integer;
             if (!value) {
+                retain_constant_probe(*attribute);
                 const auto queries = record_layout_queries(attribute->location);
                 LayoutServiceScope services(*this, attribute->location);
                 value = co_await evaluate_target_integer_constant_async(program_,
@@ -1115,6 +1132,7 @@ private:
     template<class Evaluate>
     auto with_record_layout_async(SourceLocation location, Evaluate evaluate)
         -> std::invoke_result_t<Evaluate, const LayoutQuery&, const LayoutQuery&> {
+        if (constant_context_proofs_) constant_context_proofs_->reusable = false;
         const auto queries = record_layout_queries(location);
         LayoutServiceScope services(*this, location);
         co_return co_await evaluate(queries.first, queries.second);
@@ -1157,6 +1175,7 @@ private:
                 });
             if (!bound) co_return false;
             type->lanes = *bound;
+            program_.change_constant_address_layout();
         }
         if (type->vector_bound && type->lanes == 0) {
             const auto expression = type->vector_bound;
@@ -2465,15 +2484,15 @@ private:
             if (resource_failed()) return;
             const ObjectDecl* entity = source.get();
             if (source->linkage == Linkage::Group && !source->initializer) {
-                for (const auto& candidate : program_.objects) {
-                    if (candidate->name != source->name || candidate->fresh != source->fresh) continue;
+                for (const auto* candidate : program_.objects_named(source->name)) {
+                    if (candidate->fresh != source->fresh) continue;
                     if (candidate->linkage == Linkage::Static) {
                         if (candidate->source_unit == source->source_unit) {
-                            entity = candidate.get();
+                            entity = candidate;
                             break;
                         }
                     } else if (candidate->initializer || candidate->linkage == Linkage::Global)
-                        entity = candidate.get();
+                        entity = candidate;
                 }
             }
             const auto key = entity_key(entity->linkage, entity->source_unit, entity->name);
@@ -2904,6 +2923,7 @@ private:
     std::unordered_map<std::string, FunctionId> function_keys_;
     std::unordered_map<std::string, ObjectId> object_keys_;
     std::optional<FreshRanks> fresh_ranks_;
+    ConstantContextProofs* constant_context_proofs_{};
 };
 
 // The fields every interning helper below compares, so equal types share a
@@ -3799,9 +3819,10 @@ Module build_constant_context(Program& program, const CompilerOptions& options,
 }
 
 ContinuationTask<Module> build_constant_context_async(Program& program, const CompilerOptions& options,
-                              const TargetInfo& target, Diagnostics& diagnostics) {
+                              const TargetInfo& target, Diagnostics& diagnostics,
+                              ConstantContextProofs* proofs) {
     Builder builder(program, options, target, diagnostics);
-    co_return co_await builder.constant_context_async();
+    co_return co_await builder.constant_context_async(proofs);
 }
 
 Module build_record_layout_context(Program& program, const CompilerOptions& options,

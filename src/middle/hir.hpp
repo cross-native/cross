@@ -488,8 +488,14 @@ ContinuationTask<Module> build_async(Program& program, const CompilerOptions& op
 // it has no size in this temporary view and is required by final HIR instead.
 Module build_constant_context(Program& program, const CompilerOptions& options,
                               const TargetInfo& target, Diagnostics& diagnostics);
+struct ConstantContextProofs {
+    bool reusable{true};
+    // Literal probes still consume the active evaluator's source budget.
+    std::vector<std::shared_ptr<const Expr>> literals;
+};
 ContinuationTask<Module> build_constant_context_async(Program& program, const CompilerOptions& options,
-                              const TargetInfo& target, Diagnostics& diagnostics);
+                              const TargetInfo& target, Diagnostics& diagnostics,
+                              ConstantContextProofs* proofs = nullptr);
 // Early nominal layout without validating objects whose inferred bounds may
 // still be materialized by translation-time evaluation.
 Module build_record_layout_context(Program& program, const CompilerOptions& options,

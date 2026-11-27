@@ -874,11 +874,43 @@ private:
 // share; defined by the evaluator.
 struct EvaluationConstantValues;
 
+// Declarations keep their spelling once published. Appends extend the index in
+// source order. Callers that erase declarations reset the affected index.
+template<class Decl>
+class SourceNameIndex {
+public:
+    std::span<Decl* const> named(
+        const std::vector<std::unique_ptr<Decl>>& declarations, std::string_view name) {
+        for (; indexed_ < declarations.size(); ++indexed_) {
+            auto* declaration = declarations[indexed_].get();
+            names_[declaration->name].push_back(declaration);
+        }
+        const auto found = names_.find(name);
+        if (found == names_.end()) return {};
+        return found->second;
+    }
+
+private:
+    std::size_t indexed_{};
+    std::unordered_map<std::string_view, std::vector<Decl*>> names_;
+};
+
 struct Program {
     using RequiredType = TypeRequirement;
     struct EnumerationPosition {
         std::size_t declaration{};
         std::size_t enumerator{};
+    };
+    class EnumeratorIndex {
+    public:
+        std::span<const EnumerationPosition> named(const Program& program, std::string_view name);
+        std::optional<EnumerationPosition> bound(const Program& program, const ValueBinding& binding);
+
+    private:
+        void extend(const Program& program);
+        std::size_t indexed_{};
+        std::unordered_map<std::string_view, std::vector<EnumerationPosition>> names_;
+        std::unordered_map<ValueBinding, EnumerationPosition, ValueBindingHash> bindings_;
     };
     unsigned address_bits{64};
     EvaluationLimits evaluation_limits;
@@ -895,6 +927,12 @@ struct Program {
     // and a lifting pass, which changes how initializers spell addresses.
     std::shared_ptr<EvaluationConstantValues> evaluation_constant_values;
     std::uint64_t evaluation_phase{};
+    // Published layout can be reused during the final source-evaluation pass.
+    // A private record view ends reuse for the rest of that pass.
+    std::optional<std::uint64_t> constant_address_layout_revision;
+    void change_constant_address_layout() {
+        if (constant_address_layout_revision) ++*constant_address_layout_revision;
+    }
     // Monotonic typed failure sequence, not a work budget or a sticky failure.
     // Expansion parsing and semantic preparation share this channel while the
     // failing evaluator/matcher retains its precise diagnostic and ancestry.
@@ -976,6 +1014,7 @@ struct Program {
     // records are laid out on demand, not forced by the eager runtime pass.
     std::vector<std::shared_ptr<const FunctionScopeIdentity>> translation_only_record_scopes;
     std::vector<EnumDecl> enumerations;
+    mutable EnumeratorIndex enumerator_index;
     std::vector<StaticAssertDecl> static_assertions;
     std::vector<EvalItem> eval_items;
     // Writes the bytes of $::io::write to the output `name`; false with
@@ -993,6 +1032,18 @@ struct Program {
     // snapshots are not ordinary callable symbols and never enter runtime HIR.
     std::vector<std::unique_ptr<FunctionDecl>> expansion_definitions;
     std::vector<std::unique_ptr<ObjectDecl>> objects;
+    mutable SourceNameIndex<FunctionDecl> function_index;
+    mutable SourceNameIndex<FunctionDecl> evaluation_definition_index;
+    mutable SourceNameIndex<ObjectDecl> object_index;
+    std::span<FunctionDecl* const> functions_named(std::string_view name) const {
+        return function_index.named(functions, name);
+    }
+    std::span<FunctionDecl* const> evaluation_definitions_named(std::string_view name) const {
+        return evaluation_definition_index.named(evaluation_definitions, name);
+    }
+    std::span<ObjectDecl* const> objects_named(std::string_view name) const {
+        return object_index.named(objects, name);
+    }
     // Source-unit identities in command-line order; they order emission.
     std::vector<std::string> source_units;
     // Next ordinal of a lifted literal object in each source unit, so that

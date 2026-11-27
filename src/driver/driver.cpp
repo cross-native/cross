@@ -1137,6 +1137,7 @@ struct CompilationGroup {
     LayoutQuery macro_size;
     LayoutQuery macro_align;
     GenericPointerResolver pointer_resolver;
+    data::ConstantAddressContext constant_addresses;
     EvaluationLayoutInstaller install_layout;
     std::optional<hir::Module> hir;
     LayoutQuery size_of;
@@ -1525,7 +1526,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
             std::ostringstream output;
             Diagnostics quiet(output);
             co_return co_await data::normalize_generic_pointer_async(program, expression, destination,
-                caller, locals, group_options, *subtarget, quiet);
+                caller, locals, group_options, *subtarget, quiet, &group.constant_addresses);
         };
         install_early_evaluation_layout(program, group_options, target, *subtarget);
         group.install_layout = [&](Program& current) {
@@ -1555,6 +1556,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         if (!expand_semantics(program, diagnostics, options.evaluate_calls,
                               options.mangling, options.abi, group.pointer_resolver,
                               canonical_abi, group.install_layout)) return false;
+        group.constant_addresses = {};
         if (options.verbose) std::cerr << "cc: building HIR\n";
         group.hir = hir::build(program, group_options, *target, diagnostics);
         if (diagnostics.errors() != 0) return false;

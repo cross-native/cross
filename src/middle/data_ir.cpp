@@ -1413,14 +1413,36 @@ ContinuationTask<bool> normalize_generic_pointer_async(Program& program, std::un
                                std::span<const NameKey> locals,
                                const CompilerOptions& options,
                                const Subtarget& subtarget,
-                               Diagnostics& diagnostics) {
+                               Diagnostics& diagnostics,
+                               ConstantAddressContext* cache) {
     const auto initial_errors = diagnostics.errors();
     const auto initial_resources = program.evaluation_resource_errors;
     if (!expression || !destination || destination->kind != Type::Kind::Pointer)
         co_return false;
-    auto module = co_await hir::build_constant_context_async(program, options, subtarget.target(),
-                                               diagnostics);
+    const auto revision = program.constant_address_layout_revision;
+    std::shared_ptr<hir::Module> retained;
+    std::optional<hir::Module> temporary;
+    if (cache && revision && cache->revision == revision && cache->module.use_count() == 1) {
+        retained = cache->module;
+        for (const auto& literal : cache->proofs.literals)
+            if (!(co_await evaluate_target_integer_constant_async(program, *literal, diagnostics, {}, {})))
+                co_return false;
+    } else {
+        hir::ConstantContextProofs proofs;
+        const auto initial_warnings = diagnostics.warnings();
+        temporary.emplace(co_await hir::build_constant_context_async(program, options, subtarget.target(),
+            diagnostics, cache && revision ? &proofs : nullptr));
+        if (cache && revision && revision == program.constant_address_layout_revision &&
+            proofs.reusable && diagnostics.warnings() == initial_warnings &&
+            diagnostics.errors() == initial_errors && program.evaluation_resource_errors == initial_resources) {
+            retained = std::make_shared<hir::Module>(std::move(*temporary));
+            cache->module = retained;
+            cache->proofs = std::move(proofs);
+            cache->revision = revision;
+        }
+    }
     if (diagnostics.errors() != initial_errors || program.evaluation_resource_errors != initial_resources) co_return false;
+    auto& module = retained ? *retained : *temporary;
     const auto* space = find_address_space(subtarget.target(), destination->address_space);
     if (!space || !space->native_lowering) {
         diagnostics.error(expression->location, "generic pointer type has no native address-space representation");

@@ -64,10 +64,18 @@ bool normalize_generic_pointer(Program& program, std::unique_ptr<Expr>& expressi
                                const CompilerOptions& options,
                                const Subtarget& subtarget,
                                Diagnostics& diagnostics);
+// The settled declaration view for one compilation group's pointer queries.
+struct ConstantAddressContext {
+    std::shared_ptr<hir::Module> module;
+    hir::ConstantContextProofs proofs;
+    std::optional<std::uint64_t> revision;
+};
+
 ContinuationTask<bool> normalize_generic_pointer_async(Program& program, std::unique_ptr<Expr>& expression,
                                const TypePtr& destination, const FunctionDecl* caller,
                                std::span<const NameKey> locals, const CompilerOptions& options,
-                               const Subtarget& subtarget, Diagnostics& diagnostics);
+                               const Subtarget& subtarget, Diagnostics& diagnostics,
+                               ConstantAddressContext* cache = nullptr);
 
 struct Relocation {
     unsigned offset{};
