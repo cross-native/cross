@@ -21384,7 +21384,8 @@ private:
             std::vector<machine::Instruction> words;
             words.reserve(block.instructions.size());
             for (auto& instruction : block.instructions) {
-                if (!split_select(function, instruction, words) &&
+                if (!split_aggregate_copy(function, instruction, words) &&
+                    !split_select(function, instruction, words) &&
                     !split_unaligned(function, instruction, words) &&
                     !split_materialization(function, instruction, words, count_integer_words))
                     words.push_back(std::move(instruction));
@@ -21394,6 +21395,106 @@ private:
             block.instructions = std::move(words);
         }
         return changed;
+    }
+
+    // The named value cell and the source-language object have disjoint
+    // storage. Interleave loads with earlier stores when two registers are
+    // available. Volatile objects supply alignment one and keep byte accesses.
+    bool split_aggregate_copy(const machine::Function& function, const machine::Instruction& op,
+                              std::vector<machine::Instruction>& words) const {
+        const bool indexed = op.opcode == Opcode::AggregateIndexedLoad;
+        const bool storing = op.opcode == Opcode::AggregateStore;
+        if (!indexed && !storing && op.opcode != Opcode::AggregateLoad) return false;
+        using R = machine::Register;
+        const auto field = op.operands.size() - (indexed ? 2U : 1U);
+        const auto home = std::get<machine::StackSlotOperand>(op.operands[field - 1]);
+        const unsigned bytes = home.mode.bits / 8U;
+        if (!bytes) return true;
+        const auto address_mode = hir_.address_bits > 32 ? machine::i64 : machine::i32;
+        const auto t0 = R::physical_register({8}, address_mode);
+        const auto* slot = std::get_if<machine::StackSlotOperand>(&op.operands.front());
+        const auto* symbol = std::get_if<machine::SymbolOperand>(&op.operands.front());
+        R base;
+        if (indexed || symbol) {
+            base = t0;
+            auto address = target_instruction(indexed ? Opcode::IndexedAddress : Opcode::GlobalAddress,
+                                              op.location);
+            address.inline_site = op.inline_site;
+            address.debug_state = op.debug_state;
+            address.defs = {base};
+            address.clobbers = op.clobbers;
+            if (indexed) {
+                address.uses = {op.uses[0], op.uses[1]};
+                address.operands = {register_operand(op.uses[0]), register_operand(op.uses[1]),
+                                    op.operands.back()};
+            } else {
+                address.operands = {*symbol};
+            }
+            if (!split_materialization(function, address, words, false))
+                words.push_back(std::move(address));
+        } else if (!slot) {
+            base = op.uses.front();
+        }
+        unsigned alignment = static_cast<unsigned>(std::get<machine::ImmediateOperand>(
+            op.operands[field]).value);
+        alignment = std::min(alignment, subtarget_.has_feature(Feature::Mips3) && bytes >= 8 ? 8U : 4U);
+        const auto offset = [&](const machine::StackSlotOperand& cell) -> std::int64_t {
+            const auto& storage = function.stack_slots[cell.slot.value];
+            if (!storage.frame_offset) alignment = std::min(alignment, storage.alignment);
+            return cell.offset + storage.frame_offset.value_or(0);
+        };
+        const auto at_home = offset(home);
+        const auto at_object = slot ? offset(*slot) : 0;
+        const auto base_color = slot ? std::nullopt : assigned_gpr(function, base);
+        const bool pair = base_color != "t0" && base_color != "at";
+        bool second = base_color == "at";
+        std::optional<machine::Instruction> pending;
+        for (unsigned done = 0; done < bytes;) {
+            unsigned size = alignment;
+            while (size > 1 && (size > bytes - done || (at_home + done) % size ||
+                                (at_object + done) % size)) size /= 2;
+            const machine::IntegerMode mode{static_cast<std::uint16_t>(size * 8)};
+            const auto reg = R::physical_register({second ? 8U : 1U}, mode);
+            const auto access = [&](bool load) {
+                const auto* cell = (load == storing) ? &home : slot;
+                auto insn = target_instruction(cell ? (load ? Opcode::LoadUnsigned : Opcode::Store)
+                                                    : (load ? Opcode::PointerLoadUnsigned : Opcode::PointerStore),
+                                               op.location);
+                insn.debug_state = op.debug_state;
+                insn.inline_site = op.inline_site;
+                insn.may_trap = op.may_trap;
+                insn.has_side_effects = op.has_side_effects;
+                insn.may_load = load;
+                insn.may_store = !load;
+                if (cell) {
+                    auto operand = *cell;
+                    operand.mode = mode;
+                    operand.offset += done;
+                    insn.operands.push_back(operand);
+                } else {
+                    insn.uses.push_back(base);
+                    insn.operands.push_back(register_operand(base));
+                }
+                if (load) insn.defs.push_back(reg);
+                else {
+                    insn.uses.push_back(reg);
+                    insn.operands.push_back(register_operand(reg));
+                }
+                if (!cell) insn.operands.push_back(immediate_operand(done, 0, address_mode));
+                return insn;
+            };
+            words.push_back(access(true));
+            if (pending) words.push_back(std::move(*pending));
+            pending = access(false);
+            if (pair) second = !second;
+            else {
+                words.push_back(std::move(*pending));
+                pending.reset();
+            }
+            done += size;
+        }
+        if (pending) words.push_back(std::move(*pending));
+        return true;
     }
 
     bool split_select(const machine::Function& function, const machine::Instruction& value,
@@ -23088,9 +23189,35 @@ private:
     };
 
     // The branch targets are local block numbers within this late split.
-    struct SelectDiamond {
-        std::array<std::vector<machine::Instruction>, 3> code;
-        std::size_t selections{};
+    struct LocalProgram {
+        std::vector<std::vector<machine::Instruction>> code;
+        std::size_t consumed{1};
+
+        machine::Instruction& append(unsigned block, Opcode opcode, std::vector<machine::Register> defs,
+                                     std::vector<machine::Register> uses) {
+            auto& word = code[block].emplace_back();
+            word.opcode = opcode;
+            word.defs = std::move(defs);
+            word.uses = std::move(uses);
+            return word;
+        }
+
+        void copy(unsigned block, machine::Register dst, machine::Register src) {
+            append(block, Opcode::None, {dst}, {src}).kind = machine::InstructionKind::Copy;
+        }
+
+        machine::Instruction& transfer(unsigned block, unsigned target, Opcode condition = Opcode::None,
+                                       std::vector<machine::Register> uses = {}) {
+            auto& jump = append(block, Opcode::None, {}, std::move(uses));
+            jump.kind = condition == Opcode::None ? machine::InstructionKind::Branch
+                                                  : machine::InstructionKind::ConditionalBranch;
+            jump.condition_predicate = condition;
+            jump.operands.emplace_back(machine::BlockOperand{{target}});
+            machine::Instruction nop;
+            nop.opcode = Opcode::Nop;
+            jump.delay_slot = std::make_shared<const machine::Instruction>(std::move(nop));
+            return jump;
+        }
     };
 
     struct ConditionalTransfer {
@@ -23114,7 +23241,7 @@ private:
         bool inline_epilogue{};
         bool falls_into_epilogue{};
         std::unordered_map<std::size_t, ConditionMaterialization> conditions;
-        std::unordered_map<std::size_t, SelectDiamond> selects;
+        std::unordered_map<std::size_t, LocalProgram> programs;
         std::optional<SuccessorDelayEntry> resume;
         std::vector<SuccessorDelayEntry> edges;
         std::optional<machine::BlockId> taken_edge;
@@ -25800,45 +25927,6 @@ private:
     // The alignment of the frame and stack pointers: at least 8 bytes in
     // every MIPS ABI, as frame realignment also assumes.
     static constexpr unsigned frame_alignment() { return 8; }
-
-    // Copies `bytes` bytes between bases that `alignment` divides, in the
-    // widest units that it and the offsets allow, each loaded before the
-    // previous one is stored, through $at and, when the instruction
-    // clobbers it and no base needs it, $t0. Homes are disjoint from
-    // source-language objects, and units in address order preserve the
-    // object representation on either endian; alignment one, as volatile
-    // records have, copies bytes.
-    void copy_bytes(std::string_view destination_base, std::int64_t destination,
-                    std::string_view source_base, std::int64_t source,
-                    unsigned bytes, unsigned alignment = 1, bool clobbers_t0 = false) {
-        const unsigned widest = subtarget_.has_feature(Feature::Mips3) ? 8U : 4U;
-        std::vector<std::string_view> scratch{"at"};
-        if (clobbers_t0 && destination_base != "t0" && source_base != "t0")
-            scratch.push_back("t0");
-        const auto aligned = [](std::int64_t offset, unsigned unit) {
-            return offset % static_cast<std::int64_t>(unit) == 0;
-        };
-        std::optional<std::pair<std::string, std::string>> pending;
-        unsigned count = 0;
-        for (unsigned done = 0; done < bytes; ++count) {
-            unsigned unit = std::min(widest, alignment);
-            while (unit > 1 && (unit > bytes - done || !aligned(source + done, unit) ||
-                                !aligned(destination + done, unit))) unit /= 2;
-            const auto data = std::string(scratch[count % scratch.size()]);
-            instruction(unit == 8 ? "ld" : unit == 4 ? "lw" : unit == 2 ? "lhu" : "lbu",
-                        "$" + data + "," + memory(source + done, source_base));
-            if (pending) instruction(pending->first, pending->second);
-            pending = {unit == 8 ? "sd" : unit == 4 ? "sw" : unit == 2 ? "sh" : "sb",
-                       "$" + data + "," + memory(destination + done, destination_base)};
-            // One register holds one unit at a time.
-            if (scratch.size() == 1) {
-                instruction(pending->first, pending->second);
-                pending.reset();
-            }
-            done += unit;
-        }
-        if (pending) instruction(pending->first, pending->second);
-    }
 
     // A planned delay-slot instruction: one move or one target operation,
     // with its own source position.
@@ -29199,8 +29287,7 @@ private:
                    const machine::Instruction& value);
     void emit_bit_operation(const machine::Function& function,
                             const machine::Instruction& value);
-    void emit_atomic(const machine::Function& function,
-                     const machine::Instruction& value);
+    LocalProgram select_atomic(const machine::Function& function, const machine::Instruction& value);
     PhiEdgeProgram select_phi_edge_program(const machine::Function& function,
                                            const FunctionPlan& layout,
                                            machine::BlockId predecessor, machine::BlockId successor,
@@ -29214,7 +29301,9 @@ private:
     void emit_target(const machine::Function& function,
                      const machine::Instruction& value,
                      const ConditionMaterialization* materialization = nullptr);
-    void emit_select_diamond(const machine::Function& function, const SelectDiamond& diamond);
+    void emit_local_program(const machine::Function& function, const LocalProgram& program);
+    void emit_condition_transfer(const machine::Function& function, const machine::Instruction& word,
+                                 const std::string& destination, bool likely);
     void emit_edge_jump(const machine::Function& function, const EdgeJump& jump);
     struct ExitSlot {
         const machine::Instruction* occupant{};
@@ -29799,43 +29888,6 @@ void AssemblyEmitter::emit_cast(const machine::Function& function,
                         reg_name(output) + "," + reg_name(input));
             return;
         }
-        if (opcode == Opcode::Uitofp && source.mode.bits == 32) {
-            emit_register_copy(function, machine::Register::physical_register(*gpr_id("t0"), source.mode), source, value.location);
-            // MIPS has signed-word conversion only. For a high-bit u32, an
-            // f32 uses the standard sticky-low-bit halving expansion so its
-            // first rounding makes the same tie decision as a direct unsigned
-            // conversion. An f64 can represent every u32 exactly, so convert
-            // floor(value / 2), double it, and add the saved low bit.
-            const auto ordinary = local_label(function);
-            const auto done = local_label(function);
-            instruction("bgez", "$t0," + ordinary);
-            instruction("srl", "$t1,$t0,1");
-            instruction("andi", "$t0,$t0,1");
-            if (target.mode.bits <= 32) {
-                instruction("or", "$t0,$t1,$t0");
-            } else {
-                move_gpr_to_fpr("t0", "f4", 32);
-            }
-            if (target.mode.bits > 32) {
-                instruction("move", "$t0,$t1");
-            }
-            move_gpr_to_fpr("t0", "f0", 32);
-            instruction(destination + "w", "$f2,$f0");
-            instruction(target.mode.bits == 32 ? "add.s" : "add.d",
-                        "$f2,$f2,$f2");
-            if (target.mode.bits > 32) {
-                instruction("cvt.d.w", "$f4,$f4");
-                instruction("add.d", "$f2,$f2,$f4");
-            }
-            instruction("b", done);
-            instruction("nop");
-            code_label(ordinary);
-            move_gpr_to_fpr("t0", "f0", 32);
-            instruction(destination + "w", "$f2,$f0");
-            code_label(done);
-            emit_register_copy(function, target, machine::Register::physical_register(*fpr_id("f2"), target.mode), value.location);
-            return;
-        }
         const bool use_long = source.mode.bits > 32;
         if (use_long && !subtarget_.has_feature(Feature::Fp64)) {
             diagnostics_.error(
@@ -29883,192 +29935,142 @@ void AssemblyEmitter::emit_cast(const machine::Function& function,
     diagnostics_.error(value.location, "unknown MIPS cast operation");
 }
 
-void AssemblyEmitter::emit_atomic(const machine::Function& function,
-                                  const machine::Instruction& value) {
-    const auto opcode = decode_opcode(value.opcode);
-    if (opcode == Opcode::AtomicSignalFence) return;
-    if (opcode == Opcode::AtomicThreadFence) {
-        instruction("sync");
-        return;
+AssemblyEmitter::LocalProgram AssemblyEmitter::select_atomic(const machine::Function& function,
+                                                            const machine::Instruction& value) {
+    using R = machine::Register;
+    LocalProgram program;
+    program.code.resize(1);
+    const auto op = decode_opcode(value.opcode);
+    const auto sync = [&](unsigned block) {
+        program.append(block, Opcode::Sync, {}, {}).has_side_effects = true;
+    };
+    if (op == Opcode::AtomicSignalFence) return program;
+    if (op == Opcode::AtomicThreadFence) {
+        sync(0);
+        return program;
     }
     if (!subtarget_.has_feature(Feature::Llsc) || value.uses.empty()) {
+        diagnostics_.error(value.location, "selected MIPS CPU has no LL/SC atomic lowering");
+        return program;
+    }
+    const auto* metadata = value.operands.empty() ? nullptr :
+        std::get_if<machine::ImmediateOperand>(&value.operands.back());
+    if (!metadata || metadata->value != 32) {
         diagnostics_.error(value.location,
-                           "selected MIPS CPU has no LL/SC atomic lowering");
-        return;
+                           "the first MIPS LL/SC lowering supports 32-bit atomic objects only");
+        return program;
     }
-    const auto* metadata = value.operands.empty()
-        ? nullptr
-        : std::get_if<machine::ImmediateOperand>(&value.operands.back());
-    const auto bits = metadata ? static_cast<unsigned>(metadata->value) : 0U;
-    if (bits != 32) {
-        diagnostics_.error(
-            value.location,
-            "the first MIPS LL/SC lowering supports 32-bit atomic objects only");
-        return;
-    }
-    const auto floating = [&](machine::Register reg) {
-        return reg.kind == machine::RegisterKind::Virtual &&
-               reg.id < function.virtual_register_classes.size() &&
-               function.virtual_register_classes[reg.id] ==
-                   machine::VirtualRegisterClass::Floating;
+    const auto gpr = [](unsigned id) { return R::physical_register({id}, machine::i32); };
+    const auto zero = gpr(0), old = gpr(9), result = gpr(10), operand = gpr(11);
+    const auto address = R::physical_register({8}, value.uses.front().mode);
+    const auto f0 = R::physical_register({fpr_physical_base}, machine::i32);
+    const auto bits = [&](unsigned block, R dst, R src) {
+        const auto fp = [&](R r) {
+            return r.kind == machine::RegisterKind::Virtual &&
+                function.virtual_register_classes[r.id] == machine::VirtualRegisterClass::Floating;
+        };
+        if (fp(src)) {
+            program.copy(block, f0, src);
+            program.append(block, Opcode::Mfc1, {dst}, {f0});
+        } else if (fp(dst)) {
+            program.append(block, Opcode::Mtc1, {f0}, {src});
+            program.copy(block, dst, f0);
+        } else program.copy(block, dst, src);
     };
-    const auto load_bits = [&](machine::Register reg, std::string_view gpr) {
-        if (floating(reg)) {
-            emit_register_copy(function, machine::Register::physical_register(*fpr_id("f0"), reg.mode), reg, value.location);
-            move_fpr_to_gpr("f0", gpr, bits);
-        } else {
-            emit_register_copy(function, machine::Register::physical_register(*gpr_id(gpr), reg.mode), reg, value.location);
-        }
+    const auto access = [&](unsigned block, Opcode opcode, R data, R base) {
+        const bool load = opcode == Opcode::Ll || opcode == Opcode::PointerLoadUnsigned;
+        const bool sc = opcode == Opcode::Sc;
+        auto& word = program.append(block, opcode,
+            load || sc ? std::vector<R>{data} : std::vector<R>{},
+            load ? std::vector<R>{base} : std::vector<R>{base, data});
+        word.may_load = load;
+        word.may_store = !load;
+        word.has_side_effects = true;
     };
-    const auto store_bits = [&](machine::Register reg, std::string_view gpr) {
-        if (floating(reg)) {
-            move_gpr_to_fpr(gpr, "f0", bits);
-            emit_register_copy(function, reg, machine::Register::physical_register(*fpr_id("f0"), reg.mode), value.location);
-        } else {
-            emit_register_copy(function, reg, machine::Register::physical_register(*gpr_id(gpr), reg.mode), value.location);
-        }
-    };
-    emit_register_copy(function, machine::Register::physical_register(*gpr_id("t0"), value.uses.front().mode), value.uses.front(), value.location);
-    if (opcode == Opcode::AtomicLoad) {
-        instruction("sync");
-        instruction("lw", "$t1,0($t0)");
-        instruction("sync");
-        if (!value.defs.empty()) {
-            store_bits(value.defs.front(), "t1");
-        }
-        return;
+    program.copy(0, address, value.uses.front());
+    if (op == Opcode::AtomicLoad || op == Opcode::AtomicStore) {
+        const bool load = op == Opcode::AtomicLoad;
+        if (!load) bits(0, old, value.uses.at(1));
+        sync(0);
+        access(0, load ? Opcode::PointerLoadUnsigned : Opcode::PointerStore, old, address);
+        sync(0);
+        if (load && !value.defs.empty()) bits(0, value.defs.front(), old);
+        return program;
     }
-    if (opcode == Opcode::AtomicStore) {
-        if (value.uses.size() < 2) return;
-        load_bits(value.uses[1], "t1");
-        instruction("sync");
-        instruction("sw", "$t1,0($t0)");
-        instruction("sync");
-        return;
-    }
-    // The loop starts at the SYNC before its LL when every attempt needs one
-    // (-mfix-loongson3-llsc), and retries with a branch-likely form under
-    // -mfix-r10000.
-    const bool sync_each_attempt =
-        subtarget_.has_feature(Feature::FixLoongson3Llsc);
-    const auto retry_branch =
-        subtarget_.has_feature(Feature::FixR10000) ? "beql" : "beq";
-    const auto start_attempts = [&](const std::string& retry) {
-        if (sync_each_attempt) code_label(retry);
-        instruction("sync");
-        if (!sync_each_attempt) code_label(retry);
-    };
-    if (opcode == Opcode::AtomicCompareExchange) {
-        if (value.uses.size() < 3 || value.defs.empty()) return;
-        emit_register_copy(function, machine::Register::physical_register(*gpr_id("t3"), value.uses[1].mode), value.uses[1], value.location);
-        instruction("lw", "$t4,0($t3)");
-        load_bits(value.uses[2], "t5");
-        const auto retry = local_label(function);
-        const auto failed = local_label(function);
-        const auto done = local_label(function);
-        start_attempts(retry);
-        instruction("ll", "$t1,0($t0)");
-        instruction("bne", "$t1,$t4," + failed);
-        instruction("move", "$t2,$t5");
-        instruction("sc", "$t2,0($t0)");
-        instruction(retry_branch, "$t2,$zero," + retry);
-        instruction("nop");
-        instruction("li", "$t2,1");
-        instruction("b", done);
-        instruction("nop");
-        code_label(failed);
-        // A branch that leaves the sequence between LL and SC reaches a
-        // SYNC before any other memory access.
-        if (sync_each_attempt) instruction("sync");
-        instruction("sw", "$t1,0($t3)");
-        instruction("move", "$t2,$zero");
-        code_label(done);
-        instruction("sync");
-        emit_register_copy(function, value.defs.front(), machine::Register::physical_register(*gpr_id("t2"), value.defs.front().mode), value.location);
-        return;
-    }
-    if (value.uses.size() < 2 || value.defs.empty()) return;
-    load_bits(value.uses[1], "t3");
-    const auto retry = local_label(function);
-    start_attempts(retry);
-    instruction("ll", "$t1,0($t0)");
-    switch (opcode) {
-    case Opcode::AtomicExchange: instruction("move", "$t2,$t3"); break;
-    case Opcode::AtomicFetchAdd: instruction("addu", "$t2,$t1,$t3"); break;
-    case Opcode::AtomicFetchSub: instruction("subu", "$t2,$t1,$t3"); break;
-    case Opcode::AtomicFetchAnd: instruction("and", "$t2,$t1,$t3"); break;
-    case Opcode::AtomicFetchXor: instruction("xor", "$t2,$t1,$t3"); break;
-    case Opcode::AtomicFetchOr: instruction("or", "$t2,$t1,$t3"); break;
-    case Opcode::AtomicFetchUpdate: {
-        if (!metadata) return;
-        const auto operation = static_cast<mir::BinaryOperation>(
-            (metadata->high >> 16U) & 0xffU);
-        switch (operation) {
-        case mir::BinaryOperation::Multiply:
-            if (release6(subtarget_)) {
-                instruction("mul", "$t2,$t1,$t3");
-                break;
-            }
-            instruction("mult", "$t1,$t3");
-            instruction("mflo", "$t2");
-            break;
-        case mir::BinaryOperation::SignedDivide:
-            if (release6(subtarget_)) {
-                instruction("div", "$t2,$t1,$t3");
-                break;
-            }
-            instruction("div", "$zero,$t1,$t3");
-            instruction("mflo", "$t2");
-            break;
-        case mir::BinaryOperation::UnsignedDivide:
-            if (release6(subtarget_)) {
-                instruction("divu", "$t2,$t1,$t3");
-                break;
-            }
-            instruction("divu", "$zero,$t1,$t3");
-            instruction("mflo", "$t2");
-            break;
-        case mir::BinaryOperation::SignedRemainder:
-            if (release6(subtarget_)) {
-                instruction("mod", "$t2,$t1,$t3");
-                break;
-            }
-            instruction("div", "$zero,$t1,$t3");
-            instruction("mfhi", "$t2");
-            break;
-        case mir::BinaryOperation::UnsignedRemainder:
-            if (release6(subtarget_)) {
-                instruction("modu", "$t2,$t1,$t3");
-                break;
-            }
-            instruction("divu", "$zero,$t1,$t3");
-            instruction("mfhi", "$t2");
-            break;
-        case mir::BinaryOperation::ShiftLeft:
-            instruction("sllv", "$t2,$t1,$t3");
-            break;
-        case mir::BinaryOperation::ShiftRightArithmetic:
-            instruction("srav", "$t2,$t1,$t3");
-            break;
-        case mir::BinaryOperation::ShiftRightLogical:
-            instruction("srlv", "$t2,$t1,$t3");
-            break;
+    const bool cas = op == Opcode::AtomicCompareExchange;
+    program.code.resize(cas ? 4U : 2U);
+    const auto expected = gpr(12), desired = gpr(13);
+    const auto ptr = R::physical_register({11}, value.uses.at(1).mode);
+    if (cas) {
+        program.copy(0, ptr, value.uses[1]);
+        access(0, Opcode::PointerLoadUnsigned, expected, ptr);
+        bits(0, desired, value.uses.at(2));
+    } else bits(0, operand, value.uses[1]);
+    // Loongson retries at the leading SYNC and orders the failed exit.
+    const bool sync_each_attempt = subtarget_.has_feature(Feature::FixLoongson3Llsc);
+    sync(sync_each_attempt ? 1 : 0);
+    access(1, Opcode::Ll, old, address);
+    if (cas) {
+        auto& mismatch = program.transfer(1, 2, Opcode::Bne, {old, expected});
+        machine::Instruction copy;
+        copy.opcode = Opcode::MoveGpr;
+        copy.defs = {result};
+        copy.uses = {desired};
+        mismatch.delay_slot = std::make_shared<const machine::Instruction>(std::move(copy));
+    } else if (op == Opcode::AtomicExchange) {
+        program.copy(1, result, operand);
+    } else {
+        Opcode operation;
+        switch (op) {
+        case Opcode::AtomicFetchAdd: operation = Opcode::Add; break;
+        case Opcode::AtomicFetchSub: operation = Opcode::Sub; break;
+        case Opcode::AtomicFetchAnd: operation = Opcode::And; break;
+        case Opcode::AtomicFetchOr: operation = Opcode::Or; break;
+        case Opcode::AtomicFetchXor: operation = Opcode::Xor; break;
         default:
-            diagnostics_.error(value.location,
-                               "MIPS LL/SC loop cannot lower this atomic update");
-            return;
+            switch (static_cast<mir::BinaryOperation>((metadata->high >> 16U) & 0xffU)) {
+            case mir::BinaryOperation::Multiply: operation = Opcode::Mul; break;
+            case mir::BinaryOperation::SignedDivide: operation = Opcode::Sdiv; break;
+            case mir::BinaryOperation::UnsignedDivide: operation = Opcode::Udiv; break;
+            case mir::BinaryOperation::SignedRemainder: operation = Opcode::Srem; break;
+            case mir::BinaryOperation::UnsignedRemainder: operation = Opcode::Urem; break;
+            case mir::BinaryOperation::ShiftLeft: operation = Opcode::Shl; break;
+            case mir::BinaryOperation::ShiftRightArithmetic: operation = Opcode::ShrS; break;
+            case mir::BinaryOperation::ShiftRightLogical: operation = Opcode::ShrU; break;
+            default:
+                diagnostics_.error(value.location, "MIPS LL/SC loop cannot lower this atomic update");
+                return program;
+            }
         }
-        break;
+        if (!release6(subtarget_) && (operation == Opcode::Mul ||
+            (operation >= Opcode::Sdiv && operation <= Opcode::Urem))) {
+            const bool multiply = operation == Opcode::Mul;
+            const bool sign = operation == Opcode::Sdiv || operation == Opcode::Srem;
+            const bool hi = operation == Opcode::Srem || operation == Opcode::Urem;
+            program.append(1, multiply ? Opcode::MulStart : sign ? Opcode::DivStart : Opcode::DivuStart,
+                           {}, {old, operand});
+            program.append(1, hi ? Opcode::MoveFromHi : Opcode::MoveFromLo, {result}, {});
+        } else {
+            auto& arithmetic = program.append(1, operation, {result}, {old, operand});
+            arithmetic.operands = {machine::RegisterOperand{old}, machine::RegisterOperand{operand}};
+        }
     }
-    default:
-        diagnostics_.error(value.location, "unknown MIPS atomic operation");
-        return;
+    access(1, Opcode::Sc, result, address);
+    program.transfer(1, 1, subtarget_.has_feature(Feature::FixR10000) ? Opcode::Beql : Opcode::Beq,
+                     {result, zero});
+    if (cas) {
+        program.append(1, Opcode::ImmediateOne, {result}, {});
+        program.transfer(1, 3);
+        if (sync_each_attempt) sync(2);
+        access(2, Opcode::PointerStore, old, ptr);
+        program.copy(2, result, zero);
+        sync(3);
+        program.copy(3, value.defs.front(), result);
+    } else {
+        sync(1);
+        bits(1, value.defs.front(), old);
     }
-    instruction("sc", "$t2,0($t0)");
-    instruction(retry_branch, "$t2,$zero," + retry);
-    instruction("nop");
-    instruction("sync");
-    store_bits(value.defs.front(), "t1");
+    return program;
 }
 
 AssemblyEmitter::PhiEdgeProgram AssemblyEmitter::select_phi_edge_program(
@@ -30221,6 +30223,32 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
         instruction("li", reg_name(gpr_name({value.defs.front().id})) + ",1");
         return;
     }
+    if (opcode == Opcode::Sync) {
+        instruction("sync");
+        return;
+    }
+    if (opcode == Opcode::Ll || opcode == Opcode::Sc) {
+        const auto data = value.defs.front();
+        instruction(opcode == Opcode::Ll ? "ll" : "sc",
+                    reg_name(gpr_operand(function, data)) + ",0(" +
+                    reg_name(gpr_operand(function, value.uses.front())) + ")");
+        return;
+    }
+    if (opcode == Opcode::CvtWord) {
+        const auto dst = value.defs.front();
+        instruction(dst.mode.bits == 32 ? "cvt.s.w" : "cvt.d.w",
+                    reg_name(fpr_operand(function, dst)) + "," +
+                    reg_name(fpr_operand(function, value.uses.front())));
+        return;
+    }
+    if (opcode == Opcode::UnorderedCondition || opcode == Opcode::OrderedLessCondition) {
+        const auto left = value.uses.front(), right = value.uses.back();
+        floating_compare(opcode == Opcode::UnorderedCondition ? "un" : "olt",
+                         left.mode.bits == 32 ? ".s" : ".d",
+                         reg_name(fpr_operand(function, left)) + "," + reg_name(fpr_operand(function, right)),
+                         fpr_name({value.defs.front().id}));
+        return;
+    }
     if (opcode == Opcode::FloatCondition) {
         const auto predicate = decode_opcode(value.condition_predicate);
         const auto bits = value.uses.front().mode.bits;
@@ -30323,40 +30351,6 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
     if (opcode == Opcode::UnalignedLoadSigned || opcode == Opcode::UnalignedLoadUnsigned ||
         opcode == Opcode::UnalignedStore) {
         diagnostics_.error(value.location, "unaligned MIPS access needs selected memory words");
-        return;
-    }
-    if (opcode == Opcode::AggregateLoad || opcode == Opcode::AggregateStore ||
-        opcode == Opcode::AggregateIndexedLoad) {
-        std::string_view base = frame_base();
-        std::int64_t offset = 0;
-        if (opcode == Opcode::AggregateIndexedLoad) {
-            form_indexed_address(function, value, "t0");
-            base = "t0";
-        } else if (const auto* slot = std::get_if<machine::StackSlotOperand>(
-                       &value.operands.front())) {
-            offset = slot_offset(function, slot->slot, value.location) +
-                     slot->offset;
-        } else if (const auto* symbol = std::get_if<machine::SymbolOperand>(
-                       &value.operands.front())) {
-            materialize_object_address("t0", *symbol);
-            base = "t0";
-        } else {
-            base =
-                gpr_operand(function, value.uses.front());
-        }
-        const auto fields = opcode == Opcode::AggregateIndexedLoad ? 2U : 1U;
-        const auto& object = std::get<machine::StackSlotOperand>(value.operands[value.operands.size() - fields - 1]);
-        const auto home = slot_offset(function, object.slot, value.location) + object.offset;
-        const auto& proven = value.operands[value.operands.size() - fields];
-        const auto bytes = object.mode.bits / 8U;
-        const auto alignment = std::min(
-            static_cast<unsigned>(std::get<machine::ImmediateOperand>(proven).value),
-            bytes >= 8 ? 8U : 4U);
-        if (opcode == Opcode::AggregateStore) {
-            copy_bytes(base, offset, frame_base(), home, bytes, alignment, true);
-        } else {
-            copy_bytes(frame_base(), home, base, offset, bytes, alignment, true);
-        }
         return;
     }
     if (opcode == Opcode::Nop) {
@@ -30777,51 +30771,6 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
         }
         return;
     }
-    if (opcode == Opcode::Fmin || opcode == Opcode::Fmax) {
-        // A NaN left operand selects the right one; otherwise the right one
-        // is selected only when it orders strictly beyond the left one. The
-        // quiet comparisons signal only on a signaling NaN, so a NaN left
-        // operand still compares the right one, and MOV.fmt copies the
-        // selected bits unchanged.
-        const auto x = value.uses.front();
-        const auto target = value.defs.front();
-        const std::string suffix = x.mode.bits == 32 ? ".s" : ".d";
-        const auto left = fpr_operand(function, x);
-        const auto right =
-            fpr_operand(function, value.uses[1]);
-        const auto destination = fpr_operand(function, target);
-        const auto left_nan = local_label(function);
-        const auto take_right = local_label(function);
-        const auto take_left = local_label(function);
-        const auto done = local_label(function);
-        floating_compare("un", suffix, reg_name(left) + "," + reg_name(left));
-        floating_branch(true, left_nan);
-        instruction("nop");
-        floating_compare("olt", suffix,
-                         opcode == Opcode::Fmin
-                             ? reg_name(right) + "," + reg_name(left)
-                             : reg_name(left) + "," + reg_name(right));
-        floating_branch(false, take_left);
-        instruction("nop");
-        code_label(take_right);
-        if (destination != right) {
-            instruction("mov" + suffix,
-                        reg_name(destination) + "," + reg_name(right));
-        }
-        instruction("b", done);
-        instruction("nop");
-        code_label(left_nan);
-        floating_compare("un", suffix, reg_name(right) + "," + reg_name(right));
-        instruction("b", take_right);
-        instruction("nop");
-        code_label(take_left);
-        if (destination != left) {
-            instruction("mov" + suffix,
-                        reg_name(destination) + "," + reg_name(left));
-        }
-        code_label(done);
-        return;
-    }
     if (opcode == Opcode::FnegSign && !naked_writable_) {
         diagnostics_.error(value.location, "MIPS sign negation needs selected register words");
         return;
@@ -31029,11 +30978,6 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
         }
         return;
     }
-    if (opcode >= Opcode::AtomicLoad &&
-        opcode <= Opcode::AtomicSignalFence) {
-        emit_atomic(function, value);
-        return;
-    }
     if (opcode == Opcode::ReturnAddress || opcode == Opcode::ReadStackPointer) {
         emit_register_copy(function, value.defs.front(), machine::Register::physical_register(*gpr_id(opcode == Opcode::ReturnAddress ? "ra" : "sp"), value.defs.front().mode), value.location);
         return;
@@ -31060,18 +31004,38 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
                        "unknown MIPS target opcode in assembly emission");
 }
 
-void AssemblyEmitter::emit_select_diamond(const machine::Function& function, const SelectDiamond& diamond) {
-    const std::array labels{std::string{}, local_label(function), local_label(function)};
+void AssemblyEmitter::emit_condition_transfer(const machine::Function& function,
+    const machine::Instruction& word, const std::string& destination, bool likely) {
+    const auto test = decode_opcode(word.condition_predicate);
+    if (test == Opcode::BranchFloatTrue || test == Opcode::BranchFloatFalse) {
+        floating_branch(test == Opcode::BranchFloatTrue, destination, likely,
+                        fpr_name({word.uses.front().id}));
+    } else {
+        auto mnemonic = std::string(opcode_name(word.condition_predicate).substr(5));
+        std::string inputs;
+        for (const auto use : word.uses) inputs += reg_name(gpr_operand(function, use)) + ",";
+        if (likely) mnemonic += 'l';
+        instruction(mnemonic, inputs + destination);
+    }
+}
+
+void AssemblyEmitter::emit_local_program(const machine::Function& function, const LocalProgram& diamond) {
+    std::vector<std::string> labels(diamond.code.size());
+    for (std::size_t i = 1; i < labels.size(); ++i) labels[i] = local_label(function);
     for (std::size_t i = 0; i < diamond.code.size(); ++i) {
         if (i) code_label(labels[i]);
         for (const auto& word : diamond.code[i]) {
+            if (word.kind == machine::InstructionKind::Target) {
+                emit_target(function, word);
+                continue;
+            }
             if (word.kind == machine::InstructionKind::Copy) {
                 emit_copy(function, word);
                 continue;
             }
             const auto& label = labels[std::get<machine::BlockOperand>(word.operands.front()).target.value];
             if (word.kind == machine::InstructionKind::Branch) instruction("b", label);
-            else instruction("beq", reg_name(gpr_operand(function, word.uses[0])) + ",$zero," + label);
+            else emit_condition_transfer(function, word, label, false);
             emit_target(function, *word.delay_slot);
         }
     }
@@ -31205,17 +31169,7 @@ void AssemblyEmitter::emit_terminator(
             destination = block_label(function, target);
         }
         if (!resume_after_compare.empty()) place_label(std::string(resume_after_compare));
-        const auto test = decode_opcode(word.condition_predicate);
-        if (test == Opcode::BranchFloatTrue || test == Opcode::BranchFloatFalse) {
-            floating_branch(test == Opcode::BranchFloatTrue, destination, selected.likely,
-                            fpr_name({word.uses.front().id}));
-        } else {
-            auto mnemonic = std::string(opcode_name(word.condition_predicate).substr(5));
-            std::string inputs;
-            for (const auto use : word.uses) inputs += reg_name(gpr_operand(function, use)) + ",";
-            if (selected.likely) mnemonic += 'l';
-            instruction(mnemonic, inputs + destination);
-        }
+        emit_condition_transfer(function, word, destination, selected.likely);
         if (phi) {
             emit_delay_slot(function, *phi);
             return;
@@ -31861,42 +31815,93 @@ void AssemblyEmitter::select_transfer_templates(const machine::Function& functio
         }
         for (std::size_t index = 0; index < block.instructions.size(); ++index) {
             const auto& compare = block.instructions[index];
-            if (compare.opcode == Opcode::Select || compare.opcode == Opcode::Fselect) {
-                auto& diamond = plan.selects[index];
-                const auto transfer = [&](Kind kind, unsigned target) {
-                    machine::Instruction branch;
-                    branch.kind = kind;
-                    branch.operands.emplace_back(machine::BlockOperand{{target}});
-                    if (kind == Kind::ConditionalBranch) {
-                        branch.condition_predicate = Opcode::Beq;
-                        branch.uses = {compare.uses.front(), machine::Register::physical_register({0}, machine::i32)};
-                    }
-                    machine::Instruction nop;
-                    nop.opcode = Opcode::Nop;
-                    branch.delay_slot = std::make_shared<const machine::Instruction>(std::move(nop));
-                    return branch;
+            const auto opcode = decode_opcode(compare.opcode);
+            if (opcode >= Opcode::AtomicLoad && opcode <= Opcode::AtomicSignalFence) {
+                plan.programs.emplace(index, select_atomic(function, compare));
+                continue;
+            }
+            if (compare.opcode == Opcode::Fmin || compare.opcode == Opcode::Fmax) {
+                auto& program = plan.programs[index];
+                program.code.resize(5);
+                const auto left = compare.uses.front(), right = compare.uses.back();
+                const auto dst = compare.defs.front();
+                const auto condition = machine::Register::physical_register(release6(subtarget_)
+                    ? release6_condition_register(subtarget_) : fcc0,
+                    release6(subtarget_) ? left.mode : machine::i1);
+                // The unordered test on the right still runs when the left
+                // is NaN so a signaling NaN raises invalid on either input.
+                program.append(0, Opcode::UnorderedCondition, {condition}, {left, left});
+                program.transfer(0, 2, Opcode::BranchFloatTrue, {condition});
+                const bool min = compare.opcode == Opcode::Fmin;
+                program.append(0, Opcode::OrderedLessCondition, {condition},
+                               {min ? right : left, min ? left : right});
+                program.transfer(0, 3, Opcode::BranchFloatFalse, {condition});
+                program.copy(1, dst, right);
+                program.transfer(1, 4);
+                program.append(2, Opcode::UnorderedCondition, {condition}, {right, right});
+                program.transfer(2, 1);
+                program.copy(3, dst, left);
+                continue;
+            }
+            if (compare.opcode == Opcode::Uitofp && compare.uses.front().mode.bits == 32 &&
+                assigned_gpr(function, compare.uses.front())) {
+                auto& program = plan.programs[index];
+                program.code.resize(3);
+                const auto dst = compare.defs.front();
+                const auto gpr = [](unsigned id) {
+                    return machine::Register::physical_register({id}, machine::i32);
                 };
-                diamond.code[0].push_back(transfer(Kind::ConditionalBranch, 1));
+                const auto t0 = gpr(8), t1 = gpr(9);
+                const auto fp = [](unsigned id, machine::IntegerMode mode) {
+                    return machine::Register::physical_register({fpr_physical_base + id}, mode);
+                };
+                const auto f0 = fp(0, machine::i32), f2 = fp(2, dst.mode), f4 = fp(4, dst.mode);
+                program.copy(0, t0, compare.uses.front());
+                auto& branch = program.transfer(0, 1, Opcode::Bgez, {t0});
+                machine::Instruction shift;
+                shift.opcode = Opcode::MemorySrl;
+                shift.defs = {t1};
+                shift.uses = {t0};
+                shift.operands.emplace_back(machine::ImmediateOperand{1, 0, machine::i32});
+                branch.delay_slot = std::make_shared<const machine::Instruction>(std::move(shift));
+                program.append(0, Opcode::Andi, {t0}, {t0}).operands.emplace_back(
+                    machine::ImmediateOperand{1, 0, machine::i32});
+                if (dst.mode.bits == 32) program.append(0, Opcode::MemoryOr, {t0}, {t1, t0});
+                else {
+                    program.append(0, Opcode::Mtc1, {fp(4, machine::i32)}, {t0});
+                    program.copy(0, t0, t1);
+                }
+                for (const auto arm : {0U, 1U}) {
+                    program.append(arm, Opcode::Mtc1, {f0}, {t0});
+                    program.append(arm, Opcode::CvtWord, {f2}, {f0});
+                }
+                program.append(0, Opcode::Fadd, {f2}, {f2, f2});
+                if (dst.mode.bits > 32) {
+                    program.append(0, Opcode::CvtWord, {f4}, {fp(4, machine::i32)});
+                    program.append(0, Opcode::Fadd, {f2}, {f2, f4});
+                }
+                program.transfer(0, 2);
+                program.copy(2, dst, f2);
+                continue;
+            }
+            if (compare.opcode == Opcode::Select || compare.opcode == Opcode::Fselect) {
+                auto& diamond = plan.programs[index];
+                diamond.code.resize(3);
+                const auto zero = machine::Register::physical_register({0}, machine::i32);
+                diamond.transfer(0, 1, Opcode::Beq, {compare.uses.front(), zero});
                 for (;;) {
                     const auto& value = block.instructions[index];
-                    for (unsigned arm = 0; arm < 2; ++arm) {
-                        machine::Instruction copy;
-                        copy.kind = Kind::Copy;
-                        copy.location = value.location;
-                        copy.inline_site = value.inline_site;
-                        copy.defs = value.defs;
-                        copy.uses = {value.uses[1 + arm]};
-                        diamond.code[arm].push_back(std::move(copy));
-                    }
-                    ++diamond.selections;
+                    diamond.copy(0, value.defs.front(), value.uses[1]);
+                    diamond.copy(1, value.defs.front(), value.uses[2]);
                     if (!options_.compare_select_fusion || compare.opcode != Opcode::Select ||
                         index + 1 == block.instructions.size()) break;
                     const auto& following = block.instructions[index + 1];
                     if (following.opcode != Opcode::Select ||
                         following.uses.front() != compare.uses.front()) break;
                     ++index;
+                    ++diamond.consumed;
                 }
-                diamond.code[0].push_back(transfer(Kind::Branch, 2));
+                diamond.transfer(0, 2);
                 continue;
             }
             if (compare.kind != Kind::Target || compare.uses.empty() || compare.defs.empty() ||
@@ -32381,9 +32386,9 @@ void AssemblyEmitter::lower_function_code(const machine::Function& function,
                     place_label(resume_label(function, *resume));
                     continue;
                 }
-                if (const auto selected = planned.selects.find(index); selected != planned.selects.end()) {
-                    emit_select_diamond(function, selected->second);
-                    index += selected->second.selections - 1;
+                if (const auto selected = planned.programs.find(index); selected != planned.programs.end()) {
+                    emit_local_program(function, selected->second);
+                    index += selected->second.consumed - 1;
                     continue;
                 }
                 const auto condition = planned.conditions.find(index);
