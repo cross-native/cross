@@ -5433,6 +5433,9 @@ private:
         machine::Operand base;
         std::int64_t offset{};
         bool value_home{};
+        // Owned bytes for an incoming, outgoing, or pointer-based object.
+        // Frame and virtual homes derive their bounds from their own storage.
+        unsigned extent{};
     };
 
     static BoundaryAddress frame_address(machine::StackSlotId slot) {
@@ -5463,6 +5466,28 @@ private:
             machine::VirtualRegisterClass::Memory)
             return value_home(value);
         return {register_operand(value)};
+    }
+
+    unsigned boundary_capacity(const BoundaryAddress& address) const {
+        auto extent = address.extent;
+        auto offset = address.offset;
+        if (const auto* slot = std::get_if<machine::StackSlotOperand>(&address.base)) {
+            extent = current_.stack_slots[slot->slot.value].size;
+            offset += slot->offset;
+        } else if (address.value_home) {
+            extent = mode_bytes(std::get<machine::RegisterOperand>(address.base).value.mode);
+        }
+        return offset >= 0 && static_cast<std::uint64_t>(offset) < extent
+            ? extent - static_cast<unsigned>(offset) : 0;
+    }
+
+    machine::Instruction manual_memory_copy(
+        const machine::Instruction& boundary, BoundaryAddress source,
+        BoundaryAddress destination, unsigned bits) {
+        if (bits == 80 && boundary_capacity(source) >= 16 &&
+            boundary_capacity(destination) >= 16)
+            bits = 128;
+        return boundary_memory_copy(boundary, source, destination, bits);
     }
 
     static machine::IntegerMode piece_mode(const ValuePiece& piece) {
@@ -6262,8 +6287,20 @@ private:
     }
 
     static BoundaryAddress manual_stack(const ManualAbiPlan& plan, const ManualBoundary& boundary,
-                                        machine::AbiStackArea area) {
-        return abi_stack(area, manual_caller_offset(plan, boundary));
+                                        machine::AbiStackArea area, unsigned extent = 0) {
+        auto address = abi_stack(area, manual_caller_offset(plan, boundary));
+        address.extent = extent;
+        return address;
+    }
+
+    static bool manual_shared_address(const ManualParameterPlan& parameter) {
+        const auto& input = parameter.input;
+        const auto& output = parameter.output;
+        if (input.kind != output.kind) return false;
+        if (input.kind == ManualBoundaryKind::IndirectRegister)
+            return input.register_view->storage_id == output.register_view->storage_id;
+        return input.kind == ManualBoundaryKind::IndirectStack &&
+               input.stack_offset == output.stack_offset;
     }
 
     static BoundaryAddress manual_operand_home(const machine::Operand& operand) {
@@ -6295,21 +6332,40 @@ private:
                                   BoundaryAddress address, bool load,
                                   std::vector<machine::Instruction>& code,
                                   std::vector<machine::Register>* endpoints = nullptr,
-                                  bool snapshot = false) {
+                                  const RegisterView* scratch = nullptr) {
         for (const auto& piece : manual_pieces(channel, bits)) {
             const auto endpoint = piece_endpoint(piece, piece_mode(piece));
             auto at = address;
             at.offset += piece.value_bit_offset / 8U;
             const auto* view = find_register_view(piece.location.reg);
-            // Entry snapshots have full carrier space. A whole integer
-            // store leaves other incoming endpoints and flags intact.
-            const auto width = snapshot && view->register_class == RegisterClass::integer &&
-                               (channel.kind == ManualBoundaryKind::RegisterPieces ||
-                                !std::has_single_bit((piece.value_bits + 7U) / 8U))
-                ? 64U : piece.value_bits;
-            code.push_back(boundary_access(boundary, at, endpoint, width, load, &piece));
+            // The last piece can use a whole integer move when its padding
+            // is inside the owned home.
+            const auto bytes = (piece.value_bits + 7U) / 8U;
+            const auto carrier = std::bit_ceil(bytes);
+            const bool padded = view->register_class == RegisterClass::integer &&
+                view->bit_offset == 0 && carrier != bytes && carrier <= 8 &&
+                boundary_capacity(at) >= carrier &&
+                piece.value_bit_offset / 8U + bytes == (bits + 7U) / 8U;
+            const auto width = padded ? carrier * 8U : piece.value_bits;
+            auto transfer = boundary_access(boundary, at, endpoint, width, load, &piece);
+            const bool frame = std::holds_alternative<machine::StackSlotOperand>(at.base) ||
+                               at.value_home;
+            if (load && width == piece.value_bits && carrier != bytes && scratch && frame) {
+                transfer.operands.push_back(immediate_operand(scratch->storage_id, 0, machine::i16));
+                append_fixed_clobber(transfer, scratch->storage_name, machine::i64);
+            }
+            code.push_back(std::move(transfer));
             if (endpoints) endpoints->push_back(endpoint);
         }
+    }
+
+    static const RegisterView* manual_piece_scratch(const ManualAbiPlan& plan) {
+        const auto endpoints = manual_call_registers(plan);
+        for (const auto name : {"r11", "r10"}) {
+            if (std::ranges::find(endpoints, name) == endpoints.end())
+                return find_register_view(name);
+        }
+        return nullptr;
     }
 
     static machine::Register x87_endpoint(unsigned position) {
@@ -6336,26 +6392,101 @@ private:
         return access;
     }
 
-    void capture_manual_entry(const ManualAbiPlan& plan, machine::Block& block) {
-        auto boundary = target_instruction(Opcode::AbiStore, current_.location);
+    BoundaryAddress manual_parameter_home(const machine::Instruction& value) {
+        return value.parameter_slot ? frame_address(*value.parameter_slot)
+                                    : value_home(value.defs.front());
+    }
+
+    BoundaryAddress manual_entry_snapshot(unsigned bytes, SourceLocation location,
+                                          std::string name) {
+        machine::StackSlot slot;
+        slot.id = {static_cast<std::uint32_t>(current_.stack_slots.size())};
+        slot.location = location;
+        slot.size = std::max(16U, bytes);
+        slot.alignment = 16;
+        slot.name = std::move(name);
+        const auto address = frame_address(slot.id);
+        current_.stack_slots.push_back(std::move(slot));
+        return address;
+    }
+
+    std::vector<machine::Instruction> capture_manual_entry(
+        const ManualAbiPlan& plan, machine::Block& block, std::size_t count) {
+        const auto boundary = target_instruction(Opcode::AbiStore, current_.location);
         std::vector<machine::Instruction> captures;
+        std::vector<std::optional<std::size_t>> whole(plan.parameters.size());
+        std::vector<bool> fragmented(plan.parameters.size());
+        std::vector<bool> selected(count);
+        for (std::size_t index = 0; index < count; ++index) {
+            const auto& value = block.instructions[index];
+            const auto parameter = parameter_index(value);
+            if (value.parameter_byte_offset || whole[parameter])
+                fragmented[parameter] = true;
+            else
+                whole[parameter] = index;
+        }
+        const auto capture_value = [&](std::vector<machine::Instruction>& code,
+                                       std::size_t index, std::size_t first) {
+            selected[*whole[index]] = true;
+            const auto& value = block.instructions[*whole[index]];
+            code.back().defs = value.defs;
+            for (auto& capture : std::span(code).subspan(first)) {
+                capture.source_parameter = index;
+                capture.debug_state = value.debug_state;
+            }
+        };
         for (unsigned position = 0; position < plan.x87.input_depth; ++position) {
             const auto index = *plan.x87.inputs[position];
-            captures.push_back(manual_x87_access(boundary,
-                manual_home("$x87in." + std::to_string(position)), plan.parameters[index].type,
-                plan.x87.input_depth - position, false));
+            const auto direct = whole[index] && !fragmented[index];
+            const auto& value = direct ? block.instructions[*whole[index]] : boundary;
+            const auto home = direct ? manual_parameter_home(value)
+                : manual_entry_snapshot(16, value.location, "$x87in." + std::to_string(position));
+            const auto first = captures.size();
+            captures.push_back(manual_x87_access(value, home, plan.parameters[index].type,
+                                                 plan.x87.input_depth - position, false));
+            if (direct) capture_value(captures, index, first);
         }
         for (const auto& parameter : plan.parameters) {
-            const auto index = std::to_string(parameter.parameter_index);
-            if (parameter.mode != ParameterMode::Out && manual_direct_register(parameter.input))
-                manual_register_transfer(boundary, parameter.input, type_bits(hir_, parameter.type),
-                    manual_home("$manualregin." + index), false, captures, nullptr, true);
+            const auto index = parameter.parameter_index;
+            if (parameter.mode != ParameterMode::Out && manual_direct_register(parameter.input) &&
+                (whole[index] || fragmented[index])) {
+                const auto bits = type_bits(hir_, parameter.type);
+                const auto pieces = manual_pieces(parameter.input, bits);
+                const auto direct = whole[index] && !fragmented[index];
+                const auto& value = direct ? block.instructions[*whole[index]] : boundary;
+                const auto first = captures.size();
+                std::optional<machine::Register> scalar;
+                if (direct && !value.parameter_slot && scalar_boundary_type(parameter.type) &&
+                    pieces.size() == 1 && pieces.front().value_bit_offset == 0 &&
+                    pieces.front().value_bits == bits &&
+                    find_register_view(pieces.front().location.reg)->storage_id < 32)
+                    scalar = scalar_endpoint(pieces.front(), value.defs.front());
+                if (scalar) {
+                    captures.push_back(boundary_copy(value.defs.front(), *scalar, value));
+                    capture_value(captures, index, first);
+                } else {
+                    const auto home = direct ? manual_parameter_home(value) : BoundaryAddress{};
+                    const bool needs_piece_scratch = std::ranges::any_of(pieces, [](const ValuePiece& piece) {
+                        const auto bytes = (piece.value_bits + 7U) / 8U;
+                        return bytes < 8 && !std::has_single_bit(bytes);
+                    });
+                    if (direct && (!needs_piece_scratch || !hard_register_boundaries_)) {
+                        manual_register_transfer(value, parameter.input, bits, home, false, captures);
+                        capture_value(captures, index, first);
+                    } else {
+                        const auto snapshot = manual_entry_snapshot(value_size(hir_, parameter.type),
+                            value.location, "$manualregin." + std::to_string(index));
+                        manual_register_transfer(boundary, parameter.input, bits, snapshot, false, captures);
+                    }
+                }
+            }
             for (const auto& [channel, prefix] : {
                      std::pair{&parameter.input, "$paraminptr."},
                      std::pair{&parameter.output, "$paramoutptr."}}) {
-                if (channel->kind == ManualBoundaryKind::IndirectRegister) {
+                if (channel->kind == ManualBoundaryKind::IndirectRegister &&
+                    (channel == &parameter.input || !manual_shared_address(parameter))) {
                     captures.push_back(boundary_access(boundary,
-                        manual_home(prefix + index), manual_register(*channel->register_view, 64),
+                        manual_home(prefix + std::to_string(index)), manual_register(*channel->register_view, 64),
                         64, false));
                 }
             }
@@ -6377,17 +6508,22 @@ private:
         for (const auto& parameter : plan.parameters) {
             const auto index = std::to_string(parameter.parameter_index);
             capture_stack_pointer(parameter.input, "$paraminptr." + index);
-            capture_stack_pointer(parameter.output, "$paramoutptr." + index);
+            if (!manual_shared_address(parameter))
+                capture_stack_pointer(parameter.output, "$paramoutptr." + index);
         }
-        block.instructions.insert(block.instructions.begin(),
-            std::make_move_iterator(captures.begin()), std::make_move_iterator(captures.end()));
+        auto index = std::size_t{};
+        const auto prefix = block.instructions.begin() + static_cast<std::ptrdiff_t>(count);
+        const auto end = std::remove_if(block.instructions.begin(), prefix,
+                                       [&](const auto&) { return selected[index++]; });
+        block.instructions.erase(end, prefix);
+        return captures;
     }
 
     BoundaryAddress manual_dereference(const machine::Instruction& boundary, BoundaryAddress pointer,
-                                       std::vector<machine::Instruction>& code) {
+                                       std::vector<machine::Instruction>& code, unsigned extent) {
         const auto scratch = manual_register(*find_register_view("r10"), 64);
         code.push_back(boundary_access(boundary, pointer, scratch, 64, true));
-        return {register_operand(scratch)};
+        return {register_operand(scratch), 0, false, extent};
     }
 
     void select_manual_parameter(const ManualAbiPlan& plan, const machine::Instruction& value,
@@ -6396,21 +6532,21 @@ private:
         const auto& parameter = plan.parameters[index];
         if (parameter.mode == ParameterMode::Out) return;
         const auto& input = parameter.input;
-        const auto destination = value.parameter_slot ? frame_address(*value.parameter_slot)
-            : value_home(value.defs.front());
+        const auto destination = manual_parameter_home(value);
+        const auto extent = value_size(hir_, parameter.type);
         BoundaryAddress from;
         if (input.is_x87())
             from = manual_home("$x87in." + std::string(input.register_view->name.substr(2)));
         else if (manual_direct_register(input))
             from = manual_home("$manualregin." + std::to_string(index));
         else if (input.is_indirect())
-            from = manual_dereference(value, manual_home("$paraminptr." + std::to_string(index)), code);
+            from = manual_dereference(value, manual_home("$paraminptr." + std::to_string(index)), code, extent);
         else
-            from = manual_stack(plan, input, machine::AbiStackArea::Incoming);
+            from = manual_stack(plan, input, machine::AbiStackArea::Incoming, extent);
         from.offset += value.parameter_byte_offset.value_or(0);
         const auto width = value.parameter_byte_offset ? value.defs.front().mode.bits
             : type_bits(hir_, parameter.type);
-        auto capture = boundary_memory_copy(value, from, destination, width);
+        auto capture = manual_memory_copy(value, from, destination, width);
         capture.defs = value.defs;
         capture.source_parameter = index;
         capture.parameter_byte_offset = value.parameter_byte_offset;
@@ -6432,14 +6568,18 @@ private:
                             bool tail, std::vector<machine::Instruction>& code) {
         const auto operand_home = [&](std::size_t index) {
             const auto& operand = call.operands[index + 1];
-            if (index < call.call_memory_alignments.size() && call.call_memory_alignments[index])
-                return value_address(std::get<machine::RegisterOperand>(operand).value);
+            if (index < call.call_memory_alignments.size() && call.call_memory_alignments[index]) {
+                auto address = value_address(std::get<machine::RegisterOperand>(operand).value);
+                address.extent = value_size(hir_, plan.parameters[index].type);
+                return address;
+            }
             return manual_operand_home(operand);
         };
         const auto has_result = call.result_slot || !call.defs.empty();
         const auto result_value = !call.result_slot && !call.defs.empty()
             ? std::optional{call.defs.front()} : std::nullopt;
-        const auto result_home = !tail && has_result ? delivery_address(call, code) : BoundaryAddress{};
+        auto result_home = !tail && has_result ? delivery_address(call, code) : BoundaryAddress{};
+        if (has_result) result_home.extent = value_size(hir_, plan.result.type);
         auto transfer = call;
         transfer.fixed_arguments = true;
         transfer.operands.resize(1);
@@ -6473,8 +6613,9 @@ private:
         // Stack placements and address materialization can use scratch.
         // Complete them before loading any fixed register arguments.
         const auto outgoing = machine::AbiStackArea::Outgoing;
+        const auto* scratch = manual_piece_scratch(plan);
         const auto place = [&](const ManualBoundary& channel, BoundaryAddress address,
-                               unsigned bits, bool registers) {
+                               unsigned bits, unsigned extent, bool registers) {
             if (channel.kind == ManualBoundaryKind::None || channel.is_x87() ||
                 channel.is_register() != registers) return;
             if (channel.kind == ManualBoundaryKind::IndirectRegister) {
@@ -6482,13 +6623,19 @@ private:
                 code.push_back(boundary_address(call, address, endpoint));
                 transfer.uses.push_back(endpoint);
             } else if (channel.kind == ManualBoundaryKind::IndirectStack) {
-                const auto pointer = take_boundary_address(call, address, code);
+                const auto* base = std::get_if<machine::RegisterOperand>(&address.base);
+                auto pointer = base ? base->value : machine::Register{};
+                if (!base || address.value_home || address.offset != 0) {
+                    pointer = manual_register(*find_register_view("rax"), 64);
+                    code.push_back(boundary_address(call, address, pointer));
+                }
                 code.push_back(boundary_access(call, manual_stack(plan, channel, outgoing),
                                                pointer, 64, false));
             } else if (registers) {
-                manual_register_transfer(call, channel, bits, address, true, code, &transfer.uses);
+                manual_register_transfer(call, channel, bits, address, true, code, &transfer.uses, scratch);
             } else {
-                code.push_back(boundary_memory_copy(call, address, manual_stack(plan, channel, outgoing), bits));
+                code.push_back(manual_memory_copy(call, address,
+                    manual_stack(plan, channel, outgoing, extent), bits));
             }
         };
         for (const bool registers : {false, true}) {
@@ -6497,15 +6644,17 @@ private:
                 const auto source = operand_home(index);
                 const auto* reg = std::get_if<machine::RegisterOperand>(&call.operands[index + 1]);
                 const auto bits = type_bits(hir_, parameter.type);
+                const auto extent = value_size(hir_, parameter.type);
                 if (parameter.mode != ParameterMode::Out)
                     place(parameter.input, source, reg && source.value_home
-                        ? std::max<unsigned>(bits, reg->value.mode.bits) : bits, registers);
-                if (parameter.mode != ParameterMode::In && parameter.output.is_indirect())
-                    place(parameter.output, source, bits, registers);
+                        ? std::max<unsigned>(bits, reg->value.mode.bits) : bits, extent, registers);
+                if (parameter.mode != ParameterMode::In && parameter.output.is_indirect() &&
+                    !manual_shared_address(parameter))
+                    place(parameter.output, source, bits, extent, registers);
             }
             if (!plan.result.output.is_indirect()) continue;
             if (!tail) {
-                place(plan.result.output, result_home, 64, registers);
+                place(plan.result.output, result_home, 64, 8, registers);
             } else if (registers && plan.result.output.kind == ManualBoundaryKind::IndirectRegister) {
                 const auto endpoint = manual_register(*plan.result.output.register_view, 64);
                 code.push_back(boundary_access(call, manual_home("$manualresultptr"), endpoint, 64, true));
@@ -6566,8 +6715,8 @@ private:
                 manual_register_transfer(call, channel, type_bits(hir_, type), address, false,
                                          captures, &transfer.defs);
             else if (channel.kind == ManualBoundaryKind::Stack)
-                captures.push_back(boundary_memory_copy(call, manual_stack(plan, channel, outgoing),
-                                                       address, type_bits(hir_, type)));
+                captures.push_back(manual_memory_copy(call,
+                    manual_stack(plan, channel, outgoing, value_size(hir_, type)), address, type_bits(hir_, type)));
         };
         for (const bool registers : {true, false}) {
             for (const auto& parameter : plan.parameters) {
@@ -6604,10 +6753,11 @@ private:
     void select_manual_return(const ManualAbiPlan& plan, machine::Instruction& result,
                               std::vector<machine::Instruction>& code) {
         const auto has_result = result.result_slot || !result.uses.empty();
-        const auto source = result.result_slot ? frame_address(*result.result_slot)
+        auto source = result.result_slot ? frame_address(*result.result_slot)
             : !has_result ? BoundaryAddress{}
             : result.returned_memory_alignment ? value_address(result.uses.front())
                                                : value_home(result.uses.front());
+        if (has_result) source.extent = value_size(hir_, plan.result.type);
         result.uses.clear();
         result.operands.clear();
         result.result_slot.reset();
@@ -6615,17 +6765,18 @@ private:
         const auto cell = [&](std::size_t index) {
             return manual_home("$param." + std::to_string(index));
         };
+        const auto* scratch = manual_piece_scratch(plan);
         const auto publish = [&](const ManualBoundary& channel, hir::TypeId type,
                                   BoundaryAddress from, const std::string& pointer) {
             const auto bits = type_bits(hir_, type);
             if (manual_direct_register(channel))
-                manual_register_transfer(result, channel, bits, from, true, code, &result.uses);
+                manual_register_transfer(result, channel, bits, from, true, code, &result.uses, scratch);
             else if (channel.kind == ManualBoundaryKind::Stack)
-                code.push_back(boundary_memory_copy(result, from,
-                    manual_stack(plan, channel, machine::AbiStackArea::Incoming), bits));
+                code.push_back(manual_memory_copy(result, from,
+                    manual_stack(plan, channel, machine::AbiStackArea::Incoming, value_size(hir_, type)), bits));
             else if (channel.is_indirect())
-                code.push_back(boundary_memory_copy(result, from,
-                    manual_dereference(result, manual_home(pointer), code), bits));
+                code.push_back(manual_memory_copy(result, from,
+                    manual_dereference(result, manual_home(pointer), code, value_size(hir_, type)), bits));
         };
         for (const bool registers : {false, true}) {
             for (const auto& parameter : plan.parameters) {
@@ -6634,7 +6785,8 @@ private:
                     manual_direct_register(parameter.output) == registers &&
                     !parameter.output.is_x87())
                     publish(parameter.output, parameter.type, cell(index),
-                            "$paramoutptr." + std::to_string(index));
+                        (manual_shared_address(parameter) ? "$paraminptr." : "$paramoutptr.") +
+                            std::to_string(index));
             }
             if (has_result && manual_direct_register(plan.result.output) == registers &&
                 !plan.result.output.is_x87())
@@ -6673,7 +6825,12 @@ private:
                     return value.kind == machine::InstructionKind::Call && callee_plan(value);
                 });
             })) return;
-        if (own) (void)native::hoist_entry_captures(current_, parameter_instruction);
+        auto entry = std::ranges::find(current_.blocks, current_.entry, &machine::Block::id);
+        std::vector<machine::Instruction> captures;
+        if (own) {
+            const auto count = native::hoist_entry_captures(current_, parameter_instruction);
+            captures = capture_manual_entry(*own, *entry, count);
+        }
         if (own && options_.optimize_sibling_calls) {
             (void)native::duplicate_tail_returns(current_,
                 [](const auto& instruction) { return instruction.opcode == Opcode::Phi; },
@@ -6715,7 +6872,9 @@ private:
             block.instructions = std::move(code);
         }
         if (own) {
-            capture_manual_entry(*own, *std::ranges::find(current_.blocks, current_.entry, &machine::Block::id));
+            auto& code = std::ranges::find(current_.blocks, current_.entry, &machine::Block::id)->instructions;
+            code.insert(code.begin(), std::make_move_iterator(captures.begin()),
+                                     std::make_move_iterator(captures.end()));
         }
     }
 
@@ -7259,22 +7418,6 @@ private:
                 current_.stack_slots.push_back(std::move(result_pointer));
             }
         }
-        if (manual && manual->x87.has_x87) {
-            for (unsigned position = 0;
-                 position < manual->x87.input_depth; ++position) {
-                machine::StackSlot x87_input;
-                x87_input.id = {
-                    static_cast<std::uint32_t>(
-                        current_.stack_slots.size())};
-                x87_input.kind = machine::StackSlotKind::Local;
-                x87_input.size = 16;
-                x87_input.alignment = 16;
-                x87_input.location = source.location;
-                x87_input.name =
-                    "$x87in." + std::to_string(position);
-                current_.stack_slots.push_back(std::move(x87_input));
-            }
-        }
         if (manual && manual->result.present &&
             manual->result.output.is_indirect()) {
             machine::StackSlot result_pointer;
@@ -7290,34 +7433,11 @@ private:
         for (std::size_t index = 0; index < entity.parameters.size(); ++index) {
             if (manual) {
                 const auto& parameter = manual->parameters[index];
-                if (parameter.mode != ParameterMode::Out &&
-                    (parameter.input.kind ==
-                         ManualBoundaryKind::DirectRegister ||
-                     parameter.input.kind ==
-                         ManualBoundaryKind::RegisterPieces) &&
-                    !parameter.input.is_x87()) {
-                    machine::StackSlot register_input;
-                    register_input.id = {
-                        static_cast<std::uint32_t>(
-                            current_.stack_slots.size())};
-                    register_input.kind =
-                        machine::StackSlotKind::Local;
-                    register_input.size = std::max(
-                        16U, value_size(hir_, entity.parameters[index].type));
-                    register_input.alignment = 16;
-                    register_input.location =
-                        entity.parameters[index].location;
-                    register_input.name =
-                        "$manualregin." +
-                        std::to_string(index);
-                    current_.stack_slots.push_back(
-                        std::move(register_input));
-                }
                 const std::array boundaries{
                     std::pair{parameter.input.is_indirect(),
                               "$paraminptr."},
-                    std::pair{parameter.output.is_indirect(),
-                              "$paramoutptr."},
+                    std::pair{parameter.output.is_indirect() &&
+                              !manual_shared_address(parameter), "$paramoutptr."},
                 };
                 for (const auto& [needed, prefix] : boundaries) {
                     if (!needed) continue;
@@ -14288,7 +14408,6 @@ private:
     // Whether allocation gives this function's values registers.
     bool allocates_registers() const {
         return options_.register_allocation &&
-               !manual_plans_.find(current_.source) &&
                std::none_of(current_.stack_slots.begin(),
                             current_.stack_slots.end(),
                             [](const machine::StackSlot& slot) {
@@ -21104,7 +21223,7 @@ private:
 
     template <typename SourceAddress>
     void load_abi_piece(SourceAddress source, std::string_view target,
-                        unsigned bits) {
+                        unsigned bits, std::string_view scratch = {}) {
         const auto bytes = (bits + 7U) / 8U;
         const auto* view = find_register_view(target);
         if (view && view->register_class == RegisterClass::x87) {
@@ -21154,23 +21273,43 @@ private:
                                       register_name(target, 32));
             return;
         }
-        // Odd-sized integer pieces (for example a three-byte record) must
-        // not read beyond the source object. Build the carrier in its own ABI
-        // endpoint from high byte to low byte. This avoids reserving RAX/R10
-        // as implicit scratch: either register may itself be another
-        // model-defined result endpoint.
+        // Use the largest exact chunks. With a spare register, every
+        // narrow load zero-extends and the combine writes the whole carrier.
         if (view && view->register_class == RegisterClass::integer &&
             view->bit_offset == 0) {
             const auto storage = view->storage_name;
-            instruction("xorl", register_name(storage, 32) + ", " +
-                                    register_name(storage, 32));
-            for (unsigned remaining = bytes; remaining != 0; --remaining) {
-                if (remaining != bytes) {
-                    instruction("shlq", "$8, " +
-                                            register_name(storage, 64));
+            const auto load_chunk = [&](unsigned offset, unsigned width, std::string_view reg) {
+                instruction(width == 4 ? "movl" : width == 2 ? "movzwl" : "movzbl",
+                            source(offset) + ", " + register_name(reg, 32));
+            };
+            auto remaining = bytes;
+            const auto first = 1U << std::countr_zero(remaining);
+            remaining -= first;
+            load_chunk(remaining, first, storage);
+            while (remaining != 0) {
+                // Without a spare register the exact byte and word merge
+                // leaves the already loaded high limbs intact.
+                const auto chunk = 1U << std::countr_zero(remaining);
+                if (scratch.empty() && chunk == 4) {
+                    for (; remaining != 0; --remaining) {
+                        instruction("shlq", "$8, " + register_name(storage, 64));
+                        instruction("movb", source(remaining - 1) + ", " + register_name(storage, 8));
+                    }
+                    return;
                 }
-                instruction("movb", source(remaining - 1U) + ", " +
-                                        register_name(storage, 8));
+                remaining -= chunk;
+                const auto width = bytes <= 4 ? 32U : 64U;
+                const auto destination = register_name(storage, width);
+                instruction("shl" + std::string(1, suffix(width)),
+                            "$" + std::to_string(chunk * 8U) + ", " + destination);
+                if (scratch.empty()) {
+                    instruction("or" + std::string(1, suffix(chunk * 8U)),
+                                source(remaining) + ", " + register_name(storage, chunk * 8U));
+                } else {
+                    load_chunk(remaining, chunk, scratch);
+                    instruction("or" + std::string(1, suffix(width)),
+                                register_name(scratch, width) + ", " + destination);
+                }
             }
             return;
         }
@@ -21229,13 +21368,14 @@ private:
         if (view && view->register_class == RegisterClass::integer &&
             view->bit_offset == 0) {
             const auto storage = view->storage_name;
-            for (unsigned offset = 0; offset < bytes; ++offset) {
-                instruction("movb", register_name(storage, 8) + ", " +
-                                        destination(offset));
-                if (offset + 1U != bytes) {
-                    instruction("shrq", "$8, " +
-                                            register_name(storage, 64));
-                }
+            for (unsigned offset = 0; offset < bytes;) {
+                const auto chunk = std::bit_floor(bytes - offset);
+                const auto width = chunk * 8U;
+                instruction("mov" + std::string(1, suffix(width)),
+                            register_name(storage, width) + ", " + destination(offset));
+                offset += chunk;
+                if (offset != bytes)
+                    instruction("shrq", "$" + std::to_string(width) + ", " + register_name(storage, 64));
             }
             return;
         }
@@ -26510,7 +26650,12 @@ private:
                 const auto* canonical = canonical_storage_view({target.id});
                 const auto address = prepare_address(0, "r11",
                     odd ? view->storage_name : std::string_view{});
-                load_abi_piece(address, canonical && !view->bit_offset ? canonical->name : view->name, bits);
+                const auto* scratch = access.operands.size() == 6
+                    ? canonical_storage_view({static_cast<std::uint32_t>(
+                          std::get<machine::ImmediateOperand>(access.operands[5]).value)})
+                    : nullptr;
+                load_abi_piece(address, canonical && !view->bit_offset ? canonical->name : view->name,
+                               bits, scratch ? scratch->storage_name : std::string_view{});
                 if (access.operands.size() == 8) {
                     const auto field = [&](std::size_t index) {
                         return std::get<machine::ImmediateOperand>(access.operands[index]).value;

@@ -33,6 +33,21 @@ static u64 live_stack(u64 count, u64 value) {
     return product + second + words[count - 1u64];
 }
 
+struct three_bytes { u8 first; u8 second; u8 third; };
+
+[[noinline]]
+global u8 adjacent_stack(in u8 guard "stack+3",
+                         inout struct three_bytes value "stack+0") -> "al" {
+    value.first += guard;
+    value.third += guard;
+    return guard;
+}
+
+[[noinline]]
+global void stack_float_out(inout f80 value "stack=>*r10", in u64 increment "r11") {
+    value += (f80)increment;
+}
+
 ordered_interface selected_result_target = ordered_result;
 volatile u64 selected_boundary_input = 5u64;
 
@@ -49,5 +64,16 @@ global i32 manual_selected_boundary_entry() {
     if (state != 11u64 || mirror != 9u64 || total != 27u64) return 2;
 
     if (live_stack(3u64, input) != 52u64) return 3;
+
+    struct three_bytes bytes;
+    bytes.first = 1u8;
+    bytes.second = 2u8;
+    bytes.third = 3u8;
+    if (adjacent_stack((u8)input, bytes) != 5u8 ||
+        bytes.first != 6u8 || bytes.second != 2u8 || bytes.third != 8u8) return 4;
+
+    f80 extended = 0.5f80;
+    stack_float_out(extended, input);
+    if (extended != 5.5f80) return 5;
     return 0;
 }
