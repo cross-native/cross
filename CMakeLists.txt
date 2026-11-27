@@ -5960,6 +5960,11 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/target/mips/branch_transfers.cmake")
     set_tests_properties(cross_mips_branch_transfers_codegen PROPERTIES
         LABELS "check.compile;arch.mips;backend.native;feature.delay_slots;feature.block_layout;isa.vr4300;endian.big;opt.O2;opt.Os;opt.Oz")
+    add_test(NAME cross_mips_late_helper_words COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_SOURCE_DIR}/test/target/mips/late_helpers.py" $<TARGET_FILE:cross_cc>
+        "${CMAKE_SOURCE_DIR}/test/target/mips" "${CMAKE_CURRENT_BINARY_DIR}/mips-helper-words")
+    set_tests_properties(cross_mips_late_helper_words PROPERTIES
+        LABELS "check.compile;arch.mips;backend.native;feature.machine_ir")
     add_test(NAME cross_mips_late_data_words
         COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
             -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/late_data.x

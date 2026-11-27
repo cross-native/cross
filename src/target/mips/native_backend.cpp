@@ -22965,29 +22965,6 @@ static machine::SymbolOperand relocated(machine::SymbolOperand symbol, MipsReloc
     return symbol;
 }
 
-template<typename Emit>
-void integer_normalization(const Subtarget& subtarget, unsigned bits, bool sign, bool move, Emit emit) {
-    using enum Opcode;
-    if (bits == 32 && subtarget.has_feature(Feature::Mips3)) {
-        if (sign) emit(LateSll, true, 0);
-        else {
-            emit(LateDsll32, true, 0);
-            emit(LateDsrl32, false, 0);
-        }
-    } else if (bits == 16 || bits <= 8) {
-        if (!sign) emit(LateAndi, true, bits == 16 ? 65535 : 255);
-        else if (selects_sign_extension(subtarget))
-            emit(bits == 16 ? LateSeh : LateSeb, true, std::nullopt);
-        else {
-            const auto amount = bits == 16 ? 16 : 24;
-            emit(LateSll, true, amount);
-            emit(LateSra, false, amount);
-        }
-    } else if (move) {
-        emit(LateMove, true, std::nullopt);
-    }
-}
-
 // The word of the instruction table's form of `mnemonic` that the
 // -march CPU has, from its operands' values in assembler order. A CPU
 // whose features select an instruction its table entry does not list,
@@ -23050,7 +23027,20 @@ public:
         words_ = &words;
         value_ = &value;
         const auto op = decode_opcode(value.opcode);
-        if (value.frame_effect) return false;
+        if (value.frame_effect) {
+            const auto& frame = *value.frame_effect;
+            if (op == O::FrameAdjust) {
+                word(add_offset(), {frame.base, frame.base, frame.stack_delta});
+            } else if (op == O::FrameCopy) {
+                copy(*frame.destination, frame.base);
+            } else {
+                for (const auto& transfer : frame.transfers)
+                    access(transfer.reg, transfer.reg.mode.bits, op == O::FrameRestore, false,
+                           {frame.base, transfer.offset, {}});
+            }
+            if (!words.empty()) words.back().frame_unwind = value.frame_unwind;
+            return true;
+        }
         if (value.defs.size() == 1 && formed_value(function_, value.defs.front())) return true;
         if (value.kind == machine::InstructionKind::Copy || op == O::Expect) {
             copy(def(), use());
@@ -23112,6 +23102,10 @@ public:
         } else if (op == O::StackAddress || op == O::IncomingAddress || (op >= O::LoadSigned && op <= O::Fstore) ||
                    op == O::IncomingLoad || op == O::IncomingStore || op == O::OutgoingLoad || op == O::OutgoingStore) {
             frame_access(op);
+        } else if (op == O::StackImmediate) {
+            immediate(def(), std::get<machine::ImmediateOperand>(value.operands.front()).value);
+        } else if (op == O::Patch) {
+            patch();
         } else if (op == O::Constant) {
             constant();
         } else if (op == O::GlobalHigh || (op >= O::LuiHi && op <= O::LoadGotDisp)) {
@@ -23375,25 +23369,26 @@ private:
     }
 
     void normalize(R dst, R src, unsigned bits, bool sign) {
-        integer_normalization(subtarget_, bits, sign, dst.id != src.id,
-            [&](O opcode, bool original, std::optional<int> immediate) {
-                const auto input = original ? src : dst;
-                switch (opcode) {
-                case O::LateMove: copy(dst, input); break;
-                case O::LateSeb:
-                    word(allegrex() ? O::DataEncodedSeb : O::DataSeb, {dst, input});
-                    break;
-                case O::LateSeh:
-                    word(allegrex() ? O::DataEncodedSeh : O::DataSeh, {dst, input});
-                    break;
-                case O::LateAndi: word(O::DataAndi, {dst, input, *immediate}); break;
-                case O::LateSll: word(O::DataSll, {dst, input, *immediate}); break;
-                case O::LateSra: word(O::DataSra, {dst, input, *immediate}); break;
-                case O::LateDsll32: word(O::DataDsll32, {dst, input, *immediate}); break;
-                case O::LateDsrl32: word(O::DataDsrl32, {dst, input, *immediate}); break;
-                default: break;
-                }
-            });
+        if (bits == 32 && feature(Feature::Mips3)) {
+            if (sign) word(O::DataSll, {dst, src, 0});
+            else {
+                word(O::DataDsll32, {dst, src, 0});
+                word(O::DataDsrl32, {dst, dst, 0});
+            }
+        } else if (bits == 16 || bits <= 8) {
+            if (!sign) word(O::DataAndi, {dst, src, bits == 16 ? 65535 : 255});
+            else if (selects_sign_extension(subtarget_)) {
+                const auto op = bits == 16 ? (allegrex() ? O::DataEncodedSeh : O::DataSeh)
+                                           : (allegrex() ? O::DataEncodedSeb : O::DataSeb);
+                word(op, {dst, src});
+            } else {
+                const auto amount = bits == 16 ? 16 : 24;
+                word(O::DataSll, {dst, src, amount});
+                word(O::DataSra, {dst, dst, amount});
+            }
+        } else {
+            copy(dst, src);
+        }
     }
 
     using Reference = std::variant<machine::SymbolOperand, machine::LiteralPoolOperand>;
@@ -23613,6 +23608,29 @@ private:
         const bool store = op == O::PointerStore || op == O::FpointerStore;
         const auto data = store ? use(1) : def();
         access(data, data.mode.bits, !store, op == O::PointerLoadSigned, address);
+    }
+
+    void patch() {
+        if (!value_->patch || value_->patch->field_bits > 64) {
+            diagnostics_.error(value_->location, "MIPS patch field must be a scalar no wider than 64 bits");
+            return;
+        }
+        const bool pair = value_->defs.size() == 2;
+        const auto base = address_reg(pair ? 1 : 8);
+        machine::SymbolOperand field;
+        field.name = ".Lcross.patch.value." + std::to_string(value_->patch->identity) + ".end";
+        field.addend = -static_cast<std::int64_t>(std::max(1U, (value_->patch->field_bits + 7U) / 8U));
+        if (pic_ == PicModel::Pic) add(base, got(base, field, true));
+        else materialize_absolute(base, field);
+        if (pair) {
+            const bool little = subtarget_.target().data_layout.byte_order == ByteOrder::Little;
+            for (unsigned i = 0; i < 2; ++i)
+                access(def(i), 32, true, false, {base, (i == little) ? 4 : 0, {}});
+        } else {
+            const auto loaded = reg(9, def().mode);
+            access(loaded, loaded.mode.bits, true, false, {base, 0, {}});
+            copy(def(), loaded);
+        }
     }
 
     void constant() {
@@ -24621,74 +24639,6 @@ private:
         return std::nullopt;
     }
 
-    // Rewrite a memory operand so it addresses the word four bytes above.
-    // The emitter spells addresses as `imm(base)`, `%lo(sym)(base)`, or
-    // `%gp_rel(sym)(base)`; any other form is left to the caller.
-    static std::optional<std::string> next_word_address(
-        std::string_view address) {
-        for (const std::string_view relocation : {"%lo(", "%gp_rel("}) {
-            if (!address.starts_with(relocation)) continue;
-            const auto close = address.find(")(");
-            if (close == std::string_view::npos) return std::nullopt;
-            return std::string(relocation) +
-                   std::string(address.substr(relocation.size(),
-                                              close - relocation.size())) +
-                   "+4)" + std::string(address.substr(close + 1));
-        }
-        const auto open = address.find('(');
-        if (open == std::string_view::npos) return std::nullopt;
-        std::int64_t offset = 0;
-        if (open != 0 &&
-            std::from_chars(address.data(), address.data() + open, offset)
-                    .ec != std::errc{}) {
-            return std::nullopt;
-        }
-        return std::to_string(offset + 4) + std::string(address.substr(open));
-    }
-
-    // MIPS I has no doubleword coprocessor loads or stores. Access the FR=0
-    // register pair by words instead: the even register holds the low word
-    // and the odd register the high word, while big-endian memory keeps the
-    // high word at the lower address. The first word occupies the MIPS I
-    // load delay slot of the second, so only the pair's final load pays a
-    // NOP.
-    bool split_doubleword_coprocessor_access(std::string_view opcode,
-                                             std::string_view operands) {
-        // MIPS I has no doubleword coprocessor access; under FR=0 a pair of
-        // word accesses also replaces one that the -march CPU lacks.
-        const bool load = opcode == "ldc1";
-        if ((!load && opcode != "sdc1") ||
-            (subtarget_.has_feature(Feature::Mips2) &&
-             (subtarget_.has_instruction(load ? Instruction::Ldc1
-                                              : Instruction::Sdc1) ||
-              !subtarget_.has_feature(Feature::Fp32)))) {
-            return false;
-        }
-        const auto comma = operands.find(',');
-        if (comma == std::string_view::npos || !operands.starts_with("$f")) {
-            return false;
-        }
-        unsigned number = 0;
-        if (std::from_chars(operands.data() + 2, operands.data() + comma,
-                            number)
-                    .ec != std::errc{} ||
-            (number & 1U) != 0 || number + 1 >= fpr_names.size()) {
-            return false;
-        }
-        const auto address = operands.substr(comma + 1);
-        const auto upper = next_word_address(address);
-        if (!upper) return false;
-        const bool little = subtarget_.target().data_layout.byte_order ==
-                            ByteOrder::Little;
-        const std::string even = "$f" + std::to_string(number);
-        const std::string odd = "$f" + std::to_string(number + 1);
-        const std::string_view word = opcode == "ldc1" ? "lwc1" : "swc1";
-        instruction(word, (little ? even : odd) + "," + std::string(address),
-                    true);
-        instruction(word, (little ? odd : even) + "," + *upper);
-        return true;
-    }
-
     const InstructionEntry& machine_form(
         const machine::Instruction& instruction) const {
         return subtarget_.target().instructions.at(
@@ -25128,9 +25078,7 @@ private:
                      bool defer_load_delay = false,
                      std::optional<std::uint32_t> encoding = {},
                      const InstructionEntry* form = nullptr,
-                     std::span<const std::uint64_t> immediates = {},
-                     bool selected_memory = false) {
-        if (!selected_memory && split_doubleword_coprocessor_access(opcode, operands)) return;
+                     std::span<const std::uint64_t> immediates = {}) {
         if (unavailable_.contains(opcode)) diagnose_unavailable(opcode);
 
         PlannedWord word;
@@ -25184,15 +25132,6 @@ private:
         return true;
     }
 
-    static std::int64_t gpr_number(std::string_view name) {
-        const auto id = gpr_id(name);
-        return id ? id->value : 0;
-    }
-
-    std::uint32_t table_word(std::string_view name, std::initializer_list<std::int64_t> values) const {
-        return data_encoding(subtarget_, name, values);
-    }
-
     void macro_continuation(std::string_view mnemonic, std::string operands) {
         PlannedWord word;
         word.kind = PlannedWord::Kind::MacroContinuation;
@@ -25220,13 +25159,6 @@ private:
         return std::to_string(offset) + "(" + reg_name(base) + ")";
     }
 
-    // Address arithmetic follows the selected ABI's address width.  A 32-bit
-    // ABI on a 64-bit register file keeps the word forms: their sign-extended
-    // results are exactly the canonical 32-bit addresses MIPS III expects.
-    std::string_view address_add() const {
-        return wide_addresses_ ? "daddu" : "addu";
-    }
-
     // Symbol addresses default to the sym32 model: `lui`/`%lo` yields a
     // sign-extended 32-bit address, which is complete for 32-bit ABIs and
     // covers the low 2 GB plus KSEG0/KSEG1 under n64.  The large code model
@@ -25240,50 +25172,6 @@ private:
     bool far_calls() const {
         return large_code_model() || resolved_bool(options_, "m.long-calls");
     }
-
-    void materialize_symbol_address(std::string_view destination,
-                                    const std::string& symbol) {
-        const auto reg = reg_name(destination);
-        // PIC code reaches its own labels through a GOT page entry.
-        if (pic_ == PicModel::Pic) {
-            const auto low = got_high(destination, symbol, true);
-            instruction(address_add_immediate(), reg + "," + reg + "," + low);
-            return;
-        }
-        if (large_code_model()) {
-            instruction("lui", reg + ",%highest(" + symbol + ")");
-            instruction("daddiu", reg + "," + reg + ",%higher(" + symbol + ")");
-            instruction("dsll", reg + "," + reg + ",16");
-            instruction("daddiu", reg + "," + reg + ",%hi(" + symbol + ")");
-            instruction("dsll", reg + "," + reg + ",16");
-            instruction("daddiu", reg + "," + reg + ",%lo(" + symbol + ")");
-            return;
-        }
-        instruction("lui", reg + ",%hi(" + symbol + ")");
-        instruction(address_add_immediate(),
-                    reg + "," + reg + ",%lo(" + symbol + ")");
-    }
-
-    // Loads the GOT entry of a symbol into `destination` and returns the
-    // displacement that completes the address: for a symbol of local
-    // binding a 64 KiB page and the offset in it (%got and %lo, or n64's
-    // %got_page and %got_ofst), for another one its address (%got, or
-    // %got_disp) and the addend, which a register holds when it does not
-    // fit 16 bits.
-    std::string got_high(std::string_view destination, const std::string& expression,
-                         bool local) {
-        gp_used_ = true;
-        const auto reg = reg_name(destination);
-        if (local) {
-            instruction(address_load(), reg + (wide_addresses_ ? ",%got_page(" : ",%got(") +
-                                            expression + ")($gp)");
-            return (wide_addresses_ ? "%got_ofst(" : "%lo(") + expression + ")";
-        }
-        instruction(address_load(), reg + (wide_addresses_ ? ",%got_disp(" : ",%got(") +
-                                        expression + ")($gp)");
-        return "0";
-    }
-
 
     // Whether an abicalls call to a symbol reaches it through the GOT and
     // $t9: every such call of PIC code, and calls of -mno-shared code to
@@ -25468,13 +25356,9 @@ private:
             emit_control_word(word, control_mnemonic(decode_opcode(word.opcode)));
     }
 
-    std::string_view address_add_immediate() const {
-        return wide_addresses_ ? "daddiu" : "addiu";
-    }
 
-    std::string_view address_load() const {
-        return wide_addresses_ ? "ld" : "lw";
-    }
+
+
 
     std::string_view address_store() const {
         return wide_addresses_ ? "sd" : "sw";
@@ -26191,24 +26075,21 @@ private:
                 }
             }
         }
-        if ((word.opcode == Opcode::LateSeb || word.opcode == Opcode::LateSeh) &&
-            subtarget_.has_feature(Feature::Allegrex)) {
-            encoded(table_word(mnemonic, {word.defs.front().id, word.uses.front().id}),
-                    std::string(mnemonic) + " " + operands);
-        } else {
-            const bool absolute = word.opcode == Opcode::LateJalPic0 || word.opcode == Opcode::LateJPic0;
-            if (absolute) output_ << ".option pic0\n";
-            instruction(mnemonic, operands);
-            if (absolute) output_ << ".option pic2\n";
-        }
+        const bool absolute = word.opcode == Opcode::LateJalPic0 || word.opcode == Opcode::LateJPic0;
+        if (absolute) output_ << ".option pic0\n";
+        instruction(mnemonic, operands);
+        if (absolute) output_ << ".option pic2\n";
         emit_frame_unwind(word);
     }
 
     // Prints a frame-program instruction and, unless it fills the delay slot
     // of a transfer that leaves the function, the call-frame state after it.
-    void emit_frame_instruction(const machine::Instruction& value,
+    void emit_frame_instruction(const machine::Function& function, const machine::Instruction& value,
                                 bool describe = true) {
-        print_frame_operation(value);
+        if (!print_data_words(function, value)) {
+            diagnostics_.error(value.location, "MIPS frame operation lacks selected words");
+            return;
+        }
         if (cfi_ && describe) {
             if (pinned_frame_) emit_frame_unwind(value);
             else frame_cfi().transition(output_, cfi_state_,
@@ -26216,12 +26097,12 @@ private:
         }
     }
 
-    void emit_frame_entry(const machine::Block& block) {
+    void emit_frame_entry(const machine::Function& function, const machine::Block& block) {
         const auto first = std::find_if_not(block.instructions.begin(),
                                             block.instructions.end(), phi_instruction);
         for (auto item = first;
              item != block.instructions.end() && is_frame_entry(*item); ++item) {
-            emit_frame_instruction(*item);
+            emit_frame_instruction(function, *item);
         }
     }
 
@@ -26309,38 +26190,6 @@ private:
         }
     }
 
-    void print_frame_operation(const machine::Instruction& value) {
-        const auto& effect = *value.frame_effect;
-        const auto base = reg_name(gpr_name({effect.base.id}));
-        switch (decode_opcode(value.opcode)) {
-        case Opcode::FrameAdjust:
-            instruction(address_add_immediate(), base + "," + base + "," +
-                        std::to_string(effect.stack_delta));
-            break;
-        case Opcode::FrameCopy:
-            instruction("move", reg_name(gpr_name({effect.destination->id})) + "," + base);
-            break;
-        case Opcode::FrameSave:
-        case Opcode::FrameRestore:
-            for (const auto& transfer : effect.transfers) {
-                const bool load = effect.operation == machine::FrameOperation::Restore;
-                const auto floating = fpr_name({transfer.reg.id});
-                const auto reg = floating.empty() ? gpr_name({transfer.reg.id}) : floating;
-                const auto opcode = !floating.empty()
-                    ? transfer.reg.mode.bits > 32
-                        ? (load ? "ldc1" : "sdc1")
-                        : (load ? "lwc1" : "swc1")
-                    : transfer.reg.mode.bits > 32 ? (load ? "ld" : "sd") : (load ? "lw" : "sw");
-                instruction(opcode, reg_name(reg) + "," + std::to_string(transfer.offset) +
-                                    "(" + base + ")");
-            }
-            break;
-        default:
-            diagnostics_.error(value.location, "invalid selected MIPS frame instruction");
-            break;
-        }
-    }
-
     static std::string_view control_mnemonic(Opcode opcode) {
         switch (opcode) {
 #define CONTROL(name, spelling, mnemonic) case Opcode::name: return mnemonic;
@@ -26377,52 +26226,13 @@ private:
         };
         const bool link = opcode == Opcode::LateJal || opcode == Opcode::LateJalPic0 ||
                           opcode == Opcode::LateJalr;
-        // Coprocessor writes name their GPR source first.
-        if (opcode == Opcode::LateMtc1 || opcode == Opcode::LateDmtc1) {
-            operand(word.uses.front());
-            operand(word.defs.front());
-        } else {
-            if (!link) for (const auto reg : word.defs) operand(reg);
-            const auto address = field &&
-                (std::holds_alternative<machine::FrameAddressOperand>(*field) ||
-                 (word.may_load && std::holds_alternative<machine::SymbolOperand>(*field)));
-            for (const auto reg : std::span(word.uses).first(word.uses.size() - address)) operand(reg);
-        }
+        if (!link) for (const auto reg : word.defs) operand(reg);
+        const auto address = field &&
+            (std::holds_alternative<machine::FrameAddressOperand>(*field) ||
+             (word.may_load && std::holds_alternative<machine::SymbolOperand>(*field)));
+        for (const auto reg : std::span(word.uses).first(word.uses.size() - address)) operand(reg);
         if (field) word.operands.push_back(std::move(*field));
         return word;
-    }
-
-    // Writes `source` extended from its low `bits` into `target`.
-    void normalize_integer(std::string_view target, std::string_view source,
-                           unsigned bits, bool sign) {
-        integer_normalization(subtarget_, bits, sign, target != source,
-            [&](Opcode opcode, bool original, std::optional<int> immediate) {
-                const auto input = original ? source : target;
-                const auto mnemonic = control_mnemonic(opcode);
-                auto operands = reg_name(target) + "," + reg_name(input);
-                if (immediate) operands += "," + std::to_string(*immediate);
-                if ((opcode == Opcode::LateSeb || opcode == Opcode::LateSeh) &&
-                    subtarget_.has_feature(Feature::Allegrex)) {
-                    encoded(table_word(mnemonic, {gpr_number(target), gpr_number(input)}),
-                            std::string(mnemonic) + " " + operands);
-                } else {
-                    instruction(mnemonic, operands);
-                }
-            });
-    }
-
-    void move_gpr_to_fpr(std::string_view source,
-                         std::string_view destination,
-                         unsigned bits) {
-        instruction(bits <= 32 ? "mtc1" : "dmtc1",
-                    reg_name(source) + "," + reg_name(destination));
-    }
-
-    void move_fpr_to_gpr(std::string_view source,
-                         std::string_view destination,
-                         unsigned bits) {
-        instruction(bits <= 32 ? "mfc1" : "dmfc1",
-                    reg_name(destination) + "," + reg_name(source));
     }
 
     // The allocated scheduler can advance a producer before one independent
@@ -26508,55 +26318,11 @@ private:
         emit_local_word(function, plan.label);
     }
 
-    // Loads a `bits`-wide constant as a 64-bit register holds it: a word
-    // sign-extended. LI takes only a signed word, the one form whose
-    // expansion every assembler shares; a wider doubleword continues with
-    // shifts and ORIs of its low halves.
-    void load_immediate(std::string_view reg, std::uint64_t value,
-                        unsigned bits) {
-        const auto name = reg_name(reg);
-        immediate_parts(value, bits, [&](Instruction op, bool reads_dest,
-                                         std::int64_t immediate) {
-            const auto operands = name + "," +
-                (op == Instruction::Li ? "" : reads_dest ? name + "," : "$zero,") +
-                std::to_string(immediate);
-            switch (op) {
-            case Instruction::Li: instruction("li", operands); break;
-            case Instruction::Ori: instruction("ori", operands); break;
-            case Instruction::Addiu: instruction("addiu", operands); break;
-            case Instruction::Dsll: instruction("dsll", operands); break;
-            case Instruction::Dsll32: instruction("dsll32", operands); break;
-            case Instruction::Dsrl: instruction("dsrl", operands); break;
-            case Instruction::Dsrl32: instruction("dsrl32", operands); break;
-            default: break;
-            }
-        });
-    }
-
-    void load_integer_memory(std::string_view target,
-                             std::string memory_operand, unsigned bits,
-                             bool sign) {
-        const auto opcode = bits <= 8 ? (sign ? "lb" : "lbu") :
-                            bits <= 16 ? (sign ? "lh" : "lhu") :
-                            bits <= 32 ? "lw" : "ld";
-        instruction(opcode, reg_name(target) + "," + memory_operand);
-    }
-
     // Doubles transferred between FPRs and word-sized ABI carriers.
     bool doubleword_transfer(machine::Register value) const {
         return value.mode.bits > 32 && value.mode.bits <= 64 &&
                !subtarget_.has_feature(Feature::Mips3);
     }
-
-    std::int64_t word_offset(std::int64_t base, bool high) const {
-        const bool little = subtarget_.target().data_layout.byte_order ==
-                            ByteOrder::Little;
-        return base + ((little ? high : !high) ? 4 : 0);
-    }
-
-    // The alignment of the frame and stack pointers: at least 8 bytes in
-    // every MIPS ABI, as frame realignment also assumes.
-    static constexpr unsigned frame_alignment() { return 8; }
 
     // A planned delay-slot instruction: one move or one target operation,
     // with its own source position.
@@ -26585,26 +26351,6 @@ private:
         // edge does not execute the copied transfer.
         if (successor_zero_transfer(function, value))
             hazards_.resume_delayed_result();
-    }
-
-    void emit_register_copy(const machine::Function& function, machine::Register target,
-                            machine::Register source, SourceLocation location) {
-        const auto unit = [&](machine::Register r) {
-            return r.kind == machine::RegisterKind::Physical ?
-                std::optional<machine::PhysicalRegisterId>{{r.id}} : machine::storage_register(function, r.id);
-        };
-        const auto to = unit(target), from = unit(source);
-        if (!to || !from) {
-            diagnostics_.error(location, "MIPS copy requires two allocated registers");
-            return;
-        }
-        if (to == from) return;
-        const bool fp_to = to->value >= fpr_physical_base, fp_from = from->value >= fpr_physical_base;
-        if (fp_to && !fp_from) move_gpr_to_fpr(gpr_name(*from), fpr_name(*to), target.mode.bits);
-        else if (!fp_to && fp_from) move_fpr_to_gpr(fpr_name(*from), gpr_name(*to), source.mode.bits);
-        else if (fp_to) instruction(target.mode.bits > 32 ? "mov.d" : "mov.s",
-                                    reg_name(fpr_name(*to)) + "," + reg_name(fpr_name(*from)));
-        else instruction("move", reg_name(gpr_name(*to)) + "," + reg_name(gpr_name(*from)));
     }
 
     void emit_copy(const machine::Function& function, const machine::Instruction& value) {
@@ -27252,7 +26998,7 @@ private:
 
             const auto& slot = *word.delay_slot;
             if (slot.frame_effect) {
-                emit_frame_instruction(slot, false);
+                emit_frame_instruction(function, slot, false);
             } else if (word.delay_slot == call.delay_slot) {
                 emit_delay_slot(function, slot, &call);
             } else {
@@ -27303,52 +27049,21 @@ private:
         code.push_back(std::move(branch));
     }
 
-    static void append_control_immediate(std::vector<machine::Instruction>& code,
-                                         machine::Register dst, machine::Register zero,
-                                         std::uint64_t value) {
-        using enum Opcode;
-        const auto add = [&](Opcode opcode, std::vector<machine::Register> uses, std::int64_t imm) {
-            code.push_back(control_word(opcode, {dst}, std::move(uses), control_immediate(imm)));
-        };
-        immediate_parts(value, dst.mode.bits, [&](Instruction operation, bool reads_dst, std::int64_t imm) {
-            switch (operation) {
-            case Instruction::Li: {
-                const auto word = static_cast<std::uint32_t>(imm);
-                if (imm >= -32768 && imm <= 32767) add(LateAddiu, {zero}, imm);
-                else if (word <= 65535) add(LateOri, {zero}, word);
-                else {
-                    add(LateLui, {}, word >> 16);
-                    if (word & 65535) add(LateOri, {dst}, word & 65535);
-                }
-                break;
-            }
-            case Instruction::Addiu: add(LateAddiu, {reads_dst ? dst : zero}, imm); break;
-            case Instruction::Ori: add(LateOri, {reads_dst ? dst : zero}, imm); break;
-            case Instruction::Dsll: add(LateDsll, {dst}, imm); break;
-            case Instruction::Dsll32: add(LateDsll32, {dst}, imm); break;
-            case Instruction::Dsrl: add(LateDsrl, {dst}, imm); break;
-            case Instruction::Dsrl32: add(LateDsrl32, {dst}, imm); break;
-            default: break;
-            }
-        });
+    static void append_stack_immediate(std::vector<machine::Instruction>& code,
+                                       machine::Register dst, std::uint64_t value) {
+        auto& word = code.emplace_back();
+        word.opcode = Opcode::StackImmediate;
+        word.defs = {dst};
+        word.operands.emplace_back(machine::ImmediateOperand{value, 0, dst.mode});
     }
 
-    void append_stack_copy(std::vector<machine::Instruction>& code,
-                           const machine::Function& function, const machine::Instruction& origin,
-                           machine::Register to, machine::Register from) {
-        const auto dst = storage_id(function, to), src = storage_id(function, from);
-        if (!dst || !src) {
-            diagnostics_.error(origin.location, "MIPS copy requires two allocated registers");
-            return;
-        }
-        if (dst == src) return;
-        const auto op = *dst >= fpr_physical_base
-            ? (to.mode.bits > 32 ? Opcode::LateDmtc1 : Opcode::LateMtc1)
-            : *src >= fpr_physical_base
-            ? (from.mode.bits > 32 ? Opcode::LateDmfc1 : Opcode::LateMfc1)
-            : Opcode::LateMove;
-        code.push_back(control_word(op, {machine::Register::physical_register({*dst}, to.mode)},
-                                       {machine::Register::physical_register({*src}, from.mode)}));
+    static void append_stack_copy(std::vector<machine::Instruction>& code,
+                                  machine::Register to, machine::Register from) {
+        machine::Instruction copy;
+        copy.kind = machine::InstructionKind::Copy;
+        copy.defs = {to};
+        copy.uses = {from};
+        code.push_back(std::move(copy));
     }
 
     std::vector<machine::Instruction> select_dynamic_stack(
@@ -27363,10 +27078,10 @@ private:
         const auto t1 = control_register("t1");
         const auto t2 = control_register("t2");
         if (value.opcode == StackSave) {
-            append_stack_copy(code, function, value, value.defs.front(), sp);
+            append_stack_copy(code, value.defs.front(), sp);
             return code;
         }
-        append_stack_copy(code, function, value, t0, value.uses.front());
+        append_stack_copy(code, t0, value.uses.front());
         if (value.opcode == StackRestore) {
             code.push_back(control_word(LateMove, {sp}, {t0}));
             return code;
@@ -27377,16 +27092,15 @@ private:
         const auto alignment = std::max<std::uint64_t>(requested.value, function.frame.stack_alignment);
         constexpr unsigned invalid = 0, done = 1, probe = 2;
         const auto normalize = [&](Register reg, unsigned bits, bool sign) {
-            integer_normalization(subtarget_, bits, sign, false, [&](Opcode op, bool, std::optional<int> amount) {
-                if (amount) code.push_back(control_word(op, {reg}, {reg}, control_immediate(*amount)));
-                else code.push_back(control_word(op, {reg}, {reg}));
-            });
+            auto input = reg;
+            input.mode = {static_cast<std::uint16_t>(bits)};
+            code.push_back(control_word(sign ? Sext : Zext, {reg}, {input}));
         };
         normalize(t0, value.uses.front().mode.bits, element.is_signed);
         append_control_branch(code, LateBeq, invalid, {t0, zero});
         if (element.is_signed) append_control_branch(code, LateBltz, invalid, {t0});
         normalize(t0, hir_.address_bits, false);
-        append_control_immediate(code, t1, zero, element.value);
+        append_stack_immediate(code, t1, element.value);
         if (release6(subtarget_)) {
             code.push_back(control_word(wide_addresses_ ? LateDmuhu : LateMuhu, {t2}, {t0, t1}));
             append_control_branch(code, LateBne, invalid, {t2, zero});
@@ -27405,10 +27119,10 @@ private:
         code.push_back(control_word(LateSltu, {at}, {t2, t1}));
         append_control_branch(code, LateBne, invalid, {at, zero});
         code.push_back(control_word(wide_addresses_ ? LateDsubu : LateSubu, {t0}, {sp, t1}));
-        append_control_immediate(code, t1, zero, -alignment);
+        append_stack_immediate(code, t1, -alignment);
         code.push_back(control_word(LateAnd, {t0}, {t0, t1}));
         select_stack_probe(code, probe);
-        append_stack_copy(code, function, value, value.defs.front(), sp);
+        append_stack_copy(code, value.defs.front(), sp);
         append_control_branch(code, LateB, done);
         code.push_back(control_word(LateLabel, {}, {}, BlockOperand{{invalid}}));
         code.push_back(control_word(LateBreak));
@@ -27455,7 +27169,7 @@ private:
                                                 {}, {sp, address.base}, address));
                     code.push_back(control_word(address_adjustment(), {t0}, {sp},
                                                 control_immediate(-static_cast<std::int64_t>(size))));
-                    append_control_immediate(code, t1, zero, -alignment);
+                    append_stack_immediate(code, t1, -alignment);
                     code.push_back(control_word(Opcode::LateAnd, {t0}, {t0, t1}));
                     select_stack_probe(code, 0);
                     break;
@@ -28241,7 +27955,7 @@ private:
     }
 
     // Whether LDC1 or SDC1 is one instruction rather than two word
-    // accesses (`split_doubleword_coprocessor_access`).
+    // accesses in a pair.
     bool single_doubleword_fpr_access(bool load) const {
         return subtarget_.has_feature(Feature::Mips2) &&
             (subtarget_.has_instruction(load ? Instruction::Ldc1
@@ -30285,13 +29999,25 @@ void AssemblyEmitter::select_data_words(const machine::Function& function,
         select(insn);
         if (insn.delay_slot) select(*insn.delay_slot);
     };
+    const auto visit_exit = [&](const std::optional<FrameExit>& exit) {
+        if (!exit) return;
+        for (const auto& restore : exit->restores) visit(restore);
+        visit(exit->transfer);
+    };
+    if (function.frame.program) {
+        for (const auto& word : function.frame.program->prologue) visit(word);
+        for (const auto& word : function.frame.program->epilogue) visit(word);
+    }
+    for (const auto& exit : layout.shared_epilogues) visit_exit(exit);
     for (const auto id : layout.emitted_blocks) {
         const auto& block = function.blocks[id.value];
         frame_active_ = framed_[id.value];
         const auto& plan = layout.block(id);
         for (std::size_t i = 0; i < block.instructions.size(); ++i) {
-            if (!plan.programs.contains(i)) visit(block.instructions[i]);
+            if (!plan.programs.contains(i) || block.instructions[i].opcode == Opcode::Patch)
+                visit(block.instructions[i]);
         }
+        visit_exit(plan.epilogue);
         for (const auto& insn : plan.before_exit) visit(insn);
         if (plan.condition_branch) visit(*plan.condition_branch);
         if (plan.phi_slot) visit(*plan.phi_slot);
@@ -30364,7 +30090,7 @@ bool AssemblyEmitter::print_data_words(const machine::Function& function, const 
         if (memory_access) {
             if (!symbol && !pool) field = std::to_string(immediate_at(2));
             instruction(mnemonic, register_at(0) + "," + field + "(" + register_at(1) + ")",
-                        op == Opcode::DataLwc1Pair, {}, nullptr, {}, true);
+                        op == Opcode::DataLwc1Pair);
             continue;
         }
         std::string text;
@@ -30588,7 +30314,7 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
                                   const machine::Instruction& value,
                                   const ConditionMaterialization* materialization) {
     if (value.frame_effect) {
-        emit_frame_instruction(value);
+        emit_frame_instruction(function, value);
         return;
     }
     const auto control = control_mnemonic(decode_opcode(value.opcode));
@@ -30685,41 +30411,7 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
         diagnostics_.error(value.location, "unselected MIPS parameter reached assembly emission");
         return;
     }
-    if (opcode == Opcode::Constant || opcode == Opcode::Fconstant ||
-        opcode == Opcode::Patch) {
-        if (value.defs.empty() || value.operands.empty()) return;
-        const auto target = value.defs.front();
-        const auto& immediate =
-            std::get<machine::ImmediateOperand>(value.operands.front());
-        if (opcode == Opcode::Patch) {
-            if (!value.patch || value.patch->field_bits > 64) {
-                diagnostics_.error(value.location,
-                                   "MIPS patch field must be a scalar no wider than 64 bits");
-                return;
-            }
-            const auto bytes = std::max(1U, (value.patch->field_bits + 7U) / 8U);
-            const auto end = ".Lcross.patch.value." +
-                             std::to_string(value.patch->identity) + ".end";
-            const auto field = end + "-" + std::to_string(bytes);
-            if (value.defs.size() == 2) {
-                materialize_symbol_address("at", field);
-                for (unsigned i = 0; i < 2; ++i) {
-                    const auto word = value.defs[i];
-                    const auto destination = gpr_operand(function, word);
-                    load_integer_memory(destination, memory(word_offset(0, i != 0), "at"), 32, false);
-                }
-                return;
-            }
-            materialize_symbol_address("t0", field);
-            load_integer_memory("t1", "0($t0)", target.mode.bits,
-                                false);
-            emit_register_copy(function, target, machine::Register::physical_register(*gpr_id("t1"), target.mode), value.location);
 
-            return;
-        }
-        diagnostics_.error(value.location, "MIPS constant lacks selected data words");
-        return;
-    }
     if (opcode == Opcode::Invalid) {
         diagnostics_.error(value.location,
                            "unsupported operation reached the MIPS assembly emitter");
@@ -31403,10 +31095,10 @@ AssemblyEmitter::FrameExit AssemblyEmitter::select_frame_exit(
 }
 
 void AssemblyEmitter::emit_frame_exit(const machine::Function& function, const FrameExit& epilogue) {
-    for (const auto& restore : epilogue.restores) emit_frame_instruction(restore);
+    for (const auto& restore : epilogue.restores) emit_frame_instruction(function, restore);
     emit_target(function, epilogue.transfer);
     const auto& slot = *epilogue.transfer.delay_slot;
-    if (slot.frame_effect) emit_frame_instruction(slot, false);
+    if (slot.frame_effect) emit_frame_instruction(function, slot, false);
     else emit_target(function, slot);
 }
 
@@ -31885,6 +31577,17 @@ void AssemblyEmitter::print_final_layout(const machine::Function& function,
             words.push_back(project(value));
     };
     auto dump = function;
+    if (dump.frame.program) {
+        const auto project_frame = [&](const auto& original, auto& projected) {
+            for (std::size_t i = 0; i < original.size(); ++i) {
+                if (const auto data = layout.data.find(&original[i]); data != layout.data.end())
+                    projected[i].local_program =
+                        std::make_shared<const std::vector<machine::Instruction>>(data->second);
+            }
+        };
+        project_frame(function.frame.program->prologue, dump.frame.program->prologue);
+        project_frame(function.frame.program->epilogue, dump.frame.program->epilogue);
+    }
     dump.layout = layout.emitted_blocks;
     for (const auto id : layout.emitted_blocks) {
         const auto& original = function.blocks[id.value].instructions;
@@ -31899,6 +31602,7 @@ void AssemblyEmitter::print_final_layout(const machine::Function& function,
         for (const auto& [index, program] : plan.programs) {
             std::vector<machine::Instruction> words;
             for (const auto& word : program.selected) append(words, word);
+            if (original[index].opcode == Opcode::Patch) append(words, original[index]);
             record(index, std::move(words));
         }
         for (const auto& [index, call] : plan.calls) {
@@ -31918,7 +31622,7 @@ void AssemblyEmitter::print_final_layout(const machine::Function& function,
         std::vector<machine::Instruction> words;
         if (plan.return_route == ReturnRoute::InlineFrame) {
             const auto& exit = *plan.epilogue;
-            words.assign(exit.restores.begin(), exit.restores.end());
+            for (const auto& restore : exit.restores) append(words, restore);
             words.push_back(project(exit.transfer));
         } else if (plan.exit_word) {
             words.push_back(project(*plan.exit_word));
@@ -32125,7 +31829,7 @@ void AssemblyEmitter::lower_function_code(const machine::Function& function,
         if (pinned_frame_) {
             for (const auto& word : function.frame.program->prologue) emit_target(function, word);
         } else {
-            emit_frame_entry(*find_block(function, function.entry));
+            emit_frame_entry(function, *find_block(function, function.entry));
         }
         emit_gp_frame_entry(function);
     }
@@ -32224,7 +31928,7 @@ void AssemblyEmitter::lower_function_code(const machine::Function& function,
                 pending_location_ = first->location;
                 pending_site_ = first->inline_site;
             }
-            emit_frame_entry(*found);
+            emit_frame_entry(function, *found);
             emit_gp_frame_entry(function);
         }
         const auto& planned = layout.block(block_id);
