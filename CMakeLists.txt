@@ -5960,6 +5960,22 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/target/mips/branch_transfers.cmake")
     set_tests_properties(cross_mips_branch_transfers_codegen PROPERTIES
         LABELS "check.compile;arch.mips;backend.native;feature.delay_slots;feature.block_layout;isa.vr4300;endian.big;opt.O2;opt.Os;opt.Oz")
+    add_executable(cross_mips_issued_verifier_test test/target/mips/issued_verifier.cpp)
+    target_link_libraries(cross_mips_issued_verifier_test PRIVATE cross_middle)
+    cross_component(cross_mips_issued_verifier_test)
+    add_test(NAME cross_mips_issued_verifier COMMAND $<TARGET_FILE:cross_mips_issued_verifier_test>)
+    set_tests_properties(cross_mips_issued_verifier PROPERTIES
+        LABELS "check.unit;arch.mips;feature.machine_ir;feature.errata")
+    add_test(NAME cross_mips_tie_staging COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_SOURCE_DIR}/test/target/mips/tie_staging.py" $<TARGET_FILE:cross_cc>
+        "${CMAKE_SOURCE_DIR}/test/target/mips/instruction_builtins_runtime.x")
+    set_tests_properties(cross_mips_tie_staging PROPERTIES
+        LABELS "check.codegen;arch.mips;backend.native;feature.machine_ir;opt.Og")
+    add_test(NAME cross_mips_issued_stream COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_SOURCE_DIR}/test/target/mips/issued_stream.py" $<TARGET_FILE:cross_cc>
+        "${CMAKE_SOURCE_DIR}/test/target/mips" "${CMAKE_CURRENT_BINARY_DIR}/mips-issued-stream")
+    set_tests_properties(cross_mips_issued_stream PROPERTIES
+        LABELS "check.compile;arch.mips;backend.native;feature.machine_ir;feature.errata")
     add_test(NAME cross_mips_late_helper_words COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_SOURCE_DIR}/test/target/mips/late_helpers.py" $<TARGET_FILE:cross_cc>
         "${CMAKE_SOURCE_DIR}/test/target/mips" "${CMAKE_CURRENT_BINARY_DIR}/mips-helper-words")
@@ -6010,6 +6026,19 @@ if(BUILD_TESTING)
                     "-DCC_FLAGS=-O2;-fno-eval-calls"
                     -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
             set_tests_properties(${data_case} PROPERTIES
+                LABELS "check.runtime;arch.mips;backend.native;feature.machine_ir;isa.${branch_cpu};endian.${branch_order};opt.O2"
+                SKIP_REGULAR_EXPRESSION "skipping MIPS")
+            set(issued_case cross_mips_issued_windows_${branch_cpu}_${branch_endian})
+            add_test(NAME ${issued_case}
+                COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/issued_windows.x
+                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${issued_case}
+                    -DMIPS_CPUS=${branch_cpu} -DMIPS_ENDIANS=${branch_endian}
+                    -DMIPS_SINGLE_CASE=ON ${branch_emulator} -DEXPECTED=P
+                    "-DCC_FLAGS=-O2;-fno-eval-calls"
+                    -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+            set_tests_properties(${issued_case} PROPERTIES
                 LABELS "check.runtime;arch.mips;backend.native;feature.machine_ir;isa.${branch_cpu};endian.${branch_order};opt.O2"
                 SKIP_REGULAR_EXPRESSION "skipping MIPS")
         endforeach()

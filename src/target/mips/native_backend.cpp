@@ -40,6 +40,7 @@
 #include <iomanip>
 #include <initializer_list>
 #include <iterator>
+#include <iostream>
 #include <limits>
 #include <map>
 #include <optional>
@@ -6116,6 +6117,10 @@ private:
                    resources.end();
         };
         select_registry_fields(result, registry_entry(target, *form), *form);
+        if (form->control != InstructionControlEffect::None && form->delay_slot) {
+            const auto slot = form->name == "$::_rfe" ? Opcode::LateRfe : Opcode::LateNop;
+            result.operands.push_back(immediate_operand(static_cast<unsigned>(slot), 0, machine::i32));
+        }
         result.may_load = names(form->implicit_reads, "memory");
         result.may_store = names(form->implicit_writes, "memory");
         result.has_side_effects =
@@ -22522,6 +22527,21 @@ private:
     }
 
     bool resolve_registry_ties(machine::Function& function) {
+        std::vector<unsigned> reads;
+        const auto used_once = [&](machine::Register source) {
+            if (source.kind != machine::RegisterKind::Virtual) return false;
+            if (reads.empty()) {
+                reads.resize(function.virtual_registers.size());
+                machine::for_each_instruction(function, [&](const machine::Instruction& op) {
+                    for (auto use : op.uses)
+                        if (use.kind == machine::RegisterKind::Virtual) ++reads[use.id];
+                });
+                for (const auto& state : function.debug_states)
+                    for (const auto& var : state)
+                        if (var.value && var.value->kind == machine::RegisterKind::Virtual) ++reads[var.value->id];
+            }
+            return reads[source.id] == 1;
+        };
         bool changed = false;
         for (auto& block : function.blocks) {
             for (std::size_t i = 0; i < block.instructions.size(); ++i) {
@@ -22542,6 +22562,21 @@ private:
                     if (field.role == InstructionOperandRole::InOut && field.allow_register) break;
                     pos += field.allow_memory ? 2 : 1;
                 }
+                // If RA chose separate homes for a private staging copy
+                // and the result, move straight to the tied destination.
+                // The next instruction is its only reader.
+                if (i) {
+                    auto& prior = block.instructions[i - 1];
+                    if (prior.kind == machine::InstructionKind::Copy && prior.defs.size() == 1 &&
+                        prior.defs.front() == src && prior.uses.size() == 1 && prior.operands.empty() &&
+                        !prior.source_parameter && !prior.frame_effect && used_once(src)) {
+                        prior.defs.front() = work;
+                        value.uses[tie.use] = work;
+                        value.operands[pos + 1] = machine::RegisterOperand{work};
+                        changed = true;
+                        continue;
+                    }
+                }
                 value.operands[pos + 1] = machine::RegisterOperand{work};
                 value.uses[tie.use] = work;
                 machine::Instruction copy;
@@ -22550,7 +22585,7 @@ private:
                 copy.inline_site = value.inline_site;
                 copy.defs = {work};
                 copy.uses = {src};
-                block.instructions.insert(block.instructions.begin() + i++, std::move(copy));
+                block.instructions.insert(block.instructions.begin() + static_cast<std::ptrdiff_t>(i++), std::move(copy));
                 changed = true;
             }
         }
@@ -23079,7 +23114,9 @@ public:
             const bool high = feature(Feature::Mips32r2);
             auto& w = word(high ? O::DataMthc1 : O::DataMtc1,
                            {use(), high ? dst : reg(dst.id + 1)});
-            w.uses.push_back(use(1));
+            // MTHC1 keeps the low half in the same FPR. On a paired
+            // register file MTC1 writes a different, independent register.
+            if (high) w.uses.push_back(use(1));
         } else if (bank_transfer(op)) {
             if (op == O::Mtc1 || op == O::Dmtc1)
                 word(op == O::Dmtc1 ? O::DataDmtc1 : O::DataMtc1, {use(), def()});
@@ -23869,10 +23906,10 @@ public:
           wide_addresses_(hir_module.address_bits > 32),
           pic_(pic_model(subtarget, options)),
           hazards_(subtarget.target(), release2(subtarget)) {
-        if (!subtarget.lacks_instructions()) return;
         const auto& instructions = subtarget.target().instruction_costs;
         for (std::size_t index = 0; index < instructions.size(); ++index) {
-            if (!subtarget.has_instruction(
+            issued_opcodes_.emplace(instructions[index].name, InstructionCostId{static_cast<std::uint16_t>(index)});
+            if (subtarget.lacks_instructions() && !subtarget.has_instruction(
                     InstructionCostId{static_cast<std::uint16_t>(index)})) {
                 unavailable_.insert(instructions[index].name);
             }
@@ -24550,21 +24587,17 @@ private:
     }
 
     // Save the instruction's position among directives and source rows.
-    void append_word(PlannedWord word) {
+    void append_word(IssuedInstruction word) {
         word.block = {emitting_block_};
         for (auto& record : hazards_.append(std::move(word))) {
             if (debug_) debug_->row(output_, pending_location_, pending_site_);
-            std::get<PlannedWord>(record).directive_offset = output_.tellp();
+            std::get<IssuedInstruction>(record).directive_offset = output_.tellp();
         }
     }
 
-    void print_word(std::ostream& out, const PlannedWord& word) const {
+    void print_word(std::ostream& out, const IssuedInstruction& word) const {
         const auto opcode = std::string_view(word.mnemonic);
         const auto operands = std::string_view(word.operands);
-        if (word.kind == PlannedWord::Kind::Padding) {
-            out << (word.padding == Instruction::Ehb ? "\tehb\n" : "\tnop\n");
-            return;
-        }
         if (word.encoding) {
             out << "\t.word\t0x" << std::hex << std::setw(8)
                 << std::setfill('0') << *word.encoding << std::dec << std::setfill(' ');
@@ -24592,7 +24625,7 @@ private:
         const std::string_view text = directives;
         std::size_t printed = 0;
         for (const auto& record : code) {
-            if (const auto* word = std::get_if<PlannedWord>(&record)) {
+            if (const auto* word = std::get_if<IssuedInstruction>(&record)) {
                 const auto offset = static_cast<std::size_t>(word->directive_offset);
                 output_ << text.substr(printed, offset - printed);
                 print_word(output_, *word);
@@ -24723,7 +24756,7 @@ private:
                 const unsigned shift = imm.mode.bits && imm.mode.bits < 64 ? 64 - imm.mode.bits : 0;
                 number = imm.is_signed ? static_cast<std::int64_t>(imm.value << shift) >> shift :
                                          static_cast<std::int64_t>(imm.value);
-                immediates[texts.size()] = number;
+                immediates[texts.size()] = static_cast<std::uint64_t>(number);
                 const auto text = imm.is_signed ? std::to_string(number) : std::to_string(imm.value);
                 texts.push_back(field.assembly_register_number ? "$" + text : text);
             }
@@ -24763,7 +24796,7 @@ private:
             for (std::size_t slot = 0; slot < entry.operands.size(); ++slot) {
                 const auto& operand = entry.operands[slot];
                 if (operand.name.empty()) {
-                    values[slot] = std::get<machine::ImmediateOperand>(value.operands.at(next++)).value;
+                    values[slot] = static_cast<std::int64_t>(std::get<machine::ImmediateOperand>(value.operands.at(next++)).value);
                 } else if (position < numbers.size()) {
                     values[slot] = numbers[position];
                     entry_bases[slot] = bases[position];
@@ -24771,7 +24804,7 @@ private:
                 } else if (operand.default_operand) {
                     values[slot] = values[std::get<machine::ImmediateOperand>(value.operands.at(next++)).value];
                 } else {
-                    values[slot] = std::get<machine::ImmediateOperand>(value.operands.at(next++)).value;
+                    values[slot] = static_cast<std::int64_t>(std::get<machine::ImmediateOperand>(value.operands.at(next++)).value);
                 }
             }
             word = encode_entry(entry, values, entry_bases);
@@ -24796,7 +24829,7 @@ private:
                         "built-in that writes it");
             }
         }
-        instruction(form.assembly_mnemonic, operands, false, word, &form, immediates);
+        instruction(value, form.assembly_mnemonic, operands, false, word, &form, immediates);
         for (const auto [index, name] :
              {std::pair<std::size_t, std::string_view>{0, "hi"}, {1, "lo"}}) {
             if (names(form.implicit_writes, name)) {
@@ -24810,11 +24843,6 @@ private:
             std::find(entry.hazards.begin(), entry.hazards.end(), "load") !=
                 entry.hazards.end()) {
             mark_delayed_result(*output);
-        }
-        // A raw jump has a delay slot, which RFE fills in the exception
-        // return of MIPS I and II; ERET has none.
-        if (form.control != InstructionControlEffect::None && form.delay_slot) {
-            instruction(form.name == "$::_rfe" ? "rfe" : "nop");
         }
     }
 
@@ -24968,43 +24996,68 @@ private:
                opcode.starts_with('j') || opcode == "eret";
     }
 
-    // A branch on a condition, which may end an R5900 short loop.
-    static bool conditional_branch(std::string_view opcode) {
-        return opcode.starts_with('b') && opcode != "break" &&
-               opcode != "b" && opcode != "bal" && opcode != "bgezal" &&
-               opcode != "bltzal";
-    }
-
     // Defines a label that code may reach other than from the instruction
     // before it.
-    void code_label(std::string_view name) {
+    void code_label(std::string_view name, bool external_entry = false) {
         output_ << name << ":\n";
+        hazards_.place_label(std::string(name), external_entry);
     }
 
-    // Defines a label that a branch may target, where -mfix-r5900 measures
-    // the loops that end in a branch back to it.
-    void place_label(const std::string& name) {
-        code_label(name);
-        if (subtarget_.has_feature(Feature::FixR5900))
-            hazards_.place_label(name);
-    }
-
-    static std::string_view branch_operand(std::string_view operands) {
-        return operands.substr(operands.rfind(',') + 1);
-    }
-
-    static WordFlow word_flow(std::string_view opcode) {
-        if (opcode == "jal" || opcode == "jalr" || opcode == "bal" ||
-            opcode == "bgezal" || opcode == "bltzal") return WordFlow::Call;
-        if (conditional_branch(opcode)) {
-            static constexpr std::array<std::string_view, 10> likely{
-                "beql", "bnel", "beqzl", "bnezl", "bltzl", "bgezl", "blezl", "bgtzl",
-                "bc1tl", "bc1fl"};
-            return std::ranges::find(likely, opcode) == likely.end()
-                ? WordFlow::Conditional : WordFlow::Annulled;
+    static bool issued_field_boundaries(IssuedInstruction& word) {
+        if (word.operands.empty()) return true;
+        bool quoted = false, escaped = false;
+        unsigned parentheses = 0;
+        std::size_t begin = 0;
+        for (std::size_t i = 0; i < word.operands.size(); ++i) {
+            const char c = word.operands[i];
+            if (escaped) { escaped = false; continue; }
+            if (quoted && c == '\\') escaped = true;
+            else if (c == '"') quoted = !quoted;
+            else if (!quoted) {
+                if (c == '(') ++parentheses;
+                if (c == ')') {
+                    if (!parentheses) return false;
+                    --parentheses;
+                }
+                if (c == ',' && !parentheses) {
+                    if (i == begin) return false;
+                    word.field_ends.push_back(i);
+                    begin = i + 1;
+                }
+            }
         }
-        if (opcode == "eret") return WordFlow::NoSlot;
-        return control_transfer(opcode) ? WordFlow::Jump : WordFlow::Next;
+        if (quoted || parentheses || begin == word.operands.size()) return false;
+        word.field_ends.push_back(word.operands.size());
+        return true;
+    }
+
+    static bool issued_fields_match(const IssuedInstruction& word, const ModelInstruction& form) {
+        if (word.field_ends.size() > form.operands.size()) return false;
+        for (std::size_t i = 0; i < word.field_ends.size(); ++i) {
+            const auto text = word.field(i);
+            const auto& field = form.operands[i];
+            if (text.empty()) return false;
+            if (field.type.kind == OperandKind::Register && text.front() != '$') return false;
+            if (field.type.kind == OperandKind::Memory &&
+                (!text.ends_with(')') || text.rfind("($") == text.npos)) return false;
+        }
+        return std::ranges::all_of(std::span(form.operands).subspan(word.field_ends.size()),
+            [](const auto& field) { return field.default_operand || field.default_value; });
+    }
+
+    static WordFlow word_flow(const ModelInstruction& form) {
+        if (form.control == InstructionControlEffect::None) return WordFlow::Next;
+        const bool link = form.mnemonic == "jalr" ||
+            std::ranges::any_of(form.writes, [](const ModelEffect& effect) {
+                return effect.kind == ModelEffect::Kind::Register && effect.name == "ra";
+            });
+        if (link) return form.delay_slot ? WordFlow::Call : WordFlow::CompactCall;
+        if (form.control == InstructionControlEffect::ConditionalBranch) {
+            if (!form.delay_slot) return WordFlow::CompactConditional;
+            return form.likely ? WordFlow::Annulled : WordFlow::Conditional;
+        }
+        if (form.delay_slot) return WordFlow::Jump;
+        return form.control == InstructionControlEffect::UnconditionalBranch ? WordFlow::CompactJump : WordFlow::Exit;
     }
 
     static void resolve_form_accesses(WordEffects& effects, const InstructionEntry& form,
@@ -25028,7 +25081,7 @@ private:
         hazards_.finish_delayed_result(physical_register_id(name));
     }
 
-    WordEffects word_effects(std::string_view opcode, std::string_view operands,
+    WordEffects word_effects(const machine::Instruction& selected, std::string_view opcode,
                              bool defer_load_delay) const {
         WordEffects effects;
         for (const auto event : {HazardEvent::Instruction, HazardEvent::Load,
@@ -25036,26 +25089,31 @@ private:
                                  HazardEvent::Coprocessor}) {
             effects.events.set(static_cast<unsigned>(event), in_hazard_event(opcode, event));
         }
+        const auto collect = [&](const auto& regs, auto& units) {
+            for (auto reg : regs)
+                allocated_register_units(subtarget_, *issued_function_, reg, true, [&](unsigned unit) {
+                    if (unit < units.size()) units.set(unit);
+                });
+        };
+        collect(selected.uses, effects.reads);
+        collect(selected.defs, effects.writes);
+        collect(selected.clobbers, effects.writes);
+        // An ordering effect (e.g. CACHE) is wider than the class of
+        // instructions that writes a pipeline resource on an actual store.
+        effects.may_load = selected.may_load || effects.in(HazardEvent::Load);
+        effects.may_store = selected.may_store || effects.in(HazardEvent::Store);
         const bool loads = !subtarget_.has_feature(Feature::LoadInterlocks);
         const bool transfers = !subtarget_.has_feature(Feature::FpuTransferInterlocks);
         if (loads || transfers) {
-            // Late templates still supply assembly-style operands. Resolve
-            // their register mentions once, before the hazard pass.
-            for (std::size_t index = 0; const auto name = register_operand(operands, index);
-                 ++index) {
-                if (const auto reg = physical_register_id(*name)) effects.registers.set(reg->value);
-            }
-            effects.fr0_pair = !subtarget_.has_feature(Feature::Fp64) &&
-                !subtarget_.has_feature(Feature::SingleFloat) &&
-                opcode != "mtc1" && opcode != "mthc1" && opcode != "lwc1" && opcode != "ldc1";
             const bool from_fpu = transfers &&
                 (opcode == "mfc1" || opcode == "dmfc1" || opcode == "cfc1");
             const bool to_fpu = transfers && (opcode == "mtc1" || opcode == "dmtc1");
+            effects.transfer_delay = from_fpu || to_fpu || opcode == "mfc0" || opcode == "dmfc0";
             const bool load = loads && ((!defer_load_delay && memory_load(opcode)) ||
                                        opcode == "mfc0" || opcode == "dmfc0");
-            if (load || from_fpu || to_fpu) {
-                if (const auto name = register_operand(operands, to_fpu ? 1 : 0))
-                    effects.delayed_result = physical_register_id(*name);
+            if ((load || from_fpu || to_fpu) && !selected.defs.empty()) {
+                if (const auto id = storage_id(*issued_function_, selected.defs.front()); id && *id < 64)
+                    effects.delayed_result = machine::PhysicalRegisterId{*id};
             }
         }
         effects.writes_fcsr = transfers && opcode == "ctc1";
@@ -25073,7 +25131,7 @@ private:
         return effects;
     }
 
-    void instruction(std::string_view opcode,
+    void instruction(const machine::Instruction& selected, std::string_view opcode,
                      std::string_view operands = {},
                      bool defer_load_delay = false,
                      std::optional<std::uint32_t> encoding = {},
@@ -25081,23 +25139,54 @@ private:
                      std::span<const std::uint64_t> immediates = {}) {
         if (unavailable_.contains(opcode)) diagnose_unavailable(opcode);
 
-        PlannedWord word;
-        word.mnemonic = opcode;
+        IssuedInstruction word;
+        const auto identity = issued_opcodes_.find(opcode);
+        if (identity == issued_opcodes_.end()) {
+            diagnostics_.error(function_location_, "unregistered issued MIPS opcode '" + std::string(opcode) + "'");
+            return;
+        }
+        word.opcode = identity->second;
+        word.mnemonic = identity->first;
         word.operands = operands;
         word.encoding = encoding;
-        word.flow = word_flow(opcode);
-        if (word.flow == WordFlow::Conditional || word.flow == WordFlow::Annulled)
-            word.branch_target = branch_operand(operands);
-        word.effects = word_effects(opcode, operands, defer_load_delay);
+        const auto& table = *model_registry().instruction_table(subtarget_.target().architecture);
+        if (issued_field_boundaries(word)) {
+            if (const auto forms = table.forms.find(opcode); forms != table.forms.end()) {
+                for (auto i : forms->second) {
+                    if (issued_fields_match(word, table.entries[i])) {
+                        word.form = &table.entries[i];
+                        break;
+                    }
+                }
+            }
+        }
+        if (!word.form) {
+            diagnostics_.error(function_location_, "invalid issued operands for '" + std::string(opcode) +
+                               " " + word.operands + "'");
+        } else {
+            word.flow = word_flow(*word.form);
+            if (!word.field_ends.empty() && word.form->operands[word.field_ends.size() - 1].type.kind == OperandKind::Label)
+                word.targets.emplace_back(word.field(word.field_ends.size() - 1));
+        }
+        word.effects = word_effects(selected, opcode, defer_load_delay);
         if (form) {
             resolve_form_accesses(word.effects, *form, immediates);
+            const auto implicit = [](const auto& resources, auto& units) {
+                for (auto name : resources) {
+                    if (name == "hi") units.set(control_hi);
+                    else if (name == "lo") units.set(control_lo);
+                    else if (const auto id = physical_register_id(name)) units.set(id->value);
+                }
+            };
+            implicit(form->implicit_reads, word.effects.reads);
+            implicit(form->implicit_writes, word.effects.writes);
         } else {
             audit_naked_write(opcode, operands);
             if (writes_hilo(opcode) || word.flow == WordFlow::Call)
                 hilo_state_.fill(HiloState::Changed);
         }
-        if (opcode == "li") {
-            const auto text = branch_operand(operands);
+        if (opcode == "li" && word.form) {
+            const auto text = word.field(word.field_ends.size() - 1);
             std::int64_t value{};
             std::from_chars(text.data(), text.data() + text.size(), value);
             word.width = word_instructions(static_cast<std::uint32_t>(value));
@@ -25130,24 +25219,6 @@ private:
             if (!subtarget_.has_instruction(likely)) return false;
         }
         return true;
-    }
-
-    void macro_continuation(std::string_view mnemonic, std::string operands) {
-        PlannedWord word;
-        word.kind = PlannedWord::Kind::MacroContinuation;
-        word.mnemonic = mnemonic;
-        word.operands = std::move(operands);
-        ++emitted_instructions_;
-        append_word(std::move(word));
-    }
-
-    void encoded(std::uint32_t encoding, std::string_view comment) {
-        PlannedWord word;
-        word.kind = PlannedWord::Kind::Encoded;
-        word.encoding = encoding;
-        word.operands = comment;
-        word.effects.events.set(static_cast<unsigned>(HazardEvent::Instruction));
-        append_word(std::move(word));
     }
 
     static std::string reg_name(std::string_view name) {
@@ -26077,7 +26148,7 @@ private:
         }
         const bool absolute = word.opcode == Opcode::LateJalPic0 || word.opcode == Opcode::LateJPic0;
         if (absolute) output_ << ".option pic0\n";
-        instruction(mnemonic, operands);
+        instruction(word, mnemonic, operands);
         if (absolute) output_ << ".option pic2\n";
         emit_frame_unwind(word);
     }
@@ -26296,14 +26367,14 @@ private:
     // BC1T or BC1F on the condition of floating_compare: BC1NEZ or BC1EQZ
     // on release6_condition_fpr on Release 6, which has no branch-likely
     // forms.
-    void floating_branch(bool on_condition, std::string_view target,
+    void floating_branch(const machine::Instruction& word, bool on_condition, std::string_view target,
                          bool likely = false, std::string_view condition = {}) {
         if (!release6(subtarget_)) {
-            instruction(std::string(on_condition ? "bc1t" : "bc1f") + (likely ? "l" : ""),
+            instruction(word, std::string(on_condition ? "bc1t" : "bc1f") + (likely ? "l" : ""),
                         target);
             return;
         }
-        instruction(on_condition ? "bc1nez" : "bc1eqz",
+        instruction(word, on_condition ? "bc1nez" : "bc1eqz",
                     reg_name(condition.empty() ? release6_condition_fpr(subtarget_) : condition) + "," +
                         std::string(target));
     }
@@ -26312,7 +26383,7 @@ private:
     void condition_value(const machine::Function& function, const ConditionMaterialization& plan) {
         if (plan.before) emit_target(function, *plan.before);
         const auto& target = std::get<machine::SymbolOperand>(plan.branch->operands.front());
-        floating_branch(plan.branch->opcode == Opcode::BranchFloatTrue, target.name, plan.likely);
+        floating_branch(*plan.branch, plan.branch->opcode == Opcode::BranchFloatTrue, target.name, plan.likely);
         emit_target(function, *plan.branch->delay_slot);
         if (plan.after) emit_target(function, *plan.after);
         emit_local_word(function, plan.label);
@@ -27135,7 +27206,6 @@ private:
         const auto sp = control_register("sp");
         const auto t0 = control_register("t0");
         const auto t1 = control_register("t1");
-        const auto zero = control_register("zero");
         const auto* mark = named_slot(function, "$dynamic.call.sp");
         for (auto& block : function.blocks) {
             for (auto& word : block.instructions) {
@@ -29875,6 +29945,8 @@ private:
     std::unordered_set<std::string_view> unavailable_;
     std::unordered_set<std::string> reported_unavailable_;
     std::ostringstream output_;
+    std::unordered_map<std::string_view, InstructionCostId> issued_opcodes_;
+    const machine::Function* issued_function_{};
     HazardPass hazards_;
     // Counts the instructions and the labels that code reaches, so that
     // what -g adds between them leaves the code alone.
@@ -30089,7 +30161,7 @@ bool AssemblyEmitter::print_data_words(const machine::Function& function, const 
         }
         if (memory_access) {
             if (!symbol && !pool) field = std::to_string(immediate_at(2));
-            instruction(mnemonic, register_at(0) + "," + field + "(" + register_at(1) + ")",
+            instruction(word, mnemonic, register_at(0) + "," + field + "(" + register_at(1) + ")",
                         op == Opcode::DataLwc1Pair);
             continue;
         }
@@ -30108,12 +30180,13 @@ bool AssemblyEmitter::print_data_words(const machine::Function& function, const 
         if (op == Opcode::DataRdhwr || op == Opcode::DataEmulatedRdhwr) {
             const bool lacked = unavailable_.erase("rdhwr") != 0;
             if (op == Opcode::DataEmulatedRdhwr) output_ << ".set push\n.set mips32r2\n";
-            instruction(mnemonic, text);
+            instruction(word, mnemonic, text);
             if (op == Opcode::DataEmulatedRdhwr) output_ << ".set pop\n";
             if (lacked) unavailable_.insert("rdhwr");
-        } else if (op == Opcode::DataOriLow) macro_continuation(mnemonic, std::move(text));
-        else if (raw) encoded(static_cast<std::uint32_t>(immediate_at(fields)), std::string(mnemonic) + " " + text);
-        else instruction(mnemonic, text);
+        } else {
+            const auto encoding = raw ? std::optional{static_cast<std::uint32_t>(immediate_at(fields))} : std::nullopt;
+            instruction(word, mnemonic, text, false, encoding);
+        }
     }
     return true;
 }
@@ -30332,14 +30405,14 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
         const auto name = opcode_name(value.opcode).substr(std::string_view("mips.word.").size());
         const auto gpr = [&](machine::Register r) { return reg_name(gpr_name(physical_storage(r))); };
         if (opcode == Opcode::MemoryOr) {
-            instruction(name, gpr(value.defs.front()) + "," + gpr(value.uses[0]) + "," + gpr(value.uses[1]));
+            instruction(value, name, gpr(value.defs.front()) + "," + gpr(value.uses[0]) + "," + gpr(value.uses[1]));
         } else {
             const auto imm = static_cast<std::int64_t>(std::get<machine::ImmediateOperand>(value.operands.front()).value);
             if (opcode == Opcode::MemorySrl) {
-                instruction(name, gpr(value.defs.front()) + "," + gpr(value.uses[0]) + "," + std::to_string(imm));
+                instruction(value, name, gpr(value.defs.front()) + "," + gpr(value.uses[0]) + "," + std::to_string(imm));
             } else {
                 const auto data = value.may_load ? value.defs.front() : value.uses[1];
-                instruction(name, gpr(data) + "," + memory(imm, gpr_name(physical_storage(value.uses.front()))));
+                instruction(value, name, gpr(data) + "," + memory(imm, gpr_name(physical_storage(value.uses.front()))));
                 if ((opcode == Opcode::MemoryLwr || opcode == Opcode::MemoryLdr) &&
                     !subtarget_.has_feature(Feature::LoadInterlocks))
                     mark_delayed_result(gpr_name(physical_storage(data)));
@@ -30354,16 +30427,16 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
         return;
     }
     if (opcode == Opcode::ImmediateOne) {
-        instruction("li", reg_name(gpr_name({value.defs.front().id})) + ",1");
+        instruction(value, "li", reg_name(gpr_name({value.defs.front().id})) + ",1");
         return;
     }
     if (opcode == Opcode::Sync) {
-        instruction("sync");
+        instruction(value, "sync");
         return;
     }
     if (opcode == Opcode::Ll || opcode == Opcode::Sc) {
         const auto data = value.defs.front();
-        instruction(opcode == Opcode::Ll ? "ll" : "sc",
+        instruction(value, opcode == Opcode::Ll ? "ll" : "sc",
                     reg_name(gpr_operand(function, data)) + ",0(" +
                     reg_name(gpr_operand(function, value.uses.front())) + ")");
         return;
@@ -30372,7 +30445,7 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
         const auto dst = physical_storage(value.defs.front());
         const auto src = physical_storage(value.uses.front());
         const bool integer = opcode == Opcode::MoveGpr;
-        instruction(integer ? "move" : opcode == Opcode::MovS ? "mov.s" : "mov.d",
+        instruction(value, integer ? "move" : opcode == Opcode::MovS ? "mov.s" : "mov.d",
                     reg_name(integer ? gpr_name(dst) : fpr_name(dst)) + "," +
                     reg_name(integer ? gpr_name(src) : fpr_name(src)));
         return;
@@ -30386,8 +30459,7 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
             const auto& imm = std::get<machine::ImmediateOperand>(value.operands.front());
             operands += "," + std::to_string(static_cast<std::int64_t>(imm.value));
         }
-        if (opcode == Opcode::OriLow) macro_continuation(mnemonic, operands);
-        else instruction(mnemonic, operands);
+        instruction(value, mnemonic, operands);
         return;
     }
     if (opcode == Opcode::UnalignedLoadSigned || opcode == Opcode::UnalignedLoadUnsigned ||
@@ -30396,7 +30468,7 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
         return;
     }
     if (opcode == Opcode::Nop) {
-        instruction("nop");
+        instruction(value, "nop");
         return;
     }
     if (opcode == Opcode::Phi || opcode == Opcode::LifetimeStart ||
@@ -30425,14 +30497,14 @@ void AssemblyEmitter::emit_condition_transfer(const machine::Function& function,
     const machine::Instruction& word, const std::string& destination, bool likely) {
     const auto test = decode_opcode(word.condition_predicate);
     if (test == Opcode::BranchFloatTrue || test == Opcode::BranchFloatFalse) {
-        floating_branch(test == Opcode::BranchFloatTrue, destination, likely,
+        floating_branch(word, test == Opcode::BranchFloatTrue, destination, likely,
                         fpr_name({word.uses.front().id}));
     } else {
         auto mnemonic = std::string(opcode_name(word.condition_predicate).substr(5));
         std::string inputs;
         for (const auto use : word.uses) inputs += reg_name(gpr_operand(function, use)) + ",";
         if (likely) mnemonic += 'l';
-        instruction(mnemonic, inputs + destination);
+        instruction(word, mnemonic, inputs + destination);
     }
 }
 
@@ -30518,7 +30590,7 @@ void AssemblyEmitter::emit_terminator(
     const auto* delay = slot.occupant;
     const auto emit_delay = [&] {
         if (delay) emit_delay_slot(function, *delay);
-        else instruction("nop");
+        else instruction({}, "nop");
     };
     if (value.kind == machine::InstructionKind::Return) {
         switch (planned_block.return_route) {
@@ -30552,7 +30624,7 @@ void AssemblyEmitter::emit_terminator(
             } else {
                 emit_target(function, *planned_block.exit_word);
                 if (delay) emit_delay_slot(function, *delay);
-                else instruction("nop");
+                else instruction({}, "nop");
             }
             return;
         }
@@ -30575,7 +30647,7 @@ void AssemblyEmitter::emit_terminator(
             ? planned_block.phi_slot.get() : nullptr;
         const auto& selected = phi ? *planned_block.phi_branch : *planned_block.primary;
         const auto& destination = std::get<machine::SymbolOperand>(selected.word.operands.front()).name;
-        if (!resume_after_compare.empty()) place_label(std::string(resume_after_compare));
+        if (!resume_after_compare.empty()) code_label(resume_after_compare);
         emit_condition_transfer(function, selected.word, destination, selected.likely);
         if (phi) {
             emit_delay_slot(function, *phi);
@@ -30594,11 +30666,15 @@ void AssemblyEmitter::emit_terminator(
     }
     if (value.kind == machine::InstructionKind::IndirectBranch) {
         emit_target(function, *planned_block.exit_word);
+        for (const auto& operand : value.operands) {
+            if (const auto* block = std::get_if<machine::BlockOperand>(&operand))
+                hazards_.add_indirect_target(block_label(function, block->target));
+        }
         emit_delay();
         return;
     }
     if (value.kind == machine::InstructionKind::Trap) {
-        instruction("break", "7");
+        instruction({}, "break", "7");
         return;
     }
     // `unreachable` deliberately emits no hidden trap: reaching it is outside
@@ -30637,6 +30713,7 @@ bool AssemblyEmitter::prepare_function(machine::Function& function) {
             }
         }
     }
+    issued_function_ = &function;
     hazards_.begin(hazard_forms_);
     naked_writable_.reset();
     if (entity.naked) {
@@ -31442,6 +31519,12 @@ void AssemblyEmitter::select_local_labels(const machine::Function& function, Fun
                         word.frame_unwind.push_back({FrameUnwindKind::Undefined, 31});
                     }
                 }
+            } else if (value.opcode == Machine && machine_form(value).delay_slot &&
+                       machine_form(value).control != InstructionControlEffect::None) {
+                auto& words = plan.programs[i].selected;
+                words.push_back(value);
+                const auto id = std::get<ImmediateOperand>(value.operands.back()).value;
+                words.push_back(control_word(static_cast<Opcode>(id)));
             } else if (value.local_program && value.kind == InstructionKind::Target) {
                 auto& program = plan.programs[i].selected;
                 std::vector<SymbolOperand> labels;
@@ -31541,10 +31624,19 @@ bool AssemblyEmitter::lower_function_plan(machine::Function& function, bool meas
     select_transfer_templates(function, layout);
     select_local_labels(function, layout);
     select_data_words(function, layout);
-    if (!measure) print_final_layout(function, layout);
     printing_data_ = &layout.data;
     lower_function_code(function, layout);
     printing_data_ = nullptr;
+    hazards_.pad_edges();
+    if (!measure) {
+        const auto error = hazards_.verify([](const IssuedInstruction& word) {
+            if (word.padding != HazardGap::None)
+                return (word.nop() || word.opcode == InstructionCostId{Instruction::Ehb}) && word.operands.empty();
+            return word.form && word.form->mnemonic == word.mnemonic && issued_fields_match(word, *word.form);
+        });
+        if (!error.empty()) diagnostics_.error(function.location, "invalid MIPS issued stream: " + error);
+        print_final_layout(function, layout);
+    }
     // Keep the donor stream available to the next short-loop plan.
     if (measure) {
         for (const auto& binding : layout.bindings) {
@@ -31666,6 +31758,49 @@ void AssemblyEmitter::print_final_layout(const machine::Function& function,
     }
     native::MachinePrinter(options_, machine_names(), hir_, diagnostics_)
         .print(native::MachinePoint::Final, dump);
+    std::ostringstream issued;
+    issued << "  issued " << function.symbol << '\n';
+    for (const auto& record : hazards_.code()) {
+        if (const auto* label = std::get_if<PlannedLabel>(&record)) {
+            issued << "    " << label->name << ":\n";
+            continue;
+        }
+        const auto& word = std::get<IssuedInstruction>(record);
+        issued << "    mips.issued." << word.mnemonic << " (" << word.operands << ")";
+        if (word.padding != HazardGap::None) issued << " padding(" << gap_name(word.padding) << ")";
+        if (word.effects.may_load) issued << " load";
+        if (word.effects.may_store) issued << " store";
+        const auto units = [&](std::string_view effect, const auto& mask) {
+            if (mask.none()) return;
+            issued << ' ' << effect << '(';
+            bool first = true;
+            for (unsigned i = 0; i < mask.size(); ++i) {
+                if (!mask.test(i)) continue;
+                if (!first) issued << ',';
+                first = false;
+                issued << (i < 32 ? gpr_name({i}) : i < 64 ? fpr_name({i}) :
+                           i == fcc0.value ? "fcc0" : i == control_hi ? "hi" : "lo");
+            }
+            issued << ')';
+        };
+        units("reads", word.effects.reads);
+        units("writes", word.effects.writes);
+        if (word.form) {
+            const auto resources = [&](std::string_view action, const auto& effects) {
+                for (const auto& effect : effects) {
+                    if (effect.kind == ModelEffect::Kind::Resource && effect.name != "memory")
+                        issued << ' ' << action << '(' << effect.name << ')';
+                }
+            };
+            resources("reads", word.form->reads);
+            resources("writes", word.form->writes);
+        }
+        if (word.effects.delayed_result) issued << " delayed(" << word.effects.delayed_result->value << ")";
+        for (const auto& r : word.effects.resources)
+            issued << (r.writes ? " writes(" : " reads(") << r.resource << '@' << r.stage << ')';
+        issued << '\n';
+    }
+    std::cerr << issued.str();
 }
 
 bool AssemblyEmitter::plan_function_code(machine::Function& function) {
@@ -31899,7 +32034,7 @@ void AssemblyEmitter::lower_function_code(const machine::Function& function,
         const auto* found = find_block(function, block_id);
         if (found->cold && !emitting_cold_) begin_cold_part();
         emitting_block_ = found->id.value;
-        place_label(block_label(function, found->id));
+        code_label(block_label(function, found->id));
         // A built-in's HI and LO values do not cross blocks.
         hilo_state_.fill(found->id == function.entry && found->predecessors.empty()
                              ? HiloState::Entry
@@ -31908,7 +32043,7 @@ void AssemblyEmitter::lower_function_code(const machine::Function& function,
             if (label.block == found->id) {
                 const auto& label_entity =
                     hir_.labels.at(label.label.value);
-                code_label(hir::local_label_symbol(hir_, label_entity));
+                code_label(hir::local_label_symbol(hir_, label_entity), label_entity.is_global);
                 if (!label_entity.is_global) continue;
                 const auto label_symbol =
                     assembly_symbol(label_entity.link_symbol);
@@ -31981,7 +32116,7 @@ void AssemblyEmitter::lower_function_code(const machine::Function& function,
                 const bool resumes_here = resume && resume->instruction == index &&
                     !resume->fused_compare && !resume->forward;
                 if (resumes_here && resume->elide_original) {
-                    place_label(planned.resume_name);
+                    code_label(planned.resume_name);
                     continue;
                 }
                 if (const auto selected = planned.programs.find(index); selected != planned.programs.end()) {
@@ -31995,7 +32130,7 @@ void AssemblyEmitter::lower_function_code(const machine::Function& function,
                 emit_target(function, value,
                             condition == planned.conditions.end() ? nullptr : &condition->second);
                 if (resumes_here) {
-                    place_label(planned.resume_name);
+                    code_label(planned.resume_name);
                 }
             } else if (value.kind == machine::InstructionKind::Call) {
                 emit_selected_call(function, value, planned.calls.at(index));

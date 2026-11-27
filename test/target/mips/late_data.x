@@ -31,6 +31,7 @@ global i32 read_sample(in u32 i) {
     return (i32)samples[i];
 }
 
+#if $::has_instruction($::_addu)
 [[noinline]]
 global u32 retained_field(in u32 initial, in u32 source, in u32 condition) {
     u32 result = initial;
@@ -43,8 +44,10 @@ global u32 retained_field(in u32 initial, in u32 source, in u32 condition) {
 #endif
     return result ^ initial ^ condition;
 }
+#endif
 
 global u32 test_entry() {
+#if $::has_instruction($::_addu)
 #if $::has_instruction($::_ins)
     if (retained_field(0x12345678u32, 0xabu32, 1u32) != 0xfd01u32) return 6u32;
 #elif $::has_instruction($::_movn)
@@ -52,6 +55,7 @@ global u32 test_entry() {
         retained_field(7u32, 3u32, 0u32) != 0u32) return 6u32;
 #else
     if (retained_field(7u32, 3u32, 1u32) != 12u32) return 6u32;
+#endif
 #endif
     if (rotate_sum(0x80000000u32, 1u32, 1u32) != 0xc0000000u32) return 1u32;
     if (quotient_sum(-31i32, 7i32) != -7i32) return 2u32;

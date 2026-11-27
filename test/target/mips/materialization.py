@@ -67,8 +67,9 @@ padding = output / "padding.o"
 run(cc, "-c", "-Og", "-mprofile=vr4300-o32", "-mfix4300", "-fno-schedule-insns2",
     Path(source).with_name("materialization_padding.x"), "-o", padding)
 sequence = body(run("llvm-objdump", "-d", "-r", padding).stdout, "materialization_padding")
+# Both issued halves of the constant separate MFHI from the next HI/LO write.
 assert re.search(r"\bmfhi\b[^\n]*\n[^\n]*\blui\b[^\n]*\n[^\n]*\bori\b[^\n]*\n"
-                 r"[^\n]*\bnop\b[^\n]*\n[^\n]*\bmult\b", sequence), sequence
+                 r"[^\n]*\bmult\b", sequence), sequence
 
 scheduled = output / "scheduled.o"
 machine = run(cc, "-c", "-O2", "-mprofile=vr4300-o32", source, "-o", scheduled,
