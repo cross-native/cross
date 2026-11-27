@@ -74,6 +74,9 @@ foreach(target x86 aarch64 mips)
     expect(${target}-Oz pairs32 "${${target}_exit}" FALSE)
 endforeach()
 
+compile(x86-og -Og ${x86_flags})
+expect(x86-og compare_104 "\tset[a-z]+\t[^\n]+\n\tmovb\t" FALSE)
+
 # With LEA selection disabled, successive subtracts that combine to 2^31
 # must still assemble as a signed immediate.
 execute_process(COMMAND "${CC}" -c -O2 -fno-eval-calls -fno-peephole2

@@ -5,6 +5,8 @@
 #include "backend/native/machine_liveness.hpp"
 #include "target/target.hpp"
 
+#include <span>
+
 namespace cross::native {
 
 struct InstructionConstraints {
@@ -79,8 +81,11 @@ struct RegisterFile {
 
 };
 using RegisterIdentity = std::function<std::optional<machine::PhysicalRegisterId>(std::string_view)>;
+// The target may release compiler-owned storage for a function whose frame
+// does not need it. Model and option reservations still apply to every alias.
 [[nodiscard]] RegisterFile build_register_file(const TargetInfo& target,
-    const CompilerOptions& options, const AbiEntry& abi, const RegisterIdentity& identity);
+    const CompilerOptions& options, const AbiEntry& abi, const RegisterIdentity& identity,
+    std::span<const machine::PhysicalRegisterId> released = {});
 [[nodiscard]] CallPreservation call_preservation(const RegisterFile& file,
     const TargetInfo& target, const AbiEntry& abi, bool pic, const RegisterIdentity& identity);
 [[nodiscard]] CallPreservation instruction_preservation(const RegisterFile& file,

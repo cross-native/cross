@@ -80,6 +80,16 @@ bool register_file_test() {
     file = native::build_register_file(*target, options, narrow, identity);
     preservation = native::call_preservation(file, *target, narrow, false, identity);
     ok &= expect(file.reserved.contains(9) && preservation.preserved_bits[19] == 32, "ABI reservations and narrow GPR save view");
+    const machine::PhysicalRegisterId frame[] = {{29}};
+    file = native::build_register_file(*target, options, *abi, identity, frame);
+    ok &= expect(file.available({29}) && !file.available({18}), "a frameless function can release its frame register");
+    options.fixed_registers.push_back("w29");
+    file = native::build_register_file(*target, options, *abi, identity, frame);
+    ok &= expect(!file.available({29}), "an option reservation holds across a released register's aliases");
+    narrow.reserved_registers.push_back("x29");
+    options.fixed_registers.pop_back();
+    file = native::build_register_file(*target, options, narrow, identity, frame);
+    ok &= expect(!file.available({29}), "an ABI reservation holds across a released register's aliases");
     return ok;
 }
 bool pair_candidate_test() {
@@ -324,6 +334,133 @@ bool degree_eviction_test() {
                  "a backedge partner must use its own constrained candidates");
     return ok;
 }
+
+bool selection_inputs_test() {
+    bool ok = true;
+    for (auto priority : {native::AllocationPriority::Weight, native::AllocationPriority::Degree}) {
+        const auto file = tiny_file(3);
+        native::AllocationPolicy policy;
+        policy.is_phi = is_phi;
+        policy.priority = priority;
+        policy.ranked_endpoints = [](std::uint32_t id) -> std::vector<native::RankedEndpoint> {
+            if (id == 1) return {{0, 1}, {1, 4}};
+            if (id == 0) return {{1, 3}, {2, 2}};
+            return {};
+        };
+        policy.destructive = [](const auto& instruction) -> std::vector<machine::OperandTie> {
+            return instruction.opcode.value == 3 ? std::vector<machine::OperandTie>{{0, 1}}
+                                                  : std::vector<machine::OperandTie>{};
+        };
+        auto f = pressure_function(2, false);
+        const native::CallPreservation own{{0, 0, 0}};
+        const auto color = [&] {
+            f.virtual_register_assignments.assign(f.virtual_registers.size(), std::nullopt);
+            const auto problem = native::build_allocation_problem(f, file, policy);
+            return native::color_registers(f, file, own, policy, problem);
+        };
+        ok &= expect(!color() && f.virtual_register_assignments[1] == machine::PhysicalRegisterId{1} &&
+                     f.virtual_register_assignments[0] == machine::PhysicalRegisterId{2},
+                     "the stronger ABI preference wins and the other value takes its next endpoint");
+        ok &= expect(f.virtual_register_assignments[2] == f.virtual_register_assignments[1],
+                     "a destructive result shares the dying operand's color");
+        machine::Instruction later;
+        later.opcode = 4; later.uses = {reg(1)};
+        auto& code = f.blocks.front().instructions;
+        code.insert(code.end() - 1, later);
+        ok &= expect(!color() && f.virtual_register_assignments[2] != f.virtual_register_assignments[1],
+                     "a destructive affinity respects interference with a surviving operand");
+
+    }
+    return ok;
+}
+bool edge_program_cost_test() {
+    const auto file = tiny_file(3);
+    machine::Function function;
+    function.virtual_registers = {machine::i64};
+    native::AllocationProblem problem;
+    problem.values.resize(1);
+    problem.values[0].active = true;
+    problem.values[0].forbidden = native::DenseSet(3);
+    problem.values[0].candidates = {{2}, {1}};
+    problem.copies = {{{{std::nullopt, 0}, {0, 0}, 64},
+                       {{std::nullopt, 1}, {std::nullopt, 0}, 64}}};
+    problem.copies_of = {{0}};
+    native::AllocationPolicy policy;
+    policy.priority = native::AllocationPriority::Degree;
+    const auto color = [&](bool exchange) {
+        function.virtual_register_assignments.clear();
+        policy.parallel_exchange_cost = [=](unsigned bits) { return exchange && bits == 64 ? 1U : 0U; };
+        (void)native::color_registers(function, file, {{0, 0, 0}}, policy, problem);
+        return function.virtual_register_assignments.front();
+    };
+    return expect(color(true) == machine::PhysicalRegisterId{1}, "one exchange beats two ordinary copies") &&
+           expect(color(false) == machine::PhysicalRegisterId{2}, "a scratch cycle costs an extra move");
+}
+
+bool endpoint_backedge_test() {
+    enum Range { result, initial, update, induction, accumulator, count };
+    const auto file = tiny_file(2);
+    machine::Function function;
+    function.virtual_registers.assign(count, machine::i64);
+    native::AllocationProblem problem;
+    auto& values = problem.values;
+    values.resize(count);
+    problem.copies_of.resize(count);
+    for (auto& value : values) {
+        value.active = true;
+        value.forbidden = native::DenseSet(2);
+        value.candidates = {{0}, {1}};
+    }
+    values[result].ranked_endpoints = {{0, 2, true}};
+    values[result].affinities = {initial, update};
+    values[initial].affinities = {result, induction, accumulator};
+    values[update].affinities = {result, accumulator};
+    values[update].backedges = {accumulator};
+    values[induction].affinities = {initial};
+    values[induction].neighbors = {accumulator};
+    values[accumulator].affinities = {initial, update};
+    values[accumulator].backedges = {update};
+    values[accumulator].neighbors = {induction};
+    native::AllocationPolicy policy;
+    policy.priority = native::AllocationPriority::Degree;
+    return expect(!native::color_registers(function, file, {{0, 0}}, policy, problem) &&
+                  function.virtual_register_assignments[accumulator] == machine::PhysicalRegisterId{0} &&
+                  function.virtual_register_assignments[induction] == machine::PhysicalRegisterId{1},
+                  "endpoint reservation coalesces the backedge ahead of forward copies");
+}
+
+bool spill_priority_test() {
+    const auto file = tiny_file(1);
+    auto function = pressure_function(2, false);
+    auto& entry = function.blocks.front();
+    entry.successors = {{1}};
+    machine::Instruction cold;
+    cold.opcode = 4;
+    cold.uses = {reg(0)};
+    entry.instructions.resize(2);
+    entry.instructions.insert(entry.instructions.end(), 3, cold);
+    machine::Block loop;
+    loop.id = {1};
+    loop.predecessors = {{0}, {1}};
+    loop.successors = {{1}};
+    machine::Instruction address;
+    address.opcode = 5;
+    address.uses = {reg(1)};
+    loop.instructions = {address};
+    function.blocks.push_back(std::move(loop));
+    native::AllocationPolicy policy;
+    policy.priority = native::AllocationPriority::Degree;
+    policy.is_phi = is_phi;
+    const auto color = [&](bool weight) {
+        function.virtual_register_assignments.clear();
+        policy.prioritize_spill_cost = weight;
+        const auto problem = native::build_allocation_problem(function, file, policy);
+        (void)native::color_registers(function, file, {{0}}, policy, problem);
+        return function.virtual_register_assignments[1].has_value();
+    };
+    return expect(!color(false) && color(true), "a hot register-required use outweighs more cold uses");
+}
+
 bool phi_cycle_test(bool homes) {
     auto file = tiny_file(3);
     machine::Function f;
@@ -696,4 +833,4 @@ bool preservation_test() {
                   p.preserves({1}, 32) && !p.preserves({2}, 64), "preserved view widths");
 }
 }
-int main() { return liveness_test() && preservation_test() && register_file_test() && pair_candidate_test() && verifier_test() && allocation_test() && constraint_test() && degree_eviction_test() && split_eviction_test() && phi_cycle_test(false) && phi_cycle_test(true) && mixed_phi_cycle_test(false) && mixed_phi_cycle_test(true) && unswappable_phi_cycle_test() && parallel_verifier_test() && home_verifier_test() && spill_contract_test() && home_color_test() ? 0 : 1; }
+int main() { return liveness_test() && preservation_test() && register_file_test() && pair_candidate_test() && verifier_test() && allocation_test() && constraint_test() && degree_eviction_test() && selection_inputs_test() && edge_program_cost_test() && endpoint_backedge_test() && spill_priority_test() && split_eviction_test() && phi_cycle_test(false) && phi_cycle_test(true) && mixed_phi_cycle_test(false) && mixed_phi_cycle_test(true) && unswappable_phi_cycle_test() && parallel_verifier_test() && home_verifier_test() && spill_contract_test() && home_color_test() ? 0 : 1; }

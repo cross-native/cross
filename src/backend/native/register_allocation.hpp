@@ -19,7 +19,20 @@ struct CallSplitCosts {
     std::uint64_t use_weight{}, hottest_use{}, call_weight{};
 };
 
+struct RankedEndpoint {
+    std::uint16_t unit{};
+    unsigned priority{}; // Higher priorities take precedence among legal colors.
+    // Reserve the selected endpoint for legal, noninterfering copy partners.
+    bool reserve_affinities{};
+};
+
 struct AllocationPolicy {
+    // Compare the weighted cost of definitions and uses before degree.
+    // Retry with cost per live point if pressure leaves values without colors.
+    bool prioritize_spill_cost{};
+    // Price complete parallel copies in units of one register move; return
+    // zero for modes with no exchange instruction.
+    std::function<unsigned(unsigned)> parallel_exchange_cost;
     AllocationPriority priority{AllocationPriority::Weight};
     bool evict{};
     // With degree priority, a value that its color would split around its
@@ -34,6 +47,10 @@ struct AllocationPolicy {
     // as an operation that copies one of them into its result first.
     std::function<std::vector<std::size_t>(const machine::Instruction&)> preferred_uses;
     std::function<unsigned(const DenseSet&, std::uint16_t)> save_cost;
+    // With degree priority, price fresh saves and call splits.
+    bool price_register_saves{};
+    // Prefer cheaper physical encodings when other color costs tie.
+    std::function<unsigned(std::uint32_t, RegisterCandidate)> encoding_cost;
     // Whether a value may cross its calls in a register they clobber.
     std::function<bool(const CallSplitCosts&)> call_split;
     // With degree priority, what splitting a value around the calls that
@@ -42,11 +59,17 @@ struct AllocationPolicy {
     // any color that costs less. Without it every split color costs the
     // value's split_weight, that of a color all its calls change.
     std::function<std::uint64_t(std::uint32_t, RegisterCandidate)> split_cost;
+    std::function<std::vector<RankedEndpoint>(std::uint32_t)> ranked_endpoints;
+    // The target will insert a copy when these destructive forms cannot
+    // share a register. Each pair names a definition and a use.
+    std::function<std::vector<machine::OperandTie>(const machine::Instruction&)> destructive;
 };
 struct AllocationValue {
     std::vector<RegisterCandidate> candidates;
     std::vector<std::uint32_t> neighbors, affinities, backedges;
     std::vector<std::uint16_t> endpoints;
+    std::vector<RankedEndpoint> ranked_endpoints;
+    std::vector<std::uint32_t> destructive;
     std::vector<std::size_t> calls;
     DenseSet forbidden;
     // With Weight priority, `weight` sums the block frequencies of the
@@ -56,7 +79,7 @@ struct AllocationValue {
     std::uint64_t weight{}, use_weight{}, call_weight{}, hottest_use{};
     // What splitting the value around the calls it crosses costs, in the
     // target's weighted frame accesses; zero when the target does not say.
-    std::uint64_t split_weight{};
+    std::uint64_t split_weight{}, spill_cost{};
     std::size_t length{}, uses{};
     bool active{}, unspillable{};
 };
@@ -68,7 +91,10 @@ struct CopyEndpoint {
     std::optional<std::uint32_t> value;
     std::uint32_t physical{};
 };
-struct AllocationMove { CopyEndpoint source, target; };
+struct AllocationMove {
+    CopyEndpoint source, target;
+    unsigned bits{};
+};
 struct AllocationProblem {
     std::vector<AllocationValue> values;
     std::vector<AllocationCall> calls;

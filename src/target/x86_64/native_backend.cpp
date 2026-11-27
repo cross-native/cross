@@ -13,6 +13,7 @@
 #include "backend/native/machine_pass.hpp"
 #include "backend/native/machine_transform.hpp"
 #include "backend/native/partition.hpp"
+#include "backend/native/register_allocation.hpp"
 #include "backend/native/variable_locations.hpp"
 #include "common/control_flow.hpp"
 #include "target/abi_lowering.hpp"
@@ -32,6 +33,7 @@
 #include <bit>
 #include <charconv>
 #include <cstdint>
+#include <map>
 #include <initializer_list>
 #include <iterator>
 #include <limits>
@@ -16547,6 +16549,46 @@ private:
                             });
     }
 
+    void add_gpr_phi_groups(native::AllocationProblem& problem) const {
+        const auto endpoint = [&](machine::Register reg) -> std::optional<native::CopyEndpoint> {
+            if (reg.kind == machine::RegisterKind::Virtual) {
+                if (!shared_gpr_ranges_[reg.id] || !problem.values[reg.id].active)
+                    return std::nullopt;
+                return native::CopyEndpoint{reg.id, 0};
+            }
+            const auto* view = canonical_storage_view({reg.id});
+            if (!view || view->register_class != RegisterClass::integer) return std::nullopt;
+            return native::CopyEndpoint{std::nullopt, reg.id};
+        };
+        for (const auto& block : current_.blocks) {
+            std::map<std::uint32_t, std::vector<native::AllocationMove>> edges;
+            for (const auto& phi : block.instructions) {
+                if (phi.opcode != Opcode::Phi || phi.defs.empty()) continue;
+                const auto target = endpoint(phi.defs.front());
+                if (!target || !target->value) continue;
+                std::unordered_set<std::uint32_t> seen;
+                for (std::size_t i = 0; i + 1 < phi.operands.size(); i += 2) {
+                    const auto* from = std::get_if<machine::BlockOperand>(&phi.operands[i]);
+                    const auto* operand = std::get_if<machine::RegisterOperand>(&phi.operands[i + 1]);
+                    if (!from || !seen.insert(from->target.value).second || !operand) continue;
+                    const auto source = endpoint(operand->value);
+                    if (!source || source->value == target->value) continue;
+                    edges[from->target.value].push_back({*source, *target, operand->value.mode == phi.defs.front().mode ? operand->value.mode.bits : 0U});
+                }
+            }
+            for (auto& [predecessor, moves] : edges) {
+                if (moves.size() < 2) continue;
+                const auto group = problem.copies.size();
+                for (const auto& move : moves) for (const auto* end : {&move.source, &move.target}) {
+                    if (!end->value) continue;
+                    auto& groups = problem.copies_of[*end->value];
+                    if (groups.empty() || groups.back() != group) groups.push_back(group);
+                }
+                problem.copies.push_back(std::move(moves));
+            }
+        }
+    }
+
     void allocate_registers() {
         if (!allocates_registers()) return;
         const auto count = current_.virtual_registers.size();
@@ -18822,25 +18864,150 @@ private:
                        block.instructions.back().kind == machine::InstructionKind::Return;
             });
         const auto simd_save_cost = static_cast<std::uint64_t>(returns) + 1;
-        const auto color_value = [&](std::uint32_t id) {
-            if (current_.virtual_register_assignments[id]) return;
-            const bool simd_class =
-                current_.virtual_register_classes[id] ==
-                    machine::VirtualRegisterClass::Floating ||
-                current_.virtual_register_classes[id] ==
-                    machine::VirtualRegisterClass::Vector;
-            const auto& volatile_colors =
-                simd_class
-                    ? floating_colors
-                    : integer_colors;
-            const auto& preserved_colors =
-                simd_class
-                    ? preserved_floating_colors
-                    : preserved_integer_colors;
-            auto colors = volatile_colors;
+        const auto general = [&](std::uint32_t id) {
+            return current_.virtual_register_classes[id] == machine::VirtualRegisterClass::Integer;
+        };
+        const auto color_general = [&] {
+            const auto identity = [](std::string_view name) -> std::optional<machine::PhysicalRegisterId> {
+                if (const auto* view = find_register_view(name)) return machine::PhysicalRegisterId{view->storage_id};
+                return std::nullopt;
+            };
+            const std::array frame{*identity("rbp")};
+            const auto released = reserve_frame_pointer ? std::span<const machine::PhysicalRegisterId>{}
+                                                       : std::span<const machine::PhysicalRegisterId>{frame};
+            auto file = native::build_register_file(subtarget_.target(), options_, *function_abi, identity, released);
+            file.units.resize(std::max<std::size_t>(file.units.size(), flags_storage.value + 1));
+            native::DenseSet reservations(file.units.size());
+            file.reserved.each([&](auto unit) { reservations.insert(unit); });
+            file.reserved = std::move(reservations);
+            if (current_.frame.cfa_anchor_register) file.reserved.insert(current_.frame.cfa_anchor_register->value);
+            if (!rdx_color_safe && !rdx_leaf_safe) file.reserved.insert(identity("rdx")->value);
+
+            auto& colors = file.classes.emplace_back().order;
+            const auto append = [&](machine::PhysicalRegisterId id) {
+                const native::RegisterCandidate candidate{static_cast<std::uint16_t>(id.value)};
+                if (file.available(candidate) &&
+                    std::find(colors.begin(), colors.end(), candidate) == colors.end()) colors.push_back(candidate);
+            };
+            for (const auto id : integer_colors) append(id);
+            for (const auto id : preserved_integer_colors) append(id);
+            file.class_rules.push_back({machine::VirtualRegisterClass::Integer, 1, 64, 0});
+            native::CallPreservation own;
+            for (const auto& unit : file.units) {
+                const auto* view = unit.bits ? canonical_storage_view(unit.id) : nullptr;
+                own.preserved_bits.push_back(view && !function_may_clobber(*view) ? unit.bits : 0);
+            }
+            native::AllocationPolicy policy;
+            policy.priority = native::AllocationPriority::Degree;
+            policy.prioritize_spill_cost = true;
+            policy.parallel_exchange_cost = [](unsigned bits) { return bits == 64 ? 1U : 0U; };
+            policy.is_phi = is_phi;
+            policy.encoding_cost = [&](std::uint32_t id, native::RegisterCandidate color) {
+                const auto bits = current_.virtual_registers[id].bits;
+                const auto* view = canonical_storage_view({color.first});
+                const auto name = view->storage_name;
+                const bool extended = name.size() >= 2 && name[1] >= '0' && name[1] <= '9';
+                const bool rex_byte = bits == 8 && (name == "rsi" || name == "rdi" || name == "rbp");
+                return static_cast<unsigned>(bits <= 32 && (extended || rex_byte));
+            };
+            policy.ranked_endpoints = [&](std::uint32_t id) {
+                std::vector<native::RankedEndpoint> ranks;
+                const auto append = [&](std::optional<machine::PhysicalRegisterId> endpoint,
+                                        unsigned rank, bool reserve_affinities = false) {
+                    if (endpoint)
+                        ranks.push_back({static_cast<std::uint16_t>(endpoint->value), rank, reserve_affinities});
+                };
+                if (general(id)) {
+                    append(parameter_endpoints[id], 1);
+                    append(direct_return_endpoints[id], 2, true);
+                    append(fixed_argument_endpoints[id], 3);
+                    append(fixed_result_endpoints[id], 4);
+                }
+                return ranks;
+            };
+            policy.destructive = [&](const machine::Instruction& operation) -> std::vector<machine::OperandTie> {
+                if (!operation.ties.empty()) return operation.ties;
+                if (operation.defs.size() != 1 || operation.uses.empty() ||
+                    operation.defs.front().mode.bits > 64) return {};
+                const auto base = x86_64::base_opcode(operation.opcode);
+                if (!scalar_arithmetic(base).empty()) {
+                    if (base != Opcode::Sub && operation.uses.size() == 2 &&
+                        !has_property(operation.opcode, OpcodeProperty::Memory) &&
+                        !has_property(operation.opcode, OpcodeProperty::Immediate))
+                        return {{0, 0}, {0, 1}};
+                    return {{0, 0}};
+                }
+                const auto from = operation.uses.front().mode.bits;
+                const auto to = operation.defs.front().mode.bits;
+                if ((!options_.peephole2 && from < to &&
+                     (base == Opcode::Sext || (base == Opcode::Zext && from < 32))) ||
+                    !variable_shift(base).empty() || base == Opcode::Neg || base == Opcode::Not)
+                    return {{0, 0}};
+                if (operation.opcode == Opcode::Select && operation.uses.size() >= 2) {
+                    const auto last = static_cast<std::uint16_t>(operation.uses.size() - 1);
+                    return {{0, static_cast<std::uint16_t>(last - 1)}, {0, last}};
+                }
+                return {};
+            };
+            auto problem = native::build_allocation_problem(current_, file, policy);
+            for (auto& record : problem.calls) {
+                const auto& op = current_.blocks[record.block].instructions[record.instruction];
+                const auto preserved = call_preserved_ranges(hir_, dynamic_plans_, op);
+                for (const auto color : colors) {
+                    const auto range = preserved[color.first];
+                    record.preservation.preserved_bits[color.first] =
+                        range.begin == 0 ? static_cast<std::uint16_t>(range.end) : 0;
+                }
+            }
+            shared_gpr_ranges_.assign(count, false);
+            for (std::uint32_t id = 0; id < count; ++id) {
+                auto& value = problem.values[id];
+                if (!general(id) || !eligible[id]) {
+                    value.active = false;
+                    value.candidates.clear();
+                    continue;
+                }
+                shared_gpr_ranges_[id] = true;
+                current_.virtual_register_assignments[id].reset();
+                for (const auto blocked : forbidden[id]) value.forbidden.insert(blocked);
+                value.neighbors.clear();
+                value.neighbors.insert(value.neighbors.end(), interference[id].begin(), interference[id].end());
+                std::sort(value.neighbors.begin(), value.neighbors.end());
+                value.neighbors.erase(std::unique(value.neighbors.begin(), value.neighbors.end()), value.neighbors.end());
+                if (!options_.cprop_registers) {
+                    value.affinities.clear();
+                    value.backedges.clear();
+                }
+                for (const auto link : affinity[id]) if (general(link)) value.affinities.push_back(link);
+                for (const auto link : backedge_affinity[id]) if (general(link)) value.backedges.push_back(link);
+                std::erase_if(value.candidates, [&](auto color) {
+                    return ((!split_allowed[id] || current_.rematerialized_immediates[id]) &&
+                            call_forbidden[id].contains(color.first));
+                });
+            }
+            policy.price_register_saves = !current_.frame.elide_incoming_saves;
+            policy.save_cost = [&](const native::DenseSet&, std::uint16_t) {
+                return static_cast<unsigned>(simd_save_cost);
+            };
+            policy.split_cost = [&](std::uint32_t id, native::RegisterCandidate color) -> std::uint64_t {
+                std::uint64_t cost = 0;
+                for (const auto index : problem.values[id].calls) {
+                    const auto& call = problem.calls[index];
+                    if (call.preservation.preserves(color, current_.virtual_registers[id].bits)) continue;
+                    const auto depth = block_loop_depth[current_.blocks[call.block].id.value];
+                    cost += std::uint64_t{2} << (std::min(5U, depth) * 4U);
+                }
+                return cost;
+            };
+            if (options_.cprop_registers) add_gpr_phi_groups(problem);
+            (void)native::color_registers(current_, file, own, policy, problem);
+        };
+        const auto color_simd = [&](std::uint32_t id) {
+            if (general(id) || !eligible[id] || current_.virtual_register_assignments[id]) return;
+            auto colors = floating_colors;
             const bool rematerializable =
                 current_.rematerialized_immediates[id].has_value();
-            if (rematerializable && simd_class && literal_xmm2_color &&
+            if (rematerializable && literal_xmm2_color &&
                 std::find(colors.begin(), colors.end(),
                           *literal_xmm2_color) == colors.end()) {
                 colors.push_back(*literal_xmm2_color);
@@ -18859,12 +19026,12 @@ private:
                     split.push_back(color);
                     return true;
                 });
-                for (const auto color : preserved_colors) {
+                for (const auto color : preserved_floating_colors) {
                     if (!call_forbidden[id].contains(color.value)) colors.push_back(color);
                 }
                 if (split_allowed[id]) {
                     colors.insert(colors.end(), split.begin(), split.end());
-                    for (const auto color : preserved_colors) {
+                    for (const auto color : preserved_floating_colors) {
                         if (call_forbidden[id].contains(color.value)) colors.push_back(color);
                     }
                 }
@@ -18873,8 +19040,8 @@ private:
                 // hot region. Volatile colors remain first for ordinary
                 // short-lived values, so leaf code only pays this cost when
                 // register pressure would otherwise force a home.
-                colors.insert(colors.end(), preserved_colors.begin(),
-                              preserved_colors.end());
+                colors.insert(colors.end(), preserved_floating_colors.begin(),
+                              preserved_floating_colors.end());
             }
             std::vector<machine::PhysicalRegisterId> preferred;
             if (fixed_result_endpoints[id]) {
@@ -18901,14 +19068,8 @@ private:
                 const bool ordinary_color =
                     std::find(colors.begin(), colors.end(),
                               *parameter_endpoints[id]) != colors.end();
-                const bool compatible = endpoint &&
-                    ((simd_class && endpoint->register_class ==
-                                         RegisterClass::simd) ||
-                     (!simd_class && endpoint->register_class ==
-                                          RegisterClass::integer));
-                if (compatible &&
-                    (ordinary_color ||
-                     !function_may_clobber(*endpoint)) &&
+                if (endpoint && endpoint->register_class == RegisterClass::simd &&
+                    (ordinary_color || !function_may_clobber(*endpoint)) &&
                     std::find(preferred.begin(), preferred.end(),
                               *parameter_endpoints[id]) == preferred.end()) {
                     // A parameter may be read directly from a register this
@@ -18929,7 +19090,7 @@ private:
                 }
             }
             preferred.insert(preferred.end(), colors.begin(), colors.end());
-            if (crosses_call[id] && !preserved_colors.empty()) {
+            if (crosses_call[id] && !preserved_floating_colors.empty()) {
                 // An affinity or endpoint color a crossed call clobbers ranks
                 // below every preserved color: one callee-save beats a store
                 // and reload at each call.
@@ -18953,18 +19114,13 @@ private:
                     }
                     const auto* color_view =
                         canonical_storage_view(color);
-                    if (!rdx_color_safe && !rdx_leaf_safe &&
-                        color_view &&
-                        color_view->storage_name == "rdx") {
-                        return false;
-                    }
                     if (forbidden[value].contains(color.value)) return false;
                     // A fresh preserved SIMD color needs a full-width store
                     // and one restore at every exit. Charge that code against
                     // the value's loop-weighted spill accesses. A previously
                     // allocated color can still be reused at no save cost.
                     if (simd_save_cost > 2 && spill_weight[value] <= simd_save_cost &&
-                        color_view && color_view->register_class == RegisterClass::simd &&
+                        color_view &&
                         !current_.frame.elide_incoming_saves &&
                         !function_may_clobber(*color_view) &&
                         std::find(current_.callee_saved_registers.begin(),
@@ -18977,16 +19133,7 @@ private:
                     }
                     if (call_forbidden[value].contains(color.value)) {
                         if (!split_allowed[value]) return false;
-                        const bool simd_value =
-                            current_.virtual_register_classes[value] ==
-                                machine::VirtualRegisterClass::Floating ||
-                            current_.virtual_register_classes[value] ==
-                                machine::VirtualRegisterClass::Vector;
-                        if (propagating &&
-                            !(simd_value ? preserved_floating_colors
-                                         : preserved_integer_colors).empty()) {
-                            return false;
-                        }
+                        if (propagating && !preserved_floating_colors.empty()) return false;
                     }
                     return std::none_of(
                         interference[value].begin(),
@@ -19159,7 +19306,8 @@ private:
                 current_.virtual_register_assignments[neighbor] = *selected;
             }
         };
-        for (const auto id : order) color_value(id);
+        color_general();
+        for (const auto id : order) color_simd(id);
         // A forward phi can take a load directly in its own register after
         // coloring, without reserving low-priority colors ahead of loop webs.
         std::vector<const machine::Instruction*> defining(count);
@@ -19191,8 +19339,7 @@ private:
             // An instruction that stages a home-resident integer operand or
             // result may write RAX and RCX, so a value in either register
             // must not be live across it, nor be read or written by it.
-            // Phi copies stage only between two homes, a direct dynamic
-            // call loads home arguments straight into their endpoints, and
+            // A direct dynamic call loads home arguments into their endpoints, and
             // a parameter captured from the stack or through a pointer
             // always stages.
             const auto in_home = [&](const machine::Register& reg) {
@@ -19214,18 +19361,6 @@ private:
                     return index >= incoming.scratch_free_capture.size() ||
                            !incoming.scratch_free_capture[index];
                 };
-            const auto phi_sources = [](const machine::Instruction& phi) {
-                std::vector<machine::Register> result;
-                for (std::size_t index = 1; index < phi.operands.size();
-                     index += 2) {
-                    if (const auto* source =
-                            std::get_if<machine::RegisterOperand>(
-                                &phi.operands[index])) {
-                        result.push_back(source->value);
-                    }
-                }
-                return result;
-            };
             // Calls `conflict` for every value whose scratch color a
             // staging instruction would overwrite; `conflict` may withdraw
             // the color, which the rest of the scan then sees as a home.
@@ -19245,31 +19380,6 @@ private:
                     }
                 };
                 for (const auto& block : current_.blocks) {
-                    const bool staged_copy = std::any_of(
-                        block.instructions.begin(), block.instructions.end(),
-                        [&](const machine::Instruction& instruction) {
-                            if (instruction.opcode != Opcode::Phi ||
-                                instruction.defs.empty() ||
-                                !in_home(instruction.defs.front())) {
-                                return false;
-                            }
-                            const auto sources = phi_sources(instruction);
-                            return std::any_of(sources.begin(), sources.end(),
-                                               in_home);
-                        });
-                    if (staged_copy) {
-                        liveness.blocks[liveness.index(block.id)].in.each(
-                            [&](auto id) { check(static_cast<std::uint32_t>(id)); });
-                        for (const auto& instruction : block.instructions) {
-                            if (!is_phi(instruction)) continue;
-                            for (const auto& reg : instruction.defs) {
-                                check_register(reg);
-                            }
-                            for (const auto& reg : phi_sources(instruction)) {
-                                check_register(reg);
-                            }
-                        }
-                    }
                     auto live = live_out[block.id.value];
                     for (auto item = block.instructions.rbegin();
                          item != block.instructions.rend(); ++item) {
@@ -19361,7 +19471,8 @@ private:
                      current_.virtual_register_assignments) {
                     assignment.reset();
                 }
-                for (const auto id : order) color_value(id);
+                color_general();
+                for (const auto id : order) color_simd(id);
             }
             // Then withdraw any conflict that remains; a withdrawn value
             // takes another color or its home, which can stage in turn.
@@ -19373,7 +19484,8 @@ private:
                     forbid_scratch(id, storage);
                     displaced.push_back(id);
                 });
-                for (const auto id : displaced) color_value(id);
+                if (!displaced.empty()) color_general();
+                for (const auto id : displaced) color_simd(id);
             } while (!displaced.empty());
         }
 
@@ -19509,79 +19621,6 @@ private:
                 current_.virtual_register_classes[slot.spill_for->value] !=
                     machine::VirtualRegisterClass::Memory) {
                 slot.frame_color = spill_colors[slot.spill_for->value];
-            }
-        }
-
-        // A parallel phi-copy cycle uses XMM2 as its scalar bit bucket. The
-        // literal was colored last and has a reconstruction recipe, so simply
-        // withdraw its cache assignment if any edge needs that cycle breaker.
-        // This cannot invalidate another color chosen earlier. Frame colors
-        // and the final assignments decide which copies form a cycle.
-        if (literal_xmm2_color) {
-            const CopyLocations location_key(current_);
-            bool copy_cycle = false;
-            for (const auto& block : current_.blocks) {
-                for (const auto predecessor : block.predecessors) {
-                    std::vector<std::pair<CopyLocation, CopyLocation>> copies;
-                    for (const auto& instruction : block.instructions) {
-                        if ((instruction.opcode != Opcode::Phi &&
-                             instruction.opcode != Opcode::Fphi &&
-                             instruction.opcode != Opcode::Vphi) ||
-                            instruction.defs.empty()) {
-                            continue;
-                        }
-                        for (std::size_t index = 0;
-                             index + 1 < instruction.operands.size();
-                             index += 2) {
-                            const auto* incoming_edge =
-                                std::get_if<machine::BlockOperand>(
-                                    &instruction.operands[index]);
-                            const auto* source =
-                                std::get_if<machine::RegisterOperand>(
-                                    &instruction.operands[index + 1]);
-                            if (!incoming_edge || !source ||
-                                incoming_edge->target != predecessor) {
-                                continue;
-                            }
-                            const auto source_key =
-                                location_key(source->value);
-                            const auto target_key =
-                                location_key(instruction.defs.front());
-                            if (source_key != target_key) {
-                                copies.emplace_back(source_key, target_key);
-                            }
-                            break;
-                        }
-                    }
-                    while (!copies.empty()) {
-                        const auto ready = std::find_if(
-                            copies.begin(), copies.end(),
-                            [&](const auto& copy) {
-                                return std::none_of(
-                                    copies.begin(), copies.end(),
-                                    [&](const auto& candidate) {
-                                        return candidate.first == copy.second;
-                                    });
-                            });
-                        if (ready == copies.end()) {
-                            copy_cycle = true;
-                            break;
-                        }
-                        copies.erase(ready);
-                    }
-                    if (copy_cycle) break;
-                }
-                if (copy_cycle) break;
-            }
-            if (copy_cycle) {
-                for (std::size_t id = 0;
-                     id < current_.virtual_register_assignments.size(); ++id) {
-                    if (current_.rematerialized_immediates[id] &&
-                        current_.virtual_register_assignments[id] ==
-                            literal_xmm2_color) {
-                        current_.virtual_register_assignments[id].reset();
-                    }
-                }
             }
         }
 
@@ -20892,6 +20931,36 @@ private:
         }
     }
 
+    void elide_inactive_gpr_homes() {
+        if (shared_gpr_ranges_.empty()) return;
+        std::vector<bool> used(current_.virtual_registers.size());
+        const auto mark = [&](machine::Register reg) {
+            if (reg.kind == machine::RegisterKind::Virtual) used[reg.id] = true;
+        };
+        const auto mark_slot = [&](machine::StackSlotId id) {
+            if (const auto owner = current_.stack_slots[id.value].spill_for)
+                used[owner->value] = true;
+        };
+        machine::for_each_instruction(current_, [&](const machine::Instruction& instruction) {
+            for (auto reg : instruction.defs) mark(reg);
+            for (auto reg : instruction.uses) mark(reg);
+            for (auto reg : instruction.live_across_call) mark(reg);
+            for (const auto& operand : instruction.operands) {
+                if (const auto* reg = std::get_if<machine::RegisterOperand>(&operand)) mark(reg->value);
+                if (const auto* slot = std::get_if<machine::StackSlotOperand>(&operand)) mark_slot(slot->slot);
+            }
+            if (instruction.parameter_slot) mark_slot(*instruction.parameter_slot);
+            if (instruction.result_slot) mark_slot(*instruction.result_slot);
+        });
+        for (auto& slot : current_.stack_slots) {
+            if (slot.spill_for && shared_gpr_ranges_[slot.spill_for->value] &&
+                !used[slot.spill_for->value]) {
+                slot.frame_offset.reset();
+                slot.elided = true;
+            }
+        }
+    }
+
     void finalize_frame() {
         const bool dynamic_stack = has_dynamic_stack(current_);
         if (options_.optimize_sibling_calls) {
@@ -20972,6 +21041,7 @@ private:
                 slot.elided = true;
             }
         }
+        elide_inactive_gpr_homes();
         const bool realigned_local_frame =
             (!dynamic_stack && largest_outgoing_alignment > 16) ||
             std::any_of(
@@ -21130,6 +21200,7 @@ private:
 
     void lower_function(const mir::ManagedFunction& source) {
         current_ = {};
+        shared_gpr_ranges_.clear();
         source_ = &source;
         if (!interfaces_placeable(source)) return;
         const auto& entity = hir_.function(source.source);
@@ -21360,6 +21431,7 @@ private:
     Diagnostics& diagnostics_;
     machine::Module result_;
     machine::Function current_;
+    std::vector<bool> shared_gpr_ranges_;
     const mir::ManagedFunction* source_{};
     // Gives the selected instructions what the variables hold, for -g.
     native::DebugBindingSelection* debug_selection_{};

@@ -46,7 +46,8 @@ bool RegisterFile::available(RegisterCandidate candidate) const {
 }
 
 RegisterFile build_register_file(const TargetInfo& target, const CompilerOptions& options,
-    const AbiEntry& abi, const RegisterIdentity& identity) {
+    const AbiEntry& abi, const RegisterIdentity& identity,
+    std::span<const machine::PhysicalRegisterId> released) {
     RegisterFile result;
     for (const auto& view : target.registers) {
         const auto id = identity(view.name);
@@ -62,7 +63,8 @@ RegisterFile build_register_file(const TargetInfo& target, const CompilerOptions
     result.reserved = DenseSet(result.units.size());
     for (const auto& view : target.registers) {
         if (auto id = identity(view.name); id &&
-            (view.compiler_owned || !view.instruction_writable ||
+            ((view.compiler_owned && std::find(released.begin(), released.end(), *id) == released.end()) ||
+             !view.instruction_writable ||
              register_reserved(target, options, abi, view.name))) {
             result.reserved.insert(id->value);
         }
