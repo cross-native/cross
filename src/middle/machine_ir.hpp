@@ -443,6 +443,9 @@ struct Instruction {
     // The word executed in this transfer's delay slot. A target NOP owns
     // an empty slot. A null pointer leaves the transfer unbundled.
     std::shared_ptr<const Instruction> delay_slot;
+    // A target-local, pinned expansion. Local targets belong to this
+    // sequence, while the enclosing instruction carries its CFG effects.
+    std::shared_ptr<const std::vector<Instruction>> local_program;
 };
 
 // The operands of argument `index` of a call: the first and their count.

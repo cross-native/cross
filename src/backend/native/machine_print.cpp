@@ -423,6 +423,11 @@ private:
             out_ << indent << "  delay-slot ";
             instruction(*value.delay_slot, "");
         }
+        if (value.local_program) {
+            out_ << indent << "  local-program\n";
+            const auto inner = std::string(indent) + "    ";
+            for (const auto& word : *value.local_program) instruction(word, inner);
+        }
     }
 
     void virtual_register(std::size_t id) {

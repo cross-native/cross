@@ -12090,6 +12090,38 @@ if(BUILD_TESTING)
                 "${CMAKE_CURRENT_BINARY_DIR}/mips-frame-cfi-schedule")
     set_tests_properties(cross_mips_frame_cfi_schedule PROPERTIES
         LABELS "check.codegen;arch.mips;backend.native;feature.debug;feature.frame;isa.vr4300;isa.r3000;profile.o32;endian.big;opt.O2")
+    foreach(frame_cpu r3000 vr4300 mips32r2 mips32r6)
+        if(frame_cpu STREQUAL "mips32r6")
+            set(frame_emulator -DQEMU_CPU=mips32r6-generic -DMIPS_RELEASE6=ON)
+        else()
+            set(frame_emulator -DQEMU_CPU=MIPS64R2-generic)
+        endif()
+        foreach(frame_endian b l)
+            if(frame_endian STREQUAL "b")
+                set(frame_order big)
+            else()
+                set(frame_order little)
+            endif()
+            set(frame_case cross_mips_late_frame_${frame_cpu}_${frame_endian})
+            add_test(NAME ${frame_case}
+                COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/vla.x
+                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/target/mips/vla_start.s
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${frame_case}
+                    -DMIPS_CPUS=${frame_cpu} -DMIPS_ENDIANS=${frame_endian}
+                    -DMIPS_SINGLE_CASE=ON ${frame_emulator} -DEXPECTED=P
+                    "-DCC_FLAGS=-O2;-fno-eval-calls;-funwind-tables"
+                    -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+            set_tests_properties(${frame_case} PROPERTIES
+                LABELS "check.runtime;arch.mips;backend.native;feature.frame;feature.debug;isa.${frame_cpu};endian.${frame_order};opt.O2"
+                SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        endforeach()
+    endforeach()
+    add_test(NAME cross_mips_late_frame_dump COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_SOURCE_DIR}/test/target/mips/late_frame.py" $<TARGET_FILE:cross_cc>
+        "${CMAKE_SOURCE_DIR}/test/target/mips/vla.x" "${CMAKE_CURRENT_BINARY_DIR}/mips-late-frame-dump")
+    set_tests_properties(cross_mips_late_frame_dump PROPERTIES
+        LABELS "check.codegen;arch.mips;backend.native;feature.frame;feature.debug;opt.O2")
     foreach(frame_cpu vr4300 r3000)
         set(name cross_mips_frame_cfi_schedule_${frame_cpu}_runtime)
         add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"

@@ -200,3 +200,7 @@ X(Ll, "mips.ll")
 X(Sc, "mips.sc")
 X(Sync, "mips.sync")
 X(Beql, "mips.beql")
+
+#define CONTROL(name, spelling, mnemonic) X(name, spelling)
+#include "target/mips/control_opcodes.def"
+#undef CONTROL
