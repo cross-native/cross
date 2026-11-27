@@ -12115,6 +12115,18 @@ if(BUILD_TESTING)
             set_tests_properties(${frame_case} PROPERTIES
                 LABELS "check.runtime;arch.mips;backend.native;feature.frame;feature.debug;isa.${frame_cpu};endian.${frame_order};opt.O2"
                 SKIP_REGULAR_EXPRESSION "skipping MIPS")
+            set(layout_case cross_mips_late_layout_${frame_cpu}_${frame_endian})
+            add_test(NAME ${layout_case}
+                COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/patch_layout.x
+                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${layout_case}
+                    -DMIPS_CPUS=${frame_cpu} -DMIPS_ENDIANS=${frame_endian}
+                    -DMIPS_SINGLE_CASE=ON ${frame_emulator} -DEXPECTED=P
+                    -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+            set_tests_properties(${layout_case} PROPERTIES
+                LABELS "check.runtime;arch.mips;backend.native;feature.patch;feature.block_layout;isa.${frame_cpu};endian.${frame_order};opt.O2"
+                SKIP_REGULAR_EXPRESSION "skipping MIPS")
             foreach(call_form near far)
                 set(call_case cross_mips_late_calls_${frame_cpu}_${frame_endian}_${call_form})
                 set(call_flags -O2 -fno-eval-calls)
@@ -12148,6 +12160,11 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_BINARY_DIR}/mips-late-calls-dump")
     set_tests_properties(cross_mips_late_calls_dump PROPERTIES
         LABELS "check.codegen;arch.mips;backend.native;feature.calls;feature.pic;opt.O2")
+    add_test(NAME cross_mips_late_layout_dump COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_SOURCE_DIR}/test/target/mips/late_layout.py" $<TARGET_FILE:cross_cc>
+        "${CMAKE_SOURCE_DIR}/test/target/mips" "${CMAKE_CURRENT_BINARY_DIR}/mips-late-layout-dump")
+    set_tests_properties(cross_mips_late_layout_dump PROPERTIES
+        LABELS "check.codegen;arch.mips;backend.native;feature.patch;feature.block_layout;opt.O2")
     foreach(frame_cpu vr4300 r3000)
         set(name cross_mips_frame_cfi_schedule_${frame_cpu}_runtime)
         add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"

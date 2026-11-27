@@ -22980,12 +22980,19 @@ public:
         active_signature_.reset();
     }
 
+    bool explicit_unwind() const {
+        return options_.unwind_tables || options_.asynchronous_unwind_tables ||
+               options_.unwind_model != UnwindModel::None;
+    }
+
+    bool pinned_frame(const machine::Function& function) const {
+        return function.frame.program &&
+            (function.frame.program->target_stack_effects || explicit_unwind());
+    }
+
     void prepare_frame(machine::Function& function) {
-        if (options_.unwind_tables || options_.asynchronous_unwind_tables ||
-            options_.unwind_model != UnwindModel::None) return;
-        // Dynamic SP effects are not yet part of the pinned fixed-frame
-        // program contract. Retain the verified MIR marks and late frame
-        // emitter, with a stable FP for every fixed home.
+        if (explicit_unwind()) return;
+        // Only fixed frames participate in shrink-wrapping and frame motion.
         if (has_dynamic_stack(function) || frame_realignment(function) ||
             hir_.function(function.source).naked) {
             return;
@@ -23030,6 +23037,7 @@ public:
         if (!naked && dynamic_stack_) select_dynamic_frames(function);
         select_calls(function);
         select_boundary_locations(function);
+        if (function.frame.program) select_entry_unwind(function);
         active_signature_.reset();
     }
 
@@ -23215,7 +23223,8 @@ private:
 
     struct EdgeJump {
         machine::Instruction transfer;
-        std::optional<SuccessorDelayEntry> resume;
+        machine::Instruction ordinary;
+        bool successor_slot{};
     };
 
     struct ConditionMaterialization {
@@ -23224,6 +23233,7 @@ private:
         std::optional<machine::Instruction> branch;
         std::optional<machine::Instruction> after;
         bool likely{};
+        machine::Instruction label;
     };
 
     struct PhiEdgeProgram {
@@ -23234,14 +23244,12 @@ private:
     struct FrameExit {
         std::span<const machine::Instruction> restores;
         machine::Instruction transfer;
-
-        auto begin() const { return restores.begin(); }
-        auto end() const { return restores.end(); }
     };
 
     // The branch targets are local block numbers within this late split.
     struct LocalProgram {
         std::vector<std::vector<machine::Instruction>> code;
+        std::vector<machine::Instruction> selected;
         std::size_t consumed{1};
 
         machine::Instruction& append(unsigned block, Opcode opcode, std::vector<machine::Register> defs,
@@ -23274,7 +23282,9 @@ private:
     struct ConditionalTransfer {
         machine::Instruction word;
         bool likely{};
-        bool copy_stub{};
+        bool successor_slot{};
+        std::optional<machine::BlockId> copy_stub;
+        std::optional<machine::BlockId> after_slot;
     };
 
     enum class ReturnRoute { Direct, InlineFrame, SharedJump, SharedFallthrough };
@@ -23292,12 +23302,16 @@ private:
         std::optional<EdgeJump> edge_jump;
         std::optional<FrameExit> epilogue;
         ReturnRoute return_route{ReturnRoute::Direct};
-        std::optional<machine::Instruction> return_word;
+        std::optional<machine::Instruction> exit_word;
+        std::optional<machine::Instruction> fallthrough;
         bool returns_on_edge{};
+        bool return_edge_copies{};
         const machine::Instruction* edge_result{};
         std::unordered_map<std::size_t, ConditionMaterialization> conditions;
         std::unordered_map<std::size_t, LocalProgram> programs;
+        std::unordered_map<std::size_t, std::vector<machine::Instruction>> calls;
         std::optional<SuccessorDelayEntry> resume;
+        std::string resume_name;
         std::vector<SuccessorDelayEntry> edges;
         std::optional<machine::BlockId> taken_edge;
         std::optional<ForwardedOperation> phi_forward;
@@ -23315,7 +23329,6 @@ private:
         std::vector<InstructionPosition> bindings;
         std::unordered_map<std::uint64_t, PhiEdgeProgram> phi_edges;
         std::uint32_t resume_labels{};
-        bool partitioned{};
         std::array<std::optional<FrameExit>, 2> shared_epilogues;
 
         const BlockPlan& block(machine::BlockId id) const { return blocks[id.value]; }
@@ -24292,33 +24305,12 @@ private:
         return effects;
     }
 
-    // A split function's parts reach each other by `j`, which names the
-    // 256 MB region of its delay slot: a `b` into the other part becomes
-    // one, and planning never puts a conditional branch's target there.
-    std::string_view part_transfer(std::string_view opcode,
-                                   std::string_view operands) {
-        if (label_parts_.empty() || (opcode != "b" && !conditional_branch(opcode))) {
-            return opcode;
-        }
-        const auto comma = operands.rfind(',');
-        const auto label = comma == std::string_view::npos ? operands
-                                                           : operands.substr(comma + 1);
-        const auto found = label_parts_.find(std::string(label));
-        if (found == label_parts_.end() || found->second == emitting_cold_) return opcode;
-        if (opcode == "b") return "j";
-        diagnostics_.error(function_location_,
-                           "internal error: MIPS conditional branch into the other part "
-                           "of a split function");
-        return opcode;
-    }
-
     void instruction(std::string_view opcode,
                      std::string_view operands = {},
                      bool defer_load_delay = false,
                      std::optional<std::uint32_t> encoding = {},
                      const InstructionEntry* form = nullptr,
                      std::span<const std::uint64_t> immediates = {}) {
-        opcode = part_transfer(opcode, operands);
         if (split_doubleword_coprocessor_access(opcode, operands)) return;
         if (unavailable_.contains(opcode)) diagnose_unavailable(opcode);
 
@@ -24806,13 +24798,6 @@ private:
         return local_frame_base_;
     }
 
-    // Register saves and incoming arguments keep a fixed distance from the
-    // caller's stack pointer, which only $sp preserves in a realigned frame,
-    // or its anchor when the frame also allocates on the stack.
-    std::string_view fixed_base() const {
-        return !realignment_ ? frame_base() : fixed_frame_base_;
-    }
-
     std::string label_prefix(const machine::Function& function) const {
         return ".Lcross.mips." + hir::label_stem(hir_.function(function.source));
     }
@@ -25055,7 +25040,7 @@ private:
                              const SuccessorDelayEntry& entry) const {
         return entry.forward
             ? block_label(function, *entry.forward)
-            : numbered_label(function, resume_label_base_ + entry.resume_id);
+            : numbered_label(function, entry.resume_id);
     }
 
     const machine::StackSlot* spill_slot(
@@ -25286,12 +25271,15 @@ private:
         program.stack_size = frame_size_;
         program.entry_alignment = function.frame.stack_alignment;
         program.body_alignment = realignment_ ? realignment_ : program.entry_alignment;
-        program.target_stack_effects = pinned;
+        program.target_stack_effects = dynamic_stack_ || realignment_ != 0;
         const auto base = function.frame.has_frame_pointer ? fp : sp;
         const auto fixed = !realignment_ ? base : anchor_.empty() ? sp
             : Register::physical_register(*function.frame.cfa_anchor_register, address_mode);
+        const auto return_address = saves_ra_
+            ? FrameAddressOperand{fixed, static_cast<std::int32_t>(saved_ra_offset_)}
+            : FrameAddressOperand{ra, 0};
         program.addresses = FrameAddresses{
-            {base, 0}, {sp, static_cast<std::int32_t>(saved_ra_offset_)},
+            {base, 0}, return_address,
             0, frame_size_, dynamic_stack_, fixed};
         const auto add_slot = [&](Register reg, std::uint32_t offset, std::string name) {
             StackSlot slot;
@@ -25517,8 +25505,7 @@ private:
         }
     }
 
-    void emit_control_word(const machine::Instruction& word, std::string_view mnemonic,
-                           std::span<const std::string> labels = {}) {
+    void emit_control_word(const machine::Instruction& word, std::string_view mnemonic) {
         std::string operands;
         for (const auto& operand : word.operands) {
             if (!operands.empty()) operands += ',';
@@ -25545,8 +25532,6 @@ private:
                     operands += "(" + reg_name(gpr_name({word.uses.back().id})) + ")";
                     gp_used_ = true;
                 }
-            } else if (const auto* target = std::get_if<machine::BlockOperand>(&operand)) {
-                operands += labels[target->target.value];
             }
         }
         if ((word.opcode == Opcode::LateSeb || word.opcode == Opcode::LateSeh) &&
@@ -25560,24 +25545,6 @@ private:
             if (absolute) output_ << ".option pic2\n";
         }
         emit_frame_unwind(word);
-    }
-
-    void emit_control_program(const machine::Function& function,
-                              std::span<const machine::Instruction> code) {
-        std::vector<std::string> labels;
-        for (const auto& word : code)
-            if (word.opcode == Opcode::LateLabel) labels.push_back(local_label(function));
-        for (const auto& word : code) {
-            if (word.opcode == Opcode::LateLabel) {
-                code_label(labels[std::get<machine::BlockOperand>(word.operands.front()).target.value]);
-            } else {
-                emit_control_word(word, control_mnemonic(decode_opcode(word.opcode)), labels);
-                if (word.delay_slot) {
-                    emit_control_word(*word.delay_slot,
-                                      control_mnemonic(decode_opcode(word.delay_slot->opcode)));
-                }
-            }
-        }
     }
 
     // Prints a frame-program instruction and, unless it fills the delay slot
@@ -25643,11 +25610,13 @@ private:
     // A frame that skips the saves of a function that never returns loses
     // the incoming values of the preserved registers it overwrites, and so
     // does a planned function, which saves only the frame pointer.
-    void describe_unsaved_registers(const machine::Function& function) {
+    void select_entry_unwind(machine::Function& function) {
+        if (!explicit_unwind() && !(options_.debug_info && options_.debug_info->frames)) return;
         const bool planned = hir_.function(function.source).dynamic_registers.has_value();
         if ((!function.frame.elide_incoming_saves && !planned) || !active_signature_) return;
         const auto& clobbers = active_signature_->abi->call_clobbers;
         std::vector<std::uint32_t> overwritten;
+        auto& program = *function.frame.program;
         const auto add = [&](std::uint32_t id) {
             const auto name = id < fpr_physical_base ? gpr_name({id}) : fpr_name({id});
             if (!name.empty() && id != 0 && id != 29 && id != 31 &&
@@ -25656,6 +25625,12 @@ private:
                           function.callee_saved_registers.end(),
                           machine::PhysicalRegisterId{id}) ==
                     function.callee_saved_registers.end() &&
+                std::ranges::none_of(program.prologue, [&](const auto& word) {
+                    const auto& effect = word.frame_effect;
+                    return effect && effect->operation == machine::FrameOperation::Save &&
+                        std::ranges::any_of(effect->transfers,
+                            [&](const auto& transfer) { return transfer.reg.id == id; });
+                }) &&
                 std::find(overwritten.begin(), overwritten.end(), id) == overwritten.end())
                 overwritten.push_back(id);
         };
@@ -25672,7 +25647,9 @@ private:
         });
         if (function.frame.has_frame_pointer) add(30);
         std::sort(overwritten.begin(), overwritten.end());
-        for (const auto reg : overwritten) frame_cfi().undefined(output_, reg);
+        for (const auto reg : overwritten) {
+            program.entry_unwind.push_back({machine::FrameUnwindKind::Undefined, reg});
+        }
     }
 
     void print_frame_operation(const machine::Instruction& value) {
@@ -25930,12 +25907,12 @@ private:
 
     // The branch forms are already bundled in the block's transfer plan.
     void condition_value(const machine::Function& function, const ConditionMaterialization& plan) {
-        const auto done = local_label(function);
         if (plan.before) emit_target(function, *plan.before);
-        floating_branch(plan.branch->opcode == Opcode::BranchFloatTrue, done, plan.likely);
+        const auto& target = std::get<machine::SymbolOperand>(plan.branch->operands.front());
+        floating_branch(plan.branch->opcode == Opcode::BranchFloatTrue, target.name, plan.likely);
         emit_target(function, *plan.branch->delay_slot);
         if (plan.after) emit_target(function, *plan.after);
-        code_label(done);
+        emit_local_word(function, plan.label);
     }
 
     // +0.0 in the f64 register pair of `fpr`, without 64-bit GPRs.
@@ -26606,7 +26583,7 @@ private:
                 }
 
                 auto epilogue = block_epilogue(block);
-                if (function.frame.program && function.frame.program->target_stack_effects)
+                if (pinned_frame(function))
                     epilogue = std::span{std::as_const(function.frame.program->epilogue)};
                 std::shared_ptr<const machine::Instruction> release;
                 if (tail && function.frame.local_size != 0 && framed[block.id.value]) {
@@ -26705,16 +26682,15 @@ private:
         }
     }
 
-    void emit_selected_call(const machine::Function& function,
-                            const machine::Instruction& call) {
-        if (!call.local_program) return;
+    void emit_selected_call(const machine::Function& function, const machine::Instruction& call,
+                            std::span<const machine::Instruction> code) {
         if (!call.tail_transfer && locations_) {
             show_locations(function, locations_->during_call({emitting_block_}, emitting_index_),
                            {emitting_block_}, emitting_index_);
         }
         const auto remembered = cfi_state_;
         bool remembers = false;
-        for (const auto& word : *call.local_program) {
+        for (const auto& word : code) {
             const auto opcode = decode_opcode(word.opcode);
             const bool transfer = selected_call_transfer(opcode);
             if (call.tail_transfer && !remembers && (word.frame_effect || transfer)) {
@@ -26725,17 +26701,13 @@ private:
             emit_target(function, word);
             if (!transfer) continue;
 
-            if (!call.tail_transfer && cfi_ && function.frame.elide_incoming_saves && !return_address_lost_) {
-                frame_cfi().undefined(output_, 31);
-                return_address_lost_ = true;
-            }
-            if (word.delay_slot) {
-                if (word.delay_slot->frame_effect) emit_frame_instruction(*word.delay_slot, false);
-                else emit_target(function, *word.delay_slot);
-            } else if (call.delay_slot) {
-                emit_delay_slot(function, *call.delay_slot, &call);
+            const auto& slot = *word.delay_slot;
+            if (slot.frame_effect) {
+                emit_frame_instruction(slot, false);
+            } else if (word.delay_slot == call.delay_slot) {
+                emit_delay_slot(function, slot, &call);
             } else {
-                instruction("nop");
+                emit_target(function, slot);
             }
         }
         if (remembers && cfi_) {
@@ -27367,7 +27339,7 @@ private:
     bool short_epilogue(const machine::Function& function) const {
         if (!options_.reorder_blocks ||
             options_.optimize_for != OptimizationGoal::Speed ||
-            !function.frame.program || function.frame.program->target_stack_effects) return false;
+            !function.frame.program || pinned_frame(function)) return false;
         const auto& code = function.frame.program->epilogue;
         unsigned words = 2;
         for (const auto& value : code) {
@@ -29575,9 +29547,13 @@ private:
     void emit_target(const machine::Function& function,
                      const machine::Instruction& value,
                      const ConditionMaterialization* materialization = nullptr);
-    void emit_local_program(const machine::Function& function, const LocalProgram& program);
+    void emit_local_word(const machine::Function& function, const machine::Instruction& word);
     void emit_condition_transfer(const machine::Function& function, const machine::Instruction& word,
                                  const std::string& destination, bool likely);
+    machine::Instruction select_layout_jump(
+        const machine::Function& function, machine::BlockId from, machine::BlockId to,
+        const SuccessorDelayEntry* resume = nullptr) const;
+    void select_local_labels(const machine::Function& function, FunctionPlan& layout);
     void emit_edge_jump(const machine::Function& function, const EdgeJump& jump);
     struct ExitSlot {
         const machine::Instruction* occupant{};
@@ -29623,14 +29599,8 @@ private:
     bool cfi_{};
     native::CfiState cfi_state_;
     native::CfiState cfi_body_;
-    // Whether .cfi_undefined has described the loss of the incoming $ra.
-    bool return_address_lost_{};
-    // The .cfi directives of a late frame's prologue, which also start the
-    // FDE of a cold part.
+    // Complex and explicitly unwindable entry/exit sequences stay pinned.
     bool pinned_frame_{};
-    // In a split function, the labels a branch may name, whether each is
-    // in the cold part, and whether that part is being emitted.
-    std::unordered_map<std::string, bool> label_parts_;
     bool emitting_cold_{};
     bool numeric_gprs_{};
     bool wide_addresses_{};
@@ -29678,12 +29648,11 @@ private:
     std::vector<std::vector<machine::FrameEffect>> component_entry_saves_;
     SourceLocation function_location_;
     bool frame_pointer_active_{};
-    std::string_view local_frame_base_, fixed_frame_base_;
+    std::string_view local_frame_base_;
     bool saves_fp_{};
     bool saves_ra_{};
     bool has_call_{};
     std::uint32_t next_label_{};
-    std::uint32_t resume_label_base_{};
     // The layout of the call whose delay slot candidates are scanned.
     const SignatureLayout* call_slot_layout_ = nullptr;
     // Registry forms in this function and whether any form accesses
@@ -30373,6 +30342,13 @@ AssemblyEmitter::PhiEdgeProgram AssemblyEmitter::select_phi_edge_program(
             slot = found->instructions[forwarded->instruction];
             program.forwarded = true;
         }
+        auto selected = transfer->kind == machine::InstructionKind::Return
+            ? control_word(Opcode::LateJr, {}, {control_register("ra")})
+            : select_layout_jump(function, predecessor,
+                                 std::get<machine::BlockOperand>(transfer->operands.front()).target);
+        selected.location = transfer->location;
+        selected.inline_site = transfer->inline_site;
+        *transfer = std::move(selected);
         transfer->delay_slot = std::make_shared<const machine::Instruction>(std::move(slot));
         program.transfer = std::move(transfer);
     }
@@ -30387,12 +30363,7 @@ bool AssemblyEmitter::emit_phi_edge_copies(
     const auto& program = found->second;
     if (!program.transfer || !emit_transfer) return false;
     const auto& transfer = *program.transfer;
-    if (transfer.kind == machine::InstructionKind::Return) {
-        instruction("jr", reg_name(gpr_name({transfer.uses.front().id})));
-    } else {
-        const auto target = std::get<machine::BlockOperand>(transfer.operands.front()).target;
-        instruction("b", block_label(function, target));
-    }
+    emit_target(function, transfer);
     if (program.forwarded) emit_delay_slot(function, *transfer.delay_slot);
     else emit_target(function, *transfer.delay_slot);
     return true;
@@ -30403,10 +30374,6 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
                                   const ConditionMaterialization* materialization) {
     if (value.frame_effect) {
         emit_frame_instruction(value);
-        return;
-    }
-    if (value.local_program) {
-        emit_control_program(function, *value.local_program);
         return;
     }
     const auto control = control_mnemonic(decode_opcode(value.opcode));
@@ -30711,22 +30678,6 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
             const auto bytes = std::max(1U, (value.patch->field_bits + 7U) / 8U);
             const auto end = ".Lcross.patch.value." +
                              std::to_string(value.patch->identity) + ".end";
-            if (emitted_patch_cells_.insert(value.patch->identity).second) {
-                const auto after = local_label(function);
-                instruction("b", after);
-                instruction("nop");
-                output_ << ".p2align " << std::countr_zero(std::bit_ceil(bytes))
-                        << '\n';
-                if (bytes == 1) output_ << "\t.byte " << immediate.value << '\n';
-                else if (bytes == 2) output_ << "\t.short " << immediate.value << '\n';
-                else if (bytes == 4) output_ << "\t.word " << immediate.value << '\n';
-                else output_ << "\t.dword " << immediate.value << '\n';
-                // Keep end at the exact cell boundary, but branch only to an
-                // instruction-aligned continuation after subword cells.
-                code_label(end);
-                output_ << ".p2align 2\n";
-                code_label(after);
-            }
             const auto field = end + "-" + std::to_string(bytes);
             if (value.defs.size() == 2) {
                 materialize_symbol_address("at", field);
@@ -31279,35 +31230,51 @@ void AssemblyEmitter::emit_condition_transfer(const machine::Function& function,
     }
 }
 
-void AssemblyEmitter::emit_local_program(const machine::Function& function, const LocalProgram& diamond) {
-    std::vector<std::string> labels(diamond.code.size());
-    for (std::size_t i = 1; i < labels.size(); ++i) labels[i] = local_label(function);
-    for (std::size_t i = 0; i < diamond.code.size(); ++i) {
-        if (i) code_label(labels[i]);
-        for (const auto& word : diamond.code[i]) {
-            if (word.kind == machine::InstructionKind::Target) {
-                emit_target(function, word);
-                continue;
-            }
-            if (word.kind == machine::InstructionKind::Copy) {
-                emit_copy(function, word);
-                continue;
-            }
-            const auto& label = labels[std::get<machine::BlockOperand>(word.operands.front()).target.value];
-            if (word.kind == machine::InstructionKind::Branch) instruction("b", label);
-            else emit_condition_transfer(function, word, label, false);
-            emit_target(function, *word.delay_slot);
-        }
+void AssemblyEmitter::emit_local_word(const machine::Function& function,
+                                       const machine::Instruction& word) {
+    using enum Opcode;
+    const auto opcode = decode_opcode(word.opcode);
+    if (opcode == LateLabel) {
+        code_label(std::get<machine::SymbolOperand>(word.operands.front()).name);
+        return;
     }
+    if (opcode == LateAlign) {
+        output_ << ".p2align " << std::get<machine::ImmediateOperand>(word.operands.front()).value << '\n';
+        return;
+    }
+    if (opcode >= LateData8 && opcode <= LateData64) {
+        static constexpr std::array<std::string_view, 4> directives{".byte", ".short", ".word", ".dword"};
+        output_ << '\t' << directives[static_cast<unsigned>(opcode) - static_cast<unsigned>(LateData8)]
+                << ' ' << std::get<machine::ImmediateOperand>(word.operands.front()).value << '\n';
+        return;
+    }
+    if (word.kind == machine::InstructionKind::ConditionalBranch) {
+        const auto& target = std::get<machine::SymbolOperand>(word.operands.front());
+        emit_condition_transfer(function, word, target.name, false);
+    } else if (word.kind == machine::InstructionKind::Copy) {
+        emit_copy(function, word);
+    } else {
+        emit_target(function, word);
+    }
+    if (word.delay_slot) emit_target(function, *word.delay_slot);
+}
+
+machine::Instruction AssemblyEmitter::select_layout_jump(
+    const machine::Function& function, machine::BlockId from, machine::BlockId to,
+    const SuccessorDelayEntry* resume) const {
+    const auto destination = resume ? resume->forward.value_or(resume->successor) : to;
+    const auto cross_part = function.blocks[from.value].cold != function.blocks[destination.value].cold;
+    machine::SymbolOperand label;
+    label.name = resume ? resume_label(function, *resume) : block_label(function, to);
+    if (cross_part) label = relocated(std::move(label), ControlRelocation::Jump26);
+    return control_word(cross_part ? Opcode::LateJ : Opcode::LateB, {}, {}, std::move(label));
 }
 
 void AssemblyEmitter::emit_edge_jump(
     const machine::Function& function, const EdgeJump& jump) {
-    const auto target = std::get<machine::BlockOperand>(jump.transfer.operands.front()).target;
-    instruction("b", jump.resume ? resume_label(function, *jump.resume)
-                                 : block_label(function, target));
+    emit_target(function, jump.transfer);
     const auto& slot = *jump.transfer.delay_slot;
-    if (jump.resume) {
+    if (jump.successor_slot) {
         const auto location = std::exchange(pending_location_, slot.location);
         const auto site = std::exchange(pending_site_, slot.inline_site);
         emit_successor_delay_instruction(function, slot);
@@ -31354,7 +31321,7 @@ void AssemblyEmitter::emit_terminator(
             break;
         case ReturnRoute::Direct:
         case ReturnRoute::SharedJump:
-            emit_target(function, *planned_block.return_word);
+            emit_target(function, *planned_block.exit_word);
             emit_delay();
             break;
         case ReturnRoute::SharedFallthrough:
@@ -31367,27 +31334,26 @@ void AssemblyEmitter::emit_terminator(
             std::get<machine::BlockOperand>(value.operands.front()).target;
         if (planned_block.returns_on_edge) {
             const auto* copy = planned_block.edge_result;
-            if (copy || edge_has_phi_copies(function, predecessor, successor)) {
+            if (copy || planned_block.return_edge_copies) {
                 if (delay) emit_delay_slot(function, *delay);
             }
             if (copy) {
                 emit_phi_edge_copies(function, layout, predecessor, successor);
-                emit_target(function, *planned_block.return_word);
+                emit_target(function, *planned_block.exit_word);
                 emit_copy(function, *copy);
-            } else if (edge_has_phi_copies(function, predecessor,
-                                           successor)) {
+            } else if (planned_block.return_edge_copies) {
                 emit_phi_edge_copies(function, layout, predecessor, successor, true);
             } else {
-                emit_target(function, *planned_block.return_word);
+                emit_target(function, *planned_block.exit_word);
                 if (delay) emit_delay_slot(function, *delay);
                 else instruction("nop");
             }
             return;
         }
         if (emit_phi_edge_copies(function, layout, predecessor, successor, true)) return;
-        if (layout_successor(function, predecessor) != successor) {
+        if (planned_block.edge_jump) {
             if (delay) {
-                instruction("b", block_label(function, successor));
+                emit_target(function, planned_block.edge_jump->ordinary);
                 emit_delay_slot(function, *delay);
             } else {
                 emit_edge_jump(function, *planned_block.edge_jump);
@@ -31398,57 +31364,30 @@ void AssemblyEmitter::emit_terminator(
         return;
     }
     if (value.kind == machine::InstructionKind::ConditionalBranch) {
-        const auto yes = std::get<machine::BlockOperand>(value.operands[1]).target;
-        const auto no = std::get<machine::BlockOperand>(value.operands[2]).target;
         const auto* phi = planned_block.branch_slot == BranchSlot::Phi
             ? value.delay_slot.get() : (planned_block.inspect_likely_phi || !delay)
             ? planned_block.phi_slot.get() : nullptr;
         const auto& selected = phi ? *planned_block.phi_branch : *planned_block.primary;
-        const auto& word = selected.word;
-        auto target = std::get<machine::BlockOperand>(word.operands.front()).target;
-        const auto other = target == yes ? no : yes;
-        const auto* taken = planned_block.branch_slot == BranchSlot::Successor && !phi
-            ? layout.edge(predecessor, target) : nullptr;
-        std::string destination;
-        if (taken) destination = resume_label(function, *taken);
-        else if (selected.copy_stub) destination = local_label(function);
-        else {
-            for (std::size_t step = 0; step < function.blocks.size(); ++step) {
-                const auto next = falls_into_successor(function, layout, target);
-                if (!next) break;
-                target = *next;
-            }
-            destination = block_label(function, target);
-        }
+        const auto& destination = std::get<machine::SymbolOperand>(selected.word.operands.front()).name;
         if (!resume_after_compare.empty()) place_label(std::string(resume_after_compare));
-        emit_condition_transfer(function, word, destination, selected.likely);
+        emit_condition_transfer(function, selected.word, destination, selected.likely);
         if (phi) {
             emit_delay_slot(function, *phi);
             return;
         }
-        if (taken) emit_successor_delay_instruction(function, *value.delay_slot);
+        if (selected.successor_slot) emit_successor_delay_instruction(function, *value.delay_slot);
         else emit_delay();
         if (planned_block.edge_jump) emit_edge_jump(function, *planned_block.edge_jump);
-        else if (edge_has_phi_copies(function, predecessor, other))
-            emit_phi_edge_copies(function, layout, predecessor, other, true);
+        else if (selected.after_slot)
+            emit_phi_edge_copies(function, layout, predecessor, *selected.after_slot, true);
         if (selected.copy_stub) {
             code_label(destination);
-            emit_phi_edge_copies(function, layout, predecessor, yes, true);
+            emit_phi_edge_copies(function, layout, predecessor, *selected.copy_stub, true);
         }
         return;
     }
     if (value.kind == machine::InstructionKind::IndirectBranch) {
-        for (std::size_t index = 1; index < value.operands.size(); ++index) {
-            const auto* successor =
-                std::get_if<machine::BlockOperand>(&value.operands[index]);
-            if (!successor) continue;
-            if (edge_has_phi_copies(function, predecessor, successor->target)) {
-                diagnostics_.error(value.location, "computed MIPS branch has an unselected PHI edge");
-                return;
-            }
-        }
-        const auto target = gpr_operand(function, value.uses.front());
-        instruction("jr", reg_name(target));
+        emit_target(function, *planned_block.exit_word);
         emit_delay();
         return;
     }
@@ -31463,13 +31402,12 @@ void AssemblyEmitter::emit_terminator(
 bool AssemblyEmitter::prepare_function(machine::Function& function) {
     const auto& entity = hir_.function(function.source);
     frame_active_ = true;
-    label_parts_.clear();
     emitting_cold_ = false;
     dynamic_stack_ = has_dynamic_stack(function);
     active_signature_ = classify_entity(entity, function.location, {}, true);
     if (!active_signature_) return false;
     anchor_ = {};
-    pinned_frame_ = function.frame.program && function.frame.program->target_stack_effects;
+    pinned_frame_ = pinned_frame(function);
     emitted_instructions_ = 0;
     index_layout(function);
     index_spill_homes(function);
@@ -31563,11 +31501,9 @@ bool AssemblyEmitter::prepare_function(machine::Function& function) {
     function_location_ = function.location;
     frame_pointer_active_ = function.frame.has_frame_pointer;
     local_frame_base_ = "sp";
-    fixed_frame_base_ = "sp";
     if (function.frame.program) {
         const auto& addresses = *function.frame.program->addresses;
         local_frame_base_ = gpr_name({addresses.local.base.id});
-        fixed_frame_base_ = gpr_name({addresses.fixed_save_base->id});
     }
     return true;
 }
@@ -31640,7 +31576,6 @@ AssemblyEmitter::FunctionPlan AssemblyEmitter::plan_function(
             slots.fallthrough.contains(block.id.value);
         planned.phi_forward = forwarded_operation(function, slots, block.id);
     }
-    layout.partitioned = std::ranges::any_of(function.blocks, &machine::Block::cold);
     for (const auto id : function.layout) {
         const auto* block = find_block(function, id);
         if (block && block->reachable && !slots.returned.contains(id.value) &&
@@ -31936,11 +31871,9 @@ AssemblyEmitter::FrameExit AssemblyEmitter::select_frame_exit(
     std::span<const machine::Instruction> epilogue, const machine::Instruction& value) const {
     FrameExit result;
     auto& transfer = result.transfer;
-    transfer.kind = machine::InstructionKind::Return;
+    transfer = control_word(Opcode::LateJr, {}, {control_register("ra")});
     transfer.location = value.location;
     transfer.inline_site = value.inline_site;
-    transfer.uses = {machine::Register::physical_register(
-        {31}, hir_.address_bits > 32 ? machine::i64 : machine::i32)};
     result.restores = epilogue;
     if (value.delay_slot && value.delay_slot->frame_effect) {
         transfer.delay_slot = value.delay_slot;
@@ -31957,7 +31890,7 @@ AssemblyEmitter::FrameExit AssemblyEmitter::select_frame_exit(
 
 void AssemblyEmitter::emit_frame_exit(const machine::Function& function, const FrameExit& epilogue) {
     for (const auto& restore : epilogue.restores) emit_frame_instruction(restore);
-    instruction("jr", reg_name(gpr_name({epilogue.transfer.uses.front().id})));
+    emit_target(function, epilogue.transfer);
     const auto& slot = *epilogue.transfer.delay_slot;
     if (slot.frame_effect) emit_frame_instruction(slot, false);
     else emit_target(function, slot);
@@ -31974,6 +31907,11 @@ void AssemblyEmitter::select_transfer_templates(const machine::Function& functio
         auto& plan = layout.blocks[id.value];
         const auto& exit = block.instructions.back();
         const auto next = layout_successor(function, id);
+        const auto fallthrough = [&](std::string label) {
+            machine::SymbolOperand target;
+            target.name = std::move(label);
+            plan.fallthrough = control_word(Opcode::LateFallthrough, {}, {}, std::move(target));
+        };
         const auto select_phi = [&](machine::BlockId target,
                                     std::optional<machine::BlockId> destination, bool returns = false) {
             std::optional<machine::Instruction> transfer;
@@ -31998,8 +31936,11 @@ void AssemblyEmitter::select_transfer_templates(const machine::Function& functio
             const auto* returned = inlined_return(function, id, target, filled);
             if (returned) {
                 plan.returns_on_edge = true;
+                plan.return_edge_copies = copies;
                 plan.edge_result = result_copy(function.blocks[target.value]);
-                plan.return_word = control_word(Opcode::LateJr, {}, {control_register("ra")});
+                plan.exit_word = control_word(Opcode::LateJr, {}, {control_register("ra")});
+            } else if (!copies && next == target) {
+                fallthrough(block_label(function, target));
             }
             if (copies) {
                 select_phi(target, !returned && next != target && !slot
@@ -32011,24 +31952,48 @@ void AssemblyEmitter::select_transfer_templates(const machine::Function& functio
             const bool yes_copies = edge_has_phi_copies(function, id, yes);
             const bool no_copies = edge_has_phi_copies(function, id, no);
             const auto& branch = plan.condition_branch ? *plan.condition_branch : exit;
-            const auto select = [&](bool truth, bool likely, bool stub) {
+            const auto select = [&](bool truth, bool likely,
+                                    const SuccessorDelayEntry* resume, bool stub) {
                 ConditionalTransfer selected;
                 auto& word = selected.word;
                 word.kind = Kind::ConditionalBranch;
                 const auto test = decode_opcode(branch.condition_predicate);
                 word.condition_predicate = truth ? test : invert_branch(test);
                 word.uses = branch.uses;
-                word.operands.emplace_back(machine::BlockOperand{truth ? yes : no});
                 selected.likely = likely;
-                selected.copy_stub = stub;
+                selected.successor_slot = resume != nullptr;
+                const auto other = truth ? no : yes;
+                if (other == yes ? yes_copies : no_copies) selected.after_slot = other;
+                auto target = truth ? yes : no;
+                machine::SymbolOperand label;
+                if (resume) {
+                    target = resume->forward.value_or(resume->successor);
+                    label.name = resume_label(function, *resume);
+                } else if (stub) {
+                    selected.copy_stub = yes;
+                } else {
+                    for (std::size_t step = 0; step < function.blocks.size(); ++step) {
+                        const auto following = falls_into_successor(function, layout, target);
+                        if (!following) break;
+                        target = *following;
+                    }
+                    label.name = block_label(function, target);
+                }
+                if (!selected.copy_stub && block.cold != function.blocks[target.value].cold) {
+                    diagnostics_.error(exit.location,
+                        "internal error: MIPS conditional branch into the other part of a split function");
+                }
+                word.operands.emplace_back(std::move(label));
                 return selected;
             };
             const bool truth = yes_copies == no_copies ? yes_copies || next != yes : !yes_copies;
-            const auto* taken = layout.edge(id, truth ? yes : no);
-            const bool filled = plan.branch_slot == BranchSlot::Successor && taken;
-            plan.primary = select(truth, filled && !taken->speculative, yes_copies && no_copies);
-            if (plan.phi_slot) plan.phi_branch = select(next == no, plan.inspect_likely_phi, false);
+            const auto* taken = plan.branch_slot == BranchSlot::Successor
+                ? layout.edge(id, truth ? yes : no) : nullptr;
+            plan.primary = select(truth, taken && !taken->speculative, taken, yes_copies && no_copies);
+            if (plan.phi_slot) plan.phi_branch = select(next == no, plan.inspect_likely_phi, nullptr, false);
             if (next != yes && next != no && !yes_copies && !no_copies) jump = no;
+            if (next && (*next == yes || *next == no) && !yes_copies && !no_copies)
+                fallthrough(block_label(function, *next));
             if (yes_copies) {
                 const bool falls_through = (!no_copies && next == yes) ||
                     falls_through_to(function, layout, id, yes);
@@ -32046,6 +32011,15 @@ void AssemblyEmitter::select_transfer_templates(const machine::Function& functio
                 select_phi(no, yes_copies || (next != no && !falls_through_to(function, layout, id, no))
                     ? std::optional{destination} : std::nullopt);
             }
+        } else if (exit.kind == Kind::IndirectBranch) {
+            for (std::size_t n = 1; n < exit.operands.size(); ++n) {
+                const auto* target = std::get_if<machine::BlockOperand>(&exit.operands[n]);
+                if (target && edge_has_phi_copies(function, id, target->target)) {
+                    diagnostics_.error(exit.location, "computed MIPS branch has an unselected PHI edge");
+                }
+            }
+            const auto target = control_register(gpr_operand(function, exit.uses.front()));
+            plan.exit_word = control_word(Opcode::LateJr, {}, {target});
         } else if (exit.kind == Kind::Return) {
             const bool tail = std::ranges::any_of(block.instructions, &machine::Instruction::tail_transfer);
             if (!tail) {
@@ -32059,16 +32033,18 @@ void AssemblyEmitter::select_transfer_templates(const machine::Function& functio
                 if (inline_frame) {
                     plan.return_route = ReturnRoute::InlineFrame;
                 } else if (direct_return()) {
-                    plan.return_word = control_word(Opcode::LateJr, {}, {control_register("ra")});
+                    plan.exit_word = control_word(Opcode::LateJr, {}, {control_register("ra")});
                 } else {
                     layout.shared_epilogues[block.cold] = *plan.epilogue;
+                    auto label = label_prefix(function) + ".return" + (block.cold ? ".cold" : "");
                     if (last_in_layout(function, id)) {
                         plan.return_route = ReturnRoute::SharedFallthrough;
+                        fallthrough(std::move(label));
                     } else {
                         plan.return_route = ReturnRoute::SharedJump;
                         machine::SymbolOperand target;
-                        target.name = label_prefix(function) + ".return" + (block.cold ? ".cold" : "");
-                        plan.return_word = control_word(Opcode::LateB, {}, {},
+                        target.name = std::move(label);
+                        plan.exit_word = control_word(Opcode::LateB, {}, {},
                                                         std::move(target));
                     }
                 }
@@ -32076,14 +32052,15 @@ void AssemblyEmitter::select_transfer_templates(const machine::Function& functio
         }
         if (jump) {
             EdgeJump edge;
-            edge.transfer.kind = Kind::Branch;
+            const auto* resume = layout.edge(id, *jump);
+            edge.ordinary = select_layout_jump(function, id, *jump);
+            edge.transfer = resume ? select_layout_jump(function, id, *jump, resume) : edge.ordinary;
             edge.transfer.location = exit.location;
             edge.transfer.inline_site = exit.inline_site;
-            edge.transfer.operands.push_back(machine::BlockOperand{*jump});
             machine::Instruction slot;
             slot.opcode = Opcode::Nop;
-            if (const auto* resume = layout.edge(id, *jump)) {
-                edge.resume = *resume;
+            if (resume) {
+                edge.successor_slot = true;
                 const auto& donor = function.blocks[resume->successor.value]
                                         .instructions[resume->instruction];
                 if (!resume->fused_compare) {
@@ -32221,6 +32198,107 @@ void AssemblyEmitter::select_transfer_templates(const machine::Function& functio
     frame_active_ = active;
 }
 
+void AssemblyEmitter::select_local_labels(const machine::Function& function, FunctionPlan& layout) {
+    using namespace machine;
+    using enum Opcode;
+    const auto symbol = [](std::string name) {
+        SymbolOperand operand;
+        operand.name = std::move(name);
+        return operand;
+    };
+    const auto label = [&](const SymbolOperand& name) {
+        return control_word(LateLabel, {}, {}, name);
+    };
+    std::array<bool, 2> return_address_lost{};
+    for (const auto id : layout.emitted_blocks) {
+        auto& plan = layout.blocks[id.value];
+        if (plan.resume) plan.resume_name = resume_label(function, *plan.resume);
+        const auto& code = function.blocks[id.value].instructions;
+        for (std::size_t i = 0; i < code.size(); ++i) {
+            const auto& value = code[i];
+            if (is_frame_entry(value) || in_frame_region(value, FrameRegion::Epilogue) ||
+                plan.moved.contains(i) ||
+                (plan.resume && plan.resume->instruction == i && plan.resume->elide_original &&
+                 !plan.resume->fused_compare && !plan.resume->forward)) continue;
+            if (value.local_program && value.kind == InstructionKind::Call) {
+                auto& call = plan.calls.emplace(i, *value.local_program).first->second;
+                for (auto& word : call) {
+                    if (!selected_call_transfer(decode_opcode(word.opcode))) continue;
+                    // Only the scheduler's donor or a pinned SP release can
+                    // occupy the transfer slot. Target loads stay before it.
+                    if (!word.delay_slot) {
+                        word.delay_slot = value.delay_slot ? value.delay_slot :
+                            std::make_shared<const machine::Instruction>(control_word(LateNop));
+                    }
+                    const auto cold = function.blocks[id.value].cold;
+                    if (function.frame.elide_incoming_saves && !value.tail_transfer &&
+                        !std::exchange(return_address_lost[cold], true)) {
+                        word.frame_unwind.push_back({FrameUnwindKind::Undefined, 31});
+                    }
+                }
+            } else if (value.local_program && value.kind == InstructionKind::Target) {
+                auto& program = plan.programs[i].selected;
+                std::vector<SymbolOperand> labels;
+                for (const auto& word : *value.local_program) {
+                    if (word.opcode == LateLabel) labels.push_back(symbol(local_label(function)));
+                }
+                for (auto word : *value.local_program) {
+                    if (!word.operands.empty()) {
+                        if (const auto* target = std::get_if<BlockOperand>(&word.operands.back()))
+                            word.operands.back() = labels[target->target.value];
+                    }
+                    program.push_back(std::move(word));
+                }
+            } else if (const auto selected = plan.programs.find(i); selected != plan.programs.end()) {
+                auto& program = selected->second;
+                std::vector<SymbolOperand> labels(program.code.size());
+                for (std::size_t at = 1; at < labels.size(); ++at)
+                    labels[at] = symbol(local_label(function));
+                for (std::size_t at = 0; at < program.code.size(); ++at) {
+                    if (at) program.selected.push_back(label(labels[at]));
+                    for (auto& word : program.code[at]) {
+                        if (word.kind == InstructionKind::Branch || word.kind == InstructionKind::ConditionalBranch) {
+                            const auto target = std::get<BlockOperand>(word.operands.front()).target;
+                            word.operands.front() = labels[target.value];
+                            if (word.kind == InstructionKind::Branch) {
+                                word.kind = InstructionKind::Target;
+                                word.opcode = LateB;
+                            }
+                        }
+                        program.selected.push_back(std::move(word));
+                    }
+                }
+                program.code.clear();
+                i += program.consumed - 1;
+            } else if (value.opcode == Patch && value.patch && value.patch->field_bits <= 64 &&
+                       !value.defs.empty() && !value.operands.empty() &&
+                       emitted_patch_cells_.insert(value.patch->identity).second) {
+                const auto bytes = std::max(1U, (value.patch->field_bits + 7U) / 8U);
+                const auto after = symbol(local_label(function));
+                const auto end = symbol(".Lcross.patch.value." + std::to_string(value.patch->identity) + ".end");
+                auto& program = plan.programs[i].selected;
+                auto branch = control_word(LateB, {}, {}, after);
+                branch.delay_slot = std::make_shared<const machine::Instruction>(control_word(LateNop));
+                program.push_back(std::move(branch));
+                program.push_back(control_word(LateAlign, {}, {}, control_immediate(std::countr_zero(std::bit_ceil(bytes)))));
+                constexpr std::array<Opcode, 4> data{LateData8, LateData16, LateData32, LateData64};
+                const auto field = bytes == 1 ? 0U : bytes == 2 ? 1U : bytes == 4 ? 2U : 3U;
+                program.push_back(control_word(data[field], {}, {}, value.operands.front()));
+                program.push_back(label(end));
+                program.push_back(control_word(LateAlign, {}, {}, control_immediate(2)));
+                program.push_back(label(after));
+            } else if (const auto entry = plan.conditions.find(i); entry != plan.conditions.end()) {
+                auto done = symbol(local_label(function));
+                entry->second.branch->operands.emplace_back(done);
+                entry->second.label = label(done);
+            }
+        }
+        if (plan.primary && plan.primary->copy_stub) {
+            plan.primary->word.operands.front() = symbol(local_label(function));
+        }
+    }
+}
+
 bool AssemblyEmitter::may_end_short_loop(const machine::Function& function) const {
     if (!subtarget_.has_feature(Feature::FixR5900)) return false;
     std::unordered_map<std::uint32_t, std::size_t> position;
@@ -32253,7 +32331,9 @@ bool AssemblyEmitter::lower_function_plan(machine::Function& function, bool meas
         !subtarget_.has_feature(Feature::FixR5900)) {
         schedule_bound_transfers(function, layout);
     }
+    next_label_ = layout.resume_labels;
     select_transfer_templates(function, layout);
+    select_local_labels(function, layout);
     if (!measure) print_final_layout(function, layout);
     lower_function_code(function, layout);
     // Keep the donor stream available to the next short-loop plan.
@@ -32272,27 +32352,53 @@ void AssemblyEmitter::print_final_layout(const machine::Function& function,
         })) return;
 
     auto dump = function;
+    dump.layout = layout.emitted_blocks;
     for (const auto id : layout.emitted_blocks) {
         auto& code = dump.blocks[id.value].instructions;
         if (code.empty()) continue;
         const auto& plan = layout.block(id);
+        const auto record = [&](std::size_t index, std::vector<machine::Instruction> words) {
+            code[index].local_program =
+                std::make_shared<const std::vector<machine::Instruction>>(std::move(words));
+        };
+        for (const auto& [index, program] : plan.programs) record(index, program.selected);
+        for (const auto& [index, call] : plan.calls) record(index, call);
+        for (const auto& [index, condition] : plan.conditions) {
+            std::vector<machine::Instruction> selected{condition.compare};
+            if (condition.before) selected.push_back(*condition.before);
+            selected.push_back(*condition.branch);
+            if (condition.after) selected.push_back(*condition.after);
+            selected.push_back(condition.label);
+            record(index, std::move(selected));
+        }
         std::vector<machine::Instruction> words;
         if (plan.return_route == ReturnRoute::InlineFrame) {
             const auto& exit = *plan.epilogue;
             words.assign(exit.restores.begin(), exit.restores.end());
             words.push_back(exit.transfer);
-        } else if (plan.return_word) {
-            words.push_back(*plan.return_word);
+        } else if (plan.exit_word) {
+            words.push_back(*plan.exit_word);
             if (plan.edge_result) {
                 words.back().delay_slot = std::make_shared<const machine::Instruction>(*plan.edge_result);
             } else {
                 words.back().delay_slot = code.back().delay_slot;
             }
+        } else {
+            if (plan.primary) {
+                words = plan.before_exit;
+                if (plan.resume && plan.resume->fused_compare && !plan.resume->forward) {
+                    machine::SymbolOperand label;
+                    label.name = plan.resume_name;
+                    words.push_back(control_word(Opcode::LateLabel, {}, {}, std::move(label)));
+                }
+                auto primary = plan.primary->word;
+                primary.delay_slot = code.back().delay_slot;
+                words.push_back(std::move(primary));
+            }
+            if (plan.edge_jump) words.push_back(plan.edge_jump->transfer);
         }
-        if (!words.empty()) {
-            code.back().local_program =
-                std::make_shared<const std::vector<machine::Instruction>>(std::move(words));
-        }
+        if (plan.fallthrough) words.push_back(*plan.fallthrough);
+        if (!words.empty()) record(code.size() - 1, std::move(words));
     }
     native::MachinePrinter(options_, machine_names(), hir_, diagnostics_)
         .print(native::MachinePoint::Final, dump);
@@ -32440,7 +32546,6 @@ void AssemblyEmitter::lower_function_code(const machine::Function& function,
             }
         }
     }
-    return_address_lost_ = false;
     if (debug_) debug_->begin_function(function.source);
     pending_location_ = function.location;
     pending_site_.reset();
@@ -32448,7 +32553,10 @@ void AssemblyEmitter::lower_function_code(const machine::Function& function,
     epilogue_site_.reset();
     if (cfi) {
         output_ << ".cfi_startproc\n";
-        describe_unsaved_registers(function);
+        if (function.frame.program) {
+            for (const auto& record : function.frame.program->entry_unwind)
+                frame_cfi().emit(output_, record);
+        }
     }
     if (function.frame.program) {
         for (const auto& word : function.frame.program->before_prologue) emit_target(function, word);
@@ -32468,24 +32576,8 @@ void AssemblyEmitter::lower_function_code(const machine::Function& function,
     }
     if (debug_) debug_->end_prologue();
     epilogue_label_ = label_prefix(function) + ".return";
-    resume_label_base_ = next_label_;
-    next_label_ += layout.resume_labels;
     prepare_variable_locations(function);
 
-    // The labels of a split function by part. Its parts reach each other
-    // by `j` (instruction).
-    if (layout.partitioned) {
-        for (const auto& block : function.blocks) {
-            label_parts_[block_label(function, block.id)] = block.cold;
-        }
-        for (const auto& block : layout.blocks) {
-            if (!block.resume) continue;
-            label_parts_.emplace(resume_label(function, *block.resume),
-                                 find_block(function, block.resume->successor)->cold);
-        }
-        label_parts_[epilogue_label_] = false;
-        label_parts_[epilogue_label_ + ".cold"] = true;
-    }
     // Each part ends with its own copy of the shared epilogue, if its
     // returns reach one.
     const auto emit_shared_epilogue = [&] {
@@ -32530,10 +32622,10 @@ void AssemblyEmitter::lower_function_code(const machine::Function& function,
                 << ":\n" << frame_directive;
         if (cfi) {
             output_ << ".cfi_startproc\n";
-            describe_unsaved_registers(function);
+            for (const auto& record : function.frame.program->entry_unwind)
+                frame_cfi().emit(output_, record);
             cfi_state_ = frame_cfi().entry();
             if (pinned_frame_) frame_cfi().transition(output_, cfi_state_, cfi_body_);
-            return_address_lost_ = false;
         }
         emitting_cold_ = true;
         epilogue_label_ += ".cold";
@@ -32625,22 +32717,24 @@ void AssemblyEmitter::lower_function_code(const machine::Function& function,
                 const bool resumes_here = resume && resume->instruction == index &&
                     !resume->fused_compare && !resume->forward;
                 if (resumes_here && resume->elide_original) {
-                    place_label(resume_label(function, *resume));
+                    place_label(planned.resume_name);
                     continue;
                 }
                 if (const auto selected = planned.programs.find(index); selected != planned.programs.end()) {
-                    emit_local_program(function, selected->second);
-                    index += selected->second.consumed - 1;
-                    continue;
+                    for (const auto& word : selected->second.selected) emit_local_word(function, word);
+                    if (value.opcode != Opcode::Patch) {
+                        index += selected->second.consumed - 1;
+                        continue;
+                    }
                 }
                 const auto condition = planned.conditions.find(index);
                 emit_target(function, value,
                             condition == planned.conditions.end() ? nullptr : &condition->second);
                 if (resumes_here) {
-                    place_label(resume_label(function, *resume));
+                    place_label(planned.resume_name);
                 }
             } else if (value.kind == machine::InstructionKind::Call) {
-                emit_selected_call(function, value);
+                emit_selected_call(function, value, planned.calls.at(index));
                 if (value.tail_transfer) index = after_call(*found, index);
             } else if (value.kind == machine::InstructionKind::Copy) {
                 emit_copy(function, value);
@@ -32661,7 +32755,7 @@ void AssemblyEmitter::lower_function_code(const machine::Function& function,
                 }
                 const auto resume_after_compare =
                     resume && resume->instruction == index && resume->fused_compare
-                        ? resume_label(function, *resume) : std::string{};
+                        ? planned.resume_name : std::string{};
                 const auto slot = plan_exit_slot(function, planned, transfer);
                 emit_terminator(function, layout, transfer, found->id, slot,
                                 resume_after_compare);

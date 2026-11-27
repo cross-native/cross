@@ -543,8 +543,10 @@ public:
                                   "MIPS frame program must use SP in the address mode");
                 valid = false;
             }
-            machine::for_each_instruction(
-                function, [&](const machine::Instruction& instruction) {
+            const auto verify_instruction = [&](const auto& verify, const machine::Instruction& instruction) -> void {
+                    if (instruction.local_program) {
+                        for (const auto& word : *instruction.local_program) verify(verify, word);
+                    }
                     if (instruction.kind == machine::InstructionKind::Target &&
                         !describe_opcode(instruction.opcode)) {
                         diagnostics.error(
@@ -641,7 +643,16 @@ public:
                                           "illegal selected MIPS frame instruction");
                         valid = false;
                     }
-                });
+                };
+            machine::for_each_instruction(function, [&](const auto& instruction) {
+                verify_instruction(verify_instruction, instruction);
+            });
+            if (function.frame.program) {
+                for (const auto* boundary : {&function.frame.program->before_prologue,
+                                             &function.frame.program->after_prologue}) {
+                    for (const auto& instruction : *boundary) verify_instruction(verify_instruction, instruction);
+                }
+            }
         }
         return valid;
     }
