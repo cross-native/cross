@@ -331,3 +331,10 @@ X(Popcount, "x86.popcount")
 X(Bswap, "x86.bswap")
 X(SextLoad, "x86.sext.load")
 X(ZextLoad, "x86.zext.load")
+X(SimdLiteralAnchor, "x86.simd.literal.anchor")
+X(SimdSwapLiteralAnchor, "x86.simd.swap.literal.anchor")
+X(SimdFormBegin, "x86.simd.begin")
+#define SIMD_FORM(name, spelling, mnemonic, layout) X(name, spelling)
+#include "target/x86_64/simd_forms.def"
+#undef SIMD_FORM
+X(SimdFormEnd, "x86.simd.end")

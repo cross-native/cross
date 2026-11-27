@@ -1,0 +1,53 @@
+# Copyright (C) 2026 Cross contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+import argparse
+from pathlib import Path
+import re
+import subprocess
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--cc", required=True)
+parser.add_argument("--host", required=True)
+parser.add_argument("--abi", choices=("sysv_abi", "ms_abi"), required=True)
+parser.add_argument("--isa", choices=("sse2", "avx2", "avx512"), required=True)
+parser.add_argument("--output", type=Path, required=True)
+args = parser.parse_args()
+fixture = Path(__file__).resolve().parent
+args.output.mkdir(parents=True, exist_ok=True)
+
+
+def run(*command):
+    result = subprocess.run(command, capture_output=True, text=True)
+    if result.returncode:
+        raise AssertionError(f"{command}\n{result.stdout}{result.stderr}")
+    return result.stderr
+
+
+arch, required, forms = {
+    "sse2": ("x86-64", set(), ("pcmpgtd", "setb", "cmpps", "addsd")),
+    "avx2": ("x86-64-v3", {"avx2", "fma"},
+             ("vpcmpgtd", "vcmpps", "vpshufb.literal", "vbroadcastss.address",
+              "vextracti128", "vaddsd")),
+    "avx512": ("x86-64-v4", {"avx512f", "avx512bw", "avx512cd", "avx512dq", "avx512vl"},
+               ("vpcmpud", "vpbroadcastd.mask", "vcmpps", "vpshufb.literal",
+                "vbroadcastss.address", "vextracti64x4", "vextractf32x4", "vaddsd")),
+}[args.isa]
+cpuinfo = Path("/proc/cpuinfo").read_text()
+missing_features = required - set(cpuinfo.split())
+for mode, flags in (("colored", []), ("spilled", ["-fno-register-allocation"])):
+    obj = args.output / f"{mode}.o"
+    dump = run(args.cc, "-target", "x86_64-unknown-linux-gnu", f"-mabi={args.abi}",
+               "-O3", f"-march={arch}", "-fno-eval-calls", *flags, "--print-machine-after=final",
+               "-c", fixture / "simd_staging.x", "-o", obj)
+    for form in (*forms, "movss.frame.load", "movss.frame.store", "unpcklpd"):
+        assert f"x86.simd.{form}" in dump, f"{mode} {args.isa} lacks {form}\n{dump}"
+    assert not re.search(r"x86\.(vcmp\.|vreduce\.|vextract |vinsert |vsplat[ .]|vbroadcast\.|vbswap16)", dump)
+    if not missing_features:
+        exe = args.output / mode
+        run(args.host, "-O2", f"-DTEST_MS_ABI={int(args.abi == 'ms_abi')}",
+            fixture / "simd_staging.cpp", obj, "-o", exe)
+        run(exe)
+if missing_features:
+    print(f"Compiled and assembled explicit {args.isa} forms. Host runtime lacks {sorted(missing_features)}.")
+    raise SystemExit(77)

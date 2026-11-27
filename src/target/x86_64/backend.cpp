@@ -248,6 +248,16 @@ public:
                                           "illegal selected x86-64 operands");
                         valid = false;
                     };
+                    if (explicit_simd_form(instruction.opcode)) {
+                        for (const auto& operand : instruction.operands) {
+                            if (const auto* reg = std::get_if<machine::RegisterOperand>(&operand)) {
+                                const auto fixed = reg->value.kind == RegisterKind::Physical;
+                                const auto present = std::ranges::find(instruction.defs, reg->value) != instruction.defs.end() ||
+                                                     std::ranges::find(instruction.uses, reg->value) != instruction.uses.end();
+                                if (!fixed || !present) bad_operands();
+                            }
+                        }
+                    }
                     for (const auto& tie : instruction.ties) {
                         const auto output = color(instruction.defs[tie.definition]);
                         if (!output || output != color(instruction.uses[tie.use])) bad_operands();

@@ -25,6 +25,11 @@ enum class Opcode : std::uint16_t {
     Count,
 };
 
+[[nodiscard]] constexpr bool explicit_simd_form(machine::TargetOpcodeId opcode) {
+    return opcode.value > static_cast<unsigned>(Opcode::SimdFormBegin) &&
+           opcode.value < static_cast<unsigned>(Opcode::SimdFormEnd);
+}
+
 enum class OpcodeProperty : std::uint32_t {
     None = 0,
     Comparison = 1U << 0U,

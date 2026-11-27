@@ -13524,6 +13524,17 @@ if(BUILD_TESTING)
                         --output "${CMAKE_CURRENT_BINARY_DIR}/simd-operands-${operand_abi}")
             set_tests_properties(cross_x86_64_simd_operands_${operand_abi} PROPERTIES
                 LABELS "check.runtime;check.compile;arch.x86_64;backend.native;feature.abi;feature.vector;feature.register_allocation;opt.O2")
+            foreach(simd_isa sse2 avx2 avx512)
+                set(simd_test cross_x86_64_simd_staging_${operand_abi}_${simd_isa})
+                add_test(NAME ${simd_test}
+                    COMMAND "${Python3_EXECUTABLE}"
+                            "${CMAKE_SOURCE_DIR}/test/backend/machine/simd_staging.py"
+                            --cc $<TARGET_FILE:cross_cc> --host "${CMAKE_CXX_COMPILER}"
+                            --abi ${operand_abi} --isa ${simd_isa}
+                            --output "${CMAKE_CURRENT_BINARY_DIR}/${simd_test}")
+                set_tests_properties(${simd_test} PROPERTIES SKIP_RETURN_CODE 77
+                    LABELS "check.compile;check.runtime;arch.x86_64;backend.native;feature.vector;abi.${operand_abi};isa.${simd_isa};opt.O3")
+            endforeach()
         endforeach()
         foreach(save_level O1 O2)
             add_test(NAME cross_x86_64_simd_save_cost_${save_level}
