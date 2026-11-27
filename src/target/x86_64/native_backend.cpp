@@ -20093,16 +20093,18 @@ public:
     }
 
     void prepare_frames() {
-        if (unwind_enabled() || options_.unwind_model != UnwindModel::None) return;
         for (auto& function : module_.functions) {
             const auto& entity = hir_.function(function.source);
             if (dynamic_stacks_.at(function.source.value) || function.frame.stack_alignment > 16 ||
-                function.frame.local_size >= 4096 || entity.variadic ||
-                manual_plans_.find(function.source) || !hard_register_views(function).empty()) continue;
+                function.frame.local_size >= 4096 || fixed_cfa_save_size(function) != 0 ||
+                entity.variadic || manual_plans_.find(function.source) ||
+                !hard_register_views(function).empty() ||
+                (format_ == ObjectFormat::MachO && unwind_enabled())) continue;
             const bool compact = can_push_allocated_preserved_registers(function, entity);
             if (!compact && use_red_zone(function, entity, function.frame.local_size)) continue;
             prepare_fixed_frame(function, compact);
-            if (can_shrink_wrap(function, entity)) {
+            if (!unwind_enabled() && options_.unwind_model == UnwindModel::None &&
+                can_shrink_wrap(function, entity)) {
                 function.frame.prologue_block =
                     machine::place_prologue(function, frame_uses(function));
             }
@@ -20329,7 +20331,65 @@ private:
             }
             if (fp_slot) program.epilogue.push_back(transfer(function.stack_slots[fp_slot->value], true, true));
         }
+        plan_fixed_unwind(program);
         function.frame.program = std::move(program);
+    }
+
+    bool describe_frame_with_cfi() const {
+        return (unwind_enabled() && assembly_uses_dwarf_cfi(format_)) ||
+               (options_.debug_info && options_.debug_info->frames && format_ != ObjectFormat::MachO);
+    }
+
+    void plan_fixed_unwind(machine::FrameProgram& program) {
+        using enum machine::FrameUnwindKind;
+        const bool cfi = describe_frame_with_cfi();
+        const bool seh = format_ == ObjectFormat::Coff && unwind_enabled();
+        if (!cfi && !seh) return;
+        const auto cfi_writer = frame_cfi();
+        auto state = cfi_writer.entry();
+        const auto describe = [&](machine::Instruction& inst) {
+            if (!cfi) return;
+            auto after = cfi_writer.after(state, *inst.frame_effect);
+            inst.frame_unwind = cfi_writer.changes(state, after);
+            state = std::move(after);
+        };
+        for (auto& inst : program.prologue) {
+            describe(inst);
+            if (!seh) continue;
+            const auto& effect = *inst.frame_effect;
+            switch (effect.operation) {
+            case machine::FrameOperation::AdjustStack:
+                inst.frame_unwind.push_back({SehAllocate, 0, -effect.stack_delta});
+                break;
+            case machine::FrameOperation::CopyBase:
+                inst.frame_unwind.push_back({SehFrame, 6});
+                break;
+            case machine::FrameOperation::Save: {
+                const auto& transfer = effect.transfers.front();
+                const auto* view = register_mode_view(transfer.reg);
+                if (view->register_class == RegisterClass::simd && view->storage_id >= 32) {
+                    diagnostics_.error(inst.location,
+                        "Win64 unwind cannot describe callee-saved register '" +
+                        std::string(view->name) + "'");
+                    break;
+                }
+                const auto reg = *dwarf_register(canonical_storage_view({transfer.reg.id})->name);
+                inst.frame_unwind.push_back({
+                    effect.stack_delta != 0 ? SehPush
+                        : view->register_class == RegisterClass::simd ? SehSaveXmm : SehSave,
+                    reg, transfer.offset});
+                break;
+            }
+            case machine::FrameOperation::Restore:
+                break;
+            }
+        }
+        if (seh) {
+            auto& records = program.prologue.empty() ? program.entry_unwind
+                                                     : program.prologue.back().frame_unwind;
+            records.push_back({SehEndPrologue});
+        }
+        for (auto& inst : program.epilogue) describe(inst);
     }
 
     // Shrink-wrapping moves only the fixed frame program. Entry work that
@@ -20387,9 +20447,13 @@ private:
 
     void emit_frame_instruction(const machine::Instruction& value) {
         emit_frame_program_instruction(value);
-        if (cfi_) {
-            frame_cfi().transition(output_, cfi_state_,
-                                   frame_cfi().after(cfi_state_, *value.frame_effect));
+        emit_frame_unwind(value.frame_unwind);
+    }
+
+    void emit_frame_unwind(std::span<const machine::FrameUnwindRecord> records) {
+        for (const auto& record : records) {
+            frame_cfi().emit(output_, record);
+            native::FrameCfi::apply(cfi_state_, record);
         }
     }
 
@@ -27707,14 +27771,14 @@ private:
         output_ << symbol << ":\n";
         // Mach-O block labels are not temporary symbols, and llvm-mc takes
         // no CFI directive after one; -g describes no Mach-O frames.
-        cfi_ = (unwind_enabled() && assembly_uses_dwarf_cfi(format_)) ||
-               (debug_ && debug_->frames() && format_ != ObjectFormat::MachO);
+        cfi_ = describe_frame_with_cfi();
         cfi_state_ = frame_cfi().entry();
         cfi_exit_ = false;
         if (function.frame.program) {
             cfi_body_ = cfi_state_;
             for (const auto& instruction : function.frame.program->prologue)
-                cfi_body_ = frame_cfi().after(cfi_body_, *instruction.frame_effect);
+                for (const auto& record : instruction.frame_unwind)
+                    native::FrameCfi::apply(cfi_body_, record);
         }
         if (debug_) debug_->begin_function(function.source);
         pending_location_ = function.location;
@@ -27739,6 +27803,7 @@ private:
         }
         framed_ = machine::framed_blocks(function);
         if (function.frame.program) {
+            emit_frame_unwind(function.frame.program->entry_unwind);
             frame_size_ = function.frame.program->stack_size - frame_pointer_save_size_;
             if (!function.frame.prologue_block) {
                 for (const auto &instruction : function.frame.program->prologue) {
@@ -28012,7 +28077,7 @@ private:
         if (debug_ && debug_->variables() &&
             (!function.frame.prologue_block || cfi_)) {
             if (function.frame.prologue_block)
-                debug_->frame_base(7, cfi_body_.stack_offset);
+                debug_->frame_base(7, function.frame.program->stack_size + 8U);
             for (std::uint32_t index = 0; index < function.stack_slots.size(); ++index) {
                 const auto& slot = function.stack_slots[index];
                 if (slot.kind != machine::StackSlotKind::Local) continue;

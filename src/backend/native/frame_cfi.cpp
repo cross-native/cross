@@ -62,30 +62,101 @@ CfiState FrameCfi::after(CfiState state,
     return state;
 }
 
-void FrameCfi::transition(std::ostream& output, CfiState& current,
-                          const CfiState& target) const {
+std::vector<machine::FrameUnwindRecord>
+FrameCfi::changes(const CfiState& current, const CfiState& target) {
+    using enum machine::FrameUnwindKind;
+    std::vector<machine::FrameUnwindRecord> records;
     if (target.cfa_register != current.cfa_register &&
         target.cfa_offset != current.cfa_offset) {
-        output << ".cfi_def_cfa " << spelling_(target.cfa_register) << ", "
-               << target.cfa_offset << '\n';
+        records.push_back({Cfa, target.cfa_register, target.cfa_offset});
     } else if (target.cfa_register != current.cfa_register) {
-        output << ".cfi_def_cfa_register " << spelling_(target.cfa_register) << '\n';
+        records.push_back({CfaRegister, target.cfa_register});
     } else if (target.cfa_offset != current.cfa_offset) {
-        output << ".cfi_def_cfa_offset " << target.cfa_offset << '\n';
+        records.push_back({CfaOffset, 0, target.cfa_offset});
     }
     for (const auto& save : target.saves) {
         if (std::find(current.saves.begin(), current.saves.end(), save) ==
             current.saves.end()) {
-            output << ".cfi_offset " << spelling_(save.first) << ", "
-                   << save.second << '\n';
+            records.push_back({Offset, save.first, save.second});
         }
     }
     for (const auto& save : current.saves) {
         if (std::none_of(target.saves.begin(), target.saves.end(),
                          [&](const auto& kept) { return kept.first == save.first; })) {
-            output << ".cfi_restore " << spelling_(save.first) << '\n';
+            records.push_back({Restore, save.first});
         }
     }
+    return records;
+}
+
+void FrameCfi::emit(std::ostream& output,
+                    const machine::FrameUnwindRecord& record) const {
+    using enum machine::FrameUnwindKind;
+    switch (record.kind) {
+    case Cfa:
+        output << ".cfi_def_cfa " << spelling_(record.reg) << ", " << record.offset << '\n';
+        break;
+    case CfaRegister:
+        output << ".cfi_def_cfa_register " << spelling_(record.reg) << '\n';
+        break;
+    case CfaOffset:
+        output << ".cfi_def_cfa_offset " << record.offset << '\n';
+        break;
+    case Offset:
+        output << ".cfi_offset " << spelling_(record.reg) << ", " << record.offset << '\n';
+        break;
+    case Restore:
+        output << ".cfi_restore " << spelling_(record.reg) << '\n';
+        break;
+    case Undefined:
+        undefined(output, record.reg);
+        break;
+    case SehPush:
+        output << ".seh_pushreg " << spelling_(record.reg) << '\n';
+        break;
+    case SehAllocate:
+        output << ".seh_stackalloc " << record.offset << '\n';
+        break;
+    case SehFrame:
+        output << ".seh_setframe " << spelling_(record.reg) << ", " << record.offset << '\n';
+        break;
+    case SehSave:
+    case SehSaveXmm:
+        output << (record.kind == SehSave ? ".seh_savereg " : ".seh_savexmm ")
+               << spelling_(record.reg) << ", " << record.offset << '\n';
+        break;
+    case SehEndPrologue:
+        output << ".seh_endprologue\n";
+        break;
+    }
+}
+
+void FrameCfi::apply(CfiState& state, const machine::FrameUnwindRecord& record) {
+    using enum machine::FrameUnwindKind;
+    switch (record.kind) {
+    case Cfa:
+        state.cfa_register = record.reg;
+        state.cfa_offset = record.offset;
+        break;
+    case CfaRegister:
+        state.cfa_register = record.reg;
+        break;
+    case CfaOffset:
+        state.cfa_offset = record.offset;
+        break;
+    case Offset:
+    case Restore:
+        std::erase_if(state.saves, [&](const auto& save) { return save.first == record.reg; });
+        if (record.kind == Offset) state.saves.emplace_back(record.reg, record.offset);
+        break;
+    default:
+        break;
+    }
+}
+
+void FrameCfi::transition(std::ostream& output, CfiState& current,
+                          const CfiState& target) const {
+    for (const auto& record : changes(current, target)) emit(output, record);
     current = target;
 }
 

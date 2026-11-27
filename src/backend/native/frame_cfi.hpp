@@ -42,6 +42,10 @@ public:
     // The state after a frame-program instruction with `effect`.
     [[nodiscard]] CfiState after(CfiState state,
                                  const machine::FrameEffect& effect) const;
+    [[nodiscard]] static std::vector<machine::FrameUnwindRecord>
+    changes(const CfiState& current, const CfiState& target);
+    void emit(std::ostream& output, const machine::FrameUnwindRecord& record) const;
+    static void apply(CfiState& state, const machine::FrameUnwindRecord& record);
     // Prints the directives that change `current` into `target`.
     void transition(std::ostream& output, CfiState& current,
                     const CfiState& target) const;

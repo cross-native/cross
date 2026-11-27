@@ -400,6 +400,15 @@ private:
         if (value.must_tail) out_ << " musttail";
         if (value.tail_transfer) out_ << " tail-transfer";
         if (value.frame_effect) frame_effect(*value.frame_effect);
+        for (const auto& record : value.frame_unwind) {
+            static constexpr std::string_view names[] = {
+                "cfa", "cfa-register", "cfa-offset", "offset", "restore", "undefined",
+                "seh-push", "seh-alloc", "seh-frame", "seh-save", "seh-save-xmm",
+                "seh-end-prologue",
+            };
+            out_ << " unwind(" << names[static_cast<unsigned>(record.kind)]
+                 << ' ' << record.reg << ' ' << record.offset << ')';
+        }
         out_ << '\n';
         if (value.delay_slot) {
             out_ << indent << "  delay-slot ";

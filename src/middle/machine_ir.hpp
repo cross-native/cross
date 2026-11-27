@@ -249,6 +249,17 @@ struct FrameTransfer {
     friend bool operator==(const FrameTransfer&, const FrameTransfer&) = default;
 };
 
+enum class FrameUnwindKind : std::uint8_t {
+    Cfa, CfaRegister, CfaOffset, Offset, Restore, Undefined,
+    SehPush, SehAllocate, SehFrame, SehSave, SehSaveXmm, SehEndPrologue,
+};
+
+struct FrameUnwindRecord {
+    FrameUnwindKind kind;
+    unsigned reg{}; // DWARF register number for both formats
+    std::int64_t offset{};
+};
+
 struct FrameEffect {
     FrameOperation operation{FrameOperation::AdjustStack};
     Register base;
@@ -419,6 +430,8 @@ struct Instruction {
     // The selected result loads read a dynamic outgoing area after the call.
     bool deferred_frame_restore{};
     std::optional<FrameEffect> frame_effect;
+    // Unwind changes at the boundary after this instruction.
+    std::vector<FrameUnwindRecord> frame_unwind;
     // The word executed in this transfer's delay slot. A target NOP owns
     // an empty slot. A null pointer leaves the transfer unbundled.
     std::shared_ptr<const Instruction> delay_slot;
@@ -442,6 +455,7 @@ struct FrameProgram {
     // physical effects. The instructions themselves use the ordinary schema.
     std::vector<Instruction> prologue;
     std::vector<Instruction> epilogue;
+    std::vector<FrameUnwindRecord> entry_unwind;
 };
 
 // A preserved register that frame instructions inside blocks save and
