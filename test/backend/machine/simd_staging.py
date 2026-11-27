@@ -39,10 +39,12 @@ missing_features = required - set(cpuinfo.split())
 compound = args.operations == "compound"
 stem = f"{args.operations}_staging"
 if compound:
-    forms = ("adcq", "sbbq", "divq", "fucomip", "fcomip", "fsqrt", "fcmovu", "testb")
+    forms = ("adcq", "sbbq", "divq", "fucomip", "fcomip", "fsqrt", "fcmovu", "testb",
+             "rclq", "shldq", "fildq", "fchs", "fldl", "fstpl")
+    forms += ("movdqu.address",) if args.isa == "sse2" else ("vmovdqu.address",)
     forms += ("comisd",) if args.isa == "sse2" else ("vcomisd",)
     if args.isa == "avx2":
-        forms += ("vptest",)
+        forms += ("vptest", "vpmuludq", "vblendvpd")
 else:
     forms += ("movss.frame.load", "movss.frame.store", "unpcklpd")
     if args.isa != "sse2":
@@ -55,6 +57,9 @@ for mode, flags in (("colored", []), ("spilled", ["-fno-register-allocation"])):
     for form in forms:
         assert f"x86.simd.{form}" in dump, f"{mode} {args.isa} lacks {form}\n{dump}"
     assert not re.search(r"x86\.(vcmp\.|vreduce\.|vextract |vinsert |vsplat[ .]|vbroadcast\.|vbswap16)", dump)
+    if compound:
+        assert "x86.split.label" in dump and "x86.split.jump" in dump, dump
+        assert not re.search(r"x86\.(vcast|vselect|vneg|vnot|vindexed\.|vglobal\.|vpointer\.)", dump), dump
     if compound and mode == "colored":
         assert "x86.simd.cmpl.address" in dump, dump
         if args.isa == "avx2":

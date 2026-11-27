@@ -54,3 +54,67 @@ global u32 compound_branch_trace[3];
     }
     return index;
 }
+
+global u128 compound_control_output[6];
+global u32 compound_shift_count;
+global u64x2 compound_vector_output[2];
+global f128 compound_quad_float[2];
+
+[[noinline, runtime_only]] global u32 compound_wide_control() {
+    u128 x = compound_wide_input[0];
+    u128 y = compound_wide_input[1];
+    i128 sx = (i128)x;
+    i128 sy = (i128)y;
+    u32 count = compound_shift_count;
+    compound_control_output[0] = x / y;
+    compound_control_output[1] = x % y;
+    compound_control_output[2] = (u128)(sx / sy);
+    compound_control_output[3] = (u128)(sx % sy);
+    compound_control_output[4] = x << count;
+    compound_control_output[5] = (u128)(sx >> count);
+    return (u32)(x < y) + 2u32 * (u32)(x >= y) +
+           4u32 * (u32)(sx <= sy) + 8u32 * (u32)(sx > sy);
+}
+
+[[noinline, runtime_only]] global void compound_vector_forms(in uptr index) {
+    u64x2 x = compound_quads[index];
+    u64x2 y = compound_quads[index ^ 1uptr];
+    compound_vector_output[0] = x * y;
+    compound_vector_output[1] = ~x ^ -y;
+}
+
+[[noinline, runtime_only]] global u32 compound_wide_float() {
+    f128 a = compound_quad_float[0];
+    f128 b = compound_quad_float[1];
+    f80 extended = $::copysign((f80)(a / b), compound_x87_input[0]);
+    f64 narrow = (f64)extended;
+    f80 again = (f80)narrow;
+    f32 single = (f32)narrow;
+    return (u32)(a + b == 13.5f128) +
+           2u32 * (u32)(a - b == 4.5f128) +
+           4u32 * (u32)(a * b == 40.5f128) +
+           8u32 * (u32)(a > b) +
+           16u32 * (u32)(again == -2.0f80) +
+           32u32 * (u32)((i128)extended == -2) +
+           64u32 * (u32)((f80)compound_wide_input[1] == 3.0f80) +
+           128u32 * (u32)((i128)narrow == -2) +
+           256u32 * (u32)((i128)single == -2) +
+           512u32 * (u32)((f128)narrow == -2.0f128);
+}
+
+[[noinline, runtime_only]] global u64 compound_blend(in const u64* data, in uptr count) {
+    u64 sum = 0u64;
+    for (uptr index = 0; index < count; ++index) {
+        u64 value = data[index];
+        sum += value < 9223372036854775808u64 ? value * 5u64 : ~value;
+    }
+    return sum;
+}
+
+[[noinline, runtime_only]] global i64 compound_widen(in const i32* data, in uptr count) {
+    i64 sum = 0i64;
+    for (uptr index = 0; index < count; ++index) {
+        sum += (i64)data[index];
+    }
+    return sum;
+}

@@ -1367,9 +1367,10 @@ public:
     SimdSelection(const machine::Function& function, const Subtarget& subtarget,
                   const CompilerOptions& options,
                   const std::vector<std::optional<machine::StackSlotId>>& homes,
-                  const machine::Instruction& value, std::vector<machine::Instruction>& code)
+                  const machine::Instruction& value, std::vector<machine::Instruction>& code,
+                  unsigned* next_local_label = nullptr)
         : function_(function), subtarget_(subtarget), options_(options), homes_(homes),
-          value_(value), code_(code) {}
+          value_(value), code_(code), next_local_label_(next_local_label) {}
 
     bool run() {
         const auto start = code_.size();
@@ -1382,6 +1383,20 @@ public:
             sign_mask(shape);
         } else if (integer_lane_fallback(shape)) {
             integer_lanes(shape);
+        } else if (value_.opcode == Op::Vselect || value_.opcode == Op::VselectSign) {
+            select_vector(shape);
+        } else if (value_.opcode == Op::Vneg || value_.opcode == Op::Vnot || value_.opcode == Op::Viszero) {
+            unary_vector(shape);
+        } else if (value_.opcode == Op::Vcast) {
+            cast_vector(shape);
+        } else if ((value_.opcode == Op::Vmul || value_.opcode == Op::VmulImm) &&
+                   shape.element_bits == 64 && !shape.floating) {
+            qword_multiply(shape);
+        } else if (value_.opcode == Op::Vmul && !shape.floating && shape.element_bits == 32 &&
+                   !subtarget_.has_feature(Feature::Sse41) &&
+                   integer_operation_width(subtarget_, options_, value_, shape) == 128) {
+            dword_multiply_sse2();
+        } else if (vector_memory() || wide_control()) {
         } else if (wide_integer_form(value_)) {
             wide_integer();
         } else if (x87_form(value_)) {
@@ -1623,6 +1638,8 @@ private:
         reg = view(reg, bits);
         if (const auto assigned = color(value)) {
             move(integer_move(bits), *assigned, reg);
+        } else if (const auto* immediate = rematerialized_immediate(function_, value)) {
+            form(bits == 64 ? Op::SimdMovabsq : integer_move(bits), {*immediate}, r(reg));
         } else {
             form(integer_move(bits), {slot(value, bits)}, r(reg)).uses.push_back(value);
         }
@@ -2301,6 +2318,2431 @@ private:
         }
     }
 
+    void packed_operation(Op legacy, Op vex, Reg left, Reg right, Reg output, bool three) {
+        if (three) {
+            form(vex, {r(right), r(left)}, r(output));
+        } else {
+            move(Op::SimdMovdqa, left, output);
+            form(legacy, {r(right)}, r(output), true);
+        }
+    }
+
+    void qword_multiply(const VectorShape& shape) {
+        const auto target = value_.defs.front();
+        const auto width = integer_operation_width(subtarget_, options_, value_, shape);
+        const auto x0 = xmm(0, width);
+        const auto x1 = xmm(1, width);
+        const auto x2 = xmm(2, width);
+        const bool immediate_scale = value_.opcode == Op::VmulImm;
+        const bool cached_high = !immediate_scale && value_.uses.size() == 3;
+        const auto* immediate = std::get_if<machine::ImmediateOperand>(
+            &value_.operands[value_.operands.size() - 2]);
+        const auto scale = immediate ? std::optional(immediate->value) : std::nullopt;
+        const auto scaled_index = !scale || immediate_scale ? 0U
+            : std::get<machine::ImmediateOperand>(value_.operands[value_.operands.size() - 3]).value;
+        const auto scaled = value_.uses[scaled_index];
+        const bool plus_one = scale && *scale > 1 && std::has_single_bit(*scale - 1);
+        const bool minus_one = scale && *scale != std::numeric_limits<std::uint64_t>::max() &&
+                               std::has_single_bit(*scale + 1);
+        const bool simple = scale && (*scale <= 1 || std::has_single_bit(*scale) || plus_one || minus_one);
+        const bool direct = subtarget_.has_feature(Feature::Avx512dq) &&
+                            (width == 512 || subtarget_.has_feature(Feature::Avx512vl));
+        const auto product = [&](Reg left, Reg right, Reg output) {
+            form(Op::SimdVpmuludq, {r(right), r(left)}, r(output));
+        };
+        const auto add = [&](Reg left, Reg right, Reg output) {
+            form(Op::SimdVpaddq, {r(right), r(left)}, r(output));
+        };
+        const auto high = [&](Reg from, Reg to) {
+            form(Op::SimdVpsrlq, {imm(32), r(from)}, r(to));
+        };
+        const auto up = [&](Reg reg) {
+            form(Op::SimdVpsllq, {imm(32), r(reg)}, r(reg));
+        };
+        for (unsigned chunk = 0; chunk < target.mode.bits / width; ++chunk) {
+            const auto color_target = resident(target, width);
+            auto destination = color_target.value_or(x2);
+            if (simple) {
+                const auto source = load_vector(scaled, 0, chunk, width);
+                if ((plus_one || minus_one) && destination == source) destination = x2;
+                const bool vex = width != 128 || avx();
+                if (*scale == 0) {
+                    if (width == 512) zero(Op::SimdVpxord, destination, true);
+                    else zero(vex ? Op::SimdVpxor : Op::SimdPxor, destination, vex);
+                } else if (*scale == 1) {
+                    destination = source;
+                } else {
+                    const auto shift = static_cast<unsigned>(std::countr_zero(
+                        plus_one ? *scale - 1 : minus_one ? *scale + 1 : *scale));
+                    if (vex) {
+                        form(Op::SimdVpsllq, {imm(shift), r(source)}, r(destination));
+                    } else {
+                        move(Op::SimdMovdqa, source, destination);
+                        form(Op::SimdPsllq, {imm(shift)}, r(destination), true);
+                    }
+                    if (plus_one || minus_one)
+                        packed_operation(plus_one ? Op::SimdPaddq : Op::SimdPsubq,
+                                         plus_one ? Op::SimdVpaddq : Op::SimdVpsubq,
+                                         destination, source, destination, vex);
+                }
+                store_vector(target, destination, chunk);
+                continue;
+            }
+
+            const auto left = load_vector(value_.uses[0], 0, chunk, width);
+            const auto right = load_vector(value_.uses[1], 1, chunk, width);
+            if (direct) {
+                form(Op::SimdVpmullq, {r(right), r(left)}, r(destination));
+            } else if (color_target && resident(value_.uses[0], width) &&
+                       resident(value_.uses[1], width) &&
+                       left != x0 && left != x1 && right != x0 && right != x1) {
+                // Finish both cross-products before defining a destination
+                // that can coalesce with either input.
+                if (cached_high && scale && resident(value_.uses[2], width)) {
+                    const auto source = scaled_index == 0 ? left : right;
+                    const auto low = scaled_index == 0 ? right : left;
+                    const auto cached = load_vector(value_.uses[2], 2, chunk, width);
+                    high(source, x0);
+                    product(x0, low, x0);
+                    product(source, cached, x1);
+                    add(x0, x1, x0);
+                    up(x0);
+                    product(source, low, destination);
+                } else {
+                    high(left, x0);
+                    product(x0, right, x0);
+                    high(right, x1);
+                    product(x1, left, x1);
+                    add(x0, x1, x0);
+                    up(x0);
+                    product(left, right, destination);
+                }
+                add(destination, x0, destination);
+            } else {
+                vector_move(r(left), r(x0));
+                vector_move(r(right), r(x1));
+                product(x0, x1, destination);
+                if (!color_target) store_vector(target, destination, chunk);
+                high(x0, x2);
+                product(x2, x1, x2);
+                high(x1, x1);
+                product(x1, x0, x1);
+                add(x2, x1, x2);
+                up(x2);
+                if (!color_target) {
+                    vector_move(slot(target, width, chunk * (width / 8U)), r(x0));
+                    destination = x0;
+                }
+                add(destination, x2, destination);
+            }
+            store_vector(target, destination, chunk);
+        }
+    }
+
+    void dword_multiply_sse2() {
+        const auto target = value_.defs.front();
+        const auto x0 = xmm(0);
+        const auto x1 = xmm(1);
+        const auto x2 = xmm(2);
+        for (unsigned chunk = 0; chunk < target.mode.bits / 128; ++chunk) {
+            const auto left = load_vector(value_.uses[0], 0, chunk);
+            const auto right = load_vector(value_.uses[1], 1, chunk);
+            // Keep the low dwords of even and odd products, then interleave them.
+            move(Op::SimdMovdqa, left, x2);
+            form(Op::SimdPmuludq, {r(right)}, r(x2), true);
+            form(Op::SimdPshufd, {imm(245), r(left)}, r(x0));
+            form(Op::SimdPshufd, {imm(245), r(right)}, r(x1));
+            form(Op::SimdPmuludq, {r(x1)}, r(x0), true);
+            form(Op::SimdPshufd, {imm(136), r(x2)}, r(x2));
+            form(Op::SimdPshufd, {imm(136), r(x0)}, r(x0));
+            form(Op::SimdPunpckldq, {r(x0)}, r(x2), true);
+            store_vector(target, x2, chunk);
+        }
+    }
+
+    void select_vector(const VectorShape& shape) {
+        const auto target = value_.defs.front();
+        const bool byte_blend = shape.element_bits < 32;
+        const bool blend = avx() && (!byte_blend || subtarget_.has_feature(Feature::Avx2));
+        const auto width = blend && preferred_vector_width(options_) >= 256 &&
+                           target.mode.bits >= 256 ? 256U : 128U;
+        const bool positive = value_.opcode == Op::Vselect ||
+            std::get<machine::ImmediateOperand>(value_.operands[value_.operands.size() - 2]).value != 0;
+        for (unsigned chunk = 0; chunk < target.mode.bits / width; ++chunk) {
+            const auto mask = load_vector(value_.uses[0], 0, chunk, width);
+            const auto truth = load_vector(value_.uses[1], 1, chunk, width);
+            const auto falsity = load_vector(value_.uses[2], 2, chunk, width);
+            if (blend) {
+                const auto dest = resident(target, width).value_or(xmm(2, width));
+                const auto opcode = byte_blend ? Op::SimdVpblendvb :
+                    shape.element_bits == 64 ? Op::SimdVblendvpd : Op::SimdVblendvps;
+                form(opcode, {r(mask), r(positive ? truth : falsity),
+                             r(positive ? falsity : truth)}, r(dest));
+                store_vector(target, dest, chunk);
+            } else {
+                const auto scratch = Reg::physical_register({find_register_view("xmm3")->storage_id}, mode(width));
+                const auto dest = Reg::physical_register({find_register_view("xmm4")->storage_id}, mode(width));
+                move(Op::SimdMovdqa, truth, dest);
+                form(Op::SimdPand, {r(mask)}, r(dest), true);
+                move(Op::SimdMovdqa, mask, scratch);
+                form(Op::SimdPandn, {r(falsity)}, r(scratch), true);
+                form(Op::SimdPor, {r(scratch)}, r(dest), true);
+                store_vector(target, dest, chunk);
+            }
+        }
+    }
+
+    void unary_vector(const VectorShape& shape) {
+        const auto op = value_.opcode;
+        const auto target = value_.defs.front();
+        const auto input = value_.uses.front();
+        const auto lane = shape.element_bits;
+        const auto preferred = preferred_vector_width(options_);
+        const bool zmm = preferred >= 512 && target.mode.bits >= 512 &&
+            subtarget_.has_feature(Feature::Avx512f) && op != Op::Viszero &&
+            (shape.floating || op == Op::Vnot || lane >= 32 ||
+             subtarget_.has_feature(Feature::Avx512bw));
+        const auto width = zmm ? 512U : preferred >= 256 && target.mode.bits >= 256 &&
+            (shape.floating ? avx() : subtarget_.has_feature(Feature::Avx2)) ? 256U : 128U;
+        if (op == Op::Viszero && !shape.floating && lane == 64 && width == 128) {
+            const auto reg = gpr("rax", 64);
+            for (unsigned i = 0; i < shape.lanes; ++i) {
+                load_integer_lane(input, 64, i, reg, false);
+                wide_form(Op::SimdCmpq, {imm(0), r(reg)});
+                wide_form(Op::SimdSete, {}, r(view(reg, 8)));
+                wide_form(Op::SimdMovzbq, {r(view(reg, 8))}, r(reg));
+                wide_form(Op::SimdNegq, {}, r(reg), true);
+                form(Op::SimdMovq, {r(reg)}, lane_slot(target, 64, i));
+            }
+            return;
+        }
+        const bool three = width != 128;
+        const auto scratch = xmm(1, width);
+        const auto work = xmm(0, width);
+        const bool fp_sign = shape.floating && op == Op::Vneg;
+        const auto prepare = [&] {
+            if (op == Op::Vnot) {
+                if (!zmm) all_ones(scratch, three);
+            } else if (fp_sign) {
+                if (three) {
+                    const auto bits = gpr("rax", lane);
+                    form(lane == 32 ? Op::SimdMovl : Op::SimdMovabsq, {imm(std::uint64_t{1} << (lane - 1))}, r(bits));
+                    form(lane == 32 ? Op::SimdVmovd : Op::SimdVmovq, {r(bits)}, r(view(scratch, 128)));
+                    form(lane == 32 ? Op::SimdVbroadcastss : Op::SimdVbroadcastsd,
+                         {r(view(scratch, 128))}, r(scratch));
+                } else {
+                    all_ones(scratch, false);
+                    form(lane == 32 ? Op::SimdPslld : Op::SimdPsllq, {imm(lane - 1)}, r(scratch), true);
+                }
+            } else {
+                zero(zmm ? Op::SimdVpxorq : three ? (shape.floating ? Op::SimdVxorps : Op::SimdVpxor) :
+                     Op::SimdPxor, scratch, three);
+            }
+        };
+        if (three) prepare();
+        for (unsigned chunk = 0; chunk < target.mode.bits / width; ++chunk) {
+            auto source = load_vector(input, 0, chunk, width);
+            if (!three) {
+                vector_move(r(source), r(work));
+                source = work;
+                prepare();
+            }
+            if (op == Op::Vnot) {
+                if (zmm)
+                    form(Op::SimdVpternlogd, {imm(0x55), r(source), r(source)}, r(source), true);
+                else
+                    packed_operation(Op::SimdPxor, Op::SimdVpxor, source, scratch, source, three);
+            } else if (op == Op::Viszero) {
+                if (shape.floating) {
+                    const auto cmp = lane == 32 ? (three ? Op::SimdVcmpps : Op::SimdCmpps)
+                                                : (three ? Op::SimdVcmppd : Op::SimdCmppd);
+                    if (three)
+                        form(cmp, {imm(0), r(scratch), r(source)}, r(source));
+                    else
+                        form(cmp, {imm(0), r(scratch)}, r(source), true);
+                } else {
+                    packed_operation(by_lane(lane, Op::SimdPcmpeqb, Op::SimdPcmpeqw, Op::SimdPcmpeqd, Op::SimdPcmpeqq),
+                                     by_lane(lane, Op::SimdVpcmpeqb, Op::SimdVpcmpeqw, Op::SimdVpcmpeqd, Op::SimdVpcmpeqq),
+                                     source, scratch, source, three);
+                }
+            } else if (fp_sign) {
+                packed_operation(lane == 32 ? Op::SimdXorps : Op::SimdXorpd,
+                                 lane == 32 ? Op::SimdVxorps : Op::SimdVxorpd, source, scratch, source, three);
+            } else {
+                packed_operation(by_lane(lane, Op::SimdPsubb, Op::SimdPsubw, Op::SimdPsubd, Op::SimdPsubq),
+                                 by_lane(lane, Op::SimdVpsubb, Op::SimdVpsubw, Op::SimdVpsubd, Op::SimdVpsubq),
+                                 scratch, source, three ? source : scratch, three);
+                if (!three) move(Op::SimdMovdqa, scratch, source);
+            }
+            store_vector(target, source, chunk);
+        }
+    }
+
+    bool vector_memory() {
+        const auto opcode = value_.opcode;
+        const bool indexed = opcode == Op::VindexedLoad || opcode == Op::VindexedStore;
+        const bool global = opcode == Op::VglobalLoad || opcode == Op::VglobalStore;
+        if (!indexed && !global && opcode != Op::VpointerLoad && opcode != Op::VpointerStore)
+            return false;
+        const bool read = opcode == Op::VindexedLoad || opcode == Op::VglobalLoad ||
+                          opcode == Op::VpointerLoad;
+        const auto vector = read ? value_.defs.front() : value_.uses.back();
+        const auto width = memory_vector_width(subtarget_, vector);
+        const auto addr = [&](Reg value, Reg scratch) {
+            if (const auto reg = color(value)) return view(*reg, 64);
+            load_integer(value, scratch);
+            return scratch;
+        };
+        const auto rax = gpr("rax", 64);
+        const auto rcx = gpr("rcx", 64);
+        const auto base = global ? rax : addr(value_.uses[0], rax);
+        if (global) {
+            auto& address = step(Op::FixedSymbolAddress);
+            address.operands = {value_.operands.front()};
+            address.defs = {base};
+            address.clobbers = value_.clobbers;
+        }
+        auto scale = std::uint64_t{1};
+        auto displacement = global || indexed ? std::int64_t{} :
+            pointer_displacement(value_, read ? 1U : 2U);
+        Reg index;
+        if (indexed) {
+            const auto at = read ? 2U : 3U;
+            index = addr(value_.uses[1], rcx);
+            scale = value_.operands.size() > at
+                ? std::get<machine::ImmediateOperand>(value_.operands[at]).value : mode_bytes(vector.mode);
+            if (value_.operands.size() > at + 1)
+                displacement = static_cast<std::int64_t>(
+                    std::get<machine::ImmediateOperand>(value_.operands[at + 1]).value);
+            if (scale != 1 && scale != 2 && scale != 4 && scale != 8) {
+                move(Op::SimdMovq, index, rcx);
+                index = rcx;
+                if (std::has_single_bit(scale))
+                    wide_form(Op::SimdShlq, {imm(static_cast<unsigned>(std::countr_zero(scale)))}, r(index), true);
+                else
+                    wide_form(Op::SimdImulq, {imm(scale), r(index)}, r(index));
+                scale = 1;
+            }
+        }
+        const auto move = width == 512 ? Op::SimdMemoryMovdqu64 :
+            width == 256 || avx() ? Op::SimdMemoryVmovdqu : Op::SimdMemoryMovdqu;
+        for (unsigned chunk = 0; chunk < vector.mode.bits / width; ++chunk) {
+            const auto reg = read ? resident(vector, width).value_or(xmm(0, width))
+                                  : load_vector(vector, 0, chunk, width);
+            auto& operation = form(move, {r(reg), r(base)});
+            if (read) {
+                operation.uses.erase(operation.uses.begin());
+                operation.defs = {reg};
+            }
+            if (indexed) {
+                operation.uses.push_back(index);
+                operation.operands.push_back(r(index));
+                operation.operands.push_back(imm(scale));
+            }
+            operation.operands.push_back(imm(static_cast<std::uint64_t>(
+                displacement + chunk * (width / 8U)), true));
+            operation.may_load = read;
+            operation.may_store = !read;
+            operation.has_side_effects = value_.has_side_effects;
+            if (read) store_vector(vector, reg, chunk);
+        }
+        return true;
+    }
+
+    void integer_lane_to_float(bool unsigned_qword, unsigned bits, Reg reg, Reg dest) {
+        const auto convert = bits == 32 ? Op::SimdCvtsi2ssq : Op::SimdCvtsi2sdq;
+        if (!unsigned_qword) {
+            form(convert, {r(reg)}, r(dest)).may_trap = value_.may_trap;
+            return;
+        }
+        const auto direct = new_label();
+        const auto done = new_label();
+        const auto scratch = gpr("r10", 64);
+        wide_form(Op::SimdTestq, {r(reg), r(reg)});
+        branch(Op::FlagsNotSign, direct);
+        move(Op::SimdMovq, reg, scratch);
+        wide_form(Op::SimdAndl, {imm(1)}, r(view(scratch, 32)), true);
+        wide_form(Op::SimdShrq, {imm(1)}, r(reg), true);
+        wide_form(Op::SimdOrq, {r(scratch)}, r(reg), true);
+        form(convert, {r(reg)}, r(dest)).may_trap = value_.may_trap;
+        form(bits == 32 ? Op::SimdAddss : Op::SimdAddsd, {r(dest)}, r(dest), true).may_trap = value_.may_trap;
+        jump(done);
+        place_label(direct);
+        form(convert, {r(reg)}, r(dest)).may_trap = value_.may_trap;
+        place_label(done);
+    }
+
+    void float_lane_to_integer(bool unsigned_qword, unsigned bits, Reg source, Reg result) {
+        const auto convert = bits == 32 ? Op::SimdCvttss2siq : Op::SimdCvttsd2siq;
+        if (!unsigned_qword) {
+            form(convert, {r(source)}, r(result)).may_trap = value_.may_trap;
+            return;
+        }
+        const auto threshold = xmm(1, bits);
+        const auto scratch = gpr("r10", bits);
+        form(bits == 32 ? Op::SimdMovl : Op::SimdMovabsq,
+             {imm(bits == 32 ? 0x5f000000 : 0x43e0000000000000ULL)}, r(scratch));
+        form(bits == 32 ? Op::SimdMovd : Op::SimdMovq, {r(scratch)}, r(threshold));
+        const auto below = new_label();
+        const auto done = new_label();
+        auto& cmp = form(bits == 32 ? Op::SimdUcomiss : Op::SimdUcomisd, {r(threshold), r(source)});
+        cmp.defs = {flags()};
+        cmp.may_trap = value_.may_trap;
+        branch(Op::FlagsUlt, below);
+        form(bits == 32 ? Op::SimdSubss : Op::SimdSubsd, {r(threshold)}, r(source), true).may_trap = value_.may_trap;
+        form(convert, {r(source)}, r(result)).may_trap = value_.may_trap;
+        wide_form(Op::SimdBtcq, {imm(63)}, r(result), true);
+        jump(done);
+        place_label(below);
+        form(convert, {r(source)}, r(result)).may_trap = value_.may_trap;
+        place_label(done);
+    }
+
+    void cast_vector(const VectorShape& to) {
+        const auto input = value_.uses.front();
+        const auto output = value_.defs.front();
+        const auto& metadata = std::get<machine::ImmediateOperand>(value_.operands[1]);
+        const auto from_bits = static_cast<unsigned>(metadata.value);
+        const bool from_float = (metadata.high & (1ULL << 32U)) != 0;
+        if (from_bits == to.element_bits && from_float == to.floating) {
+            copy_vector(input, output);
+            return;
+        }
+        const auto reg = gpr("rax", 64);
+        const auto ieee_input = xmm(0, from_bits);
+        const auto ieee_output = xmm(0, to.element_bits);
+        for (unsigned lane = 0; lane < to.lanes; ++lane) {
+            if (from_float) {
+                if (is_rematerialized_zero_vector(function_, input))
+                    zero(Op::SimdXorps, ieee_input, false);
+                else
+                    form(from_bits == 32 ? Op::SimdMovss : Op::SimdMovsd,
+                         {lane_slot(input, from_bits, lane)}, r(ieee_input)).uses.push_back(input);
+            } else {
+                load_integer_lane(input, from_bits, lane, reg, metadata.is_signed);
+            }
+            if (to.floating) {
+                if (from_float) {
+                    form(from_bits == 32 ? Op::SimdCvtss2sd : Op::SimdCvtsd2ss,
+                         {r(ieee_input)}, r(ieee_output)).may_trap = value_.may_trap;
+                } else {
+                    integer_lane_to_float(!metadata.is_signed && from_bits == 64,
+                                          to.element_bits, reg, ieee_output);
+                }
+                form(to.element_bits == 32 ? Op::SimdMovss : Op::SimdMovsd,
+                     {r(ieee_output)}, lane_slot(output, to.element_bits, lane));
+            } else {
+                if (from_float)
+                    float_lane_to_integer(!to.signed_integer && to.element_bits == 64,
+                                          from_bits, ieee_input, reg);
+                form(integer_move(to.element_bits), {r(view(reg, to.element_bits))},
+                     lane_slot(output, to.element_bits, lane));
+            }
+        }
+    }
+
+    // These labels belong to a late split sequence. Its operations and flag
+    // edges are fixed after allocation and stay in their selected order.
+    unsigned new_label() { return (*next_local_label_)++; }
+    void place_label(unsigned label) {
+        auto& inst = step(Op::LateLabel);
+        inst.operands = {imm(label)};
+        inst.has_side_effects = true;
+    }
+    void branch(Op condition, unsigned label) {
+        auto& inst = step(Op::LateJump);
+        inst.operands = {imm(label)};
+        inst.condition_predicate = condition;
+        if (condition != Op::None) inst.uses = {flags()};
+        inst.has_side_effects = true;
+    }
+    void jump(unsigned label) { branch(Op::None, label); }
+
+    void wide_form(Op opcode, std::initializer_list<Operand> sources,
+                   std::optional<Operand> destination = {}, bool destructive = false) {
+        auto& inst = form(opcode, sources, destination, destructive);
+        if (destructive && destination && std::holds_alternative<machine::StackSlotOperand>(*destination))
+            inst.may_load = true;
+        switch (opcode) {
+        case Op::SimdMovb: case Op::SimdMovw: case Op::SimdMovl: case Op::SimdMovq:
+        case Op::SimdMovabsq: case Op::SimdMovzbq: case Op::SimdMovzwl:
+        case Op::SimdMovslq:
+        case Op::SimdNotq:
+            return;
+        case Op::SimdSeta: case Op::SimdSetae: case Op::SimdSetb: case Op::SimdSetbe:
+        case Op::SimdSetge: case Op::SimdSetl: case Op::SimdSetg: case Op::SimdSete: case Op::SimdSetne:
+            inst.uses.push_back(flags());
+            return;
+        case Op::SimdMulq:
+            inst.uses.push_back(gpr("rax", 64));
+            inst.defs = {gpr("rax", 64), gpr("rdx", 64)};
+            break;
+        case Op::SimdAdcq: case Op::SimdSbbq: case Op::SimdRclq: case Op::SimdDecl:
+            inst.uses.push_back(flags());
+            break;
+        default:
+            break;
+        }
+        inst.defs.push_back(flags());
+    }
+
+    void load_halves(Reg value, Reg low, Reg high, bool defined = true) {
+        auto& low_load = form(Op::SimdMovq, {slot(value, 64)}, r(low));
+        if (defined) low_load.uses.push_back(value);
+        auto& high_load = form(Op::SimdMovq, {slot(value, 64, 8)}, r(high));
+        if (defined) high_load.uses.push_back(value);
+    }
+    void store_halves(Reg value, Reg low, Reg high) {
+        form(Op::SimdMovq, {r(low)}, slot(value, 64));
+        form(Op::SimdMovq, {r(high)}, slot(value, 64, 8));
+    }
+    machine::StackSlotOperand work(std::int32_t offset) const {
+        const auto id = std::ranges::find(function_.stack_slots, "$f128.work", &machine::StackSlot::name)->id;
+        return {id, offset, machine::i64};
+    }
+
+    Reg st(unsigned position) const {
+        return Reg::physical_register({find_register_view("st0")->storage_id + position}, {80});
+    }
+
+    void x87_push(Op opcode, machine::StackSlotOperand cell, unsigned depth) {
+        auto& load = form(opcode, {cell}, r(st(0)));
+        // x87 loads and stores have implicit stack operands.
+        load.operands.pop_back();
+        for (unsigned position = 0; position < depth; ++position) {
+            load.uses.push_back(st(position));
+            load.defs.push_back(st(position + 1));
+        }
+        load.may_trap = value_.may_trap;
+    }
+
+    void x87_pop(Op opcode, unsigned depth) {
+        auto& inst = form(opcode, {r(st(0)), r(st(1))});
+        inst.defs = {st(0)};
+        for (unsigned position = 2; position < depth; ++position) {
+            inst.uses.push_back(st(position));
+            inst.defs.push_back(st(position - 1));
+        }
+        inst.clobbers = {st(depth - 1)};
+        inst.may_trap = value_.may_trap;
+    }
+
+    void x87_store(Op opcode, machine::StackSlotOperand cell) {
+        auto& store = form(opcode, {}, cell);
+        store.uses = store.clobbers = {st(0)};
+        store.may_trap = value_.may_trap;
+    }
+
+    void integer_to_extended(Reg source, Reg target, bool signed_value) {
+        const auto cell = slot(target, 64);
+        const auto rax = gpr("rax", 64);
+        const auto rdx = gpr("rdx", 64);
+        const auto r10 = gpr("r10", 64);
+        const auto power_of_two_64 = [&](unsigned depth) {
+            form(Op::SimdMovabsq, {imm(std::uint64_t{1} << 63, true)}, r(r10));
+            form(Op::SimdMovq, {r(r10)}, cell);
+            form(Op::SimdMovw, {imm(16447)}, slot(target, 16, 8));
+            x87_push(Op::SimdFldt, slot(target, 80), depth);
+        };
+        const auto load_half = [&](Reg reg, bool signed_half, unsigned depth) {
+            form(Op::SimdMovq, {r(reg)}, cell);
+            x87_push(Op::SimdFildq, cell, depth);
+            if (signed_half) return;
+            const auto done = new_label();
+            wide_form(Op::SimdTestq, {r(reg), r(reg)});
+            branch(Op::FlagsNotSign, done);
+            power_of_two_64(depth + 1);
+            x87_pop(Op::SimdFaddp, depth + 2);
+            place_label(done);
+        };
+        if (source.mode.bits == 128) {
+            load_halves(source, rax, rdx);
+            load_half(rdx, signed_value, 0);
+            power_of_two_64(1);
+            x87_pop(Op::SimdFmulp, 2);
+            load_half(rax, false, 1);
+            x87_pop(Op::SimdFaddp, 2);
+        } else {
+            load_integer(source, rax);
+            const auto bits = source.mode.bits;
+            if (bits < 64) {
+                const auto op = bits == 8 ? (signed_value ? Op::SimdMovsbq : Op::SimdMovzbq)
+                    : bits == 16 ? (signed_value ? Op::SimdMovswq : Op::SimdMovzwq)
+                    : signed_value ? Op::SimdMovslq : Op::SimdMovl;
+                const auto output = bits == 32 && !signed_value ? view(rax, 32) : rax;
+                form(op, {r(view(rax, bits))}, r(output));
+            }
+            load_half(rax, signed_value || bits < 64, 0);
+        }
+        x87_store(Op::SimdFstpt, slot(target, 80));
+    }
+
+    bool wide_control() {
+        if (value_.patch || value_.uses.empty() || value_.defs.size() != 1)
+            return false;
+        const auto left = value_.uses.front();
+        const auto opcode = value_.opcode;
+        const auto target = value_.defs.front();
+        if (left.mode.bits == 128) {
+            switch (decode_opcode(opcode)) {
+            case Op::CmpSlt: case Op::CmpSle: case Op::CmpSgt: case Op::CmpSge:
+            case Op::CmpUlt: case Op::CmpUle: case Op::CmpUgt: case Op::CmpUge:
+                wide_compare();
+                return true;
+            case Op::Shl: case Op::ShrS: case Op::ShrU:
+                wide_shift(left, value_.uses[1], target);
+                return true;
+            case Op::Sdiv: case Op::Udiv: case Op::Srem: case Op::Urem:
+                wide_divide(left, value_.uses[1], target);
+                return true;
+            case Op::Fneg: case Op::Fiszero: case Op::Fabs: case Op::Fcopysign:
+                quad_sign();
+                return true;
+            case Op::Fadd: case Op::Fsub:
+                f128_add_subtract();
+                return true;
+            case Op::Fmul:
+                f128_multiply();
+                return true;
+            case Op::Fdiv:
+                f128_divide();
+                return true;
+            case Op::FcmpEq: case Op::FcmpNe: case Op::FcmpLt: case Op::FcmpLe:
+            case Op::FcmpGt: case Op::FcmpGe:
+                f128_compare();
+                return true;
+            default:
+                break;
+            }
+        }
+        if (opcode == Op::Fextend || opcode == Op::Ftruncate) {
+            if (left.mode.bits == 128) {
+                if (target.mode.bits == 80) quad_to_extended();
+                else quad_to_ieee();
+                return true;
+            }
+            if (target.mode.bits == 128) {
+                if (left.mode.bits == 80) extended_to_quad(left, target);
+                else ieee_to_quad(left, target);
+                return true;
+            }
+            if (left.mode.bits == 80 || target.mode.bits == 80) {
+                x87_push(left.mode.bits == 32 ? Op::SimdFlds :
+                         left.mode.bits == 64 ? Op::SimdFldl : Op::SimdFldt,
+                         slot(left, left.mode.bits), 0);
+                code_.back().uses.push_back(left);
+                x87_store(target.mode.bits == 32 ? Op::SimdFstps :
+                          target.mode.bits == 64 ? Op::SimdFstpl : Op::SimdFstpt,
+                          slot(target, target.mode.bits));
+                return true;
+            }
+        }
+        if ((opcode == Op::Sitofp || opcode == Op::Uitofp) && target.mode.bits >= 80) {
+            const bool signed_value = opcode == Op::Sitofp;
+            if (left.mode.bits == 128 && target.mode.bits == 128) {
+                integer128_to_quad(target);
+            } else {
+                integer_to_extended(left, target, signed_value);
+                if (target.mode.bits == 128) extended_to_quad(target, target);
+            }
+            return true;
+        }
+        if (opcode == Op::Fptosi || opcode == Op::Fptoui) {
+            if (target.mode.bits == 128) {
+                auto input = left;
+                if (left.mode.bits < 128) {
+                    if (left.mode.bits == 80) extended_to_quad(left, target);
+                    else ieee_to_quad(left, target);
+                    input = target;
+                }
+                quad_to_integer128(input);
+            } else if (left.mode.bits == 80) {
+                extended_to_integer();
+            } else if (left.mode.bits == 128) {
+                quad_to_integer();
+            } else {
+                return false;
+            }
+            return true;
+        }
+        if (opcode == Op::Fcopysign && left.mode.bits == 80) {
+            const auto st0 = x87_top();
+            x87_push(Op::SimdFldt, slot(left, 80), 0);
+            code_.back().uses.push_back(left);
+            auto& absolute = form(Op::SimdFabs, {});
+            absolute.uses = absolute.defs = {st0};
+            const auto positive = new_label();
+            wide_form(Op::SimdTestb, {imm(128), slot(value_.uses[1], 8, 9)});
+            code_.back().uses.push_back(value_.uses[1]);
+            branch(Op::FlagsEq, positive);
+            auto& negate = form(Op::SimdFchs, {});
+            negate.uses = negate.defs = {st0};
+            place_label(positive);
+            auto& pop = form(Op::SimdFstpt, {}, slot(target, 80));
+            pop.uses = pop.clobbers = {st0};
+            return true;
+        }
+        return false;
+    }
+
+    void quad_sign() {
+        const auto opcode = value_.opcode;
+        const auto low = gpr("rax", 64);
+        const auto high = gpr("rdx", 64);
+        const auto sign = gpr("rcx", 64);
+        if (opcode == Op::Fcopysign) {
+            form(Op::SimdMovq, {slot(value_.uses[1], 64, 8)}, r(sign)).uses.push_back(value_.uses[1]);
+            wide_form(Op::SimdShrq, {imm(63)}, r(sign), true);
+            wide_form(Op::SimdShlq, {imm(63)}, r(sign), true);
+        }
+        load_halves(value_.uses.front(), low, high);
+        wide_form(opcode == Op::Fneg ? Op::SimdBtcq : Op::SimdBtrq, {imm(63)}, r(high), true);
+        if (opcode == Op::Fiszero) {
+            wide_form(Op::SimdOrq, {r(high)}, r(low), true);
+            wide_form(Op::SimdSete, {}, r(view(low, 8)));
+            store_integer(value_.defs.front(), low);
+        } else {
+            if (opcode == Op::Fcopysign) wide_form(Op::SimdOrq, {r(sign)}, r(high), true);
+            store_halves(value_.defs.front(), low, high);
+        }
+    }
+
+    void wide_compare() {
+        const auto opcode = value_.opcode;
+        const bool signed_compare = opcode == Op::CmpSlt || opcode == Op::CmpSle ||
+                                    opcode == Op::CmpSgt || opcode == Op::CmpSge;
+        const bool swapped = opcode == Op::CmpSgt || opcode == Op::CmpSle ||
+                             opcode == Op::CmpUgt || opcode == Op::CmpUle;
+        const bool equal = opcode == Op::CmpSle || opcode == Op::CmpSge ||
+                           opcode == Op::CmpUle || opcode == Op::CmpUge;
+        const auto left = value_.uses[swapped ? 1 : 0];
+        const auto right = value_.uses[swapped ? 0 : 1];
+        const auto low = gpr("rax", 64);
+        const auto high = gpr("rdx", 64);
+        load_halves(left, low, high);
+        wide_form(Op::SimdCmpq, {slot(right, 64), r(low)});
+        code_.back().uses.push_back(right);
+        wide_form(Op::SimdSbbq, {slot(right, 64, 8)}, r(high), true);
+        code_.back().uses.push_back(right);
+        const auto condition = signed_compare ? (equal ? Op::SimdSetge : Op::SimdSetl)
+                                              : (equal ? Op::SimdSetae : Op::SimdSetb);
+        wide_form(condition, {}, r(view(low, 8)));
+        store_integer(value_.defs.front(), low);
+    }
+
+    void wide_shift(machine::Register left,
+                       machine::Register right,
+                       machine::Register target) {
+        const auto rax = gpr("rax", 64);
+        const auto rdx = gpr("rdx", 64);
+        const auto rcx = gpr("rcx", 64);
+        const auto cl = gpr("rcx", 8);
+        const auto r11 = gpr("r11", 64);
+        load_halves(left, rax, rdx);
+        // A 128-bit count's high half is irrelevant and must not replace %rdx.
+        if (right.mode.bits == 128)
+            load_halves(right, rcx, r11);
+        else
+            load_integer(right, rcx);
+        const auto large = new_label();
+        const auto done = new_label();
+        wide_form(Op::SimdTestb, {imm(64), r(cl)});
+        branch(Op::FlagsNe, large);
+        if (value_.opcode == Opcode::Shl) {
+            wide_form(Op::SimdShldq, {r(cl), r(rax)}, r(rdx), true);
+            wide_form(Op::SimdShlq, {r(cl)}, r(rax), true);
+        } else {
+            wide_form(Op::SimdShrdq, {r(cl), r(rdx)}, r(rax), true);
+            wide_form(value_.opcode == Op::ShrS ? Op::SimdSarq : Op::SimdShrq, {r(cl)}, r(rdx), true);
+        }
+        jump(done);
+        place_label(large);
+        if (value_.opcode == Opcode::Shl) {
+            wide_form(Op::SimdMovq, {r(rax)}, r(rdx));
+            wide_form(Op::SimdShlq, {r(cl)}, r(rdx), true);
+            wide_form(Op::SimdXorq, {r(rax)}, r(rax), true);
+        } else {
+            wide_form(Op::SimdMovq, {r(rdx)}, r(rax));
+            wide_form(value_.opcode == Op::ShrS ? Op::SimdSarq : Op::SimdShrq, {r(cl)}, r(rax), true);
+            if (value_.opcode == Opcode::ShrS) {
+                wide_form(Op::SimdSarq, {imm(63)}, r(rdx), true);
+            } else {
+                wide_form(Op::SimdXorq, {r(rdx)}, r(rdx), true);
+            }
+        }
+        place_label(done);
+        store_halves(target, rax, rdx);
+    }
+
+    void wide_divide(machine::Register left,
+                        machine::Register right,
+                        machine::Register target) {
+        const auto rax = gpr("rax", 64);
+        const auto rdx = gpr("rdx", 64);
+        const auto rcx = gpr("rcx", 64);
+        const auto ecx = gpr("rcx", 32);
+        const auto r8 = gpr("r8", 64);
+        const auto r9 = gpr("r9", 64);
+        const auto r10 = gpr("r10", 64);
+        const auto r11 = gpr("r11", 64);
+        // Restoring long division is intentionally inline: Cross cannot
+        // manufacture __udivti3/__divti3 or another hidden runtime symbol.
+        load_halves(left, r8, r9);
+        load_halves(right, r10, r11);
+        const bool signed_operation =
+            value_.opcode == Opcode::Sdiv || value_.opcode == Opcode::Srem;
+        if (signed_operation) {
+            const auto left_positive = new_label();
+            const auto right_positive = new_label();
+            wide_form(Op::SimdTestq, {r(r9), r(r9)});
+            branch(Op::FlagsNotSign, left_positive);
+            wide_form(Op::SimdNegq, {}, r(r8), true);
+            wide_form(Op::SimdAdcq, {imm(0)}, r(r9), true);
+            wide_form(Op::SimdNegq, {}, r(r9), true);
+            place_label(left_positive);
+            wide_form(Op::SimdTestq, {r(r11), r(r11)});
+            branch(Op::FlagsNotSign, right_positive);
+            wide_form(Op::SimdNegq, {}, r(r10), true);
+            wide_form(Op::SimdAdcq, {imm(0)}, r(r11), true);
+            wide_form(Op::SimdNegq, {}, r(r11), true);
+            place_label(right_positive);
+        }
+        wide_form(Op::SimdXorq, {r(rax)}, r(rax), true); // remainder low
+        wide_form(Op::SimdXorq, {r(rdx)}, r(rdx), true); // remainder high
+        wide_form(Op::SimdMovq, {imm(0)}, slot(target, 64));
+        wide_form(Op::SimdMovq, {imm(0)}, slot(target, 64, 8));
+        wide_form(Op::SimdMovl, {imm(128)}, r(ecx));
+        const auto loop = new_label();
+        const auto no_subtract = new_label();
+        place_label(loop);
+        wide_form(Op::SimdShlq, {imm(1)}, r(r8), true);
+        wide_form(Op::SimdRclq, {imm(1)}, r(r9), true);
+        wide_form(Op::SimdRclq, {imm(1)}, r(rax), true);
+        wide_form(Op::SimdRclq, {imm(1)}, r(rdx), true);
+        wide_form(Op::SimdShlq, {imm(1)}, slot(target, 64), true);
+        wide_form(Op::SimdRclq, {imm(1)}, slot(target, 64, 8), true);
+        wide_form(Op::SimdCmpq, {r(r11), r(rdx)});
+        branch(Op::FlagsUlt, no_subtract);
+        const auto subtract = new_label();
+        branch(Op::FlagsUgt, subtract);
+        wide_form(Op::SimdCmpq, {r(r10), r(rax)});
+        branch(Op::FlagsUlt, no_subtract);
+        place_label(subtract);
+        wide_form(Op::SimdSubq, {r(r10)}, r(rax), true);
+        wide_form(Op::SimdSbbq, {r(r11)}, r(rdx), true);
+        wide_form(Op::SimdOrq, {imm(1)}, slot(target, 64), true);
+        place_label(no_subtract);
+        wide_form(Op::SimdDecl, {}, r(ecx), true);
+        branch(Op::FlagsNe, loop);
+        if (signed_operation) {
+            if (value_.opcode == Opcode::Sdiv) {
+                const auto quotient_positive =
+                    new_label();
+                wide_form(Op::SimdMovq, {slot(left, 64, 8)}, r(rcx));
+                wide_form(Op::SimdXorq, {slot(right, 64, 8)}, r(rcx), true);
+                wide_form(Op::SimdTestq, {r(rcx), r(rcx)});
+                branch(Op::FlagsNotSign, quotient_positive);
+                wide_form(Op::SimdNegq, {}, slot(target, 64), true);
+                wide_form(Op::SimdAdcq, {imm(0)}, slot(target, 64, 8), true);
+                wide_form(Op::SimdNegq, {}, slot(target, 64, 8), true);
+                place_label(quotient_positive);
+            } else {
+                const auto remainder_positive =
+                    new_label();
+                wide_form(Op::SimdCmpq, {imm(0), slot(left, 64, 8)});
+                branch(Op::FlagsNotSign, remainder_positive);
+                wide_form(Op::SimdNegq, {}, r(rax), true);
+                wide_form(Op::SimdAdcq, {imm(0)}, r(rdx), true);
+                wide_form(Op::SimdNegq, {}, r(rdx), true);
+                place_label(remainder_positive);
+            }
+        }
+        if (value_.opcode != Opcode::Udiv &&
+            value_.opcode != Opcode::Sdiv) {
+            store_halves(target, rax, rdx);
+        }
+    }
+
+    void f128_default_nan() {
+        const auto rax = gpr("rax", 64);
+        const auto rdx = gpr("rdx", 64);
+        const auto bits = floating::nan(floating::Format::Binary128,
+                                        subtarget_.nan_encoding()).bits;
+        if (bits.low == 0) wide_form(Op::SimdXorq, {r(rax)}, r(rax), true);
+        else wide_form(Op::SimdMovabsq, {imm(bits.low)}, r(rax));
+        wide_form(Op::SimdMovabsq, {imm(bits.high)}, r(rdx));
+    }
+
+    void f128_shift_right_jam(std::int32_t word) {
+        const auto rax = gpr("rax", 64);
+        const auto al = gpr("rax", 8);
+        const auto rdx = gpr("rdx", 64);
+        const auto ecx = gpr("rcx", 32);
+        const auto cl = gpr("rcx", 8);
+        const auto r8 = gpr("r8", 64);
+        const auto r8b = gpr("r8", 8);
+        const auto r9 = gpr("r9", 64);
+        const auto small = new_label();
+        const auto wide = new_label();
+        const auto exactly_64 = new_label();
+        const auto huge = new_label();
+        const auto done = new_label();
+        wide_form(Op::SimdMovq, {work(word)}, r(rax));
+        wide_form(Op::SimdMovq, {work(word + 8)}, r(rdx));
+        wide_form(Op::SimdTestl, {r(ecx), r(ecx)});
+        branch(Op::FlagsEq, done);
+        wide_form(Op::SimdCmpl, {imm(128), r(ecx)});
+        branch(Op::FlagsUge, huge);
+        wide_form(Op::SimdCmpl, {imm(64), r(ecx)});
+        branch(Op::FlagsUge, wide);
+        place_label(small);
+        wide_form(Op::SimdMovq, {r(rax)}, r(r8));
+        wide_form(Op::SimdShrdq, {r(cl), r(rdx)}, r(rax), true);
+        wide_form(Op::SimdShrq, {r(cl)}, r(rdx), true);
+        wide_form(Op::SimdMovq, {imm(std::uint64_t(-1), true)}, r(r9));
+        wide_form(Op::SimdShlq, {r(cl)}, r(r9), true);
+        wide_form(Op::SimdNotq, {}, r(r9), true);
+        wide_form(Op::SimdAndq, {r(r9)}, r(r8), true);
+        wide_form(Op::SimdSetne, {}, r(r8b));
+        wide_form(Op::SimdMovzbq, {r(r8b)}, r(r8));
+        wide_form(Op::SimdOrq, {r(r8)}, r(rax), true);
+        jump(done);
+        place_label(wide);
+        wide_form(Op::SimdSubl, {imm(64)}, r(ecx), true);
+        branch(Op::FlagsEq, exactly_64);
+        wide_form(Op::SimdMovq, {r(rdx)}, r(r8));
+        wide_form(Op::SimdShrq, {r(cl)}, r(rdx), true);
+        wide_form(Op::SimdMovq, {imm(std::uint64_t(-1), true)}, r(r9));
+        wide_form(Op::SimdShlq, {r(cl)}, r(r9), true);
+        wide_form(Op::SimdNotq, {}, r(r9), true);
+        wide_form(Op::SimdAndq, {r(r8)}, r(r9), true);
+        wide_form(Op::SimdOrq, {r(r9)}, r(rax), true);
+        wide_form(Op::SimdSetne, {}, r(r8b));
+        wide_form(Op::SimdMovzbq, {r(r8b)}, r(r8));
+        wide_form(Op::SimdMovq, {r(rdx)}, r(rax));
+        wide_form(Op::SimdOrq, {r(r8)}, r(rax), true);
+        wide_form(Op::SimdXorq, {r(rdx)}, r(rdx), true);
+        jump(done);
+        place_label(exactly_64);
+        wide_form(Op::SimdTestq, {r(rax), r(rax)});
+        wide_form(Op::SimdSetne, {}, r(r8b));
+        wide_form(Op::SimdMovzbq, {r(r8b)}, r(r8));
+        wide_form(Op::SimdMovq, {r(rdx)}, r(rax));
+        wide_form(Op::SimdOrq, {r(r8)}, r(rax), true);
+        wide_form(Op::SimdXorq, {r(rdx)}, r(rdx), true);
+        jump(done);
+        place_label(huge);
+        wide_form(Op::SimdOrq, {r(rdx)}, r(rax), true);
+        wide_form(Op::SimdSetne, {}, r(al));
+        wide_form(Op::SimdMovzbq, {r(al)}, r(rax));
+        wide_form(Op::SimdXorq, {r(rdx)}, r(rdx), true);
+        place_label(done);
+        wide_form(Op::SimdMovq, {r(rax)}, work(word));
+        wide_form(Op::SimdMovq, {r(rdx)}, work(word + 8));
+    }
+
+    void f128_round_pack(machine::Register target) {
+        const auto rax = gpr("rax", 64);
+        const auto eax = gpr("rax", 32);
+        const auto al = gpr("rax", 8);
+        const auto rdx = gpr("rdx", 64);
+        const auto rcx = gpr("rcx", 64);
+        const auto ecx = gpr("rcx", 32);
+        const auto r8 = gpr("r8", 64);
+        const auto normal_range = new_label();
+        const auto no_increment = new_label();
+        const auto rounded = new_label();
+        const auto no_carry = new_label();
+        const auto subnormal = new_label();
+        const auto pack = new_label();
+        const auto infinity = new_label();
+        const auto done = new_label();
+
+        wide_form(Op::SimdMovq, {work(128)}, r(rcx));
+        wide_form(Op::SimdCmpq, {imm(std::uint64_t(-16382), true), r(rcx)});
+        branch(Op::FlagsSge, normal_range);
+        wide_form(Op::SimdMovl, {imm(std::uint64_t(-16382), true)}, r(eax));
+        wide_form(Op::SimdSubl, {r(ecx)}, r(eax), true);
+        wide_form(Op::SimdMovl, {r(eax)}, r(ecx));
+        f128_shift_right_jam(64);
+        wide_form(Op::SimdMovq, {imm(std::uint64_t(-16382), true)}, work(128));
+        place_label(normal_range);
+
+        wide_form(Op::SimdMovq, {work(64)}, r(rax));
+        wide_form(Op::SimdMovq, {r(rax)}, r(rcx));
+        wide_form(Op::SimdAndl, {imm(7)}, r(ecx), true);
+        wide_form(Op::SimdCmpl, {imm(4), r(ecx)});
+        branch(Op::FlagsUlt, no_increment);
+        branch(Op::FlagsUgt, rounded);
+        wide_form(Op::SimdTestb, {imm(8), r(al)});
+        branch(Op::FlagsEq, no_increment);
+        place_label(rounded);
+        wide_form(Op::SimdAddq, {imm(8)}, r(rax), true);
+        wide_form(Op::SimdAdcq, {imm(0)}, work(72), true);
+        wide_form(Op::SimdMovq, {r(rax)}, work(64));
+        place_label(no_increment);
+        wide_form(Op::SimdMovq, {work(64)}, r(rax));
+        wide_form(Op::SimdMovq, {work(72)}, r(rdx));
+        wide_form(Op::SimdShrdq, {imm(3), r(rdx)}, r(rax), true);
+        wide_form(Op::SimdShrq, {imm(3)}, r(rdx), true);
+        // Rounding can create bit 113; renormalize it and advance E.
+        wide_form(Op::SimdBtq, {imm(49), r(rdx)});
+        branch(Op::FlagsUge, no_carry);
+        wide_form(Op::SimdShrdq, {imm(1), r(rdx)}, r(rax), true);
+        wide_form(Op::SimdShrq, {imm(1)}, r(rdx), true);
+        wide_form(Op::SimdAddq, {imm(1)}, work(128), true);
+        place_label(no_carry);
+        wide_form(Op::SimdCmpq, {imm(16383), work(128)});
+        branch(Op::FlagsSgt, infinity);
+        wide_form(Op::SimdCmpq, {imm(std::uint64_t(-16382), true), work(128)});
+        branch(Op::FlagsNe, pack);
+        wide_form(Op::SimdBtq, {imm(48), r(rdx)});
+        branch(Op::FlagsUge, subnormal);
+        place_label(pack);
+        wide_form(Op::SimdMovq, {work(128)}, r(rcx));
+        wide_form(Op::SimdAddq, {imm(16383)}, r(rcx), true);
+        jump(done);
+        place_label(subnormal);
+        wide_form(Op::SimdXorq, {r(rcx)}, r(rcx), true);
+        jump(done);
+        place_label(infinity);
+        wide_form(Op::SimdXorq, {r(rax)}, r(rax), true);
+        wide_form(Op::SimdXorq, {r(rdx)}, r(rdx), true);
+        wide_form(Op::SimdMovl, {imm(32767)}, r(ecx));
+        place_label(done);
+        wide_form(Op::SimdMovabsq, {imm(281474976710655)}, r(r8));
+        wide_form(Op::SimdAndq, {r(r8)}, r(rdx), true);
+        wide_form(Op::SimdShlq, {imm(48)}, r(rcx), true);
+        wide_form(Op::SimdOrq, {r(rcx)}, r(rdx), true);
+        wide_form(Op::SimdOrq, {work(112)}, r(rdx), true);
+        store_halves(target, rax, rdx);
+    }
+
+    void f128_unpack_normalized(std::int32_t bits,
+                                     std::int32_t significand,
+                                     std::int32_t exponent) {
+        const auto rax = gpr("rax", 64);
+        const auto rdx = gpr("rdx", 64);
+        const auto r8 = gpr("r8", 64);
+        const auto subnormal = new_label();
+        const auto normalize = new_label();
+        const auto done = new_label();
+        wide_form(Op::SimdMovq, {work(bits)}, r(rax));
+        wide_form(Op::SimdMovq, {work(bits + 8)}, r(rdx));
+        wide_form(Op::SimdMovabsq, {imm(281474976710655)}, r(r8));
+        wide_form(Op::SimdAndq, {r(r8)}, r(rdx), true);
+        wide_form(Op::SimdCmpq, {imm(0), work(exponent)});
+        branch(Op::FlagsEq, subnormal);
+        wide_form(Op::SimdBtsq, {imm(48)}, r(rdx), true);
+        wide_form(Op::SimdSubq, {imm(16383)}, work(exponent), true);
+        jump(done);
+        place_label(subnormal);
+        wide_form(Op::SimdMovq, {imm(std::uint64_t(-16382), true)}, work(exponent));
+        place_label(normalize);
+        wide_form(Op::SimdBtq, {imm(48), r(rdx)});
+        branch(Op::FlagsUlt, done);
+        wide_form(Op::SimdShlq, {imm(1)}, r(rax), true);
+        wide_form(Op::SimdRclq, {imm(1)}, r(rdx), true);
+        wide_form(Op::SimdSubq, {imm(1)}, work(exponent), true);
+        jump(normalize);
+        place_label(done);
+        wide_form(Op::SimdMovq, {r(rax)}, work(significand));
+        wide_form(Op::SimdMovq, {r(rdx)}, work(significand + 8));
+    }
+
+    void f128_add_subtract() {
+        const auto rax = gpr("rax", 64);
+        const auto rdx = gpr("rdx", 64);
+        const auto rcx = gpr("rcx", 64);
+        const auto ecx = gpr("rcx", 32);
+        const auto r8 = gpr("r8", 64);
+        const auto r9 = gpr("r9", 64);
+        const auto r10 = gpr("r10", 64);
+        const auto r11 = gpr("r11", 64);
+        const auto target = value_.defs.front();
+        const auto check_b = new_label();
+        const auto classified = new_label();
+        const auto finite = new_label();
+        const auto a_subnormal = new_label();
+        const auto a_unpacked = new_label();
+        const auto b_subnormal = new_label();
+        const auto b_unpacked = new_label();
+        const auto compare_significand =
+            new_label();
+        const auto compare_low = new_label();
+        const auto swap = new_label();
+        const auto sorted = new_label();
+        const auto different_sign = new_label();
+        const auto add_ready = new_label();
+        const auto normalize = new_label();
+        const auto arithmetic_ready = new_label();
+        const auto zero = new_label();
+        const auto nan_a = new_label();
+        const auto nan_b = new_label();
+        const auto return_a = new_label();
+        const auto return_b = new_label();
+        const auto invalid = new_label();
+        const auto done = new_label();
+
+        load_halves(value_.uses[0], rax, rdx);
+        load_halves(value_.uses[1], r10, r11);
+        if (value_.opcode == Opcode::Fsub) wide_form(Op::SimdBtcq, {imm(63)}, r(r11), true);
+        wide_form(Op::SimdMovq, {r(rax)}, work(0));
+        wide_form(Op::SimdMovq, {r(rdx)}, work(8));
+        wide_form(Op::SimdMovq, {r(r10)}, work(16));
+        wide_form(Op::SimdMovq, {r(r11)}, work(24));
+
+        // Preserve raw exponent fields while classifying NaNs and infinities.
+        wide_form(Op::SimdMovq, {r(rdx)}, r(rcx));
+        wide_form(Op::SimdShrq, {imm(48)}, r(rcx), true);
+        wide_form(Op::SimdAndl, {imm(32767)}, r(ecx), true);
+        wide_form(Op::SimdMovq, {r(rcx)}, work(96));
+        wide_form(Op::SimdCmpl, {imm(32767), r(ecx)});
+        branch(Op::FlagsNe, check_b);
+        wide_form(Op::SimdMovq, {r(rdx)}, r(r8));
+        wide_form(Op::SimdShlq, {imm(16)}, r(r8), true);
+        wide_form(Op::SimdOrq, {r(rax)}, r(r8), true);
+        branch(Op::FlagsNe, nan_a);
+        place_label(check_b);
+        wide_form(Op::SimdMovq, {r(r11)}, r(rcx));
+        wide_form(Op::SimdShrq, {imm(48)}, r(rcx), true);
+        wide_form(Op::SimdAndl, {imm(32767)}, r(ecx), true);
+        wide_form(Op::SimdMovq, {r(rcx)}, work(104));
+        wide_form(Op::SimdCmpl, {imm(32767), r(ecx)});
+        branch(Op::FlagsNe, classified);
+        wide_form(Op::SimdMovq, {r(r11)}, r(r8));
+        wide_form(Op::SimdShlq, {imm(16)}, r(r8), true);
+        wide_form(Op::SimdOrq, {r(r10)}, r(r8), true);
+        branch(Op::FlagsNe, nan_b);
+        place_label(classified);
+        wide_form(Op::SimdCmpq, {imm(32767), work(96)});
+        branch(Op::FlagsNe, finite);
+        wide_form(Op::SimdCmpq, {imm(32767), work(104)});
+        branch(Op::FlagsNe, return_a);
+        wide_form(Op::SimdMovq, {r(rdx)}, r(r8));
+        wide_form(Op::SimdXorq, {r(r11)}, r(r8), true);
+        branch(Op::FlagsSign, invalid);
+        jump(return_a);
+        place_label(finite);
+        wide_form(Op::SimdCmpq, {imm(32767), work(104)});
+        branch(Op::FlagsEq, return_b);
+
+        // A: split sign, unbiased exponent, and 113-bit significand, then
+        // append the three rounding bits used throughout the operation.
+        wide_form(Op::SimdMovq, {work(0)}, r(rax));
+        wide_form(Op::SimdMovq, {work(8)}, r(rdx));
+        wide_form(Op::SimdMovq, {r(rdx)}, r(r8));
+        wide_form(Op::SimdShrq, {imm(63)}, r(r8), true);
+        wide_form(Op::SimdShlq, {imm(63)}, r(r8), true);
+        wide_form(Op::SimdMovq, {r(r8)}, work(112));
+        wide_form(Op::SimdMovabsq, {imm(281474976710655)}, r(r9));
+        wide_form(Op::SimdAndq, {r(r9)}, r(rdx), true);
+        wide_form(Op::SimdCmpq, {imm(0), work(96)});
+        branch(Op::FlagsEq, a_subnormal);
+        wide_form(Op::SimdBtsq, {imm(48)}, r(rdx), true);
+        wide_form(Op::SimdSubq, {imm(16383)}, work(96), true);
+        jump(a_unpacked);
+        place_label(a_subnormal);
+        wide_form(Op::SimdMovq, {imm(std::uint64_t(-16382), true)}, work(96));
+        place_label(a_unpacked);
+        wide_form(Op::SimdShldq, {imm(3), r(rax)}, r(rdx), true);
+        wide_form(Op::SimdShlq, {imm(3)}, r(rax), true);
+        wide_form(Op::SimdMovq, {r(rax)}, work(32));
+        wide_form(Op::SimdMovq, {r(rdx)}, work(40));
+
+        // B.
+        wide_form(Op::SimdMovq, {work(16)}, r(rax));
+        wide_form(Op::SimdMovq, {work(24)}, r(rdx));
+        wide_form(Op::SimdMovq, {r(rdx)}, r(r8));
+        wide_form(Op::SimdShrq, {imm(63)}, r(r8), true);
+        wide_form(Op::SimdShlq, {imm(63)}, r(r8), true);
+        wide_form(Op::SimdMovq, {r(r8)}, work(120));
+        wide_form(Op::SimdMovabsq, {imm(281474976710655)}, r(r9));
+        wide_form(Op::SimdAndq, {r(r9)}, r(rdx), true);
+        wide_form(Op::SimdCmpq, {imm(0), work(104)});
+        branch(Op::FlagsEq, b_subnormal);
+        wide_form(Op::SimdBtsq, {imm(48)}, r(rdx), true);
+        wide_form(Op::SimdSubq, {imm(16383)}, work(104), true);
+        jump(b_unpacked);
+        place_label(b_subnormal);
+        wide_form(Op::SimdMovq, {imm(std::uint64_t(-16382), true)}, work(104));
+        place_label(b_unpacked);
+        wide_form(Op::SimdShldq, {imm(3), r(rax)}, r(rdx), true);
+        wide_form(Op::SimdShlq, {imm(3)}, r(rax), true);
+        wide_form(Op::SimdMovq, {r(rax)}, work(48));
+        wide_form(Op::SimdMovq, {r(rdx)}, work(56));
+
+        // Put the greater magnitude in A. This simultaneously chooses the
+        // correct sign for unlike-sign subtraction.
+        wide_form(Op::SimdMovq, {work(96)}, r(rax));
+        wide_form(Op::SimdCmpq, {work(104), r(rax)});
+        branch(Op::FlagsSlt, swap);
+        branch(Op::FlagsSgt, sorted);
+        place_label(compare_significand);
+        wide_form(Op::SimdMovq, {work(40)}, r(rax));
+        wide_form(Op::SimdCmpq, {work(56), r(rax)});
+        branch(Op::FlagsUlt, swap);
+        branch(Op::FlagsUgt, sorted);
+        place_label(compare_low);
+        wide_form(Op::SimdMovq, {work(32)}, r(rax));
+        wide_form(Op::SimdCmpq, {work(48), r(rax)});
+        branch(Op::FlagsUlt, swap);
+        jump(sorted);
+        place_label(swap);
+        for (const auto [a, b] : std::array<std::pair<int, int>, 4>{
+                 std::pair{32, 48}, std::pair{40, 56},
+                 std::pair{96, 104}, std::pair{112, 120}}) {
+            wide_form(Op::SimdMovq, {work(a)}, r(rax));
+            wide_form(Op::SimdMovq, {work(b)}, r(rdx));
+            wide_form(Op::SimdMovq, {r(rdx)}, work(a));
+            wide_form(Op::SimdMovq, {r(rax)}, work(b));
+        }
+        place_label(sorted);
+        wide_form(Op::SimdMovq, {work(96)}, r(rcx));
+        wide_form(Op::SimdSubq, {work(104)}, r(rcx), true);
+        f128_shift_right_jam(48);
+        wide_form(Op::SimdMovq, {work(112)}, r(rax));
+        wide_form(Op::SimdXorq, {work(120)}, r(rax), true);
+        branch(Op::FlagsNe, different_sign);
+
+        wide_form(Op::SimdMovq, {work(32)}, r(rax));
+        wide_form(Op::SimdMovq, {work(40)}, r(rdx));
+        wide_form(Op::SimdAddq, {work(48)}, r(rax), true);
+        wide_form(Op::SimdAdcq, {work(56)}, r(rdx), true);
+        wide_form(Op::SimdMovq, {r(rax)}, work(64));
+        wide_form(Op::SimdMovq, {r(rdx)}, work(72));
+        wide_form(Op::SimdMovq, {work(96)}, r(rax));
+        wide_form(Op::SimdMovq, {r(rax)}, work(128));
+        wide_form(Op::SimdBtq, {imm(52), r(rdx)});
+        branch(Op::FlagsUge, add_ready);
+        wide_form(Op::SimdMovl, {imm(1)}, r(ecx));
+        f128_shift_right_jam(64);
+        wide_form(Op::SimdAddq, {imm(1)}, work(128), true);
+        place_label(add_ready);
+        jump(arithmetic_ready);
+
+        place_label(different_sign);
+        wide_form(Op::SimdMovq, {work(32)}, r(rax));
+        wide_form(Op::SimdMovq, {work(40)}, r(rdx));
+        wide_form(Op::SimdSubq, {work(48)}, r(rax), true);
+        wide_form(Op::SimdSbbq, {work(56)}, r(rdx), true);
+        wide_form(Op::SimdMovq, {r(rax)}, r(r8));
+        wide_form(Op::SimdOrq, {r(rdx)}, r(r8), true);
+        branch(Op::FlagsEq, zero);
+        wide_form(Op::SimdMovq, {r(rax)}, work(64));
+        wide_form(Op::SimdMovq, {r(rdx)}, work(72));
+        wide_form(Op::SimdMovq, {work(96)}, r(rax));
+        wide_form(Op::SimdMovq, {r(rax)}, work(128));
+        place_label(normalize);
+        wide_form(Op::SimdBtq, {imm(51), work(72)});
+        branch(Op::FlagsUlt, arithmetic_ready);
+        wide_form(Op::SimdCmpq, {imm(std::uint64_t(-16382), true), work(128)});
+        branch(Op::FlagsSle, arithmetic_ready);
+        wide_form(Op::SimdShlq, {imm(1)}, work(64), true);
+        wide_form(Op::SimdRclq, {imm(1)}, work(72), true);
+        wide_form(Op::SimdSubq, {imm(1)}, work(128), true);
+        jump(normalize);
+
+        place_label(arithmetic_ready);
+        f128_round_pack(target);
+        jump(done);
+        place_label(zero);
+        wide_form(Op::SimdXorq, {r(rax)}, r(rax), true);
+        wide_form(Op::SimdXorq, {r(rdx)}, r(rdx), true);
+        store_halves(target, rax, rdx);
+        jump(done);
+        place_label(nan_a);
+        wide_form(Op::SimdBtsq, {imm(47)}, r(rdx), true);
+        store_halves(target, rax, rdx);
+        jump(done);
+        place_label(nan_b);
+        wide_form(Op::SimdMovq, {r(r10)}, r(rax));
+        wide_form(Op::SimdMovq, {r(r11)}, r(rdx));
+        // A NaN subtrahend keeps its sign.
+        if (value_.opcode == Opcode::Fsub) wide_form(Op::SimdBtcq, {imm(63)}, r(rdx), true);
+        wide_form(Op::SimdBtsq, {imm(47)}, r(rdx), true);
+        store_halves(target, rax, rdx);
+        jump(done);
+        place_label(return_a);
+        wide_form(Op::SimdMovq, {work(0)}, r(rax));
+        wide_form(Op::SimdMovq, {work(8)}, r(rdx));
+        store_halves(target, rax, rdx);
+        jump(done);
+        place_label(return_b);
+        wide_form(Op::SimdMovq, {work(16)}, r(rax));
+        wide_form(Op::SimdMovq, {work(24)}, r(rdx));
+        store_halves(target, rax, rdx);
+        jump(done);
+        place_label(invalid);
+        f128_default_nan();
+        store_halves(target, rax, rdx);
+        place_label(done);
+    }
+
+    void f128_multiply() {
+        const auto rax = gpr("rax", 64);
+        const auto rdx = gpr("rdx", 64);
+        const auto rcx = gpr("rcx", 64);
+        const auto ecx = gpr("rcx", 32);
+        const auto cl = gpr("rcx", 8);
+        const auto r8 = gpr("r8", 64);
+        const auto r9 = gpr("r9", 64);
+        const auto r10 = gpr("r10", 64);
+        const auto r10b = gpr("r10", 8);
+        const auto r11 = gpr("r11", 64);
+        const auto target = value_.defs.front();
+        const auto check_b = new_label();
+        const auto classified = new_label();
+        const auto b_finite = new_label();
+        const auto finite = new_label();
+        const auto lower_product = new_label();
+        const auto extract = new_label();
+        const auto nan_a = new_label();
+        const auto nan_b = new_label();
+        const auto infinity = new_label();
+        const auto zero = new_label();
+        const auto invalid = new_label();
+        const auto done = new_label();
+
+        load_halves(value_.uses[0], rax, rdx);
+        load_halves(value_.uses[1], r10, r11);
+        wide_form(Op::SimdMovq, {r(rax)}, work(0));
+        wide_form(Op::SimdMovq, {r(rdx)}, work(8));
+        wide_form(Op::SimdMovq, {r(r10)}, work(16));
+        wide_form(Op::SimdMovq, {r(r11)}, work(24));
+        wide_form(Op::SimdMovq, {r(rdx)}, r(rcx));
+        wide_form(Op::SimdShrq, {imm(48)}, r(rcx), true);
+        wide_form(Op::SimdAndl, {imm(32767)}, r(ecx), true);
+        wide_form(Op::SimdMovq, {r(rcx)}, work(96));
+        wide_form(Op::SimdCmpl, {imm(32767), r(ecx)});
+        branch(Op::FlagsNe, check_b);
+        wide_form(Op::SimdMovq, {r(rdx)}, r(r8));
+        wide_form(Op::SimdShlq, {imm(16)}, r(r8), true);
+        wide_form(Op::SimdOrq, {r(rax)}, r(r8), true);
+        branch(Op::FlagsNe, nan_a);
+        place_label(check_b);
+        wide_form(Op::SimdMovq, {r(r11)}, r(rcx));
+        wide_form(Op::SimdShrq, {imm(48)}, r(rcx), true);
+        wide_form(Op::SimdAndl, {imm(32767)}, r(ecx), true);
+        wide_form(Op::SimdMovq, {r(rcx)}, work(104));
+        wide_form(Op::SimdCmpl, {imm(32767), r(ecx)});
+        branch(Op::FlagsNe, classified);
+        wide_form(Op::SimdMovq, {r(r11)}, r(r8));
+        wide_form(Op::SimdShlq, {imm(16)}, r(r8), true);
+        wide_form(Op::SimdOrq, {r(r10)}, r(r8), true);
+        branch(Op::FlagsNe, nan_b);
+        place_label(classified);
+        wide_form(Op::SimdMovq, {r(rdx)}, r(r8));
+        wide_form(Op::SimdXorq, {r(r11)}, r(r8), true);
+        wide_form(Op::SimdShrq, {imm(63)}, r(r8), true);
+        wide_form(Op::SimdShlq, {imm(63)}, r(r8), true);
+        wide_form(Op::SimdMovq, {r(r8)}, work(112));
+
+        wide_form(Op::SimdCmpq, {imm(32767), work(96)});
+        branch(Op::FlagsNe, b_finite);
+        wide_form(Op::SimdMovq, {work(24)}, r(r8));
+        wide_form(Op::SimdBtrq, {imm(63)}, r(r8), true);
+        wide_form(Op::SimdOrq, {work(16)}, r(r8), true);
+        branch(Op::FlagsEq, invalid);
+        jump(infinity);
+        place_label(b_finite);
+        wide_form(Op::SimdCmpq, {imm(32767), work(104)});
+        branch(Op::FlagsNe, finite);
+        wide_form(Op::SimdMovq, {work(8)}, r(r8));
+        wide_form(Op::SimdBtrq, {imm(63)}, r(r8), true);
+        wide_form(Op::SimdOrq, {work(0)}, r(r8), true);
+        branch(Op::FlagsEq, invalid);
+        jump(infinity);
+        place_label(finite);
+        wide_form(Op::SimdMovq, {work(8)}, r(r8));
+        wide_form(Op::SimdBtrq, {imm(63)}, r(r8), true);
+        wide_form(Op::SimdOrq, {work(0)}, r(r8), true);
+        branch(Op::FlagsEq, zero);
+        wide_form(Op::SimdMovq, {work(24)}, r(r8));
+        wide_form(Op::SimdBtrq, {imm(63)}, r(r8), true);
+        wide_form(Op::SimdOrq, {work(16)}, r(r8), true);
+        branch(Op::FlagsEq, zero);
+
+        f128_unpack_normalized(0, 32, 96);
+        f128_unpack_normalized(16, 48, 104);
+        wide_form(Op::SimdMovq, {work(96)}, r(rax));
+        wide_form(Op::SimdAddq, {work(104)}, r(rax), true);
+        wide_form(Op::SimdMovq, {r(rax)}, work(128));
+
+        wide_form(Op::SimdMovq, {work(32)}, r(rax));
+        wide_form(Op::SimdMulq, {work(48)});
+        wide_form(Op::SimdMovq, {r(rax)}, work(64));
+        wide_form(Op::SimdMovq, {r(rdx)}, work(72));
+        wide_form(Op::SimdMovq, {imm(0)}, work(80));
+        wide_form(Op::SimdMovq, {imm(0)}, work(88));
+        wide_form(Op::SimdMovq, {work(32)}, r(rax));
+        wide_form(Op::SimdMulq, {work(56)});
+        wide_form(Op::SimdAddq, {r(rax)}, work(72), true);
+        wide_form(Op::SimdAdcq, {r(rdx)}, work(80), true);
+        wide_form(Op::SimdAdcq, {imm(0)}, work(88), true);
+        wide_form(Op::SimdMovq, {work(40)}, r(rax));
+        wide_form(Op::SimdMulq, {work(48)});
+        wide_form(Op::SimdAddq, {r(rax)}, work(72), true);
+        wide_form(Op::SimdAdcq, {r(rdx)}, work(80), true);
+        wide_form(Op::SimdAdcq, {imm(0)}, work(88), true);
+        wide_form(Op::SimdMovq, {work(40)}, r(rax));
+        wide_form(Op::SimdMulq, {work(56)});
+        wide_form(Op::SimdAddq, {r(rax)}, work(80), true);
+        wide_form(Op::SimdAdcq, {r(rdx)}, work(88), true);
+
+        wide_form(Op::SimdBtq, {imm(33), work(88)});
+        branch(Op::FlagsUge, lower_product);
+        wide_form(Op::SimdAddq, {imm(1)}, work(128), true);
+        wide_form(Op::SimdMovl, {imm(46)}, r(ecx));
+        jump(extract);
+        place_label(lower_product);
+        wide_form(Op::SimdMovl, {imm(45)}, r(ecx));
+        place_label(extract);
+        wide_form(Op::SimdMovq, {work(72)}, r(rax));
+        wide_form(Op::SimdMovq, {r(rax)}, r(r10));
+        wide_form(Op::SimdMovq, {work(80)}, r(r8));
+        wide_form(Op::SimdMovq, {work(88)}, r(r9));
+        wide_form(Op::SimdShrdq, {r(cl), r(r8)}, r(rax), true);
+        wide_form(Op::SimdShrdq, {r(cl), r(r9)}, r(r8), true);
+        wide_form(Op::SimdMovq, {imm(std::uint64_t(-1), true)}, r(r9));
+        wide_form(Op::SimdShlq, {r(cl)}, r(r9), true);
+        wide_form(Op::SimdNotq, {}, r(r9), true);
+        wide_form(Op::SimdAndq, {r(r9)}, r(r10), true);
+        wide_form(Op::SimdOrq, {work(64)}, r(r10), true);
+        wide_form(Op::SimdSetne, {}, r(r10b));
+        wide_form(Op::SimdMovzbq, {r(r10b)}, r(r10));
+        wide_form(Op::SimdOrq, {r(r10)}, r(rax), true);
+        wide_form(Op::SimdMovq, {r(rax)}, work(64));
+        wide_form(Op::SimdMovq, {r(r8)}, work(72));
+        f128_round_pack(target);
+        jump(done);
+
+        place_label(nan_a);
+        wide_form(Op::SimdBtsq, {imm(47)}, r(rdx), true);
+        store_halves(target, rax, rdx);
+        jump(done);
+        place_label(nan_b);
+        wide_form(Op::SimdMovq, {r(r10)}, r(rax));
+        wide_form(Op::SimdMovq, {r(r11)}, r(rdx));
+        wide_form(Op::SimdBtsq, {imm(47)}, r(rdx), true);
+        store_halves(target, rax, rdx);
+        jump(done);
+        place_label(infinity);
+        wide_form(Op::SimdXorq, {r(rax)}, r(rax), true);
+        wide_form(Op::SimdMovabsq, {imm(9223090561878065152)}, r(rdx));
+        wide_form(Op::SimdOrq, {work(112)}, r(rdx), true);
+        store_halves(target, rax, rdx);
+        jump(done);
+        place_label(zero);
+        wide_form(Op::SimdXorq, {r(rax)}, r(rax), true);
+        wide_form(Op::SimdMovq, {work(112)}, r(rdx));
+        store_halves(target, rax, rdx);
+        jump(done);
+        place_label(invalid);
+        f128_default_nan();
+        store_halves(target, rax, rdx);
+        place_label(done);
+    }
+
+    void f128_divide() {
+        const auto rax = gpr("rax", 64);
+        const auto al = gpr("rax", 8);
+        const auto rdx = gpr("rdx", 64);
+        const auto rcx = gpr("rcx", 64);
+        const auto ecx = gpr("rcx", 32);
+        const auto r8 = gpr("r8", 64);
+        const auto r10 = gpr("r10", 64);
+        const auto r11 = gpr("r11", 64);
+        const auto target = value_.defs.front();
+        const auto check_b = new_label();
+        const auto classified = new_label();
+        const auto a_finite = new_label();
+        const auto b_finite = new_label();
+        const auto nonzero_divisor = new_label();
+        const auto finite = new_label();
+        const auto less = new_label();
+        const auto remainder_ready = new_label();
+        const auto loop = new_label();
+        const auto compare_low = new_label();
+        const auto next_bit = new_label();
+        const auto nan_a = new_label();
+        const auto nan_b = new_label();
+        const auto infinity = new_label();
+        const auto zero = new_label();
+        const auto invalid = new_label();
+        const auto done = new_label();
+
+        load_halves(value_.uses[0], rax, rdx);
+        load_halves(value_.uses[1], r10, r11);
+        wide_form(Op::SimdMovq, {r(rax)}, work(0));
+        wide_form(Op::SimdMovq, {r(rdx)}, work(8));
+        wide_form(Op::SimdMovq, {r(r10)}, work(16));
+        wide_form(Op::SimdMovq, {r(r11)}, work(24));
+        wide_form(Op::SimdMovq, {r(rdx)}, r(rcx));
+        wide_form(Op::SimdShrq, {imm(48)}, r(rcx), true);
+        wide_form(Op::SimdAndl, {imm(32767)}, r(ecx), true);
+        wide_form(Op::SimdMovq, {r(rcx)}, work(96));
+        wide_form(Op::SimdCmpl, {imm(32767), r(ecx)});
+        branch(Op::FlagsNe, check_b);
+        wide_form(Op::SimdMovq, {r(rdx)}, r(r8));
+        wide_form(Op::SimdShlq, {imm(16)}, r(r8), true);
+        wide_form(Op::SimdOrq, {r(rax)}, r(r8), true);
+        branch(Op::FlagsNe, nan_a);
+        place_label(check_b);
+        wide_form(Op::SimdMovq, {r(r11)}, r(rcx));
+        wide_form(Op::SimdShrq, {imm(48)}, r(rcx), true);
+        wide_form(Op::SimdAndl, {imm(32767)}, r(ecx), true);
+        wide_form(Op::SimdMovq, {r(rcx)}, work(104));
+        wide_form(Op::SimdCmpl, {imm(32767), r(ecx)});
+        branch(Op::FlagsNe, classified);
+        wide_form(Op::SimdMovq, {r(r11)}, r(r8));
+        wide_form(Op::SimdShlq, {imm(16)}, r(r8), true);
+        wide_form(Op::SimdOrq, {r(r10)}, r(r8), true);
+        branch(Op::FlagsNe, nan_b);
+        place_label(classified);
+        wide_form(Op::SimdMovq, {r(rdx)}, r(r8));
+        wide_form(Op::SimdXorq, {r(r11)}, r(r8), true);
+        wide_form(Op::SimdShrq, {imm(63)}, r(r8), true);
+        wide_form(Op::SimdShlq, {imm(63)}, r(r8), true);
+        wide_form(Op::SimdMovq, {r(r8)}, work(112));
+
+        wide_form(Op::SimdCmpq, {imm(32767), work(96)});
+        branch(Op::FlagsNe, a_finite);
+        wide_form(Op::SimdCmpq, {imm(32767), work(104)});
+        branch(Op::FlagsEq, invalid);
+        jump(infinity);
+        place_label(a_finite);
+        wide_form(Op::SimdCmpq, {imm(32767), work(104)});
+        branch(Op::FlagsNe, b_finite);
+        jump(zero);
+        place_label(b_finite);
+        wide_form(Op::SimdMovq, {work(24)}, r(r8));
+        wide_form(Op::SimdBtrq, {imm(63)}, r(r8), true);
+        wide_form(Op::SimdOrq, {work(16)}, r(r8), true);
+        branch(Op::FlagsNe, nonzero_divisor);
+        wide_form(Op::SimdMovq, {work(8)}, r(r8));
+        wide_form(Op::SimdBtrq, {imm(63)}, r(r8), true);
+        wide_form(Op::SimdOrq, {work(0)}, r(r8), true);
+        branch(Op::FlagsEq, invalid);
+        jump(infinity);
+        place_label(nonzero_divisor);
+        wide_form(Op::SimdMovq, {work(8)}, r(r8));
+        wide_form(Op::SimdBtrq, {imm(63)}, r(r8), true);
+        wide_form(Op::SimdOrq, {work(0)}, r(r8), true);
+        branch(Op::FlagsEq, zero);
+        place_label(finite);
+
+        f128_unpack_normalized(0, 32, 96);
+        f128_unpack_normalized(16, 48, 104);
+        wide_form(Op::SimdMovq, {work(96)}, r(rax));
+        wide_form(Op::SimdSubq, {work(104)}, r(rax), true);
+        wide_form(Op::SimdMovq, {r(rax)}, work(128));
+        wide_form(Op::SimdMovq, {imm(0)}, work(64));
+        wide_form(Op::SimdMovabsq, {imm(2251799813685248)}, r(rax));
+        wide_form(Op::SimdMovq, {r(rax)}, work(72));
+
+        wide_form(Op::SimdMovq, {work(40)}, r(rax));
+        wide_form(Op::SimdCmpq, {work(56), r(rax)});
+        branch(Op::FlagsUlt, less);
+        branch(Op::FlagsUgt, remainder_ready);
+        wide_form(Op::SimdMovq, {work(32)}, r(rax));
+        wide_form(Op::SimdCmpq, {work(48), r(rax)});
+        branch(Op::FlagsUlt, less);
+        jump(remainder_ready);
+        place_label(less);
+        wide_form(Op::SimdSubq, {imm(1)}, work(128), true);
+        wide_form(Op::SimdShlq, {imm(1)}, work(32), true);
+        wide_form(Op::SimdRclq, {imm(1)}, work(40), true);
+        place_label(remainder_ready);
+        wide_form(Op::SimdMovq, {work(32)}, r(rax));
+        wide_form(Op::SimdMovq, {work(40)}, r(rdx));
+        wide_form(Op::SimdSubq, {work(48)}, r(rax), true);
+        wide_form(Op::SimdSbbq, {work(56)}, r(rdx), true);
+        wide_form(Op::SimdMovq, {r(rax)}, work(32));
+        wide_form(Op::SimdMovq, {r(rdx)}, work(40));
+        wide_form(Op::SimdMovl, {imm(114)}, r(ecx));
+        place_label(loop);
+        wide_form(Op::SimdShlq, {imm(1)}, work(32), true);
+        wide_form(Op::SimdRclq, {imm(1)}, work(40), true);
+        wide_form(Op::SimdMovq, {work(40)}, r(rax));
+        wide_form(Op::SimdCmpq, {work(56), r(rax)});
+        branch(Op::FlagsUlt, next_bit);
+        branch(Op::FlagsUgt, compare_low);
+        wide_form(Op::SimdMovq, {work(32)}, r(rax));
+        wide_form(Op::SimdCmpq, {work(48), r(rax)});
+        branch(Op::FlagsUlt, next_bit);
+        place_label(compare_low);
+        wide_form(Op::SimdMovq, {work(32)}, r(rax));
+        wide_form(Op::SimdMovq, {work(40)}, r(rdx));
+        wide_form(Op::SimdSubq, {work(48)}, r(rax), true);
+        wide_form(Op::SimdSbbq, {work(56)}, r(rdx), true);
+        wide_form(Op::SimdMovq, {r(rax)}, work(32));
+        wide_form(Op::SimdMovq, {r(rdx)}, work(40));
+        wide_form(Op::SimdBtsq, {r(rcx)}, work(64), true);
+        place_label(next_bit);
+        wide_form(Op::SimdDecl, {}, r(ecx), true);
+        branch(Op::FlagsNotSign, loop);
+        wide_form(Op::SimdMovq, {work(32)}, r(rax));
+        wide_form(Op::SimdOrq, {work(40)}, r(rax), true);
+        wide_form(Op::SimdSetne, {}, r(al));
+        wide_form(Op::SimdMovzbq, {r(al)}, r(rax));
+        wide_form(Op::SimdOrq, {r(rax)}, work(64), true);
+        f128_round_pack(target);
+        jump(done);
+
+        place_label(nan_a);
+        wide_form(Op::SimdBtsq, {imm(47)}, r(rdx), true);
+        store_halves(target, rax, rdx);
+        jump(done);
+        place_label(nan_b);
+        wide_form(Op::SimdMovq, {r(r10)}, r(rax));
+        wide_form(Op::SimdMovq, {r(r11)}, r(rdx));
+        wide_form(Op::SimdBtsq, {imm(47)}, r(rdx), true);
+        store_halves(target, rax, rdx);
+        jump(done);
+        place_label(infinity);
+        wide_form(Op::SimdXorq, {r(rax)}, r(rax), true);
+        wide_form(Op::SimdMovabsq, {imm(9223090561878065152)}, r(rdx));
+        wide_form(Op::SimdOrq, {work(112)}, r(rdx), true);
+        store_halves(target, rax, rdx);
+        jump(done);
+        place_label(zero);
+        wide_form(Op::SimdXorq, {r(rax)}, r(rax), true);
+        wide_form(Op::SimdMovq, {work(112)}, r(rdx));
+        store_halves(target, rax, rdx);
+        jump(done);
+        place_label(invalid);
+        f128_default_nan();
+        store_halves(target, rax, rdx);
+        place_label(done);
+    }
+
+    void ieee_to_quad(machine::Register source, machine::Register target) {
+        const auto rax = gpr("rax", 64);
+        const auto rdx = gpr("rdx", 64);
+        const auto edx = gpr("rdx", 32);
+        const auto rcx = gpr("rcx", 64);
+        const auto ecx = gpr("rcx", 32);
+        const auto r8 = gpr("r8", 64);
+        const auto r8d = gpr("r8", 32);
+        const auto r9 = gpr("r9", 64);
+        const auto r11 = gpr("r11", 64);
+        const unsigned source_bits = source.mode.bits;
+        const unsigned fraction_bits = source_bits == 32 ? 23U : 52U;
+        const unsigned exponent_max = source_bits == 32 ? 255U : 2047U;
+        const int bias = source_bits == 32 ? 127 : 1023;
+        const auto subnormal = new_label();
+        const auto normalize = new_label();
+        const auto finite = new_label();
+        const auto infinity = new_label();
+        const auto nan = new_label();
+        const auto zero = new_label();
+        const auto done = new_label();
+
+        load_float(source, xmm(0, source_bits));
+        form(source_bits == 32 ? Op::SimdMovd : Op::SimdMovq,
+             {r(xmm(0, source_bits))}, r(gpr("rax", source_bits)));
+        wide_form(Op::SimdMovq, {r(rax)}, r(rdx));
+        wide_form(source_bits == 32 ? Op::SimdShrl : Op::SimdShrq,
+                  {imm(source_bits - 1U)}, r(view(rdx, source_bits)), true);
+        if (source_bits == 32) wide_form(Op::SimdMovl, {r(edx)}, r(edx));
+        wide_form(Op::SimdShlq, {imm(63)}, r(rdx), true);
+        wide_form(Op::SimdMovq, {r(rdx)}, r(r11));
+        wide_form(Op::SimdMovq, {r(rax)}, r(rcx));
+        wide_form(Op::SimdShrq, {imm(fraction_bits)}, r(rcx), true);
+        wide_form(Op::SimdAndl, {imm(exponent_max)}, r(ecx), true);
+        wide_form(Op::SimdMovq, {r(rax)}, r(r8));
+        if (source_bits == 32) {
+            wide_form(Op::SimdAndl, {imm(8388607)}, r(r8d), true);
+        } else {
+            wide_form(Op::SimdMovabsq, {imm(4503599627370495)}, r(r9));
+            wide_form(Op::SimdAndq, {r(r9)}, r(r8), true);
+        }
+        wide_form(Op::SimdCmpl, {imm(exponent_max), r(ecx)});
+        branch(Op::FlagsNe, finite);
+        wide_form(Op::SimdTestq, {r(r8), r(r8)});
+        branch(Op::FlagsNe, nan);
+        jump(infinity);
+        place_label(finite);
+        wide_form(Op::SimdTestl, {r(ecx), r(ecx)});
+        branch(Op::FlagsEq, subnormal);
+        wide_form(Op::SimdBtsq, {imm(fraction_bits)}, r(r8), true);
+        wide_form(Op::SimdSubl, {imm(static_cast<unsigned>(bias))}, r(ecx), true);
+        jump(normalize);
+        place_label(subnormal);
+        wide_form(Op::SimdTestq, {r(r8), r(r8)});
+        branch(Op::FlagsEq, zero);
+        wide_form(Op::SimdMovl, {imm(static_cast<std::uint64_t>(1 - bias), true)}, r(ecx));
+        const auto subnormal_loop =
+            new_label();
+        place_label(subnormal_loop);
+        wide_form(Op::SimdBtq, {imm(fraction_bits), r(r8)});
+        branch(Op::FlagsUlt, normalize);
+        wide_form(Op::SimdShlq, {imm(1)}, r(r8), true);
+        wide_form(Op::SimdDecl, {}, r(ecx), true);
+        jump(subnormal_loop);
+        place_label(normalize);
+        wide_form(Op::SimdBtrq, {imm(fraction_bits)}, r(r8), true);
+        if (source_bits == 32) {
+            wide_form(Op::SimdXorq, {r(rax)}, r(rax), true);
+            wide_form(Op::SimdMovq, {r(r8)}, r(rdx));
+            wide_form(Op::SimdShlq, {imm(25)}, r(rdx), true);
+        } else {
+            wide_form(Op::SimdMovq, {r(r8)}, r(rax));
+            wide_form(Op::SimdMovq, {r(r8)}, r(rdx));
+            wide_form(Op::SimdShlq, {imm(60)}, r(rax), true);
+            wide_form(Op::SimdShrq, {imm(4)}, r(rdx), true);
+        }
+        wide_form(Op::SimdAddl, {imm(16383)}, r(ecx), true);
+        wide_form(Op::SimdShlq, {imm(48)}, r(rcx), true);
+        wide_form(Op::SimdOrq, {r(rcx)}, r(rdx), true);
+        wide_form(Op::SimdOrq, {r(r11)}, r(rdx), true);
+        store_halves(target, rax, rdx);
+        jump(done);
+        place_label(infinity);
+        wide_form(Op::SimdXorq, {r(rax)}, r(rax), true);
+        wide_form(Op::SimdMovabsq, {imm(9223090561878065152)}, r(rdx));
+        wide_form(Op::SimdOrq, {r(r11)}, r(rdx), true);
+        store_halves(target, rax, rdx);
+        jump(done);
+        // A NaN keeps its payload, quieted.
+        place_label(nan);
+        wide_form(Op::SimdBtsq, {imm(fraction_bits - 1U)}, r(r8), true);
+        wide_form(Op::SimdMovl, {imm(16384)}, r(ecx));
+        jump(normalize);
+        place_label(zero);
+        wide_form(Op::SimdXorq, {r(rax)}, r(rax), true);
+        wide_form(Op::SimdMovq, {r(r11)}, r(rdx));
+        store_halves(target, rax, rdx);
+        place_label(done);
+    }
+
+    void quad_to_ieee() {
+        const auto rax = gpr("rax", 64);
+        const auto al = gpr("rax", 8);
+        const auto rdx = gpr("rdx", 64);
+        const auto rcx = gpr("rcx", 64);
+        const auto ecx = gpr("rcx", 32);
+        const auto r8 = gpr("r8", 64);
+        const auto source = value_.uses.front();
+        const auto target = value_.defs.front();
+        const unsigned target_bits = target.mode.bits;
+        const unsigned precision = target_bits == 32 ? 24U : 53U;
+        const unsigned fraction_bits = precision - 1U;
+        const unsigned exponent_max = target_bits == 32 ? 255U : 2047U;
+        const int bias = target_bits == 32 ? 127 : 1023;
+        const int minimum_exponent = 1 - bias;
+        const int maximum_exponent = bias;
+        const auto finite = new_label();
+        const auto rounding = new_label();
+        const auto no_increment = new_label();
+        const auto increment = new_label();
+        const auto no_carry = new_label();
+        const auto pack = new_label();
+        const auto subnormal = new_label();
+        const auto infinity = new_label();
+        const auto nan = new_label();
+        const auto zero = new_label();
+        const auto done = new_label();
+
+        load_halves(source, rax, rdx);
+        wide_form(Op::SimdMovq, {r(rax)}, work(0));
+        wide_form(Op::SimdMovq, {r(rdx)}, work(8));
+        wide_form(Op::SimdMovq, {r(rdx)}, r(r8));
+        wide_form(Op::SimdShrq, {imm(63)}, r(r8), true);
+        wide_form(Op::SimdMovq, {r(r8)}, work(112));
+        wide_form(Op::SimdMovq, {r(rdx)}, r(rcx));
+        wide_form(Op::SimdShrq, {imm(48)}, r(rcx), true);
+        wide_form(Op::SimdAndl, {imm(32767)}, r(ecx), true);
+        wide_form(Op::SimdMovq, {r(rcx)}, work(96));
+        wide_form(Op::SimdCmpl, {imm(32767), r(ecx)});
+        branch(Op::FlagsNe, finite);
+        wide_form(Op::SimdMovq, {r(rdx)}, r(r8));
+        wide_form(Op::SimdShlq, {imm(16)}, r(r8), true);
+        wide_form(Op::SimdOrq, {r(rax)}, r(r8), true);
+        branch(Op::FlagsNe, nan);
+        jump(infinity);
+        place_label(finite);
+        wide_form(Op::SimdMovq, {r(rdx)}, r(r8));
+        wide_form(Op::SimdBtrq, {imm(63)}, r(r8), true);
+        wide_form(Op::SimdOrq, {r(rax)}, r(r8), true);
+        branch(Op::FlagsEq, zero);
+        f128_unpack_normalized(0, 32, 96);
+        wide_form(Op::SimdMovq, {work(32)}, r(rax));
+        wide_form(Op::SimdMovq, {work(40)}, r(rdx));
+        wide_form(Op::SimdShldq, {imm(3), r(rax)}, r(rdx), true);
+        wide_form(Op::SimdShlq, {imm(3)}, r(rax), true);
+        wide_form(Op::SimdMovq, {r(rax)}, work(64));
+        wide_form(Op::SimdMovq, {r(rdx)}, work(72));
+        wide_form(Op::SimdMovl, {imm(113U - precision)}, r(ecx));
+        f128_shift_right_jam(64);
+        wide_form(Op::SimdCmpq, {imm(static_cast<std::uint64_t>(minimum_exponent), true), work(96)});
+        branch(Op::FlagsSge, rounding);
+        wide_form(Op::SimdMovl, {imm(static_cast<std::uint64_t>(minimum_exponent), true)}, r(ecx));
+        wide_form(Op::SimdSubl, {work(96)}, r(ecx), true);
+        f128_shift_right_jam(64);
+        wide_form(Op::SimdMovq, {imm(static_cast<std::uint64_t>(minimum_exponent), true)}, work(96));
+        place_label(rounding);
+        wide_form(Op::SimdMovq, {work(64)}, r(rax));
+        wide_form(Op::SimdMovq, {r(rax)}, r(rcx));
+        wide_form(Op::SimdAndl, {imm(7)}, r(ecx), true);
+        wide_form(Op::SimdCmpl, {imm(4), r(ecx)});
+        branch(Op::FlagsUlt, no_increment);
+        branch(Op::FlagsUgt, increment);
+        wide_form(Op::SimdTestb, {imm(8), r(al)});
+        branch(Op::FlagsEq, no_increment);
+        place_label(increment);
+        wide_form(Op::SimdAddq, {imm(8)}, r(rax), true);
+        wide_form(Op::SimdMovq, {r(rax)}, work(64));
+        place_label(no_increment);
+        wide_form(Op::SimdMovq, {work(64)}, r(rax));
+        wide_form(Op::SimdShrq, {imm(3)}, r(rax), true);
+        wide_form(Op::SimdBtq, {imm(precision), r(rax)});
+        branch(Op::FlagsUge, no_carry);
+        wide_form(Op::SimdShrq, {imm(1)}, r(rax), true);
+        wide_form(Op::SimdAddq, {imm(1)}, work(96), true);
+        place_label(no_carry);
+        wide_form(Op::SimdCmpq, {imm(static_cast<unsigned>(maximum_exponent)), work(96)});
+        branch(Op::FlagsSgt, infinity);
+        wide_form(Op::SimdCmpq, {imm(static_cast<std::uint64_t>(minimum_exponent), true), work(96)});
+        branch(Op::FlagsNe, pack);
+        wide_form(Op::SimdBtq, {imm(precision - 1U), r(rax)});
+        branch(Op::FlagsUge, subnormal);
+        place_label(pack);
+        wide_form(Op::SimdMovq, {work(96)}, r(rcx));
+        wide_form(Op::SimdAddq, {imm(static_cast<unsigned>(bias))}, r(rcx), true);
+        jump(done);
+        place_label(subnormal);
+        wide_form(Op::SimdXorq, {r(rcx)}, r(rcx), true);
+        jump(done);
+        place_label(infinity);
+        wide_form(Op::SimdXorq, {r(rax)}, r(rax), true);
+        wide_form(Op::SimdMovl, {imm(exponent_max)}, r(ecx));
+        jump(done);
+        // A NaN keeps the leading bits of its payload, quieted.
+        place_label(nan);
+        if (target_bits == 32) {
+            wide_form(Op::SimdMovq, {r(rdx)}, r(rax));
+            wide_form(Op::SimdShrq, {imm(25)}, r(rax), true);
+        } else {
+            wide_form(Op::SimdShldq, {imm(4), r(rax)}, r(rdx), true);
+            wide_form(Op::SimdMovq, {r(rdx)}, r(rax));
+        }
+        wide_form(Op::SimdBtsq, {imm(fraction_bits - 1U)}, r(rax), true);
+        wide_form(Op::SimdMovl, {imm(exponent_max)}, r(ecx));
+        jump(done);
+        place_label(zero);
+        wide_form(Op::SimdXorq, {r(rax)}, r(rax), true);
+        wide_form(Op::SimdXorq, {r(rcx)}, r(rcx), true);
+        place_label(done);
+        const auto fraction_mask =
+            (std::uint64_t{1} << fraction_bits) - 1U;
+        wide_form(Op::SimdMovabsq, {imm(fraction_mask)}, r(r8));
+        wide_form(Op::SimdAndq, {r(r8)}, r(rax), true);
+        wide_form(Op::SimdShlq, {imm(fraction_bits)}, r(rcx), true);
+        wide_form(Op::SimdOrq, {r(rcx)}, r(rax), true);
+        wide_form(Op::SimdMovq, {work(112)}, r(rcx));
+        wide_form(Op::SimdShlq, {imm(target_bits - 1U)}, r(rcx), true);
+        wide_form(Op::SimdOrq, {r(rcx)}, r(rax), true);
+        form(target_bits == 32 ? Op::SimdMovd : Op::SimdMovq,
+             {r(gpr("rax", target_bits))}, r(xmm(0, target_bits)));
+        store_float(target, xmm(0, target_bits));
+    }
+
+    void extended_to_quad(machine::Register source, machine::Register target) {
+        const auto rax = gpr("rax", 64);
+        const auto rdx = gpr("rdx", 64);
+        const auto rcx = gpr("rcx", 64);
+        const auto ecx = gpr("rcx", 32);
+        const auto r8 = gpr("r8", 64);
+        const auto r11 = gpr("r11", 64);
+        const auto r11d = gpr("r11", 32);
+        const auto subnormal = new_label();
+        const auto normalize = new_label();
+        const auto finite = new_label();
+        const auto infinity = new_label();
+        const auto nan = new_label();
+        const auto zero = new_label();
+        const auto done = new_label();
+        wide_form(Op::SimdMovq, {slot(source, 64)}, r(r8));
+        wide_form(Op::SimdMovzwl, {slot(source, 16, 8)}, r(ecx));
+        wide_form(Op::SimdMovl, {r(ecx)}, r(r11d));
+        wide_form(Op::SimdShrl, {imm(15)}, r(r11d), true);
+        wide_form(Op::SimdShlq, {imm(63)}, r(r11), true);
+        wide_form(Op::SimdAndl, {imm(32767)}, r(ecx), true);
+        wide_form(Op::SimdCmpl, {imm(32767), r(ecx)});
+        branch(Op::FlagsNe, finite);
+        wide_form(Op::SimdMovabsq, {imm(std::uint64_t{1} << 63, true)}, r(rax));
+        wide_form(Op::SimdCmpq, {r(rax), r(r8)});
+        branch(Op::FlagsNe, nan);
+        jump(infinity);
+        place_label(finite);
+        wide_form(Op::SimdTestl, {r(ecx), r(ecx)});
+        branch(Op::FlagsEq, subnormal);
+        wide_form(Op::SimdSubl, {imm(16383)}, r(ecx), true);
+        jump(normalize);
+        place_label(subnormal);
+        wide_form(Op::SimdTestq, {r(r8), r(r8)});
+        branch(Op::FlagsEq, zero);
+        wide_form(Op::SimdMovl, {imm(std::uint64_t(-16382), true)}, r(ecx));
+        const auto loop = new_label();
+        place_label(loop);
+        wide_form(Op::SimdBtq, {imm(63), r(r8)});
+        branch(Op::FlagsUlt, normalize);
+        wide_form(Op::SimdShlq, {imm(1)}, r(r8), true);
+        wide_form(Op::SimdDecl, {}, r(ecx), true);
+        jump(loop);
+        place_label(normalize);
+        wide_form(Op::SimdBtrq, {imm(63)}, r(r8), true);
+        wide_form(Op::SimdMovq, {r(r8)}, r(rax));
+        wide_form(Op::SimdMovq, {r(r8)}, r(rdx));
+        wide_form(Op::SimdShlq, {imm(49)}, r(rax), true);
+        wide_form(Op::SimdShrq, {imm(15)}, r(rdx), true);
+        wide_form(Op::SimdAddl, {imm(16383)}, r(ecx), true);
+        wide_form(Op::SimdShlq, {imm(48)}, r(rcx), true);
+        wide_form(Op::SimdOrq, {r(rcx)}, r(rdx), true);
+        wide_form(Op::SimdOrq, {r(r11)}, r(rdx), true);
+        store_halves(target, rax, rdx);
+        jump(done);
+        place_label(infinity);
+        wide_form(Op::SimdXorq, {r(rax)}, r(rax), true);
+        wide_form(Op::SimdMovabsq, {imm(9223090561878065152)}, r(rdx));
+        wide_form(Op::SimdOrq, {r(r11)}, r(rdx), true);
+        store_halves(target, rax, rdx);
+        jump(done);
+        // A NaN keeps its payload, quieted.
+        place_label(nan);
+        wide_form(Op::SimdBtsq, {imm(62)}, r(r8), true);
+        wide_form(Op::SimdMovl, {imm(16384)}, r(ecx));
+        jump(normalize);
+        place_label(zero);
+        wide_form(Op::SimdXorq, {r(rax)}, r(rax), true);
+        wide_form(Op::SimdMovq, {r(r11)}, r(rdx));
+        store_halves(target, rax, rdx);
+        place_label(done);
+    }
+
+    void quad_to_extended() {
+        const auto rax = gpr("rax", 64);
+        const auto al = gpr("rax", 8);
+        const auto rdx = gpr("rdx", 64);
+        const auto edx = gpr("rdx", 32);
+        const auto dx = gpr("rdx", 16);
+        const auto rcx = gpr("rcx", 64);
+        const auto ecx = gpr("rcx", 32);
+        const auto r8 = gpr("r8", 64);
+        const auto source = value_.uses.front();
+        const auto target = value_.defs.front();
+        const auto finite = new_label();
+        const auto rounding = new_label();
+        const auto no_increment = new_label();
+        const auto increment = new_label();
+        const auto no_carry = new_label();
+        const auto pack = new_label();
+        const auto subnormal = new_label();
+        const auto infinity = new_label();
+        const auto nan = new_label();
+        const auto zero = new_label();
+        const auto done = new_label();
+        load_halves(source, rax, rdx);
+        wide_form(Op::SimdMovq, {r(rax)}, work(0));
+        wide_form(Op::SimdMovq, {r(rdx)}, work(8));
+        wide_form(Op::SimdMovq, {r(rdx)}, r(r8));
+        wide_form(Op::SimdShrq, {imm(63)}, r(r8), true);
+        wide_form(Op::SimdMovq, {r(r8)}, work(112));
+        wide_form(Op::SimdMovq, {r(rdx)}, r(rcx));
+        wide_form(Op::SimdShrq, {imm(48)}, r(rcx), true);
+        wide_form(Op::SimdAndl, {imm(32767)}, r(ecx), true);
+        wide_form(Op::SimdMovq, {r(rcx)}, work(96));
+        wide_form(Op::SimdCmpl, {imm(32767), r(ecx)});
+        branch(Op::FlagsNe, finite);
+        wide_form(Op::SimdMovq, {r(rdx)}, r(r8));
+        wide_form(Op::SimdShlq, {imm(16)}, r(r8), true);
+        wide_form(Op::SimdOrq, {r(rax)}, r(r8), true);
+        branch(Op::FlagsNe, nan);
+        jump(infinity);
+        place_label(finite);
+        wide_form(Op::SimdMovq, {r(rdx)}, r(r8));
+        wide_form(Op::SimdBtrq, {imm(63)}, r(r8), true);
+        wide_form(Op::SimdOrq, {r(rax)}, r(r8), true);
+        branch(Op::FlagsEq, zero);
+        f128_unpack_normalized(0, 32, 96);
+        wide_form(Op::SimdMovq, {work(32)}, r(rax));
+        wide_form(Op::SimdMovq, {work(40)}, r(rdx));
+        wide_form(Op::SimdShldq, {imm(3), r(rax)}, r(rdx), true);
+        wide_form(Op::SimdShlq, {imm(3)}, r(rax), true);
+        wide_form(Op::SimdMovq, {r(rax)}, work(64));
+        wide_form(Op::SimdMovq, {r(rdx)}, work(72));
+        wide_form(Op::SimdMovl, {imm(49)}, r(ecx));
+        f128_shift_right_jam(64);
+        wide_form(Op::SimdCmpq, {imm(std::uint64_t(-16382), true), work(96)});
+        branch(Op::FlagsSge, rounding);
+        wide_form(Op::SimdMovl, {imm(std::uint64_t(-16382), true)}, r(ecx));
+        wide_form(Op::SimdSubl, {work(96)}, r(ecx), true);
+        f128_shift_right_jam(64);
+        wide_form(Op::SimdMovq, {imm(std::uint64_t(-16382), true)}, work(96));
+        place_label(rounding);
+        wide_form(Op::SimdMovq, {work(64)}, r(rax));
+        wide_form(Op::SimdMovq, {r(rax)}, r(rcx));
+        wide_form(Op::SimdAndl, {imm(7)}, r(ecx), true);
+        wide_form(Op::SimdCmpl, {imm(4), r(ecx)});
+        branch(Op::FlagsUlt, no_increment);
+        branch(Op::FlagsUgt, increment);
+        wide_form(Op::SimdTestb, {imm(8), r(al)});
+        branch(Op::FlagsEq, no_increment);
+        place_label(increment);
+        wide_form(Op::SimdAddq, {imm(8)}, r(rax), true);
+        wide_form(Op::SimdAdcq, {imm(0)}, work(72), true);
+        wide_form(Op::SimdMovq, {r(rax)}, work(64));
+        place_label(no_increment);
+        wide_form(Op::SimdMovq, {work(64)}, r(rax));
+        wide_form(Op::SimdMovq, {work(72)}, r(rdx));
+        wide_form(Op::SimdShrdq, {imm(3), r(rdx)}, r(rax), true);
+        wide_form(Op::SimdShrq, {imm(3)}, r(rdx), true);
+        wide_form(Op::SimdTestq, {r(rdx), r(rdx)});
+        branch(Op::FlagsEq, no_carry);
+        wide_form(Op::SimdShrdq, {imm(1), r(rdx)}, r(rax), true);
+        wide_form(Op::SimdShrq, {imm(1)}, r(rdx), true);
+        wide_form(Op::SimdAddq, {imm(1)}, work(96), true);
+        place_label(no_carry);
+        wide_form(Op::SimdCmpq, {imm(16383), work(96)});
+        branch(Op::FlagsSgt, infinity);
+        wide_form(Op::SimdCmpq, {imm(std::uint64_t(-16382), true), work(96)});
+        branch(Op::FlagsNe, pack);
+        wide_form(Op::SimdBtq, {imm(63), r(rax)});
+        branch(Op::FlagsUge, subnormal);
+        place_label(pack);
+        wide_form(Op::SimdMovq, {work(96)}, r(rdx));
+        wide_form(Op::SimdAddq, {imm(16383)}, r(rdx), true);
+        jump(done);
+        place_label(subnormal);
+        wide_form(Op::SimdXorq, {r(rdx)}, r(rdx), true);
+        jump(done);
+        place_label(infinity);
+        wide_form(Op::SimdMovabsq, {imm(std::uint64_t{1} << 63, true)}, r(rax));
+        wide_form(Op::SimdMovl, {imm(32767)}, r(edx));
+        jump(done);
+        // A NaN keeps the leading bits of its payload, quieted.
+        place_label(nan);
+        wide_form(Op::SimdShldq, {imm(15), r(rax)}, r(rdx), true);
+        wide_form(Op::SimdMovq, {r(rdx)}, r(rax));
+        wide_form(Op::SimdBtsq, {imm(63)}, r(rax), true);
+        wide_form(Op::SimdBtsq, {imm(62)}, r(rax), true);
+        wide_form(Op::SimdMovl, {imm(32767)}, r(edx));
+        jump(done);
+        place_label(zero);
+        wide_form(Op::SimdXorq, {r(rax)}, r(rax), true);
+        wide_form(Op::SimdXorq, {r(rdx)}, r(rdx), true);
+        place_label(done);
+        wide_form(Op::SimdMovq, {work(112)}, r(rcx));
+        wide_form(Op::SimdShlq, {imm(15)}, r(rcx), true);
+        wide_form(Op::SimdOrq, {r(rcx)}, r(rdx), true);
+        wide_form(Op::SimdMovq, {r(rax)}, slot(target, 64));
+        wide_form(Op::SimdMovw, {r(dx)}, slot(target, 16, 8));
+    }
+
+    void extended_to_integer() {
+        const auto rax = gpr("rax", 64);
+        const auto edx = gpr("rdx", 32);
+        const auto ecx = gpr("rcx", 32);
+        const auto cl = gpr("rcx", 8);
+        const auto r10d = gpr("r10", 32);
+        const auto r10w = gpr("r10", 16);
+        const auto source = value_.uses.front();
+        const auto target = value_.defs.front();
+        const auto zero = new_label();
+        const auto magnitude = new_label();
+        const auto done = new_label();
+        wide_form(Op::SimdMovq, {slot(source, 64)}, r(rax));
+        wide_form(Op::SimdMovzwl, {slot(source, 16, 8)}, r(r10d));
+        wide_form(Op::SimdMovl, {r(r10d)}, r(edx));
+        wide_form(Op::SimdAndl, {imm(32767)}, r(edx), true);
+        wide_form(Op::SimdSubl, {imm(16383)}, r(edx), true);
+        wide_form(Op::SimdCmpl, {imm(0), r(edx)});
+        branch(Op::FlagsSlt, zero);
+        wide_form(Op::SimdCmpl, {imm(63), r(edx)});
+        branch(Op::FlagsSle, magnitude);
+        place_label(zero);
+        wide_form(Op::SimdXorq, {r(rax)}, r(rax), true);
+        jump(done);
+        place_label(magnitude);
+        wide_form(Op::SimdMovl, {imm(63)}, r(ecx));
+        wide_form(Op::SimdSubl, {r(edx)}, r(ecx), true);
+        wide_form(Op::SimdShrq, {r(cl)}, r(rax), true);
+        if (value_.opcode == Opcode::Fptosi) {
+            wide_form(Op::SimdTestw, {imm(32768), r(r10w)});
+            const auto positive = new_label();
+            branch(Op::FlagsEq, positive);
+            wide_form(Op::SimdNegq, {}, r(rax), true);
+            place_label(positive);
+        }
+        place_label(done);
+        store_integer(target, rax);
+    }
+
+    void quad_to_integer() {
+        const auto rax = gpr("rax", 64);
+        const auto rdx = gpr("rdx", 64);
+        const auto ecx = gpr("rcx", 32);
+        const auto cl = gpr("rcx", 8);
+        const auto r8 = gpr("r8", 64);
+        const auto r10 = gpr("r10", 64);
+        const auto r11 = gpr("r11", 64);
+        const auto r11d = gpr("r11", 32);
+        const auto source = value_.uses.front();
+        const auto target = value_.defs.front();
+        const auto zero = new_label();
+        const auto low_exponent = new_label();
+        const auto signed_result = new_label();
+        const auto done = new_label();
+        load_halves(source, rax, rdx);
+        wide_form(Op::SimdMovq, {r(rdx)}, r(r10));
+        wide_form(Op::SimdMovq, {r(rdx)}, r(r11));
+        wide_form(Op::SimdShrq, {imm(48)}, r(r11), true);
+        wide_form(Op::SimdAndl, {imm(32767)}, r(r11d), true);
+        wide_form(Op::SimdSubl, {imm(16383)}, r(r11d), true);
+        wide_form(Op::SimdCmpl, {imm(0), r(r11d)});
+        branch(Op::FlagsSlt, zero);
+        wide_form(Op::SimdCmpl, {imm(63), r(r11d)});
+        branch(Op::FlagsSgt, zero);
+        wide_form(Op::SimdMovabsq, {imm(281474976710655)}, r(r8));
+        wide_form(Op::SimdAndq, {r(r8)}, r(rdx), true);
+        wide_form(Op::SimdBtsq, {imm(48)}, r(rdx), true);
+        wide_form(Op::SimdCmpl, {imm(48), r(r11d)});
+        branch(Op::FlagsSle, low_exponent);
+        wide_form(Op::SimdMovl, {r(r11d)}, r(ecx));
+        wide_form(Op::SimdSubl, {imm(48)}, r(ecx), true);
+        wide_form(Op::SimdShlq, {r(cl)}, r(rdx), true);
+        wide_form(Op::SimdMovl, {imm(112)}, r(ecx));
+        wide_form(Op::SimdSubl, {r(r11d)}, r(ecx), true);
+        wide_form(Op::SimdShrq, {r(cl)}, r(rax), true);
+        wide_form(Op::SimdOrq, {r(rdx)}, r(rax), true);
+        jump(signed_result);
+        place_label(low_exponent);
+        wide_form(Op::SimdMovl, {imm(48)}, r(ecx));
+        wide_form(Op::SimdSubl, {r(r11d)}, r(ecx), true);
+        wide_form(Op::SimdShrq, {r(cl)}, r(rdx), true);
+        wide_form(Op::SimdMovq, {r(rdx)}, r(rax));
+        jump(signed_result);
+        place_label(zero);
+        wide_form(Op::SimdXorq, {r(rax)}, r(rax), true);
+        place_label(signed_result);
+        if (value_.opcode == Opcode::Fptosi) {
+            wide_form(Op::SimdTestq, {r(r10), r(r10)});
+            const auto positive = new_label();
+            branch(Op::FlagsNotSign, positive);
+            wide_form(Op::SimdNegq, {}, r(rax), true);
+            place_label(positive);
+        }
+        place_label(done);
+        store_integer(target, rax);
+    }
+
+    void quad_to_integer128(machine::Register source) {
+        const auto rax = gpr("rax", 64);
+        const auto rdx = gpr("rdx", 64);
+        const auto ecx = gpr("rcx", 32);
+        const auto cl = gpr("rcx", 8);
+        const auto r8 = gpr("r8", 64);
+        const auto r10 = gpr("r10", 64);
+        const auto r11 = gpr("r11", 64);
+        const auto r11d = gpr("r11", 32);
+        const auto target = value_.defs.front();
+        const auto zero = new_label();
+        const auto shift_right = new_label();
+        const auto right_small = new_label();
+        const auto apply_sign = new_label();
+        const auto positive = new_label();
+        const auto done = new_label();
+        load_halves(source, rax, rdx, source != target);
+        wide_form(Op::SimdMovq, {r(rdx)}, r(r10));
+        wide_form(Op::SimdMovq, {r(rdx)}, r(r11));
+        wide_form(Op::SimdShrq, {imm(48)}, r(r11), true);
+        wide_form(Op::SimdAndl, {imm(32767)}, r(r11d), true);
+        wide_form(Op::SimdSubl, {imm(16383)}, r(r11d), true);
+        wide_form(Op::SimdCmpl, {imm(0), r(r11d)});
+        branch(Op::FlagsSlt, zero);
+        wide_form(Op::SimdCmpl, {imm(127), r(r11d)});
+        branch(Op::FlagsSgt, zero);
+        wide_form(Op::SimdMovabsq, {imm(281474976710655)}, r(r8));
+        wide_form(Op::SimdAndq, {r(r8)}, r(rdx), true);
+        wide_form(Op::SimdBtsq, {imm(48)}, r(rdx), true);
+        wide_form(Op::SimdCmpl, {imm(112), r(r11d)});
+        branch(Op::FlagsSle, shift_right);
+        wide_form(Op::SimdMovl, {r(r11d)}, r(ecx));
+        wide_form(Op::SimdSubl, {imm(112)}, r(ecx), true);
+        wide_form(Op::SimdShldq, {r(cl), r(rax)}, r(rdx), true);
+        wide_form(Op::SimdShlq, {r(cl)}, r(rax), true);
+        jump(apply_sign);
+        place_label(shift_right);
+        wide_form(Op::SimdMovl, {imm(112)}, r(ecx));
+        wide_form(Op::SimdSubl, {r(r11d)}, r(ecx), true);
+        wide_form(Op::SimdCmpl, {imm(64), r(ecx)});
+        branch(Op::FlagsSlt, right_small);
+        wide_form(Op::SimdSubl, {imm(64)}, r(ecx), true);
+        wide_form(Op::SimdMovq, {r(rdx)}, r(rax));
+        wide_form(Op::SimdShrq, {r(cl)}, r(rax), true);
+        wide_form(Op::SimdXorq, {r(rdx)}, r(rdx), true);
+        jump(apply_sign);
+        place_label(right_small);
+        wide_form(Op::SimdShrdq, {r(cl), r(rdx)}, r(rax), true);
+        wide_form(Op::SimdShrq, {r(cl)}, r(rdx), true);
+        jump(apply_sign);
+        place_label(zero);
+        wide_form(Op::SimdXorq, {r(rax)}, r(rax), true);
+        wide_form(Op::SimdXorq, {r(rdx)}, r(rdx), true);
+        place_label(apply_sign);
+        if (value_.opcode == Opcode::Fptosi) {
+            wide_form(Op::SimdTestq, {r(r10), r(r10)});
+            branch(Op::FlagsNotSign, positive);
+            wide_form(Op::SimdNotq, {}, r(rax), true);
+            wide_form(Op::SimdNotq, {}, r(rdx), true);
+            wide_form(Op::SimdAddq, {imm(1)}, r(rax), true);
+            wide_form(Op::SimdAdcq, {imm(0)}, r(rdx), true);
+            place_label(positive);
+        }
+        store_halves(target, rax, rdx);
+        place_label(done);
+    }
+
+    void integer128_to_quad(machine::Register output) {
+        const auto rax = gpr("rax", 64);
+        const auto al = gpr("rax", 8);
+        const auto rdx = gpr("rdx", 64);
+        const auto rcx = gpr("rcx", 64);
+        const auto ecx = gpr("rcx", 32);
+        const auto cl = gpr("rcx", 8);
+        const auto r8 = gpr("r8", 64);
+        const auto r9 = gpr("r9", 64);
+        const auto r10 = gpr("r10", 64);
+        const auto r10d = gpr("r10", 32);
+        const auto r11 = gpr("r11", 64);
+        const auto r11d = gpr("r11", 32);
+        const auto source = value_.uses.front();
+        const bool signed_integer = value_.opcode == Opcode::Sitofp;
+        const auto magnitude = new_label();
+        const auto low_half = new_label();
+        const auto align_small = new_label();
+        const auto round = new_label();
+        const auto no_round = new_label();
+        const auto no_carry = new_label();
+        const auto pack = new_label();
+        const auto zero = new_label();
+        const auto done = new_label();
+        load_halves(source, rax, rdx);
+        wide_form(Op::SimdXorl, {r(r10d)}, r(r10d), true);
+        if (signed_integer) {
+            wide_form(Op::SimdTestq, {r(rdx), r(rdx)});
+            branch(Op::FlagsNotSign, magnitude);
+            wide_form(Op::SimdMovl, {imm(1)}, r(r10d));
+            wide_form(Op::SimdNotq, {}, r(rax), true);
+            wide_form(Op::SimdNotq, {}, r(rdx), true);
+            wide_form(Op::SimdAddq, {imm(1)}, r(rax), true);
+            wide_form(Op::SimdAdcq, {imm(0)}, r(rdx), true);
+        }
+        place_label(magnitude);
+        wide_form(Op::SimdTestq, {r(rdx), r(rdx)});
+        branch(Op::FlagsEq, low_half);
+        wide_form(Op::SimdBsrq, {r(rdx)}, r(rcx), true);
+        wide_form(Op::SimdAddl, {imm(64)}, r(ecx), true);
+        jump(align_small);
+        place_label(low_half);
+        wide_form(Op::SimdTestq, {r(rax), r(rax)});
+        branch(Op::FlagsEq, zero);
+        wide_form(Op::SimdBsrq, {r(rax)}, r(rcx), true);
+        place_label(align_small);
+        wide_form(Op::SimdMovl, {r(ecx)}, r(r11d));
+        wide_form(Op::SimdCmpl, {imm(112), r(ecx)});
+        const auto align_left = new_label();
+        branch(Op::FlagsSle, align_left);
+        wide_form(Op::SimdSubl, {imm(112)}, r(ecx), true);
+        wide_form(Op::SimdMovq, {r(rax)}, r(r8));
+        wide_form(Op::SimdShrdq, {r(cl), r(rdx)}, r(rax), true);
+        wide_form(Op::SimdShrq, {r(cl)}, r(rdx), true);
+        wide_form(Op::SimdMovq, {imm(1)}, r(r9));
+        wide_form(Op::SimdShlq, {r(cl)}, r(r9), true);
+        wide_form(Op::SimdSubq, {imm(1)}, r(r9), true);
+        wide_form(Op::SimdAndq, {r(r9)}, r(r8), true);
+        wide_form(Op::SimdAddq, {imm(1)}, r(r9), true);
+        wide_form(Op::SimdShrq, {imm(1)}, r(r9), true);
+        wide_form(Op::SimdCmpq, {r(r9), r(r8)});
+        branch(Op::FlagsUgt, round);
+        branch(Op::FlagsUlt, no_round);
+        wide_form(Op::SimdTestb, {imm(1), r(al)});
+        branch(Op::FlagsEq, no_round);
+        place_label(round);
+        wide_form(Op::SimdAddq, {imm(1)}, r(rax), true);
+        wide_form(Op::SimdAdcq, {imm(0)}, r(rdx), true);
+        place_label(no_round);
+        wide_form(Op::SimdBtq, {imm(49), r(rdx)});
+        branch(Op::FlagsUge, no_carry);
+        wide_form(Op::SimdShrdq, {imm(1), r(rdx)}, r(rax), true);
+        wide_form(Op::SimdShrq, {imm(1)}, r(rdx), true);
+        wide_form(Op::SimdAddl, {imm(1)}, r(r11d), true);
+        place_label(no_carry);
+        jump(pack);
+        place_label(align_left);
+        wide_form(Op::SimdMovl, {imm(112)}, r(ecx));
+        wide_form(Op::SimdSubl, {r(r11d)}, r(ecx), true);
+        wide_form(Op::SimdCmpl, {imm(64), r(ecx)});
+        const auto left_small = new_label();
+        branch(Op::FlagsSlt, left_small);
+        wide_form(Op::SimdSubl, {imm(64)}, r(ecx), true);
+        wide_form(Op::SimdMovq, {r(rax)}, r(rdx));
+        wide_form(Op::SimdShlq, {r(cl)}, r(rdx), true);
+        wide_form(Op::SimdXorq, {r(rax)}, r(rax), true);
+        jump(pack);
+        place_label(left_small);
+        wide_form(Op::SimdShldq, {r(cl), r(rax)}, r(rdx), true);
+        wide_form(Op::SimdShlq, {r(cl)}, r(rax), true);
+        place_label(pack);
+        wide_form(Op::SimdMovabsq, {imm(281474976710655)}, r(r8));
+        wide_form(Op::SimdAndq, {r(r8)}, r(rdx), true);
+        wide_form(Op::SimdAddl, {imm(16383)}, r(r11d), true);
+        wide_form(Op::SimdShlq, {imm(48)}, r(r11), true);
+        wide_form(Op::SimdOrq, {r(r11)}, r(rdx), true);
+        wide_form(Op::SimdShlq, {imm(63)}, r(r10), true);
+        wide_form(Op::SimdOrq, {r(r10)}, r(rdx), true);
+        store_halves(output, rax, rdx);
+        jump(done);
+        place_label(zero);
+        wide_form(Op::SimdXorq, {r(rax)}, r(rax), true);
+        wide_form(Op::SimdXorq, {r(rdx)}, r(rdx), true);
+        store_halves(output, rax, rdx);
+        place_label(done);
+    }
+
+    void f128_compare() {
+        const auto rax = gpr("rax", 64);
+        const auto al = gpr("rax", 8);
+        const auto rdx = gpr("rdx", 64);
+        const auto rcx = gpr("rcx", 64);
+        const auto ecx = gpr("rcx", 32);
+        const auto r8 = gpr("r8", 64);
+        const auto r10 = gpr("r10", 64);
+        const auto r11 = gpr("r11", 64);
+        const auto left = value_.uses[0];
+        const auto right = value_.uses[1];
+        const auto target = value_.defs.front();
+        load_halves(left, rax, rdx);
+        load_halves(right, r10, r11);
+        const auto left_not_nan =
+            new_label();
+        const auto ordered = new_label();
+        const auto nonzero = new_label();
+        const auto left_positive =
+            new_label();
+        const auto left_key_done =
+            new_label();
+        const auto right_positive =
+            new_label();
+        const auto right_key_done =
+            new_label();
+        const auto compare_low =
+            new_label();
+        const auto set_result =
+            new_label();
+        const auto unordered =
+            new_label();
+        const auto write_boolean = [&](bool value) {
+            if (value) wide_form(Op::SimdMovb, {imm(1)}, r(al));
+            else wide_form(Op::SimdXorb, {r(al)}, r(al), true);
+        };
+        const auto done = new_label();
+
+        // NaN iff exponent is all ones and either fraction limb is nonzero.
+        wide_form(Op::SimdMovq, {r(rdx)}, r(rcx));
+        wide_form(Op::SimdShrq, {imm(48)}, r(rcx), true);
+        wide_form(Op::SimdAndl, {imm(32767)}, r(ecx), true);
+        wide_form(Op::SimdCmpl, {imm(32767), r(ecx)});
+        branch(Op::FlagsNe, left_not_nan);
+        wide_form(Op::SimdMovq, {r(rdx)}, r(rcx));
+        wide_form(Op::SimdShlq, {imm(16)}, r(rcx), true);
+        wide_form(Op::SimdOrq, {r(rax)}, r(rcx), true);
+        branch(Op::FlagsNe, unordered);
+        place_label(left_not_nan);
+        wide_form(Op::SimdMovq, {r(r11)}, r(rcx));
+        wide_form(Op::SimdShrq, {imm(48)}, r(rcx), true);
+        wide_form(Op::SimdAndl, {imm(32767)}, r(ecx), true);
+        wide_form(Op::SimdCmpl, {imm(32767), r(ecx)});
+        branch(Op::FlagsNe, ordered);
+        wide_form(Op::SimdMovq, {r(r11)}, r(rcx));
+        wide_form(Op::SimdShlq, {imm(16)}, r(rcx), true);
+        wide_form(Op::SimdOrq, {r(r10)}, r(rcx), true);
+        branch(Op::FlagsNe, unordered);
+        place_label(ordered);
+
+        if (value_.opcode == Opcode::FcmpEq ||
+            value_.opcode == Opcode::FcmpNe) {
+            // IEEE equality folds the two signed-zero encodings together.
+            wide_form(Op::SimdMovq, {r(rdx)}, r(rcx));
+            wide_form(Op::SimdBtrq, {imm(63)}, r(rcx), true);
+            wide_form(Op::SimdOrq, {r(rax)}, r(rcx), true);
+            branch(Op::FlagsNe, nonzero);
+            wide_form(Op::SimdMovq, {r(r11)}, r(r8));
+            wide_form(Op::SimdBtrq, {imm(63)}, r(r8), true);
+            wide_form(Op::SimdOrq, {r(r10)}, r(r8), true);
+            branch(Op::FlagsNe, nonzero);
+            write_boolean(value_.opcode == Op::FcmpEq);
+            jump(done);
+            place_label(nonzero);
+            wide_form(Op::SimdXorq, {r(r10)}, r(rax), true);
+            wide_form(Op::SimdXorq, {r(r11)}, r(rdx), true);
+            wide_form(Op::SimdOrq, {r(rdx)}, r(rax), true);
+            wide_form(value_.opcode == Op::FcmpEq ? Op::SimdSete : Op::SimdSetne, {}, r(al));
+            jump(done);
+        } else {
+            // Both signed zero encodings compare equal.
+            wide_form(Op::SimdMovq, {r(rdx)}, r(rcx));
+            wide_form(Op::SimdBtrq, {imm(63)}, r(rcx), true);
+            wide_form(Op::SimdOrq, {r(rax)}, r(rcx), true);
+            branch(Op::FlagsNe, nonzero);
+            wide_form(Op::SimdMovq, {r(r11)}, r(r8));
+            wide_form(Op::SimdBtrq, {imm(63)}, r(r8), true);
+            wide_form(Op::SimdOrq, {r(r10)}, r(r8), true);
+            branch(Op::FlagsNe, nonzero);
+            write_boolean(value_.opcode == Op::FcmpLe || value_.opcode == Op::FcmpGe);
+            jump(done);
+            place_label(nonzero);
+
+            // Map sign-magnitude IEEE encodings to monotonically increasing
+            // unsigned keys: complement negatives, toggle the sign of
+            // nonnegatives, then compare the two 128-bit keys.
+            wide_form(Op::SimdTestq, {r(rdx), r(rdx)});
+            branch(Op::FlagsNotSign, left_positive);
+            wide_form(Op::SimdNotq, {}, r(rax), true);
+            wide_form(Op::SimdNotq, {}, r(rdx), true);
+            jump(left_key_done);
+            place_label(left_positive);
+            wide_form(Op::SimdBtcq, {imm(63)}, r(rdx), true);
+            place_label(left_key_done);
+            wide_form(Op::SimdTestq, {r(r11), r(r11)});
+            branch(Op::FlagsNotSign, right_positive);
+            wide_form(Op::SimdNotq, {}, r(r10), true);
+            wide_form(Op::SimdNotq, {}, r(r11), true);
+            jump(right_key_done);
+            place_label(right_positive);
+            wide_form(Op::SimdBtcq, {imm(63)}, r(r11), true);
+            place_label(right_key_done);
+            wide_form(Op::SimdCmpq, {r(r11), r(rdx)});
+            branch(Op::FlagsEq, compare_low);
+            jump(set_result);
+            place_label(compare_low);
+            wide_form(Op::SimdCmpq, {r(r10), r(rax)});
+            place_label(set_result);
+            const auto condition =
+                value_.opcode == Op::FcmpLt ? Op::SimdSetb :
+                value_.opcode == Op::FcmpLe ? Op::SimdSetbe :
+                value_.opcode == Op::FcmpGt ? Op::SimdSeta : Op::SimdSetae;
+            wide_form(condition, {}, r(al));
+            jump(done);
+        }
+        place_label(unordered);
+        write_boolean(value_.opcode == Op::FcmpNe);
+        place_label(done);
+        store_integer(target, rax);
+    }
+
     static bool wide_integer_form(const machine::Instruction& inst) {
         if (inst.patch || inst.uses.empty() || inst.uses.front().mode.bits != 128) return false;
         const auto op = inst.opcode;
@@ -2549,6 +4991,7 @@ private:
     const std::vector<std::optional<machine::StackSlotId>>& homes_;
     const machine::Instruction& value_;
     std::vector<machine::Instruction>& code_;
+    unsigned* next_local_label_;
 };
 
 class MachineLowerer {
@@ -15123,11 +17566,12 @@ private:
                         fused[binding.value->id]) binding.value.reset();
         }
 
+        unsigned next_local_label = 0;
         for (auto& block : current_.blocks) {
             std::vector<machine::Instruction> code;
             code.reserve(block.instructions.size());
             for (auto& operation : block.instructions) {
-                if (SimdSelection(current_, subtarget_, options_, homes, operation, code).run()) continue;
+                if (SimdSelection(current_, subtarget_, options_, homes, operation, code, &next_local_label).run()) continue;
                 if (materialize_x87_arithmetic(operation, homes, code)) continue;
                 const bool slot_load = operation.opcode == Opcode::Vload ||
                     (operation.opcode == Opcode::Fload && operation.defs.front().mode.bits == 80);
@@ -19144,32 +21588,6 @@ private:
         return *found->frame_offset;
     }
 
-    std::int32_t f128_scratch_offset(const machine::Function& function,
-                                     std::int32_t displacement = 0) {
-        const auto offset = named_slot_offset(function, "$f128.work");
-        if (!offset) {
-            diagnostics_.error(function.location,
-                               "binary128 arithmetic has no native scratch slot");
-            return displacement;
-        }
-        return *offset + displacement;
-    }
-
-    std::string f128_scratch(const machine::Function& function,
-                             std::int32_t displacement = 0) {
-        return memory(f128_scratch_offset(function, displacement));
-    }
-
-    // An invalid binary128 operation produces the target's default NaN in
-    // rdx:rax, the value translation-time evaluation produces.
-    void load_f128_default_nan() {
-        const auto bits = floating::nan(floating::Format::Binary128,
-                                        subtarget_.nan_encoding()).bits;
-        if (bits.low == 0) instruction("xorq", "%rax, %rax");
-        else instruction("movabsq", "$" + std::to_string(bits.low) + ", %rax");
-        instruction("movabsq", "$" + std::to_string(bits.high) + ", %rdx");
-    }
-
     std::vector<const RegisterView*> hard_register_views(
         const machine::Function& function) const {
         std::vector<const RegisterView*> result;
@@ -19550,23 +21968,6 @@ private:
                     "%" + std::string(xmm) + ", " + memory(vreg_offset(function, target)));
     }
 
-    std::vector<VectorShape> vector_shapes(
-        const machine::Instruction& value) const {
-        std::vector<VectorShape> result;
-        for (const auto& operand : value.operands) {
-            const auto* metadata =
-                std::get_if<machine::ImmediateOperand>(&operand);
-            if (!metadata) continue;
-            result.push_back({
-                static_cast<unsigned>(metadata->value),
-                static_cast<unsigned>(metadata->high & 0xffffffffULL),
-                (metadata->high & (1ULL << 32U)) != 0,
-                metadata->is_signed,
-            });
-        }
-        return result;
-    }
-
     std::string vector_register(machine::Register value, unsigned index,
                                 unsigned width = 128) const {
         const auto prefix = width == 512 ? "zmm" : width == 256 ? "ymm"
@@ -19619,22 +22020,6 @@ private:
         }
     }
 
-    void load_vector(const machine::Function& function,
-                     machine::Register source, unsigned index,
-                     unsigned chunk = 0, unsigned width = 128) {
-        if (vector_is_assigned(function, source, width)) return;
-        const auto reg_name = vector_register(source, index, width);
-        if (is_rematerialized_zero_vector(function, source)) {
-            zero_vector_register(reg_name, width);
-            return;
-        }
-        instruction(vector_move_opcode(width),
-                    memory(vreg_offset(function, source) +
-                           static_cast<std::int32_t>(
-                               chunk * (width / 8U))) +
-                        ", %" + reg_name);
-    }
-
     void store_vector(const machine::Function& function,
                        machine::Register target, unsigned index,
                        unsigned chunk = 0, unsigned width = 128) {
@@ -19647,103 +22032,7 @@ private:
                                chunk * (width / 8U))));
     }
 
-    void store_vector_from(const machine::Function& function,
-                           machine::Register target,
-                           std::string_view source, unsigned chunk = 0,
-                           unsigned width = 128) {
-        const auto destination = vector_register(target, 0, width);
-        if (vector_is_assigned(function, target, width)) {
-            if (source != destination) {
-                instruction(vector_move_opcode(width),
-                            "%" + std::string(source) + ", %" +
-                                destination);
-            }
-            return;
-        }
-        instruction(vector_move_opcode(width),
-                    "%" + std::string(source) + ", " +
-                        memory(vreg_offset(function, target) +
-                               static_cast<std::int32_t>(
-                                   chunk * (width / 8U))));
-    }
-
-    void copy_vector(const machine::Function& function,
-                     machine::Register source,
-                     machine::Register target) {
-        const auto width = memory_vector_width(subtarget_, source);
-        // A rematerialized zero forms in its destination register.
-        if (is_rematerialized_zero_vector(function, source) &&
-            vector_is_assigned(function, target, width)) {
-            zero_vector_register(vector_register(target, 0, width), width);
-            return;
-        }
-        for (unsigned chunk = 0; chunk < vector_chunks(source, width); ++chunk) {
-            load_vector(function, source, 0, chunk, width);
-            store_vector_from(function, target,
-                              vector_register(source, 0, width),
-                              chunk, width);
-        }
-    }
-
-    std::string lane_memory(const machine::Function& function,
-                            machine::Register value, unsigned lane,
-                            unsigned element_bits) {
-        return memory(vreg_offset(function, value) +
-                      static_cast<std::int32_t>(
-                          lane * ((element_bits + 7U) / 8U)));
-    }
-
-    void load_lane(const machine::Function& function,
-                   machine::Register value, unsigned lane,
-                   const VectorShape& shape, std::string_view target,
-                   bool signed_value) {
-        // A rematerialized zero vector has no memory home.
-        if (is_rematerialized_zero_vector(function, value)) {
-            const auto name = register_name(target, 32);
-            instruction("xorl", name + ", " + name);
-            return;
-        }
-        const auto source = lane_memory(function, value, lane,
-                                        shape.element_bits);
-        if (shape.element_bits == 8) {
-            instruction(signed_value ? "movsbq" : "movzbq",
-                        source + ", " + register_name(target, 64));
-        } else if (shape.element_bits == 16) {
-            instruction(signed_value ? "movswq" : "movzwq",
-                        source + ", " + register_name(target, 64));
-        } else if (shape.element_bits == 32) {
-            instruction(signed_value ? "movslq" : "movl",
-                        source + ", " +
-                            register_name(target, signed_value ? 64 : 32));
-        } else {
-            instruction("movq", source + ", " +
-                                    register_name(target, 64));
-        }
-    }
-
     // Loads a 32- or 64-bit floating lane into XMM0.
-    void load_float_lane(const machine::Function& function,
-                         machine::Register value, unsigned lane,
-                         const VectorShape& shape) {
-        if (is_rematerialized_zero_vector(function, value)) {
-            instruction("xorps", "%xmm0, %xmm0");
-            return;
-        }
-        instruction(shape.element_bits == 32 ? "movss" : "movsd",
-                    lane_memory(function, value, lane, shape.element_bits) +
-                        ", %xmm0");
-    }
-
-    void store_lane(const machine::Function& function,
-                    machine::Register value, unsigned lane,
-                    const VectorShape& shape, std::string_view source) {
-        instruction("mov" +
-                        std::string(1, suffix(shape.element_bits)),
-                    register_name(source, shape.element_bits) + ", " +
-                        lane_memory(function, value, lane,
-                                    shape.element_bits));
-    }
-
     void plan_fused_integer_address_adds(
         const machine::Function& function) {
         fused_integer_adds_.clear();
@@ -20096,475 +22385,6 @@ private:
         }
     }
 
-    void emit_vector_unary(const machine::Function& function,
-                           const machine::Instruction& value) {
-        const auto shape = vector_shape(value);
-        const auto source = value.uses.front();
-        const auto target = value.defs.front();
-        const auto total = static_cast<unsigned>(target.mode.bits);
-        const auto preferred = preferred_vector_width(options_);
-        unsigned width = 128;
-        if (preferred >= 512 && total >= 512) {
-            if (shape.floating && value.opcode == Opcode::Vneg &&
-                subtarget_.has_feature(Feature::Avx512f)) {
-                width = 512;
-            } else if (!shape.floating && value.opcode == Opcode::Vnot &&
-                       subtarget_.has_feature(Feature::Avx512f)) {
-                // VPTERNLOGD can invert every bit without materializing an
-                // all-ones ZMM value or using an AVX-512 mask result.
-                width = 512;
-            } else if (!shape.floating && value.opcode == Opcode::Vneg &&
-                       subtarget_.has_feature(Feature::Avx512f) &&
-                       (shape.element_bits >= 32 ||
-                        subtarget_.has_feature(Feature::Avx512bw))) {
-                width = 512;
-            }
-        }
-        if (width == 128 && preferred >= 256 && total >= 256) {
-            if ((shape.floating && subtarget_.has_feature(Feature::Avx)) ||
-                (!shape.floating && subtarget_.has_feature(Feature::Avx2))) {
-                width = 256;
-            }
-        }
-        if (value.opcode == Opcode::Viszero && !shape.floating &&
-            shape.element_bits == 64 && width == 128) {
-            for (unsigned lane = 0; lane < shape.lanes; ++lane) {
-                load_lane(function, source, lane, shape, "rax", false);
-                instruction("cmpq", "$0, %rax");
-                instruction("sete", "%al");
-                instruction("movzbq", "%al, %rax");
-                instruction("negq", "%rax");
-                store_lane(function, target, lane, shape, "rax");
-            }
-            return;
-        }
-        if (width != 128) {
-            const auto source_register = vector_register(source, 0, width);
-            const auto scratch_register = vector_register(source, 1, width);
-            if (value.opcode == Opcode::Vnot) {
-                if (width != 512) {
-                    instruction("vpcmpeqd", "%" + scratch_register + ", %" +
-                                                 scratch_register + ", %" +
-                                                 scratch_register);
-                }
-            } else if (value.opcode == Opcode::Viszero) {
-                instruction(shape.floating ? "vxorps" : "vpxor",
-                            "%" + scratch_register + ", %" +
-                                scratch_register + ", %" +
-                                scratch_register);
-            } else if (value.opcode == Opcode::Vneg) {
-                if (shape.floating) {
-                    if (shape.element_bits == 32) {
-                        instruction("movl", "$0x80000000, %eax");
-                        instruction("vmovd", "%eax, %xmm1");
-                        instruction("vbroadcastss",
-                                    "%xmm1, %" + scratch_register);
-                    } else {
-                        instruction("movabsq",
-                                    "$0x8000000000000000, %rax");
-                        instruction("vmovq", "%rax, %xmm1");
-                        instruction("vbroadcastsd",
-                                    "%xmm1, %" + scratch_register);
-                    }
-                } else {
-                    instruction(width == 512 ? "vpxorq" : "vpxor",
-                                "%" + scratch_register + ", %" +
-                                    scratch_register + ", %" +
-                                    scratch_register);
-                }
-            } else {
-                diagnostics_.error(value.location,
-                                   "unselected vector unary operation '" +
-                                       std::string(opcode_name(
-                                           value.opcode)) + "'");
-                return;
-            }
-            for (unsigned chunk = 0;
-                 chunk < vector_chunks(source, width); ++chunk) {
-                load_vector(function, source, 0, chunk, width);
-                if (value.opcode == Opcode::Vnot) {
-                    if (width == 512) {
-                        instruction("vpternlogd",
-                                    "$0x55, %" + source_register + ", %" +
-                                        source_register + ", %" +
-                                        source_register);
-                    } else {
-                        instruction("vpxor",
-                                    "%" + scratch_register + ", %" +
-                                        source_register + ", %" +
-                                        source_register);
-                    }
-                } else if (value.opcode == Opcode::Viszero) {
-                    if (shape.floating) {
-                        instruction(shape.element_bits == 32 ? "vcmpps"
-                                                              : "vcmppd",
-                                    "$0, %" + scratch_register + ", %" +
-                                        source_register + ", %" +
-                                        source_register);
-                    } else {
-                        const auto opcode = shape.element_bits == 8 ? "vpcmpeqb" :
-                                            shape.element_bits == 16 ? "vpcmpeqw" :
-                                            shape.element_bits == 32 ? "vpcmpeqd"
-                                                                     : "vpcmpeqq";
-                        instruction(opcode,
-                                    "%" + scratch_register + ", %" +
-                                        source_register + ", %" +
-                                        source_register);
-                    }
-                } else if (shape.floating) {
-                    instruction(shape.element_bits == 32 ? "vxorps"
-                                                          : "vxorpd",
-                                "%" + scratch_register + ", %" +
-                                    source_register + ", %" +
-                                    source_register);
-                } else {
-                    const auto opcode = shape.element_bits == 8 ? "vpsubb" :
-                                        shape.element_bits == 16 ? "vpsubw" :
-                                        shape.element_bits == 32 ? "vpsubd"
-                                                                 : "vpsubq";
-                    instruction(opcode,
-                                "%" + source_register + ", %" +
-                                    scratch_register + ", %" +
-                                    source_register);
-                }
-                store_vector(function, target, 0, chunk, width);
-            }
-            return;
-        }
-        for (unsigned chunk = 0; chunk < vector_chunks(source); ++chunk) {
-            load_vector(function, source, 0, chunk);
-            if (value.opcode == Opcode::Vnot) {
-                instruction("pcmpeqd", "%xmm1, %xmm1");
-                instruction("pxor", "%xmm1, %xmm0");
-            } else if (value.opcode == Opcode::Viszero) {
-                instruction("pxor", "%xmm1, %xmm1");
-                if (shape.floating) {
-                    instruction(shape.element_bits == 32 ? "cmpps" : "cmppd",
-                                "$0, %xmm1, %xmm0");
-                } else {
-                    const auto opcode = shape.element_bits == 8 ? "pcmpeqb" :
-                                        shape.element_bits == 16 ? "pcmpeqw" :
-                                        shape.element_bits == 32 ? "pcmpeqd" : nullptr;
-                    instruction(opcode, "%xmm1, %xmm0");
-                }
-            } else if (value.opcode == Opcode::Vneg) {
-                if (shape.floating) {
-                    instruction("pcmpeqd", "%xmm1, %xmm1");
-                    instruction(shape.element_bits == 32 ? "pslld" : "psllq",
-                                shape.element_bits == 32 ? "$31, %xmm1"
-                                                         : "$63, %xmm1");
-                    instruction(shape.element_bits == 32 ? "xorps" : "xorpd",
-                                "%xmm1, %xmm0");
-                } else {
-                    instruction("pxor", "%xmm1, %xmm1");
-                    const auto opcode = shape.element_bits == 8 ? "psubb" :
-                                        shape.element_bits == 16 ? "psubw" :
-                                        shape.element_bits == 32 ? "psubd" : "psubq";
-                    instruction(opcode, "%xmm0, %xmm1");
-                    instruction("movdqa", "%xmm1, %xmm0");
-                }
-            } else {
-                diagnostics_.error(value.location,
-                                   "unselected vector unary operation '" +
-                                       std::string(opcode_name(
-                                           value.opcode)) + "'");
-                return;
-            }
-            store_vector(function, target, 0, chunk);
-        }
-    }
-
-    void emit_vector_qword_multiply(
-        const machine::Function& function,
-        const machine::Instruction& value, unsigned width) {
-        const bool immediate_scale = value.opcode == Opcode::VmulImm;
-        const bool cached_high =
-            !immediate_scale && value.uses.size() == 3;
-        if ((immediate_scale ? value.uses.size() != 1
-                             : value.uses.size() != 2 && !cached_high) ||
-            value.defs.size() != 1) {
-            diagnostics_.error(
-                value.location,
-                "invalid packed 64-bit multiply operands");
-            return;
-        }
-        const auto target = value.defs.front();
-        const auto prefix = width == 512 ? "zmm" :
-                            width == 256 ? "ymm" : "xmm";
-        const auto scratch0 = std::string(prefix) + "0";
-        const auto scratch1 = std::string(prefix) + "1";
-        const auto scratch2 = std::string(prefix) + "2";
-        const auto* immediate = value.operands.size() >= 2
-            ? std::get_if<machine::ImmediateOperand>(&value.operands[value.operands.size() - 2])
-            : nullptr;
-        const auto scale = immediate ? std::optional(immediate->value) : std::nullopt;
-        const auto scaled_source = !immediate ? machine::Register{}
-            : immediate_scale ? value.uses.front()
-            : value.uses[std::get<machine::ImmediateOperand>(value.operands[value.operands.size() - 3]).value];
-        const auto simple_scale = [](std::uint64_t constant) {
-            return constant == 0 || constant == 1 ||
-                   std::has_single_bit(constant) ||
-                   (constant > 1 &&
-                    std::has_single_bit(constant - 1U)) ||
-                   (constant != std::numeric_limits<std::uint64_t>::max() &&
-                    std::has_single_bit(constant + 1U));
-        };
-        if (scale && simple_scale(*scale)) {
-            const bool vex = width != 128 || subtarget_.has_feature(Feature::Avx);
-            for (unsigned chunk = 0;
-                 chunk < vector_chunks(target, width); ++chunk) {
-                load_vector(function, scaled_source, 0, chunk, width);
-                const auto source =
-                    vector_register(scaled_source, 0, width);
-                auto destination = vector_register(target, 2, width);
-                const bool plus_one = *scale > 1 &&
-                    std::has_single_bit(*scale - 1U);
-                const bool minus_one =
-                    *scale != std::numeric_limits<std::uint64_t>::max() &&
-                    std::has_single_bit(*scale + 1U);
-                if ((plus_one || minus_one) && destination == source) {
-                    destination = scratch2;
-                }
-                if (*scale == 0) {
-                    instruction(vex ? "vpxor" : "pxor",
-                                vex ? "%" + destination + ", %" +
-                                          destination + ", %" + destination
-                                    : "%" + destination + ", %" +
-                                          destination);
-                } else if (*scale == 1) {
-                    destination = source;
-                } else {
-                    const auto power = plus_one ? *scale - 1U
-                                     : minus_one ? *scale + 1U
-                                                 : *scale;
-                    const auto shift = std::countr_zero(power);
-                    if (vex) {
-                        instruction("vpsllq",
-                                    "$" + std::to_string(shift) + ", %" +
-                                        source + ", %" + destination);
-                    } else {
-                        if (destination != source) {
-                            instruction("movdqa", "%" + source + ", %" +
-                                                       destination);
-                        }
-                        instruction("psllq",
-                                    "$" + std::to_string(shift) + ", %" +
-                                        destination);
-                    }
-                    if (plus_one) {
-                        instruction(vex ? "vpaddq" : "paddq",
-                                    vex ? "%" + source + ", %" +
-                                              destination + ", %" + destination
-                                        : "%" + source + ", %" +
-                                              destination);
-                    } else if (minus_one) {
-                        instruction(vex ? "vpsubq" : "psubq",
-                                    vex ? "%" + source + ", %" +
-                                              destination + ", %" + destination
-                                        : "%" + source + ", %" +
-                                              destination);
-                    }
-                }
-                store_vector_from(function, target, destination,
-                                  chunk, width);
-            }
-            return;
-        }
-        const bool direct = subtarget_.has_feature(Feature::Avx512dq) &&
-            (width == 512 || subtarget_.has_feature(Feature::Avx512vl));
-        for (unsigned chunk = 0;
-             chunk < vector_chunks(target, width); ++chunk) {
-            load_vector(function, value.uses[0], 0, chunk, width);
-            load_vector(function, value.uses[1], 1, chunk, width);
-            const auto left =
-                vector_register(value.uses[0], 0, width);
-            const auto right =
-                vector_register(value.uses[1], 1, width);
-            const bool assigned_cached_high = cached_high &&
-                vector_is_assigned(function, value.uses[2], width);
-            if (assigned_cached_high) {
-                load_vector(function, value.uses[2], 2, chunk, width);
-            }
-            const auto cached_high_register = assigned_cached_high
-                ? vector_register(value.uses[2], 2, width)
-                : std::string{};
-            if (direct) {
-                const auto destination = vector_is_assigned(
-                    function, target, width)
-                    ? vector_register(target, 2, width)
-                    : scratch2;
-                instruction("vpmullq", "%" + right + ", %" + left +
-                                           ", %" + destination);
-                store_vector_from(function, target, destination,
-                                  chunk, width);
-                continue;
-            }
-            if (assigned_cached_high && scale &&
-                vector_is_assigned(function, scaled_source, width) &&
-                vector_is_assigned(function, target, width)) {
-                const auto low_constant =
-                    scaled_source == value.uses[0]
-                        ? value.uses[1] : value.uses[0];
-                if (vector_is_assigned(function, low_constant, width)) {
-                    const auto source = vector_register(
-                        scaled_source,
-                        scaled_source == value.uses[0] ? 0U : 1U,
-                        width);
-                    const auto low = vector_register(
-                        low_constant,
-                        scaled_source == value.uses[0] ? 1U : 0U,
-                        width);
-                    const auto destination =
-                        vector_register(target, 2, width);
-                    // The constant's upper dword is loop-invariant and was
-                    // splatted once by the machine combiner. Reusing it here
-                    // removes one shift from every AVX2 qword multiply while
-                    // retaining the coalescing-safe cross-products-first
-                    // order.
-                    instruction("vpsrlq", "$32, %" + source + ", %" +
-                                               scratch0);
-                    instruction("vpmuludq", "%" + low + ", %" +
-                                                 scratch0 + ", %" + scratch0);
-                    instruction("vpmuludq", "%" + cached_high_register +
-                                                 ", %" + source + ", %" +
-                                                 scratch1);
-                    instruction("vpaddq", "%" + scratch1 + ", %" +
-                                             scratch0 + ", %" + scratch0);
-                    instruction("vpsllq", "$32, %" + scratch0 + ", %" +
-                                               scratch0);
-                    instruction("vpmuludq", "%" + low + ", %" + source +
-                                                 ", %" + destination);
-                    instruction("vpaddq", "%" + scratch0 + ", %" +
-                                             destination + ", %" +
-                                             destination);
-                    store_vector_from(function, target, destination,
-                                      chunk, width);
-                    continue;
-                }
-            }
-            const bool resident =
-                vector_is_assigned(function, value.uses[0], width) &&
-                vector_is_assigned(function, value.uses[1], width) &&
-                vector_is_assigned(function, target, width) &&
-                left != scratch0 && left != scratch1 &&
-                right != scratch0 && right != scratch1;
-            if (resident) {
-                const auto destination =
-                    vector_register(target, 2, width);
-                // AVX2 lacks packed qword multiply.  Form the low product
-                // plus the two cross-products.  Compute both cross-products
-                // first so DESTINATION may legally coalesce with either
-                // source without requiring an operand copy.
-                instruction("vpsrlq", "$32, %" + left + ", %" +
-                                           scratch0);
-                instruction("vpmuludq", "%" + right + ", %" +
-                                             scratch0 + ", %" + scratch0);
-                instruction("vpsrlq", "$32, %" + right + ", %" +
-                                           scratch1);
-                instruction("vpmuludq", "%" + left + ", %" +
-                                             scratch1 + ", %" + scratch1);
-                instruction("vpaddq", "%" + scratch1 + ", %" +
-                                         scratch0 + ", %" + scratch0);
-                instruction("vpsllq", "$32, %" + scratch0 + ", %" +
-                                           scratch0);
-                instruction("vpmuludq", "%" + right + ", %" + left +
-                                             ", %" + destination);
-                instruction("vpaddq", "%" + scratch0 + ", %" +
-                                         destination + ", %" + destination);
-                store_vector_from(function, target, destination,
-                                  chunk, width);
-                continue;
-            }
-            if (left != scratch0) {
-                instruction(vector_move_opcode(width),
-                            "%" + left + ", %" + scratch0);
-            }
-            if (right != scratch1) {
-                instruction(vector_move_opcode(width),
-                            "%" + right + ", %" + scratch1);
-            }
-            const bool assigned =
-                vector_is_assigned(function, target, width);
-            const auto low = assigned
-                ? vector_register(target, 3, width) : scratch2;
-            instruction("vpmuludq", "%" + scratch1 + ", %" +
-                                           scratch0 + ", %" + low);
-            if (!assigned) {
-                store_vector_from(function, target, low, chunk, width);
-            }
-            instruction("vpsrlq", "$32, %" + scratch0 + ", %" + scratch2);
-            instruction("vpmuludq", "%" + scratch1 + ", %" +
-                                           scratch2 + ", %" + scratch2);
-            instruction("vpsrlq", "$32, %" + scratch1 + ", %" + scratch1);
-            instruction("vpmuludq", "%" + scratch0 + ", %" +
-                                           scratch1 + ", %" + scratch1);
-            instruction("vpaddq", "%" + scratch1 + ", %" +
-                                        scratch2 + ", %" + scratch2);
-            instruction("vpsllq", "$32, %" + scratch2 + ", %" + scratch2);
-            if (assigned) {
-                instruction("vpaddq", "%" + scratch2 + ", %" + low +
-                                            ", %" + low);
-                store_vector_from(function, target, low, chunk, width);
-            } else {
-                load_vector(function, target, 0, chunk, width);
-                instruction("vpaddq", "%" + scratch2 + ", %" +
-                                            scratch0 + ", %" + scratch0);
-                store_vector_from(function, target, scratch0,
-                                  chunk, width);
-            }
-        }
-    }
-
-    void emit_vector_binary(const machine::Function& function,
-                            const machine::Instruction& value) {
-        const auto shape = vector_shape(value);
-        if (shape.lanes * shape.element_bits !=
-            value.defs.front().mode.bits) {
-            diagnostics_.error(value.location,
-                               "fixed-vector operation metadata does not match its result");
-            return;
-        }
-        if (!shape.floating) {
-            const auto width = integer_operation_width(subtarget_, options_, value, shape);
-            if (width == 0) {
-                diagnostics_.error(value.location, "unselected integer vector fallback");
-                return;
-            }
-            if ((value.opcode == Opcode::Vmul ||
-                 value.opcode == Opcode::VmulImm) &&
-                shape.element_bits == 64) {
-                emit_vector_qword_multiply(function, value, width);
-                return;
-            }
-            if (value.opcode == Opcode::Vmul && shape.element_bits == 32 &&
-                width == 128 && !subtarget_.has_feature(Feature::Sse41)) {
-                const auto left = vector_register(value.uses[0], 0, 128);
-                const auto right = vector_register(value.uses[1], 1, 128);
-                for (unsigned chunk = 0;
-                     chunk < vector_chunks(value.defs.front(), 128); ++chunk) {
-                    load_vector(function, value.uses[0], 0, chunk, 128);
-                    load_vector(function, value.uses[1], 1, chunk, 128);
-                    // Keep the low dwords of the even and odd products.
-                    instruction("movdqa", "%" + left + ", %xmm2");
-                    instruction("pmuludq", "%" + right + ", %xmm2");
-                    instruction("pshufd", "$245, %" + left + ", %xmm0");
-                    instruction("pshufd", "$245, %" + right + ", %xmm1");
-                    instruction("pmuludq", "%xmm1, %xmm0");
-                    instruction("pshufd", "$136, %xmm2, %xmm2");
-                    instruction("pshufd", "$136, %xmm0, %xmm0");
-                    instruction("punpckldq", "%xmm0, %xmm2");
-                    store_vector_from(function, value.defs.front(),
-                                      "xmm2", chunk, 128);
-                }
-                return;
-            }
-            diagnostics_.error(value.location, "unselected packed integer operands");
-            return;
-        }
-
-        diagnostics_.error(value.location, "unselected packed floating operands");
-    }
-
     void integer_register_to_float(
         const machine::Function& function, bool signed_integer,
         unsigned source_bits, unsigned target_bits) {
@@ -20624,271 +22444,6 @@ private:
         output_ << below << ":\n";
         instruction(opcode, "%xmm0, %rax");
         output_ << done << ":\n";
-    }
-
-    void emit_vector_cast(const machine::Function& function,
-                          const machine::Instruction& value) {
-        const auto source = value.uses.front();
-        const auto target = value.defs.front();
-        const auto shapes = vector_shapes(value);
-        if (shapes.size() < 2 || shapes[0].lanes != shapes[1].lanes) {
-            diagnostics_.error(value.location,
-                               "fixed-vector cast has invalid lane metadata");
-            return;
-        }
-        const auto& source_shape = shapes[0];
-        const auto& target_shape = shapes[1];
-        if (source_shape.element_bits == target_shape.element_bits &&
-            source_shape.floating == target_shape.floating) {
-            copy_vector(function, source, target);
-            return;
-        }
-        if (!source_shape.floating && !target_shape.floating) {
-            for (unsigned lane = 0; lane < source_shape.lanes; ++lane) {
-                load_lane(function, source, lane, source_shape, "rax",
-                          source_shape.signed_integer);
-                store_lane(function, target, lane, target_shape, "rax");
-            }
-            return;
-        }
-        if (source_shape.floating && target_shape.floating &&
-            (source_shape.element_bits == 32 ||
-             source_shape.element_bits == 64) &&
-            (target_shape.element_bits == 32 ||
-             target_shape.element_bits == 64)) {
-            for (unsigned lane = 0; lane < source_shape.lanes; ++lane) {
-                load_float_lane(function, source, lane, source_shape);
-                instruction(source_shape.element_bits == 32 ? "cvtss2sd"
-                                                             : "cvtsd2ss",
-                            "%xmm0, %xmm0");
-                instruction(target_shape.element_bits == 32 ? "movss" : "movsd",
-                            "%xmm0, " +
-                                lane_memory(function, target, lane,
-                                            target_shape.element_bits));
-            }
-            return;
-        }
-        if (!source_shape.floating && target_shape.floating &&
-            source_shape.element_bits <= 64 &&
-            (target_shape.element_bits == 32 ||
-             target_shape.element_bits == 64)) {
-            for (unsigned lane = 0; lane < source_shape.lanes; ++lane) {
-                load_lane(function, source, lane, source_shape, "rax",
-                          source_shape.signed_integer);
-                integer_register_to_float(
-                    function, source_shape.signed_integer,
-                    source_shape.element_bits, target_shape.element_bits);
-                instruction(target_shape.element_bits == 32 ? "movss" : "movsd",
-                            "%xmm0, " +
-                                lane_memory(function, target, lane,
-                                            target_shape.element_bits));
-            }
-            return;
-        }
-        if (source_shape.floating && !target_shape.floating &&
-            target_shape.element_bits <= 64 &&
-            (source_shape.element_bits == 32 ||
-             source_shape.element_bits == 64)) {
-            for (unsigned lane = 0; lane < source_shape.lanes; ++lane) {
-                load_float_lane(function, source, lane, source_shape);
-                float_register_to_integer(
-                    function, target_shape.signed_integer,
-                    target_shape.element_bits, source_shape.element_bits);
-                store_lane(function, target, lane, target_shape, "rax");
-            }
-            return;
-        }
-        diagnostics_.error(
-            value.location,
-            "x86-64 native lowering does not support this fixed-vector lane conversion");
-    }
-
-    void emit_vector_pointer_access(const machine::Function& function,
-                                    const machine::Instruction& value) {
-        const bool load_access = value.opcode == Opcode::VpointerLoad;
-        const auto displacement =
-            pointer_displacement(value, load_access ? 1U : 2U);
-        // An address in a register is used in place.
-        const auto* assigned_address =
-            assigned_integer_register(function, value.uses.front());
-        const auto base = assigned_address
-            ? std::string(assigned_address->storage_name) : std::string("rax");
-        if (!assigned_address) load(function, value.uses.front(), "rax");
-        const auto at = [&](unsigned chunk, unsigned width) {
-            return std::to_string(displacement + chunk * (width / 8U)) +
-                   "(%" + base + ")";
-        };
-        if (load_access) {
-            const auto target = value.defs.front();
-            const auto width = memory_vector_width(subtarget_, target);
-            const auto scratch = vector_register(target, 0, width);
-            for (unsigned chunk = 0;
-                 chunk < vector_chunks(target, width); ++chunk) {
-                instruction(vector_move_opcode(width),
-                            at(chunk, width) + ", %" + scratch);
-                store_vector(function, target, 0, chunk, width);
-            }
-        } else {
-            const auto source = value.uses[1];
-            const auto width = memory_vector_width(subtarget_, source);
-            const auto scratch = vector_register(source, 0, width);
-            for (unsigned chunk = 0;
-                 chunk < vector_chunks(source, width); ++chunk) {
-                load_vector(function, source, 0, chunk, width);
-                instruction(vector_move_opcode(width),
-                            "%" + scratch + ", " + at(chunk, width));
-            }
-        }
-    }
-
-    void emit_vector_indexed_load(const machine::Function& function,
-                                  const machine::Instruction& value) {
-        const auto target = value.defs.front();
-        const auto address_register = [&](machine::Register source,
-                                          std::string_view scratch) {
-            if (const auto* assigned =
-                    assigned_integer_register(function, source)) {
-                return std::string(assigned->storage_name);
-            }
-            load(function, source, scratch);
-            return std::string(scratch);
-        };
-        const auto base_register =
-            address_register(value.uses[0], "rax");
-        auto index_register =
-            address_register(value.uses[1], "rcx");
-        auto scale = value.operands.size() > 2
-            ? std::get<machine::ImmediateOperand>(
-                  value.operands[2]).value
-            : mode_bytes(target.mode);
-        const auto displacement = value.operands.size() > 3
-            ? static_cast<std::int64_t>(
-                  std::get<machine::ImmediateOperand>(
-                      value.operands[3]).value)
-            : std::int64_t{};
-        if (scale != 1 && scale != 2 && scale != 4 && scale != 8) {
-            load(function, value.uses[1], "rcx");
-            index_register = "rcx";
-            if (std::has_single_bit(scale)) {
-                instruction("shlq", "$" + std::to_string(
-                    std::countr_zero(scale)) + ", %rcx");
-            } else {
-                instruction("imulq", "$" + std::to_string(scale) +
-                                         ", %rcx, %rcx");
-            }
-            scale = 1;
-        }
-        const auto address_at = [&](std::int64_t additional) {
-            const auto offset = displacement + additional;
-            return (offset == 0 ? std::string{} : std::to_string(offset)) +
-                "(%" + base_register + ",%" + index_register +
-                (scale == 1 ? ")" :
-                    "," + std::to_string(scale) + ")");
-        };
-        const auto width = memory_vector_width(subtarget_, target);
-        const auto scratch = vector_register(target, 0, width);
-        for (unsigned chunk = 0;
-             chunk < vector_chunks(target, width); ++chunk) {
-            instruction(vector_move_opcode(width),
-                        address_at(static_cast<std::int64_t>(
-                            chunk * (width / 8U))) + ", %" + scratch);
-            store_vector(function, target, 0, chunk, width);
-        }
-    }
-
-    void emit_vector_indexed_store(const machine::Function& function,
-                                   const machine::Instruction& value) {
-        if (value.uses.size() != 3 || value.operands.size() < 4) {
-            diagnostics_.error(value.location,
-                               "invalid indexed vector store operands");
-            return;
-        }
-        const auto address_register = [&](machine::Register source,
-                                          std::string_view scratch) {
-            if (const auto* assigned =
-                    assigned_integer_register(function, source)) {
-                return std::string(assigned->storage_name);
-            }
-            load(function, source, scratch);
-            return std::string(scratch);
-        };
-        const auto base_register =
-            address_register(value.uses[0], "rax");
-        auto index_register =
-            address_register(value.uses[1], "rcx");
-        auto scale = std::get<machine::ImmediateOperand>(
-            value.operands[3]).value;
-        const auto displacement = value.operands.size() > 4
-            ? static_cast<std::int64_t>(
-                  std::get<machine::ImmediateOperand>(
-                      value.operands[4]).value)
-            : std::int64_t{};
-        if (scale != 1 && scale != 2 && scale != 4 && scale != 8) {
-            load(function, value.uses[1], "rcx");
-            index_register = "rcx";
-            if (std::has_single_bit(scale)) {
-                instruction("shlq", "$" + std::to_string(
-                    std::countr_zero(scale)) + ", %rcx");
-            } else {
-                instruction("imulq", "$" + std::to_string(scale) +
-                                         ", %rcx, %rcx");
-            }
-            scale = 1;
-        }
-        const auto address_at = [&](std::int64_t additional) {
-            const auto offset = displacement + additional;
-            return (offset == 0 ? std::string{} : std::to_string(offset)) +
-                "(%" + base_register + ",%" + index_register +
-                (scale == 1 ? ")" :
-                    "," + std::to_string(scale) + ")");
-        };
-        const auto source = value.uses[2];
-        const auto width = memory_vector_width(subtarget_, source);
-        const auto scratch = vector_register(source, 0, width);
-        for (unsigned chunk = 0;
-             chunk < vector_chunks(source, width); ++chunk) {
-            load_vector(function, source, 0, chunk, width);
-            instruction(vector_move_opcode(width),
-                        "%" + scratch + ", " +
-                            address_at(static_cast<std::int64_t>(
-                                chunk * (width / 8U))));
-        }
-    }
-
-    void emit_vector_global_access(const machine::Function& function,
-                                   const machine::Instruction& value) {
-        const auto& symbol =
-            std::get<machine::SymbolOperand>(value.operands.front());
-        if (!safe_assembly_text(symbol.name)) {
-            diagnostics_.error(value.location,
-                               "global symbol cannot be represented by the selected assembler");
-            return;
-        }
-        materialize_symbol_address(symbol, "rax");
-        if (value.opcode == Opcode::VglobalLoad) {
-            const auto target = value.defs.front();
-            const auto width = memory_vector_width(subtarget_, target);
-            const auto scratch = vector_register(target, 0, width);
-            for (unsigned chunk = 0;
-                 chunk < vector_chunks(target, width); ++chunk) {
-                instruction(vector_move_opcode(width),
-                            std::to_string(chunk * (width / 8U)) +
-                                "(%rax), %" + scratch);
-                store_vector(function, target, 0, chunk, width);
-            }
-        } else {
-            const auto source = value.uses.front();
-            const auto width = memory_vector_width(subtarget_, source);
-            const auto scratch = vector_register(source, 0, width);
-            for (unsigned chunk = 0;
-                 chunk < vector_chunks(source, width); ++chunk) {
-                load_vector(function, source, 0, chunk, width);
-                instruction(vector_move_opcode(width),
-                            "%" + scratch + ", " +
-                                std::to_string(chunk * (width / 8U)) +
-                                "(%rax)");
-            }
-        }
     }
 
     // -g: where the variables are before each instruction, from the
@@ -21144,852 +22699,9 @@ private:
     // Shift the unsigned 128-bit word at `word` right by ECX and merge every
     // discarded one-bit into bit zero. This is the guard/round/sticky primitive
     // used by the inline binary128 implementation.
-    void emit_f128_shift_right_jam(const machine::Function& function,
-                                   std::int32_t word) {
-        const auto small = private_label(function, "f128.shr.small");
-        const auto wide = private_label(function, "f128.shr.wide");
-        const auto exactly_64 = private_label(function, "f128.shr.64");
-        const auto huge = private_label(function, "f128.shr.huge");
-        const auto done = private_label(function, "f128.shr.done");
-        instruction("movq", f128_scratch(function, word) + ", %rax");
-        instruction("movq", f128_scratch(function, word + 8) + ", %rdx");
-        instruction("testl", "%ecx, %ecx");
-        instruction("je", done);
-        instruction("cmpl", "$128, %ecx");
-        instruction("jae", huge);
-        instruction("cmpl", "$64, %ecx");
-        instruction("jae", wide);
-        output_ << small << ":\n";
-        instruction("movq", "%rax, %r8");
-        instruction("shrdq", "%cl, %rdx, %rax");
-        instruction("shrq", "%cl, %rdx");
-        instruction("movq", "$-1, %r9");
-        instruction("shlq", "%cl, %r9");
-        instruction("notq", "%r9");
-        instruction("andq", "%r9, %r8");
-        instruction("setne", "%r8b");
-        instruction("movzbq", "%r8b, %r8");
-        instruction("orq", "%r8, %rax");
-        instruction("jmp", done);
-        output_ << wide << ":\n";
-        instruction("subl", "$64, %ecx");
-        instruction("je", exactly_64);
-        instruction("movq", "%rdx, %r8");
-        instruction("shrq", "%cl, %rdx");
-        instruction("movq", "$-1, %r9");
-        instruction("shlq", "%cl, %r9");
-        instruction("notq", "%r9");
-        instruction("andq", "%r8, %r9");
-        instruction("orq", "%r9, %rax");
-        instruction("setne", "%r8b");
-        instruction("movzbq", "%r8b, %r8");
-        instruction("movq", "%rdx, %rax");
-        instruction("orq", "%r8, %rax");
-        instruction("xorq", "%rdx, %rdx");
-        instruction("jmp", done);
-        output_ << exactly_64 << ":\n";
-        instruction("testq", "%rax, %rax");
-        instruction("setne", "%r8b");
-        instruction("movzbq", "%r8b, %r8");
-        instruction("movq", "%rdx, %rax");
-        instruction("orq", "%r8, %rax");
-        instruction("xorq", "%rdx, %rdx");
-        instruction("jmp", done);
-        output_ << huge << ":\n";
-        instruction("orq", "%rdx, %rax");
-        instruction("setne", "%al");
-        instruction("movzbq", "%al, %rax");
-        instruction("xorq", "%rdx, %rdx");
-        output_ << done << ":\n";
-        instruction("movq", "%rax, " + f128_scratch(function, word));
-        instruction("movq", "%rdx, " + f128_scratch(function, word + 8));
-    }
-
     // Pack an extended significand with three low rounding bits. Scratch word
     // 64 holds the significand, word 128 the unbiased exponent, and word 112
     // the result sign mask. The emitted policy is Cross's fixed RN-even mode.
-    void emit_f128_round_pack(const machine::Function& function,
-                              machine::Register target) {
-        const auto normal_range = private_label(function, "f128.pack.normal");
-        const auto no_increment = private_label(function, "f128.pack.noinc");
-        const auto rounded = private_label(function, "f128.pack.rounded");
-        const auto no_carry = private_label(function, "f128.pack.nocarry");
-        const auto subnormal = private_label(function, "f128.pack.subnormal");
-        const auto pack = private_label(function, "f128.pack.bits");
-        const auto infinity = private_label(function, "f128.pack.infinity");
-        const auto done = private_label(function, "f128.pack.done");
-
-        instruction("movq", f128_scratch(function, 128) + ", %rcx");
-        instruction("cmpq", "$-16382, %rcx");
-        instruction("jge", normal_range);
-        instruction("movl", "$-16382, %eax");
-        instruction("subl", "%ecx, %eax");
-        instruction("movl", "%eax, %ecx");
-        emit_f128_shift_right_jam(function, 64);
-        instruction("movq", "$-16382, " + f128_scratch(function, 128));
-        output_ << normal_range << ":\n";
-
-        instruction("movq", f128_scratch(function, 64) + ", %rax");
-        instruction("movq", "%rax, %rcx");
-        instruction("andl", "$7, %ecx");
-        instruction("cmpl", "$4, %ecx");
-        instruction("jb", no_increment);
-        instruction("ja", rounded);
-        instruction("testb", "$8, %al");
-        instruction("je", no_increment);
-        output_ << rounded << ":\n";
-        instruction("addq", "$8, %rax");
-        instruction("adcq", "$0, " + f128_scratch(function, 72));
-        instruction("movq", "%rax, " + f128_scratch(function, 64));
-        output_ << no_increment << ":\n";
-        instruction("movq", f128_scratch(function, 64) + ", %rax");
-        instruction("movq", f128_scratch(function, 72) + ", %rdx");
-        instruction("shrdq", "$3, %rdx, %rax");
-        instruction("shrq", "$3, %rdx");
-        // Rounding can create bit 113; renormalize it and advance E.
-        instruction("btq", "$49, %rdx");
-        instruction("jnc", no_carry);
-        instruction("shrdq", "$1, %rdx, %rax");
-        instruction("shrq", "$1, %rdx");
-        instruction("addq", "$1, " + f128_scratch(function, 128));
-        output_ << no_carry << ":\n";
-        instruction("cmpq", "$16383, " + f128_scratch(function, 128));
-        instruction("jg", infinity);
-        instruction("cmpq", "$-16382, " + f128_scratch(function, 128));
-        instruction("jne", pack);
-        instruction("btq", "$48, %rdx");
-        instruction("jnc", subnormal);
-        output_ << pack << ":\n";
-        instruction("movq", f128_scratch(function, 128) + ", %rcx");
-        instruction("addq", "$16383, %rcx");
-        instruction("jmp", done);
-        output_ << subnormal << ":\n";
-        instruction("xorq", "%rcx, %rcx");
-        instruction("jmp", done);
-        output_ << infinity << ":\n";
-        instruction("xorq", "%rax, %rax");
-        instruction("xorq", "%rdx, %rdx");
-        instruction("movl", "$32767, %ecx");
-        output_ << done << ":\n";
-        instruction("movabsq", "$281474976710655, %r8");
-        instruction("andq", "%r8, %rdx");
-        instruction("shlq", "$48, %rcx");
-        instruction("orq", "%rcx, %rdx");
-        instruction("orq", f128_scratch(function, 112) + ", %rdx");
-        store(function, target, "rax", "rdx");
-    }
-
-    void emit_f128_unpack_normalized(const machine::Function& function,
-                                     std::int32_t bits,
-                                     std::int32_t significand,
-                                     std::int32_t exponent,
-                                     std::string_view purpose) {
-        const auto subnormal = private_label(
-            function, std::string("f128.unpack.") + std::string(purpose) +
-                          ".subnormal");
-        const auto normalize = private_label(
-            function, std::string("f128.unpack.") + std::string(purpose) +
-                          ".normalize");
-        const auto done = private_label(
-            function, std::string("f128.unpack.") + std::string(purpose) +
-                          ".done");
-        instruction("movq", f128_scratch(function, bits) + ", %rax");
-        instruction("movq", f128_scratch(function, bits + 8) + ", %rdx");
-        instruction("movabsq", "$281474976710655, %r8");
-        instruction("andq", "%r8, %rdx");
-        instruction("cmpq", "$0, " + f128_scratch(function, exponent));
-        instruction("je", subnormal);
-        instruction("btsq", "$48, %rdx");
-        instruction("subq", "$16383, " + f128_scratch(function, exponent));
-        instruction("jmp", done);
-        output_ << subnormal << ":\n";
-        instruction("movq", "$-16382, " + f128_scratch(function, exponent));
-        output_ << normalize << ":\n";
-        instruction("btq", "$48, %rdx");
-        instruction("jc", done);
-        instruction("shlq", "$1, %rax");
-        instruction("rclq", "$1, %rdx");
-        instruction("subq", "$1, " + f128_scratch(function, exponent));
-        instruction("jmp", normalize);
-        output_ << done << ":\n";
-        instruction("movq", "%rax, " + f128_scratch(function, significand));
-        instruction("movq", "%rdx, " + f128_scratch(function, significand + 8));
-    }
-
-    void emit_f128_add_subtract(const machine::Function& function,
-                                const machine::Instruction& value) {
-        const auto target = value.defs.front();
-        const auto check_b = private_label(function, "f128.add.checkb");
-        const auto classified = private_label(function, "f128.add.classified");
-        const auto finite = private_label(function, "f128.add.finite");
-        const auto a_subnormal = private_label(function, "f128.add.asubnormal");
-        const auto a_unpacked = private_label(function, "f128.add.aunpacked");
-        const auto b_subnormal = private_label(function, "f128.add.bsubnormal");
-        const auto b_unpacked = private_label(function, "f128.add.bunpacked");
-        const auto compare_significand =
-            private_label(function, "f128.add.cmpsig");
-        const auto compare_low = private_label(function, "f128.add.cmplow");
-        const auto swap = private_label(function, "f128.add.swap");
-        const auto sorted = private_label(function, "f128.add.sorted");
-        const auto different_sign = private_label(function, "f128.add.subtract");
-        const auto add_ready = private_label(function, "f128.add.addready");
-        const auto normalize = private_label(function, "f128.add.normalize");
-        const auto arithmetic_ready = private_label(function, "f128.add.ready");
-        const auto zero = private_label(function, "f128.add.zero");
-        const auto nan_a = private_label(function, "f128.add.nana");
-        const auto nan_b = private_label(function, "f128.add.nanb");
-        const auto return_a = private_label(function, "f128.add.returna");
-        const auto return_b = private_label(function, "f128.add.returnb");
-        const auto invalid = private_label(function, "f128.add.invalid");
-        const auto done = private_label(function, "f128.add.done");
-
-        load(function, value.uses[0], "rax", "rdx");
-        load(function, value.uses[1], "r10", "r11");
-        if (value.opcode == Opcode::Fsub) instruction("btcq", "$63, %r11");
-        instruction("movq", "%rax, " + f128_scratch(function, 0));
-        instruction("movq", "%rdx, " + f128_scratch(function, 8));
-        instruction("movq", "%r10, " + f128_scratch(function, 16));
-        instruction("movq", "%r11, " + f128_scratch(function, 24));
-
-        // Preserve raw exponent fields while classifying NaNs and infinities.
-        instruction("movq", "%rdx, %rcx");
-        instruction("shrq", "$48, %rcx");
-        instruction("andl", "$32767, %ecx");
-        instruction("movq", "%rcx, " + f128_scratch(function, 96));
-        instruction("cmpl", "$32767, %ecx");
-        instruction("jne", check_b);
-        instruction("movq", "%rdx, %r8");
-        instruction("shlq", "$16, %r8");
-        instruction("orq", "%rax, %r8");
-        instruction("jne", nan_a);
-        output_ << check_b << ":\n";
-        instruction("movq", "%r11, %rcx");
-        instruction("shrq", "$48, %rcx");
-        instruction("andl", "$32767, %ecx");
-        instruction("movq", "%rcx, " + f128_scratch(function, 104));
-        instruction("cmpl", "$32767, %ecx");
-        instruction("jne", classified);
-        instruction("movq", "%r11, %r8");
-        instruction("shlq", "$16, %r8");
-        instruction("orq", "%r10, %r8");
-        instruction("jne", nan_b);
-        output_ << classified << ":\n";
-        instruction("cmpq", "$32767, " + f128_scratch(function, 96));
-        instruction("jne", finite);
-        instruction("cmpq", "$32767, " + f128_scratch(function, 104));
-        instruction("jne", return_a);
-        instruction("movq", "%rdx, %r8");
-        instruction("xorq", "%r11, %r8");
-        instruction("js", invalid);
-        instruction("jmp", return_a);
-        output_ << finite << ":\n";
-        instruction("cmpq", "$32767, " + f128_scratch(function, 104));
-        instruction("je", return_b);
-
-        // A: split sign, unbiased exponent, and 113-bit significand, then
-        // append the three rounding bits used throughout the operation.
-        instruction("movq", f128_scratch(function, 0) + ", %rax");
-        instruction("movq", f128_scratch(function, 8) + ", %rdx");
-        instruction("movq", "%rdx, %r8");
-        instruction("shrq", "$63, %r8");
-        instruction("shlq", "$63, %r8");
-        instruction("movq", "%r8, " + f128_scratch(function, 112));
-        instruction("movabsq", "$281474976710655, %r9");
-        instruction("andq", "%r9, %rdx");
-        instruction("cmpq", "$0, " + f128_scratch(function, 96));
-        instruction("je", a_subnormal);
-        instruction("btsq", "$48, %rdx");
-        instruction("subq", "$16383, " + f128_scratch(function, 96));
-        instruction("jmp", a_unpacked);
-        output_ << a_subnormal << ":\n";
-        instruction("movq", "$-16382, " + f128_scratch(function, 96));
-        output_ << a_unpacked << ":\n";
-        instruction("shldq", "$3, %rax, %rdx");
-        instruction("shlq", "$3, %rax");
-        instruction("movq", "%rax, " + f128_scratch(function, 32));
-        instruction("movq", "%rdx, " + f128_scratch(function, 40));
-
-        // B.
-        instruction("movq", f128_scratch(function, 16) + ", %rax");
-        instruction("movq", f128_scratch(function, 24) + ", %rdx");
-        instruction("movq", "%rdx, %r8");
-        instruction("shrq", "$63, %r8");
-        instruction("shlq", "$63, %r8");
-        instruction("movq", "%r8, " + f128_scratch(function, 120));
-        instruction("movabsq", "$281474976710655, %r9");
-        instruction("andq", "%r9, %rdx");
-        instruction("cmpq", "$0, " + f128_scratch(function, 104));
-        instruction("je", b_subnormal);
-        instruction("btsq", "$48, %rdx");
-        instruction("subq", "$16383, " + f128_scratch(function, 104));
-        instruction("jmp", b_unpacked);
-        output_ << b_subnormal << ":\n";
-        instruction("movq", "$-16382, " + f128_scratch(function, 104));
-        output_ << b_unpacked << ":\n";
-        instruction("shldq", "$3, %rax, %rdx");
-        instruction("shlq", "$3, %rax");
-        instruction("movq", "%rax, " + f128_scratch(function, 48));
-        instruction("movq", "%rdx, " + f128_scratch(function, 56));
-
-        // Put the greater magnitude in A. This simultaneously chooses the
-        // correct sign for unlike-sign subtraction.
-        instruction("movq", f128_scratch(function, 96) + ", %rax");
-        instruction("cmpq", f128_scratch(function, 104) + ", %rax");
-        instruction("jl", swap);
-        instruction("jg", sorted);
-        output_ << compare_significand << ":\n";
-        instruction("movq", f128_scratch(function, 40) + ", %rax");
-        instruction("cmpq", f128_scratch(function, 56) + ", %rax");
-        instruction("jb", swap);
-        instruction("ja", sorted);
-        output_ << compare_low << ":\n";
-        instruction("movq", f128_scratch(function, 32) + ", %rax");
-        instruction("cmpq", f128_scratch(function, 48) + ", %rax");
-        instruction("jb", swap);
-        instruction("jmp", sorted);
-        output_ << swap << ":\n";
-        for (const auto [a, b] : std::array<std::pair<int, int>, 4>{
-                 std::pair{32, 48}, std::pair{40, 56},
-                 std::pair{96, 104}, std::pair{112, 120}}) {
-            instruction("movq", f128_scratch(function, a) + ", %rax");
-            instruction("movq", f128_scratch(function, b) + ", %rdx");
-            instruction("movq", "%rdx, " + f128_scratch(function, a));
-            instruction("movq", "%rax, " + f128_scratch(function, b));
-        }
-        output_ << sorted << ":\n";
-        instruction("movq", f128_scratch(function, 96) + ", %rcx");
-        instruction("subq", f128_scratch(function, 104) + ", %rcx");
-        emit_f128_shift_right_jam(function, 48);
-        instruction("movq", f128_scratch(function, 112) + ", %rax");
-        instruction("xorq", f128_scratch(function, 120) + ", %rax");
-        instruction("jnz", different_sign);
-
-        instruction("movq", f128_scratch(function, 32) + ", %rax");
-        instruction("movq", f128_scratch(function, 40) + ", %rdx");
-        instruction("addq", f128_scratch(function, 48) + ", %rax");
-        instruction("adcq", f128_scratch(function, 56) + ", %rdx");
-        instruction("movq", "%rax, " + f128_scratch(function, 64));
-        instruction("movq", "%rdx, " + f128_scratch(function, 72));
-        instruction("movq", f128_scratch(function, 96) + ", %rax");
-        instruction("movq", "%rax, " + f128_scratch(function, 128));
-        instruction("btq", "$52, %rdx");
-        instruction("jnc", add_ready);
-        instruction("movl", "$1, %ecx");
-        emit_f128_shift_right_jam(function, 64);
-        instruction("addq", "$1, " + f128_scratch(function, 128));
-        output_ << add_ready << ":\n";
-        instruction("jmp", arithmetic_ready);
-
-        output_ << different_sign << ":\n";
-        instruction("movq", f128_scratch(function, 32) + ", %rax");
-        instruction("movq", f128_scratch(function, 40) + ", %rdx");
-        instruction("subq", f128_scratch(function, 48) + ", %rax");
-        instruction("sbbq", f128_scratch(function, 56) + ", %rdx");
-        instruction("movq", "%rax, %r8");
-        instruction("orq", "%rdx, %r8");
-        instruction("je", zero);
-        instruction("movq", "%rax, " + f128_scratch(function, 64));
-        instruction("movq", "%rdx, " + f128_scratch(function, 72));
-        instruction("movq", f128_scratch(function, 96) + ", %rax");
-        instruction("movq", "%rax, " + f128_scratch(function, 128));
-        output_ << normalize << ":\n";
-        instruction("btq", "$51, " + f128_scratch(function, 72));
-        instruction("jc", arithmetic_ready);
-        instruction("cmpq", "$-16382, " + f128_scratch(function, 128));
-        instruction("jle", arithmetic_ready);
-        instruction("shlq", "$1, " + f128_scratch(function, 64));
-        instruction("rclq", "$1, " + f128_scratch(function, 72));
-        instruction("subq", "$1, " + f128_scratch(function, 128));
-        instruction("jmp", normalize);
-
-        output_ << arithmetic_ready << ":\n";
-        emit_f128_round_pack(function, target);
-        instruction("jmp", done);
-        output_ << zero << ":\n";
-        instruction("xorq", "%rax, %rax");
-        instruction("xorq", "%rdx, %rdx");
-        store(function, target, "rax", "rdx");
-        instruction("jmp", done);
-        output_ << nan_a << ":\n";
-        instruction("btsq", "$47, %rdx");
-        store(function, target, "rax", "rdx");
-        instruction("jmp", done);
-        output_ << nan_b << ":\n";
-        instruction("movq", "%r10, %rax");
-        instruction("movq", "%r11, %rdx");
-        // A NaN subtrahend keeps its sign.
-        if (value.opcode == Opcode::Fsub) instruction("btcq", "$63, %rdx");
-        instruction("btsq", "$47, %rdx");
-        store(function, target, "rax", "rdx");
-        instruction("jmp", done);
-        output_ << return_a << ":\n";
-        instruction("movq", f128_scratch(function, 0) + ", %rax");
-        instruction("movq", f128_scratch(function, 8) + ", %rdx");
-        store(function, target, "rax", "rdx");
-        instruction("jmp", done);
-        output_ << return_b << ":\n";
-        instruction("movq", f128_scratch(function, 16) + ", %rax");
-        instruction("movq", f128_scratch(function, 24) + ", %rdx");
-        store(function, target, "rax", "rdx");
-        instruction("jmp", done);
-        output_ << invalid << ":\n";
-        load_f128_default_nan();
-        store(function, target, "rax", "rdx");
-        output_ << done << ":\n";
-    }
-
-    void emit_f128_multiply(const machine::Function& function,
-                            const machine::Instruction& value) {
-        const auto target = value.defs.front();
-        const auto check_b = private_label(function, "f128.mul.checkb");
-        const auto classified = private_label(function, "f128.mul.classified");
-        const auto b_finite = private_label(function, "f128.mul.bfinite");
-        const auto finite = private_label(function, "f128.mul.finite");
-        const auto lower_product = private_label(function, "f128.mul.lower");
-        const auto extract = private_label(function, "f128.mul.extract");
-        const auto nan_a = private_label(function, "f128.mul.nana");
-        const auto nan_b = private_label(function, "f128.mul.nanb");
-        const auto infinity = private_label(function, "f128.mul.infinity");
-        const auto zero = private_label(function, "f128.mul.zero");
-        const auto invalid = private_label(function, "f128.mul.invalid");
-        const auto done = private_label(function, "f128.mul.done");
-
-        load(function, value.uses[0], "rax", "rdx");
-        load(function, value.uses[1], "r10", "r11");
-        instruction("movq", "%rax, " + f128_scratch(function, 0));
-        instruction("movq", "%rdx, " + f128_scratch(function, 8));
-        instruction("movq", "%r10, " + f128_scratch(function, 16));
-        instruction("movq", "%r11, " + f128_scratch(function, 24));
-        instruction("movq", "%rdx, %rcx");
-        instruction("shrq", "$48, %rcx");
-        instruction("andl", "$32767, %ecx");
-        instruction("movq", "%rcx, " + f128_scratch(function, 96));
-        instruction("cmpl", "$32767, %ecx");
-        instruction("jne", check_b);
-        instruction("movq", "%rdx, %r8");
-        instruction("shlq", "$16, %r8");
-        instruction("orq", "%rax, %r8");
-        instruction("jne", nan_a);
-        output_ << check_b << ":\n";
-        instruction("movq", "%r11, %rcx");
-        instruction("shrq", "$48, %rcx");
-        instruction("andl", "$32767, %ecx");
-        instruction("movq", "%rcx, " + f128_scratch(function, 104));
-        instruction("cmpl", "$32767, %ecx");
-        instruction("jne", classified);
-        instruction("movq", "%r11, %r8");
-        instruction("shlq", "$16, %r8");
-        instruction("orq", "%r10, %r8");
-        instruction("jne", nan_b);
-        output_ << classified << ":\n";
-        instruction("movq", "%rdx, %r8");
-        instruction("xorq", "%r11, %r8");
-        instruction("shrq", "$63, %r8");
-        instruction("shlq", "$63, %r8");
-        instruction("movq", "%r8, " + f128_scratch(function, 112));
-
-        instruction("cmpq", "$32767, " + f128_scratch(function, 96));
-        instruction("jne", b_finite);
-        instruction("movq", f128_scratch(function, 24) + ", %r8");
-        instruction("btrq", "$63, %r8");
-        instruction("orq", f128_scratch(function, 16) + ", %r8");
-        instruction("je", invalid);
-        instruction("jmp", infinity);
-        output_ << b_finite << ":\n";
-        instruction("cmpq", "$32767, " + f128_scratch(function, 104));
-        instruction("jne", finite);
-        instruction("movq", f128_scratch(function, 8) + ", %r8");
-        instruction("btrq", "$63, %r8");
-        instruction("orq", f128_scratch(function, 0) + ", %r8");
-        instruction("je", invalid);
-        instruction("jmp", infinity);
-        output_ << finite << ":\n";
-        instruction("movq", f128_scratch(function, 8) + ", %r8");
-        instruction("btrq", "$63, %r8");
-        instruction("orq", f128_scratch(function, 0) + ", %r8");
-        instruction("je", zero);
-        instruction("movq", f128_scratch(function, 24) + ", %r8");
-        instruction("btrq", "$63, %r8");
-        instruction("orq", f128_scratch(function, 16) + ", %r8");
-        instruction("je", zero);
-
-        emit_f128_unpack_normalized(function, 0, 32, 96, "mul.a");
-        emit_f128_unpack_normalized(function, 16, 48, 104, "mul.b");
-        instruction("movq", f128_scratch(function, 96) + ", %rax");
-        instruction("addq", f128_scratch(function, 104) + ", %rax");
-        instruction("movq", "%rax, " + f128_scratch(function, 128));
-
-        instruction("movq", f128_scratch(function, 32) + ", %rax");
-        instruction("mulq", f128_scratch(function, 48));
-        instruction("movq", "%rax, " + f128_scratch(function, 64));
-        instruction("movq", "%rdx, " + f128_scratch(function, 72));
-        instruction("movq", "$0, " + f128_scratch(function, 80));
-        instruction("movq", "$0, " + f128_scratch(function, 88));
-        instruction("movq", f128_scratch(function, 32) + ", %rax");
-        instruction("mulq", f128_scratch(function, 56));
-        instruction("addq", "%rax, " + f128_scratch(function, 72));
-        instruction("adcq", "%rdx, " + f128_scratch(function, 80));
-        instruction("adcq", "$0, " + f128_scratch(function, 88));
-        instruction("movq", f128_scratch(function, 40) + ", %rax");
-        instruction("mulq", f128_scratch(function, 48));
-        instruction("addq", "%rax, " + f128_scratch(function, 72));
-        instruction("adcq", "%rdx, " + f128_scratch(function, 80));
-        instruction("adcq", "$0, " + f128_scratch(function, 88));
-        instruction("movq", f128_scratch(function, 40) + ", %rax");
-        instruction("mulq", f128_scratch(function, 56));
-        instruction("addq", "%rax, " + f128_scratch(function, 80));
-        instruction("adcq", "%rdx, " + f128_scratch(function, 88));
-
-        instruction("btq", "$33, " + f128_scratch(function, 88));
-        instruction("jnc", lower_product);
-        instruction("addq", "$1, " + f128_scratch(function, 128));
-        instruction("movl", "$46, %ecx");
-        instruction("jmp", extract);
-        output_ << lower_product << ":\n";
-        instruction("movl", "$45, %ecx");
-        output_ << extract << ":\n";
-        instruction("movq", f128_scratch(function, 72) + ", %rax");
-        instruction("movq", "%rax, %r10");
-        instruction("movq", f128_scratch(function, 80) + ", %r8");
-        instruction("movq", f128_scratch(function, 88) + ", %r9");
-        instruction("shrdq", "%cl, %r8, %rax");
-        instruction("shrdq", "%cl, %r9, %r8");
-        instruction("movq", "$-1, %r9");
-        instruction("shlq", "%cl, %r9");
-        instruction("notq", "%r9");
-        instruction("andq", "%r9, %r10");
-        instruction("orq", f128_scratch(function, 64) + ", %r10");
-        instruction("setne", "%r10b");
-        instruction("movzbq", "%r10b, %r10");
-        instruction("orq", "%r10, %rax");
-        instruction("movq", "%rax, " + f128_scratch(function, 64));
-        instruction("movq", "%r8, " + f128_scratch(function, 72));
-        emit_f128_round_pack(function, target);
-        instruction("jmp", done);
-
-        output_ << nan_a << ":\n";
-        instruction("btsq", "$47, %rdx");
-        store(function, target, "rax", "rdx");
-        instruction("jmp", done);
-        output_ << nan_b << ":\n";
-        instruction("movq", "%r10, %rax");
-        instruction("movq", "%r11, %rdx");
-        instruction("btsq", "$47, %rdx");
-        store(function, target, "rax", "rdx");
-        instruction("jmp", done);
-        output_ << infinity << ":\n";
-        instruction("xorq", "%rax, %rax");
-        instruction("movabsq", "$9223090561878065152, %rdx");
-        instruction("orq", f128_scratch(function, 112) + ", %rdx");
-        store(function, target, "rax", "rdx");
-        instruction("jmp", done);
-        output_ << zero << ":\n";
-        instruction("xorq", "%rax, %rax");
-        instruction("movq", f128_scratch(function, 112) + ", %rdx");
-        store(function, target, "rax", "rdx");
-        instruction("jmp", done);
-        output_ << invalid << ":\n";
-        load_f128_default_nan();
-        store(function, target, "rax", "rdx");
-        output_ << done << ":\n";
-    }
-
-    void emit_f128_divide(const machine::Function& function,
-                          const machine::Instruction& value) {
-        const auto target = value.defs.front();
-        const auto check_b = private_label(function, "f128.div.checkb");
-        const auto classified = private_label(function, "f128.div.classified");
-        const auto a_finite = private_label(function, "f128.div.afinite");
-        const auto b_finite = private_label(function, "f128.div.bfinite");
-        const auto nonzero_divisor = private_label(function, "f128.div.nonzero.b");
-        const auto finite = private_label(function, "f128.div.finite");
-        const auto less = private_label(function, "f128.div.less");
-        const auto remainder_ready = private_label(function, "f128.div.remready");
-        const auto loop = private_label(function, "f128.div.loop");
-        const auto compare_low = private_label(function, "f128.div.cmplow");
-        const auto next_bit = private_label(function, "f128.div.next");
-        const auto nan_a = private_label(function, "f128.div.nana");
-        const auto nan_b = private_label(function, "f128.div.nanb");
-        const auto infinity = private_label(function, "f128.div.infinity");
-        const auto zero = private_label(function, "f128.div.zero");
-        const auto invalid = private_label(function, "f128.div.invalid");
-        const auto done = private_label(function, "f128.div.done");
-
-        load(function, value.uses[0], "rax", "rdx");
-        load(function, value.uses[1], "r10", "r11");
-        instruction("movq", "%rax, " + f128_scratch(function, 0));
-        instruction("movq", "%rdx, " + f128_scratch(function, 8));
-        instruction("movq", "%r10, " + f128_scratch(function, 16));
-        instruction("movq", "%r11, " + f128_scratch(function, 24));
-        instruction("movq", "%rdx, %rcx");
-        instruction("shrq", "$48, %rcx");
-        instruction("andl", "$32767, %ecx");
-        instruction("movq", "%rcx, " + f128_scratch(function, 96));
-        instruction("cmpl", "$32767, %ecx");
-        instruction("jne", check_b);
-        instruction("movq", "%rdx, %r8");
-        instruction("shlq", "$16, %r8");
-        instruction("orq", "%rax, %r8");
-        instruction("jne", nan_a);
-        output_ << check_b << ":\n";
-        instruction("movq", "%r11, %rcx");
-        instruction("shrq", "$48, %rcx");
-        instruction("andl", "$32767, %ecx");
-        instruction("movq", "%rcx, " + f128_scratch(function, 104));
-        instruction("cmpl", "$32767, %ecx");
-        instruction("jne", classified);
-        instruction("movq", "%r11, %r8");
-        instruction("shlq", "$16, %r8");
-        instruction("orq", "%r10, %r8");
-        instruction("jne", nan_b);
-        output_ << classified << ":\n";
-        instruction("movq", "%rdx, %r8");
-        instruction("xorq", "%r11, %r8");
-        instruction("shrq", "$63, %r8");
-        instruction("shlq", "$63, %r8");
-        instruction("movq", "%r8, " + f128_scratch(function, 112));
-
-        instruction("cmpq", "$32767, " + f128_scratch(function, 96));
-        instruction("jne", a_finite);
-        instruction("cmpq", "$32767, " + f128_scratch(function, 104));
-        instruction("je", invalid);
-        instruction("jmp", infinity);
-        output_ << a_finite << ":\n";
-        instruction("cmpq", "$32767, " + f128_scratch(function, 104));
-        instruction("jne", b_finite);
-        instruction("jmp", zero);
-        output_ << b_finite << ":\n";
-        instruction("movq", f128_scratch(function, 24) + ", %r8");
-        instruction("btrq", "$63, %r8");
-        instruction("orq", f128_scratch(function, 16) + ", %r8");
-        instruction("jne", nonzero_divisor);
-        instruction("movq", f128_scratch(function, 8) + ", %r8");
-        instruction("btrq", "$63, %r8");
-        instruction("orq", f128_scratch(function, 0) + ", %r8");
-        instruction("je", invalid);
-        instruction("jmp", infinity);
-        output_ << nonzero_divisor << ":\n";
-        instruction("movq", f128_scratch(function, 8) + ", %r8");
-        instruction("btrq", "$63, %r8");
-        instruction("orq", f128_scratch(function, 0) + ", %r8");
-        instruction("je", zero);
-        output_ << finite << ":\n";
-
-        emit_f128_unpack_normalized(function, 0, 32, 96, "div.a");
-        emit_f128_unpack_normalized(function, 16, 48, 104, "div.b");
-        instruction("movq", f128_scratch(function, 96) + ", %rax");
-        instruction("subq", f128_scratch(function, 104) + ", %rax");
-        instruction("movq", "%rax, " + f128_scratch(function, 128));
-        instruction("movq", "$0, " + f128_scratch(function, 64));
-        instruction("movabsq", "$2251799813685248, %rax");
-        instruction("movq", "%rax, " + f128_scratch(function, 72));
-
-        instruction("movq", f128_scratch(function, 40) + ", %rax");
-        instruction("cmpq", f128_scratch(function, 56) + ", %rax");
-        instruction("jb", less);
-        instruction("ja", remainder_ready);
-        instruction("movq", f128_scratch(function, 32) + ", %rax");
-        instruction("cmpq", f128_scratch(function, 48) + ", %rax");
-        instruction("jb", less);
-        instruction("jmp", remainder_ready);
-        output_ << less << ":\n";
-        instruction("subq", "$1, " + f128_scratch(function, 128));
-        instruction("shlq", "$1, " + f128_scratch(function, 32));
-        instruction("rclq", "$1, " + f128_scratch(function, 40));
-        output_ << remainder_ready << ":\n";
-        instruction("movq", f128_scratch(function, 32) + ", %rax");
-        instruction("movq", f128_scratch(function, 40) + ", %rdx");
-        instruction("subq", f128_scratch(function, 48) + ", %rax");
-        instruction("sbbq", f128_scratch(function, 56) + ", %rdx");
-        instruction("movq", "%rax, " + f128_scratch(function, 32));
-        instruction("movq", "%rdx, " + f128_scratch(function, 40));
-        instruction("movl", "$114, %ecx");
-        output_ << loop << ":\n";
-        instruction("shlq", "$1, " + f128_scratch(function, 32));
-        instruction("rclq", "$1, " + f128_scratch(function, 40));
-        instruction("movq", f128_scratch(function, 40) + ", %rax");
-        instruction("cmpq", f128_scratch(function, 56) + ", %rax");
-        instruction("jb", next_bit);
-        instruction("ja", compare_low);
-        instruction("movq", f128_scratch(function, 32) + ", %rax");
-        instruction("cmpq", f128_scratch(function, 48) + ", %rax");
-        instruction("jb", next_bit);
-        output_ << compare_low << ":\n";
-        instruction("movq", f128_scratch(function, 32) + ", %rax");
-        instruction("movq", f128_scratch(function, 40) + ", %rdx");
-        instruction("subq", f128_scratch(function, 48) + ", %rax");
-        instruction("sbbq", f128_scratch(function, 56) + ", %rdx");
-        instruction("movq", "%rax, " + f128_scratch(function, 32));
-        instruction("movq", "%rdx, " + f128_scratch(function, 40));
-        instruction("btsq", "%rcx, " + f128_scratch(function, 64));
-        output_ << next_bit << ":\n";
-        instruction("decl", "%ecx");
-        instruction("jns", loop);
-        instruction("movq", f128_scratch(function, 32) + ", %rax");
-        instruction("orq", f128_scratch(function, 40) + ", %rax");
-        instruction("setne", "%al");
-        instruction("movzbq", "%al, %rax");
-        instruction("orq", "%rax, " + f128_scratch(function, 64));
-        emit_f128_round_pack(function, target);
-        instruction("jmp", done);
-
-        output_ << nan_a << ":\n";
-        instruction("btsq", "$47, %rdx");
-        store(function, target, "rax", "rdx");
-        instruction("jmp", done);
-        output_ << nan_b << ":\n";
-        instruction("movq", "%r10, %rax");
-        instruction("movq", "%r11, %rdx");
-        instruction("btsq", "$47, %rdx");
-        store(function, target, "rax", "rdx");
-        instruction("jmp", done);
-        output_ << infinity << ":\n";
-        instruction("xorq", "%rax, %rax");
-        instruction("movabsq", "$9223090561878065152, %rdx");
-        instruction("orq", f128_scratch(function, 112) + ", %rdx");
-        store(function, target, "rax", "rdx");
-        instruction("jmp", done);
-        output_ << zero << ":\n";
-        instruction("xorq", "%rax, %rax");
-        instruction("movq", f128_scratch(function, 112) + ", %rdx");
-        store(function, target, "rax", "rdx");
-        instruction("jmp", done);
-        output_ << invalid << ":\n";
-        load_f128_default_nan();
-        store(function, target, "rax", "rdx");
-        output_ << done << ":\n";
-    }
-
-    void emit_float_compare128(const machine::Function& function,
-                               const machine::Instruction& value) {
-        const auto left = value.uses[0];
-        const auto right = value.uses[1];
-        const auto target = value.defs.front();
-        load(function, left, "rax", "rdx");
-        load(function, right, "r10", "r11");
-        const auto left_not_nan =
-            private_label(function, "fcmp128.left.notnan");
-        const auto ordered = private_label(function, "fcmp128.ordered");
-        const auto nonzero = private_label(function, "fcmp128.nonzero");
-        const auto left_positive =
-            private_label(function, "fcmp128.left.positive");
-        const auto left_key_done =
-            private_label(function, "fcmp128.left.key.done");
-        const auto right_positive =
-            private_label(function, "fcmp128.right.positive");
-        const auto right_key_done =
-            private_label(function, "fcmp128.right.key.done");
-        const auto compare_low =
-            private_label(function, "fcmp128.low");
-        const auto set_result =
-            private_label(function, "fcmp128.set");
-        const auto unordered =
-            private_label(function, "fcmp128.unordered");
-        const auto done = private_label(function, "fcmp128.done");
-
-        // NaN iff exponent is all ones and either fraction limb is nonzero.
-        instruction("movq", "%rdx, %rcx");
-        instruction("shrq", "$48, %rcx");
-        instruction("andl", "$32767, %ecx");
-        instruction("cmpl", "$32767, %ecx");
-        instruction("jne", left_not_nan);
-        instruction("movq", "%rdx, %rcx");
-        instruction("shlq", "$16, %rcx");
-        instruction("orq", "%rax, %rcx");
-        instruction("jne", unordered);
-        output_ << left_not_nan << ":\n";
-        instruction("movq", "%r11, %rcx");
-        instruction("shrq", "$48, %rcx");
-        instruction("andl", "$32767, %ecx");
-        instruction("cmpl", "$32767, %ecx");
-        instruction("jne", ordered);
-        instruction("movq", "%r11, %rcx");
-        instruction("shlq", "$16, %rcx");
-        instruction("orq", "%r10, %rcx");
-        instruction("jne", unordered);
-        output_ << ordered << ":\n";
-
-        if (value.opcode == Opcode::FcmpEq ||
-            value.opcode == Opcode::FcmpNe) {
-            // IEEE equality folds the two signed-zero encodings together.
-            instruction("movq", "%rdx, %rcx");
-            instruction("btrq", "$63, %rcx");
-            instruction("orq", "%rax, %rcx");
-            instruction("jne", nonzero);
-            instruction("movq", "%r11, %r8");
-            instruction("btrq", "$63, %r8");
-            instruction("orq", "%r10, %r8");
-            instruction("jne", nonzero);
-            instruction(value.opcode == Opcode::FcmpEq ? "movb" : "xorb",
-                        value.opcode == Opcode::FcmpEq
-                            ? "$1, %al" : "%al, %al");
-            instruction("jmp", done);
-            output_ << nonzero << ":\n";
-            instruction("xorq", "%r10, %rax");
-            instruction("xorq", "%r11, %rdx");
-            instruction("orq", "%rdx, %rax");
-            instruction(value.opcode == Opcode::FcmpEq ? "sete" : "setne",
-                        "%al");
-            instruction("jmp", done);
-        } else {
-            // Both signed zero encodings compare equal.
-            instruction("movq", "%rdx, %rcx");
-            instruction("btrq", "$63, %rcx");
-            instruction("orq", "%rax, %rcx");
-            instruction("jne", nonzero);
-            instruction("movq", "%r11, %r8");
-            instruction("btrq", "$63, %r8");
-            instruction("orq", "%r10, %r8");
-            instruction("jne", nonzero);
-            instruction((value.opcode == Opcode::FcmpLe ||
-                         value.opcode == Opcode::FcmpGe)
-                            ? "movb" : "xorb",
-                        (value.opcode == Opcode::FcmpLe ||
-                         value.opcode == Opcode::FcmpGe)
-                            ? "$1, %al" : "%al, %al");
-            instruction("jmp", done);
-            output_ << nonzero << ":\n";
-
-            // Map sign-magnitude IEEE encodings to monotonically increasing
-            // unsigned keys: complement negatives, toggle the sign of
-            // nonnegatives, then compare the two 128-bit keys.
-            instruction("testq", "%rdx, %rdx");
-            instruction("jns", left_positive);
-            instruction("notq", "%rax");
-            instruction("notq", "%rdx");
-            instruction("jmp", left_key_done);
-            output_ << left_positive << ":\n";
-            instruction("btcq", "$63, %rdx");
-            output_ << left_key_done << ":\n";
-            instruction("testq", "%r11, %r11");
-            instruction("jns", right_positive);
-            instruction("notq", "%r10");
-            instruction("notq", "%r11");
-            instruction("jmp", right_key_done);
-            output_ << right_positive << ":\n";
-            instruction("btcq", "$63, %r11");
-            output_ << right_key_done << ":\n";
-            instruction("cmpq", "%r11, %rdx");
-            instruction("je", compare_low);
-            instruction("jmp", set_result);
-            output_ << compare_low << ":\n";
-            instruction("cmpq", "%r10, %rax");
-            output_ << set_result << ":\n";
-            const auto condition =
-                value.opcode == Opcode::FcmpLt ? "setb" :
-                value.opcode == Opcode::FcmpLe ? "setbe" :
-                value.opcode == Opcode::FcmpGt ? "seta" : "setae";
-            instruction(condition, "%al");
-            instruction("jmp", done);
-        }
-        output_ << unordered << ":\n";
-        instruction(value.opcode == Opcode::FcmpNe ? "movb" : "xorb",
-                    value.opcode == Opcode::FcmpNe
-                        ? "$1, %al" : "%al, %al");
-        output_ << done << ":\n";
-        store(function, target, "rax");
-    }
-
     void emit_fixed_load_store(const machine::Function& function,
                                const machine::Instruction& value) {
         const auto& operand =
@@ -22130,29 +22842,8 @@ private:
         const auto left = value.uses[0];
         const auto right = value.uses[1];
         const auto target = value.defs.front();
-        if (left.mode.bits == 128 &&
-            has_property(value.opcode, OpcodeProperty::Comparison) &&
-            has_property(value.opcode, OpcodeProperty::Floating)) {
-            emit_float_compare128(function, value);
-            return;
-        }
         if (left.mode.bits == 128) {
-            if (value.opcode == Opcode::Fadd || value.opcode == Opcode::Fsub) {
-                emit_f128_add_subtract(function, value);
-                return;
-            }
-            if (value.opcode == Opcode::Fmul) {
-                emit_f128_multiply(function, value);
-                return;
-            }
-            if (value.opcode == Opcode::Fdiv) {
-                emit_f128_divide(function, value);
-                return;
-            }
-            diagnostics_.error(
-                value.location,
-                "x86-64 binary128 operation is not a supported arithmetic "
-                "or comparison form");
+            diagnostics_.error(value.location, "unselected x86-64 binary128 operation");
             return;
         }
         const auto suffix = float_suffix(left);
@@ -22274,19 +22965,6 @@ private:
                           const machine::Instruction& value) {
         const auto source = value.uses.front();
         const auto target = value.defs.front();
-        if (source.mode.bits == 128) {
-            load(function, source, "rax", "rdx");
-            if (value.opcode == Opcode::Fneg) {
-                instruction("btcq", "$63, %rdx");
-                store(function, target, "rax", "rdx");
-            } else {
-                instruction("btrq", "$63, %rdx");
-                instruction("orq", "%rdx, %rax");
-                instruction("sete", "%al");
-                store(function, target, "rax");
-            }
-            return;
-        }
         const auto suffix = float_suffix(source);
         const auto* assigned_source =
             assigned_simd_register(function, source);
@@ -22328,40 +23006,12 @@ private:
         }
     }
 
-    // $::sqrt, $::fabs, $::copysign, $::fmin, and $::fmax. Scalar forms keep
-    // their operands in place and compute in XMM0-XMM2; f80 forms use the x87
-    // stack; binary128 sign operations work on RAX:RDX with RCX.
+    // The single- and double-precision intrinsics compute in XMM0-XMM2.
     void emit_float_intrinsic(const machine::Function& function,
                               const machine::Instruction& value) {
         const auto opcode = value.opcode;
         const auto x = value.uses.front();
         const auto target = value.defs.front();
-        if (x.mode.bits == 128) {
-            if (opcode == Opcode::Fcopysign) {
-                load(function, value.uses[1], "rax", "rcx");
-                instruction("shrq", "$63, %rcx");
-                instruction("shlq", "$63, %rcx");
-            }
-            load(function, x, "rax", "rdx");
-            instruction("btrq", "$63, %rdx");
-            if (opcode == Opcode::Fcopysign) instruction("orq", "%rcx, %rdx");
-            store(function, target, "rax", "rdx");
-            return;
-        }
-        if (x.mode.bits == 80) {
-            load_x87(function, x);
-            instruction("fabs");
-            if (opcode == Opcode::Fcopysign) {
-                const auto positive = private_label(function, "copysign");
-                instruction("testb", "$128, " +
-                    memory(vreg_offset(function, value.uses[1]) + 9));
-                instruction("je", positive);
-                instruction("fchs");
-                output_ << positive << ":\n";
-            }
-            store_x87(function, target);
-            return;
-        }
         const bool single = x.mode.bits == 32;
         const bool avx = subtarget_.has_feature(Feature::Avx);
         const auto scalar = float_suffix(x);
@@ -22469,459 +23119,9 @@ private:
         store_float(function, target, "xmm1");
     }
 
-    void emit_float_extend_to_f128(const machine::Function& function,
-                                   const machine::Instruction& value) {
-        const auto source = value.uses.front();
-        const auto target = value.defs.front();
-        const unsigned source_bits = source.mode.bits;
-        const unsigned fraction_bits = source_bits == 32 ? 23U : 52U;
-        const unsigned exponent_max = source_bits == 32 ? 255U : 2047U;
-        const int bias = source_bits == 32 ? 127 : 1023;
-        const auto subnormal = private_label(function, "f128.extend.subnormal");
-        const auto normalize = private_label(function, "f128.extend.normalize");
-        const auto finite = private_label(function, "f128.extend.finite");
-        const auto infinity = private_label(function, "f128.extend.infinity");
-        const auto nan = private_label(function, "f128.extend.nan");
-        const auto zero = private_label(function, "f128.extend.zero");
-        const auto done = private_label(function, "f128.extend.done");
-
-        load_float(function, source, "xmm0");
-        instruction(source_bits == 32 ? "movd" : "movq",
-                    "%xmm0, " + register_name("rax", source_bits));
-        instruction("movq", "%rax, %rdx");
-        instruction(source_bits == 32 ? "shrl" : "shrq",
-                    "$" + std::to_string(source_bits - 1U) + ", " +
-                        register_name("rdx", source_bits));
-        if (source_bits == 32) instruction("movl", "%edx, %edx");
-        instruction("shlq", "$63, %rdx");
-        instruction("movq", "%rdx, %r11");
-        instruction("movq", "%rax, %rcx");
-        instruction("shrq", "$" + std::to_string(fraction_bits) + ", %rcx");
-        instruction("andl", "$" + std::to_string(exponent_max) + ", %ecx");
-        instruction("movq", "%rax, %r8");
-        if (source_bits == 32) {
-            instruction("andl", "$8388607, %r8d");
-        } else {
-            instruction("movabsq", "$4503599627370495, %r9");
-            instruction("andq", "%r9, %r8");
-        }
-        instruction("cmpl", "$" + std::to_string(exponent_max) + ", %ecx");
-        instruction("jne", finite);
-        instruction("testq", "%r8, %r8");
-        instruction("jne", nan);
-        instruction("jmp", infinity);
-        output_ << finite << ":\n";
-        instruction("testl", "%ecx, %ecx");
-        instruction("je", subnormal);
-        instruction("btsq", "$" + std::to_string(fraction_bits) + ", %r8");
-        instruction("subl", "$" + std::to_string(bias) + ", %ecx");
-        instruction("jmp", normalize);
-        output_ << subnormal << ":\n";
-        instruction("testq", "%r8, %r8");
-        instruction("je", zero);
-        instruction("movl", "$" + std::to_string(1 - bias) + ", %ecx");
-        const auto subnormal_loop =
-            private_label(function, "f128.extend.subnormal.loop");
-        output_ << subnormal_loop << ":\n";
-        instruction("btq", "$" + std::to_string(fraction_bits) + ", %r8");
-        instruction("jc", normalize);
-        instruction("shlq", "$1, %r8");
-        instruction("decl", "%ecx");
-        instruction("jmp", subnormal_loop);
-        output_ << normalize << ":\n";
-        instruction("btrq", "$" + std::to_string(fraction_bits) + ", %r8");
-        if (source_bits == 32) {
-            instruction("xorq", "%rax, %rax");
-            instruction("movq", "%r8, %rdx");
-            instruction("shlq", "$25, %rdx");
-        } else {
-            instruction("movq", "%r8, %rax");
-            instruction("movq", "%r8, %rdx");
-            instruction("shlq", "$60, %rax");
-            instruction("shrq", "$4, %rdx");
-        }
-        instruction("addl", "$16383, %ecx");
-        instruction("shlq", "$48, %rcx");
-        instruction("orq", "%rcx, %rdx");
-        instruction("orq", "%r11, %rdx");
-        store(function, target, "rax", "rdx");
-        instruction("jmp", done);
-        output_ << infinity << ":\n";
-        instruction("xorq", "%rax, %rax");
-        instruction("movabsq", "$9223090561878065152, %rdx");
-        instruction("orq", "%r11, %rdx");
-        store(function, target, "rax", "rdx");
-        instruction("jmp", done);
-        // A NaN keeps its payload, quieted.
-        output_ << nan << ":\n";
-        instruction("btsq", "$" + std::to_string(fraction_bits - 1U) + ", %r8");
-        instruction("movl", "$16384, %ecx");
-        instruction("jmp", normalize);
-        output_ << zero << ":\n";
-        instruction("xorq", "%rax, %rax");
-        instruction("movq", "%r11, %rdx");
-        store(function, target, "rax", "rdx");
-        output_ << done << ":\n";
-    }
-
-    void emit_f128_truncate(const machine::Function& function,
-                            const machine::Instruction& value) {
-        const auto source = value.uses.front();
-        const auto target = value.defs.front();
-        const unsigned target_bits = target.mode.bits;
-        const unsigned precision = target_bits == 32 ? 24U : 53U;
-        const unsigned fraction_bits = precision - 1U;
-        const unsigned exponent_max = target_bits == 32 ? 255U : 2047U;
-        const int bias = target_bits == 32 ? 127 : 1023;
-        const int minimum_exponent = 1 - bias;
-        const int maximum_exponent = bias;
-        const auto finite = private_label(function, "f128.truncate.finite");
-        const auto rounding = private_label(function, "f128.truncate.rounding");
-        const auto no_increment = private_label(function, "f128.truncate.noinc");
-        const auto increment = private_label(function, "f128.truncate.increment");
-        const auto no_carry = private_label(function, "f128.truncate.nocarry");
-        const auto pack = private_label(function, "f128.truncate.pack");
-        const auto subnormal = private_label(function, "f128.truncate.subnormal");
-        const auto infinity = private_label(function, "f128.truncate.infinity");
-        const auto nan = private_label(function, "f128.truncate.nan");
-        const auto zero = private_label(function, "f128.truncate.zero");
-        const auto done = private_label(function, "f128.truncate.done");
-
-        load(function, source, "rax", "rdx");
-        instruction("movq", "%rax, " + f128_scratch(function, 0));
-        instruction("movq", "%rdx, " + f128_scratch(function, 8));
-        instruction("movq", "%rdx, %r8");
-        instruction("shrq", "$63, %r8");
-        instruction("movq", "%r8, " + f128_scratch(function, 112));
-        instruction("movq", "%rdx, %rcx");
-        instruction("shrq", "$48, %rcx");
-        instruction("andl", "$32767, %ecx");
-        instruction("movq", "%rcx, " + f128_scratch(function, 96));
-        instruction("cmpl", "$32767, %ecx");
-        instruction("jne", finite);
-        instruction("movq", "%rdx, %r8");
-        instruction("shlq", "$16, %r8");
-        instruction("orq", "%rax, %r8");
-        instruction("jne", nan);
-        instruction("jmp", infinity);
-        output_ << finite << ":\n";
-        instruction("movq", "%rdx, %r8");
-        instruction("btrq", "$63, %r8");
-        instruction("orq", "%rax, %r8");
-        instruction("je", zero);
-        emit_f128_unpack_normalized(function, 0, 32, 96, "truncate");
-        instruction("movq", f128_scratch(function, 32) + ", %rax");
-        instruction("movq", f128_scratch(function, 40) + ", %rdx");
-        instruction("shldq", "$3, %rax, %rdx");
-        instruction("shlq", "$3, %rax");
-        instruction("movq", "%rax, " + f128_scratch(function, 64));
-        instruction("movq", "%rdx, " + f128_scratch(function, 72));
-        instruction("movl", "$" + std::to_string(113U - precision) + ", %ecx");
-        emit_f128_shift_right_jam(function, 64);
-        instruction("cmpq", "$" + std::to_string(minimum_exponent) + ", " +
-                                f128_scratch(function, 96));
-        instruction("jge", rounding);
-        instruction("movl", "$" + std::to_string(minimum_exponent) + ", %ecx");
-        instruction("subl", f128_scratch(function, 96) + ", %ecx");
-        emit_f128_shift_right_jam(function, 64);
-        instruction("movq", "$" + std::to_string(minimum_exponent) + ", " +
-                                f128_scratch(function, 96));
-        output_ << rounding << ":\n";
-        instruction("movq", f128_scratch(function, 64) + ", %rax");
-        instruction("movq", "%rax, %rcx");
-        instruction("andl", "$7, %ecx");
-        instruction("cmpl", "$4, %ecx");
-        instruction("jb", no_increment);
-        instruction("ja", increment);
-        instruction("testb", "$8, %al");
-        instruction("je", no_increment);
-        output_ << increment << ":\n";
-        instruction("addq", "$8, %rax");
-        instruction("movq", "%rax, " + f128_scratch(function, 64));
-        output_ << no_increment << ":\n";
-        instruction("movq", f128_scratch(function, 64) + ", %rax");
-        instruction("shrq", "$3, %rax");
-        instruction("btq", "$" + std::to_string(precision) + ", %rax");
-        instruction("jnc", no_carry);
-        instruction("shrq", "$1, %rax");
-        instruction("addq", "$1, " + f128_scratch(function, 96));
-        output_ << no_carry << ":\n";
-        instruction("cmpq", "$" + std::to_string(maximum_exponent) + ", " +
-                                f128_scratch(function, 96));
-        instruction("jg", infinity);
-        instruction("cmpq", "$" + std::to_string(minimum_exponent) + ", " +
-                                f128_scratch(function, 96));
-        instruction("jne", pack);
-        instruction("btq", "$" + std::to_string(precision - 1U) + ", %rax");
-        instruction("jnc", subnormal);
-        output_ << pack << ":\n";
-        instruction("movq", f128_scratch(function, 96) + ", %rcx");
-        instruction("addq", "$" + std::to_string(bias) + ", %rcx");
-        instruction("jmp", done);
-        output_ << subnormal << ":\n";
-        instruction("xorq", "%rcx, %rcx");
-        instruction("jmp", done);
-        output_ << infinity << ":\n";
-        instruction("xorq", "%rax, %rax");
-        instruction("movl", "$" + std::to_string(exponent_max) + ", %ecx");
-        instruction("jmp", done);
-        // A NaN keeps the leading bits of its payload, quieted.
-        output_ << nan << ":\n";
-        if (target_bits == 32) {
-            instruction("movq", "%rdx, %rax");
-            instruction("shrq", "$25, %rax");
-        } else {
-            instruction("shldq", "$4, %rax, %rdx");
-            instruction("movq", "%rdx, %rax");
-        }
-        instruction("btsq", "$" + std::to_string(fraction_bits - 1U) + ", %rax");
-        instruction("movl", "$" + std::to_string(exponent_max) + ", %ecx");
-        instruction("jmp", done);
-        output_ << zero << ":\n";
-        instruction("xorq", "%rax, %rax");
-        instruction("xorq", "%rcx, %rcx");
-        output_ << done << ":\n";
-        const auto fraction_mask =
-            (std::uint64_t{1} << fraction_bits) - 1U;
-        instruction("movabsq", "$" + std::to_string(fraction_mask) + ", %r8");
-        instruction("andq", "%r8, %rax");
-        instruction("shlq", "$" + std::to_string(fraction_bits) + ", %rcx");
-        instruction("orq", "%rcx, %rax");
-        instruction("movq", f128_scratch(function, 112) + ", %rcx");
-        instruction("shlq", "$" + std::to_string(target_bits - 1U) + ", %rcx");
-        instruction("orq", "%rcx, %rax");
-        instruction(target_bits == 32 ? "movd" : "movq",
-                    register_name("rax", target_bits) + ", %xmm0");
-        store_float(function, target, "xmm0");
-    }
-
-    void emit_f80_extend_to_f128(const machine::Function& function,
-                                 const machine::Instruction& value) {
-        const auto source = value.uses.front();
-        const auto target = value.defs.front();
-        const auto subnormal = private_label(function, "f128.from80.subnormal");
-        const auto normalize = private_label(function, "f128.from80.normalize");
-        const auto finite = private_label(function, "f128.from80.finite");
-        const auto infinity = private_label(function, "f128.from80.infinity");
-        const auto nan = private_label(function, "f128.from80.nan");
-        const auto zero = private_label(function, "f128.from80.zero");
-        const auto done = private_label(function, "f128.from80.done");
-        const auto offset = vreg_offset(function, source);
-        instruction("movq", memory(offset) + ", %r8");
-        instruction("movzwl", memory(offset + 8) + ", %ecx");
-        instruction("movl", "%ecx, %r11d");
-        instruction("shrl", "$15, %r11d");
-        instruction("shlq", "$63, %r11");
-        instruction("andl", "$32767, %ecx");
-        instruction("cmpl", "$32767, %ecx");
-        instruction("jne", finite);
-        instruction("movabsq", "$-9223372036854775808, %rax");
-        instruction("cmpq", "%rax, %r8");
-        instruction("jne", nan);
-        instruction("jmp", infinity);
-        output_ << finite << ":\n";
-        instruction("testl", "%ecx, %ecx");
-        instruction("je", subnormal);
-        instruction("subl", "$16383, %ecx");
-        instruction("jmp", normalize);
-        output_ << subnormal << ":\n";
-        instruction("testq", "%r8, %r8");
-        instruction("je", zero);
-        instruction("movl", "$-16382, %ecx");
-        const auto loop = private_label(function, "f128.from80.subnormal.loop");
-        output_ << loop << ":\n";
-        instruction("btq", "$63, %r8");
-        instruction("jc", normalize);
-        instruction("shlq", "$1, %r8");
-        instruction("decl", "%ecx");
-        instruction("jmp", loop);
-        output_ << normalize << ":\n";
-        instruction("btrq", "$63, %r8");
-        instruction("movq", "%r8, %rax");
-        instruction("movq", "%r8, %rdx");
-        instruction("shlq", "$49, %rax");
-        instruction("shrq", "$15, %rdx");
-        instruction("addl", "$16383, %ecx");
-        instruction("shlq", "$48, %rcx");
-        instruction("orq", "%rcx, %rdx");
-        instruction("orq", "%r11, %rdx");
-        store(function, target, "rax", "rdx");
-        instruction("jmp", done);
-        output_ << infinity << ":\n";
-        instruction("xorq", "%rax, %rax");
-        instruction("movabsq", "$9223090561878065152, %rdx");
-        instruction("orq", "%r11, %rdx");
-        store(function, target, "rax", "rdx");
-        instruction("jmp", done);
-        // A NaN keeps its payload, quieted.
-        output_ << nan << ":\n";
-        instruction("btsq", "$62, %r8");
-        instruction("movl", "$16384, %ecx");
-        instruction("jmp", normalize);
-        output_ << zero << ":\n";
-        instruction("xorq", "%rax, %rax");
-        instruction("movq", "%r11, %rdx");
-        store(function, target, "rax", "rdx");
-        output_ << done << ":\n";
-    }
-
-    void emit_f128_truncate_to_f80(const machine::Function& function,
-                                   const machine::Instruction& value) {
-        const auto source = value.uses.front();
-        const auto target = value.defs.front();
-        const auto finite = private_label(function, "f128.to80.finite");
-        const auto rounding = private_label(function, "f128.to80.rounding");
-        const auto no_increment = private_label(function, "f128.to80.noinc");
-        const auto increment = private_label(function, "f128.to80.increment");
-        const auto no_carry = private_label(function, "f128.to80.nocarry");
-        const auto pack = private_label(function, "f128.to80.pack");
-        const auto subnormal = private_label(function, "f128.to80.subnormal");
-        const auto infinity = private_label(function, "f128.to80.infinity");
-        const auto nan = private_label(function, "f128.to80.nan");
-        const auto zero = private_label(function, "f128.to80.zero");
-        const auto done = private_label(function, "f128.to80.done");
-        load(function, source, "rax", "rdx");
-        instruction("movq", "%rax, " + f128_scratch(function, 0));
-        instruction("movq", "%rdx, " + f128_scratch(function, 8));
-        instruction("movq", "%rdx, %r8");
-        instruction("shrq", "$63, %r8");
-        instruction("movq", "%r8, " + f128_scratch(function, 112));
-        instruction("movq", "%rdx, %rcx");
-        instruction("shrq", "$48, %rcx");
-        instruction("andl", "$32767, %ecx");
-        instruction("movq", "%rcx, " + f128_scratch(function, 96));
-        instruction("cmpl", "$32767, %ecx");
-        instruction("jne", finite);
-        instruction("movq", "%rdx, %r8");
-        instruction("shlq", "$16, %r8");
-        instruction("orq", "%rax, %r8");
-        instruction("jne", nan);
-        instruction("jmp", infinity);
-        output_ << finite << ":\n";
-        instruction("movq", "%rdx, %r8");
-        instruction("btrq", "$63, %r8");
-        instruction("orq", "%rax, %r8");
-        instruction("je", zero);
-        emit_f128_unpack_normalized(function, 0, 32, 96, "to80");
-        instruction("movq", f128_scratch(function, 32) + ", %rax");
-        instruction("movq", f128_scratch(function, 40) + ", %rdx");
-        instruction("shldq", "$3, %rax, %rdx");
-        instruction("shlq", "$3, %rax");
-        instruction("movq", "%rax, " + f128_scratch(function, 64));
-        instruction("movq", "%rdx, " + f128_scratch(function, 72));
-        instruction("movl", "$49, %ecx");
-        emit_f128_shift_right_jam(function, 64);
-        instruction("cmpq", "$-16382, " + f128_scratch(function, 96));
-        instruction("jge", rounding);
-        instruction("movl", "$-16382, %ecx");
-        instruction("subl", f128_scratch(function, 96) + ", %ecx");
-        emit_f128_shift_right_jam(function, 64);
-        instruction("movq", "$-16382, " + f128_scratch(function, 96));
-        output_ << rounding << ":\n";
-        instruction("movq", f128_scratch(function, 64) + ", %rax");
-        instruction("movq", "%rax, %rcx");
-        instruction("andl", "$7, %ecx");
-        instruction("cmpl", "$4, %ecx");
-        instruction("jb", no_increment);
-        instruction("ja", increment);
-        instruction("testb", "$8, %al");
-        instruction("je", no_increment);
-        output_ << increment << ":\n";
-        instruction("addq", "$8, %rax");
-        instruction("adcq", "$0, " + f128_scratch(function, 72));
-        instruction("movq", "%rax, " + f128_scratch(function, 64));
-        output_ << no_increment << ":\n";
-        instruction("movq", f128_scratch(function, 64) + ", %rax");
-        instruction("movq", f128_scratch(function, 72) + ", %rdx");
-        instruction("shrdq", "$3, %rdx, %rax");
-        instruction("shrq", "$3, %rdx");
-        instruction("testq", "%rdx, %rdx");
-        instruction("jz", no_carry);
-        instruction("shrdq", "$1, %rdx, %rax");
-        instruction("shrq", "$1, %rdx");
-        instruction("addq", "$1, " + f128_scratch(function, 96));
-        output_ << no_carry << ":\n";
-        instruction("cmpq", "$16383, " + f128_scratch(function, 96));
-        instruction("jg", infinity);
-        instruction("cmpq", "$-16382, " + f128_scratch(function, 96));
-        instruction("jne", pack);
-        instruction("btq", "$63, %rax");
-        instruction("jnc", subnormal);
-        output_ << pack << ":\n";
-        instruction("movq", f128_scratch(function, 96) + ", %rdx");
-        instruction("addq", "$16383, %rdx");
-        instruction("jmp", done);
-        output_ << subnormal << ":\n";
-        instruction("xorq", "%rdx, %rdx");
-        instruction("jmp", done);
-        output_ << infinity << ":\n";
-        instruction("movabsq", "$-9223372036854775808, %rax");
-        instruction("movl", "$32767, %edx");
-        instruction("jmp", done);
-        // A NaN keeps the leading bits of its payload, quieted.
-        output_ << nan << ":\n";
-        instruction("shldq", "$15, %rax, %rdx");
-        instruction("movq", "%rdx, %rax");
-        instruction("btsq", "$63, %rax");
-        instruction("btsq", "$62, %rax");
-        instruction("movl", "$32767, %edx");
-        instruction("jmp", done);
-        output_ << zero << ":\n";
-        instruction("xorq", "%rax, %rax");
-        instruction("xorq", "%rdx, %rdx");
-        output_ << done << ":\n";
-        instruction("movq", f128_scratch(function, 112) + ", %rcx");
-        instruction("shlq", "$15, %rcx");
-        instruction("orq", "%rcx, %rdx");
-        const auto offset = vreg_offset(function, target);
-        instruction("movq", "%rax, " + memory(offset));
-        instruction("movw", "%dx, " + memory(offset + 8));
-    }
-
     void emit_float_cast(const machine::Function& function,
                          const machine::Instruction& value) {
-        const auto source = value.uses.front();
         const auto target = value.defs.front();
-        if (target.mode.bits == 128 &&
-            (source.mode.bits == 32 || source.mode.bits == 64)) {
-            emit_float_extend_to_f128(function, value);
-            return;
-        }
-        if (source.mode.bits == 128 &&
-            (target.mode.bits == 32 || target.mode.bits == 64)) {
-            emit_f128_truncate(function, value);
-            return;
-        }
-        if (source.mode.bits == 80 && target.mode.bits == 128) {
-            emit_f80_extend_to_f128(function, value);
-            return;
-        }
-        if (source.mode.bits == 128 && target.mode.bits == 80) {
-            emit_f128_truncate_to_f80(function, value);
-            return;
-        }
-        if (source.mode.bits == 128 || target.mode.bits == 128) {
-            diagnostics_.error(
-                value.location,
-                "x86-64 floating conversion has an unsupported f80/f128 "
-                "source or destination width");
-            return;
-        }
-        if (source.mode.bits == 80 || target.mode.bits == 80) {
-            if (source.mode.bits == 80) {
-                load_x87(function, source);
-            } else {
-                instruction(source.mode.bits == 32 ? "flds" : "fldl",
-                            memory(vreg_offset(function, source)));
-            }
-            if (target.mode.bits == 80) {
-                store_x87(function, target);
-            } else {
-                instruction(target.mode.bits == 32 ? "fstps" : "fstpl",
-                            memory(vreg_offset(function, target)));
-            }
-            return;
-        }
         const auto from = scalar_operand(function, value.operands.front());
         const auto to = scalar_operand(function, machine::RegisterOperand{target});
         if (value.opcode == Opcode::Freinterpret) {
@@ -23020,71 +23220,6 @@ private:
                         register_name(storage, 64));
     }
 
-    void integer_register_to_f80(const machine::Function& function,
-                                 machine::Register target,
-                                 bool signed_integer,
-                                 unsigned source_bits) {
-        const auto offset = vreg_offset(function, target);
-        instruction("movq", "%rax, " + memory(offset));
-        if (!signed_integer && source_bits == 64) {
-            const auto direct = private_label(function, "uitof80.direct");
-            const auto done = private_label(function, "uitof80.done");
-            instruction("testq", "%rax, %rax");
-            instruction("jns", direct);
-            instruction("fildq", memory(offset));
-            instruction("movabsq", "$-9223372036854775808, %r10");
-            instruction("movq", "%r10, " + memory(offset));
-            instruction("movw", "$16447, " + memory(offset + 8));
-            instruction("fldt", memory(offset));
-            instruction("faddp", "%st, %st(1)");
-            instruction("fstpt", memory(offset));
-            instruction("jmp", done);
-            output_ << direct << ":\n";
-            instruction("fildq", memory(offset));
-            instruction("fstpt", memory(offset));
-            output_ << done << ":\n";
-            return;
-        }
-        instruction("fildq", memory(offset));
-        instruction("fstpt", memory(offset));
-    }
-
-    // Each 64-bit half loads exactly and scaling the high half by 2^64 is
-    // exact, so the final x87 addition rounds the 128-bit integer once.
-    void integer128_to_f80(const machine::Function& function,
-                           machine::Register source,
-                           machine::Register target, bool signed_integer) {
-        const auto offset = vreg_offset(function, target);
-        const auto power_of_two_64 = [&] {
-            instruction("movabsq", "$-9223372036854775808, %r10");
-            instruction("movq", "%r10, " + memory(offset));
-            instruction("movw", "$16447, " + memory(offset + 8));
-            instruction("fldt", memory(offset));
-        };
-        // FILD reads a signed quadword; an unsigned half with its top bit
-        // set loads as the half minus 2^64.
-        const auto load_half = [&](std::string_view reg, bool is_signed) {
-            instruction("movq", "%" + std::string(reg) + ", " +
-                                    memory(offset));
-            instruction("fildq", memory(offset));
-            if (is_signed) return;
-            const auto done = private_label(function, "i128tof80.half");
-            instruction("testq", "%" + std::string(reg) + ", %" +
-                                     std::string(reg));
-            instruction("jns", done);
-            power_of_two_64();
-            instruction("faddp", "%st, %st(1)");
-            output_ << done << ":\n";
-        };
-        load(function, source, "rax", "rdx");
-        load_half("rdx", signed_integer);
-        power_of_two_64();
-        instruction("fmulp", "%st, %st(1)");
-        load_half("rax", false);
-        instruction("faddp", "%st, %st(1)");
-        instruction("fstpt", memory(offset));
-    }
-
     // The magnitude narrows to 64 bits with every discarded bit folded into
     // bit 0, which lies below the f32/f64 rounding position, so the one
     // CVTSI rounding is the correct one. Scaling back by the shift adds to
@@ -23143,321 +23278,15 @@ private:
         store_float(function, target, "xmm0");
     }
 
-    void emit_integer128_to_f128(const machine::Function& function,
-                                 const machine::Instruction& value,
-                                 machine::Register output) {
-        const auto source = value.uses.front();
-        const bool signed_integer = value.opcode == Opcode::Sitofp;
-        const auto magnitude = private_label(function, "i128.tof128.magnitude");
-        const auto low_half = private_label(function, "i128.tof128.lowhalf");
-        const auto align_small = private_label(function, "i128.tof128.alignsmall");
-        const auto round = private_label(function, "i128.tof128.round");
-        const auto no_round = private_label(function, "i128.tof128.noround");
-        const auto no_carry = private_label(function, "i128.tof128.nocarry");
-        const auto pack = private_label(function, "i128.tof128.pack");
-        const auto zero = private_label(function, "i128.tof128.zero");
-        const auto done = private_label(function, "i128.tof128.done");
-        load(function, source, "rax", "rdx");
-        instruction("xorl", "%r10d, %r10d");
-        if (signed_integer) {
-            instruction("testq", "%rdx, %rdx");
-            instruction("jns", magnitude);
-            instruction("movl", "$1, %r10d");
-            instruction("notq", "%rax");
-            instruction("notq", "%rdx");
-            instruction("addq", "$1, %rax");
-            instruction("adcq", "$0, %rdx");
-        }
-        output_ << magnitude << ":\n";
-        instruction("testq", "%rdx, %rdx");
-        instruction("jz", low_half);
-        instruction("bsrq", "%rdx, %rcx");
-        instruction("addl", "$64, %ecx");
-        instruction("jmp", align_small);
-        output_ << low_half << ":\n";
-        instruction("testq", "%rax, %rax");
-        instruction("jz", zero);
-        instruction("bsrq", "%rax, %rcx");
-        output_ << align_small << ":\n";
-        instruction("movl", "%ecx, %r11d");
-        instruction("cmpl", "$112, %ecx");
-        const auto align_left = private_label(function, "i128.tof128.left");
-        instruction("jle", align_left);
-        instruction("subl", "$112, %ecx");
-        instruction("movq", "%rax, %r8");
-        instruction("shrdq", "%cl, %rdx, %rax");
-        instruction("shrq", "%cl, %rdx");
-        instruction("movq", "$1, %r9");
-        instruction("shlq", "%cl, %r9");
-        instruction("subq", "$1, %r9");
-        instruction("andq", "%r9, %r8");
-        instruction("addq", "$1, %r9");
-        instruction("shrq", "$1, %r9");
-        instruction("cmpq", "%r9, %r8");
-        instruction("ja", round);
-        instruction("jb", no_round);
-        instruction("testb", "$1, %al");
-        instruction("jz", no_round);
-        output_ << round << ":\n";
-        instruction("addq", "$1, %rax");
-        instruction("adcq", "$0, %rdx");
-        output_ << no_round << ":\n";
-        instruction("btq", "$49, %rdx");
-        instruction("jnc", no_carry);
-        instruction("shrdq", "$1, %rdx, %rax");
-        instruction("shrq", "$1, %rdx");
-        instruction("addl", "$1, %r11d");
-        output_ << no_carry << ":\n";
-        instruction("jmp", pack);
-        output_ << align_left << ":\n";
-        instruction("movl", "$112, %ecx");
-        instruction("subl", "%r11d, %ecx");
-        instruction("cmpl", "$64, %ecx");
-        const auto left_small = private_label(function, "i128.tof128.leftsmall");
-        instruction("jl", left_small);
-        instruction("subl", "$64, %ecx");
-        instruction("movq", "%rax, %rdx");
-        instruction("shlq", "%cl, %rdx");
-        instruction("xorq", "%rax, %rax");
-        instruction("jmp", pack);
-        output_ << left_small << ":\n";
-        instruction("shldq", "%cl, %rax, %rdx");
-        instruction("shlq", "%cl, %rax");
-        output_ << pack << ":\n";
-        instruction("movabsq", "$281474976710655, %r8");
-        instruction("andq", "%r8, %rdx");
-        instruction("addl", "$16383, %r11d");
-        instruction("shlq", "$48, %r11");
-        instruction("orq", "%r11, %rdx");
-        instruction("shlq", "$63, %r10");
-        instruction("orq", "%r10, %rdx");
-        store(function, output, "rax", "rdx");
-        instruction("jmp", done);
-        output_ << zero << ":\n";
-        instruction("xorq", "%rax, %rax");
-        instruction("xorq", "%rdx, %rdx");
-        store(function, output, "rax", "rdx");
-        output_ << done << ":\n";
-    }
-
-    void emit_f80_to_integer(const machine::Function& function,
-                             const machine::Instruction& value) {
-        const auto source = value.uses.front();
-        const auto target = value.defs.front();
-        const auto zero = private_label(function, "f80.toint.zero");
-        const auto magnitude = private_label(function, "f80.toint.magnitude");
-        const auto done = private_label(function, "f80.toint.done");
-        const auto offset = vreg_offset(function, source);
-        instruction("movq", memory(offset) + ", %rax");
-        instruction("movzwl", memory(offset + 8) + ", %r10d");
-        instruction("movl", "%r10d, %edx");
-        instruction("andl", "$32767, %edx");
-        instruction("subl", "$16383, %edx");
-        instruction("cmpl", "$0, %edx");
-        instruction("jl", zero);
-        instruction("cmpl", "$63, %edx");
-        instruction("jle", magnitude);
-        output_ << zero << ":\n";
-        instruction("xorq", "%rax, %rax");
-        instruction("jmp", done);
-        output_ << magnitude << ":\n";
-        instruction("movl", "$63, %ecx");
-        instruction("subl", "%edx, %ecx");
-        instruction("shrq", "%cl, %rax");
-        if (value.opcode == Opcode::Fptosi) {
-            instruction("testw", "$32768, %r10w");
-            const auto positive = private_label(function, "f80.toint.positive");
-            instruction("jz", positive);
-            instruction("negq", "%rax");
-            output_ << positive << ":\n";
-        }
-        output_ << done << ":\n";
-        store(function, target, "rax");
-    }
-
-    void emit_f128_to_integer(const machine::Function& function,
-                              const machine::Instruction& value) {
-        const auto source = value.uses.front();
-        const auto target = value.defs.front();
-        const auto zero = private_label(function, "f128.toint.zero");
-        const auto low_exponent = private_label(function, "f128.toint.lowexp");
-        const auto signed_result = private_label(function, "f128.toint.sign");
-        const auto done = private_label(function, "f128.toint.done");
-        load(function, source, "rax", "rdx");
-        instruction("movq", "%rdx, %r10");
-        instruction("movq", "%rdx, %r11");
-        instruction("shrq", "$48, %r11");
-        instruction("andl", "$32767, %r11d");
-        instruction("subl", "$16383, %r11d");
-        instruction("cmpl", "$0, %r11d");
-        instruction("jl", zero);
-        instruction("cmpl", "$63, %r11d");
-        instruction("jg", zero);
-        instruction("movabsq", "$281474976710655, %r8");
-        instruction("andq", "%r8, %rdx");
-        instruction("btsq", "$48, %rdx");
-        instruction("cmpl", "$48, %r11d");
-        instruction("jle", low_exponent);
-        instruction("movl", "%r11d, %ecx");
-        instruction("subl", "$48, %ecx");
-        instruction("shlq", "%cl, %rdx");
-        instruction("movl", "$112, %ecx");
-        instruction("subl", "%r11d, %ecx");
-        instruction("shrq", "%cl, %rax");
-        instruction("orq", "%rdx, %rax");
-        instruction("jmp", signed_result);
-        output_ << low_exponent << ":\n";
-        instruction("movl", "$48, %ecx");
-        instruction("subl", "%r11d, %ecx");
-        instruction("shrq", "%cl, %rdx");
-        instruction("movq", "%rdx, %rax");
-        instruction("jmp", signed_result);
-        output_ << zero << ":\n";
-        instruction("xorq", "%rax, %rax");
-        output_ << signed_result << ":\n";
-        if (value.opcode == Opcode::Fptosi) {
-            instruction("testq", "%r10, %r10");
-            const auto positive = private_label(function, "f128.toint.positive");
-            instruction("jns", positive);
-            instruction("negq", "%rax");
-            output_ << positive << ":\n";
-        }
-        output_ << done << ":\n";
-        store(function, target, "rax");
-    }
-
-    void emit_f128_to_integer128(const machine::Function& function,
-                                 const machine::Instruction& value,
-                                 machine::Register source) {
-        const auto target = value.defs.front();
-        const auto zero = private_label(function, "f128.toi128.zero");
-        const auto shift_right = private_label(function, "f128.toi128.right");
-        const auto right_small = private_label(function, "f128.toi128.rightsmall");
-        const auto apply_sign = private_label(function, "f128.toi128.sign");
-        const auto positive = private_label(function, "f128.toi128.positive");
-        const auto done = private_label(function, "f128.toi128.done");
-        load(function, source, "rax", "rdx");
-        instruction("movq", "%rdx, %r10");
-        instruction("movq", "%rdx, %r11");
-        instruction("shrq", "$48, %r11");
-        instruction("andl", "$32767, %r11d");
-        instruction("subl", "$16383, %r11d");
-        instruction("cmpl", "$0, %r11d");
-        instruction("jl", zero);
-        instruction("cmpl", "$127, %r11d");
-        instruction("jg", zero);
-        instruction("movabsq", "$281474976710655, %r8");
-        instruction("andq", "%r8, %rdx");
-        instruction("btsq", "$48, %rdx");
-        instruction("cmpl", "$112, %r11d");
-        instruction("jle", shift_right);
-        instruction("movl", "%r11d, %ecx");
-        instruction("subl", "$112, %ecx");
-        instruction("shldq", "%cl, %rax, %rdx");
-        instruction("shlq", "%cl, %rax");
-        instruction("jmp", apply_sign);
-        output_ << shift_right << ":\n";
-        instruction("movl", "$112, %ecx");
-        instruction("subl", "%r11d, %ecx");
-        instruction("cmpl", "$64, %ecx");
-        instruction("jl", right_small);
-        instruction("subl", "$64, %ecx");
-        instruction("movq", "%rdx, %rax");
-        instruction("shrq", "%cl, %rax");
-        instruction("xorq", "%rdx, %rdx");
-        instruction("jmp", apply_sign);
-        output_ << right_small << ":\n";
-        instruction("shrdq", "%cl, %rdx, %rax");
-        instruction("shrq", "%cl, %rdx");
-        instruction("jmp", apply_sign);
-        output_ << zero << ":\n";
-        instruction("xorq", "%rax, %rax");
-        instruction("xorq", "%rdx, %rdx");
-        output_ << apply_sign << ":\n";
-        if (value.opcode == Opcode::Fptosi) {
-            instruction("testq", "%r10, %r10");
-            instruction("jns", positive);
-            instruction("notq", "%rax");
-            instruction("notq", "%rdx");
-            instruction("addq", "$1, %rax");
-            instruction("adcq", "$0, %rdx");
-            output_ << positive << ":\n";
-        }
-        store(function, target, "rax", "rdx");
-        output_ << done << ":\n";
-    }
-
     void emit_integer_to_float(const machine::Function& function,
                                const machine::Instruction& value) {
         const auto source = value.uses.front();
         const auto target = value.defs.front();
-        if (source.mode.bits > 128 ||
-            (target.mode.bits != 32 && target.mode.bits != 64 &&
-             target.mode.bits != 80 && target.mode.bits != 128)) {
-            diagnostics_.error(
-                value.location,
-                "x86-64 native integer-to-floating conversion has an unsupported type");
+        if (source.mode.bits == 128 && target.mode.bits <= 64) {
+            integer128_to_float(function, source, target, value.opcode == Opcode::Sitofp);
             return;
         }
-        const bool signed_integer = value.opcode == Opcode::Sitofp;
-        if (source.mode.bits == 128) {
-            if (target.mode.bits == 128) {
-                emit_integer128_to_f128(function, value, target);
-                return;
-            }
-            if (target.mode.bits == 80) {
-                integer128_to_f80(function, source, target, signed_integer);
-            } else {
-                integer128_to_float(function, source, target, signed_integer);
-            }
-            return;
-        }
-        load(function, source, "rax");
-        normalize_integer_in_rax(source.mode.bits, signed_integer);
-        integer_register_to_f80(function, target, signed_integer, source.mode.bits);
-        if (target.mode.bits == 128) {
-            auto f80_source = target;
-            f80_source.mode = {80};
-            auto conversion = value;
-            conversion.uses = {f80_source};
-            conversion.defs = {target};
-            emit_f80_extend_to_f128(function, conversion);
-        }
-    }
-
-    void emit_float_to_integer(const machine::Function& function,
-                               const machine::Instruction& value) {
-        const auto source = value.uses.front();
-        const auto target = value.defs.front();
-        if ((source.mode.bits != 32 && source.mode.bits != 64 &&
-             source.mode.bits != 80 && source.mode.bits != 128) ||
-            target.mode.bits > 128) {
-            diagnostics_.error(
-                value.location,
-                "x86-64 native floating-to-integer conversion has an unsupported type");
-            return;
-        }
-        if (target.mode.bits == 128) {
-            auto f128_source = source;
-            if (source.mode.bits != 128) {
-                auto conversion = value;
-                conversion.defs = {target};
-                if (source.mode.bits == 80) {
-                    emit_f80_extend_to_f128(function, conversion);
-                } else {
-                    emit_float_extend_to_f128(function, conversion);
-                }
-                f128_source = target;
-                f128_source.mode = {128};
-            }
-            emit_f128_to_integer128(function, value, f128_source);
-            return;
-        }
-        if (source.mode.bits == 80) {
-            emit_f80_to_integer(function, value);
-            return;
-        }
-        emit_f128_to_integer(function, value);
+        diagnostics_.error(value.location, "unselected x86-64 integer-to-floating conversion");
     }
 
     void emit_scalar_conversion(const machine::Function& function,
@@ -24261,198 +24090,6 @@ private:
         return {};
     }
 
-    void emit_compare128(const machine::Function& function,
-                         const machine::Instruction& value,
-                         machine::Register left,
-                         machine::Register right,
-                         machine::Register target) {
-        load(function, left, "rax", "rdx");
-        load(function, right, "r10", "r11");
-        const bool signed_compare = value.opcode == Opcode::CmpSlt ||
-                                    value.opcode == Opcode::CmpSle ||
-                                    value.opcode == Opcode::CmpSgt ||
-                                    value.opcode == Opcode::CmpSge;
-        const auto high_different = private_label(function, "cmp128.high");
-        const auto done = private_label(function, "cmp128.done");
-        instruction("cmpq", "%r11, %rdx");
-        instruction("jne", high_different);
-        instruction("cmpq", "%r10, %rax");
-        const bool less = value.opcode == Opcode::CmpSlt ||
-                          value.opcode == Opcode::CmpUlt;
-        const bool less_equal = value.opcode == Opcode::CmpSle ||
-                                value.opcode == Opcode::CmpUle;
-        const bool greater = value.opcode == Opcode::CmpSgt ||
-                             value.opcode == Opcode::CmpUgt;
-        const std::string low_code = less ? "b" :
-                                     less_equal ? "be" :
-                                     greater ? "a" : "ae";
-        instruction("set" + low_code, "%al");
-        instruction("jmp", done);
-        output_ << high_different << ":\n";
-        std::string high_code;
-        if (less) high_code = signed_compare ? "l" : "b";
-        else if (less_equal) high_code = signed_compare ? "l" : "b";
-        else if (greater) high_code = signed_compare ? "g" : "a";
-        else high_code = signed_compare ? "g" : "a";
-        instruction("set" + high_code, "%al");
-        output_ << done << ":\n";
-        store(function, target, "rax");
-    }
-
-    void emit_shift128(const machine::Function& function,
-                       const machine::Instruction& value,
-                       machine::Register left,
-                       machine::Register right,
-                       machine::Register target) {
-        load(function, left, "rax", "rdx");
-        // A 128-bit count's high half is irrelevant and must not replace %rdx.
-        load(function, right, "rcx", "r11");
-        const auto large = private_label(function, "shift128.large");
-        const auto done = private_label(function, "shift128.done");
-        instruction("testb", "$64, %cl");
-        instruction("jne", large);
-        if (value.opcode == Opcode::Shl) {
-            instruction("shldq", "%cl, %rax, %rdx");
-            instruction("shlq", "%cl, %rax");
-        } else {
-            instruction("shrdq", "%cl, %rdx, %rax");
-            instruction(value.opcode == Opcode::ShrS ? "sarq" : "shrq",
-                        "%cl, %rdx");
-        }
-        instruction("jmp", done);
-        output_ << large << ":\n";
-        if (value.opcode == Opcode::Shl) {
-            instruction("movq", "%rax, %rdx");
-            instruction("shlq", "%cl, %rdx");
-            instruction("xorq", "%rax, %rax");
-        } else {
-            instruction("movq", "%rdx, %rax");
-            instruction(value.opcode == Opcode::ShrS ? "sarq" : "shrq",
-                        "%cl, %rax");
-            if (value.opcode == Opcode::ShrS) {
-                instruction("sarq", "$63, %rdx");
-            } else {
-                instruction("xorq", "%rdx, %rdx");
-            }
-        }
-        output_ << done << ":\n";
-        store(function, target, "rax", "rdx");
-    }
-
-    void emit_divide128(const machine::Function& function,
-                        const machine::Instruction& value,
-                        machine::Register left,
-                        machine::Register right,
-                        machine::Register target) {
-        // Restoring long division is intentionally inline: Cross cannot
-        // manufacture __udivti3/__divti3 or another hidden runtime symbol.
-        load(function, left, "r8", "r9");
-        load(function, right, "r10", "r11");
-        const bool signed_operation =
-            value.opcode == Opcode::Sdiv || value.opcode == Opcode::Srem;
-        if (signed_operation) {
-            const auto left_positive = private_label(function, "div128.lpos");
-            const auto right_positive = private_label(function, "div128.rpos");
-            instruction("testq", "%r9, %r9");
-            instruction("jns", left_positive);
-            instruction("negq", "%r8");
-            instruction("adcq", "$0, %r9");
-            instruction("negq", "%r9");
-            output_ << left_positive << ":\n";
-            instruction("testq", "%r11, %r11");
-            instruction("jns", right_positive);
-            instruction("negq", "%r10");
-            instruction("adcq", "$0, %r11");
-            instruction("negq", "%r11");
-            output_ << right_positive << ":\n";
-        }
-        instruction("xorq", "%rax, %rax"); // remainder low
-        instruction("xorq", "%rdx, %rdx"); // remainder high
-        const auto quotient = vreg_offset(function, target);
-        instruction("movq", "$0, " + memory(quotient));
-        instruction("movq", "$0, " + memory(quotient + 8));
-        instruction("movl", "$128, %ecx");
-        const auto loop = private_label(function, "div128.loop");
-        const auto no_subtract = private_label(function, "div128.no_sub");
-        output_ << loop << ":\n";
-        instruction("shlq", "$1, %r8");
-        instruction("rclq", "$1, %r9");
-        instruction("rclq", "$1, %rax");
-        instruction("rclq", "$1, %rdx");
-        instruction("shlq", "$1, " + memory(quotient));
-        instruction("rclq", "$1, " + memory(quotient + 8));
-        instruction("cmpq", "%r11, %rdx");
-        instruction("jb", no_subtract);
-        const auto subtract = private_label(function, "div128.subtract");
-        instruction("ja", subtract);
-        instruction("cmpq", "%r10, %rax");
-        instruction("jb", no_subtract);
-        output_ << subtract << ":\n";
-        instruction("subq", "%r10, %rax");
-        instruction("sbbq", "%r11, %rdx");
-        instruction("orq", "$1, " + memory(quotient));
-        output_ << no_subtract << ":\n";
-        instruction("decl", "%ecx");
-        instruction("jne", loop);
-        if (signed_operation) {
-            if (value.opcode == Opcode::Sdiv) {
-                const auto quotient_positive =
-                    private_label(function, "div128.qpos");
-                instruction("movq",
-                            memory(vreg_offset(function, left) + 8) +
-                                ", %rcx");
-                instruction("xorq",
-                            memory(vreg_offset(function, right) + 8) +
-                                ", %rcx");
-                instruction("testq", "%rcx, %rcx");
-                instruction("jns", quotient_positive);
-                instruction("negq", memory(quotient));
-                instruction("adcq", "$0, " + memory(quotient + 8));
-                instruction("negq", memory(quotient + 8));
-                output_ << quotient_positive << ":\n";
-            } else {
-                const auto remainder_positive =
-                    private_label(function, "div128.rpos");
-                instruction("cmpq", "$0, " +
-                            memory(vreg_offset(function, left) + 8));
-                instruction("jns", remainder_positive);
-                instruction("negq", "%rax");
-                instruction("adcq", "$0, %rdx");
-                instruction("negq", "%rdx");
-                output_ << remainder_positive << ":\n";
-            }
-        }
-        if (value.opcode != Opcode::Udiv &&
-            value.opcode != Opcode::Sdiv) {
-            store(function, target, "rax", "rdx");
-        }
-    }
-
-    void emit_binary128(const machine::Function& function,
-                        const machine::Instruction& value) {
-        const auto left = value.uses[0];
-        const auto right = value.uses[1];
-        const auto target = value.defs.front();
-        if (!condition_code(value.opcode).empty()) {
-            emit_compare128(function, value, left, right, target);
-            return;
-        }
-        if (value.opcode == Opcode::Shl ||
-            value.opcode == Opcode::ShrS ||
-            value.opcode == Opcode::ShrU) {
-            emit_shift128(function, value, left, right, target);
-            return;
-        }
-        if (value.opcode == Opcode::Sdiv ||
-            value.opcode == Opcode::Udiv ||
-            value.opcode == Opcode::Srem ||
-            value.opcode == Opcode::Urem) {
-            emit_divide128(function, value, left, right, target);
-            return;
-        }
-        diagnostics_.error(value.location, "unselected 128-bit x86 binary operation");
-    }
-
     void emit_binary_immediate(const machine::Function& function,
                                const machine::Instruction& value) {
         if (value.uses.size() != 1 || value.defs.size() != 1 ||
@@ -24749,82 +24386,6 @@ private:
         return true;
     }
 
-    void emit_vector_select(const machine::Function& function,
-                            const machine::Instruction& value) {
-        if (value.uses.size() != 3 || value.defs.size() != 1) {
-            diagnostics_.error(value.location,
-                               "malformed x86 vector select instruction");
-            return;
-        }
-        const auto shape = vector_shape(value);
-        const auto target = value.defs.front();
-        if (shape.lanes * shape.element_bits != target.mode.bits ||
-            (shape.element_bits != 8 && shape.element_bits != 16 &&
-             shape.element_bits != 32 && shape.element_bits != 64)) {
-            diagnostics_.error(value.location,
-                               "vector select shape does not match result");
-            return;
-        }
-        const bool avx = subtarget_.has_feature(Feature::Avx);
-        const bool byte_blend = shape.element_bits < 32;
-        unsigned width = 128;
-        if (target.mode.bits >= 256 && preferred_vector_width(options_) >= 256 &&
-            avx && (!byte_blend || subtarget_.has_feature(Feature::Avx2))) {
-            width = 256;
-        }
-        const auto mask = vector_register(value.uses[0], 0, width);
-        const auto truth = vector_register(value.uses[1], 1, width);
-        const auto falsity = vector_register(value.uses[2], 2, width);
-        const bool sign_mask = value.opcode == Opcode::VselectSign;
-        bool true_when_sign = true;
-        if (sign_mask && value.operands.size() >= 2) {
-            if (const auto* polarity =
-                    std::get_if<machine::ImmediateOperand>(
-                        &value.operands[value.operands.size() - 2U])) {
-                true_when_sign = polarity->value != 0;
-            }
-        }
-        // XMM0-XMM2 are the emitter's reserved vector temporaries.  Falling
-        // back to register 4 here used to alias ordinary allocated values
-        // whenever pressure left the select result without a color.
-        auto destination = avx ? vector_register(target, 2, width)
-                               : std::string("xmm4");
-        for (unsigned chunk = 0;
-             chunk < vector_chunks(target, width); ++chunk) {
-            load_vector(function, value.uses[0], 0, chunk, width);
-            load_vector(function, value.uses[1], 1, chunk, width);
-            load_vector(function, value.uses[2], 2, chunk, width);
-            if (avx && (!byte_blend || subtarget_.has_feature(Feature::Avx2))) {
-                const auto opcode = shape.element_bits == 64 ? "vblendvpd" :
-                                    shape.element_bits == 32 ? "vblendvps"
-                                                             : "vpblendvb";
-                // AT&T writes the VEX blend as mask, src2, src1, dest;
-                // set mask bits therefore select the first operand here.
-                const auto& selected_on_sign =
-                    !sign_mask || true_when_sign ? truth : falsity;
-                const auto& selected_without_sign =
-                    !sign_mask || true_when_sign ? falsity : truth;
-                instruction(opcode,
-                            "%" + mask + ", %" + selected_on_sign + ", %" +
-                                selected_without_sign + ", %" + destination);
-            } else {
-                // SSE has only destructive bitwise forms. XMM3 is modeled as
-                // a clobber by selection, so it cannot contain a live source.
-                const std::string scratch = "xmm3";
-                if (destination != truth) {
-                    instruction("movdqa", "%" + truth + ", %" + destination);
-                }
-                instruction("pand", "%" + mask + ", %" + destination);
-                if (scratch != mask) {
-                    instruction("movdqa", "%" + mask + ", %" + scratch);
-                }
-                instruction("pandn", "%" + falsity + ", %" + scratch);
-                instruction("por", "%" + scratch + ", %" + destination);
-            }
-            store_vector_from(function, target, destination, chunk, width);
-        }
-    }
-
     // A scalar f32 or f64 select through a mask in XMM0: a fused comparison
     // forms it with CMPSS/CMPSD (VCMPSS/VCMPSD with AVX), a boolean with NEG
     // and MOVD. The mask then blends the operands with the form
@@ -25000,7 +24561,7 @@ private:
         const auto right = value.uses[1];
         const auto target = value.defs.front();
         if (left.mode.bits == 128) {
-            emit_binary128(function, value);
+            diagnostics_.error(value.location, "unselected 128-bit x86 binary operation");
             return;
         }
         const auto bits = left.mode.bits;
@@ -27082,6 +26643,26 @@ private:
 
     void emit_target(const machine::Function& function,
                      const machine::Instruction& value) {
+        if (value.opcode == Opcode::FixedSymbolAddress) {
+            const auto& symbol = std::get<machine::SymbolOperand>(value.operands.front());
+            if (!safe_assembly_text(symbol.name)) {
+                diagnostics_.error(value.location,
+                                   "global symbol cannot be represented by the selected assembler");
+                return;
+            }
+            materialize_symbol_address(symbol, canonical_storage_view({value.defs.front().id})->storage_name);
+            return;
+        }
+        if (value.opcode == Opcode::LateLabel || value.opcode == Opcode::LateJump) {
+            const auto id = std::get<machine::ImmediateOperand>(value.operands.front()).value;
+            const auto label = label_prefix(function) + ".split." + std::to_string(id);
+            if (value.opcode == Opcode::LateLabel)
+                output_ << label << ":\n";
+            else
+                instruction(value.condition_predicate == Opcode::None ? "jmp" :
+                    "j" + condition_code(value.condition_predicate), label);
+            return;
+        }
         if (explicit_simd_form(value.opcode)) {
             emit_simd_form(function, value);
             return;
@@ -27410,9 +26991,6 @@ private:
         } else if (value.opcode == Opcode::FpointerLoad ||
                    value.opcode == Opcode::FpointerStore) {
             emit_float_pointer_access(function, value);
-        } else if (value.opcode == Opcode::VpointerLoad ||
-                   value.opcode == Opcode::VpointerStore) {
-            emit_vector_pointer_access(function, value);
         } else if (value.opcode == Opcode::ZextLoad || value.opcode == Opcode::SextLoad) {
             emit_extending_load(function, value);
         } else if (value.opcode == Opcode::IndexedLoad) {
@@ -27423,10 +27001,6 @@ private:
             emit_float_indexed_load(function, value);
         } else if (value.opcode == Opcode::FindexedStore) {
             emit_float_indexed_store(function, value);
-        } else if (value.opcode == Opcode::VindexedLoad) {
-            emit_vector_indexed_load(function, value);
-        } else if (value.opcode == Opcode::VindexedStore) {
-            emit_vector_indexed_store(function, value);
         } else if (value.opcode == Opcode::GlobalLoad ||
                    value.opcode == Opcode::GlobalStore) {
             emit_global_access(function, value);
@@ -27436,9 +27010,6 @@ private:
         } else if (value.opcode == Opcode::FglobalLoad ||
                    value.opcode == Opcode::FglobalStore) {
             emit_float_global_access(function, value);
-        } else if (value.opcode == Opcode::VglobalLoad ||
-                   value.opcode == Opcode::VglobalStore) {
-            emit_vector_global_access(function, value);
         } else if (has_property(value.opcode, OpcodeProperty::Atomic)) {
             emit_atomic(function, value);
         } else if (value.opcode == Opcode::Patch) {
@@ -27468,9 +27039,6 @@ private:
             instruction("nop");
         } else if (value.opcode == Opcode::IntrinsicNoop) {
             return;
-        } else if (value.opcode == Opcode::Vselect ||
-                   value.opcode == Opcode::VselectSign) {
-            emit_vector_select(function, value);
         } else if (value.opcode == Opcode::ScalarSelectTest) {
             emit_scalar_select_test(function, value);
         } else if (value.opcode == Opcode::ScalarCmov || value.opcode == Opcode::ScalarCmovInverted) {
@@ -27526,17 +27094,11 @@ private:
             emit_integer_to_float(function, value);
         } else if (value.opcode == Opcode::Fptosi ||
                    value.opcode == Opcode::Fptoui) {
-            emit_float_to_integer(function, value);
+            diagnostics_.error(value.location, "unselected x86-64 floating-to-integer conversion");
         } else if (value.opcode == Opcode::Vconstant) {
             emit_vector_constant(function, value);
-        } else if (value.opcode == Opcode::Vcast) {
-            emit_vector_cast(function, value);
-        } else if (value.opcode == Opcode::Vneg ||
-                   value.opcode == Opcode::Vnot ||
-                   value.opcode == Opcode::Viszero) {
-            emit_vector_unary(function, value);
         } else if (has_property(value.opcode, OpcodeProperty::Vector)) {
-            emit_vector_binary(function, value);
+            diagnostics_.error(value.location, "unselected x86-64 packed operation");
         } else if (has_property(value.opcode, OpcodeProperty::Floating)) {
             emit_float_binary(function, value);
         } else {

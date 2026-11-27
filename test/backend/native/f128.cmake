@@ -8,7 +8,7 @@ foreach(required CC SOURCE OUTPUT)
 endforeach()
 
 execute_process(
-    COMMAND "${CC}" -S -O2 "${SOURCE}" -o "${OUTPUT}.s"
+    COMMAND "${CC}" -S -O2 --print-machine-after=final "${SOURCE}" -o "${OUTPUT}.s"
     RESULT_VARIABLE status
     OUTPUT_VARIABLE compile_stdout
     ERROR_VARIABLE compile_stderr
@@ -20,7 +20,8 @@ endif()
 file(READ "${OUTPUT}.s" assembly)
 if(assembly MATCHES "__(add|sub|mul|div)tf3" OR
    NOT assembly MATCHES "btcq[\t ]+\\\$63" OR
-   NOT assembly MATCHES "fcmp128")
+   NOT compile_stderr MATCHES "x86\\.split\\.jump" OR
+   NOT compile_stderr MATCHES "x86\\.simd\\.sete")
     message(FATAL_ERROR
         "f128 constants/comparisons were not lowered inline\n${assembly}")
 endif()

@@ -78,7 +78,7 @@ if(NOT avx512f MATCHES "vpaddd[\t ]+%zmm[0-9]+, %zmm[0-9]+, %zmm[0-9]+" OR
    NOT avx512f MATCHES "vcmpps[\t ]+[$]2, %zmm[0-9]+, %zmm[0-9]+, %k1" OR
    NOT avx512f MATCHES "vpbroadcastd[\t ]+%eax, %zmm0 .*%k1" OR
    NOT avx512f MATCHES "vpsllvd[\t ]+%zmm[0-9]+, %zmm[0-9]+, %zmm[0-9]+" OR
-   NOT avx512f MATCHES "vpternlogd[\t ]+[$]0x55, %zmm[0-9]+, %zmm[0-9]+, %zmm[0-9]+" OR
+   NOT avx512f MATCHES "vpternlogd[\t ]+[$](0x55|85), %zmm[0-9]+, %zmm[0-9]+, %zmm[0-9]+" OR
    NOT avx512f MATCHES "vxorps[\t ]+%zmm[0-9]+, %zmm[0-9]+, %zmm[0-9]+" OR
    avx512f MATCHES "vpbroadcastw[\t ]+%xmm0, %zmm")
     message(FATAL_ERROR "AVX-512F selection is incomplete or used BW\n${avx512f}")

@@ -343,3 +343,6 @@ X(SimdFormBegin, "x86.simd.begin")
 #include "target/x86_64/simd_forms.def"
 #undef SIMD_FORM
 X(SimdFormEnd, "x86.simd.end")
+X(LateLabel, "x86.split.label")
+X(LateJump, "x86.split.jump")
+X(FixedSymbolAddress, "x86.symbol.address.fixed")
