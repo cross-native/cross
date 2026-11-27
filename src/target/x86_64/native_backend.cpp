@@ -1007,6 +1007,36 @@ bool phi_instruction(const machine::Instruction& instruction) {
            instruction.opcode == Opcode::Vphi;
 }
 
+std::optional<std::size_t> register_unit(const machine::Function& function,
+                                         machine::Register reg) {
+    if (reg.kind == machine::RegisterKind::Physical) return reg.id;
+    if (const auto color = machine::storage_register(function, reg.id)) return color->value;
+    return std::nullopt;
+}
+
+bool reads_unit(const machine::Function& function, const machine::Instruction& inst,
+                std::size_t unit) {
+    return std::ranges::any_of(inst.uses, [&](auto reg) {
+        return register_unit(function, reg) == unit;
+    });
+}
+
+bool edge_reads_unit(const machine::Function& function, const native::MachineLiveness& live,
+                     machine::BlockId from, const machine::Block& target, std::size_t unit,
+                     const machine::Instruction* replaced_phi = nullptr) {
+    if (live.blocks[live.index(target.id)].in.contains(unit)) return true;
+    for (const auto& phi : target.instructions) {
+        if (!phi_instruction(phi) || &phi == replaced_phi) continue;
+        for (std::size_t i = 0; i + 1 < phi.operands.size(); i += 2) {
+            if (std::get<machine::BlockOperand>(phi.operands[i]).target == from &&
+                register_unit(function,
+                    std::get<machine::RegisterOperand>(phi.operands[i + 1]).value) == unit)
+                return true;
+        }
+    }
+    return false;
+}
+
 bool returns_twice_or_interrupt(const hir::Function& entity) {
     const auto special = [](const cross::FunctionDecl* declaration) {
         return declaration && (declaration->attribute("returns_twice") ||
@@ -1074,14 +1104,41 @@ auto find_contractions(const machine::Function& function, Opcode add, Opcode mul
             for (const auto use : value.uses)
                 if (use.kind == machine::RegisterKind::Virtual) ++reads[use.id];
 
+    std::optional<native::MachineLiveness> liveness;
     for (const auto& block : function.blocks) {
         std::unordered_map<std::uint32_t, const machine::Instruction*> products;
+        std::vector<native::LiveSet> live_after;
+        const auto product_is_dead = [&](const machine::Instruction& product,
+                                         const machine::Instruction& sum) {
+            const auto unit = register_unit(function, product.defs.front());
+            if (!unit) return true;
+            if (std::any_of(&product + 1, &sum, [&](const auto& between) {
+                    return reads_unit(function, between, *unit);
+                }) || std::ranges::any_of(sum.uses, [&](auto operand) {
+                    return operand != product.defs.front() && register_unit(function, operand) == unit;
+                })) return false;
+            if (register_unit(function, sum.defs.front()) == unit) return true;
+            if (live_after.empty()) {
+                const auto storage = [&](auto reg) { return register_unit(function, reg); };
+                if (!liveness)
+                    liveness = native::compute_liveness(
+                        function, flags_storage.value + 1, storage, phi_instruction);
+                live_after.resize(block.instructions.size());
+                native::walk_liveness(block, liveness->blocks[liveness->index(block.id)],
+                    storage, phi_instruction, [&](std::size_t i, const auto&, const auto& after) {
+                        if (block.instructions[i].opcode == add) live_after[i] = after;
+                    });
+            }
+            const auto index = static_cast<std::size_t>(&sum - block.instructions.data());
+            return !live_after[index].contains(*unit);
+        };
         for (const auto& value : block.instructions) {
             if (value.opcode == add && value.uses.size() == 2 && eligible(value)) {
                 for (const auto use : value.uses) {
                     if (use.kind != machine::RegisterKind::Virtual || reads[use.id] != 1) continue;
                     const auto product = products.find(use.id);
-                    if (product != products.end() && operands_intact(locations, *product->second, value)) {
+                    if (product != products.end() && operands_intact(locations, *product->second, value) &&
+                        product_is_dead(*product->second, value)) {
                         matches.emplace(&value, product->second);
                         break;
                     }
@@ -9779,6 +9836,7 @@ private:
             for (const auto& value : block.instructions)
                 for (const auto reg : value.uses)
                     if (reg.kind == machine::RegisterKind::Virtual) ++uses[reg.id];
+        auto live = native::unit_liveness(current_, flags_storage.value + 1, phi_instruction, true);
         bool changed = false;
         for (auto& tested : current_.blocks) {
             if (tested.predecessors.size() < 2 || tested.instructions.empty() ||
@@ -9792,6 +9850,11 @@ private:
                 !test.condition_predicate.empty() || test.uses.size() != 1 ||
                 test.uses.front().kind != machine::RegisterKind::Virtual ||
                 uses[test.uses.front().id] != 1) continue;
+            if (const auto unit = register_unit(current_, test.uses.front());
+                unit && live.blocks[live.index(tested.id)].out.contains(*unit)) continue;
+            const auto condition_phi = std::find_if(tested.instructions.begin(), tested.instructions.end() - 1,
+                [&](const auto& value) { return value.defs.front() == test.uses.front(); });
+            if (condition_phi == tested.instructions.end() - 1) continue;
             const auto predecessors = tested.predecessors;
             for (const auto from : predecessors) {
                 if (tested.predecessors.size() < 2 || from == tested.id) continue;
@@ -9821,6 +9884,8 @@ private:
                     });
                 if (definition == source.instructions.end() - 1 ||
                     definition + 1 != source.instructions.end() - 1) continue;
+                if (const auto unit = register_unit(current_, condition->second);
+                    unit && edge_reads_unit(current_, live, from, tested, *unit, &*condition_phi)) continue;
                 auto branch = test;
                 branch.condition_predicate = definition->opcode;
                 branch.uses = definition->uses;
@@ -9860,6 +9925,7 @@ private:
                     }
                 }
                 changed = true;
+                live = native::unit_liveness(current_, flags_storage.value + 1, phi_instruction, true);
             }
         }
         if (changed) schedule_block_layout();
@@ -18038,12 +18104,7 @@ private:
         }
         // Selection can read a value by its physical register without
         // retaining its SSA name. Check register liveness as well as SSA uses.
-        const auto storage = [&](machine::Register reg) -> std::optional<std::size_t> {
-            if (reg.kind == machine::RegisterKind::Physical) return reg.id;
-            if (const auto assigned = machine::storage_register(function, reg.id))
-                return assigned->value;
-            return std::nullopt;
-        };
+        const auto storage = [&](auto reg) { return register_unit(function, reg); };
         const auto live = native::compute_liveness(
             function, flags_storage.value + 1, storage, phi_instruction);
         for (const auto& block : function.blocks) {
@@ -18202,6 +18263,7 @@ private:
             layout_position.emplace(function.layout[index].value, index);
         }
 
+        std::optional<native::MachineLiveness> live;
         for (const auto& owner : function.blocks) {
             if (owner.instructions.size() < 2) continue;
             const auto& terminator = owner.instructions.back();
@@ -18259,7 +18321,7 @@ private:
                 continue;
             }
 
-            bool found_advance = false;
+            const machine::Instruction* advance_phi = nullptr;
             bool found_other_copy = false;
             const auto& continuation =
                 block(function, truth_operand->target);
@@ -18293,16 +18355,34 @@ private:
                                                 function, source, target)) {
                         break;
                     }
-                    if (!found_advance && phi.opcode == Opcode::Phi &&
+                    if (!advance_phi && phi.opcode == Opcode::Phi &&
                         source == output && target == index) {
-                        found_advance = true;
+                        advance_phi = &phi;
                     } else {
                         found_other_copy = true;
                     }
                     break;
                 }
             }
-            if (!found_advance || found_other_copy) continue;
+            if (!advance_phi || found_other_copy) continue;
+
+            // Speculation replaces the add's destination with the PHI's
+            // destination. The old location must have no other physical
+            // reader, and the compare must preserve the new location.
+            const auto index_unit = *register_unit(function, index);
+            if (reads_unit(function, terminator, index_unit) ||
+                std::ranges::any_of(terminator.clobbers, [&](auto reg) {
+                    return register_unit(function, reg) == index_unit;
+                })) continue;
+            if (const auto unit = register_unit(function, output)) {
+                if (!live)
+                    live = native::unit_liveness(
+                        function, flags_storage.value + 1, phi_instruction, true);
+                if (reads_unit(function, terminator, *unit) ||
+                    edge_reads_unit(function, *live, owner.id, continuation, *unit, advance_phi) ||
+                    edge_reads_unit(function, *live, owner.id,
+                                    block(function, false_operand->target), *unit)) continue;
+            }
 
             speculative_vector_advances_.emplace(
                 &terminator,
