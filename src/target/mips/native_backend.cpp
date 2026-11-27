@@ -22553,7 +22553,15 @@ private:
                     return r.kind == machine::RegisterKind::Physical ? machine::PhysicalRegisterId{r.id}
                                                                      : *machine::storage_register(function, r.id);
                 };
-                if (unit(dst) == unit(src)) continue;
+                const auto* prior = i ? &block.instructions[i - 1] : nullptr;
+                const bool prepared = prior && prior->kind == machine::InstructionKind::Copy &&
+                    prior->defs.size() == 1 && prior->defs.front() == src && prior->uses.size() == 1 &&
+                    prior->operands.empty() && !prior->source_parameter && !prior->frame_effect;
+                const bool matched = unit(dst) == unit(src);
+                // A fully coalesced staging copy writes no architectural
+                // state. Keep its source live through the tied operation
+                // so DWARF can describe the value up to the actual write.
+                if (matched && (!prepared || unit(prior->uses.front()) != unit(src))) continue;
                 const auto work = machine::Register::physical_register(unit(dst), dst.mode);
                 const auto& form = subtarget_.target().instructions.at(
                     std::get<machine::ImmediateOperand>(value.operands.front()).value);
@@ -22562,23 +22570,22 @@ private:
                     if (field.role == InstructionOperandRole::InOut && field.allow_register) break;
                     pos += field.allow_memory ? 2 : 1;
                 }
-                // If RA chose separate homes for a private staging copy
-                // and the result, move straight to the tied destination.
-                // The next instruction is its only reader.
-                if (i) {
-                    auto& prior = block.instructions[i - 1];
-                    if (prior.kind == machine::InstructionKind::Copy && prior.defs.size() == 1 &&
-                        prior.defs.front() == src && prior.uses.size() == 1 && prior.operands.empty() &&
-                        !prior.source_parameter && !prior.frame_effect && used_once(src)) {
-                        prior.defs.front() = work;
-                        value.uses[tie.use] = work;
-                        value.operands[pos + 1] = machine::RegisterOperand{work};
-                        changed = true;
-                        continue;
-                    }
+                if (matched) {
+                    value.uses[tie.use] = prior->uses.front();
+                    value.operands[pos + 1] = machine::RegisterOperand{prior->uses.front()};
+                    changed = true;
+                    continue;
                 }
+                // If RA chose separate homes, move a private staging
+                // copy straight to its only reader's tied destination.
+                const bool retarget = prepared && used_once(src);
                 value.operands[pos + 1] = machine::RegisterOperand{work};
                 value.uses[tie.use] = work;
+                if (retarget) {
+                    block.instructions[i - 1].defs.front() = work;
+                    changed = true;
+                    continue;
+                }
                 machine::Instruction copy;
                 copy.kind = machine::InstructionKind::Copy;
                 copy.location = value.location;
