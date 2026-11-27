@@ -2252,6 +2252,25 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/target/mips/phi_updates.cmake")
     set_tests_properties(cross_mips_phi_updates_codegen PROPERTIES
         LABELS "check.codegen;arch.mips;backend.native;feature.optimization;feature.register_allocation;profile.o32;profile.n64;isa.vr4300;isa.r3000;endian.big;opt.O2")
+    add_test(NAME cross_mips_phi_coalesce_runtime
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/phi_coalesce.x
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-phi-coalesce-runtime
+            -DEXPECTED=P "-DCC_FLAGS=-O2;-fno-eval-calls"
+            -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+    set_tests_properties(cross_mips_phi_coalesce_runtime PROPERTIES
+        LABELS "check.runtime;arch.mips;backend.native;feature.register_allocation;profile.o32;isa.vr4300;isa.r3000;endian.big;endian.little;opt.O2"
+        SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    add_test(NAME cross_mips_phi_coalesce_codegen
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/benchmark/x86_64/kernels/logic.x.in
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-phi-coalesce-logic.x
+            -P "${CMAKE_SOURCE_DIR}/test/target/mips/phi_coalesce.cmake")
+    set_tests_properties(cross_mips_phi_coalesce_codegen PROPERTIES
+        LABELS "check.codegen;arch.mips;backend.native;feature.register_allocation;profile.o32;isa.vr4300;endian.big;opt.O2")
     foreach(level O2 O3 Oz no-schedule)
         set(flags -${level})
         if(level STREQUAL no-schedule)

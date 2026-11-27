@@ -7809,6 +7809,25 @@ private:
                 }
             }
         }
+        // Reserve a shared color when a loop update feeds another loop's
+        // PHI. Keep PHI-to-PHI copies soft: reserving one of those colors can
+        // exchange a copy on a cold edge for one on the loop's backedge.
+        for (std::uint32_t id = 0; id < count; ++id) {
+            if (backedge_affinity[id].empty()) continue;
+            for (const auto other : affinity[id]) {
+                if (other <= id || backedge_affinity[other].empty() ||
+                    backedge_affinity[id].contains(other)) continue;
+                if (phi_values.contains(id) == phi_values.contains(other)) continue;
+                const auto overlaps_partner = [&](auto value, auto partner) {
+                    return std::ranges::any_of(backedge_affinity[value], [&](auto member) {
+                        return interference[member].contains(partner);
+                    });
+                };
+                if (overlaps_partner(id, other) || overlaps_partner(other, id)) continue;
+                backedge_affinity[id].insert(other);
+                backedge_affinity[other].insert(id);
+            }
+        }
         for (std::uint32_t id = 0; id < count; ++id) {
             auto& value = problem.values[id];
             value.neighbors.assign(interference[id].begin(), interference[id].end());
