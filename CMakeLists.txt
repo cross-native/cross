@@ -13355,6 +13355,19 @@ if(BUILD_TESTING)
                     LABELS "check.runtime;arch.x86_64;backend.native;feature.atomics;feature.floating;feature.integer128;abi.${scalar_abi};opt.${scalar_level}")
             endforeach()
         endforeach()
+        foreach(address_abi sysv_abi ms_abi)
+            foreach(address_model small large)
+                set(address_test cross_x86_64_residual_addresses_${address_abi}_${address_model})
+                add_test(NAME ${address_test}
+                    COMMAND "${Python3_EXECUTABLE}"
+                        "${CMAKE_SOURCE_DIR}/test/backend/machine/residual_addresses.py"
+                        --cc $<TARGET_FILE:cross_cc> --cxx "${CMAKE_CXX_COMPILER}"
+                        --abi "${address_abi}" --model "${address_model}"
+                        --output "${CMAKE_CURRENT_BINARY_DIR}/${address_test}")
+                set_tests_properties(${address_test} PROPERTIES
+                    LABELS "check.runtime;arch.x86_64;backend.native;feature.pic;feature.tls;abi.${address_abi};opt.O2")
+            endforeach()
+        endforeach()
         foreach(frame_abi sysv_abi ms_abi)
             add_test(NAME cross_x86_64_frame_program_${frame_abi}
                 COMMAND "${Python3_EXECUTABLE}"

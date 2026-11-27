@@ -1352,6 +1352,20 @@ void append_location_move(std::vector<machine::Instruction>& code,
 
 unsigned masked_test_bits(unsigned source_bits, const machine::ImmediateOperand& mask);
 
+bool safe_assembly_text(std::string_view text);
+
+enum class SymbolAddress {
+    Rip, Absolute, GotRip, MachOGot, ElfGot, ElfGotOffset, ElfPltOffset,
+    ElfInitialExec, ElfLocalExec, CoffTls, CoffFarTls,
+};
+
+enum class AddressRelocation {
+    Rip, Absolute, GotPcRelative, Got, GotOffset, PltOffset, ThreadOffset,
+    GotThreadOffset, SectionRelative, GotBaseRip, GotBaseDelta, TlsIndexRip, TlsIndexAbsolute,
+};
+
+enum class ThreadSegment { Fs, Gs };
+
 class SimdSelection {
     using Reg = machine::Register;
     using Mode = machine::IntegerMode;
@@ -1434,6 +1448,51 @@ public:
         return true;
     }
 
+    bool storage_access(SymbolAddress kind, const machine::SymbolOperand* symbol,
+                        bool large_pic, unsigned& next_anchor, Diagnostics& diagnostics) {
+        const auto start = code_.size();
+        const auto op = value_.opcode;
+        if (op == Op::AbiAddress || op == Op::AbiLoad || op == Op::AbiStore || op == Op::AbiImmediate ||
+            op == Op::AbiMemoryCopy || op == Op::AbiX87Push || op == Op::AbiX87Pop) {
+            abi_access(diagnostics);
+        } else if (op == Op::IncomingLoad || op == Op::OutgoingStore) {
+            scalar_stack_transfer(op == Op::IncomingLoad, op == Op::IncomingLoad
+                ? machine::AbiStackArea::Incoming : machine::AbiStackArea::Outgoing);
+        } else if (op == Op::IndexedAddress || op == Op::ScaleIndex ||
+            op == Op::StackAddress || op == Op::LabelAddress) {
+            local_address();
+        } else if (op == Op::AggregateLoad || op == Op::AggregateStore ||
+                   op == Op::AggregatePointerLoad || op == Op::AggregatePointerStore) {
+            aggregate_access();
+        } else if (op == Op::GlobalAddress || op == Op::FixedSymbolAddress) {
+            const auto target = value_.defs.front();
+            const auto work = color(target).value_or(gpr("rax", 64));
+            symbol_address(*symbol, kind, work, large_pic, next_anchor);
+            if (target.kind == machine::RegisterKind::Virtual) store_integer(target, work);
+        } else if (op == Op::PrepareCall) {
+            const auto target = gpr("r11", 64);
+            symbol_address(*symbol, kind, target, large_pic, next_anchor);
+            const auto cell = std::ranges::find(function_.stack_slots, "$large.call.target",
+                                                &machine::StackSlot::name)->id;
+            form(Op::SimdMovq, {r(target)}, machine::StackSlotOperand{cell, 0, machine::i64});
+        } else if (op == Op::GlobalLoad || op == Op::GlobalStore ||
+                   op == Op::FglobalLoad || op == Op::FglobalStore ||
+                   op == Op::AggregateGlobalLoad || op == Op::AggregateGlobalStore ||
+                   (symbol && (op == Op::SextLoad || op == Op::ZextLoad))) {
+            Operand address = *symbol;
+            if (kind != SymbolAddress::Rip) {
+                const auto temp = gpr("r11", 64);
+                symbol_address(*symbol, kind, temp, large_pic, next_anchor);
+                address = machine::FrameAddressOperand{temp, 0};
+            }
+            global_access(address);
+        } else {
+            return false;
+        }
+        bind_result(start);
+        return true;
+    }
+
     bool integer_arithmetic() {
         if (value_.kind != machine::InstructionKind::Target || value_.defs.size() != 1 ||
             value_.defs.front().mode.bits > 64 || value_.uses.empty()) return false;
@@ -1476,6 +1535,76 @@ public:
             return false; // Variable shifts already have selected CL or BMI2 forms.
         }
         bind_result(start);
+        return true;
+    }
+
+    void patch_cell(bool first, Diagnostics& diagnostics) {
+        const auto target = value_.defs.front();
+        if (target.mode.bits > 64 || !value_.patch) {
+            diagnostics.error(value_.location,
+                "x86-64 patch materializer requires a scalar field no wider than 64 bits");
+            return;
+        }
+        const auto bits = target.mode.bits;
+        const auto work = gpr("rax", bits);
+        const auto identity = imm(value_.patch->identity);
+        if (first) {
+            const auto& operand = value_.operands.front();
+            if (const auto* symbol = std::get_if<machine::SymbolOperand>(&operand);
+                symbol && (bits != 64 || !safe_assembly_text(symbol->name))) {
+                diagnostics.error(value_.location,
+                    "x86-64 patch relocation requires a safe 64-bit symbol field");
+                return;
+            }
+            auto& field = form(Op::PatchField, {operand}, r(work));
+            field.may_load = false;
+            field.patch = value_.patch;
+            field.has_side_effects = true;
+            step(Op::PatchFieldEnd).operands = {identity};
+        } else {
+            form(Op::PatchFieldRead, {identity}, r(work)).may_load = true;
+        }
+        store_integer(target, work);
+        code_.back().defs.push_back(target);
+    }
+
+    bool wide_phi_copy(Diagnostics& diagnostics) {
+        const auto op = value_.opcode;
+        if (op != Op::PhiWideMove && op != Op::PhiWideSave && op != Op::PhiWideRestore)
+            return false;
+        const auto source = std::get<machine::RegisterOperand>(value_.operands[0]).value;
+        const auto target = std::get<machine::RegisterOperand>(value_.operands[1]).value;
+        const auto bits = target.mode.bits;
+        auto from = slot(source, 8);
+        auto to = slot(target, 8);
+        if (op != Op::PhiWideMove) {
+            const auto temporary = std::ranges::find(function_.stack_slots, "$edge.parallel", &machine::StackSlot::name);
+            if (temporary == function_.stack_slots.end()) {
+                diagnostics.error(value_.location, "wide machine phi cycle has no parallel copy temporary");
+                return true;
+            }
+            const machine::StackSlotOperand scratch{temporary->id, 0, machine::i8};
+            if (op == Op::PhiWideSave) {
+                from = to;
+                to = scratch;
+            } else {
+                from = scratch;
+            }
+        }
+        if (bits == 128 && function_.virtual_register_classes[target.id] == machine::VirtualRegisterClass::Floating) {
+            const auto temp = xmm(0);
+            form(Op::ScalarMovdqu, {offset_address(from, 0, 128)}, r(temp));
+            form(Op::ScalarMovdqu, {r(temp)}, offset_address(to, 0, 128));
+        } else if (bits == 128) {
+            const auto rax = gpr("rax", 64);
+            const auto rdx = gpr("rdx", 64);
+            form(Op::SimdMovq, {offset_address(from, 0, 64)}, r(rax));
+            form(Op::SimdMovq, {offset_address(from, 8, 64)}, r(rdx));
+            form(Op::SimdMovq, {r(rax)}, offset_address(to, 0, 64));
+            form(Op::SimdMovq, {r(rdx)}, offset_address(to, 8, 64));
+        } else {
+            copy_storage(from, to, representation_bytes(target.mode));
+        }
         return true;
     }
 
@@ -1590,14 +1719,492 @@ public:
     }
 
 private:
-    void bind_result(std::size_t start) {
-        if (value_.defs.empty() || value_.defs.front().kind != machine::RegisterKind::Virtual)
-            return;
-        if (code_.size() == start) {
-            auto& marker = step(Op::IntrinsicNoop);
-            if (const auto assigned = color(value_.defs.front())) marker.uses = {*assigned};
+    Operand boundary_address(std::size_t i, Reg scratch, std::optional<Reg> avoid = {}) {
+        const auto& base = value_.operands[i];
+        const auto offset = std::get<machine::ImmediateOperand>(value_.operands[i + 1]).value;
+        const bool home = std::get<machine::ImmediateOperand>(value_.operands[i + 2]).value != 0;
+        if (const auto* pointer = std::get_if<machine::RegisterOperand>(&base)) {
+            if (home) return slot(pointer->value, 8, static_cast<unsigned>(offset));
+            if (avoid == scratch) scratch = gpr("r10", 64);
+            const auto reg = color(pointer->value);
+            if (!reg || avoid == reg) {
+                load_integer(pointer->value, scratch);
+            } else {
+                scratch = *reg;
+            }
+            return machine::FrameAddressOperand{scratch, static_cast<std::int32_t>(offset)};
         }
-        code_.back().defs.push_back(value_.defs.front());
+        return offset_address(base, static_cast<unsigned>(offset), 8);
+    }
+
+    void byte_slice(Op op, const RegisterView& view, std::initializer_list<Operand> from,
+                    Operand to) {
+        auto& inst = form(op, from, std::move(to));
+        inst.operands.push_back(imm(machine_register_view_id(&view)->value));
+    }
+
+    void extend_abi_register(const RegisterView& view, unsigned bits, AbiExtensionKind extension) {
+        if (extension == AbiExtensionKind::None || bits == 0 || bits >= 64 ||
+            view.register_class != RegisterClass::integer) return;
+        const bool sign = extension == AbiExtensionKind::Sign;
+        const auto word = gpr(view.storage_name, 64);
+        const auto dword = SimdSelection::view(word, 32);
+        if (view.bit_offset && bits == 8) {
+            byte_slice(sign ? Op::ScalarMovsblHigh : Op::ScalarMovzblHigh,
+                       view, {r(SimdSelection::view(word, 8))}, r(dword));
+            if (sign) form(Op::SimdMovslq, {r(dword)}, r(word));
+        } else if (bits == 8 || bits == 16 || bits == 32) {
+            const auto extend = bits == 8 ? (sign ? Op::SimdMovsbq : Op::FrameMovzbl) :
+                                bits == 16 ? (sign ? Op::SimdMovswq : Op::SimdMovzwl) :
+                                             (sign ? Op::SimdMovslq : Op::SimdMovl);
+            form(extend, {r(SimdSelection::view(word, bits))}, r(sign ? word : dword));
+        } else {
+            wide_form(Op::SimdShlq, {imm(64 - bits)}, r(word), true);
+            wide_form(sign ? Op::SimdSarq : Op::SimdShrq, {imm(64 - bits)}, r(word), true);
+        }
+    }
+
+    void abi_piece(Operand address, const RegisterView& endpoint, unsigned bits, bool read,
+                   std::optional<Reg> scratch = {}) {
+        const auto bytes = (bits + 7U) / 8U;
+        const auto storage = Reg::physical_register({endpoint.storage_id}, mode(bits));
+        const auto transfer = [&](Op opcode, Reg reg) {
+            if (read) form(opcode, {address}, r(reg));
+            else form(opcode, {r(reg)}, address);
+        };
+        if (endpoint.register_class == RegisterClass::x87) {
+            if (read) form(Op::SimdFldt, {address}).defs = {st(0)};
+            else {
+                auto& pop = form(Op::SimdFstpt, {}, address);
+                pop.uses.push_back(st(0));
+                pop.clobbers = {st(0)};
+            }
+            return;
+        }
+        if (endpoint.register_class == RegisterClass::mask) {
+            transfer(by_lane(bits, Op::ScalarKmovb, Op::ScalarKmovw, Op::ScalarKmovd, Op::ScalarKmovq), storage);
+            return;
+        }
+        if (endpoint.register_class == RegisterClass::simd) {
+            const bool high = endpoint.storage_id >= 32;
+            const auto op = bytes >= 64 ? Op::ScalarVmovdqu64 : bytes >= 32 ?
+                (high ? Op::ScalarVmovdqu64 : Op::ScalarVmovdqu) : bytes >= 16 ?
+                (high ? Op::ScalarVmovdqu64 : Op::ScalarMovdqu) : bytes >= 8 ?
+                (high ? Op::ScalarVmovsd : Op::SimdMovq) : (high ? Op::ScalarVmovss : Op::SimdMovd);
+            const auto width = bytes >= 64 ? 512 : bytes >= 32 ? 256 : bytes >= 16 ? 128 : bytes >= 8 ? 64 : 32;
+            transfer(op, SimdSelection::view(storage, static_cast<unsigned>(width)));
+            return;
+        }
+        if (endpoint.bit_offset && bytes == 1) {
+            const auto byte = r(SimdSelection::view(storage, 8));
+            if (read) byte_slice(Op::ScalarMovbHigh, endpoint, {address}, byte);
+            else byte_slice(Op::ScalarMovbHigh, endpoint, {byte}, address);
+            return;
+        }
+        if (std::has_single_bit(bytes)) {
+            const auto move = read && bytes < 4 ? (bytes == 2 ? Op::SimdMovzwl : Op::FrameMovzbl)
+                                                 : integer_move(bytes * 8U);
+            transfer(move, SimdSelection::view(storage, read && bytes < 4 ? 32U : bytes * 8U));
+            return;
+        }
+        const auto word = SimdSelection::view(storage, 64);
+        if (!read) {
+            for (unsigned offset = 0; offset < bytes;) {
+                const auto width = std::bit_floor(bytes - offset) * 8U;
+                form(integer_move(width), {r(SimdSelection::view(word, width))},
+                     offset_address(address, offset, width));
+                offset += width / 8;
+                if (offset != bytes) wide_form(Op::SimdShrq, {imm(width)}, r(word), true);
+            }
+            return;
+        }
+        const auto load_chunk = [&](unsigned offset, unsigned size, Reg reg) {
+            form(size == 4 ? Op::SimdMovl : size == 2 ? Op::SimdMovzwl : Op::FrameMovzbl,
+                 {offset_address(address, offset, size * 8)}, r(SimdSelection::view(reg, 32)));
+        };
+        const auto first = 1U << std::countr_zero(bytes);
+        auto remaining = bytes - first;
+        load_chunk(remaining, first, word);
+        while (remaining != 0) {
+            const auto chunk = 1U << std::countr_zero(remaining);
+            if (!scratch && chunk == 4) {
+                for (; remaining != 0; --remaining) {
+                    wide_form(Op::SimdShlq, {imm(8)}, r(word), true);
+                    form(Op::SimdMovb, {offset_address(address, remaining - 1, 8)},
+                         r(SimdSelection::view(word, 8)));
+                }
+                break;
+            }
+            remaining -= chunk;
+            const auto width = bytes <= 4 ? 32U : 64U;
+            wide_form(alu_form(Op::Shl, width), {imm(chunk * 8U)}, r(SimdSelection::view(word, width)), true);
+            if (scratch) {
+                load_chunk(remaining, chunk, *scratch);
+                wide_form(alu_form(Op::Or, width), {r(SimdSelection::view(*scratch, width))},
+                          r(SimdSelection::view(word, width)), true);
+            } else {
+                wide_form(alu_form(Op::Or, chunk * 8U), {offset_address(address, remaining, chunk * 8U)},
+                          r(SimdSelection::view(word, chunk * 8U)), true);
+            }
+        }
+    }
+
+    void scalar_stack_transfer(bool load, machine::AbiStackArea area) {
+        const auto value = load ? value_.defs.front() : value_.uses.front();
+        const auto bits = value.mode.bits;
+        const bool floating = value.kind == machine::RegisterKind::Virtual
+            ? function_.virtual_register_classes[value.id] == machine::VirtualRegisterClass::Floating
+            : canonical_storage_view({value.id})->register_class == RegisterClass::simd;
+        const auto offset = std::get<machine::ImmediateOperand>(value_.operands[load ? 0 : 1]).value;
+        const machine::AbiStackOperand address{area, static_cast<std::uint32_t>(offset)};
+        const auto work = color(value).value_or(floating ? xmm(0, bits) : gpr("rax", bits));
+        const auto transfer = floating ? (bits == 32 ? Op::SimdMovss : Op::SimdMovsd) : integer_move(bits);
+        if (load) {
+            const auto opcode = floating || bits >= 32 ? transfer : bits == 16 ? Op::SimdMovzwl : Op::FrameMovzbl;
+            form(opcode, {address}, r(floating ? work : view(work, std::max<unsigned>(32, bits))));
+            if (floating) store_float(value, work);
+            else store_integer(value, work);
+        } else {
+            if (floating) load_float(value, work);
+            else load_integer(value, work);
+            form(transfer, {r(work)}, address).has_side_effects = true;
+        }
+    }
+
+    void abi_access(Diagnostics& diagnostics) {
+        const auto op = value_.opcode;
+        const auto r11 = gpr("r11", 64);
+        if (op == Op::AbiMemoryCopy) {
+            const auto source = boundary_address(0, r11);
+            const auto target = boundary_address(3, gpr("r10", 64));
+            if (value_.operands.size() > 7) {
+                form(Op::SimdFldt, {source}).defs = {st(0)};
+                auto& pop = form(Op::SimdFstpt, {}, target);
+                pop.uses.push_back(st(0));
+                pop.clobbers = {st(0)};
+            } else {
+                copy_storage(source, target, static_cast<unsigned>(
+                    std::get<machine::ImmediateOperand>(value_.operands[6]).value));
+            }
+            return;
+        }
+        if (op == Op::AbiAddress) {
+            const auto target = value_.defs.front();
+            const auto dest = color(target).value_or(gpr("rax", target.mode.bits));
+            form(target.mode.bits == 64 ? Op::FrameLea : Op::ScalarLeal,
+                 {boundary_address(0, r11)}, r(dest)).may_load = false;
+            if (target.kind == machine::RegisterKind::Virtual) store_integer(target, dest);
+            return;
+        }
+        const auto field = [&](unsigned index) {
+            return std::get<machine::ImmediateOperand>(value_.operands[index]).value;
+        };
+        if (op == Op::AbiImmediate) {
+            const auto dest = value_.defs.front();
+            const auto* view = machine_register_view({static_cast<std::uint16_t>(field(1))});
+            if (view->bit_offset) byte_slice(Op::ScalarMovbHigh, *view, {imm(field(0))}, r(dest));
+            else form(integer_move(dest.mode.bits), {imm(field(0))}, r(dest));
+            code_.back().has_side_effects = true;
+            return;
+        }
+
+        const auto bits = static_cast<unsigned>(field(3));
+        if (op == Op::AbiX87Push || op == Op::AbiX87Pop) {
+            const bool push = op == Op::AbiX87Push;
+            const auto address = boundary_address(0, r11);
+            auto& inst = push ? form(bits == 32 ? Op::SimdFlds : bits == 64 ? Op::SimdFldl : Op::SimdFldt, {address})
+                              : form(bits == 32 ? Op::SimdFstps : bits == 64 ? Op::SimdFstpl : Op::SimdFstpt, {}, address);
+            for (const auto reg : value_.uses)
+                if (reg.kind == machine::RegisterKind::Physical && reg.mode.bits == 80) inst.uses.push_back(reg);
+            inst.defs = value_.defs;
+            inst.clobbers = value_.clobbers;
+            inst.has_side_effects = true;
+            return;
+        }
+        const bool load = op == Op::AbiLoad;
+        const auto value = load ? value_.defs.front() : value_.uses.back();
+        const auto work = load ? color(value).value_or(gpr("rax", value.mode.bits))
+                               : value.kind == machine::RegisterKind::Physical ? value : gpr("rax", value.mode.bits);
+        const auto* view = value.kind == machine::RegisterKind::Physical && value_.operands.size() >= 5
+            ? machine_register_view({static_cast<std::uint16_t>(field(4))})
+            : canonical_storage_view({work.id});
+        if (!view) {
+            diagnostics.error(value_.location, "x86-64 ABI access has no register view");
+            return;
+        }
+        const bool odd = load && bits < 80 && !std::has_single_bit((bits + 7U) / 8U);
+        const auto address = boundary_address(0, r11, odd ? std::optional(SimdSelection::view(work, 64)) : std::nullopt);
+        if (!load && value.kind == machine::RegisterKind::Virtual) load_integer(value, work);
+        const auto temp = load && value_.operands.size() == 6
+            ? std::optional(Reg::physical_register({static_cast<std::uint32_t>(field(5))}, machine::i64))
+            : std::nullopt;
+        abi_piece(address, *view, bits, load, temp);
+        if (load && value_.operands.size() == 8) {
+            extend_abi_register(*view, bits, static_cast<AbiExtensionKind>(field(7)));
+            extend_abi_register(*view, static_cast<unsigned>(field(5)), static_cast<AbiExtensionKind>(field(6)));
+        }
+        if (load && value.kind == machine::RegisterKind::Virtual) store_integer(value, work);
+    }
+
+    Operand offset_address(Operand address, unsigned bytes, unsigned bits) const {
+        if (auto* stack = std::get_if<machine::StackSlotOperand>(&address)) {
+            stack->offset += static_cast<std::int32_t>(bytes);
+            stack->mode = mode(bits);
+        } else if (auto* abi = std::get_if<machine::AbiStackOperand>(&address)) {
+            abi->offset += bytes;
+        } else if (auto* symbol = std::get_if<machine::SymbolOperand>(&address)) {
+            symbol->addend += bytes;
+        } else {
+            std::get<machine::FrameAddressOperand>(address).offset += static_cast<std::int32_t>(bytes);
+        }
+        return address;
+    }
+
+    void copy_storage(Operand from, Operand to, unsigned bytes) {
+        for (unsigned offset = 0; offset < bytes;) {
+            const auto chunk = std::min(16U, std::bit_floor(bytes - offset));
+            const auto bits = chunk * 8U;
+            const auto temp = chunk == 16 ? xmm(0) : gpr("rax", bits);
+            const auto move = chunk == 16 ? Op::ScalarMovdqu : integer_move(bits);
+            form(move, {offset_address(from, offset, bits)}, r(temp));
+            form(move, {r(temp)}, offset_address(to, offset, bits));
+            offset += chunk;
+        }
+    }
+
+    void aggregate_access() {
+        const auto op = value_.opcode;
+        if (op == Op::AggregatePointerLoad || op == Op::AggregatePointerStore) {
+            const auto pointer = std::get<machine::RegisterOperand>(value_.operands.front()).value;
+            const auto base = gpr("r10", 64);
+            load_integer(pointer, base);
+            const machine::FrameAddressOperand address{base, 0};
+            if (op == Op::AggregatePointerLoad) {
+                const auto dest = value_.defs.front();
+                copy_storage(address, slot(dest, 8), representation_bytes(dest.mode));
+            } else {
+                const auto source = value_.uses[1];
+                copy_storage(slot(source, 8), address, representation_bytes(source.mode));
+            }
+        } else if (op == Op::AggregateLoad) {
+            const auto dest = value_.defs.front();
+            const auto& operand = value_.operands.front();
+            const auto* source = std::get_if<machine::RegisterOperand>(&operand);
+            copy_storage(source ? Operand(slot(source->value, 8)) : operand,
+                         slot(dest, 8), representation_bytes(dest.mode));
+        } else {
+            const auto source = value_.uses.front();
+            copy_storage(slot(source, 8), value_.operands.front(), representation_bytes(source.mode));
+        }
+    }
+
+    void local_address() {
+        const auto op = value_.opcode;
+        if (op == Op::ScaleIndex) {
+            const auto scale = std::get<machine::ImmediateOperand>(value_.operands.front()).value;
+            const auto rcx = gpr("rcx", 64);
+            if (std::has_single_bit(scale))
+                wide_form(Op::SimdShlq, {imm(static_cast<unsigned>(std::countr_zero(scale)))}, r(rcx), true);
+            else
+                wide_form(Op::SimdImulq, {imm(scale), r(rcx)}, r(rcx));
+            return;
+        }
+        const auto target = value_.defs.front();
+        const auto dest = color(target).value_or(gpr("rax", 64));
+        if (op == Op::StackAddress) {
+            form(Op::FrameLea, {value_.operands.front()}, r(dest)).may_load = false;
+        } else if (op == Op::LabelAddress) {
+            form(Op::ScalarLeaqLabel, {value_.operands.front()}, r(dest));
+        } else {
+            const auto base_value = value_.uses[0];
+            const auto index_value = value_.uses[1];
+            const auto base = color(base_value).value_or(gpr("rax", 64));
+            auto index = color(index_value).value_or(gpr("rcx", 64));
+            load_integer(base_value, base);
+            load_integer(index_value, index);
+            auto scale = std::get<machine::ImmediateOperand>(value_.operands.back()).value;
+            if (scale != 1 && scale != 2 && scale != 4 && scale != 8) {
+                const auto rcx = gpr("rcx", 64);
+                if (std::has_single_bit(scale)) {
+                    move(Op::SimdMovq, index, rcx);
+                    wide_form(Op::SimdShlq, {imm(static_cast<unsigned>(std::countr_zero(scale)))}, r(rcx), true);
+                } else if (scale <= std::numeric_limits<std::int32_t>::max()) {
+                    wide_form(Op::SimdImulq, {imm(scale), r(index)}, r(rcx));
+                } else {
+                    const auto rdx = gpr("rdx", 64);
+                    form(Op::SimdMovabsq, {imm(scale)}, r(rdx));
+                    move(Op::SimdMovq, index, rcx);
+                    wide_form(Op::SimdImulq, {r(rdx)}, r(rcx), true);
+                }
+                index = rcx;
+                scale = 1;
+            }
+            form(Op::ScalarIndexedPointer, {r(base), r(index), imm(scale), imm(0)}, r(dest));
+        }
+        store_integer(target, dest);
+    }
+
+    void relocation(Op op, machine::SymbolOperand symbol, AddressRelocation kind,
+                    Reg dest, std::optional<Reg> base = {}, unsigned anchor = 0) {
+        auto& inst = step(op);
+        inst.operands = {imm(static_cast<unsigned>(kind))};
+        if (!symbol.name.empty()) inst.operands.push_back(std::move(symbol));
+        if (base) {
+            inst.uses.push_back(*base);
+            inst.operands.push_back(r(*base));
+        }
+        if (kind == AddressRelocation::GotBaseDelta)
+            inst.operands.push_back(imm(anchor));
+        inst.defs = {dest};
+        inst.operands.push_back(r(dest));
+        inst.may_load = op == Op::RelocMovl || op == Op::RelocMovq;
+    }
+
+    void segment_access(Op op, ThreadSegment segment, unsigned offset, Reg dest) {
+        auto& inst = form(op, {imm(static_cast<unsigned>(segment)), imm(offset)}, r(dest),
+                          op == Op::SegmentAddq);
+        inst.may_load = true;
+        if (op == Op::SegmentAddq) inst.defs.push_back(flags());
+    }
+
+    void symbol_address(machine::SymbolOperand symbol, SymbolAddress kind, Reg dest,
+                        bool large_pic, unsigned& next_anchor) {
+        const auto offset = symbol.addend;
+        const auto temp = gpr(dest.id == gpr("r11", 64).id ? "r10" : "r11", 64);
+        using R = AddressRelocation;
+        if (kind == SymbolAddress::Rip || kind == SymbolAddress::Absolute) {
+            relocation(kind == SymbolAddress::Rip ? Op::RelocLeaq : Op::RelocMovabsq,
+                       std::move(symbol), kind == SymbolAddress::Rip ? R::Rip : R::Absolute, dest);
+            return;
+        }
+        symbol.addend = 0;
+        if (kind == SymbolAddress::CoffTls || kind == SymbolAddress::CoffFarTls) {
+            if (kind == SymbolAddress::CoffFarTls) {
+                relocation(Op::RelocMovabsq, {}, R::TlsIndexAbsolute, temp);
+                form(Op::SimdMovl, {machine::FrameAddressOperand{temp, 0}}, r(view(temp, 32)));
+            } else {
+                relocation(Op::RelocMovl, {}, R::TlsIndexRip, view(temp, 32));
+            }
+            segment_access(Op::SegmentMovq, ThreadSegment::Gs, 88, dest);
+            indexed_symbol_load(dest, temp, 8);
+            relocation(Op::RelocLeaq, symbol, R::SectionRelative, dest, dest);
+        } else if (kind == SymbolAddress::ElfLocalExec) {
+            segment_access(Op::SegmentMovq, ThreadSegment::Fs, 0, dest);
+            relocation(Op::RelocLeaq, symbol, R::ThreadOffset, dest, dest);
+        } else if (kind == SymbolAddress::ElfInitialExec) {
+            relocation(Op::RelocMovq, symbol, R::GotThreadOffset, dest);
+            segment_access(Op::SegmentAddq, ThreadSegment::Fs, 0, dest);
+        } else if (kind == SymbolAddress::GotRip) {
+            relocation(Op::RelocMovq, symbol, R::GotPcRelative, dest);
+        } else if (kind == SymbolAddress::MachOGot) {
+            relocation(Op::RelocMovabsq, symbol, R::Got, dest);
+            form(Op::SimdMovq, {machine::FrameAddressOperand{dest, 0}}, r(dest));
+        } else {
+            if (large_pic) {
+                const auto anchor = next_anchor++;
+                auto& label = step(Op::RelocLabel);
+                label.operands = {imm(anchor)};
+                label.has_side_effects = true;
+                form(Op::RelocAnchorLea, {imm(anchor)}, r(dest));
+                relocation(Op::RelocMovabsq, {}, R::GotBaseDelta, temp, {}, anchor);
+                wide_form(Op::SimdAddq, {r(temp)}, r(dest), true);
+            } else {
+                relocation(Op::RelocLeaq, {}, R::GotBaseRip, dest);
+            }
+            relocation(Op::RelocMovabsq, symbol, kind == SymbolAddress::ElfGot ? R::Got
+                       : kind == SymbolAddress::ElfPltOffset ? R::PltOffset : R::GotOffset, temp);
+            if (kind == SymbolAddress::ElfGot) indexed_symbol_load(dest, temp, 1);
+            else wide_form(Op::SimdAddq, {r(temp)}, r(dest), true);
+        }
+        if (offset != 0)
+            wide_form(Op::SimdAddq, {imm(static_cast<std::uint64_t>(offset), true)}, r(dest), true);
+    }
+
+    void indexed_symbol_load(Reg dest, Reg index, unsigned scale) {
+        auto& load = step(Op::ScalarFoldedLoad);
+        load.operands = {r(dest), r(dest), r(index), imm(scale), imm(0)};
+        load.uses = {dest, index};
+        load.defs = {dest};
+        load.may_load = true;
+    }
+
+    void global_access(const Operand& address) {
+        const auto op = value_.opcode;
+        const auto rax = gpr("rax", 64);
+        const auto rdx = gpr("rdx", 64);
+        if (op == Op::SextLoad || op == Op::ZextLoad) {
+            const auto target = value_.defs.front();
+            const auto bits = std::get<machine::ImmediateOperand>(value_.operands.back()).value;
+            const auto dest = color(target).value_or(view(rax, target.mode.bits));
+            const bool sign = op == Op::SextLoad;
+            const bool qword = sign && target.mode.bits == 64;
+            const auto load = bits == 32 ? (sign ? Op::SimdMovslq : Op::SimdMovl)
+                : bits == 8 ? (sign ? (qword ? Op::SimdMovsbq : Op::ScalarMovsbl) : Op::FrameMovzbl)
+                            : (sign ? (qword ? Op::SimdMovswq : Op::ScalarMovswl) : Op::SimdMovzwl);
+            form(load, {address}, r(view(dest, qword ? 64 : 32))).may_trap = value_.may_trap;
+            store_integer(target, dest);
+            return;
+        }
+        const bool read = op == Op::GlobalLoad || op == Op::FglobalLoad || op == Op::AggregateGlobalLoad;
+        const auto value = read ? value_.defs.front() : value_.uses.front();
+        const auto bits = value.mode.bits;
+        if (op == Op::AggregateGlobalLoad || op == Op::AggregateGlobalStore) {
+            const Operand home = slot(value, 8);
+            copy_storage(read ? address : home, read ? home : address, representation_bytes(value.mode));
+        } else if (op == Op::FglobalLoad || op == Op::FglobalStore) {
+            if (bits == 80) {
+                auto& push = form(Op::SimdFldt, {read ? address : Operand(slot(value, 80))});
+                push.defs = {st(0)};
+                auto& pop = form(Op::SimdFstpt, {}, read ? Operand(slot(value, 80)) : address);
+                pop.uses.push_back(st(0));
+                pop.clobbers = {st(0)};
+                return;
+            }
+            const auto temp = color(value).value_or(xmm(0, bits));
+            const auto load = bits == 128 ? Op::ScalarMovdqu : bits == 32 ? Op::SimdMovss : Op::SimdMovsd;
+            if (read) {
+                form(load, {address}, r(temp));
+                if (bits == 128) form(load, {r(temp)}, slot(value, bits));
+                else store_float(value, temp);
+            } else {
+                if (bits == 128) form(load, {slot(value, bits)}, r(temp));
+                else if (!color(value)) load_float(value, temp);
+                form(load, {r(temp)}, address);
+            }
+        } else if (bits == 128) {
+            const auto high = offset_address(address, 8, 64);
+            if (read) {
+                form(Op::SimdMovq, {address}, r(rax));
+                form(Op::SimdMovq, {high}, r(rdx));
+                store_halves(value, rax, rdx);
+            } else {
+                load_halves(value, rax, rdx);
+                form(Op::SimdMovq, {r(rax)}, address);
+                form(Op::SimdMovq, {r(rdx)}, high);
+            }
+        } else {
+            const auto temp = color(value).value_or(view(rax, bits));
+            if (read) {
+                const auto load = bits <= 8 ? Op::FrameMovzbl : bits <= 16 ? Op::SimdMovzwl : integer_move(bits);
+                form(load, {address}, r(view(temp, bits <= 32 ? 32 : 64)));
+                store_integer(value, temp);
+            } else {
+                load_integer(value, temp);
+                form(integer_move(bits), {r(temp)}, address);
+            }
+        }
+    }
+
+    void bind_result(std::size_t start) {
+        for (const auto def : value_.defs) {
+            if (def.kind != machine::RegisterKind::Virtual) continue;
+            if (code_.size() == start) {
+                auto& marker = step(Op::IntrinsicNoop);
+                if (const auto assigned = color(def)) marker.uses = {*assigned};
+            }
+            auto& defs = code_.back().defs;
+            if (std::ranges::find(defs, def) == defs.end()) defs.push_back(def);
+        }
     }
 
     static Op alu_form(Op opcode, unsigned bits) {
@@ -1802,7 +2409,9 @@ private:
         for (const auto& input : inputs) {
             if (const auto* reg = std::get_if<machine::RegisterOperand>(&input))
                 inst.uses.push_back(reg->value);
-            if (std::holds_alternative<machine::StackSlotOperand>(input)) inst.may_load = true;
+            if (std::holds_alternative<machine::StackSlotOperand>(input) ||
+                std::holds_alternative<machine::SymbolOperand>(input) ||
+                std::holds_alternative<machine::AbiStackOperand>(input)) inst.may_load = true;
             if (const auto* address = std::get_if<machine::FrameAddressOperand>(&input)) {
                 inst.uses.push_back(address->base);
                 inst.may_load = true;
@@ -20925,6 +21534,7 @@ public:
             }
             prepare_predicates(function);
             select_integer_arithmetic(function);
+            select_storage(function);
         }
     }
 
@@ -22000,6 +22610,71 @@ private:
         fused_integer_add_outputs_.clear();
     }
 
+    SymbolAddress select_symbol_address(const machine::SymbolOperand& symbol, bool call) const {
+        if (call) {
+            const auto& callee = hir_.function(*symbol.function);
+            if (elf_large_pic_model()) {
+                if (!externally_preemptible(callee)) return SymbolAddress::ElfGotOffset;
+                return options_.use_plt ? SymbolAddress::ElfPltOffset : SymbolAddress::ElfGot;
+            }
+            return macho_large_pic_model() && !callee.definition ? SymbolAddress::MachOGot
+                                                                  : SymbolAddress::Absolute;
+        }
+        if (const auto* object = symbol_object(symbol); object && object->is_thread_local) {
+            if (format_ == ObjectFormat::Coff)
+                return absolute_data_model() ? SymbolAddress::CoffFarTls : SymbolAddress::CoffTls;
+            return tls_model(*object) == "local-exec" ? SymbolAddress::ElfLocalExec
+                                                      : SymbolAddress::ElfInitialExec;
+        }
+        if (global_requires_got(symbol))
+            return elf_large_pic_model() ? SymbolAddress::ElfGot :
+                   macho_large_pic_model() ? SymbolAddress::MachOGot : SymbolAddress::GotRip;
+        if (!absolute_data_model()) return SymbolAddress::Rip;
+        return options_.position_independent && format_ == ObjectFormat::Elf
+            ? SymbolAddress::ElfGotOffset : SymbolAddress::Absolute;
+    }
+
+    void select_storage(machine::Function& function) {
+        std::vector<std::optional<machine::StackSlotId>> homes(function.virtual_registers.size());
+        for (const auto& slot : function.stack_slots)
+            if (slot.spill_for && !homes[slot.spill_for->value]) homes[slot.spill_for->value] = slot.id;
+        unsigned next_anchor = 0;
+        for (const auto id : function.layout) {
+            auto& block = *std::ranges::find(function.blocks, id, &machine::Block::id);
+            std::vector<machine::Instruction> code;
+            code.reserve(block.instructions.size());
+            for (const auto& op : block.instructions) {
+                if (op.opcode == Opcode::Patch) {
+                    const bool first = op.patch && selected_patch_cells_.insert(op.patch->identity).second;
+                    SimdSelection(function, subtarget_, options_, homes, op, code).patch_cell(first, diagnostics_);
+                    continue;
+                }
+                const auto* symbol = op.operands.empty() ? nullptr
+                    : std::get_if<machine::SymbolOperand>(&op.operands.front());
+                const auto kind = symbol ? select_symbol_address(*symbol, op.opcode == Opcode::PrepareCall)
+                                         : SymbolAddress::Rip;
+                const auto count = code.size();
+                if (!SimdSelection(function, subtarget_, options_, homes, op, code)
+                        .storage_access(kind, symbol, elf_large_pic_model(), next_anchor, diagnostics_)) {
+                    code.push_back(op);
+                } else if (symbol && !safe_assembly_text(symbol->name)) {
+                    code.resize(count);
+                    diagnostics_.error(op.location,
+                        "global symbol cannot be represented by the selected assembler");
+                }
+            }
+            block.instructions = std::move(code);
+            for (auto& edge : block.edge_programs) {
+                std::vector<machine::Instruction> selected;
+                selected.reserve(edge.instructions.size());
+                for (auto& op : edge.instructions)
+                    if (!SimdSelection(function, subtarget_, options_, homes, op, selected).wide_phi_copy(diagnostics_))
+                        selected.push_back(std::move(op));
+                edge.instructions = std::move(selected);
+            }
+        }
+    }
+
     void prepare_predicates(machine::Function& function) {
         std::vector<std::optional<machine::StackSlotId>> homes(function.virtual_registers.size());
         for (const auto& slot : function.stack_slots)
@@ -22371,125 +23046,6 @@ private:
                format_ == ObjectFormat::MachO;
     }
 
-    void materialize_pic_got(std::string_view destination,
-                             std::string_view scratch) {
-        if (!elf_large_pic_model()) {
-            instruction("leaq", "_GLOBAL_OFFSET_TABLE_(%rip), %" +
-                                    std::string(destination));
-            return;
-        }
-        const auto label = private_label(*active_function_, "pic");
-        output_ << label << ":\n";
-        instruction("leaq", label + "(%rip), %" +
-                                std::string(destination));
-        instruction("movabsq", "$_GLOBAL_OFFSET_TABLE_-" + label +
-                                   ", %" + std::string(scratch));
-        instruction("addq", "%" + std::string(scratch) + ", %" +
-                                std::string(destination));
-    }
-
-    void materialize_symbol_address(
-        const machine::SymbolOperand& source,
-        std::string_view destination) {
-        const auto base = operand_symbol(source);
-        if (const auto* object = symbol_object(source);
-            object && object->is_thread_local) {
-            if (format_ == ObjectFormat::Coff) {
-                const auto scratch = destination == "r11" ? "r10" : "r11";
-                if (absolute_data_model()) {
-                    instruction("movabsq", "$_tls_index, %" +
-                                               std::string(scratch));
-                    instruction("movl", "(%" + std::string(scratch) +
-                                            "), " +
-                                            register_name(scratch, 32));
-                } else {
-                    instruction("movl", "_tls_index(%rip), " +
-                                            register_name(scratch, 32));
-                }
-                instruction("movq", "%gs:88, %" +
-                                        std::string(destination));
-                instruction("movq", "(%" + std::string(destination) +
-                                        ",%" + scratch + ",8), %" +
-                                        std::string(destination));
-                instruction("leaq", base + "@SECREL32(%" +
-                                       std::string(destination) + "), %" +
-                                       std::string(destination));
-            } else if (tls_model(*object) == "local-exec") {
-                instruction("movq", "%fs:0, %" +
-                                        std::string(destination));
-                instruction("leaq", base + "@TPOFF(%" +
-                                       std::string(destination) + "), %" +
-                                       std::string(destination));
-            } else {
-                instruction("movq", base + "@GOTTPOFF(%rip), %" +
-                                        std::string(destination));
-                instruction("addq", "%fs:0, %" +
-                                        std::string(destination));
-            }
-            if (source.addend != 0) {
-                instruction("addq", "$" + std::to_string(source.addend) +
-                                        ", %" + std::string(destination));
-            }
-            return;
-        }
-        if (global_requires_got(source)) {
-            if (elf_large_pic_model()) {
-                const auto scratch = destination == "r11" ? "r10" : "r11";
-                materialize_pic_got(destination, scratch);
-                instruction("movabsq", "$" + base + "@GOT, %" + scratch);
-                instruction("movq", "(%" + std::string(destination) +
-                                        ",%" + scratch + "), %" +
-                                        std::string(destination));
-            } else if (macho_large_pic_model()) {
-                instruction("movabsq", "$" + base + "@GOT, %" +
-                                           std::string(destination));
-                instruction("movq", "(%" + std::string(destination) +
-                                        "), %" +
-                                        std::string(destination));
-            } else {
-                instruction("movq", base + "@GOTPCREL(%rip), %" +
-                                        std::string(destination));
-            }
-            if (source.addend != 0) {
-                instruction("addq", "$" + std::to_string(source.addend) +
-                                        ", %" + std::string(destination));
-            }
-            return;
-        }
-        const auto address = symbol_with_addend(source);
-        if (absolute_data_model()) {
-            if (options_.position_independent &&
-                format_ == ObjectFormat::Elf) {
-                const auto scratch = destination == "r11" ? "r10" : "r11";
-                materialize_pic_got(destination, scratch);
-                instruction("movabsq", "$" + base + "@GOTOFF, %" + scratch);
-                instruction("addq", "%" + std::string(scratch) + ", %" +
-                                        std::string(destination));
-                if (source.addend != 0) {
-                    instruction("addq", "$" + std::to_string(source.addend) +
-                                            ", %" + std::string(destination));
-                }
-            } else {
-                instruction("movabsq", "$" + address + ", %" +
-                                           std::string(destination));
-            }
-        } else {
-            instruction("leaq", address + "(%rip), %" +
-                                    std::string(destination));
-        }
-    }
-
-    std::string global_memory(
-        const machine::SymbolOperand& source,
-        std::string_view scratch = "r11") {
-        if (thread_local_symbol(source) || global_requires_got(source) ||
-            absolute_data_model()) {
-            materialize_symbol_address(source, scratch);
-            return "(%" + std::string(scratch) + ")";
-        }
-        return symbol_with_addend(source) + "(%rip)";
-    }
-
     // Shrink-wrap placement keeps frame storage inside the framed region.
     void require_frame() const {
         if (!frame_active_) {
@@ -22536,256 +23092,6 @@ private:
         auto address = active_function_->frame.program->addresses->return_address;
         address.offset += static_cast<std::int32_t>(caller_offset + 8U);
         return frame_memory(address);
-    }
-
-    template <typename SourceAddress, typename DestinationAddress>
-    void copy_fixed_storage(unsigned bytes, SourceAddress source,
-                            DestinationAddress destination) {
-        unsigned offset{};
-        while (bytes - offset >= 16U) {
-            instruction("movdqu", source(offset) + ", %xmm0");
-            instruction("movdqu", "%xmm0, " + destination(offset));
-            offset += 16U;
-        }
-        if (bytes - offset >= 8U) {
-            instruction("movq", source(offset) + ", %rax");
-            instruction("movq", "%rax, " + destination(offset));
-            offset += 8U;
-        }
-        if (bytes - offset >= 4U) {
-            instruction("movl", source(offset) + ", %eax");
-            instruction("movl", "%eax, " + destination(offset));
-            offset += 4U;
-        }
-        if (bytes - offset >= 2U) {
-            instruction("movw", source(offset) + ", %ax");
-            instruction("movw", "%ax, " + destination(offset));
-            offset += 2U;
-        }
-        if (bytes != offset) {
-            instruction("movb", source(offset) + ", %al");
-            instruction("movb", "%al, " + destination(offset));
-        }
-    }
-
-    void copy_frame_storage(std::int32_t source,
-                            std::int32_t destination,
-                            unsigned bytes) {
-        copy_fixed_storage(
-            bytes,
-            [&](unsigned offset) {
-                return memory(source + static_cast<std::int32_t>(offset));
-            },
-            [&](unsigned offset) {
-                return memory(destination +
-                              static_cast<std::int32_t>(offset));
-            });
-    }
-
-    void copy_pointer_to_frame(std::string_view pointer,
-                               std::int32_t destination,
-                               unsigned bytes) {
-        copy_fixed_storage(
-            bytes,
-            [&](unsigned offset) {
-                return std::to_string(offset) + "(%" +
-                       std::string(pointer) + ")";
-            },
-            [&](unsigned offset) {
-                return memory(destination +
-                              static_cast<std::int32_t>(offset));
-            });
-    }
-
-    void copy_frame_to_pointer(std::int32_t source,
-                               std::string_view pointer,
-                               unsigned bytes) {
-        copy_fixed_storage(
-            bytes,
-            [&](unsigned offset) {
-                return memory(source + static_cast<std::int32_t>(offset));
-            },
-            [&](unsigned offset) {
-                return std::to_string(offset) + "(%" +
-                       std::string(pointer) + ")";
-            });
-    }
-
-    template <typename SourceAddress>
-    void load_abi_piece(SourceAddress source, std::string_view target,
-                        unsigned bits, std::string_view scratch = {}) {
-        const auto bytes = (bits + 7U) / 8U;
-        const auto* view = find_register_view(target);
-        if (view && view->register_class == RegisterClass::x87) {
-            // An x87 result piece is the extended payload pushed onto st0.
-            instruction("fldt", source(0));
-            return;
-        }
-        if (view && view->register_class == RegisterClass::mask) {
-            instruction("kmov" + std::string(1, bits == 32 ? 'd' : suffix(bits)),
-                        source(0) + ", %" + std::string(target));
-            return;
-        }
-        if (view && view->bit_offset == 8 && bytes == 1) {
-            instruction("movb", source(0) + ", %" + std::string(target));
-            return;
-        }
-        const bool simd = view && view->register_class == RegisterClass::simd;
-        if (simd) {
-            const bool high = view->storage_id >= 32;
-            const auto opcode = bytes >= 64 ? "vmovdqu64" :
-                bytes >= 32 ? (high ? "vmovdqu64" : "vmovdqu") :
-                bytes >= 16 ? (high ? "vmovdqu64" : "movdqu") :
-                bytes >= 8 ? (high ? "vmovsd" : "movq") : (high ? "vmovss" : "movd");
-            const auto reg = bytes >= 32
-                ? std::string(bytes >= 64 ? "%zmm" : "%ymm") + std::string(target.substr(3))
-                : "%" + std::string(target);
-            instruction(opcode, source(0) + ", " + reg);
-            return;
-        }
-        if (bytes == 8) {
-            instruction("movq", source(0) + ", " +
-                                    register_name(target, 64));
-            return;
-        }
-        if (bytes == 4) {
-            instruction("movl", source(0) + ", " +
-                                    register_name(target, 32));
-            return;
-        }
-        if (bytes == 2) {
-            instruction("movzwl", source(0) + ", " +
-                                      register_name(target, 32));
-            return;
-        }
-        if (bytes == 1) {
-            instruction("movzbl", source(0) + ", " +
-                                      register_name(target, 32));
-            return;
-        }
-        // Use the largest exact chunks. With a spare register, every
-        // narrow load zero-extends and the combine writes the whole carrier.
-        if (view && view->register_class == RegisterClass::integer &&
-            view->bit_offset == 0) {
-            const auto storage = view->storage_name;
-            const auto load_chunk = [&](unsigned offset, unsigned width, std::string_view reg) {
-                instruction(width == 4 ? "movl" : width == 2 ? "movzwl" : "movzbl",
-                            source(offset) + ", " + register_name(reg, 32));
-            };
-            auto remaining = bytes;
-            const auto first = 1U << std::countr_zero(remaining);
-            remaining -= first;
-            load_chunk(remaining, first, storage);
-            while (remaining != 0) {
-                // Without a spare register the exact byte and word merge
-                // leaves the already loaded high limbs intact.
-                const auto chunk = 1U << std::countr_zero(remaining);
-                if (scratch.empty() && chunk == 4) {
-                    for (; remaining != 0; --remaining) {
-                        instruction("shlq", "$8, " + register_name(storage, 64));
-                        instruction("movb", source(remaining - 1) + ", " + register_name(storage, 8));
-                    }
-                    return;
-                }
-                remaining -= chunk;
-                const auto width = bytes <= 4 ? 32U : 64U;
-                const auto destination = register_name(storage, width);
-                instruction("shl" + std::string(1, suffix(width)),
-                            "$" + std::to_string(chunk * 8U) + ", " + destination);
-                if (scratch.empty()) {
-                    instruction("or" + std::string(1, suffix(chunk * 8U)),
-                                source(remaining) + ", " + register_name(storage, chunk * 8U));
-                } else {
-                    load_chunk(remaining, chunk, scratch);
-                    instruction("or" + std::string(1, suffix(width)),
-                                register_name(scratch, width) + ", " + destination);
-                }
-            }
-            return;
-        }
-        instruction("xorl", "%eax, %eax");
-        for (unsigned offset = 0; offset < bytes; ++offset) {
-            instruction("movzbl", source(offset) + ", %r10d");
-            if (offset != 0) {
-                instruction("shlq", "$" + std::to_string(offset * 8U) +
-                                        ", %r10");
-            }
-            instruction("orq", "%r10, %rax");
-        }
-        if (target != "rax") {
-            instruction("movq", "%rax, " + register_name(target, 64));
-        }
-    }
-
-    template <typename DestinationAddress>
-    void store_abi_piece(std::string_view source,
-                         DestinationAddress destination,
-                         unsigned bits) {
-        const auto bytes = (bits + 7U) / 8U;
-        const auto* view = find_register_view(source);
-        if (view && view->register_class == RegisterClass::x87) {
-            instruction("fstpt", destination(0));
-            return;
-        }
-        if (view && view->register_class == RegisterClass::mask) {
-            instruction("kmov" + std::string(1, bits == 32 ? 'd' : suffix(bits)),
-                        "%" + std::string(source) + ", " + destination(0));
-            return;
-        }
-        const bool simd = view && view->register_class == RegisterClass::simd;
-        if (simd) {
-            const bool high = view->storage_id >= 32;
-            const auto opcode = bytes >= 64 ? "vmovdqu64" :
-                bytes >= 32 ? (high ? "vmovdqu64" : "vmovdqu") :
-                bytes >= 16 ? (high ? "vmovdqu64" : "movdqu") :
-                bytes >= 8 ? (high ? "vmovsd" : "movq") : (high ? "vmovss" : "movd");
-            const auto reg = bytes >= 32
-                ? std::string(bytes >= 64 ? "%zmm" : "%ymm") + std::string(source.substr(3))
-                : "%" + std::string(source);
-            instruction(opcode, reg + ", " + destination(0));
-            return;
-        }
-        if (bytes == 8 || bytes == 4 || bytes == 2 || bytes == 1) {
-            const auto width = bytes == 8 ? 64U : bytes == 4 ? 32U
-                              : bytes == 2 ? 16U : 8U;
-            instruction("mov" + std::string(1, suffix(width)),
-                        register_name(source, width) + ", " + destination(0));
-            return;
-        }
-        // The endpoint is dead after capture, so consume it directly instead
-        // of using RAX as scratch. This matters when a separate result piece
-        // is carried by RAX and has not yet been captured.
-        if (view && view->register_class == RegisterClass::integer &&
-            view->bit_offset == 0) {
-            const auto storage = view->storage_name;
-            for (unsigned offset = 0; offset < bytes;) {
-                const auto chunk = std::bit_floor(bytes - offset);
-                const auto width = chunk * 8U;
-                instruction("mov" + std::string(1, suffix(width)),
-                            register_name(storage, width) + ", " + destination(offset));
-                offset += chunk;
-                if (offset != bytes)
-                    instruction("shrq", "$" + std::to_string(width) + ", " + register_name(storage, 64));
-            }
-            return;
-        }
-        if (source != "rax") {
-            instruction("movq", register_name(source, 64) + ", %rax");
-        }
-        unsigned offset{};
-        if (bytes >= 4) {
-            instruction("movl", "%eax, " + destination(0));
-            instruction("shrq", "$32, %rax");
-            offset = 4;
-        }
-        if (bytes - offset >= 2) {
-            instruction("movw", "%ax, " + destination(offset));
-            instruction("shrq", "$16, %rax");
-            offset += 2;
-        }
-        if (offset != bytes) {
-            instruction("movb", "%al, " + destination(offset));
-        }
     }
 
     std::string label_prefix(const machine::Function& function) const {
@@ -24158,78 +24464,6 @@ private:
         }
     }
 
-    void apply_abi_register_extension(
-        std::string_view reg, unsigned carrier_bits,
-        AbiExtensionKind extension) {
-        if (extension == AbiExtensionKind::None || carrier_bits >= 64) {
-            return;
-        }
-        if (carrier_bits == 0) return;
-        const auto* view = find_register_view(reg);
-        if (!view || view->register_class != RegisterClass::integer) return;
-        const auto storage = view->storage_name;
-
-        // AH/BH/CH/DH are independent byte slices rather than the low byte of
-        // their storage register.  They cannot participate in a REX.W source
-        // encoding, so first extend into the corresponding 32-bit low view.
-        const bool high_byte = carrier_bits == 8 &&
-            (reg == "ah" || reg == "bh" || reg == "ch" || reg == "dh");
-        if (high_byte) {
-            instruction(extension == AbiExtensionKind::Sign ? "movsbl"
-                                                            : "movzbl",
-                        register_name(reg, 8) + ", " +
-                            register_name(storage, 32));
-            if (extension == AbiExtensionKind::Sign) {
-                instruction("movslq", register_name(storage, 32) + ", " +
-                                           register_name(storage, 64));
-            }
-            return;
-        }
-
-        if (extension == AbiExtensionKind::Zero) {
-            if (carrier_bits == 8) {
-                instruction("movzbl", register_name(storage, 8) + ", " +
-                                           register_name(storage, 32));
-                return;
-            }
-            if (carrier_bits == 16) {
-                instruction("movzwl", register_name(storage, 16) + ", " +
-                                           register_name(storage, 32));
-                return;
-            }
-            if (carrier_bits == 32) {
-                instruction("movl", register_name(storage, 32) + ", " +
-                                         register_name(storage, 32));
-                return;
-            }
-        } else {
-            if (carrier_bits == 8) {
-                instruction("movsbq", register_name(storage, 8) + ", " +
-                                           register_name(storage, 64));
-                return;
-            }
-            if (carrier_bits == 16) {
-                instruction("movswq", register_name(storage, 16) + ", " +
-                                           register_name(storage, 64));
-                return;
-            }
-            if (carrier_bits == 32) {
-                instruction("movslq", register_name(storage, 32) + ", " +
-                                           register_name(storage, 64));
-                return;
-            }
-        }
-
-        // Model files may describe non-native carrier widths. Shifts retain
-        // exactly those low bits without reserving another ABI register.
-        const auto shift = 64U - carrier_bits;
-        instruction("shlq", "$" + std::to_string(shift) + ", " +
-                                register_name(storage, 64));
-        instruction(extension == AbiExtensionKind::Sign ? "sarq" : "shrq",
-                    "$" + std::to_string(shift) + ", " +
-                        register_name(storage, 64));
-    }
-
     void emit_scalar_conversion(const machine::Function& function,
                                 const machine::Instruction& value) {
         const auto target = value.defs.front();
@@ -24252,88 +24486,6 @@ private:
         }
     }
 
-    void emit_label_address(const machine::Function& function,
-                            const machine::Instruction& value) {
-        const auto target =
-            std::get<machine::BlockOperand>(value.operands.front()).target;
-        const auto* assigned =
-            assigned_integer_register(function, value.defs.front());
-        const auto destination = assigned
-            ? std::string(assigned->storage_name) : std::string("rax");
-        instruction("leaq", block_label(function, target) + "(%rip), %" +
-                                destination);
-        store(function, value.defs.front(), destination);
-    }
-
-    void emit_stack_address(const machine::Function& function,
-                            const machine::Instruction& value) {
-        const auto& source =
-            std::get<machine::StackSlotOperand>(value.operands.front());
-        const auto offset = slot_offset(function, source.slot) + source.offset;
-        const auto* assigned =
-            assigned_integer_register(function, value.defs.front());
-        const auto destination = assigned
-            ? std::string(assigned->storage_name) : std::string("rax");
-        instruction("leaq", memory(offset) + ", %" + destination);
-        store(function, value.defs.front(), destination);
-    }
-
-    void emit_global_address(const machine::Function& function,
-                             const machine::Instruction& value) {
-        const auto& source =
-            std::get<machine::SymbolOperand>(value.operands.front());
-        const auto* assigned =
-            assigned_integer_register(function, value.defs.front());
-        const auto destination = assigned
-            ? std::string(assigned->storage_name) : std::string("rax");
-        materialize_symbol_address(source, destination);
-        store(function, value.defs.front(), destination);
-    }
-
-    void emit_indexed_address(const machine::Function& function,
-                              const machine::Instruction& value) {
-        const auto& scale =
-            std::get<machine::ImmediateOperand>(value.operands.back());
-        // Operands and result stay in their registers; RCX, which the
-        // selection reserves, scales an index that LEA cannot.
-        const auto operand_register = [&](machine::Register source,
-                                          std::string_view scratch) {
-            if (const auto* assigned =
-                    assigned_integer_register(function, source)) {
-                return std::string(assigned->storage_name);
-            }
-            load(function, source, scratch);
-            return std::string(scratch);
-        };
-        const auto base = operand_register(value.uses[0], "rax");
-        auto index = operand_register(value.uses[1], "rcx");
-        const auto* assigned_target =
-            assigned_integer_register(function, value.defs.front());
-        const auto target = assigned_target
-            ? std::string(assigned_target->storage_name) : std::string("rax");
-        auto factor = scale.value;
-        if (factor != 1 && factor != 2 && factor != 4 && factor != 8) {
-            if (std::has_single_bit(factor)) {
-                if (index != "rcx") instruction("movq", "%" + index + ", %rcx");
-                instruction("shlq", "$" + std::to_string(std::countr_zero(factor)) +
-                                        ", %rcx");
-            } else if (factor <= static_cast<std::uint64_t>(
-                                     std::numeric_limits<std::int32_t>::max())) {
-                instruction("imulq", "$" + std::to_string(factor) + ", %" + index +
-                                         ", %rcx");
-            } else {
-                instruction("movabsq", "$" + std::to_string(factor) + ", %rdx");
-                if (index != "rcx") instruction("movq", "%" + index + ", %rcx");
-                instruction("imulq", "%rdx, %rcx");
-            }
-            index = "rcx";
-            factor = 1;
-        }
-        instruction("leaq", "(%" + base + ",%" + index + "," +
-                                std::to_string(factor) + "), %" + target);
-        store(function, value.defs.front(), target);
-    }
-
     bool floating_register(const machine::Function& function,
                            machine::Register value) const {
         return value.kind == machine::RegisterKind::Virtual &&
@@ -24350,46 +24502,28 @@ private:
                std::to_string(static_cast<unsigned>(view.storage_id) - 16U);
     }
 
-    void emit_patch(const machine::Function& function,
-                    const machine::Instruction& value) {
-        const auto target = value.defs.front();
-        if (target.mode.bits > 64 || !value.patch) {
-            diagnostics_.error(value.location,
-                               "x86-64 patch materializer requires a scalar "
-                               "field no wider than 64 bits");
+    void emit_patch_cell(const machine::Instruction& value) {
+        const auto end_label = [](std::uint64_t identity) {
+            return ".Lcross.patch.value." + std::to_string(identity) + ".end";
+        };
+        if (value.opcode == Opcode::PatchFieldEnd) {
+            output_ << end_label(std::get<machine::ImmediateOperand>(value.operands.front()).value) << ":\n";
             return;
         }
-        const auto bits = target.mode.bits;
-        const auto end = ".Lcross.patch.value." + std::to_string(value.patch->identity) + ".end";
-        if (!emitted_patch_cells_.insert(value.patch->identity).second) {
-            // The target's immutable patch protocol permits each copied use
-            // to read the original immediate field, even on another CFG path.
+        const auto reg = value.defs.front();
+        const auto bits = reg.mode.bits;
+        const auto target = register_name(canonical_storage_view({reg.id})->storage_name, bits);
+        if (value.opcode == Opcode::PatchFieldRead) {
+            const auto identity = std::get<machine::ImmediateOperand>(value.operands.front()).value;
             instruction("mov" + std::string(1, suffix(bits)),
-                        end + "-" + std::to_string(bits / 8U) + "(%rip), " +
-                            register_name("rax", bits));
-            store(function, target, "rax");
-            return;
-        }
-        const auto opcode = bits == 64 ? "movabsq" :
-                            "mov" + std::string(1, suffix(bits));
-        std::string immediate;
-        if (const auto* symbol = std::get_if<machine::SymbolOperand>(
-                &value.operands.front())) {
-            if (bits != 64 || !safe_assembly_text(symbol->name)) {
-                diagnostics_.error(value.location,
-                    "x86-64 patch relocation requires a safe 64-bit symbol field");
-                return;
-            }
-            immediate = symbol_with_addend(*symbol);
+                        end_label(identity) + "-" + std::to_string(bits / 8U) + "(%rip), " + target);
         } else {
-            immediate = std::to_string(
-                std::get<machine::ImmediateOperand>(
-                    value.operands.front()).value);
+            const auto* symbol = std::get_if<machine::SymbolOperand>(&value.operands.front());
+            const auto literal = symbol ? symbol_with_addend(*symbol) :
+                std::to_string(std::get<machine::ImmediateOperand>(value.operands.front()).value);
+            instruction(bits == 64 ? "movabsq" : "mov" + std::string(1, suffix(bits)),
+                        "$" + literal + ", " + target);
         }
-        instruction(opcode, "$" + immediate + ", " +
-                            register_name("rax", bits));
-        output_ << end << ":\n";
-        store(function, target, "rax");
     }
 
     void emit_cast(const machine::Function& function,
@@ -24782,90 +24916,6 @@ private:
         }
     }
 
-    void emit_aggregate_load_store(const machine::Function& function,
-                                   const machine::Instruction& value) {
-        if (const auto* source = std::get_if<machine::RegisterOperand>(
-                &value.operands.front())) {
-            // Qualifier-only aggregate casts copy the complete SSA home.
-            const auto target = value.defs.front();
-            copy_frame_storage(vreg_offset(function, source->value),
-                               vreg_offset(function, target), representation_bytes(target.mode));
-            return;
-        }
-        const auto& slot =
-            std::get<machine::StackSlotOperand>(value.operands.front());
-        const auto slot_address = slot_offset(function, slot.slot) + slot.offset;
-        if (value.opcode == Opcode::AggregateLoad) {
-            const auto target = value.defs.front();
-            copy_frame_storage(slot_address, vreg_offset(function, target),
-                               representation_bytes(target.mode));
-        } else {
-            const auto source = value.uses.front();
-            copy_frame_storage(vreg_offset(function, source), slot_address,
-                               representation_bytes(source.mode));
-        }
-    }
-
-    void emit_aggregate_pointer_access(
-        const machine::Function& function,
-        const machine::Instruction& value) {
-        const auto address =
-            std::get<machine::RegisterOperand>(value.operands[0]).value;
-        load(function, address, "r10");
-        if (value.opcode == Opcode::AggregatePointerLoad) {
-            const auto target = value.defs.front();
-            copy_pointer_to_frame("r10", vreg_offset(function, target),
-                                  representation_bytes(target.mode));
-        } else {
-            const auto source = value.uses[1];
-            copy_frame_to_pointer(vreg_offset(function, source), "r10",
-                                  representation_bytes(source.mode));
-        }
-    }
-
-    void emit_aggregate_global_access(
-        const machine::Function& function,
-        const machine::Instruction& value) {
-        const auto& symbol =
-            std::get<machine::SymbolOperand>(value.operands.front());
-        if (!safe_assembly_text(symbol.name)) {
-            diagnostics_.error(value.location,
-                               "global symbol cannot be represented by the selected assembler");
-            return;
-        }
-        const bool materialized = thread_local_symbol(symbol) ||
-                                  global_requires_got(symbol) ||
-                                  absolute_data_model();
-        if (materialized) materialize_symbol_address(symbol, "r11");
-        const auto base = symbol_with_addend(symbol);
-        const auto global_address = [&](unsigned offset) {
-            if (materialized) {
-                return (offset == 0 ? std::string{} :
-                        std::to_string(offset)) + "(%r11)";
-            }
-            return base + (offset == 0 ? std::string{} : "+" +
-                       std::to_string(offset)) + "(%rip)";
-        };
-        if (value.opcode == Opcode::AggregateGlobalLoad) {
-            const auto target = value.defs.front();
-            copy_fixed_storage(
-                representation_bytes(target.mode), global_address,
-                [&](unsigned offset) {
-                    return memory(vreg_offset(function, target) +
-                                  static_cast<std::int32_t>(offset));
-                });
-        } else {
-            const auto source = value.uses.front();
-            copy_fixed_storage(
-                representation_bytes(source.mode),
-                [&](unsigned offset) {
-                    return memory(vreg_offset(function, source) +
-                                  static_cast<std::int32_t>(offset));
-                },
-                global_address);
-        }
-    }
-
     void emit_extending_load(const machine::Function& function,
                              const machine::Instruction& value) {
         const auto target = value.defs.front();
@@ -24874,9 +24924,6 @@ private:
         if (const auto* slot = std::get_if<machine::StackSlotOperand>(
                 &value.operands.front())) {
             address = memory(slot_offset(function, slot->slot) + slot->offset);
-        } else if (const auto* symbol = std::get_if<machine::SymbolOperand>(
-                       &value.operands.front())) {
-            address = global_memory(*symbol);
         } else {
             address = std::get<0>(folded_memory_operand(function, value));
         }
@@ -25203,147 +25250,9 @@ private:
                     "%" + source_register + ", " + address);
     }
 
-    void emit_global_access(const machine::Function& function,
-                            const machine::Instruction& value) {
-        const auto& symbol =
-            std::get<machine::SymbolOperand>(value.operands.front());
-        if (!safe_assembly_text(symbol.name)) {
-            diagnostics_.error(value.location,
-                               "global symbol cannot be represented by the "
-                               "selected assembler");
-            return;
-        }
-        const bool materialized = thread_local_symbol(symbol) ||
-                                  global_requires_got(symbol) ||
-                                  absolute_data_model();
-        if (materialized) materialize_symbol_address(symbol, "r11");
-        const auto base = symbol_with_addend(symbol);
-        const auto address_at = [&](unsigned offset) {
-            if (materialized) {
-                return (offset == 0 ? std::string{} :
-                        std::to_string(offset)) + "(%r11)";
-            }
-            return base + (offset == 0 ? std::string{} :
-                           "+" + std::to_string(offset)) + "(%rip)";
-        };
-        const auto address = address_at(0);
-        if (value.opcode == Opcode::GlobalLoad) {
-            const auto target = value.defs.front();
-            if (target.mode.bits == 128) {
-                instruction("movq", address + ", %rax");
-                instruction("movq", address_at(8) + ", %rdx");
-                store(function, target, "rax", "rdx");
-            } else {
-                // A value in a register is loaded and stored there directly.
-                const auto* assigned = assigned_integer_register(function, target);
-                const auto destination = assigned
-                    ? std::string(assigned->storage_name) : std::string("rax");
-                emit_integer_load(target.mode.bits, address, destination);
-                store(function, target, destination);
-            }
-            return;
-        }
-        const auto source = value.uses.front();
-        if (source.mode.bits == 128) {
-            load(function, source, "rax", "rdx");
-            instruction("movq", "%rax, " + address);
-            instruction("movq", "%rdx, " + address_at(8));
-        } else {
-            const auto* assigned = assigned_integer_register(function, source);
-            const auto source_register = assigned
-                ? std::string(assigned->storage_name) : std::string("rax");
-            if (!assigned) load(function, source, "rax");
-            instruction("mov" + std::string(1, suffix(source.mode.bits)),
-                        register_name(source_register, source.mode.bits) + ", " +
-                            address);
-        }
-    }
-
-    void emit_float_global_access(const machine::Function& function,
-                                  const machine::Instruction& value) {
-        const auto& symbol = std::get<machine::SymbolOperand>(value.operands.front());
-        if (!safe_assembly_text(symbol.name)) {
-            diagnostics_.error(value.location, "global symbol cannot be represented by the selected assembler");
-            return;
-        }
-        const auto address = global_memory(symbol);
-        if (value.opcode == Opcode::FglobalLoad) {
-            const auto target = value.defs.front();
-            if (target.mode.bits == 80) {
-                instruction("fldt", address);
-                store_x87(function, target);
-                return;
-            }
-            const auto* assigned = target.mode.bits == 128
-                ? nullptr : assigned_simd_register(function, target);
-            const auto destination = assigned
-                ? std::string(assigned->name) : std::string("xmm0");
-            instruction(target.mode.bits == 128
-                            ? "movdqu"
-                            : target.mode.bits == 32 ? "movss" : "movsd",
-                        address + ", %" + destination);
-            store_float(function, target, destination);
-        } else {
-            const auto source = value.uses.front();
-            if (source.mode.bits == 80) {
-                load_x87(function, source);
-                instruction("fstpt", address);
-                return;
-            }
-            const auto* assigned = source.mode.bits == 128
-                ? nullptr : assigned_simd_register(function, source);
-            const auto source_register = assigned
-                ? std::string(assigned->name) : std::string("xmm0");
-            if (!assigned) load_float(function, source, "xmm0");
-            instruction(source.mode.bits == 128
-                            ? "movdqu"
-                            : source.mode.bits == 32 ? "movss" : "movsd",
-                        "%" + source_register + ", " + address);
-        }
-    }
-
     std::string simd_vector_move_opcode(unsigned bits) const {
         return bits == 512 ? "vmovdqu64" :
                bits == 256 ? "vmovdqu" : "movdqu";
-    }
-
-    bool prepare_call_target(const machine::Function& function,
-                             const hir::Function& callee,
-                             const machine::SymbolOperand& symbol,
-                             SourceLocation location) {
-        if (options_.code_model != CodeModel::Large) return true;
-        const auto slot = named_slot_offset(function, "$large.call.target");
-        if (!slot) {
-            diagnostics_.error(
-                location,
-                "large-code-model call has no addressable target slot");
-            return false;
-        }
-        const auto name = assembly_symbol(symbol.name);
-        if (elf_large_pic_model()) {
-            materialize_pic_got("r11", "r10");
-            if (externally_preemptible(callee)) {
-                instruction("movabsq", "$" + name +
-                                           (options_.use_plt
-                                                ? "@PLTOFF, %r10"
-                                                : "@GOT, %r10"));
-                if (options_.use_plt) {
-                    instruction("addq", "%r10, %r11");
-                } else {
-                    instruction("movq", "(%r11,%r10), %r11");
-                }
-            } else {
-                instruction("movabsq", "$" + name + "@GOTOFF, %r10");
-                instruction("addq", "%r10, %r11");
-            }
-        } else if (macho_large_pic_model() && !callee.definition) {
-            instruction("movabsq", "$" + name + "@GOT, %r11");
-            instruction("movq", "(%r11), %r11");
-        } else {
-            instruction("movabsq", "$" + name + ", %r11");
-        }
-        instruction("movq", "%r11, " + memory(*slot));
-        return true;
     }
 
     void emit_call_transfer(const machine::Function& function,
@@ -25953,80 +25862,6 @@ private:
         return code;
     }
 
-    void emit_wide_phi_copy(const machine::Function& function,
-                            const machine::Instruction& value) {
-        const auto from = std::get<machine::RegisterOperand>(value.operands[0]).value;
-        const auto to = std::get<machine::RegisterOperand>(value.operands[1]).value;
-        const auto bank = function.virtual_register_classes[to.id];
-        const PhiCopy copy{from, to, bank == machine::VirtualRegisterClass::Floating,
-                           bank == machine::VirtualRegisterClass::Vector,
-                           value.opcode == Opcode::PhiWideRestore};
-        const auto require_wide_temporary = [&]() -> std::optional<std::int32_t> {
-            if (!edge_temporaries_.empty()) return edge_temporaries_.front();
-            diagnostics_.error(value.location, "wide machine phi cycle has no parallel copy temporary");
-            return std::nullopt;
-        };
-        if (value.opcode == Opcode::PhiWideSave) {
-            if (copy.floating && copy.target.mode.bits == 128) {
-                const auto temporary = require_wide_temporary();
-                if (!temporary) return;
-                load_float(function, copy.target, "xmm0");
-                instruction("movdqu", "%xmm0, " + memory(*temporary));
-                return;
-            }
-            if (block_phi_mode(copy.target.mode)) {
-                if (const auto temporary = require_wide_temporary()) {
-                    copy_frame_storage(vreg_offset(function, copy.target),
-                                       *temporary, representation_bytes(copy.target.mode));
-                }
-                return;
-            }
-            if (copy.target.mode.bits == 128) {
-                const auto temporary = require_wide_temporary();
-                if (!temporary) return;
-                load(function, copy.target, "rax", "rdx");
-                instruction("movq", "%rax, " + memory(*temporary));
-                instruction("movq", "%rdx, " + memory(*temporary + 8));
-                return;
-            }
-            return;
-        }
-        if (copy.floating && copy.target.mode.bits == 128) {
-            if (copy.source_temporary) {
-                const auto temporary = require_wide_temporary();
-                if (!temporary) return;
-                instruction("movdqu", memory(*temporary) + ", %xmm0");
-            } else {
-                load_float(function, copy.source, "xmm0");
-            }
-            store_float(function, copy.target, "xmm0");
-            return;
-        }
-        if (block_phi_mode(copy.target.mode)) {
-            const auto source = copy.source_temporary
-                ? require_wide_temporary()
-                : std::optional{vreg_offset(function, copy.source)};
-            if (source) {
-                copy_frame_storage(*source, vreg_offset(function, copy.target),
-                                   representation_bytes(copy.target.mode));
-            }
-            return;
-        }
-        if (copy.target.mode.bits == 128) {
-            if (copy.source_temporary) {
-                const auto temporary = require_wide_temporary();
-                if (!temporary) return;
-                instruction("movq", memory(*temporary) + ", %rax");
-                instruction("movq", memory(*temporary + 8) + ", %rdx");
-            } else {
-                load(function, copy.source, "rax", "rdx");
-            }
-            store(function, copy.target, "rax", "rdx");
-            return;
-        }
-    }
-
-
     const machine::EdgeProgram* edge_program(const machine::Function& function,
                                              machine::BlockId source,
                                              std::optional<machine::BlockId> target) const {
@@ -26391,143 +26226,10 @@ private:
         }
     }
 
-    std::string boundary_memory(const machine::Function& function,
-                                const machine::Operand& base, bool value_home,
-                                std::int64_t offset, std::string_view scratch) const {
-        if (const auto* slot = std::get_if<machine::StackSlotOperand>(&base))
-            return memory(slot_offset(function, slot->slot) + slot->offset +
-                          static_cast<std::int32_t>(offset));
-        if (const auto* stack = std::get_if<machine::AbiStackOperand>(&base)) {
-            const auto at = static_cast<std::size_t>(stack->offset + offset);
-            return stack->area == machine::AbiStackArea::Incoming
-                ? incoming_memory(at) : outgoing_memory(at);
-        }
-        if (value_home) {
-            const auto reg = std::get<machine::RegisterOperand>(base).value;
-            return memory(vreg_offset(function, reg) + static_cast<std::int32_t>(offset));
-        }
-        return std::to_string(offset) + "(%" + std::string(scratch) + ")";
-    }
-
-    void emit_boundary_access(const machine::Function& function,
-                              const machine::Instruction& access) {
-        const auto prepare_address = [&](std::size_t index, std::string_view scratch,
-                                         std::string_view avoid = {}) {
-            const auto& base = access.operands[index];
-            const auto offset = std::get<machine::ImmediateOperand>(access.operands[index + 1]).value;
-            const bool home = std::get<machine::ImmediateOperand>(access.operands[index + 2]).value != 0;
-            if (!home) {
-                if (const auto* pointer = std::get_if<machine::RegisterOperand>(&base)) {
-                    const auto reg = pointer->value;
-                    if (scratch == avoid) scratch = "r10";
-                    const auto* assigned = reg.kind == machine::RegisterKind::Physical
-                        ? canonical_storage_view({reg.id}) : assigned_integer_register(function, reg);
-                    if (!assigned) {
-                        load(function, reg, scratch);
-                    } else if (assigned->storage_name == avoid) {
-                        instruction("movq", register_name(avoid, 64) + ", " +
-                                            register_name(scratch, 64));
-                    } else {
-                        scratch = assigned->storage_name;
-                    }
-                }
-            }
-            return [&, offset, home, index, scratch](unsigned byte) {
-                return boundary_memory(function, access.operands[index], home,
-                                       static_cast<std::int64_t>(offset + byte), scratch);
-            };
-        };
-        if (access.opcode == Opcode::AbiAddress) {
-            const auto address = prepare_address(0, "r11");
-            const auto target = access.defs.front();
-            if (target.kind == machine::RegisterKind::Physical) {
-                const auto* view = canonical_storage_view({target.id});
-                instruction(target.mode.bits == 64 ? "leaq" : "leal",
-                            address(0) + ", " + register_name(view->storage_name, target.mode.bits));
-                return;
-            }
-            const auto* assigned = assigned_integer_register(function, target);
-            const std::string_view work = assigned ? assigned->storage_name : "rax";
-            instruction("leaq", address(0) + ", " + register_name(work, 64));
-            store(function, target, work);
-            return;
-        }
-        if (access.opcode == Opcode::AbiMemoryCopy) {
-            const auto address = prepare_address(0, "r11");
-            const auto destination = prepare_address(3, "r10");
-            const auto bytes = std::get<machine::ImmediateOperand>(access.operands[6]).value;
-            if (access.operands.size() > 7) {
-                instruction("fldt", address(0));
-                instruction("fstpt", destination(0));
-            } else {
-                copy_fixed_storage(static_cast<unsigned>(bytes), address, destination);
-            }
-            return;
-        }
-        const auto bits = static_cast<unsigned>(
-            std::get<machine::ImmediateOperand>(access.operands[3]).value);
-        if (access.opcode == Opcode::AbiX87Push || access.opcode == Opcode::AbiX87Pop) {
-            const bool push = access.opcode == Opcode::AbiX87Push;
-            const auto suffix = bits == 32 ? "s" : bits == 64 ? "l" : "t";
-            instruction(std::string(push ? "fld" : "fstp") + suffix, prepare_address(0, "r11")(0));
-            return;
-        }
-        const auto view_for = [&](machine::Register reg) {
-            return access.operands.size() >= 5
-                ? machine_register_view({static_cast<std::uint16_t>(
-                      std::get<machine::ImmediateOperand>(access.operands[4]).value)})
-                : reg.mode.bits == 80 ? find_register_view("st0")
-                                      : canonical_storage_view({reg.id});
-        };
-        if (access.opcode == Opcode::AbiLoad) {
-            const bool odd = bits < 80 && !std::has_single_bit((bits + 7U) / 8U);
-            const auto target = access.defs.front();
-            if (target.kind == machine::RegisterKind::Physical) {
-                const auto* view = view_for(target);
-                const auto* canonical = canonical_storage_view({target.id});
-                const auto address = prepare_address(0, "r11",
-                    odd ? view->storage_name : std::string_view{});
-                const auto* scratch = access.operands.size() == 6
-                    ? canonical_storage_view({static_cast<std::uint32_t>(
-                          std::get<machine::ImmediateOperand>(access.operands[5]).value)})
-                    : nullptr;
-                load_abi_piece(address, canonical && !view->bit_offset ? canonical->name : view->name,
-                               bits, scratch ? scratch->storage_name : std::string_view{});
-                if (access.operands.size() == 8) {
-                    const auto field = [&](std::size_t index) {
-                        return std::get<machine::ImmediateOperand>(access.operands[index]).value;
-                    };
-                    apply_abi_register_extension(view->name, bits,
-                        static_cast<AbiExtensionKind>(field(7)));
-                    apply_abi_register_extension(view->name, static_cast<unsigned>(field(5)),
-                        static_cast<AbiExtensionKind>(field(6)));
-                }
-                return;
-            }
-            const auto* assigned = assigned_integer_register(function, target);
-            const std::string_view work = assigned ? assigned->storage_name : "rax";
-            const auto address = prepare_address(0, "r11", odd ? work : std::string_view{});
-            load_abi_piece(address, work, bits);
-            store(function, target, work);
-        } else {
-            const auto address = prepare_address(0, "r11");
-            const auto source = access.uses.back();
-            if (source.kind == machine::RegisterKind::Physical) {
-                const auto* view = view_for(source);
-                const auto* canonical = canonical_storage_view({source.id});
-                store_abi_piece(canonical && !view->bit_offset ? canonical->name : view->name,
-                                address, bits);
-            } else {
-                load(function, source, "rax");
-                store_abi_piece("rax", address, bits);
-            }
-        }
-    }
-
     // Selected SIMD operands are in assembly order. Indexed addresses
     // remain separate frame/base, index, scale and displacement operands.
     void emit_simd_form(const machine::Function& function, const machine::Instruction& value) {
-        enum class Layout { Plain, Masked, Literal, FrameIndexed, Address, CompareAddress, LeaIndexed, SwapMask, X87Binary };
+        enum class Layout { Plain, HighByte, Masked, Literal, FrameIndexed, Address, CompareAddress, LeaIndexed, SwapMask, X87Binary };
         std::string_view mnemonic;
         Layout layout{};
         switch (decode_opcode(value.opcode)) {
@@ -26565,6 +26267,13 @@ private:
                                                  : std::to_string(literal->value));
             if (const auto* slot = std::get_if<machine::StackSlotOperand>(&operand))
                 return memory(slot_offset(function, slot->slot) + slot->offset);
+            if (const auto* symbol = std::get_if<machine::SymbolOperand>(&operand))
+                return symbol_with_addend(*symbol) + "(%rip)";
+            if (const auto* label = std::get_if<machine::BlockOperand>(&operand))
+                return block_label(function, label->target) + "(%rip)";
+            if (const auto* stack = std::get_if<machine::AbiStackOperand>(&operand))
+                return stack->area == machine::AbiStackArea::Incoming ? incoming_memory(stack->offset)
+                                                                     : outgoing_memory(stack->offset);
             if (const auto* address = std::get_if<machine::FrameAddressOperand>(&operand)) {
                 auto name = frame_memory(*address);
                 if (value.opcode == Opcode::SimdTestb && address->offset == 0)
@@ -26579,7 +26288,14 @@ private:
             operands += arg;
         };
         using O = Opcode;
-        if (layout == Layout::Masked) {
+        if (layout == Layout::HighByte) {
+            const auto* view = machine_register_view({static_cast<std::uint16_t>(integer(value.operands.size() - 1))});
+            for (std::size_t i = 0; i + 1 < value.operands.size(); ++i) {
+                const auto& operand = value.operands[i];
+                const auto* byte = std::get_if<machine::RegisterOperand>(&operand);
+                append(byte && byte->value.mode.bits == 8 ? "%" + std::string(view->name) : render(operand));
+            }
+        } else if (layout == Layout::Masked) {
             append(render_register(reg(0)));
             append(render_register(reg(1)) + " {" + render_register(reg(2)) + "} {z}");
         } else if (layout == Layout::Literal) {
@@ -26623,7 +26339,7 @@ private:
             const auto scale = integer(2);
             append((displacement == 0 ? std::string{} : std::to_string(displacement)) +
                    "(" + render_register(reg(0)) + "," + render_register(reg(1)) +
-                   (scale == 1 ? "" : "," + std::to_string(scale)) + ")");
+                   (scale == 1 && value.opcode != Opcode::ScalarIndexedPointer ? "" : "," + std::to_string(scale)) + ")");
             append(render_register(reg(4)));
         } else if (layout == Layout::X87Binary) {
             append(render_register(reg(0)));
@@ -26634,6 +26350,54 @@ private:
             for (const auto& operand : value.operands) append(render(operand));
         }
         instruction(mnemonic, operands);
+    }
+
+    void emit_relocation(const machine::Function& function, const machine::Instruction& value) {
+        const auto integer = [&](std::size_t i) {
+            return std::get<machine::ImmediateOperand>(value.operands[i]).value;
+        };
+        const auto anchor = [&](unsigned id) { return label_prefix(function) + ".reloc." + std::to_string(id); };
+        if (value.opcode == Opcode::RelocLabel) {
+            output_ << anchor(static_cast<unsigned>(integer(0))) << ":\n";
+            return;
+        }
+        const auto reg = [&](std::size_t index) {
+            const auto reg = std::get<machine::RegisterOperand>(value.operands[index]).value;
+            return register_name(canonical_storage_view({reg.id})->storage_name, reg.mode.bits);
+        };
+        const auto destination = reg(value.operands.size() - 1);
+        if (value.opcode == Opcode::SegmentMovq || value.opcode == Opcode::SegmentAddq) {
+            const auto segment = integer(0) == static_cast<unsigned>(ThreadSegment::Fs) ? "%fs:" : "%gs:";
+            instruction(value.opcode == Opcode::SegmentMovq ? "movq" : "addq",
+                        segment + std::to_string(integer(1)) + ", " + destination);
+            return;
+        }
+        if (value.opcode == Opcode::RelocAnchorLea) {
+            instruction("leaq", anchor(static_cast<unsigned>(integer(0))) + "(%rip), " + destination);
+            return;
+        }
+        using R = AddressRelocation;
+        const auto* symbol = std::get_if<machine::SymbolOperand>(&value.operands[1]);
+        std::string source = symbol ? symbol_with_addend(*symbol) : std::string{};
+        switch (static_cast<R>(integer(0))) {
+        case R::Rip: source += "(%rip)"; break;
+        case R::Absolute: source = "$" + source; break;
+        case R::GotPcRelative: source += "@GOTPCREL(%rip)"; break;
+        case R::Got: source = "$" + source + "@GOT"; break;
+        case R::GotOffset: source = "$" + source + "@GOTOFF"; break;
+        case R::PltOffset: source = "$" + source + "@PLTOFF"; break;
+        case R::ThreadOffset: source += "@TPOFF(" + reg(2) + ")"; break;
+        case R::GotThreadOffset: source += "@GOTTPOFF(%rip)"; break;
+        case R::SectionRelative: source += "@SECREL32(" + reg(2) + ")"; break;
+        case R::GotBaseRip: source = "_GLOBAL_OFFSET_TABLE_(%rip)"; break;
+        case R::GotBaseDelta: source = "$_GLOBAL_OFFSET_TABLE_-" + anchor(static_cast<unsigned>(integer(1))); break;
+        case R::TlsIndexRip: source = "_tls_index(%rip)"; break;
+        case R::TlsIndexAbsolute: source = "$_tls_index"; break;
+        }
+        const auto mnemonic = value.opcode == Opcode::RelocLeaq ? "leaq" :
+                              value.opcode == Opcode::RelocMovl ? "movl" :
+                              value.opcode == Opcode::RelocMovq ? "movq" : "movabsq";
+        instruction(mnemonic, source + ", " + destination);
     }
 
     void emit_target(const machine::Function& function,
@@ -26662,14 +26426,8 @@ private:
                                                dest.mode.bits));
             return;
         }
-        if (value.opcode == Opcode::FixedSymbolAddress) {
-            const auto& symbol = std::get<machine::SymbolOperand>(value.operands.front());
-            if (!safe_assembly_text(symbol.name)) {
-                diagnostics_.error(value.location,
-                                   "global symbol cannot be represented by the selected assembler");
-                return;
-            }
-            materialize_symbol_address(symbol, canonical_storage_view({value.defs.front().id})->storage_name);
+        if (selected >= Opcode::RelocLeaq && selected <= Opcode::SegmentAddq) {
+            emit_relocation(function, value);
             return;
         }
         if (value.frame_effect) {
@@ -26779,11 +26537,6 @@ private:
             emit_location_move(function, value);
             return;
         }
-        if (value.opcode == Opcode::PhiWideMove || value.opcode == Opcode::PhiWideSave ||
-            value.opcode == Opcode::PhiWideRestore) {
-            emit_wide_phi_copy(function, value);
-            return;
-        }
         if (const auto mnemonic = scalar_float_arithmetic(value.opcode);
             !mnemonic.empty() && value.uses.front().kind == machine::RegisterKind::Physical) {
             const auto operand = [&](const machine::Operand& input) {
@@ -26808,14 +26561,6 @@ private:
             value.opcode == Opcode::ScalarIndexedLoad ||
             value.opcode == Opcode::ScalarIndexedStore) {
             emit_scalar_access(function, value);
-            return;
-        }
-        if (value.opcode == Opcode::ScaleIndex) {
-            const auto scale = std::get<machine::ImmediateOperand>(value.operands.front()).value;
-            if (std::has_single_bit(scale))
-                instruction("shlq", "$" + std::to_string(std::countr_zero(scale)) + ", %rcx");
-            else
-                instruction("imulq", "$" + std::to_string(scale) + ", %rcx, %rcx");
             return;
         }
         if (value.opcode == Opcode::SpillSave || value.opcode == Opcode::SpillRestore ||
@@ -26898,71 +26643,14 @@ private:
             return;
         }
 
-        if (value.opcode == Opcode::AbiLoad || value.opcode == Opcode::AbiStore ||
-                   value.opcode == Opcode::AbiAddress || value.opcode == Opcode::AbiMemoryCopy ||
-                   value.opcode == Opcode::AbiX87Push || value.opcode == Opcode::AbiX87Pop) {
-            emit_boundary_access(function, value);
-        } else if (value.opcode == Opcode::AbiImmediate) {
-            const auto reg = value.defs.front();
-            const auto immediate = std::get<machine::ImmediateOperand>(value.operands.front()).value;
-            const auto id = std::get<machine::ImmediateOperand>(value.operands[1]).value;
-            const auto* view = machine_register_view({static_cast<std::uint16_t>(id)});
-            instruction("mov" + std::string(1, suffix(reg.mode.bits)),
-                "$" + std::to_string(immediate) + ", " +
-                register_name(view->bit_offset ? view->name : view->storage_name, reg.mode.bits));
-        } else if (value.opcode == Opcode::AbiStackRewind) {
+        if (value.opcode == Opcode::AbiStackRewind) {
             const auto bytes = std::get<machine::ImmediateOperand>(value.operands.front()).value;
             instruction("leaq", "-" + std::to_string(bytes) + "(%rsp), %rsp");
-        } else if (value.opcode == Opcode::PrepareCall) {
-            const auto& symbol = std::get<machine::SymbolOperand>(value.operands.front());
-            (void)prepare_call_target(function, hir_.function(*symbol.function),
-                                      symbol, value.location);
-        } else if (value.opcode == Opcode::OutgoingStore) {
-            const auto source = value.uses.front();
-            const auto offset = std::get<machine::ImmediateOperand>(value.operands[1]).value;
-            const auto address = outgoing_memory(offset);
-            if (floating_register(function, source)) {
-                const auto* assigned = assigned_simd_register(function, source);
-                const std::string_view work = assigned ? assigned->name : "xmm0";
-                if (!assigned) load_float(function, source, work);
-                instruction(source.mode.bits == 32 ? "movss" : "movsd",
-                            "%" + std::string(work) + ", " + address);
-            } else {
-                const auto* assigned = assigned_integer_register(function, source);
-                const std::string_view work = assigned ? assigned->storage_name : "rax";
-                if (!assigned) load(function, source, work);
-                instruction("mov" + std::string(1, suffix(source.mode.bits)),
-                            register_name(work, source.mode.bits) + ", " + address);
-            }
-        } else if (value.opcode == Opcode::IncomingLoad) {
-            const auto target = value.defs.front();
-            const auto offset = std::get<machine::ImmediateOperand>(value.operands.front()).value;
-            const auto address = incoming_memory(offset);
-            if (floating_register(function, target)) {
-                const auto* assigned = assigned_simd_register(function, target);
-                const std::string_view work = assigned ? assigned->name : "xmm0";
-                instruction(target.mode.bits == 32 ? "movss" : "movsd",
-                            address + ", %" + std::string(work));
-                store_float(function, target, work);
-            } else {
-                const auto* assigned = assigned_integer_register(function, target);
-                const std::string_view work = assigned ? assigned->storage_name : "rax";
-                emit_integer_load(target.mode.bits, address, work);
-                store(function, target, work);
-            }
         } else if (value.opcode == Opcode::Parameter ||
                    value.opcode == Opcode::AggregateParameter) {
             diagnostics_.error(value.location, "x86-64 cannot select the parameter transport");
         } else if (value.opcode == Opcode::Vparameter) {
             diagnostics_.error(value.location, "x86-64 cannot select the parameter transport");
-        } else if (value.opcode == Opcode::LabelAddress) {
-            emit_label_address(function, value);
-        } else if (value.opcode == Opcode::StackAddress) {
-            emit_stack_address(function, value);
-        } else if (value.opcode == Opcode::GlobalAddress) {
-            emit_global_address(function, value);
-        } else if (value.opcode == Opcode::IndexedAddress) {
-            emit_indexed_address(function, value);
         } else if (value.opcode == Opcode::Fparameter) {
             diagnostics_.error(value.location, "x86-64 cannot select the parameter transport");
         } else if (value.opcode == Opcode::Phi ||
@@ -26974,9 +26662,6 @@ private:
         } else if (value.opcode == Opcode::Load ||
                    value.opcode == Opcode::Store) {
             emit_load_store(function, value);
-        } else if (value.opcode == Opcode::AggregateLoad ||
-                   value.opcode == Opcode::AggregateStore) {
-            emit_aggregate_load_store(function, value);
         } else if (value.opcode == Opcode::Fload ||
                    value.opcode == Opcode::Fstore) {
             emit_float_load_store(function, value);
@@ -26986,9 +26671,6 @@ private:
         } else if (value.opcode == Opcode::PointerLoad ||
                    value.opcode == Opcode::PointerStore) {
             emit_pointer_access(function, value);
-        } else if (value.opcode == Opcode::AggregatePointerLoad ||
-                   value.opcode == Opcode::AggregatePointerStore) {
-            emit_aggregate_pointer_access(function, value);
         } else if (value.opcode == Opcode::FpointerLoad ||
                    value.opcode == Opcode::FpointerStore) {
             emit_float_pointer_access(function, value);
@@ -27002,19 +26684,11 @@ private:
             emit_float_indexed_load(function, value);
         } else if (value.opcode == Opcode::FindexedStore) {
             emit_float_indexed_store(function, value);
-        } else if (value.opcode == Opcode::GlobalLoad ||
-                   value.opcode == Opcode::GlobalStore) {
-            emit_global_access(function, value);
-        } else if (value.opcode == Opcode::AggregateGlobalLoad ||
-                   value.opcode == Opcode::AggregateGlobalStore) {
-            emit_aggregate_global_access(function, value);
-        } else if (value.opcode == Opcode::FglobalLoad ||
-                   value.opcode == Opcode::FglobalStore) {
-            emit_float_global_access(function, value);
         } else if (value.opcode == Opcode::AtomicCompilerFence) {
             return;
-        } else if (value.opcode == Opcode::Patch) {
-            emit_patch(function, value);
+        } else if (value.opcode == Opcode::PatchField || value.opcode == Opcode::PatchFieldEnd ||
+                   value.opcode == Opcode::PatchFieldRead) {
+            emit_patch_cell(value);
         } else if (value.opcode == Opcode::Expect) {
             if (same_physical_assignment(
                     function, value.uses.front(), value.defs.front())) {
@@ -27645,7 +27319,7 @@ private:
     native::CfiState cfi_state_;
     native::CfiState cfi_body_;
     std::ostringstream output_;
-    std::unordered_set<std::uint32_t> emitted_patch_cells_;
+    std::unordered_set<std::uint32_t> selected_patch_cells_;
     std::vector<FloatLiteral> float_literals_;
     // Literals in the shared read-only section by unit; functions of a unit
     // there share them.
