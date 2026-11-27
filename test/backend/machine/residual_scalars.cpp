@@ -20,6 +20,15 @@ TEST_ABI std::uint64_t residual_float_to_uw(float);
 TEST_ABI std::uint64_t residual_double_to_uw(double);
 TEST_ABI double residual_minimum(double, double);
 TEST_ABI float residual_maximum(float, float);
+TEST_ABI std::int64_t residual_signed_widen(std::int8_t);
+TEST_ABI std::uint64_t residual_unsigned_widen(std::uint32_t, std::uint32_t);
+TEST_ABI bool residual_same(double, double);
+TEST_ABI bool residual_ordered(double, double);
+TEST_ABI double residual_select(double, double, double, double);
+TEST_ABI double residual_float_math(float, float, const float*);
+TEST_ABI std::int32_t residual_round_trip(std::int32_t);
+TEST_ABI double residual_phi(bool, bool);
+TEST_ABI void residual_wide_copy(unsigned __int128*, const unsigned __int128*, std::int8_t);
 }
 
 int main() {
@@ -40,4 +49,19 @@ int main() {
         std::bit_cast<std::uint64_t>(residual_minimum(-0.0, 0.0)) != high ||
         residual_maximum(1.0f, float_nan) != 1.0f ||
         residual_maximum(-1.0f, 3.0f) != 3.0f) return 4;
+    if (residual_signed_widen(-113) != -113 ||
+        residual_unsigned_widen(0xffffffffU, 4) != 3) return 5;
+    if (!residual_same(-0.0, 0.0) || residual_same(double_nan, double_nan) ||
+        residual_ordered(double_nan, 0.0) || !residual_ordered(-1.0, 0.0) ||
+        residual_select(1, 2, 3.25, -0.0) != 3.25 ||
+        std::bit_cast<std::uint64_t>(residual_select(double_nan, 2, 3.25, -0.0)) != high) return 6;
+    const float factor = 2.0f;
+    if (residual_float_math(6.0f, 2.0f, &factor) != -8.5 ||
+        residual_round_trip(-15) != -7 ||
+        residual_phi(true, false) != 0.0 || residual_phi(true, true) != -2.5 ||
+        residual_phi(false, true) != 3.75) return 7;
+    const unsigned __int128 input = (static_cast<unsigned __int128>(high) << 64) + 3;
+    unsigned __int128 output = 0;
+    residual_wide_copy(&output, &input, -4);
+    if (output != input - 4) return 8;
 }

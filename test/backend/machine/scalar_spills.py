@@ -34,6 +34,7 @@ def pressure(name, *extra):
         f"-DTEST_CONTRACT={int('-ffp-contract=fast' in extra)}",
         fixture / "scalar_spills.cpp", obj, "-o", exe)
     run(exe)
+    (args.output / (name + ".machine")).write_text(code)
     return code
 
 
@@ -62,16 +63,16 @@ if not re.search(r"\$rax:i64 = x86\.spill\.restore slot\d+:i64[^\n]*\n"
                  r"  indirect-branch \$rax:i64", spilled):
     raise AssertionError(f"Expected an explicit computed-goto target reload\n{spilled}")
 
-for form in (r"x86\.select\.cmov", r"x86\.fcmp\.eq .*\$dl:i8",
-             r"x86\.sext", r"x86\.ftruncate", r"x86\.select\.mask\.",
+for form in (r"x86\.scalar\.cmov[ql]", r"x86\.scalar\.setcc \$dl:i8 .*flags\.notparity",
+             r"x86\.(?:scalar|simd)\.movs[bw][lq]", r"x86\.simd\.cvtsd2ss", r"x86\.scalar\.cmpltsd",
              r"x86\.simd\.cvtsi2sdq \$rax:i64, \$xmm0:i64",
              r"x86\.simd\.cvttsd2siq \$xmm0:i64, \$rax:i64"):
     if not re.search(form, spilled):
-        raise AssertionError(f"Expected selected form {form} under pressure\n{spilled}")
+        raise AssertionError(f"Expected selected form {form} in spilled.machine")
 
 cpuinfo = Path("/proc/cpuinfo")
 if cpuinfo.is_file() and {"avx2", "fma"} <= set(cpuinfo.read_text().split()):
     contracted = pressure("contracted", "-fno-register-allocation",
                           "-march=x86-64-v3", "-ffp-contract=fast")
-    if not re.search(r"x86\.fma\.scalar \$xmm0:i64, \$xmm1:i64, \$xmm2:i64", contracted):
-        raise AssertionError(f"Expected explicit FMA operands\n{contracted}")
+    if not re.search(r"x86\.scalar\.vfmadd132sd \$xmm2:i64, \$xmm1:i64, \$xmm0:i64", contracted):
+        raise AssertionError("Expected explicit FMA operands in contracted.machine")
