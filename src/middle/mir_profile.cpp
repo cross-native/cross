@@ -129,7 +129,8 @@ private:
 
 // A line shared by both paths can give one arm the whole diamond's count.
 // Recover its share when both ends corroborate that count and the other
-// arm has an independent, smaller count.
+// arm has an independent, smaller count. Without a sample on that arm,
+// a residual within the same tolerance counts as zero.
 void reconcile_diamond_counts(const ManagedFunction& function,
                               std::vector<std::optional<std::uint64_t>>& known) {
     const auto agrees = [](std::uint64_t a, std::uint64_t b) {
@@ -148,15 +149,17 @@ void reconcile_diamond_counts(const ManagedFunction& function,
         const auto& end = known[join.front().value];
         auto& a = known[left.id.value];
         auto& b = known[right.id.value];
-        if (!end || !a || !b) continue;
+        if (!end) continue;
         const auto total = *known[block.id.value];
-        const bool whole_a = agrees(*a, total) && agrees(*a, *end);
-        const bool whole_b = agrees(*b, total) && agrees(*b, *end);
+        const bool whole_a = a && agrees(*a, total) && agrees(*a, *end);
+        const bool whole_b = b && agrees(*b, total) && agrees(*b, *end);
         if (whole_a == whole_b) continue;
         auto& inclusive = whole_a ? *a : *b;
-        const auto other = whole_a ? *b : *a;
-        if (other && other < std::min(total, *end)) {
-            inclusive = std::min(inclusive, total - other);
+        auto& other = whole_a ? b : a;
+        if (!other) {
+            other = 0;
+        } else if (*other && *other < std::min(total, *end)) {
+            inclusive = std::min(inclusive, total - *other);
         }
     }
 }

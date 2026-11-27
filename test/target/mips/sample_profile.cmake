@@ -133,3 +133,7 @@ file(WRITE "${profile}" "choose_step:30000:10000\n 2: 10000\n 3: 9999\n 5: 10001
 check_counts(ambiguous "${profile}" 9999 10001)
 file(WRITE "${profile}" "choose_step:30000:10000\n 2: 10000\n 3: 9999\n 5: 8000\n 7: 7000\n")
 check_counts(disagreeing-join "${profile}" 9999 8000)
+file(WRITE "${profile}" "choose_step:30000:10000\n 2: 10000\n 3: 9999\n 7: 10001\n")
+check_counts(unobserved-arm "${profile}" 9999 0)
+file(WRITE "${profile}" "choose_step:30000:10000\n 2: 10000\n 3: 9800\n 7: 10001\n")
+check_counts(observable-remainder "${profile}" 9800 200)

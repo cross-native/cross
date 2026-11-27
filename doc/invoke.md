@@ -298,7 +298,8 @@ other entrances, a sample attributed to one arm can count the whole branch.
 When just one arm agrees with both the split and join counts to within one
 part in a thousand, the compiler caps that arm's count at the split count
 minus the other arm's count, provided the latter is positive and below both
-endpoint counts. Functions without a record keep the compiler's static estimate.
+endpoint counts. If the other arm has no sample, its inferred count is zero.
+Functions without a record keep the compiler's static estimate.
 
 A call ran as often as its line's `TARGET:COUNT` items give its callee, or
 else as the line's largest count, where an inlined call of the callee on that
