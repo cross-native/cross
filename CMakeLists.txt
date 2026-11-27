@@ -3953,6 +3953,27 @@ if(BUILD_TESTING)
                 SKIP_REGULAR_EXPRESSION "skipping MIPS")
         endforeach()
     endforeach()
+    foreach(registry_endian big little)
+        add_test(NAME cross_mips_registry_colors_${registry_endian}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/registry_colors.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_n64_entry_start.s
+                -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/registry-colors-${registry_endian}
+                -DN64_ENDIAN=${registry_endian} -DEXTRA_FLAGS=-fno-eval-calls
+                -P "${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake")
+        set_tests_properties(cross_mips_registry_colors_${registry_endian} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.register_allocation;isa.mips64;profile.n64;endian.${registry_endian};opt.O2"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
+    add_test(NAME cross_mips_registry_colors_codegen
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/registry_colors.x
+            -P "${CMAKE_SOURCE_DIR}/test/target/mips/registry_colors.cmake")
+    set_tests_properties(cross_mips_registry_colors_codegen PROPERTIES
+        LABELS "check.codegen;arch.mips;backend.native;feature.register_allocation;isa.mips64;profile.n64;endian.big;opt.O2")
     add_test(NAME cross_mips_explicit_spills_codegen
         COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
             -DPYTHON=${Python3_EXECUTABLE}

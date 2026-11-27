@@ -259,7 +259,7 @@ bool odd_single_fprs(const Subtarget& subtarget) {
 
 // The FPR that holds a floating comparison's result on Release 6, which no
 // value takes: F1, or in FPXX code, which keeps 64-bit values such as a
-// double comparison's result in even registers, the staging register F4.
+// double comparison's result in even registers, F4.
 std::string_view release6_condition_fpr(const Subtarget& subtarget) {
     return subtarget.has_feature(Feature::Fp64) ? "f1" : "f4";
 }
@@ -1112,8 +1112,8 @@ double successor_load_wait(const LoadTiming& timing, std::span<const LoadReader>
 // emit code stand between them beyond those that the load's latency needs
 // (load_gap; negative while the branch waits). The delay-slot scan keeps
 // them all where none is spare, and the planner after allocation counts
-// them so (plan_allocated_region). The branch's operands have colors: the
-// emitter stages others right before it.
+// them so (plan_allocated_region). This accounts for assigned branch
+// operands and the explicit loads that feed them.
 struct BranchLoadGap {
     std::size_t load{};
     int spare{};
@@ -6579,8 +6579,8 @@ private:
                             return instruction.kind == machine::InstructionKind::Call;
                         });
                 });
-        // These registers are never implicit emitter scratches on the
-        // native-width scalar path. They are preferred because they
+        // Native-width scalar instructions leave these registers
+        // available for operands. They are preferred because they
         // require no prologue save under o32/EABI.
         for (const auto id : {2U, 3U, 4U, 5U, 6U, 7U,
                               14U, 15U, 24U, 25U}) {
@@ -6630,12 +6630,12 @@ private:
     }
 
     // F0/F2/F4 remain reserved for conversion, comparison, and ABI
-    // staging, and on Release 6 F1 for comparison results outside FPXX
+    // temporaries, and on Release 6 F1 for comparison results outside FPXX
     // code (release6_condition_fpr). Even registers
     // hold FR=0 doubles and the singles of FPUs without odd
     // single-precision registers; odd ones hold values in the functions
     // that odd_fpr_colors_ permits, except that the odd halves of the FR=0
-    // staging pairs stay free. Volatile registers come first.
+    // reserved pairs stay free. Volatile registers come first.
     std::vector<machine::PhysicalRegisterId> allocatable_fprs() const {
         std::vector<machine::PhysicalRegisterId> floating_colors;
         const auto add_colors = [&](unsigned first, unsigned last,
@@ -6807,11 +6807,28 @@ private:
     // aggregate and unaligned accesses and the entry and return boundaries.
     // An INS result never holds its field (allocation_constraints), so INS
     // works in its result.
-    static bool uses_scratch_colors(const machine::Instruction& value) {
+    // Preparing a tied integer output can overwrite an independent
+    // register input. The form encoder then uses an integer temporary.
+    bool form_needs_gpr_scratch(const machine::Instruction& value) const {
+        const auto& form = subtarget_.target().instructions.at(
+            std::get<machine::ImmediateOperand>(value.operands.front()).value);
+        return std::ranges::any_of(form.operands, [](const auto& field) {
+            return field.allow_register && field.register_class != "floating" &&
+                field.role == InstructionOperandRole::InOut;
+        }) && std::ranges::any_of(form.operands, [](const auto& field) {
+            return field.allow_memory ||
+                (field.role == InstructionOperandRole::Input &&
+                 field.allow_register && field.register_class != "floating");
+        });
+    }
+
+    bool uses_scratch_colors(const machine::Instruction& value) const {
         if (value.kind == machine::InstructionKind::Return ||
             value.kind == machine::InstructionKind::Call) return true;
         if (value.kind != machine::InstructionKind::Target) return false;
         switch (decode_opcode(value.opcode)) {
+        case Opcode::Machine:
+            return form_needs_gpr_scratch(value);
         case Opcode::AggregateIndexedLoad:
         case Opcode::AggregateLoad:
         case Opcode::AggregateStore:
@@ -6848,10 +6865,7 @@ private:
     // Only classified transport reserves scratch colors at a boundary.
     bool scratch_colors_eligible(const machine::Function& function) const {
         scratch_channels_ = 0;
-        if (!options_.register_allocation || naked_ || !hard_slots_.empty()) return false;
-        for (const auto& block : function.blocks) for (const auto& value : block.instructions) {
-            if (decode_opcode(value.opcode) == Opcode::Machine) return false;
-        }
+        if (!options_.register_allocation || naked_) return false;
         scratch_channels_ = ~scratch_boundary_mask(function) & 15U;
         return scratch_channels_ != 0;
     }
@@ -6909,6 +6923,7 @@ private:
             opcode == Opcode::LifetimeEnd || opcode == Opcode::IntrinsicNoop) {
             return true;
         }
+        if (opcode == Opcode::Machine) return !form_needs_gpr_scratch(value);
         if (!registers_colorable(true)) return false;
         if ((opcode >= Opcode::Add && opcode <= Opcode::CmpUge) ||
             (opcode >= Opcode::Fadd && opcode <= Opcode::FcmpGe) ||
@@ -8048,9 +8063,9 @@ private:
         return prepared;
     }
 
-    // Only integer spills need the GPR scratches. Floating spills use FPR
-    // scratches, memory, or an interfering home register in the other bank.
-    // Both inputs and results may use t2/t3 when they have no color.
+    // Check whether the integer operands of each instruction have colors
+    // before comparing spill costs. Floating operands have their own palette
+    // and may have an integer home.
     bool scratch_values_colored(const machine::Function& function) const {
         const auto& colors = function.virtual_register_assignments;
         for (const auto& block : function.blocks) {
@@ -9143,13 +9158,13 @@ private:
                 bool ordinary = (simple || local_splits) && !phi_instruction(instruction) && (frame_values || !instruction.patch);
                 // An indirect jump reads its target before the callee
                 // clobbers registers. With fixed arguments already placed,
-                // its transfer needs no other staging register.
+                // it reads only its assigned target register.
                 const bool indirect_call = instruction.kind == machine::InstructionKind::Call &&
                     instruction.fixed_arguments && !instruction.operands.empty() &&
                     std::holds_alternative<machine::RegisterOperand>(instruction.operands.front());
                 if (local_splits && !simple && !indirect_call) {
                     // Until the multiword operation is split, keep short
-                    // ranges outside all its internal staging registers.
+                    // ranges outside its fixed scratch registers.
                     for (auto unit : {1U, 8U, 9U, 10U, 11U}) {
                         occupied[i].insert(unit);
                         fixed[i].insert(unit);
@@ -9848,7 +9863,7 @@ private:
             const auto weights = allocation_weights(function);
             const auto unit = allocation_unit();
             // `splits` counts what splitting a value around the calls it
-            // crosses costs, as the emitter splits: a load after each call
+            // crosses costs under split placement: a load after each call
             // unless the block's next call splits it again before anything
             // reads it, and one store in each block, or one where the value
             // is defined when that runs less often (store_split_definitions).
@@ -14725,7 +14740,7 @@ private:
             }
             return std::nullopt;
         };
-        // Leave FPR headroom for staging. For size, a hoisted
+        // Leave FPR headroom for short reload ranges. For size, a hoisted
         // constant must not need a register the function would
         // then save and restore: one beyond the volatile colors
         // and the function's peak pressure.
@@ -16236,7 +16251,7 @@ private:
             // otherwise-ready nodes.
             return compact ? 40 : 24;
         };
-        // Leave two colors for loop-PHI interference and emitter staging that
+        // Leave two colors for loop-PHI interference and short spill ranges that
         // are not visible in a single straight-line scheduling region.
         constexpr unsigned schedulable_gpr_peak = 17U;
         constexpr unsigned schedulable_fpr_peak = 11U;
@@ -16703,8 +16718,8 @@ private:
         // finishes sooner, needs no more separating NOPs, and needs no
         // further preserved register: with the values live through the
         // region, no bank's peak passes both the region's and the bank's
-        // volatile colors, less the colors that loop PHIs and emitter
-        // staging take (as for loop constants). An order that loads before
+        // volatile colors, less the colors taken by loop PHIs and short
+        // spill ranges. An order that loads before
         // a store, which only MIR's access facts allow, may take one
         // register more where the saved cycles repay its save and restore.
         // Separating a load from a HI/LO writer can earn the same credit.
@@ -17172,9 +17187,8 @@ private:
             });
     }
 
-    // The reads from their homes, beyond one per use, of the uses of
-    // `instruction` that have no color: a call argument or a returned value
-    // that the emitter places piece by piece is read for each piece.
+    // Price the extra reads when ABI lowering transfers an uncolored
+    // argument or return value in separate pieces.
     std::vector<std::pair<machine::Register, std::uint64_t>> piece_reads(
         const machine::Instruction& instruction,
         const std::optional<SignatureLayout>& function_layout) const {
@@ -17825,7 +17839,7 @@ private:
 
     // A colored scalar boundary transfer can move under the same register
     // dependencies as its users. Calls, hard bindings, frame state and
-    // instructions with implicit spill staging still delimit regions.
+    // opaque forms and unresolved operands delimit regions.
     bool allocated_barrier(const machine::Function& function,
                            const machine::Instruction& instruction,
                            bool ordered_stores, bool boundary_motion = false) const {
@@ -18899,9 +18913,8 @@ private:
             std::vector<std::uint32_t> reads;
             std::vector<std::uint32_t> writes;
             std::vector<std::uint32_t> clobbers;
-            // ABI models may use the emitter's staging registers. A fixed
-            // value there cannot cross a compound operation whose internal
-            // scratch writes are still implicit.
+            // A fixed ABI value must stay clear of the scratch registers
+            // used by instruction encodings that still expand in emission.
             std::vector<std::uint32_t> fixed_scratch;
             for (std::size_t node = 0; node < count; ++node) {
                 if (at(node).kind != machine::InstructionKind::Copy) continue;
