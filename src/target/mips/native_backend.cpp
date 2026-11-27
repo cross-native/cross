@@ -2500,7 +2500,21 @@ Opcode swapped_comparison(Opcode predicate) {
     }
 }
 
-std::optional<Opcode> zero_branches(Opcode predicate) {
+std::optional<Opcode> zero_branches(Opcode predicate, std::uint64_t field = 0) {
+    if (field == 1) {
+        switch (predicate) {
+        case Opcode::CmpSlt: return Opcode::Blez;
+        case Opcode::CmpSge: return Opcode::Bgtz;
+        case Opcode::CmpUlt: return Opcode::Beqz;
+        case Opcode::CmpUge: return Opcode::Bnez;
+        default: return std::nullopt;
+        }
+    }
+    if (field == static_cast<std::uint64_t>(-1)) {
+        if (predicate == Opcode::CmpSgt) return Opcode::Bgez;
+        if (predicate == Opcode::CmpSle) return Opcode::Bltz;
+    }
+    if (field != 0) return std::nullopt;
     switch (predicate) {
     case Opcode::CmpSlt: return Opcode::Bltz;
     case Opcode::CmpSge: return Opcode::Bgez;
@@ -2542,8 +2556,8 @@ bool select_integer_branches(machine::Function& function) {
         const auto zero = machine::Register::physical_register({0}, left.mode);
         const auto* immediate = branch.operands.size() == 4
             ? std::get_if<machine::ImmediateOperand>(&branch.operands.back()) : nullptr;
-        const auto direct = immediate && immediate->value == 0 ? zero_branches(predicate)
-                                                               : std::nullopt;
+        const auto direct = immediate ? zero_branches(predicate, immediate->value)
+                                      : std::nullopt;
         Opcode form = Opcode::Bne;
         std::optional<machine::Instruction> compare;
         if (direct) {
@@ -20037,7 +20051,7 @@ private:
                 : nullptr;
             const bool needs_at = opcode >= Opcode::CmpSlt &&
                 opcode <= Opcode::CmpUge &&
-                !(immediate && immediate->value == 0 && zero_branches(opcode));
+                !(immediate && zero_branches(opcode, immediate->value));
             // A branch tests equality with zero or a register, and order
             // with a register or an immediate that a zero branch or SLTI
             // and SLTIU take.
@@ -20045,7 +20059,7 @@ private:
                 (opcode == Opcode::CmpEq || opcode == Opcode::CmpNe
                      ? immediate->value == 0 && immediate->high == 0
                      : opcode < Opcode::CmpSlt || opcode > Opcode::CmpUge ||
-                           (immediate->value == 0 && zero_branches(opcode)) ||
+                           zero_branches(opcode, immediate->value) ||
                            compare_immediate(opcode, immediate->value,
                                              found->uses.front().mode.bits));
             if ((!integer && !floating) || !testable || (naked_ && needs_at) ||

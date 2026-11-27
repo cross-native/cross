@@ -60,7 +60,23 @@ static u32 update(in u32 value) {
 }
 #endif
 
+[[noinline]]
+static u32 boundary(in i32 x, in u32 u) {
+    if (x < 1i32) {
+        path = 8u32;
+        if (x <= -1i32) return 1u32;
+        return 2u32;
+    }
+    if (u < 1u32) { path = 9u32; return 3u32; }
+    path = 10u32;
+    return 4u32;
+}
+
 global u32 test_entry() {
+    if (boundary((i32)0x80000000u32, 0u32) != 1u32 || path != 8u32) return 16u32;
+    if (boundary(0i32, 1u32) != 2u32 || path != 8u32) return 17u32;
+    if (boundary(1i32, 0u32) != 3u32 || path != 9u32) return 18u32;
+    if (boundary(1i32, 0x80000000u32) != 4u32 || path != 10u32) return 19u32;
 #if $::has_feature($::feature::atomics)
     if (update(0xfffffffeu32) != 0u32) return 21u32;
 #endif
