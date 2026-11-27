@@ -19464,12 +19464,60 @@ private:
                 }
             }
         }
-        // Color fallback homes independently from physical registers.  A
-        // value allocated to a register may still need its home at a call, so
-        // all SSA values participate; finalize_frame later elides colors whose
-        // members need no materialized home.
-        std::vector<std::uint32_t> spill_order(count);
-        for (std::uint32_t id = 0; id < count; ++id) spill_order[id] = id;
+        // Record the volatile assignments that cross each call. Their homes
+        // stay in the frame, and the call records which values it holds there.
+        std::vector<bool> split_home(count);
+        for (auto& block : current_.blocks) {
+            auto live = live_out[block.id.value];
+            for (auto item = block.instructions.rbegin();
+                 item != block.instructions.rend(); ++item) {
+                const bool phi = is_phi(*item);
+                for (const auto& definition : item->defs) {
+                    if (definition.kind == machine::RegisterKind::Virtual) {
+                        live.erase(definition.id);
+                    }
+                }
+                if (item->kind == machine::InstructionKind::Call) {
+                    const auto ranges = call_preserved_ranges(hir_, dynamic_plans_, *item);
+                    std::vector<std::uint32_t> ids(live.begin(), live.end());
+                    std::sort(ids.begin(), ids.end());
+                    for (const auto id : ids) {
+                        if (id >= count ||
+                            !current_.virtual_register_assignments[id]) {
+                            continue;
+                        }
+                        const auto assigned =
+                            *current_.virtual_register_assignments[id];
+                        const auto* view = canonical_storage_view(assigned);
+                        const bool call_clobbers_assignment = view &&
+                            !ranges[view->storage_id].contains(
+                                {0, current_.virtual_registers[id].bits});
+                        if (call_clobbers_assignment) {
+                            split_home[id] = true;
+                            item->live_across_call.push_back(
+                                machine::Register::virtual_register(
+                                    {id}, current_.virtual_registers[id]));
+                        }
+                    }
+                }
+                if (!phi) {
+                    for (const auto& use : item->uses) {
+                        if (use.kind == machine::RegisterKind::Virtual) {
+                            live.insert(use.id);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Color the homes that can see spills or call splits.
+        std::vector<std::uint32_t> spill_order;
+        for (std::uint32_t id = 0; id < count; ++id) {
+            if (split_home[id] || (!current_.virtual_register_assignments[id] &&
+                                   !current_.rematerialized_immediates[id])) {
+                spill_order.push_back(id);
+            }
+        }
         std::sort(spill_order.begin(), spill_order.end(),
                   [&](std::uint32_t left, std::uint32_t right) {
                       if (interference[left].size() != interference[right].size()) {
@@ -19597,50 +19645,6 @@ private:
         std::sort(ordered_preserved.begin(), ordered_preserved.end());
         for (const auto storage : ordered_preserved) {
             add_preserved_storage(storage);
-        }
-
-        // Record the volatile assignments that cross each call. Their homes
-        // stay in the frame, and the call records which values it holds there.
-        for (auto& block : current_.blocks) {
-            auto live = live_out[block.id.value];
-            for (auto item = block.instructions.rbegin();
-                 item != block.instructions.rend(); ++item) {
-                const bool phi = is_phi(*item);
-                for (const auto& definition : item->defs) {
-                    if (definition.kind == machine::RegisterKind::Virtual) {
-                        live.erase(definition.id);
-                    }
-                }
-                if (item->kind == machine::InstructionKind::Call) {
-                    const auto ranges = call_preserved_ranges(hir_, dynamic_plans_, *item);
-                    std::vector<std::uint32_t> ids(live.begin(), live.end());
-                    std::sort(ids.begin(), ids.end());
-                    for (const auto id : ids) {
-                        if (id >= count ||
-                            !current_.virtual_register_assignments[id]) {
-                            continue;
-                        }
-                        const auto assigned =
-                            *current_.virtual_register_assignments[id];
-                        const auto* view = canonical_storage_view(assigned);
-                        const bool call_clobbers_assignment = view &&
-                            !ranges[view->storage_id].contains(
-                                {0, current_.virtual_registers[id].bits});
-                        if (call_clobbers_assignment) {
-                            item->live_across_call.push_back(
-                                machine::Register::virtual_register(
-                                    {id}, current_.virtual_registers[id]));
-                        }
-                    }
-                }
-                if (!phi) {
-                    for (const auto& use : item->uses) {
-                        if (use.kind == machine::RegisterKind::Virtual) {
-                            live.insert(use.id);
-                        }
-                    }
-                }
-            }
         }
     }
 
