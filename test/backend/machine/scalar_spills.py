@@ -64,8 +64,8 @@ if not re.search(r"\$rax:i64 = x86\.spill\.restore slot\d+:i64[^\n]*\n"
 
 for form in (r"x86\.select\.cmov", r"x86\.fcmp\.eq .*\$dl:i8",
              r"x86\.sext", r"x86\.ftruncate", r"x86\.select\.mask\.",
-             r"x86\.cvt\.unsigned\.to\.float \$rax:i64",
-             r"x86\.cvt\.float\.to\.unsigned \$xmm0:i64"):
+             r"x86\.simd\.cvtsi2sdq \$rax:i64, \$xmm0:i64",
+             r"x86\.simd\.cvttsd2siq \$xmm0:i64, \$rax:i64"):
     if not re.search(form, spilled):
         raise AssertionError(f"Expected selected form {form} under pressure\n{spilled}")
 

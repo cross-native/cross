@@ -13342,6 +13342,19 @@ if(BUILD_TESTING)
     set_tests_properties(cross_runtime_native_stack_alignment PROPERTIES
         LABELS "check.runtime;arch.x86_64;backend.native;feature.frame;opt.O2")
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        foreach(scalar_abi sysv_abi ms_abi)
+            foreach(scalar_level O0 O2)
+                set(scalar_test cross_x86_64_residual_scalars_${scalar_abi}_${scalar_level})
+                add_test(NAME ${scalar_test}
+                    COMMAND "${Python3_EXECUTABLE}"
+                        "${CMAKE_SOURCE_DIR}/test/backend/machine/residual_scalars.py"
+                        --cc $<TARGET_FILE:cross_cc> --cxx "${CMAKE_CXX_COMPILER}"
+                        --abi "${scalar_abi}" --level "${scalar_level}"
+                        --output "${CMAKE_CURRENT_BINARY_DIR}/${scalar_test}")
+                set_tests_properties(${scalar_test} PROPERTIES
+                    LABELS "check.runtime;arch.x86_64;backend.native;feature.atomics;feature.floating;feature.integer128;abi.${scalar_abi};opt.${scalar_level}")
+            endforeach()
+        endforeach()
         foreach(frame_abi sysv_abi ms_abi)
             add_test(NAME cross_x86_64_frame_program_${frame_abi}
                 COMMAND "${Python3_EXECUTABLE}"
