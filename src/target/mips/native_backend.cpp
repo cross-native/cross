@@ -21372,6 +21372,9 @@ private:
     }
 
     bool split_allocated_materializations(machine::Function& function) const {
+        // Diagnosed interfaces can have no carrier for a result. Their
+        // storage operands were never formed, so there is nothing to split.
+        if (diagnostics_.errors()) return false;
         // Match the original per-word timing where the slot planner can
         // move these integer constants.
         const bool count_integer_words = options_.schedule_insns2 &&
@@ -21381,7 +21384,8 @@ private:
             std::vector<machine::Instruction> words;
             words.reserve(block.instructions.size());
             for (auto& instruction : block.instructions) {
-                if (!split_unaligned(function, instruction, words) &&
+                if (!split_select(function, instruction, words) &&
+                    !split_unaligned(function, instruction, words) &&
                     !split_materialization(function, instruction, words, count_integer_words))
                     words.push_back(std::move(instruction));
                 else
@@ -21390,6 +21394,113 @@ private:
             block.instructions = std::move(words);
         }
         return changed;
+    }
+
+    bool split_select(const machine::Function& function, const machine::Instruction& value,
+                      std::vector<machine::Instruction>& words) const {
+        const auto op = decode_opcode(value.opcode);
+        const bool boolean = floating_predicate(op);
+        const bool floating = op == Opcode::Fselect;
+        if (!boolean && !floating && op != Opcode::Select) return false;
+        const auto dst = value.defs.front();
+        const auto bits = dst.mode.bits;
+        const bool fused = !value.condition_predicate.empty();
+        const bool r6 = release6(subtarget_);
+        const auto forms = conditional_select_instructions(subtarget_,
+            boolean ? SelectCostQuery{32, true, true} : SelectCostQuery{bits, floating, fused});
+        if (forms.empty()) return false;
+
+        using R = machine::Register;
+        const auto physical = [&](R reg) {
+            return reg.kind == machine::RegisterKind::Physical ? reg :
+                R::physical_register(machine::storage_register(function, reg.id).value(), reg.mode);
+        };
+        const auto word = [&](Opcode opcode, R result, std::vector<R> uses) -> machine::Instruction& {
+            auto& insn = words.emplace_back(target_instruction(opcode, value.location));
+            insn.inline_site = value.inline_site;
+            insn.debug_state = value.debug_state;
+            insn.defs = {result};
+            insn.uses = std::move(uses);
+            return insn;
+        };
+        const auto zero = R::physical_register({0}, machine::i32);
+        auto condition = value.uses.front();
+        bool positive = true;
+        if (boolean || fused) {
+            auto compare = select_float_condition(subtarget_, value);
+            if (fused) {
+                compare.condition_predicate = value.condition_predicate;
+                compare.uses.resize(2);
+                compare.operands.resize(2);
+            }
+            compare.debug_state = value.debug_state;
+            condition = compare.defs.front();
+            positive = compare.condition_predicate != Opcode::FcmpNe;
+            words.push_back(std::move(compare));
+        }
+        if (boolean) {
+            if (r6) {
+                word(Opcode::Mfc1, physical(dst), {condition});
+                auto& last = word(positive ? Opcode::Andi : Opcode::Addiu, dst, {physical(dst)});
+                last.operands.push_back(immediate_operand(1, 0, machine::i32, false));
+            } else {
+                word(Opcode::ImmediateOne, physical(dst), {});
+                word(positive ? Opcode::Movf : Opcode::Movt, dst, {zero, condition, physical(dst)});
+            }
+            return true;
+        }
+        const auto yes = value.uses[value.uses.size() - 2];
+        const auto no = value.uses.back();
+        const auto result = physical(dst);
+        if (floating && r6) {
+            if (!fused) {
+                condition = R::physical_register(release6_condition_register(subtarget_), dst.mode);
+                word(Opcode::Mtc1, condition, {value.uses.front()});
+            }
+            word(bits == 32 ? Opcode::SelS : Opcode::SelD, condition,
+                 {positive ? no : yes, positive ? yes : no, condition});
+            word(bits == 32 ? Opcode::MovS : Opcode::MovD, dst, {condition});
+            return true;
+        }
+        // Scratch writes in a naked function must fit its declared contract.
+        const auto scratch = [&] {
+            if (naked_) {
+                const auto& entity = hir_.function(function.source);
+                for (const auto id : {10U, 9U, 8U, 11U}) {
+                    if (id == physical(condition).id || id == physical(yes).id ||
+                        id == physical(no).id || id == result.id) continue;
+                    if (std::ranges::find(entity.clobbers, gpr_name({id})) != entity.clobbers.end())
+                        return R::physical_register({id}, dst.mode);
+                }
+            }
+            return R::physical_register({1}, dst.mode);
+        };
+        if (r6) {
+            const auto temp = scratch();
+            word(Opcode::Seleqz, temp, {no, condition});
+            word(Opcode::Selnez, result, {yes, condition});
+            word(Opcode::MemoryOr, dst, {result, temp});
+            return true;
+        }
+        const bool keeps_yes = result.id == physical(yes).id && result.id != physical(no).id;
+        const auto from = keeps_yes ? no : yes;
+        const auto retained = keeps_yes ? yes : no;
+        const auto move = floating ? (bits == 32 ? Opcode::MovS : Opcode::MovD) : Opcode::MoveGpr;
+        const auto work = !floating && result.id == physical(condition).id &&
+            result.id != physical(retained).id ? scratch() : result;
+        if (work.id != physical(retained).id) word(move, work, {retained});
+        if (floating && work.id == physical(from).id) return true;
+        const bool when_true = positive != keeps_yes;
+        Opcode conditional;
+        if (!floating) conditional = when_true ? Opcode::Movn : Opcode::Movz;
+        else if (bits == 32) conditional = fused ? (when_true ? Opcode::MovtS : Opcode::MovfS)
+                                                 : (when_true ? Opcode::MovnS : Opcode::MovzS);
+        else conditional = fused ? (when_true ? Opcode::MovtD : Opcode::MovfD)
+                                 : (when_true ? Opcode::MovnD : Opcode::MovzD);
+        word(conditional, work.id == result.id ? dst : work, {from, condition,
+            work.id == physical(retained).id ? retained : work});
+        if (work.id != result.id) word(move, dst, {work});
+        return true;
     }
 
     bool split_unaligned(const machine::Function& function, const machine::Instruction& op,
@@ -22976,6 +23087,12 @@ private:
         auto end() const { return restores.end(); }
     };
 
+    // The branch targets are local block numbers within this late split.
+    struct SelectDiamond {
+        std::array<std::vector<machine::Instruction>, 3> code;
+        std::size_t selections{};
+    };
+
     struct ConditionalTransfer {
         machine::Instruction word;
         bool likely{};
@@ -22997,6 +23114,7 @@ private:
         bool inline_epilogue{};
         bool falls_into_epilogue{};
         std::unordered_map<std::size_t, ConditionMaterialization> conditions;
+        std::unordered_map<std::size_t, SelectDiamond> selects;
         std::optional<SuccessorDelayEntry> resume;
         std::vector<SuccessorDelayEntry> edges;
         std::optional<machine::BlockId> taken_edge;
@@ -24056,17 +24174,6 @@ private:
                                "' does not have");
     }
 
-    // Conditional moves, rotates, and branch-likely forms are selected only
-    // where the -march CPU has the instructions; each has an alternative.
-    bool selects_cond_move() const {
-        return subtarget_.has_feature(Feature::CondMove) &&
-               subtarget_.has_instruction(Instruction::Movn);
-    }
-
-    bool selects_integer_without_branch(unsigned bits) const {
-        return mips::selects_integer_without_branch(subtarget_, bits);
-    }
-
     bool selects_rotate() const {
         return subtarget_.has_feature(Feature::Rotate) &&
                subtarget_.has_instruction(Instruction::Rotrv);
@@ -24645,66 +24752,6 @@ private:
         return layout_position(function, block) != function.layout.end() &&
             !skipped_layout_.contains(block.value) &&
             !layout_successor(function, block);
-    }
-
-    // A conditional move whose result holds neither arm is a move of one
-    // arm and a MOVN of the other; as two instructions, a delay slot can
-    // take the MOVN. The arm moves into a value of the result's color.
-    void split_conditional_moves(machine::Function& function) const {
-        if (!selects_cond_move()) return;
-        const auto color = [&](machine::Register value)
-            -> std::optional<machine::PhysicalRegisterId> {
-            if (value.kind != machine::RegisterKind::Virtual ||
-                value.id >= function.virtual_register_assignments.size() ||
-                function.virtual_register_classes[value.id] !=
-                    machine::VirtualRegisterClass::Integer) {
-                return std::nullopt;
-            }
-            return function.virtual_register_assignments[value.id];
-        };
-        for (auto& block : function.blocks) {
-            for (std::size_t index = 0; index < block.instructions.size(); ++index) {
-                auto& select = block.instructions[index];
-                if (select.kind != machine::InstructionKind::Target ||
-                    decode_opcode(select.opcode) != Opcode::Select ||
-                    !select.condition_predicate.empty() ||
-                    select.uses.size() != 3 || select.defs.size() != 1 ||
-                    select.defs.front().mode.bits > 32) {
-                    continue;
-                }
-                const auto result = color(select.defs.front());
-                const auto condition = color(select.uses[0]);
-                const auto yes = color(select.uses[1]);
-                const auto no = color(select.uses[2]);
-                if (!result || !condition || !yes || !no || result == condition ||
-                    result == yes || result == no) {
-                    continue;
-                }
-                const machine::VirtualRegisterId id{
-                    static_cast<std::uint32_t>(function.virtual_registers.size())};
-                const auto mode = select.defs.front().mode;
-                function.virtual_registers.push_back(mode);
-                function.virtual_register_classes.push_back(
-                    machine::VirtualRegisterClass::Integer);
-                function.virtual_register_assignments.push_back(result);
-                function.rematerialized_immediates.push_back(std::nullopt);
-                const auto arm = machine::Register::virtual_register(id, mode);
-                machine::Instruction copy;
-                copy.kind = machine::InstructionKind::Copy;
-                copy.location = select.location;
-                copy.inline_site = select.inline_site;
-                copy.defs = {arm};
-                copy.uses = {select.uses[2]};
-                select.uses[2] = arm;
-                if (select.operands.size() == 3) {
-                    select.operands[2] = machine::RegisterOperand{arm};
-                }
-                block.instructions.insert(block.instructions.begin() +
-                                              static_cast<std::ptrdiff_t>(index),
-                                          std::move(copy));
-                ++index;
-            }
-        }
     }
 
     bool same_physical_assignment(const machine::Function& function,
@@ -25650,22 +25697,7 @@ private:
     }
 
     // The branch forms are already bundled in the block's transfer plan.
-    void condition_value(const machine::Function& function,
-                         std::string_view gpr, bool true_on_condition,
-                         const ConditionMaterialization& plan) {
-        if (release6(subtarget_)) {
-            instruction("mfc1", reg_name(gpr) + ",$" +
-                                    std::string(release6_condition_fpr(subtarget_)));
-            instruction(true_on_condition ? "andi" : "addiu",
-                        reg_name(gpr) + "," + reg_name(gpr) + ",1");
-            return;
-        }
-        if (!plan.branch) {
-            instruction("li", reg_name(gpr) + ",1");
-            instruction(true_on_condition ? "movf" : "movt",
-                        reg_name(gpr) + ",$zero,$fcc0");
-            return;
-        }
+    void condition_value(const machine::Function& function, const ConditionMaterialization& plan) {
         const auto done = local_label(function);
         if (plan.before) emit_target(function, *plan.before);
         floating_branch(plan.branch->opcode == Opcode::BranchFloatTrue, done, plan.likely);
@@ -27161,16 +27193,7 @@ private:
             }
             return true;
         }
-        // MOVN or MOVZ alone, where the result already holds one arm.
-        if (opcode == Opcode::Select) {
-            return candidate.uses.size() == 3 &&
-                candidate.defs.front().mode.bits <= 32 &&
-                selects_cond_move() &&
-                (same_physical_assignment(function, candidate.defs.front(),
-                                          candidate.uses[1]) ||
-                 same_physical_assignment(function, candidate.defs.front(),
-                                          candidate.uses[2]));
-        }
+        if (opcode == Opcode::Movn || opcode == Opcode::Movz) return true;
         // ROTR and ROTRV.
         if (opcode == Opcode::Rotl || opcode == Opcode::Rotr) {
             const auto* amount = candidate.operands.size() >= 2
@@ -29191,13 +29214,7 @@ private:
     void emit_target(const machine::Function& function,
                      const machine::Instruction& value,
                      const ConditionMaterialization* materialization = nullptr);
-    void emit_select_group(
-        const machine::Function& function,
-        std::span<const machine::Instruction> values);
-    void emit_float_select(const machine::Function& function,
-                           const machine::Instruction& value);
-    void emit_release6_float_select(const machine::Function& function,
-                                    const machine::Instruction& value);
+    void emit_select_diamond(const machine::Function& function, const SelectDiamond& diamond);
     void emit_edge_jump(const machine::Function& function, const EdgeJump& jump);
     struct ExitSlot {
         const machine::Instruction* occupant{};
@@ -30171,10 +30188,33 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
     }
     if (materialization) {
         emit_target(function, materialization->compare);
-        const auto target = value.defs.front();
-        const auto result = gpr_operand(function, target);
-        condition_value(function, result, opcode != Opcode::FcmpNe, *materialization);
-
+        condition_value(function, *materialization);
+        return;
+    }
+    if (opcode >= Opcode::Movn && opcode <= Opcode::Andi) {
+        const auto name = opcode_name(value.opcode).substr(5);
+        const auto register_name = [&](machine::Register reg) {
+            const auto unit = physical_storage(reg);
+            if (unit == fcc0) return std::string{"$fcc0"};
+            return reg_name(unit.value < fpr_physical_base ? gpr_name(unit) : fpr_name(unit));
+        };
+        const auto result = register_name(value.defs.front());
+        const auto source = register_name(value.uses[0]);
+        if (opcode == Opcode::Andi) {
+            instruction(name, result + "," + source + "," +
+                std::to_string(std::get<machine::ImmediateOperand>(value.operands.front()).value));
+        } else {
+            const auto condition = register_name(value.uses[1]);
+            const auto operands = result + "," + source + "," + condition;
+            if (opcode == Opcode::Movn || opcode == Opcode::Movz) {
+                encoded(table_word(name, {physical_storage(value.defs.front()).value,
+                                          physical_storage(value.uses[0]).value,
+                                          physical_storage(value.uses[1]).value}),
+                        std::string(name) + " " + operands);
+            } else {
+                instruction(name, operands);
+            }
+        }
         return;
     }
     if (opcode == Opcode::ImmediateOne) {
@@ -30982,99 +31022,6 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
         emit_cast(function, value);
         return;
     }
-    if (opcode == Opcode::Select) {
-        if (value.uses.size() < 3 || value.defs.empty()) return;
-        if (release6(subtarget_) &&
-            !conditional_select_instructions(subtarget_,
-                                 {value.defs.front().mode.bits, false, false})
-                 .empty()) {
-            // SELEQZ keeps the false value where the condition is zero and
-            // SELNEZ the true value where it is not, each zero otherwise;
-            // their OR is the selection.
-            const auto condition =
-                gpr_operand(function, value.uses[0]);
-            const auto yes =
-                gpr_operand(function, value.uses[1]);
-            const auto no =
-                gpr_operand(function, value.uses[2]);
-            const auto target = value.defs.front();
-            const auto result = gpr_operand(function, target);
-            // A naked function's temporaries come from its clobbers.
-            std::string_view work = "at";
-            if (naked_writable_) {
-                for (const std::string_view scratch : {"t2", "t1", "t0", "t3"}) {
-                    if (naked_writable_->contains(std::string(scratch)) &&
-                        scratch != condition && scratch != yes && scratch != no &&
-                        scratch != result) {
-                        work = scratch;
-                        break;
-                    }
-                }
-            }
-            instruction("seleqz", reg_name(work) + "," + reg_name(no) + "," +
-                                      reg_name(condition));
-            instruction("selnez", reg_name(result) + "," + reg_name(yes) + "," +
-                                      reg_name(condition));
-            instruction("or", reg_name(result) + "," + reg_name(result) + "," +
-                                  reg_name(work));
-            return;
-        }
-        if (value.defs.front().mode.bits <= 32 &&
-            selects_cond_move()) {
-            const auto condition =
-                gpr_operand(function, value.uses[0]);
-            const auto yes =
-                gpr_operand(function, value.uses[1]);
-            const auto no =
-                gpr_operand(function, value.uses[2]);
-            const auto target = value.defs.front();
-            const auto result = gpr_operand(function, target);
-            // MOVN and MOVZ keep the destination when they do not move, so
-            // it starts as the other value. Allegrex uses the MIPS
-            // conditional-move layout, which generic MIPS-II assemblers do
-            // not know, so the instruction is a word.
-            const auto move_if = [&](bool nonzero, std::string_view to,
-                                     std::string_view from) {
-                encoded(table_word(nonzero ? "movn" : "movz",
-                                   {gpr_number(to), gpr_number(from),
-                                    gpr_number(condition)}),
-                        std::string(nonzero ? "movn " : "movz ") +
-                            reg_name(to) + "," + reg_name(from) + "," +
-                            reg_name(condition));
-            };
-            if (result == no) {
-                move_if(true, result, yes);
-            } else if (result == yes) {
-                move_if(false, result, no);
-            } else {
-                std::string_view work = result;
-                if (result == condition) {
-                    // A naked function's temporaries come from its clobbers.
-                    work = "at";
-                    for (const std::string_view scratch : {"t2", "t1", "t0"}) {
-                        if (naked_writable_ && scratch != yes &&
-                            scratch != no) {
-                            work = scratch;
-                            break;
-                        }
-                    }
-                }
-                instruction("move", reg_name(work) + "," + reg_name(no));
-                move_if(true, work, yes);
-                if (work != result) {
-                    instruction("move",
-                                reg_name(result) + "," + reg_name(work));
-                }
-            }
-            return;
-        }
-        emit_select_group(function, {&value, 1});
-        return;
-    }
-    if (opcode == Opcode::Fselect) {
-        emit_float_select(function, value);
-        return;
-    }
     if (opcode == Opcode::Expect) {
         if (!value.uses.empty() && !value.defs.empty()) {
             emit_register_copy(function, value.defs.front(), value.uses.front(),
@@ -31113,163 +31060,21 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
                        "unknown MIPS target opcode in assembly emission");
 }
 
-// MOVT.fmt or MOVF.fmt after the fused comparison's C.cond.fmt, MOVN.fmt or
-// MOVZ.fmt on a boolean, where the FPU has them; otherwise a branch diamond.
-// The destination starts as one operand and conditionally takes the other,
-// whichever it already holds.
-void AssemblyEmitter::emit_float_select(const machine::Function& function,
-                                        const machine::Instruction& value) {
-    const bool fused = !value.condition_predicate.empty();
-    if (value.defs.size() != 1 || value.uses.size() != (fused ? 4U : 3U)) {
-        diagnostics_.error(value.location,
-                           "malformed MIPS floating select instruction");
-        return;
-    }
-    const auto target = value.defs.front();
-    const auto truth = value.uses[value.uses.size() - 2];
-    const auto falsity = value.uses.back();
-    const auto bits = target.mode.bits;
-    const std::string suffix = bits == 32 ? ".s" : ".d";
-    if (release6(subtarget_) &&
-        !conditional_select_instructions(subtarget_, {bits, true, fused}).empty()) {
-        emit_release6_float_select(function, value);
-        return;
-    }
-    if (conditional_select_instructions(subtarget_, {bits, true, fused}).empty()) {
-        const auto otherwise = local_label(function);
-        const auto done = local_label(function);
-        const auto condition = gpr_operand(function, value.uses.front());
-        instruction("beq", reg_name(condition) + ",$zero," + otherwise);
-        instruction("nop");
-        emit_register_copy(function, target, truth, value.location);
-        instruction("b", done);
-        instruction("nop");
-        code_label(otherwise);
-        emit_register_copy(function, target, falsity, value.location);
-        code_label(done);
-        return;
-    }
-    // Whether the move happens when the condition holds, and its operands.
-    bool move_on_true = true;
-    std::string condition_operand;
-    if (fused) {
-        const auto left = fpr_operand(function, value.uses[0]);
-        const auto right = fpr_operand(function, value.uses[1]);
-        const auto ordered = reg_name(left) + "," + reg_name(right);
-        const auto swapped = reg_name(right) + "," + reg_name(left);
-        switch (decode_opcode(value.condition_predicate)) {
-        case Opcode::FcmpEq: instruction("c.eq" + suffix, ordered); break;
-        case Opcode::FcmpNe:
-            instruction("c.eq" + suffix, ordered);
-            move_on_true = false;
-            break;
-        case Opcode::FcmpLt: instruction("c.lt" + suffix, ordered); break;
-        case Opcode::FcmpLe: instruction("c.le" + suffix, ordered); break;
-        case Opcode::FcmpGt: instruction("c.lt" + suffix, swapped); break;
-        case Opcode::FcmpGe: instruction("c.le" + suffix, swapped); break;
-        default:
-            diagnostics_.error(value.location,
-                               "malformed fused MIPS floating select");
-            return;
+void AssemblyEmitter::emit_select_diamond(const machine::Function& function, const SelectDiamond& diamond) {
+    const std::array labels{std::string{}, local_label(function), local_label(function)};
+    for (std::size_t i = 0; i < diamond.code.size(); ++i) {
+        if (i) code_label(labels[i]);
+        for (const auto& word : diamond.code[i]) {
+            if (word.kind == machine::InstructionKind::Copy) {
+                emit_copy(function, word);
+                continue;
+            }
+            const auto& label = labels[std::get<machine::BlockOperand>(word.operands.front()).target.value];
+            if (word.kind == machine::InstructionKind::Branch) instruction("b", label);
+            else instruction("beq", reg_name(gpr_operand(function, word.uses[0])) + ",$zero," + label);
+            emit_target(function, *word.delay_slot);
         }
-        condition_operand = "$fcc0";
-    } else {
-        condition_operand = reg_name(gpr_operand(function, value.uses.front()));
     }
-    const auto selected = fpr_operand(function, truth);
-    const auto otherwise = fpr_operand(function, falsity);
-    const auto destination = fpr_operand(function, target);
-    // The destination holds the value the move replaces.
-    std::string_view moved = selected;
-    if (destination == selected && destination != otherwise) {
-        moved = otherwise;
-        move_on_true = !move_on_true;
-    } else if (destination != otherwise) {
-        instruction("mov" + suffix,
-                    reg_name(destination) + "," + reg_name(otherwise));
-    }
-    if (moved != destination) {
-        const auto mnemonic = fused ? (move_on_true ? "movt" : "movf")
-                                    : (move_on_true ? "movn" : "movz");
-        instruction(std::string(mnemonic) + suffix,
-                    reg_name(destination) + "," + reg_name(moved) + "," +
-                        condition_operand);
-    }
-}
-
-// Release 6: SEL.fmt picks between the operands on bit 0 of the register
-// it writes, release6_condition_fpr, which first receives the condition:
-// the fused comparison's CMP.cond.fmt result or the boolean through MTC1.
-// MOV.fmt then copies the result.
-void AssemblyEmitter::emit_release6_float_select(
-    const machine::Function& function, const machine::Instruction& value) {
-    const bool fused = !value.condition_predicate.empty();
-    const auto target = value.defs.front();
-    const std::string suffix = target.mode.bits == 32 ? ".s" : ".d";
-    const auto condition = "$" + std::string(release6_condition_fpr(subtarget_));
-    bool on_condition = true;
-    if (fused) {
-        auto left = fpr_operand(function, value.uses[0]);
-        auto right = fpr_operand(function, value.uses[1]);
-        std::string_view comparison;
-        switch (decode_opcode(value.condition_predicate)) {
-        case Opcode::FcmpEq: comparison = "eq"; break;
-        case Opcode::FcmpNe:
-            comparison = "eq";
-            on_condition = false;
-            break;
-        case Opcode::FcmpLt: comparison = "lt"; break;
-        case Opcode::FcmpLe: comparison = "le"; break;
-        case Opcode::FcmpGt:
-            comparison = "lt";
-            std::swap(left, right);
-            break;
-        case Opcode::FcmpGe:
-            comparison = "le";
-            std::swap(left, right);
-            break;
-        default:
-            diagnostics_.error(value.location, "malformed fused MIPS floating select");
-            return;
-        }
-        floating_compare(comparison, suffix, reg_name(left) + "," + reg_name(right));
-    } else {
-        const auto truth =
-            gpr_operand(function, value.uses.front());
-        instruction("mtc1", reg_name(truth) + "," + condition);
-    }
-    const auto selected =
-        fpr_operand(function, value.uses[value.uses.size() - 2]);
-    const auto otherwise = fpr_operand(function, value.uses.back());
-    const auto destination = fpr_operand(function, target);
-    instruction("sel" + suffix,
-                condition + "," + reg_name(on_condition ? otherwise : selected) + "," +
-                    reg_name(on_condition ? selected : otherwise));
-    instruction("mov" + suffix, reg_name(destination) + "," + condition);
-}
-
-void AssemblyEmitter::emit_select_group(
-    const machine::Function& function,
-    std::span<const machine::Instruction> values) {
-    if (values.empty() || values.front().uses.size() < 3) return;
-    const auto otherwise = local_label(function);
-    const auto done = local_label(function);
-    const auto condition = gpr_operand(function, values.front().uses.front());
-    // An arm moves straight into an assigned result, and not at all into
-    // the register that already holds it.
-    const auto move = [&](const machine::Instruction& value,
-                          machine::Register source) {
-        const auto target = value.defs.front();
-        emit_register_copy(function, target, source, value.location);
-    };
-    instruction("beq", reg_name(condition) + ",$zero," + otherwise);
-    instruction("nop");
-    for (const auto& value : values) move(value, value.uses[1]);
-    instruction("b", done);
-    instruction("nop");
-    code_label(otherwise);
-    for (const auto& value : values) move(value, value.uses[2]);
-    code_label(done);
 }
 
 void AssemblyEmitter::emit_edge_jump(
@@ -31461,7 +31266,6 @@ bool AssemblyEmitter::prepare_function(machine::Function& function) {
     emitted_instructions_ = 0;
     index_layout(function);
     index_spill_homes(function);
-    split_conditional_moves(function);
     hazard_forms_.clear();
     opaque_forms_ = false;
     for (const auto& block : function.blocks) {
@@ -31951,8 +31755,6 @@ void AssemblyEmitter::emit_frame_exit(const machine::Function& function, const F
 void AssemblyEmitter::select_transfer_templates(const machine::Function& function,
                                                FunctionPlan& layout) {
     using Kind = machine::InstructionKind;
-    const bool materialize_with_branch = !release6(subtarget_) &&
-        conditional_select_instructions(subtarget_, {32, true, true}).empty();
     const auto active = frame_active_;
     for (const auto id : layout.emitted_blocks) {
         frame_active_ = framed_[id.value];
@@ -32059,14 +31861,48 @@ void AssemblyEmitter::select_transfer_templates(const machine::Function& functio
         }
         for (std::size_t index = 0; index < block.instructions.size(); ++index) {
             const auto& compare = block.instructions[index];
+            if (compare.opcode == Opcode::Select || compare.opcode == Opcode::Fselect) {
+                auto& diamond = plan.selects[index];
+                const auto transfer = [&](Kind kind, unsigned target) {
+                    machine::Instruction branch;
+                    branch.kind = kind;
+                    branch.operands.emplace_back(machine::BlockOperand{{target}});
+                    if (kind == Kind::ConditionalBranch) {
+                        branch.condition_predicate = Opcode::Beq;
+                        branch.uses = {compare.uses.front(), machine::Register::physical_register({0}, machine::i32)};
+                    }
+                    machine::Instruction nop;
+                    nop.opcode = Opcode::Nop;
+                    branch.delay_slot = std::make_shared<const machine::Instruction>(std::move(nop));
+                    return branch;
+                };
+                diamond.code[0].push_back(transfer(Kind::ConditionalBranch, 1));
+                for (;;) {
+                    const auto& value = block.instructions[index];
+                    for (unsigned arm = 0; arm < 2; ++arm) {
+                        machine::Instruction copy;
+                        copy.kind = Kind::Copy;
+                        copy.location = value.location;
+                        copy.inline_site = value.inline_site;
+                        copy.defs = value.defs;
+                        copy.uses = {value.uses[1 + arm]};
+                        diamond.code[arm].push_back(std::move(copy));
+                    }
+                    ++diamond.selections;
+                    if (!options_.compare_select_fusion || compare.opcode != Opcode::Select ||
+                        index + 1 == block.instructions.size()) break;
+                    const auto& following = block.instructions[index + 1];
+                    if (following.opcode != Opcode::Select ||
+                        following.uses.front() != compare.uses.front()) break;
+                    ++index;
+                }
+                diamond.code[0].push_back(transfer(Kind::Branch, 2));
+                continue;
+            }
             if (compare.kind != Kind::Target || compare.uses.empty() || compare.defs.empty() ||
                 !floating_predicate(decode_opcode(compare.opcode))) continue;
             ConditionMaterialization materialization;
             materialization.compare = select_float_condition(subtarget_, compare);
-            if (!materialize_with_branch) {
-                plan.conditions.emplace(index, std::move(materialization));
-                continue;
-            }
             const auto destination = gpr_operand(function, compare.defs.front());
             const auto result = machine::Register::physical_register(*gpr_id(destination), machine::i32);
             machine::Instruction one;
@@ -32545,34 +32381,10 @@ void AssemblyEmitter::lower_function_code(const machine::Function& function,
                     place_label(resume_label(function, *resume));
                     continue;
                 }
-                if (options_.compare_select_fusion &&
-                    decode_opcode(value.opcode) == Opcode::Select &&
-                    value.uses.size() >= 3 && !value.defs.empty() &&
-                    !selects_integer_without_branch(value.defs.front().mode.bits)) {
-                    std::size_t end = index + 1;
-                    while (end < found->instructions.size()) {
-                        const auto& candidate = found->instructions[end];
-                        if (candidate.kind !=
-                                machine::InstructionKind::Target ||
-                            decode_opcode(candidate.opcode) != Opcode::Select ||
-                            candidate.uses.size() < 3 ||
-                            candidate.defs.empty() ||
-                            candidate.uses.front() != value.uses.front() ||
-                            selects_integer_without_branch(
-                                candidate.defs.front().mode.bits)) {
-                            break;
-                        }
-                        ++end;
-                    }
-                    if (end - index >= 2) {
-                        emit_select_group(
-                            function,
-                            std::span<const machine::Instruction>{
-                                found->instructions.data() + index,
-                                end - index});
-                        index = end - 1;
-                        continue;
-                    }
+                if (const auto selected = planned.selects.find(index); selected != planned.selects.end()) {
+                    emit_select_diamond(function, selected->second);
+                    index += selected->second.selections - 1;
+                    continue;
                 }
                 const auto condition = planned.conditions.find(index);
                 emit_target(function, value,

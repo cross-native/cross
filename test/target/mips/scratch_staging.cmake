@@ -34,7 +34,7 @@ endif()
 read_machine_body(staged_select select -target mips-unknown-elf -march=mips32r2 -mabi=o32)
 # An allocated select either feeds a selected spill store or stays live in
 # its register until the checksum consumes it. Both paths preserve t2.
-string(REGEX MATCH "(%[0-9]+:i32[(][$][a-z0-9]+[)]) = mips[.]select [^\n]*\n" selected "${select}")
+string(REGEX MATCH "(%[0-9]+:i32[(][$][a-z0-9]+[)]) = mips[.]mov[nz] [^\n]*\n" selected "${select}")
 set(result "${CMAKE_MATCH_1}")
 string(FIND "${select}" "${selected}" point)
 if(point LESS 0 OR NOT selected)

@@ -4,7 +4,7 @@
 execute_process(
     COMMAND "${CC}" -S -O2 -fno-eval-calls -mabi=o32
             -target mips-unknown-elf -march=mips32r2
-            --print-machine-after=final "${SOURCE}" -o "${OUTPUT}.s"
+            --print-machine-after=schedule-allocated-instructions "${SOURCE}" -o "${OUTPUT}.s"
     RESULT_VARIABLE status OUTPUT_VARIABLE stdout ERROR_VARIABLE dump)
 if(NOT status EQUAL 0)
     message(FATAL_ERROR "scratch spill compilation failed\n${stdout}\n${dump}")
