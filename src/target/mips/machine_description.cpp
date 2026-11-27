@@ -14,6 +14,9 @@ constexpr auto descriptors = std::array{
 #include "target/mips/machine_opcodes.def"
 #include "target/mips/materialization_opcodes.def"
 #undef X
+#define X(name, mnemonic, form) OpcodeDescriptor{Opcode::Data##name, "mips.insn." mnemonic},
+#include "target/mips/data_opcodes.def"
+#undef X
 };
 
 static_assert(descriptors.size() == static_cast<std::size_t>(Opcode::Count));

@@ -5960,6 +5960,13 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/target/mips/branch_transfers.cmake")
     set_tests_properties(cross_mips_branch_transfers_codegen PROPERTIES
         LABELS "check.compile;arch.mips;backend.native;feature.delay_slots;feature.block_layout;isa.vr4300;endian.big;opt.O2;opt.Os;opt.Oz")
+    add_test(NAME cross_mips_late_data_words
+        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/late_data.x
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-late-data
+            -P "${CMAKE_SOURCE_DIR}/test/target/mips/late_data.cmake")
+    set_tests_properties(cross_mips_late_data_words PROPERTIES
+        LABELS "check.compile;arch.mips;backend.native;feature.machine_ir")
     foreach(branch_cpu r3000 vr4300 mips32r2 mips32r6)
         if(branch_cpu STREQUAL "mips32r6")
             set(branch_emulator -DQEMU_CPU=mips32r6-generic -DMIPS_RELEASE6=ON)
@@ -5984,6 +5991,19 @@ if(BUILD_TESTING)
                     -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
             set_tests_properties(${branch_case} PROPERTIES
                 LABELS "check.runtime;arch.mips;backend.native;feature.block_layout;isa.${branch_cpu};endian.${branch_order};opt.O2"
+                SKIP_REGULAR_EXPRESSION "skipping MIPS")
+            set(data_case cross_mips_late_data_${branch_cpu}_${branch_endian})
+            add_test(NAME ${data_case}
+                COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/late_data.x
+                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${data_case}
+                    -DMIPS_CPUS=${branch_cpu} -DMIPS_ENDIANS=${branch_endian}
+                    -DMIPS_SINGLE_CASE=ON ${branch_emulator} -DEXPECTED=P
+                    "-DCC_FLAGS=-O2;-fno-eval-calls"
+                    -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+            set_tests_properties(${data_case} PROPERTIES
+                LABELS "check.runtime;arch.mips;backend.native;feature.machine_ir;isa.${branch_cpu};endian.${branch_order};opt.O2"
                 SKIP_REGULAR_EXPRESSION "skipping MIPS")
         endforeach()
     endforeach()

@@ -4,7 +4,7 @@
 function(read_machine_body function output)
     execute_process(
         COMMAND "${CC}" -S -O2 -fno-eval-calls ${ARGN}
-                --print-machine-after=final "${SOURCE}" -o "${OUTPUT}.${function}.s"
+                --print-machine-after=bundle-fixed-delay-slots "${SOURCE}" -o "${OUTPUT}.${function}.s"
         RESULT_VARIABLE status ERROR_VARIABLE dump)
     if(NOT status EQUAL 0)
         message(FATAL_ERROR "scratch staging compilation failed\n${dump}")
