@@ -36,6 +36,8 @@ global i32 test_entry() {
     if (lookup(7u32, 3u32, 2u32) != 0x52e51292u32 || fill_calls != 8u32) return 2;
     if (one_way(11u32, 5u32, 9u32) != 0x40aa9c85u32 || fill_calls != 11u32) return 3;
     if (one_way(12u32, 5u32, 9u32) != 0x0000003cu32 || fill_calls != 11u32) return 4;
+    if (choose_step(3u32) != 3u32 * 2246822519u32 + 6u32 ||
+        choose_step(2u32) != 25u32) return 4;
     return 0;
 }
 
@@ -54,4 +56,15 @@ global u32 one_way(in u32 a, in u32 b, in u32 c) {
         total += x ^ y ^ z ^ b ^ c;
     }
     return total * 3u32 + c;
+}
+
+[[noinline, runtime_only]]
+global u32 choose_step(in u32 value) {
+    u32 result;
+    if (value & 1u32) {
+        result = fill(value, 3u32);
+    } else {
+        result = one_way(value, 4u32, 5u32);
+    }
+    return result + value;
 }

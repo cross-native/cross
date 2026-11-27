@@ -127,6 +127,40 @@ private:
     std::vector<std::optional<std::optional<Scope>>> memo_;
 };
 
+// A line shared by both paths can give one arm the whole diamond's count.
+// Recover its share when both ends corroborate that count and the other
+// arm has an independent, smaller count.
+void reconcile_diamond_counts(const ManagedFunction& function,
+                              std::vector<std::optional<std::uint64_t>>& known) {
+    const auto agrees = [](std::uint64_t a, std::uint64_t b) {
+        const auto [lo, hi] = std::minmax(a, b);
+        return hi - lo <= hi / 1000;
+    };
+    for (const auto& block : function.blocks) {
+        const auto& next = block.terminator.successors;
+        if (next.size() != 2 || next[0] == next[1] || !known[block.id.value]) continue;
+        const auto& left = function.blocks[next[0].value];
+        const auto& right = function.blocks[next[1].value];
+        const auto& join = left.terminator.successors;
+        if (left.predecessors.size() != 1 || right.predecessors.size() != 1 ||
+            join.size() != 1 || join.front() == block.id || right.terminator.successors != join ||
+            function.blocks[join.front().value].predecessors.size() != 2) continue;
+        const auto& end = known[join.front().value];
+        auto& a = known[left.id.value];
+        auto& b = known[right.id.value];
+        if (!end || !a || !b) continue;
+        const auto total = *known[block.id.value];
+        const bool whole_a = agrees(*a, total) && agrees(*a, *end);
+        const bool whole_b = agrees(*b, total) && agrees(*b, *end);
+        if (whole_a == whole_b) continue;
+        auto& inclusive = whole_a ? *a : *b;
+        const auto other = whole_a ? *b : *a;
+        if (other && other < std::min(total, *end)) {
+            inclusive = std::min(inclusive, total - other);
+        }
+    }
+}
+
 } // namespace
 
 std::optional<std::uint64_t> sampled_call_count(const ManagedModule& module,
@@ -172,6 +206,7 @@ std::vector<std::uint64_t> sample_block_counts(const ManagedModule& module,
         }
         observe(value.terminator.location, value.terminator.inline_site);
     }
+    reconcile_diamond_counts(function, known);
     return infer_block_counts(
         count,
         [&](std::uint32_t block) -> const std::vector<BlockId>& {

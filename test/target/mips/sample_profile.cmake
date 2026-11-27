@@ -26,6 +26,7 @@ function(compile name)
     if(NOT status EQUAL 0)
         message(FATAL_ERROR "${name} compilation failed\n${stdout}\n${stderr}")
     endif()
+    set(machine "${stderr}" PARENT_SCOPE)
 endfunction()
 
 function(function_body file symbol result)
@@ -112,3 +113,23 @@ foreach(config "vr4300|-mprofile=vr4300-o32" "x86_64|-target;x86_64-unknown-linu
         message(FATAL_ERROR "${name} code changes with -g")
     endif()
 endforeach()
+
+# The two noisy profiles give opposite arms the whole diamond's count.
+function(check_counts name profile left right)
+    compile(${name} -S -O2 -mprofile=vr4300-o32 "-fprofile-sample-use=${profile}"
+            --print-machine-after=selection -o "${OUTPUT}.${name}.s")
+    string(REGEX MATCH "\nfunction choose_step\n[^#]*" body "${machine}")
+    if(NOT body MATCHES "\nbb1 [^\n]* count ${left}\n" OR
+       NOT body MATCHES "\nbb2 [^\n]* count ${right}\n")
+        message(FATAL_ERROR "${name}: expected arm counts ${left} and ${right}\n${body}")
+    endif()
+endfunction()
+
+check_counts(left-inclusive "${HOT}" 2000 8000)
+check_counts(right-inclusive "${COLD}" 2000 8000)
+# Neither arm can distinguish the paths, or the join contradicts the split.
+set(profile "${OUTPUT}.diamond.prof")
+file(WRITE "${profile}" "choose_step:30000:10000\n 2: 10000\n 3: 9999\n 5: 10001\n 7: 10000\n")
+check_counts(ambiguous "${profile}" 9999 10001)
+file(WRITE "${profile}" "choose_step:30000:10000\n 2: 10000\n 3: 9999\n 5: 8000\n 7: 7000\n")
+check_counts(disagreeing-join "${profile}" 9999 8000)

@@ -293,7 +293,12 @@ A malformed line is an error at its line of `FILE`. Records of functions that
 a compilation does not define, and lines that match no code, are ignored, so
 a profile may cover a whole program and come from an older build. Blocks
 without a count of their own take one that agrees with their neighbors'
-counts. Functions without a record keep the compiler's static estimate.
+counts. In a two-way branch whose arms run straight to a common join with no
+other entrances, a sample attributed to one arm can count the whole branch.
+When just one arm agrees with both the split and join counts to within one
+part in a thousand, the compiler caps that arm's count at the split count
+minus the other arm's count, provided the latter is positive and below both
+endpoint counts. Functions without a record keep the compiler's static estimate.
 
 A call ran as often as its line's `TARGET:COUNT` items give its callee, or
 else as the line's largest count, where an inlined call of the callee on that
