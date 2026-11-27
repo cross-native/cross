@@ -15132,6 +15132,23 @@ if(BUILD_TESTING)
                 LABELS "check.runtime;arch.x86_64;backend.native;feature.abi;feature.calls;opt.${manual_pointer_level}")
         endforeach()
     endforeach()
+    foreach(manual_abi sysv_abi ms_abi)
+        foreach(manual_level O0 O2)
+            set(manual_test cross_x86_64_manual_selected_${manual_abi}_${manual_level})
+            add_test(NAME ${manual_test}
+                COMMAND "${CMAKE_COMMAND}"
+                        -DCC=$<TARGET_FILE:cross_cc>
+                        -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                        -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/abi/manual_selected_boundary.x
+                        -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                        -DENTRY=manual_selected_boundary_entry -DEXPECTED=0
+                        "-DCC_FLAGS=-${manual_level};-fno-eval-calls;-mabi=${manual_abi}"
+                        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${manual_test}
+                        -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+            set_tests_properties(${manual_test} PROPERTIES
+                LABELS "check.runtime;arch.x86_64;backend.native;feature.abi;abi.${manual_abi};opt.${manual_level}")
+        endforeach()
+    endforeach()
     add_test(NAME cross_manual_indirect_call_codegen
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>

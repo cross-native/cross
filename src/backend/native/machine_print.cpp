@@ -398,6 +398,7 @@ private:
         if (value.has_side_effects) out_ << " side-effects";
         if (value.may_trap) out_ << " may-trap";
         if (value.must_tail) out_ << " musttail";
+        if (value.tail_transfer) out_ << " tail-transfer";
         if (value.frame_effect) frame_effect(*value.frame_effect);
         out_ << '\n';
         if (value.delay_slot) {

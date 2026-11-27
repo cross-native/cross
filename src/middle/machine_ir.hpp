@@ -411,6 +411,8 @@ struct Instruction {
     // function's exception behavior never runs where the source does not.
     bool may_trap{};
     bool must_tail{};
+    // Selection has resolved the call as a tail transfer.
+    bool tail_transfer{};
     // The call reads its argument registers directly. Each stack piece's
     // operand gives the offset written by an explicit outgoing store.
     bool fixed_arguments{};

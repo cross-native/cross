@@ -1090,6 +1090,11 @@ bool has_over_aligned_slot(const machine::Function& function) {
         [](const machine::StackSlot& slot) { return slot.alignment > 16; });
 }
 
+std::size_t manual_caller_offset(const ManualAbiPlan&, const ManualBoundary&);
+
+const RegisterView* manual_tail_jump_register(
+    const machine::Function&, const ManualAbiPlan&, const ManualAbiPlan&);
+
 std::string_view tail_call_failure(
     const hir::Module&, const ManualAbiPlans&, const DynamicAbiPlans&,
     const Subtarget&, const CompilerOptions&, bool, const machine::Function&,
@@ -3798,6 +3803,479 @@ private:
         call.fixed_arguments = true;
     }
 
+    static machine::Register manual_register(const RegisterView& view, unsigned bits) {
+        return machine::Register::physical_register(
+            {view.storage_id}, {static_cast<std::uint16_t>(bits)});
+    }
+
+    static bool manual_direct_register(const ManualBoundary& boundary) {
+        return (boundary.kind == ManualBoundaryKind::DirectRegister ||
+                boundary.kind == ManualBoundaryKind::RegisterPieces) && !boundary.is_x87();
+    }
+
+    BoundaryAddress manual_home(std::string_view name) const {
+        return frame_address(std::ranges::find(current_.stack_slots, name,
+                                               &machine::StackSlot::name)->id);
+    }
+
+    static BoundaryAddress manual_stack(const ManualAbiPlan& plan, const ManualBoundary& boundary,
+                                        machine::AbiStackArea area) {
+        return abi_stack(area, manual_caller_offset(plan, boundary));
+    }
+
+    static BoundaryAddress manual_operand_home(const machine::Operand& operand) {
+        if (std::holds_alternative<machine::RegisterOperand>(operand))
+            return {operand, 0, true};
+        return {operand};
+    }
+
+    static std::vector<ValuePiece> manual_pieces(const ManualBoundary& boundary, unsigned bits) {
+        std::vector<ValuePiece> pieces;
+        const auto append = [&](const RegisterView& view, unsigned offset, unsigned width,
+                                unsigned carrier) {
+            pieces.push_back({{LocationKind::Register, std::string(view.name)},
+                static_cast<std::uint16_t>(offset), static_cast<std::uint16_t>(width),
+                static_cast<std::uint16_t>(carrier)});
+        };
+        if (boundary.kind == ManualBoundaryKind::RegisterPieces) {
+            for (const auto& piece : boundary.register_pieces)
+                append(*piece.register_view, piece.value_bit_offset, piece.value_bits,
+                       piece.carrier_bits);
+        } else {
+            append(*boundary.register_view, 0, bits, bits);
+        }
+        return pieces;
+    }
+
+    void manual_register_transfer(const machine::Instruction& boundary,
+                                  const ManualBoundary& channel, unsigned bits,
+                                  BoundaryAddress address, bool load,
+                                  std::vector<machine::Instruction>& code,
+                                  std::vector<machine::Register>* endpoints = nullptr,
+                                  bool snapshot = false) {
+        for (const auto& piece : manual_pieces(channel, bits)) {
+            const auto endpoint = piece_endpoint(piece, piece_mode(piece));
+            auto at = address;
+            at.offset += piece.value_bit_offset / 8U;
+            const auto* view = find_register_view(piece.location.reg);
+            // Entry snapshots have full carrier space. A whole integer
+            // store leaves other incoming endpoints and flags intact.
+            const auto width = snapshot && view->register_class == RegisterClass::integer &&
+                               (channel.kind == ManualBoundaryKind::RegisterPieces ||
+                                !std::has_single_bit((piece.value_bits + 7U) / 8U))
+                ? 64U : piece.value_bits;
+            code.push_back(boundary_access(boundary, at, endpoint, width, load, &piece));
+            if (endpoints) endpoints->push_back(endpoint);
+        }
+    }
+
+    static machine::Register x87_endpoint(unsigned position) {
+        return machine::Register::physical_register(
+            {static_cast<std::uint32_t>(find_register_view("st0")->storage_id + position)}, {80});
+    }
+
+    machine::Instruction manual_x87_access(const machine::Instruction& boundary,
+                                           BoundaryAddress address, hir::TypeId type,
+                                           unsigned depth, bool push) {
+        auto access = target_instruction(push ? Opcode::AbiX87Push : Opcode::AbiX87Pop,
+                                         boundary.location);
+        access.inline_site = boundary.inline_site;
+        add_boundary_address(access, std::move(address), "r11", push);
+        access.operands.push_back(immediate_operand(type_bits(hir_, type), 0, machine::i16));
+        for (unsigned position = 0; position < depth - unsigned(push); ++position)
+            access.uses.push_back(x87_endpoint(position));
+        for (unsigned position = 0; position < depth - unsigned(!push); ++position)
+            access.defs.push_back(x87_endpoint(position));
+        if (!push) access.clobbers.push_back(x87_endpoint(depth - 1));
+        access.may_load = push;
+        access.may_store = !push;
+        access.has_side_effects = true;
+        return access;
+    }
+
+    void capture_manual_entry(const ManualAbiPlan& plan, machine::Block& block) {
+        auto boundary = target_instruction(Opcode::AbiStore, current_.location);
+        std::vector<machine::Instruction> captures;
+        for (unsigned position = 0; position < plan.x87.input_depth; ++position) {
+            const auto index = *plan.x87.inputs[position];
+            captures.push_back(manual_x87_access(boundary,
+                manual_home("$x87in." + std::to_string(position)), plan.parameters[index].type,
+                plan.x87.input_depth - position, false));
+        }
+        for (const auto& parameter : plan.parameters) {
+            const auto index = std::to_string(parameter.parameter_index);
+            if (parameter.mode != ParameterMode::Out && manual_direct_register(parameter.input))
+                manual_register_transfer(boundary, parameter.input, type_bits(hir_, parameter.type),
+                    manual_home("$manualregin." + index), false, captures, nullptr, true);
+            for (const auto& [channel, prefix] : {
+                     std::pair{&parameter.input, "$paraminptr."},
+                     std::pair{&parameter.output, "$paramoutptr."}}) {
+                if (channel->kind == ManualBoundaryKind::IndirectRegister) {
+                    captures.push_back(boundary_access(boundary,
+                        manual_home(prefix + index), manual_register(*channel->register_view, 64),
+                        64, false));
+                }
+            }
+        }
+        const auto& result = plan.result.output;
+        if (result.kind == ManualBoundaryKind::IndirectRegister) {
+            captures.push_back(boundary_access(boundary, manual_home("$manualresultptr"),
+                manual_register(*result.register_view, 64), 64, false));
+        }
+        // Only these captures need a scratch. The incoming registers are
+        // already saved, including pointers used solely for publication.
+        const auto capture_stack_pointer = [&](const ManualBoundary& channel, const std::string& name) {
+            if (channel.kind == ManualBoundaryKind::IndirectStack)
+                captures.push_back(boundary_memory_copy(boundary,
+                    manual_stack(plan, channel, machine::AbiStackArea::Incoming),
+                    manual_home(name), 64));
+        };
+        capture_stack_pointer(result, "$manualresultptr");
+        for (const auto& parameter : plan.parameters) {
+            const auto index = std::to_string(parameter.parameter_index);
+            capture_stack_pointer(parameter.input, "$paraminptr." + index);
+            capture_stack_pointer(parameter.output, "$paramoutptr." + index);
+        }
+        block.instructions.insert(block.instructions.begin(),
+            std::make_move_iterator(captures.begin()), std::make_move_iterator(captures.end()));
+    }
+
+    BoundaryAddress manual_dereference(const machine::Instruction& boundary, BoundaryAddress pointer,
+                                       std::vector<machine::Instruction>& code) {
+        const auto scratch = manual_register(*find_register_view("r10"), 64);
+        code.push_back(boundary_access(boundary, pointer, scratch, 64, true));
+        return {register_operand(scratch)};
+    }
+
+    void select_manual_parameter(const ManualAbiPlan& plan, const machine::Instruction& value,
+                                 std::vector<machine::Instruction>& code) {
+        const auto index = parameter_index(value);
+        const auto& parameter = plan.parameters[index];
+        if (parameter.mode == ParameterMode::Out) return;
+        const auto& input = parameter.input;
+        const auto destination = value.parameter_slot ? frame_address(*value.parameter_slot)
+            : value_home(value.defs.front());
+        BoundaryAddress from;
+        if (input.is_x87())
+            from = manual_home("$x87in." + std::string(input.register_view->name.substr(2)));
+        else if (manual_direct_register(input))
+            from = manual_home("$manualregin." + std::to_string(index));
+        else if (input.is_indirect())
+            from = manual_dereference(value, manual_home("$paraminptr." + std::to_string(index)), code);
+        else
+            from = manual_stack(plan, input, machine::AbiStackArea::Incoming);
+        from.offset += value.parameter_byte_offset.value_or(0);
+        const auto width = value.parameter_byte_offset ? value.defs.front().mode.bits
+            : type_bits(hir_, parameter.type);
+        auto capture = boundary_memory_copy(value, from, destination, width);
+        capture.defs = value.defs;
+        capture.source_parameter = index;
+        capture.parameter_byte_offset = value.parameter_byte_offset;
+        capture.parameter_memory = value.parameter_memory;
+        code.push_back(std::move(capture));
+    }
+
+    machine::Instruction manual_stack_rewind(const machine::Instruction& call, std::uint64_t bytes) {
+        auto rewind = target_instruction(Opcode::AbiStackRewind, call.location);
+        rewind.inline_site = call.inline_site;
+        const auto rsp = manual_register(*find_register_view("rsp"), 64);
+        rewind.uses = rewind.defs = {rsp};
+        rewind.operands = {immediate_operand(bytes, 0, machine::i32)};
+        rewind.has_side_effects = true;
+        return rewind;
+    }
+
+    void select_manual_call(const ManualAbiPlan& plan, machine::Instruction call,
+                            bool tail, std::vector<machine::Instruction>& code) {
+        const auto operand_home = [&](std::size_t index) {
+            const auto& operand = call.operands[index + 1];
+            if (index < call.call_memory_alignments.size() && call.call_memory_alignments[index])
+                return value_address(std::get<machine::RegisterOperand>(operand).value);
+            return manual_operand_home(operand);
+        };
+        const auto has_result = call.result_slot || !call.defs.empty();
+        const auto result_value = !call.result_slot && !call.defs.empty()
+            ? std::optional{call.defs.front()} : std::nullopt;
+        const auto result_home = !tail && has_result ? delivery_address(call, code) : BoundaryAddress{};
+        auto transfer = call;
+        transfer.fixed_arguments = true;
+        transfer.operands.resize(1);
+        transfer.uses.clear();
+        transfer.defs.clear();
+        transfer.result_slot.reset();
+        if (const auto* target = std::get_if<machine::RegisterOperand>(&transfer.operands.front()))
+            transfer.uses.push_back(target->value);
+
+        if (!tail) select_hard_register_transfers(call, code, false);
+        const bool large_target = call.direct_callee && options_.code_model == CodeModel::Large;
+        if (dynamic_call_frames_ || large_target) {
+            auto prepare = target_instruction(Opcode::PrepareCall, call.location);
+            prepare.inline_site = call.inline_site;
+            prepare.has_side_effects = true;
+            if (dynamic_call_frames_) {
+                const auto rsp = manual_register(*find_register_view("rsp"), 64);
+                prepare.uses = prepare.defs = {rsp};
+                prepare.clobbers.push_back(machine::Register::physical_register(flags_storage, machine::i64));
+            }
+            if (large_target) {
+                auto symbol = std::get<machine::SymbolOperand>(call.operands.front());
+                symbol.function = call.direct_callee;
+                prepare.operands.push_back(std::move(symbol));
+                append_fixed_clobber(prepare, "r10", machine::i64);
+                append_fixed_clobber(prepare, "r11", machine::i64);
+            }
+            code.push_back(std::move(prepare));
+        }
+
+        // Stack placements and address materialization can use scratch.
+        // Complete them before loading any fixed register arguments.
+        const auto outgoing = machine::AbiStackArea::Outgoing;
+        const auto place = [&](const ManualBoundary& channel, BoundaryAddress address,
+                               unsigned bits, bool registers) {
+            if (channel.kind == ManualBoundaryKind::None || channel.is_x87() ||
+                channel.is_register() != registers) return;
+            if (channel.kind == ManualBoundaryKind::IndirectRegister) {
+                const auto endpoint = manual_register(*channel.register_view, 64);
+                code.push_back(boundary_address(call, address, endpoint));
+                transfer.uses.push_back(endpoint);
+            } else if (channel.kind == ManualBoundaryKind::IndirectStack) {
+                const auto pointer = take_boundary_address(call, address, code);
+                code.push_back(boundary_access(call, manual_stack(plan, channel, outgoing),
+                                               pointer, 64, false));
+            } else if (registers) {
+                manual_register_transfer(call, channel, bits, address, true, code, &transfer.uses);
+            } else {
+                code.push_back(boundary_memory_copy(call, address, manual_stack(plan, channel, outgoing), bits));
+            }
+        };
+        for (const bool registers : {false, true}) {
+            for (const auto& parameter : plan.parameters) {
+                const auto index = parameter.parameter_index;
+                const auto source = operand_home(index);
+                const auto* reg = std::get_if<machine::RegisterOperand>(&call.operands[index + 1]);
+                const auto bits = type_bits(hir_, parameter.type);
+                if (parameter.mode != ParameterMode::Out)
+                    place(parameter.input, source, reg && source.value_home
+                        ? std::max<unsigned>(bits, reg->value.mode.bits) : bits, registers);
+                if (parameter.mode != ParameterMode::In && parameter.output.is_indirect())
+                    place(parameter.output, source, bits, registers);
+            }
+            if (!plan.result.output.is_indirect()) continue;
+            if (!tail) {
+                place(plan.result.output, result_home, 64, registers);
+            } else if (registers && plan.result.output.kind == ManualBoundaryKind::IndirectRegister) {
+                const auto endpoint = manual_register(*plan.result.output.register_view, 64);
+                code.push_back(boundary_access(call, manual_home("$manualresultptr"), endpoint, 64, true));
+                transfer.uses.push_back(endpoint);
+            }
+        }
+        for (unsigned position = plan.x87.input_depth; position != 0; --position) {
+            const auto index = *plan.x87.inputs[position - 1];
+            code.push_back(manual_x87_access(call, operand_home(index), plan.parameters[index].type,
+                                            plan.x87.input_depth - position + 1, true));
+            transfer.uses.push_back(x87_endpoint(position - 1));
+        }
+        if (plan.stack.outgoing_area_size)
+            transfer.uses.push_back(manual_register(*find_register_view("rsp"), 64));
+
+        for (const auto& parameter : plan.parameters) {
+            auto& channel = parameter.mode == ParameterMode::Out ? parameter.output : parameter.input;
+            if (channel.is_register() && channel.kind != ManualBoundaryKind::RegisterPieces) {
+                transfer.operands.push_back(register_operand(manual_register(*channel.register_view,
+                    channel.is_x87() ? 80U : channel.is_indirect() ? 64U : type_bits(hir_, parameter.type))));
+            } else if (channel.kind == ManualBoundaryKind::RegisterPieces) {
+                for (const auto& piece : manual_pieces(channel, type_bits(hir_, parameter.type)))
+                    transfer.operands.push_back(register_operand(piece_endpoint(piece, piece_mode(piece))));
+            } else {
+                transfer.operands.push_back(manual_stack(plan, channel, outgoing).base);
+            }
+            const auto count = channel.kind == ManualBoundaryKind::RegisterPieces ? channel.register_pieces.size() : 1U;
+            transfer.call_argument_pieces.push_back(static_cast<std::uint16_t>(count));
+        }
+
+        if (tail) {
+            transfer.tail_transfer = true;
+            if (!call.direct_callee) {
+                const auto* view = manual_tail_jump_register(current_, *manual_plans_.find(current_.source), plan);
+                const auto target = manual_register(*view, 64);
+                code.push_back(boundary_copy(target, transfer.uses.front(), call));
+                transfer.uses.front() = target;
+                transfer.operands.front() = register_operand(target);
+            }
+            code.push_back(std::move(transfer));
+            return;
+        }
+
+        std::vector<machine::Instruction> captures;
+        if (plan.callee_cleanup && plan.stack.outgoing_area_size)
+            captures.push_back(manual_stack_rewind(call, plan.stack.outgoing_area_size));
+        for (unsigned position = 0; position < plan.x87.output_depth; ++position) {
+            const bool result = plan.x87.result == position;
+            const auto index = plan.x87.outputs[position];
+            const auto type = result ? plan.result.type : plan.parameters[*index].type;
+            captures.push_back(manual_x87_access(call, result ? result_home : operand_home(*index),
+                                                type, plan.x87.output_depth - position, false));
+            transfer.defs.push_back(x87_endpoint(position));
+            if (result_value && result) captures.back().defs.push_back(*result_value);
+        }
+        const auto capture = [&](const ManualBoundary& channel, hir::TypeId type, BoundaryAddress address) {
+            if (manual_direct_register(channel))
+                manual_register_transfer(call, channel, type_bits(hir_, type), address, false,
+                                         captures, &transfer.defs);
+            else if (channel.kind == ManualBoundaryKind::Stack)
+                captures.push_back(boundary_memory_copy(call, manual_stack(plan, channel, outgoing),
+                                                       address, type_bits(hir_, type)));
+        };
+        for (const bool registers : {true, false}) {
+            for (const auto& parameter : plan.parameters) {
+                if (parameter.mode != ParameterMode::In &&
+                    manual_direct_register(parameter.output) == registers)
+                    capture(parameter.output, parameter.type, operand_home(parameter.parameter_index));
+            }
+            if (has_result && !plan.result.output.is_x87() &&
+                manual_direct_register(plan.result.output) == registers) {
+                capture(plan.result.output, plan.result.type, result_home);
+                if (result_value) {
+                    if (plan.result.output.is_indirect()) transfer.defs.push_back(*result_value);
+                    else captures.back().defs.push_back(*result_value);
+                }
+            }
+        }
+        if (!plan.result.indirect_result_register.empty())
+            transfer.defs.push_back(manual_register(*find_register_view(plan.result.indirect_result_register), 64));
+        if (dynamic_call_frames_) {
+            transfer.deferred_frame_restore = true;
+            auto finish = target_instruction(Opcode::FinishCall, call.location);
+            finish.inline_site = call.inline_site;
+            finish.has_side_effects = true;
+            const auto rsp = manual_register(*find_register_view("rsp"), 64);
+            finish.uses = finish.defs = {rsp};
+            finish.clobbers.push_back(machine::Register::physical_register(flags_storage, machine::i64));
+            captures.push_back(std::move(finish));
+        }
+        select_hard_register_transfers(call, captures, true);
+        code.push_back(std::move(transfer));
+        std::move(captures.begin(), captures.end(), std::back_inserter(code));
+    }
+
+    void select_manual_return(const ManualAbiPlan& plan, machine::Instruction& result,
+                              std::vector<machine::Instruction>& code) {
+        const auto has_result = result.result_slot || !result.uses.empty();
+        const auto source = result.result_slot ? frame_address(*result.result_slot)
+            : !has_result ? BoundaryAddress{}
+            : result.returned_memory_alignment ? value_address(result.uses.front())
+                                               : value_home(result.uses.front());
+        result.uses.clear();
+        result.operands.clear();
+        result.result_slot.reset();
+        result.returned_memory_alignment = 0;
+        const auto cell = [&](std::size_t index) {
+            return manual_home("$param." + std::to_string(index));
+        };
+        const auto publish = [&](const ManualBoundary& channel, hir::TypeId type,
+                                  BoundaryAddress from, const std::string& pointer) {
+            const auto bits = type_bits(hir_, type);
+            if (manual_direct_register(channel))
+                manual_register_transfer(result, channel, bits, from, true, code, &result.uses);
+            else if (channel.kind == ManualBoundaryKind::Stack)
+                code.push_back(boundary_memory_copy(result, from,
+                    manual_stack(plan, channel, machine::AbiStackArea::Incoming), bits));
+            else if (channel.is_indirect())
+                code.push_back(boundary_memory_copy(result, from,
+                    manual_dereference(result, manual_home(pointer), code), bits));
+        };
+        for (const bool registers : {false, true}) {
+            for (const auto& parameter : plan.parameters) {
+                const auto index = parameter.parameter_index;
+                if (parameter.mode != ParameterMode::In &&
+                    manual_direct_register(parameter.output) == registers &&
+                    !parameter.output.is_x87())
+                    publish(parameter.output, parameter.type, cell(index),
+                            "$paramoutptr." + std::to_string(index));
+            }
+            if (has_result && manual_direct_register(plan.result.output) == registers &&
+                !plan.result.output.is_x87())
+                publish(plan.result.output, plan.result.type, source, "$manualresultptr");
+        }
+        if (!plan.result.indirect_result_register.empty()) {
+            const auto endpoint = manual_register(*find_register_view(plan.result.indirect_result_register), 64);
+            code.push_back(boundary_access(result, manual_home("$manualresultptr"), endpoint, 64, true));
+            result.uses.push_back(endpoint);
+        }
+        for (unsigned position = plan.x87.output_depth; position != 0; --position) {
+            const bool ordinary = plan.x87.result == position - 1;
+            const auto index = plan.x87.outputs[position - 1];
+            const auto type = ordinary ? plan.result.type : plan.parameters[*index].type;
+            code.push_back(manual_x87_access(result, ordinary ? source : cell(*index), type,
+                                            plan.x87.output_depth - position + 1, true));
+            result.uses.push_back(x87_endpoint(position - 1));
+        }
+        for (const auto reg : result.uses) result.operands.push_back(register_operand(reg));
+        if (plan.callee_cleanup && plan.stack.outgoing_area_size) {
+            result.operands.push_back(immediate_operand(plan.stack.outgoing_area_size, 0, machine::i16));
+        }
+    }
+
+    void select_manual_boundaries() {
+        const auto* own = manual_plans_.find(current_.source);
+        const auto callee_plan = [&](const machine::Instruction& call) {
+            return manual_plans_.find(call.direct_callee, call.call_signature);
+        };
+        const auto tail_failure = [&](const auto& code, std::size_t index) {
+            return tail_call_failure(hir_, manual_plans_, dynamic_plans_, subtarget_,
+                                     options_, dynamic_call_frames_, current_, code, index);
+        };
+        if (!own && std::ranges::none_of(current_.blocks, [&](const machine::Block& block) {
+                return std::ranges::any_of(block.instructions, [&](const machine::Instruction& value) {
+                    return value.kind == machine::InstructionKind::Call && callee_plan(value);
+                });
+            })) return;
+        if (own) (void)native::hoist_entry_captures(current_, parameter_instruction);
+        if (own && options_.optimize_sibling_calls) {
+            (void)native::duplicate_tail_returns(current_,
+                [](const auto& instruction) { return instruction.opcode == Opcode::Phi; },
+                [&](auto left, auto right) { return same_storage(current_, left, right); },
+                [&](const auto& code, std::size_t index) {
+                    return callee_plan(code[index]) && tail_failure(code, index).empty();
+                });
+        }
+        for (auto& block : current_.blocks) {
+            std::vector<machine::Instruction> code;
+            bool tail = false;
+            for (std::size_t index = 0; index < block.instructions.size(); ++index) {
+                auto& value = block.instructions[index];
+                const auto first = code.size();
+                const auto debug_state = value.debug_state;
+                if (own && parameter_instruction(value)) {
+                    select_manual_parameter(*own, value, code);
+                } else if (value.kind == machine::InstructionKind::Call && callee_plan(value)) {
+                    const auto failure = tail_failure(block.instructions, index);
+                    tail = failure.empty();
+                    if (value.must_tail && !tail)
+                        diagnostics_.error(value.location,
+                            "x86-64 cannot satisfy musttail: " + std::string(failure));
+                    select_manual_call(*callee_plan(value), std::move(value), tail, code);
+                } else if (own && value.kind == machine::InstructionKind::Return) {
+                    if (tail) {
+                        value.uses.clear();
+                        value.operands.clear();
+                    } else {
+                        select_manual_return(*own, value, code);
+                    }
+                    code.push_back(std::move(value));
+                } else {
+                    code.push_back(std::move(value));
+                }
+                for (auto& selected : std::span(code).subspan(first))
+                    selected.debug_state = debug_state;
+            }
+            block.instructions = std::move(code);
+        }
+        if (own) {
+            capture_manual_entry(*own, *std::ranges::find(current_.blocks, current_.entry, &machine::Block::id));
+        }
+    }
+
     void place_storage_result(machine::Instruction& result,
                              std::vector<machine::Instruction>& code) {
         if ((!result.result_slot && result.uses.empty()) ||
@@ -5872,6 +6350,7 @@ private:
     }
 
     void hoist_parameter_captures() {
+        if (manual_plans_.find(current_.source)) return;
         const auto count =
             native::hoist_entry_captures(current_, parameter_instruction);
         std::vector<machine::Instruction> registers;
@@ -6716,7 +7195,9 @@ private:
                     record_home(3);
                 } else if (instruction.opcode == Opcode::AbiLoad ||
                            instruction.opcode == Opcode::AbiStore ||
-                           instruction.opcode == Opcode::AbiAddress) {
+                           instruction.opcode == Opcode::AbiAddress ||
+                           instruction.opcode == Opcode::AbiX87Push ||
+                           instruction.opcode == Opcode::AbiX87Pop) {
                     record_home(0);
                 }
             }
@@ -15687,8 +16168,6 @@ private:
         std::size_t largest_outgoing = 0;
         std::size_t largest_outgoing_alignment = 16;
         bool has_call = false;
-        bool has_indirect_call = false;
-        bool has_spilled_indirect_target = false;
         for (const auto& block : current_.blocks) {
             for (std::size_t index = 0; index < block.instructions.size(); ++index) {
                 const auto& instruction = block.instructions[index];
@@ -15698,17 +16177,6 @@ private:
                                       options_, dynamic_stack, current_,
                                       block.instructions, index).empty();
                 has_call |= !tail;
-                const bool legacy_indirect =
-                    !instruction.direct_callee && !instruction.fixed_arguments;
-                has_indirect_call |= legacy_indirect;
-                if (legacy_indirect && !instruction.operands.empty()) {
-                    const auto* target = std::get_if<machine::RegisterOperand>(
-                        &instruction.operands.front());
-                    has_spilled_indirect_target |= !target ||
-                        target->value.kind != machine::RegisterKind::Virtual ||
-                        target->value.id >= current_.virtual_register_assignments.size() ||
-                        !current_.virtual_register_assignments[target->value.id];
-                }
                 if (tail) continue;
                 const auto area = call_outgoing_area(instruction, nullptr, true);
                 if (!area) continue;
@@ -15745,9 +16213,6 @@ private:
         if (has_call && options_.code_model == CodeModel::Large) {
             add_dynamic_save_slot("$large.call.target");
         }
-        if (has_indirect_call) add_dynamic_save_slot("$indirect.call.target");
-        if (has_spilled_indirect_target)
-            add_dynamic_save_slot("$indirect.call.capture");
         if (dynamic_stack && has_over_aligned_slot(current_)) {
             add_dynamic_save_slot("$dynamic.frame.anchor");
         }
@@ -16062,6 +16527,7 @@ private:
         native::DebugBindingSelection debug(source, current_);
         debug_selection_ = debug.active() ? &debug : nullptr;
         lower_blocks(source);
+        select_manual_boundaries();
         debug_selection_ = nullptr;
         debug.finish(hir_, subtarget_.target(),
                      [&](mir::ValueId value) -> std::optional<machine::Register> {
@@ -16791,9 +17257,14 @@ std::string_view tail_call_failure(
     const machine::Function& function,
     const std::vector<machine::Instruction>& code, std::size_t position) {
     const auto& call = code[position];
+    if (call.tail_transfer) return {};
     if (!options.optimize_sibling_calls && !call.must_tail) {
         return "sibling-call optimization is disabled";
     }
+    const auto* caller_manual = manual_plans.find(function.source);
+    const auto* callee_manual = manual_plans.find(call.direct_callee, call.call_signature);
+    if (bool(caller_manual) != bool(callee_manual))
+        return "only one of the caller and callee has manual ABI endpoints";
     // The return reads the call's result, or the register in which a copy,
     // removed or still there, places it.
     auto next = position + 1;
@@ -16832,15 +17303,12 @@ std::string_view tail_call_failure(
         call.operands.empty()) {
         return "the call is indirect or is not immediately returned";
     }
-    const auto* caller_manual = manual_plans.find(function.source);
-    const auto* callee_manual =
-        manual_plans.find(call.direct_callee, call.call_signature);
-    if (caller_manual && callee_manual) {
+    if (caller_manual && callee_manual && !call.fixed_arguments) {
         return manual_tail_call_failure(
             module, dynamic_plans, function, call, result, *caller_manual, *callee_manual);
     }
     if (caller_manual || callee_manual) {
-        return "only one of the caller and callee has manual ABI endpoints";
+        return "manual tail transfer was not selected";
     }
     if (const auto failure = tail_preservation_failure(module, dynamic_plans, function, call);
         !failure.empty()) return failure;
@@ -18190,60 +18658,6 @@ private:
             });
     }
 
-    void copy_incoming_to_frame(std::size_t source,
-                                std::int32_t destination,
-                                unsigned bytes) {
-        copy_fixed_storage(
-            bytes,
-            [&](unsigned offset) {
-                return incoming_memory(source + offset);
-            },
-            [&](unsigned offset) {
-                return memory(destination +
-                              static_cast<std::int32_t>(offset));
-            });
-    }
-
-    void copy_frame_to_incoming(std::int32_t source,
-                                std::size_t destination,
-                                unsigned bytes) {
-        copy_fixed_storage(
-            bytes,
-            [&](unsigned offset) {
-                return memory(source + static_cast<std::int32_t>(offset));
-            },
-            [&](unsigned offset) {
-                return incoming_memory(destination + offset);
-            });
-    }
-
-    void copy_frame_to_outgoing(std::int32_t source,
-                                std::size_t destination,
-                                unsigned bytes) {
-        copy_fixed_storage(
-            bytes,
-            [&](unsigned offset) {
-                return memory(source + static_cast<std::int32_t>(offset));
-            },
-            [&](unsigned offset) {
-                return outgoing_memory(destination + offset);
-            });
-    }
-
-    void copy_outgoing_to_frame(std::size_t source,
-                                std::int32_t destination,
-                                unsigned bytes) {
-        copy_fixed_storage(
-            bytes,
-            [&](unsigned offset) {
-                return outgoing_memory(source + offset);
-            },
-            [&](unsigned offset) {
-                return memory(destination +
-                              static_cast<std::int32_t>(offset));
-            });
-    }
-
     template <typename SourceAddress>
     void load_abi_piece(SourceAddress source, std::string_view target,
                         unsigned bits) {
@@ -18265,8 +18679,11 @@ private:
         }
         const bool simd = view && view->register_class == RegisterClass::simd;
         if (simd) {
-            const auto opcode = bytes >= 64 ? "vmovdqu64" : bytes >= 32 ? "vmovdqu"
-                                : bytes >= 16 ? "movdqu" : bytes >= 8 ? "movq" : "movd";
+            const bool high = view->storage_id >= 32;
+            const auto opcode = bytes >= 64 ? "vmovdqu64" :
+                bytes >= 32 ? (high ? "vmovdqu64" : "vmovdqu") :
+                bytes >= 16 ? (high ? "vmovdqu64" : "movdqu") :
+                bytes >= 8 ? (high ? "vmovsd" : "movq") : (high ? "vmovss" : "movd");
             const auto reg = bytes >= 32
                 ? std::string(bytes >= 64 ? "%zmm" : "%ymm") + std::string(target.substr(3))
                 : "%" + std::string(target);
@@ -18344,8 +18761,11 @@ private:
         }
         const bool simd = view && view->register_class == RegisterClass::simd;
         if (simd) {
-            const auto opcode = bytes >= 64 ? "vmovdqu64" : bytes >= 32 ? "vmovdqu"
-                                : bytes >= 16 ? "movdqu" : bytes >= 8 ? "movq" : "movd";
+            const bool high = view->storage_id >= 32;
+            const auto opcode = bytes >= 64 ? "vmovdqu64" :
+                bytes >= 32 ? (high ? "vmovdqu64" : "vmovdqu") :
+                bytes >= 16 ? (high ? "vmovdqu64" : "movdqu") :
+                bytes >= 8 ? (high ? "vmovsd" : "movq") : (high ? "vmovss" : "movd");
             const auto reg = bytes >= 32
                 ? std::string(bytes >= 64 ? "%zmm" : "%ymm") + std::string(source.substr(3))
                 : "%" + std::string(source);
@@ -18875,56 +19295,6 @@ private:
             } else {
                 instruction("movq", address + ", " +
                                         register_name(view->storage_name, 64));
-            }
-        }
-    }
-
-    // Hard-register objects keep their values across calls.
-    void save_hard_registers(const machine::Function& function) {
-        for (const auto* view : hard_register_views(function)) {
-            const auto slot = named_slot_offset(
-                function, "$hard.call." + std::string(view->storage_name));
-            if (!slot) {
-                diagnostics_.error(
-                    function.location,
-                    "hard register has no native save slot");
-                continue;
-            }
-            if (view->register_class == RegisterClass::simd) {
-                const auto xmm =
-                    "xmm" + std::to_string(
-                                static_cast<unsigned>(
-                                    view->storage_id) - 16U);
-                instruction("movdqu",
-                            "%" + xmm + ", " + memory(*slot));
-            } else {
-                instruction(
-                    "movq",
-                    register_name(view->storage_name, 64) +
-                        ", " + memory(*slot));
-            }
-        }
-    }
-
-    void restore_hard_registers(const machine::Function& function) {
-        auto views = hard_register_views(function);
-        for (auto item = views.rbegin(); item != views.rend(); ++item) {
-            const auto* view = *item;
-            const auto slot = named_slot_offset(
-                function, "$hard.call." + std::string(view->storage_name));
-            if (!slot) continue;
-            if (view->register_class == RegisterClass::simd) {
-                const auto xmm =
-                    "xmm" + std::to_string(
-                                static_cast<unsigned>(
-                                    view->storage_id) - 16U);
-                instruction("movdqu",
-                            memory(*slot) + ", %" + xmm);
-            } else {
-                instruction(
-                    "movq",
-                    memory(*slot) + ", " +
-                        register_name(view->storage_name, 64));
             }
         }
     }
@@ -23631,361 +24001,6 @@ private:
                std::to_string(static_cast<unsigned>(view.storage_id) - 16U);
     }
 
-    std::string x87_load_opcode(hir::TypeId type) const {
-        const auto bits = type_bits(hir_, type);
-        return bits == 32 ? "flds" : bits == 64 ? "fldl" : "fldt";
-    }
-
-    std::string x87_store_opcode(hir::TypeId type) const {
-        const auto bits = type_bits(hir_, type);
-        return bits == 32 ? "fstps" : bits == 64 ? "fstpl" : "fstpt";
-    }
-
-    void x87_load_memory(hir::TypeId type, std::int32_t offset) {
-        instruction(x87_load_opcode(type), memory(offset));
-    }
-
-    void x87_store_memory(hir::TypeId type, std::int32_t offset) {
-        instruction(x87_store_opcode(type), memory(offset));
-    }
-
-    void capture_manual_x87_inputs(const machine::Function& function,
-                                   const ManualAbiPlan& plan) {
-        if (x87_inputs_captured_ || !plan.x87.has_x87) return;
-        x87_inputs_captured_ = true;
-        for (unsigned position = 0;
-             position < plan.x87.input_depth; ++position) {
-            if (!plan.x87.inputs[position]) continue;
-            const auto slot = named_slot_offset(
-                function, "$x87in." + std::to_string(position));
-            if (!slot) {
-                diagnostics_.error(
-                    function.location,
-                    "manual x87 input has no native capture cell");
-                continue;
-            }
-            const auto& parameter =
-                plan.parameters[*plan.x87.inputs[position]];
-            x87_store_memory(parameter.type, *slot);
-        }
-    }
-
-    void capture_manual_register_inputs(
-        const machine::Function& function,
-        const ManualAbiPlan& plan) {
-        if (manual_register_inputs_captured_) return;
-        manual_register_inputs_captured_ = true;
-        for (std::size_t index = 0;
-             index < plan.parameters.size(); ++index) {
-            const auto& parameter = plan.parameters[index];
-            if (parameter.mode != ParameterMode::Out &&
-                (parameter.input.kind ==
-                     ManualBoundaryKind::DirectRegister ||
-                 parameter.input.kind ==
-                     ManualBoundaryKind::RegisterPieces) &&
-                !parameter.input.is_x87() &&
-                (parameter.input.register_view ||
-                 !parameter.input.register_pieces.empty())) {
-                const auto slot = named_slot_offset(
-                    function,
-                    "$manualregin." + std::to_string(index));
-                if (!slot) {
-                    diagnostics_.error(
-                        function.location,
-                        "manual register input has no snapshot cell");
-                    continue;
-                }
-                const auto mode = mode_for(hir_, parameter.type);
-                if (parameter.input.kind ==
-                    ManualBoundaryKind::RegisterPieces) {
-                    for (const auto& piece :
-                         parameter.input.register_pieces) {
-                        const auto offset =
-                            *slot + static_cast<std::int32_t>(
-                                        piece.value_bit_offset / 8U);
-                        if (piece.register_view->register_class ==
-                            RegisterClass::integer) {
-                            instruction(
-                                "movq",
-                                register_name(
-                                    piece.register_view->storage_name, 64) +
-                                    ", " + memory(offset));
-                        } else {
-                            store_abi_piece(
-                                piece.register_view->name,
-                                [&](unsigned byte) {
-                                    return memory(
-                                        offset +
-                                        static_cast<std::int32_t>(byte));
-                                },
-                                piece.value_bits);
-                        }
-                    }
-                } else if (is_aggregate(hir_, parameter.type)) {
-                    if (parameter.input.register_view->register_class ==
-                        RegisterClass::integer) {
-                        instruction(
-                            "movq",
-                            register_name(
-                                parameter.input.register_view->storage_name,
-                                64) +
-                                ", " + memory(*slot));
-                    } else {
-                        store_abi_piece(
-                            parameter.input.register_view->name,
-                            [&](unsigned byte) {
-                                return memory(
-                                    *slot +
-                                    static_cast<std::int32_t>(byte));
-                            },
-                            type_bits(hir_, parameter.type));
-                    }
-                } else if (parameter.input.register_view->register_class ==
-                    RegisterClass::simd) {
-                    instruction(
-                        simd_move_opcode(parameter.type),
-                        "%" +
-                            simd_register(
-                                *parameter.input.register_view,
-                                mode.bits) +
-                            ", " + memory(*slot));
-                } else {
-                    instruction(
-                        "mov" + std::string(1, suffix(mode.bits)),
-                        register_name(
-                            parameter.input.register_view->storage_name,
-                            mode.bits) +
-                            ", " + memory(*slot));
-                }
-            }
-            const std::array pointer_boundaries{
-                std::pair{&parameter.input,
-                          "$paraminptr."},
-                std::pair{&parameter.output,
-                          "$paramoutptr."},
-            };
-            for (const auto& [boundary, prefix] :
-                 pointer_boundaries) {
-                if (boundary->kind !=
-                        ManualBoundaryKind::IndirectRegister ||
-                    !boundary->register_view) {
-                    continue;
-                }
-                const auto slot = named_slot_offset(
-                    function,
-                    std::string(prefix) +
-                        std::to_string(index));
-                if (!slot) continue;
-                instruction(
-                    "movq",
-                    register_name(
-                        boundary->register_view->storage_name, 64) +
-                        ", " + memory(*slot));
-            }
-        }
-        if (plan.result.present && plan.result.output.is_indirect()) {
-            const auto slot =
-                named_slot_offset(function, "$manualresultptr");
-            if (!slot) {
-                diagnostics_.error(
-                    function.location,
-                    "manual indirect result has no pointer home");
-                return;
-            }
-            if (plan.result.output.kind ==
-                    ManualBoundaryKind::IndirectRegister &&
-                plan.result.output.register_view) {
-                instruction(
-                    "movq",
-                    register_name(
-                        plan.result.output.register_view->storage_name, 64) +
-                        ", " + memory(*slot));
-            } else if (plan.result.output.kind ==
-                       ManualBoundaryKind::IndirectStack) {
-                instruction(
-                    "movq",
-                    incoming_memory(manual_caller_offset(
-                        plan, plan.result.output)) +
-                        ", %r10");
-                instruction("movq", "%r10, " + memory(*slot));
-            }
-        }
-    }
-
-    std::size_t manual_outgoing_offset(
-        const ManualAbiPlan& plan, const ManualBoundary& boundary) const {
-        return static_cast<std::size_t>(
-            plan.stack.home_space_size + boundary.stack_offset);
-    }
-
-    void capture_boundary_pointer(const machine::Function& function,
-                                  const ManualAbiPlan& plan,
-                                  const ManualBoundary& boundary,
-                                  std::string_view home) {
-        if (boundary.kind == ManualBoundaryKind::IndirectRegister &&
-            boundary.register_view) {
-            if (manual_register_inputs_captured_) return;
-            instruction(
-                "movq",
-                register_name(boundary.register_view->storage_name, 64) +
-                    ", %r10");
-        } else if (boundary.kind == ManualBoundaryKind::IndirectStack) {
-            instruction("movq",
-                        incoming_memory(manual_caller_offset(plan, boundary)) +
-                            ", %r10");
-        } else {
-            return;
-        }
-        const auto slot = named_slot_offset(function, home);
-        if (!slot) {
-            diagnostics_.error(function.location,
-                               "manual indirect parameter has no pointer home");
-            return;
-        }
-        instruction("movq", "%r10, " + memory(*slot));
-    }
-
-    void load_manual_input(const machine::Function& function,
-                           const ManualAbiPlan& plan,
-                           const ManualBoundary& boundary,
-                           hir::TypeId type,
-                           machine::Register target,
-                           std::string_view pointer_home,
-                           std::string_view direct_home) {
-        if (boundary.is_x87()) {
-            const auto position = static_cast<unsigned>(
-                boundary.register_view->name[2] - '0');
-            const auto source = named_slot_offset(
-                function, "$x87in." + std::to_string(position));
-            if (!source) {
-                diagnostics_.error(
-                    function.location,
-                    "manual x87 input has no captured value");
-                return;
-            }
-            x87_load_memory(type, *source);
-            if (target.mode.bits == 80) {
-                store_x87(function, target);
-            } else {
-                instruction(x87_store_opcode(type),
-                            memory(vreg_offset(function, target)));
-            }
-            return;
-        }
-        if (boundary.kind == ManualBoundaryKind::RegisterPieces) {
-            const auto snapshot = named_slot_offset(function, direct_home);
-            if (!snapshot) {
-                diagnostics_.error(
-                    function.location,
-                    "manual register input has no snapshot value");
-                return;
-            }
-            const auto destination = vreg_offset(function, target);
-            for (const auto& piece : boundary.register_pieces) {
-                const auto byte_offset = static_cast<std::int32_t>(
-                    piece.value_bit_offset / 8U);
-                copy_frame_storage(
-                    *snapshot + byte_offset, destination + byte_offset,
-                    (piece.value_bits + 7U) / 8U);
-            }
-            return;
-        }
-        if (boundary.kind == ManualBoundaryKind::DirectRegister &&
-            boundary.register_view) {
-            const auto snapshot =
-                named_slot_offset(function, direct_home);
-            if (!snapshot) {
-                diagnostics_.error(
-                    function.location,
-                    "manual register input has no snapshot value");
-                return;
-            }
-            if (is_aggregate(hir_, type)) {
-                copy_frame_storage(
-                    *snapshot, vreg_offset(function, target),
-                    value_size(hir_, type));
-            } else if (boundary.register_view->register_class ==
-                RegisterClass::simd) {
-                const auto scratch = simd_scratch_register(type);
-                instruction(simd_move_opcode(type),
-                            memory(*snapshot) + ", %" + scratch);
-                store_simd_register(function, target, type, scratch);
-            } else {
-                instruction(
-                    "mov" +
-                        std::string(1, suffix(target.mode.bits)),
-                    memory(*snapshot) + ", " +
-                        register_name("rax", target.mode.bits));
-                store(function, target, "rax");
-            }
-            return;
-        }
-        if (boundary.kind == ManualBoundaryKind::Stack) {
-            copy_incoming_to_frame(
-                manual_caller_offset(plan, boundary),
-                vreg_offset(function, target),
-                value_size(hir_, type));
-            return;
-        }
-        if (boundary.is_indirect()) {
-            const auto slot = named_slot_offset(function, pointer_home);
-            if (!slot) {
-                diagnostics_.error(function.location,
-                                   "manual indirect input has no pointer home");
-                return;
-            }
-            instruction("movq", memory(*slot) + ", %r10");
-            copy_pointer_to_frame(
-                "r10", vreg_offset(function, target),
-                value_size(hir_, type));
-        }
-    }
-
-    bool emit_manual_parameter(const machine::Function& function,
-                               const machine::Instruction& value,
-                               std::size_t index) {
-        const auto* plan = manual_plans_.find(function.source);
-        if (!plan) return false;
-        if (!plan->valid || index >= plan->parameters.size()) {
-            diagnostics_.error(value.location,
-                               "invalid manual ABI parameter plan");
-            return true;
-        }
-        const auto& parameter = plan->parameters[index];
-        const auto target = value.defs.front();
-        capture_manual_x87_inputs(function, *plan);
-        capture_manual_register_inputs(function, *plan);
-        const auto input_home =
-            "$paraminptr." + std::to_string(index);
-        const auto output_home =
-            "$paramoutptr." + std::to_string(index);
-        if (parameter.input.is_indirect()) {
-            capture_boundary_pointer(function, *plan, parameter.input,
-                                     input_home);
-        }
-        if (parameter.output.is_indirect()) {
-            capture_boundary_pointer(function, *plan, parameter.output,
-                                     output_home);
-        }
-        if (parameter.mode != ParameterMode::Out) {
-            load_manual_input(function, *plan, parameter.input,
-                              parameter.type, target,
-                              input_home,
-                              "$manualregin." +
-                                  std::to_string(index));
-        }
-        return true;
-    }
-
-    void emit_parameter(const machine::Function& function,
-                        const machine::Instruction& value) {
-        const auto index = static_cast<std::size_t>(
-            std::get<machine::ImmediateOperand>(value.operands.front()).value);
-        if (!emit_manual_parameter(function, value, index))
-            diagnostics_.error(value.location,
-                               "x86-64 cannot select the automatic parameter transport");
-    }
-
     void emit_patch(const machine::Function& function,
                     const machine::Instruction& value) {
         const auto target = value.defs.front();
@@ -25572,323 +25587,6 @@ private:
                bits == 256 ? "vmovdqu" : "movdqu";
     }
 
-    std::string simd_move_opcode(hir::TypeId type) const {
-        const auto mode = mode_for(hir_, type);
-        if (is_vector(hir_, type)) {
-            return simd_vector_move_opcode(mode.bits);
-        }
-        if (is_aggregate(hir_, type)) {
-            return mode.bits == 128 ? "movdqu"
-                   : mode.bits == 64 ? "movq" : "movd";
-        }
-        if (is_floating(hir_, type)) {
-            return mode.bits == 128
-                       ? (subtarget_.has_feature(Feature::Avx) ? "vmovdqu"
-                                                        : "movdqu")
-                   : mode.bits == 32
-                       ? (subtarget_.has_feature(Feature::Avx) ? "vmovss"
-                                                        : "movss")
-                       : (subtarget_.has_feature(Feature::Avx) ? "vmovsd"
-                                                        : "movsd");
-        }
-        return mode.bits == 32
-                   ? (subtarget_.has_feature(Feature::Avx) ? "vmovd" : "movd")
-                   : (subtarget_.has_feature(Feature::Avx) ? "vmovq" : "movq");
-    }
-
-    std::string simd_scratch_register(hir::TypeId type) const {
-        const auto bits = type_bits(hir_, type);
-        return bits == 512 ? "zmm0" : bits == 256 ? "ymm0" : "xmm0";
-    }
-
-    void load_simd_register(const machine::Function& function,
-                            machine::Register source, hir::TypeId type,
-                            std::string_view xmm) {
-        instruction(simd_move_opcode(type),
-                    memory(vreg_offset(function, source)) + ", %" +
-                        std::string(xmm));
-    }
-
-    void store_simd_register(const machine::Function& function,
-                             machine::Register target, hir::TypeId type,
-                             std::string_view xmm) {
-        instruction(simd_move_opcode(type),
-                    "%" + std::string(xmm) + ", " +
-                        memory(vreg_offset(function, target)));
-    }
-
-    void load_simd_call_value(const machine::Function& function,
-                              const machine::Operand& operand,
-                              hir::TypeId type, std::string_view xmm) {
-        std::int32_t offset{};
-        if (const auto* source =
-                std::get_if<machine::RegisterOperand>(&operand)) {
-            offset = vreg_offset(function, source->value);
-        } else {
-            const auto& source_slot =
-                std::get<machine::StackSlotOperand>(operand);
-            offset = slot_offset(function, source_slot.slot) +
-                     source_slot.offset;
-        }
-        instruction(simd_move_opcode(type),
-                    memory(offset) + ", %" + std::string(xmm));
-    }
-
-    void store_simd_call_value(const machine::Function& function,
-                               const machine::Operand& operand,
-                               hir::TypeId type, std::string_view xmm) {
-        std::int32_t offset{};
-        if (const auto* target =
-                std::get_if<machine::RegisterOperand>(&operand)) {
-            offset = vreg_offset(function, target->value);
-        } else {
-            const auto& target_slot =
-                std::get<machine::StackSlotOperand>(operand);
-            offset = slot_offset(function, target_slot.slot) +
-                     target_slot.offset;
-        }
-        instruction(simd_move_opcode(type),
-                    "%" + std::string(xmm) + ", " + memory(offset));
-    }
-
-    void load_call_value(const machine::Function& function,
-                         const machine::Operand& operand,
-                         hir::TypeId type,
-                         std::string_view low,
-                         std::string_view high = "rdx") {
-        const auto mode = mode_for(hir_, type);
-        if (const auto* source =
-                std::get_if<machine::RegisterOperand>(&operand)) {
-            if (is_floating(hir_, type)) {
-                load_float(function, source->value, low);
-            } else {
-                load(function, source->value, low, high);
-            }
-            return;
-        }
-        auto source = std::get<machine::StackSlotOperand>(operand);
-        source.mode = mode;
-        if (is_floating(hir_, type)) {
-            load_float_slot(function, source, low);
-        } else {
-            load_slot(function, source, low, high);
-        }
-    }
-
-    void load_call_x87_value(const machine::Function& function,
-                             const machine::Operand& operand,
-                             hir::TypeId type) {
-        std::int32_t offset{};
-        if (const auto* source =
-                std::get_if<machine::RegisterOperand>(&operand)) {
-            offset = vreg_offset(function, source->value);
-        } else {
-            const auto& slot_source =
-                std::get<machine::StackSlotOperand>(operand);
-            offset = slot_offset(function, slot_source.slot) +
-                     slot_source.offset;
-        }
-        x87_load_memory(type, offset);
-    }
-
-    void store_call_x87_value(const machine::Function& function,
-                              const machine::Operand& operand,
-                              hir::TypeId type) {
-        std::int32_t offset{};
-        if (const auto* target =
-                std::get_if<machine::RegisterOperand>(&operand)) {
-            offset = vreg_offset(function, target->value);
-        } else {
-            const auto& slot_target =
-                std::get<machine::StackSlotOperand>(operand);
-            offset = slot_offset(function, slot_target.slot) +
-                     slot_target.offset;
-        }
-        x87_store_memory(type, offset);
-    }
-
-    void place_manual_call_boundary(
-        const machine::Function& function, const ManualAbiPlan& plan,
-        const ManualBoundary& boundary, hir::TypeId type,
-        const machine::Operand& operand) {
-        if (boundary.kind == ManualBoundaryKind::None) return;
-        if (boundary.is_x87()) {
-            return;
-        }
-        if (boundary.is_indirect()) {
-            std::optional<std::int32_t> address;
-            if (const auto* cell =
-                    std::get_if<machine::StackSlotOperand>(&operand)) {
-                address = slot_offset(function, cell->slot) + cell->offset;
-            } else if (const auto* value =
-                           std::get_if<machine::RegisterOperand>(&operand)) {
-                address = vreg_offset(function, value->value);
-            }
-            if (!address) {
-                diagnostics_.error(
-                    function.location,
-                    "manual indirect call requires an addressable value");
-                return;
-            }
-            if (boundary.kind == ManualBoundaryKind::IndirectRegister &&
-                boundary.register_view) {
-                instruction(
-                    "leaq", memory(*address) + ", " +
-                                register_name(
-                                    boundary.register_view->storage_name, 64));
-            } else {
-                instruction("leaq", memory(*address) + ", %rax");
-                instruction(
-                    "movq", "%rax, " +
-                                outgoing_memory(manual_outgoing_offset(
-                                    plan, boundary)));
-            }
-            return;
-        }
-        const auto source_offset = [&]() {
-            if (const auto* source =
-                    std::get_if<machine::RegisterOperand>(&operand)) {
-                return vreg_offset(function, source->value);
-            }
-            const auto& slot = std::get<machine::StackSlotOperand>(operand);
-            return slot_offset(function, slot.slot) + slot.offset;
-        };
-        if (boundary.kind == ManualBoundaryKind::RegisterPieces) {
-            const auto source = source_offset();
-            for (const auto& piece : boundary.register_pieces) {
-                const auto offset =
-                    source + static_cast<std::int32_t>(
-                                 piece.value_bit_offset / 8U);
-                if (piece.register_view->register_class ==
-                    RegisterClass::integer) {
-                    instruction(
-                        "movq",
-                        memory(offset) + ", " +
-                            register_name(
-                                piece.register_view->storage_name, 64));
-                } else {
-                    load_abi_piece(
-                        [&](unsigned byte) {
-                            return memory(
-                                offset + static_cast<std::int32_t>(byte));
-                        },
-                        piece.register_view->name, piece.value_bits);
-                }
-            }
-            return;
-        }
-        if (boundary.kind == ManualBoundaryKind::DirectRegister &&
-            boundary.register_view) {
-            if (is_aggregate(hir_, type)) {
-                const auto source = source_offset();
-                if (boundary.register_view->register_class ==
-                    RegisterClass::integer) {
-                    instruction(
-                        "movq",
-                        memory(source) + ", " +
-                            register_name(
-                                boundary.register_view->storage_name, 64));
-                } else {
-                    load_abi_piece(
-                        [&](unsigned byte) {
-                            return memory(
-                                source + static_cast<std::int32_t>(byte));
-                        },
-                        boundary.register_view->name,
-                        type_bits(hir_, type));
-                }
-            } else if (boundary.register_view->register_class ==
-                RegisterClass::simd) {
-                load_simd_call_value(
-                    function, operand, type,
-                    simd_register(*boundary.register_view,
-                                  type_bits(hir_, type)));
-            } else {
-                load_call_value(function, operand, type,
-                                boundary.register_view->storage_name);
-            }
-            return;
-        }
-        if (boundary.kind == ManualBoundaryKind::Stack) {
-            const auto outgoing = manual_outgoing_offset(plan, boundary);
-            // A promoted value fills its carrier.
-            const auto* source = std::get_if<machine::RegisterOperand>(&operand);
-            copy_frame_to_outgoing(
-                source_offset(), outgoing,
-                std::max(value_size(hir_, type),
-                         source ? mode_bytes(source->value.mode) : 0U));
-        }
-    }
-
-    void capture_manual_call_boundary(
-        const machine::Function& function, const ManualAbiPlan& plan,
-        const ManualBoundary& boundary, hir::TypeId type,
-        const machine::Operand& operand) {
-        if (boundary.kind == ManualBoundaryKind::None ||
-            boundary.is_indirect()) {
-            return;
-        }
-        const auto* cell =
-            std::get_if<machine::StackSlotOperand>(&operand);
-        if (!cell) {
-            diagnostics_.error(
-                function.location,
-                "manual call output requires a parameter cell");
-            return;
-        }
-        auto destination = *cell;
-        destination.mode = mode_for(hir_, type);
-        if (boundary.is_x87()) {
-            return;
-        } else if (boundary.kind ==
-                   ManualBoundaryKind::RegisterPieces) {
-            const auto target =
-                slot_offset(function, destination.slot) + destination.offset;
-            for (const auto& piece : boundary.register_pieces) {
-                const auto offset =
-                    target + static_cast<std::int32_t>(
-                                 piece.value_bit_offset / 8U);
-                store_abi_piece(
-                    piece.register_view->name,
-                    [&](unsigned byte) {
-                        return memory(
-                            offset + static_cast<std::int32_t>(byte));
-                    },
-                    piece.value_bits);
-            }
-        } else if (boundary.kind == ManualBoundaryKind::DirectRegister &&
-                   boundary.register_view) {
-            if (is_aggregate(hir_, type)) {
-                const auto target =
-                    slot_offset(function, destination.slot) +
-                    destination.offset;
-                store_abi_piece(
-                    boundary.register_view->name,
-                    [&](unsigned byte) {
-                        return memory(
-                            target + static_cast<std::int32_t>(byte));
-                    },
-                    type_bits(hir_, type));
-            } else if (boundary.register_view->register_class ==
-                RegisterClass::simd) {
-                store_simd_call_value(
-                    function, operand, type,
-                    simd_register(*boundary.register_view,
-                                  type_bits(hir_, type)));
-            } else {
-                store_slot(function, destination,
-                           boundary.register_view->storage_name);
-            }
-        } else if (boundary.kind == ManualBoundaryKind::Stack) {
-            const auto outgoing = manual_outgoing_offset(plan, boundary);
-            const auto target =
-                slot_offset(function, destination.slot) +
-                destination.offset;
-            copy_outgoing_to_frame(
-                outgoing, target, value_size(hir_, type));
-        }
-    }
-
     bool prepare_call_target(const machine::Function& function,
                              const hir::Function& callee,
                              const machine::SymbolOperand& symbol,
@@ -25953,12 +25651,6 @@ private:
         }
     }
 
-    // The target was captured before argument placement.
-    void emit_indirect_call_transfer(const machine::Function& function) {
-        instruction("call", "*" + memory(*named_slot_offset(
-                                      function, "$indirect.call.target")));
-    }
-
     void emit_tail_call_transfer(const hir::Function& callee,
                                  const machine::SymbolOperand& symbol) {
         const auto call_symbol = assembly_symbol(symbol.name);
@@ -25971,267 +25663,6 @@ private:
         } else {
             instruction("jmp", call_symbol);
         }
-    }
-
-    bool emit_manual_call(const machine::Function& function,
-                          const machine::Instruction& value,
-                          const hir::Function* callee,
-                          const ManualAbiPlan& plan, bool tail) {
-        if (!plan.valid ||
-            plan.parameters.size() + 1 != value.operands.size()) {
-            diagnostics_.error(value.location,
-                               "invalid manual ABI call plan");
-            return true;
-        }
-        const auto register_boundary = [](const ManualBoundary& boundary) {
-            return boundary.kind == ManualBoundaryKind::DirectRegister ||
-                   boundary.kind == ManualBoundaryKind::RegisterPieces ||
-                   boundary.kind == ManualBoundaryKind::IndirectRegister ||
-                   boundary.is_x87();
-        };
-        // Materialize all stack cells first. Those moves use scratch registers
-        // and therefore must not run after a user-selected register endpoint
-        // has received its final call value.
-        for (const bool registers : {false, true}) {
-            for (std::size_t index = 0; index < plan.parameters.size();
-                 ++index) {
-                const auto& parameter = plan.parameters[index];
-                const auto& operand = value.operands[index + 1];
-                if (parameter.mode != ParameterMode::Out &&
-                    register_boundary(parameter.input) == registers) {
-                    place_manual_call_boundary(
-                        function, plan, parameter.input, parameter.type,
-                        operand);
-                }
-                if (parameter.mode != ParameterMode::In &&
-                    parameter.output.is_indirect() &&
-                    register_boundary(parameter.output) == registers) {
-                    place_manual_call_boundary(
-                        function, plan, parameter.output, parameter.type,
-                        operand);
-                }
-            }
-            if (tail && plan.result.present &&
-                plan.result.output.kind ==
-                    ManualBoundaryKind::IndirectRegister &&
-                registers) {
-                // Forward the caller's own result address; a stack address
-                // already sits where the callee reads it.
-                instruction(
-                    "movq",
-                    memory(*named_slot_offset(function, "$manualresultptr")) +
-                        ", " +
-                        register_name(
-                            plan.result.output.register_view->storage_name,
-                            64));
-            } else if (!tail && plan.result.present &&
-                plan.result.output.is_indirect() &&
-                register_boundary(plan.result.output) == registers) {
-                if (value.defs.empty()) {
-                    diagnostics_.error(
-                        value.location,
-                        "manual indirect call result has no destination");
-                } else {
-                    const auto address =
-                        vreg_offset(function, value.defs.front());
-                    if (plan.result.output.kind ==
-                            ManualBoundaryKind::IndirectRegister &&
-                        plan.result.output.register_view) {
-                        instruction(
-                            "leaq",
-                            memory(address) + ", " +
-                                register_name(
-                                    plan.result.output.register_view
-                                        ->storage_name,
-                                    64));
-                    } else if (plan.result.output.kind ==
-                               ManualBoundaryKind::IndirectStack) {
-                        instruction("leaq", memory(address) + ", %rax");
-                        instruction(
-                            "movq",
-                            "%rax, " +
-                                outgoing_memory(manual_outgoing_offset(
-                                    plan, plan.result.output)));
-                    }
-                }
-            }
-        }
-        for (unsigned position = plan.x87.input_depth;
-             position != 0; --position) {
-            const auto index = position - 1;
-            if (!plan.x87.inputs[index]) continue;
-            const auto parameter_index = *plan.x87.inputs[index];
-            load_call_x87_value(
-                function, value.operands[parameter_index + 1],
-                plan.parameters[parameter_index].type);
-        }
-        if (tail) {
-            const RegisterView* target{};
-            if (!callee) {
-                target = manual_tail_jump_register(
-                    function, *manual_plans_.find(function.source), plan);
-                instruction("movq",
-                            memory(*named_slot_offset(
-                                function, "$indirect.call.target")) +
-                                ", " + register_name(target->storage_name, 64));
-            }
-            emit_frame_exit(function);
-            if (callee) {
-                emit_tail_call_transfer(
-                    *callee,
-                    std::get<machine::SymbolOperand>(value.operands.front()));
-            } else {
-                instruction("jmp",
-                            "*" + register_name(target->storage_name, 64));
-            }
-            finish_frame_exit();
-            return true;
-        }
-        if (callee) {
-            emit_call_transfer(
-                function, *callee,
-                std::get<machine::SymbolOperand>(value.operands.front()),
-                value.location);
-        } else {
-            emit_indirect_call_transfer(function);
-        }
-        if (plan.callee_cleanup &&
-            plan.stack.outgoing_area_size != 0) {
-            instruction("subq", "$" +
-                                    std::to_string(
-                                        plan.stack.outgoing_area_size) +
-                                    ", %rsp");
-        }
-        for (unsigned position = 0;
-             position < plan.x87.output_depth; ++position) {
-            if (plan.x87.result && *plan.x87.result == position) {
-                if (value.defs.empty()) {
-                    diagnostics_.error(
-                        value.location,
-                        "manual x87 call result has no destination");
-                } else {
-                    store_call_x87_value(
-                        function, register_operand(value.defs.front()),
-                        plan.result.type);
-                }
-                continue;
-            }
-            if (!plan.x87.outputs[position]) continue;
-            const auto parameter_index = *plan.x87.outputs[position];
-            store_call_x87_value(
-                function, value.operands[parameter_index + 1],
-                plan.parameters[parameter_index].type);
-        }
-        const auto direct_register =
-            [](const ManualBoundary& boundary) {
-                return (boundary.kind ==
-                            ManualBoundaryKind::DirectRegister ||
-                        boundary.kind ==
-                            ManualBoundaryKind::RegisterPieces) &&
-                       !boundary.is_x87();
-            };
-        const auto capture_result = [&](bool registers) {
-            if (value.defs.empty() || !plan.result.present ||
-                plan.result.output.is_x87() ||
-                direct_register(plan.result.output) != registers) {
-                return;
-            }
-            const auto target = value.defs.front();
-            const auto& output = plan.result.output;
-            if (output.kind ==
-                ManualBoundaryKind::RegisterPieces) {
-                const auto destination = vreg_offset(function, target);
-                for (const auto& piece : output.register_pieces) {
-                    const auto offset =
-                        destination + static_cast<std::int32_t>(
-                                          piece.value_bit_offset / 8U);
-                    store_abi_piece(
-                        piece.register_view->name,
-                        [&](unsigned byte) {
-                            return memory(
-                                offset + static_cast<std::int32_t>(byte));
-                        },
-                        piece.value_bits);
-                }
-            } else if (output.kind ==
-                           ManualBoundaryKind::DirectRegister &&
-                       output.register_view) {
-                if (is_aggregate(hir_, plan.result.type)) {
-                    const auto destination = vreg_offset(function, target);
-                    store_abi_piece(
-                        output.register_view->name,
-                        [&](unsigned byte) {
-                            return memory(
-                                destination +
-                                static_cast<std::int32_t>(byte));
-                        },
-                        type_bits(hir_, plan.result.type));
-                } else if (output.register_view->register_class ==
-                    RegisterClass::simd) {
-                    store_simd_register(
-                        function, target, plan.result.type,
-                        simd_register(
-                            *output.register_view,
-                            type_bits(hir_, plan.result.type)));
-                } else {
-                    store(function, target,
-                          output.register_view->storage_name);
-                }
-            } else if (output.kind == ManualBoundaryKind::Stack) {
-                const auto outgoing =
-                    manual_outgoing_offset(plan, output);
-                copy_outgoing_to_frame(
-                    outgoing, vreg_offset(function, target),
-                    value_size(hir_, plan.result.type));
-            }
-        };
-        const auto uses_rax = [](const ManualBoundary& boundary) {
-            if (boundary.register_view &&
-                boundary.register_view->storage_name == "rax") {
-                return true;
-            }
-            return std::any_of(
-                boundary.register_pieces.begin(),
-                boundary.register_pieces.end(),
-                [](const ManualRegisterPiece& piece) {
-                    return piece.register_view &&
-                           piece.register_view->storage_name == "rax";
-                });
-        };
-        // An odd-sized integer piece uses rax while narrowing into memory.
-        // Capture every rax result first, then the remaining register results,
-        // before any stack copy is allowed to use physical scratch registers.
-        for (const bool rax_group : {true, false}) {
-            for (std::size_t index = 0;
-                 index < plan.parameters.size(); ++index) {
-                const auto& parameter = plan.parameters[index];
-                if (parameter.mode == ParameterMode::In ||
-                    !direct_register(parameter.output) ||
-                    uses_rax(parameter.output) != rax_group) {
-                    continue;
-                }
-                capture_manual_call_boundary(
-                    function, plan, parameter.output,
-                    parameter.type, value.operands[index + 1]);
-            }
-            if (direct_register(plan.result.output) &&
-                uses_rax(plan.result.output) == rax_group) {
-                capture_result(true);
-            }
-        }
-        for (std::size_t index = 0;
-             index < plan.parameters.size(); ++index) {
-            const auto& parameter = plan.parameters[index];
-            if (parameter.mode == ParameterMode::In ||
-                direct_register(parameter.output)) {
-                continue;
-            }
-            capture_manual_call_boundary(
-                function, plan, parameter.output,
-                parameter.type, value.operands[index + 1]);
-        }
-        capture_result(false);
-        return true;
     }
 
     bool preserves_upper_vector_bits(
@@ -26269,76 +25700,14 @@ private:
             const auto target =
                 std::get<machine::RegisterOperand>(value.operands.front()).value;
             const auto* assigned = assigned_integer_register(function, target);
-            instruction("call", assigned ? "*%" + std::string(assigned->storage_name)
-                                          : "*" + memory(vreg_offset(function, target)));
-        }
-    }
-
-    void emit_planned_manual_call(const machine::Function& function,
-                                  const machine::Instruction& value,
-                                  const ManualAbiPlan& plan, bool tail) {
-        const auto* symbol =
-            std::get_if<machine::SymbolOperand>(&value.operands.front());
-        const hir::Function* entity{};
-        if (value.direct_callee &&
-            value.direct_callee->value < hir_.functions.size()) {
-            entity = &hir_.function(*value.direct_callee);
-        }
-        if (!tail) save_hard_registers(function);
-        if (entity && symbol &&
-            !prepare_call_target(function, *entity, *symbol, value.location)) {
-            if (!tail) restore_hard_registers(function);
-            return;
-        }
-        if (!entity) {
-            const auto* target =
-                std::get_if<machine::RegisterOperand>(&value.operands.front());
-            const auto slot =
-                named_slot_offset(function, "$indirect.call.target");
-            if (!target || !slot) {
-                diagnostics_.error(value.location,
-                                   "invalid indirect x86-64 call target");
-                if (!tail) restore_hard_registers(function);
-                return;
-            }
-            // Target capture happens before argument placement. The selected
-            // ABI may preserve RAX, and a live result or an outgoing argument
-            // may occupy it. Do not silently add a scratch clobber here.
-            if (const auto* source = assigned_integer_register(function, target->value)) {
-                instruction("movq", register_name(source->storage_name, 64) +
-                                        ", " + memory(*slot));
+            if (tail) {
+                emit_frame_exit(function);
+                instruction("jmp", "*%" + std::string(canonical_storage_view({target.id})->storage_name));
+                finish_frame_exit();
             } else {
-                const auto scratch = named_slot_offset(function, "$indirect.call.capture");
-                if (!scratch) {
-                    diagnostics_.error(value.location, "indirect call has no capture scratch slot");
-                    if (!tail) restore_hard_registers(function);
-                    return;
-                }
-                instruction("movq", "%rax, " + memory(*scratch));
-                load(function, target->value, "rax");
-                instruction("movq", "%rax, " + memory(*slot));
-                instruction("movq", memory(*scratch) + ", %rax");
+                instruction("call", assigned ? "*%" + std::string(assigned->storage_name)
+                                              : "*" + memory(vreg_offset(function, target)));
             }
-        }
-        // Clear upper vector lanes before any argument is placed: vector
-        // arguments come from frame homes, and a wide argument register must
-        // still hold its whole value at the transfer.
-        if (uses_wide_vectors_ &&
-            !preserves_upper_vector_bits(value.direct_callee, value.call_signature))
-            instruction("vzeroupper");
-        (void)emit_manual_call(function, value, entity, plan, tail);
-        if (!tail) restore_hard_registers(function);
-    }
-
-    void emit_call_body(const machine::Function& function,
-                        const machine::Instruction& value, bool tail = false) {
-        if (value.fixed_arguments) {
-            emit_fixed_call(function, value, tail);
-        } else if (const auto* plan = manual_plans_.find(value.direct_callee, value.call_signature)) {
-            emit_planned_manual_call(function, value, *plan, tail);
-        } else {
-            diagnostics_.error(value.location,
-                               "x86-64 cannot select the automatic call transport");
         }
     }
 
@@ -26436,8 +25805,11 @@ private:
             debug_->variable_locations(output_, locations_->during_call({emitting_block_},
                                                                         emitting_index_));
         }
-        if (!value.fixed_arguments) prepare_call_frame(function, value);
-        emit_call_body(function, value);
+        if (!value.fixed_arguments) {
+            diagnostics_.error(value.location, "x86-64 cannot select the call transport");
+            return;
+        }
+        emit_fixed_call(function, value, false);
         if (realigned_dynamic_frame_) {
             const auto anchor = named_slot_offset(
                 function, "$dynamic.frame.anchor");
@@ -27122,133 +26494,6 @@ private:
         instruction(opcode, render(from, src) + ", " + render(to, dst));
     }
 
-    void publish_manual_value(const machine::Function& function,
-                              const ManualAbiPlan& plan,
-                              const ManualBoundary& boundary,
-                              hir::TypeId type,
-                              std::int32_t value_offset,
-                              std::string_view pointer_home = {}) {
-        const auto mode = mode_for(hir_, type);
-        if (boundary.is_x87()) {
-            return;
-        }
-        if (boundary.kind == ManualBoundaryKind::RegisterPieces) {
-            for (const auto& piece : boundary.register_pieces) {
-                const auto offset =
-                    value_offset + static_cast<std::int32_t>(
-                                       piece.value_bit_offset / 8U);
-                if (piece.register_view->register_class ==
-                    RegisterClass::integer) {
-                    instruction(
-                        "movq",
-                        memory(offset) + ", " +
-                            register_name(
-                                piece.register_view->storage_name, 64));
-                } else {
-                    load_abi_piece(
-                        [&](unsigned byte) {
-                            return memory(
-                                offset + static_cast<std::int32_t>(byte));
-                        },
-                        piece.register_view->name, piece.value_bits);
-                }
-            }
-            return;
-        }
-        if (boundary.kind == ManualBoundaryKind::DirectRegister &&
-            boundary.register_view) {
-            if (is_aggregate(hir_, type)) {
-                if (boundary.register_view->register_class ==
-                    RegisterClass::integer) {
-                    instruction(
-                        "movq",
-                        memory(value_offset) + ", " +
-                            register_name(
-                                boundary.register_view->storage_name, 64));
-                } else {
-                    load_abi_piece(
-                        [&](unsigned byte) {
-                            return memory(
-                                value_offset +
-                                static_cast<std::int32_t>(byte));
-                        },
-                        boundary.register_view->name,
-                        type_bits(hir_, type));
-                }
-            } else if (boundary.register_view->register_class ==
-                RegisterClass::simd) {
-                instruction(simd_move_opcode(type),
-                            memory(value_offset) + ", %" +
-                                simd_register(*boundary.register_view,
-                                              mode.bits));
-            } else if (mode.bits == 128) {
-                diagnostics_.error(
-                    function.location,
-                    "manual direct register cannot carry a 128-bit value");
-            } else {
-                instruction(
-                    "mov" + std::string(1, suffix(mode.bits)),
-                    memory(value_offset) + ", " +
-                        register_name(
-                            boundary.register_view->storage_name,
-                            mode.bits));
-            }
-            return;
-        }
-
-        if (boundary.kind == ManualBoundaryKind::Stack) {
-            copy_frame_to_incoming(
-                value_offset, manual_caller_offset(plan, boundary),
-                value_size(hir_, type));
-        } else if (boundary.is_indirect()) {
-            const auto pointer = named_slot_offset(function, pointer_home);
-            if (!pointer) {
-                diagnostics_.error(
-                    function.location,
-                    "manual indirect output has no pointer home");
-                return;
-            }
-            instruction("movq", memory(*pointer) + ", %r10");
-            copy_frame_to_pointer(value_offset, "r10",
-                                  value_size(hir_, type));
-        } else {
-            return;
-        }
-    }
-
-    void publish_manual_x87_outputs(
-        const machine::Function& function, const ManualAbiPlan& plan,
-        const machine::Instruction& value) {
-        for (unsigned position = plan.x87.output_depth;
-             position != 0; --position) {
-            const auto index = position - 1;
-            if (plan.x87.result && *plan.x87.result == index) {
-                if (value.uses.empty()) {
-                    diagnostics_.error(
-                        value.location,
-                        "manual x87 result has no return value");
-                    continue;
-                }
-                x87_load_memory(
-                    plan.result.type,
-                    vreg_offset(function, value.uses.front()));
-                continue;
-            }
-            if (!plan.x87.outputs[index]) continue;
-            const auto parameter_index = *plan.x87.outputs[index];
-            const auto cell = named_slot_offset(
-                function,
-                "$param." + std::to_string(parameter_index));
-            if (!cell) {
-                diagnostics_.error(
-                    value.location,
-                    "manual x87 output has no parameter cell");
-                continue;
-            }
-            x87_load_memory(plan.parameters[parameter_index].type, *cell);
-        }
-    }
-
     // A shrink-wrapped exit that runs before the prologue has no frame.
     void emit_frame_exit(const machine::Function& function) {
         if (!frame_active_) return;
@@ -27331,90 +26576,8 @@ private:
         }
     }
 
-    bool emit_manual_epilogue(const machine::Function& function,
-                              const machine::Instruction& value) {
-        const auto* plan = manual_plans_.find(function.source);
-        if (!plan) return false;
-        // Outputs come from frame homes; clear upper lanes before a wide
-        // output register is written.
-        if (uses_wide_vectors_ && !preserves_upper_vector_bits(function.source))
-            instruction("vzeroupper");
-        const auto direct_register =
-            [](const ManualBoundary& boundary) {
-                return (boundary.kind ==
-                            ManualBoundaryKind::DirectRegister ||
-                        boundary.kind ==
-                            ManualBoundaryKind::RegisterPieces) &&
-                       !boundary.is_x87();
-            };
-        for (const bool registers : {false, true}) {
-            for (std::size_t index = 0;
-                 index < plan->parameters.size(); ++index) {
-                const auto& parameter = plan->parameters[index];
-                if (parameter.mode == ParameterMode::In ||
-                    parameter.output.is_x87() ||
-                    direct_register(parameter.output) != registers) {
-                    continue;
-                }
-                const auto cell = named_slot_offset(
-                    function, "$param." + std::to_string(index));
-                if (!cell) {
-                    diagnostics_.error(
-                        value.location,
-                        "manual output parameter is missing its value cell");
-                    continue;
-                }
-                publish_manual_value(
-                    function, *plan, parameter.output,
-                    parameter.type, *cell,
-                    "$paramoutptr." + std::to_string(index));
-            }
-            if (!value.uses.empty() && plan->result.present &&
-                !plan->result.output.is_x87() &&
-                direct_register(plan->result.output) == registers) {
-                publish_manual_value(
-                    function, *plan, plan->result.output,
-                    plan->result.type,
-                    vreg_offset(function, value.uses.front()),
-                    plan->result.output.is_indirect()
-                        ? "$manualresultptr"
-                        : std::string_view{});
-            }
-        }
-        if (plan->result.output.is_indirect() &&
-            !plan->result.indirect_result_register.empty()) {
-            const auto pointer =
-                named_slot_offset(function, "$manualresultptr");
-            if (!pointer) {
-                diagnostics_.error(
-                    value.location,
-                    "manual indirect result has no pointer return home");
-            } else {
-                instruction(
-                    "movq",
-                    memory(*pointer) + ", " +
-                        register_name(
-                            plan->result.indirect_result_register, 64));
-            }
-        }
-        publish_manual_x87_outputs(function, *plan, value);
-        emit_frame_exit(function);
-        if (plan->callee_cleanup &&
-            plan->stack.outgoing_area_size != 0) {
-            instruction(
-                "retq",
-                "$" + std::to_string(
-                          plan->stack.outgoing_area_size));
-        } else {
-            instruction("retq");
-        }
-        finish_frame_exit();
-        return true;
-    }
-
     void emit_epilogue(const machine::Function& function,
                        const machine::Instruction& value) {
-        if (emit_manual_epilogue(function, value)) return;
         // A result wider than 128 bits in a register keeps its upper lanes.
         const bool wide_result = std::ranges::any_of(value.uses, [](machine::Register reg) {
             return reg.kind == machine::RegisterKind::Physical && reg.mode.bits > 128;
@@ -27430,7 +26593,13 @@ private:
         if (uses_wide_vectors_ && !wide_result &&
             !preserves_upper_vector_bits(function.source)) instruction("vzeroupper");
         emit_frame_exit(function);
-        instruction("retq");
+        const auto* pop = value.operands.empty() ? nullptr
+            : std::get_if<machine::ImmediateOperand>(&value.operands.back());
+        if (pop) {
+            instruction("retq", "$" + std::to_string(pop->value));
+        } else {
+            instruction("retq");
+        }
         // The return block may precede other blocks in layout, whose rows
         // describe the body state again.
         finish_frame_exit();
@@ -27759,6 +26928,12 @@ private:
         }
         const auto bits = static_cast<unsigned>(
             std::get<machine::ImmediateOperand>(access.operands[3]).value);
+        if (access.opcode == Opcode::AbiX87Push || access.opcode == Opcode::AbiX87Pop) {
+            const bool push = access.opcode == Opcode::AbiX87Push;
+            const auto suffix = bits == 32 ? "s" : bits == 64 ? "l" : "t";
+            instruction(std::string(push ? "fld" : "fstp") + suffix, prepare_address(0, "r11")(0));
+            return;
+        }
         const auto view_for = [&](machine::Register reg) {
             return access.operands.size() >= 5
                 ? machine_register_view({static_cast<std::uint16_t>(
@@ -28116,7 +27291,8 @@ private:
             emit_fused_integer_address_add(
                 function, value, *address_add->second);
         } else if (value.opcode == Opcode::AbiLoad || value.opcode == Opcode::AbiStore ||
-                   value.opcode == Opcode::AbiAddress || value.opcode == Opcode::AbiMemoryCopy) {
+                   value.opcode == Opcode::AbiAddress || value.opcode == Opcode::AbiMemoryCopy ||
+                   value.opcode == Opcode::AbiX87Push || value.opcode == Opcode::AbiX87Pop) {
             emit_boundary_access(function, value);
         } else if (value.opcode == Opcode::AbiImmediate) {
             const auto reg = value.defs.front();
@@ -28126,6 +27302,9 @@ private:
             instruction("mov" + std::string(1, suffix(reg.mode.bits)),
                 "$" + std::to_string(immediate) + ", " +
                 register_name(view->bit_offset ? view->name : view->storage_name, reg.mode.bits));
+        } else if (value.opcode == Opcode::AbiStackRewind) {
+            const auto bytes = std::get<machine::ImmediateOperand>(value.operands.front()).value;
+            instruction("leaq", "-" + std::to_string(bytes) + "(%rsp), %rsp");
         } else if (value.opcode == Opcode::FinishCall) {
             restore_call_frame(function);
         } else if (value.opcode == Opcode::PrepareCall) {
@@ -28170,9 +27349,9 @@ private:
             }
         } else if (value.opcode == Opcode::Parameter ||
                    value.opcode == Opcode::AggregateParameter) {
-            emit_parameter(function, value);
+            diagnostics_.error(value.location, "x86-64 cannot select the parameter transport");
         } else if (value.opcode == Opcode::Vparameter) {
-            emit_parameter(function, value);
+            diagnostics_.error(value.location, "x86-64 cannot select the parameter transport");
         } else if (value.opcode == Opcode::LabelAddress) {
             emit_label_address(function, value);
         } else if (value.opcode == Opcode::StackAddress) {
@@ -28199,7 +27378,7 @@ private:
                    value.opcode == Opcode::StackRestore) {
             emit_dynamic_stack(function, value);
         } else if (value.opcode == Opcode::Fparameter) {
-            emit_parameter(function, value);
+            diagnostics_.error(value.location, "x86-64 cannot select the parameter transport");
         } else if (value.opcode == Opcode::Constant) {
             emit_constant(function, value);
         } else if (value.opcode == Opcode::Fconstant) {
@@ -28547,7 +27726,7 @@ private:
             if (instruction_value.kind ==
                     machine::InstructionKind::Call &&
                 tail_failure(function, value.instructions, index).empty()) {
-                emit_call_body(function, instruction_value, true);
+                emit_fixed_call(function, instruction_value, true);
                 return;
             }
             if (instruction_value.kind ==
@@ -28639,8 +27818,6 @@ private:
                 break;
             }
         }
-        x87_inputs_captured_ = false;
-        manual_register_inputs_captured_ = false;
         dynamic_stack_ = dynamic_stacks_.at(function.source.value);
         frame_pointer_active_ = function.frame.has_frame_pointer;
         realigned_stack_ = function.frame.stack_alignment > 16;
@@ -29044,10 +28221,6 @@ private:
         incoming_stack_base_ = 8;
         // Entry captures run before a shrink-wrapped prologue.
         frame_active_ = !function.frame.prologue_block;
-        if (const auto* manual = manual_plans_.find(function.source)) {
-            capture_manual_x87_inputs(function, *manual);
-            capture_manual_register_inputs(function, *manual);
-        }
         if (debug_) debug_->end_prologue();
         // Below the caller's stack pointer: the return address, the frame
         // pointer, saves, and frame, the anchor of a realigned dynamic frame,
@@ -29238,8 +28411,6 @@ private:
     std::uint32_t red_zone_storage_{};
     std::int32_t entry_delta_{};
     std::int32_t incoming_stack_base_{};
-    bool x87_inputs_captured_{};
-    bool manual_register_inputs_captured_{};
     bool dynamic_stack_{};
     bool frame_pointer_active_{};
     bool realigned_stack_{};
