@@ -140,6 +140,7 @@ enum class LoweringPass : std::uint16_t {
     MaterializeSlotOperands,
     ForwardSpillLoads,
     CrossjumpAllocatedTails,
+    SelectIntegerBranches,
     BundleFixedDelaySlots,
     MaterializePhiEdges,
     SplitLocalSpills,
@@ -1114,6 +1115,11 @@ double successor_load_wait(const LoadTiming& timing, std::span<const LoadReader>
 // them all where none is spare, and the planner after allocation counts
 // them so (plan_allocated_region). This accounts for assigned branch
 // operands and the explicit loads that feed them.
+bool order_test(const machine::Instruction& word) {
+    const auto opcode = decode_opcode(word.opcode);
+    return opcode >= Opcode::Slt && opcode <= Opcode::Sltiu;
+}
+
 struct BranchLoadGap {
     std::size_t load{};
     int spare{};
@@ -1154,6 +1160,18 @@ std::optional<BranchLoadGap> branch_load_gap(
                 return unit && std::find(read.begin(), read.end(), *unit) !=
                     read.end();
             });
+        if (feeds && order_test(value)) {
+            // The compare consumes its inputs before the transfer issues.
+            // A save between compare and branch cannot cover that wait.
+            read.clear();
+            for (const auto use : value.uses) {
+                const auto unit = color(use);
+                if (!unit) return std::nullopt;
+                if (*unit != 0) read.push_back(*unit);
+            }
+            between = 0;
+            continue;
+        }
         if (feeds) {
             const auto needed = value.may_load ? load_gap(subtarget, value, &function) : 0U;
             if (needed == 0 || !color(value.defs.front())) return std::nullopt;
@@ -2482,19 +2500,87 @@ Opcode swapped_comparison(Opcode predicate) {
     }
 }
 
-// The branches that test a comparison with zero, as the mnemonics that
-// branch when it holds and when it fails.
-std::optional<std::pair<std::string_view, std::string_view>>
-zero_branches(Opcode predicate) {
+std::optional<Opcode> zero_branches(Opcode predicate) {
     switch (predicate) {
-    case Opcode::CmpSlt: return std::pair{"bltz", "bgez"};
-    case Opcode::CmpSge: return std::pair{"bgez", "bltz"};
-    case Opcode::CmpSle: return std::pair{"blez", "bgtz"};
-    case Opcode::CmpSgt: return std::pair{"bgtz", "blez"};
-    case Opcode::CmpUgt: return std::pair{"bnez", "beqz"};
-    case Opcode::CmpUle: return std::pair{"beqz", "bnez"};
+    case Opcode::CmpSlt: return Opcode::Bltz;
+    case Opcode::CmpSge: return Opcode::Bgez;
+    case Opcode::CmpSle: return Opcode::Blez;
+    case Opcode::CmpSgt: return Opcode::Bgtz;
+    case Opcode::CmpUgt: return Opcode::Bnez;
+    case Opcode::CmpUle: return Opcode::Beqz;
     default: return std::nullopt;
     }
+}
+
+Opcode invert_branch(Opcode opcode) {
+    switch (opcode) {
+    case Opcode::Beq: return Opcode::Bne;
+    case Opcode::Bne: return Opcode::Beq;
+    case Opcode::Bltz: return Opcode::Bgez;
+    case Opcode::Bgez: return Opcode::Bltz;
+    case Opcode::Blez: return Opcode::Bgtz;
+    case Opcode::Bgtz: return Opcode::Blez;
+    case Opcode::Bnez: return Opcode::Beqz;
+    case Opcode::Beqz: return Opcode::Bnez;
+    case Opcode::BranchFloatTrue: return Opcode::BranchFloatFalse;
+    case Opcode::BranchFloatFalse: return Opcode::BranchFloatTrue;
+    default: std::abort();
+    }
+}
+
+// Keep allocation's choice of inputs. A fused order test uses the same
+// comparison words as a value, folding its final complement into the branch.
+bool select_integer_branches(machine::Function& function) {
+    bool changed = false;
+    for (auto& block : function.blocks) {
+        if (block.instructions.empty()) continue;
+        auto& branch = block.instructions.back();
+        if (branch.kind != machine::InstructionKind::ConditionalBranch) continue;
+        const auto predicate = decode_opcode(branch.condition_predicate);
+        if (floating_predicate(predicate) || (predicate >= Opcode::Beq && predicate <= Opcode::Bnez)) continue;
+        const auto left = branch.uses.front();
+        const auto zero = machine::Register::physical_register({0}, left.mode);
+        const auto* immediate = branch.operands.size() == 4
+            ? std::get_if<machine::ImmediateOperand>(&branch.operands.back()) : nullptr;
+        const auto direct = immediate && immediate->value == 0 ? zero_branches(predicate)
+                                                               : std::nullopt;
+        Opcode form = Opcode::Bne;
+        std::optional<machine::Instruction> compare;
+        if (direct) {
+            form = *direct;
+        } else if (predicate >= Opcode::CmpSlt && predicate <= Opcode::CmpUge) {
+            const auto result = machine::Register::physical_register({1}, machine::i32);
+            comparison_parts(predicate, immediate, result, left,
+                immediate ? zero : branch.uses.at(1),
+                [&](Opcode word, machine::Register dst, std::initializer_list<machine::Register> uses,
+                    std::optional<std::int64_t> field) {
+                    if (word == Opcode::Xori) {
+                        form = Opcode::Beq;
+                        return;
+                    }
+                    auto& op = compare.emplace();
+                    op.opcode = word;
+                    op.location = branch.location;
+                    op.inline_site = branch.inline_site;
+                    op.defs = {dst};
+                    op.uses = uses;
+                    if (field) op.operands.emplace_back(machine::ImmediateOperand{
+                        static_cast<std::uint64_t>(*field), 0, left.mode, true});
+                });
+            branch.uses = {result, machine::Register::physical_register({0}, result.mode)};
+        } else {
+            if (predicate == Opcode::Iszero || predicate == Opcode::CmpEq) form = Opcode::Beq;
+            if (branch.uses.size() == 1) branch.uses.push_back(zero);
+        }
+        branch.condition_predicate = form;
+        branch.operands.resize(3);
+        branch.operands.front() = machine::RegisterOperand{branch.uses.front()};
+        if (branch.uses.size() == 2)
+            branch.operands.emplace_back(machine::RegisterOperand{branch.uses.back()});
+        if (compare) block.instructions.insert(block.instructions.end() - 1, std::move(*compare));
+        changed = true;
+    }
+    return changed;
 }
 
 class MachineLowerer {
@@ -6896,6 +6982,14 @@ private:
             for (const auto* list : {&value.uses, &value.defs}) {
                 for (const auto& operand : *list) {
                     const auto& classes = function.virtual_register_classes;
+                    // Selected words can name the zero or condition register
+                    // directly. Neither register requires a scratch color.
+                    if (operand.kind == machine::RegisterKind::Physical && operand.id <= 1 &&
+                        (order_test(value) ||
+                         (value.kind == machine::InstructionKind::ConditionalBranch &&
+                          decode_opcode(value.condition_predicate) >= Opcode::Beq &&
+                          decode_opcode(value.condition_predicate) <= Opcode::Bnez)))
+                        continue;
                     if (operand.kind != machine::RegisterKind::Virtual ||
                         operand.id >= classes.size()) {
                         return false;
@@ -6925,6 +7019,7 @@ private:
         }
         if (opcode == Opcode::Machine) return !form_needs_gpr_scratch(value);
         if (!registers_colorable(true)) return false;
+        if (order_test(value)) return true;
         if ((opcode >= Opcode::Add && opcode <= Opcode::CmpUge) ||
             (opcode >= Opcode::Fadd && opcode <= Opcode::FcmpGe) ||
             (opcode >= Opcode::Sext && opcode <= Opcode::Ftruncate)) {
@@ -15041,12 +15136,11 @@ private:
             terminator.kind != machine::InstructionKind::ConditionalBranch) {
             return false;
         }
-        std::unordered_set<std::uint32_t> needed;
-        for (const auto& use : terminator.uses) {
-            if (use.kind == machine::RegisterKind::Virtual) {
-                needed.insert(use.id);
-            }
-        }
+        std::unordered_set<std::uint32_t> virtuals, fixed;
+        const auto live = [&](machine::Register r) -> auto& {
+            return r.kind == machine::RegisterKind::Virtual ? virtuals : fixed;
+        };
+        for (const auto use : terminator.uses) live(use).insert(use.id);
         for (auto instruction = block.instructions.rbegin() + 1;
              instruction != block.instructions.rend(); ++instruction) {
             if (phi_instruction(*instruction)) continue;
@@ -15060,16 +15154,11 @@ private:
             const bool feeds = std::any_of(
                 instruction->defs.begin(), instruction->defs.end(),
                 [&](const machine::Register& definition) {
-                    return definition.kind ==
-                               machine::RegisterKind::Virtual &&
-                           needed.contains(definition.id);
+                    return live(definition).contains(definition.id);
                 });
             if (!feeds) return false;
-            for (const auto& use : instruction->uses) {
-                if (use.kind == machine::RegisterKind::Virtual) {
-                    needed.insert(use.id);
-                }
-            }
+            for (const auto def : instruction->defs) live(def).erase(def.id);
+            for (const auto use : instruction->uses) live(use).insert(use.id);
         }
         return true;
     }
@@ -16996,14 +17085,6 @@ private:
         return result;
     }
 
-    // A comparison that unfuse_waiting_compares made an operation of its
-    // own, in the block at `index`; a `negated` one tests the opposite of
-    // the branch's original predicate, whose targets it exchanged.
-    struct UnfusedCompare {
-        std::size_t index{};
-        bool negated{};
-    };
-
     static Opcode negated_comparison(Opcode predicate) {
         switch (predicate) {
         case Opcode::CmpEq: return Opcode::CmpNe;
@@ -17020,109 +17101,47 @@ private:
         }
     }
 
-    static void exchange_targets(machine::Block& block) {
-        auto& branch = block.instructions.back();
-        std::swap(branch.operands[1], branch.operands[2]);
-        if (block.successors.size() == 2) {
-            std::swap(block.successors[0], block.successors[1]);
-        }
-    }
-
-    // A conditional branch that fuses an ordered integer comparison emits
-    // it as SLT or SLTU into $at just before branching on it. When the
-    // region before the branch waits for HI or LO, the comparison becomes
-    // an operation of its own at the region's end, so that scheduling can
-    // run it during the wait. One whose own SLT or SLTU would need its
-    // result complemented tests the opposite instead, with the branch's
-    // targets exchanged.
-    std::vector<UnfusedCompare> unfuse_waiting_compares(
-        machine::Function& function) {
-        std::vector<UnfusedCompare> unfused;
-        for (auto& block : function.blocks) {
-            const auto index =
-                static_cast<std::size_t>(&block - function.blocks.data());
-            if (block.instructions.empty() || latency_skips(index)) continue;
-            auto& branch = block.instructions.back();
+    // Give an order test an allocatable result when its instruction can
+    // overlap a pending HI/LO operation. Adjacent tests may still use AT.
+    std::vector<std::size_t> release_condition_registers(machine::Function& function) {
+        std::vector<std::size_t> released;
+        const auto fixed = machine::Register::physical_register({1}, machine::i32);
+        for (std::size_t index = 0; index < function.blocks.size(); ++index) {
+            auto& code = function.blocks[index].instructions;
+            if (latency_skips(index) || code.size() < 2) continue;
+            auto& test = code[code.size() - 2];
+            auto& branch = code.back();
             if (branch.kind != machine::InstructionKind::ConditionalBranch ||
-                branch.condition_predicate.empty() || branch.operands.size() < 3 ||
-                branch.uses.empty() || branch.uses.size() > 2) {
-                continue;
-            }
-            const auto predicate = decode_opcode(branch.condition_predicate);
-            const auto* immediate = branch.operands.size() == 4
-                ? std::get_if<machine::ImmediateOperand>(&branch.operands[3])
-                : nullptr;
-            if (predicate < Opcode::CmpSlt || predicate > Opcode::CmpUge ||
-                (immediate && immediate->value == 0 && zero_branches(predicate)) ||
-                (immediate == nullptr) != (branch.uses.size() == 2)) {
-                continue;
-            }
-            const auto form = immediate
-                ? compare_immediate(predicate, immediate->value,
-                                    branch.uses[0].mode.bits)
-                : std::nullopt;
-            if (immediate && !form) continue;
-            const bool negated = immediate
-                ? form->complement
-                : predicate == Opcode::CmpSle || predicate == Opcode::CmpSge ||
-                      predicate == Opcode::CmpUle || predicate == Opcode::CmpUge;
+                !order_test(test) || test.defs.front() != fixed ||
+                branch.uses.front() != fixed) continue;
             bool waits = false;
-            for (auto at = block.instructions.size() - 1; at-- > 0;) {
-                const auto& value = block.instructions[at];
-                if (scheduling_barrier(value)) break;
-                waits = waits || split_hilo_start(decode_opcode(value.opcode));
+            for (auto i = code.size() - 2; i-- > 0;) {
+                if (scheduling_barrier(code[i])) break;
+                waits = waits || split_hilo_start(decode_opcode(code[i].opcode));
             }
             if (!waits) continue;
-            const auto condition = create_integer_temporary(
-                function, machine::i32, branch.location, "test");
-            auto compare = target_instruction(
-                negated ? negated_comparison(predicate) : predicate,
-                branch.location);
-            compare.inline_site = branch.inline_site;
-            compare.uses = branch.uses;
-            compare.defs = {condition};
-            compare.operands.push_back(register_operand(branch.uses[0]));
-            compare.operands.push_back(
-                immediate ? machine::Operand{*immediate}
-                          : register_operand(branch.uses[1]));
-            branch.condition_predicate = {};
-            branch.uses = {condition};
-            if (immediate) branch.operands.pop_back();
-            block.instructions.insert(block.instructions.end() - 1,
-                                      std::move(compare));
-            if (negated) exchange_targets(block);
-            if (latency_schedules_ && index < latency_changed_.size()) {
-                latency_changed_[index] = true;
-            }
-            unfused.push_back({index, negated});
+            const auto condition = create_integer_temporary(function, machine::i32,
+                                                           branch.location, "test");
+            test.defs.front() = condition;
+            branch.uses.front() = condition;
+            branch.operands.front() = register_operand(condition);
+            if (latency_schedules_) latency_changed_[index] = true;
+            released.push_back(index);
         }
-        return unfused;
+        return released;
     }
 
-    // Fuses again each comparison that unfuse_waiting_compares made an
-    // operation of its own where it still runs just before its branch.
-    static void refuse_compares(machine::Function& function,
-                                const std::vector<UnfusedCompare>& blocks) {
-        for (const auto [index, negated] : blocks) {
-            auto& block = function.blocks[index];
-            if (block.instructions.size() < 2) continue;
-            auto& branch = block.instructions.back();
-            const auto& compare = block.instructions[block.instructions.size() - 2];
-            if (compare.defs.size() != 1 || branch.uses.size() != 1 ||
-                compare.defs.front() != branch.uses.front()) {
-                continue;
-            }
-            branch.condition_predicate = negated
-                ? machine::TargetOpcodeId{negated_comparison(
-                      decode_opcode(compare.opcode))}
-                : compare.opcode;
-            branch.uses = compare.uses;
-            if (std::holds_alternative<machine::ImmediateOperand>(
-                    compare.operands[1])) {
-                branch.operands.push_back(compare.operands[1]);
-            }
-            block.instructions.erase(block.instructions.end() - 2);
-            if (negated) exchange_targets(block);
+    static void bind_adjacent_conditions(machine::Function& function,
+                                         const std::vector<std::size_t>& released) {
+        for (const auto index : released) {
+            auto& code = function.blocks[index].instructions;
+            auto& test = code[code.size() - 2];
+            auto& branch = code.back();
+            if (!order_test(test) || test.defs.front() != branch.uses.front()) continue;
+            const auto fixed = machine::Register::physical_register({1}, machine::i32);
+            test.defs.front() = fixed;
+            branch.uses.front() = fixed;
+            branch.operands.front() = register_operand(fixed);
         }
     }
 
@@ -17142,9 +17161,9 @@ private:
         schedule_fallback_.reset();
         ordered_stores_ = false;
         latency_schedules_ = false;
-        const auto unfused = unfuse_waiting_compares(function);
+        const auto unfused = release_condition_registers(function);
         changed = schedule_regions(function) || changed;
-        refuse_compares(function, unfused);
+        bind_adjacent_conditions(function, unfused);
         if (!options_.register_allocation) return changed;
         auto fallback = function;
         // Lone scaled indices split into a shift and an add, which delay
@@ -17174,9 +17193,9 @@ private:
         latency_gain_ = 0;
         latency_blocks_ = blocks;
         latency_changed_.assign(function.blocks.size(), false);
-        const auto waiting = unfuse_waiting_compares(function);
+        const auto waiting = release_condition_registers(function);
         const bool latency = schedule_regions(function) || !waiting.empty();
-        refuse_compares(function, waiting);
+        bind_adjacent_conditions(function, waiting);
         ordered_stores_ = false;
         latency_schedules_ = false;
         latency_blocks_.clear();
@@ -17460,6 +17479,7 @@ private:
         headroom_fallback_.reset();
         (void)copy_rotations(function);
         (void)layout_blocks(function);
+        (void)select_integer_branches(function);
         (void)schedule_instructions(function);
         (void)carry_operations(function);
         (void)split_entry_parameters(function);
@@ -18235,6 +18255,32 @@ private:
         bool changed = schedule_prologue_saves(function);
         for (auto& block : function.blocks) {
             auto& code = block.instructions;
+            // Component wrapping places saves and restores at the exit.
+            // Keep independent frame transfers ahead of the condition:
+            // they can cover its inputs' load delay there.
+            if (code.size() >= 3 && code.back().kind == machine::InstructionKind::ConditionalBranch) {
+                const auto exit = code.end() - 1;
+                auto frame = exit;
+                while (frame != code.begin() &&
+                       ((frame - 1)->opcode == Opcode::FrameSave || (frame - 1)->opcode == Opcode::FrameRestore))
+                    --frame;
+                if (frame != exit && frame != code.begin()) {
+                    const auto test = frame - 1;
+                    if (order_test(*test) && test->defs.front() == exit->uses.front()) {
+                        const auto independent = [&](const machine::Instruction& op) {
+                            for (const auto def : op.defs) for (const auto input : test->uses)
+                                if (assigned_gpr(function, def) == assigned_gpr(function, input)) return false;
+                            return std::ranges::none_of(op.uses, [&](auto use) {
+                                return assigned_gpr(function, use) == assigned_gpr(function, test->defs.front());
+                            });
+                        };
+                        if (std::all_of(frame, exit, independent)) {
+                            std::rotate(test, frame, exit);
+                            changed = true;
+                        }
+                    }
+                }
+            }
             const auto reload = std::find_if(code.begin(), code.end(), [](const auto& value) {
                 return in_frame_region(value, machine::FrameRegion::SchedulableRestore);
             });
@@ -19057,8 +19103,14 @@ private:
         }
         unsigned slots = 0;
         bool compare_slot = false;
-        if (!boundary_motion && !frame_exit && follower && end + 1 == code.size()) {
-            const auto kind = code[end].kind;
+        // A region ending at the fixed condition register's producer can
+        // still supply the following branch's slot. Its input dependencies
+        // belong to the compare, which is the region's observed reader.
+        const bool staged = end + 2 == code.size() && order_test(code[end]) &&
+            code.back().kind == machine::InstructionKind::ConditionalBranch &&
+            code[end].defs.front() == code.back().uses.front();
+        if (!boundary_motion && !frame_exit && follower && (end + 1 == code.size() || staged)) {
+            const auto kind = code.back().kind;
             slots = kind == machine::InstructionKind::Branch ||
                     kind == machine::InstructionKind::ConditionalBranch ||
                     kind == machine::InstructionKind::IndirectBranch ||
@@ -19100,7 +19152,7 @@ private:
         std::vector<unsigned> needs(count);
         if (slots != 0 && !compare_slot &&
             options_.optimize_for == OptimizationGoal::Speed &&
-            code[end].kind == machine::InstructionKind::ConditionalBranch &&
+            (staged || code[end].kind == machine::InstructionKind::ConditionalBranch) &&
             std::all_of(code[end].uses.begin(), code[end].uses.end(),
                         [&](machine::Register use) {
                             return use.kind ==
@@ -20893,6 +20945,9 @@ private:
                 return layout_blocks(function);
             });
         passes.add(
+            {{LoweringPass::SelectIntegerBranches}, Stage::Scheduling, "select-integer-branches"},
+            select_integer_branches);
+        passes.add(
             {{LoweringPass::ScheduleInstructions}, Stage::Scheduling,
               "schedule-instructions"},
             [this](machine::Function& function) {
@@ -21095,6 +21150,8 @@ private:
                     return std::all_of(
                         branch.uses.begin(), branch.uses.end(),
                         [&](machine::Register value) {
+                            if (value.kind == machine::RegisterKind::Physical && value.id == 0)
+                                return true;
                             if (value.kind != machine::RegisterKind::Virtual ||
                                 value.id >= function.virtual_register_assignments.size() ||
                                 !function.virtual_register_assignments[value.id]) {
@@ -21106,7 +21163,31 @@ private:
                                     (subtarget_.has_feature(Feature::Mips3) ? 64 : 32);
                         });
                 };
-                return native::duplicate_branch_blocks(function, policy);
+                // Duplicate an adjacent compare and test as a unit. The
+                // CFG pass substitutes predecessor PHI inputs in the test.
+                // Its inputs must therefore name the compared values.
+                const auto fixed = machine::Register::physical_register({1}, machine::i32);
+                for (auto& block : function.blocks) {
+                    auto& code = block.instructions;
+                    if (code.size() < 2) continue;
+                    auto& branch = code.back();
+                    const auto& test = code[code.size() - 2];
+                    if (branch.kind != machine::InstructionKind::ConditionalBranch ||
+                        !order_test(test) || test.defs.front() != fixed ||
+                        branch.uses.front() != fixed) continue;
+                    const bool sign = test.opcode == Opcode::Slt || test.opcode == Opcode::Slti;
+                    const bool lt = branch.condition_predicate == Opcode::Bne;
+                    branch.condition_predicate = sign ? (lt ? Opcode::CmpSlt : Opcode::CmpSge)
+                                                      : (lt ? Opcode::CmpUlt : Opcode::CmpUge);
+                    branch.uses = test.uses;
+                    branch.operands.resize(3);
+                    branch.operands[0] = register_operand(branch.uses.front());
+                    if (!test.operands.empty()) branch.operands.push_back(test.operands.front());
+                    code.erase(code.end() - 2);
+                }
+                const bool changed = native::duplicate_branch_blocks(function, policy);
+                (void)select_integer_branches(function);
+                return changed;
             });
         passes.add(
             {{LoweringPass::CrossjumpAllocatedTails}, Stage::ControlFlow,
@@ -21143,8 +21224,8 @@ private:
                 policy.jump_cost = 2U;
                 policy.condition_is_pure = [](const machine::Instruction& branch) {
                     const auto predicate = decode_opcode(branch.condition_predicate);
-                    return predicate == Opcode::Iszero ||
-                        (predicate >= Opcode::CmpEq && predicate <= Opcode::CmpUge);
+                    return (predicate >= Opcode::Beq && predicate <= Opcode::Bnez) ||
+                        predicate == Opcode::Iszero || (predicate >= Opcode::CmpEq && predicate <= Opcode::CmpUge);
                 };
                 return native::crossjump_allocated_tails(function, policy);
             });
@@ -22895,6 +22976,12 @@ private:
         auto end() const { return restores.end(); }
     };
 
+    struct ConditionalTransfer {
+        machine::Instruction word;
+        bool likely{};
+        bool copy_stub{};
+    };
+
     struct BlockPlan {
         // A donor remains in the allocated stream for debug locations and
         // existing frame/home queries, but its source position emits no code.
@@ -22903,6 +22990,8 @@ private:
         // Explicit operations before the exit, in scheduled order.
         std::vector<machine::Instruction> before_exit;
         std::optional<machine::Instruction> condition_branch;
+        std::optional<ConditionalTransfer> primary;
+        std::optional<ConditionalTransfer> phi_branch;
         std::optional<EdgeJump> edge_jump;
         std::optional<FrameExit> epilogue;
         bool inline_epilogue{};
@@ -27361,63 +27450,15 @@ private:
         return true;
     }
 
-    // The immediate right operand of a fused comparison branch, which
-    // follows its two targets.
-    static const machine::ImmediateOperand* fused_immediate(
-        const machine::Instruction& branch) {
-        return branch.operands.size() == 4
-            ? std::get_if<machine::ImmediateOperand>(&branch.operands[3])
-            : nullptr;
-    }
-
-    // A fused comparison with zero that one branch tests, as the mnemonics
-    // that branch when the condition holds and when it fails.
-    static std::optional<std::pair<std::string_view, std::string_view>>
-    zero_compare_branch(const machine::Instruction& branch) {
-        const auto* immediate = fused_immediate(branch);
-        if (!immediate || immediate->value != 0 || branch.uses.size() != 1) {
-            return std::nullopt;
-        }
-        return zero_branches(decode_opcode(branch.condition_predicate));
-    }
-
-    bool single_fused_compare_instruction(
-        const machine::Function& function,
-        const machine::Instruction& candidate) const {
-        if (!options_.schedule_insns2 ||
-            candidate.kind !=
-                machine::InstructionKind::ConditionalBranch ||
-            candidate.condition_predicate.empty() ||
-            candidate.uses.empty() ||
-            zero_compare_branch(candidate) ||
-            candidate.uses.size() !=
-                (fused_immediate(candidate) ? 1U : 2U)) {
-            return false;
-        }
-        const auto predicate = decode_opcode(
-            candidate.condition_predicate);
-        if (!release6(subtarget_) &&
-            predicate >= Opcode::FcmpEq && predicate <= Opcode::FcmpGe) {
-            if (options_.optimize_for != OptimizationGoal::Speed) {
-                return false;
-            }
-            return std::all_of(
-                candidate.uses.begin(), candidate.uses.end(),
-                [&](machine::Register use) {
-                    return assigned_fpr(function, use).has_value();
-                });
-        }
-        if (predicate < Opcode::CmpSlt ||
-            predicate > Opcode::CmpUge) {
-            return false;
-        }
-        const unsigned register_bits =
-            subtarget_.has_feature(Feature::Mips3) ? 64U : 32U;
-        return std::all_of(
-            candidate.uses.begin(), candidate.uses.end(),
-            [&](machine::Register use) {
-                return use.mode.bits <= register_bits &&
-                    assigned_gpr(function, use).has_value();
+    bool single_fused_compare_instruction(const machine::Function& function,
+                                          const machine::Instruction& candidate) const {
+        return options_.schedule_insns2 && !release6(subtarget_) &&
+            options_.optimize_for == OptimizationGoal::Speed &&
+            candidate.kind == machine::InstructionKind::ConditionalBranch &&
+            candidate.uses.size() == 2 &&
+            floating_predicate(decode_opcode(candidate.condition_predicate)) &&
+            std::ranges::all_of(candidate.uses, [&](auto use) {
+                return assigned_fpr(function, use).has_value();
             });
     }
 
@@ -28928,6 +28969,11 @@ private:
                         break;
                     }
                     candidate_index = index;
+                } else if (allow_fused_compare && candidate.defs.size() == 1 &&
+                           candidate.defs.front().kind == machine::RegisterKind::Physical &&
+                           candidate.defs.front().id == 1 &&
+                           order_test(candidate)) {
+                    candidate_index = index;
                 } else if (allow_fused_compare &&
                            single_fused_compare_instruction(
                                function, candidate)) {
@@ -29152,9 +29198,6 @@ private:
                            const machine::Instruction& value);
     void emit_release6_float_select(const machine::Function& function,
                                     const machine::Instruction& value);
-    std::optional<bool> emit_fused_order_compare(
-        const machine::Function& function,
-        const machine::Instruction& branch);
     void emit_edge_jump(const machine::Function& function, const EdgeJump& jump);
     struct ExitSlot {
         const machine::Instruction* occupant{};
@@ -30136,10 +30179,6 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
     }
     if (opcode == Opcode::ImmediateOne) {
         instruction("li", reg_name(gpr_name({value.defs.front().id})) + ",1");
-        return;
-    }
-    if (opcode == Opcode::OrderCondition) {
-        emit_fused_order_compare(function, value);
         return;
     }
     if (opcode == Opcode::FloatCondition) {
@@ -31233,44 +31272,6 @@ void AssemblyEmitter::emit_select_group(
     code_label(done);
 }
 
-// Emits the `$at` comparison of a fused ordered branch and returns whether
-// the condition holds when `$at` is nonzero.
-std::optional<bool> AssemblyEmitter::emit_fused_order_compare(
-    const machine::Function& function,
-    const machine::Instruction& branch) {
-    if (branch.condition_predicate.empty() || branch.uses.empty() ||
-        zero_compare_branch(branch)) {
-        return std::nullopt;
-    }
-    const auto predicate = decode_opcode(branch.condition_predicate);
-    if (predicate < Opcode::CmpSlt || predicate > Opcode::CmpUge) {
-        return std::nullopt;
-    }
-    const auto left = gpr_operand(function, branch.uses[0]);
-    if (const auto* immediate = fused_immediate(branch)) {
-        const auto form = compare_immediate(predicate, immediate->value,
-                                            branch.uses[0].mode.bits);
-        if (!form) return std::nullopt;
-        instruction(form->is_unsigned ? "sltiu" : "slti",
-                    "$at," + reg_name(left) + "," +
-                        std::to_string(form->field));
-        return !form->complement;
-    }
-    if (branch.uses.size() < 2) return std::nullopt;
-    const auto right = gpr_operand(function, branch.uses[1]);
-    const bool unsigned_compare =
-        predicate >= Opcode::CmpUlt && predicate <= Opcode::CmpUge;
-    const bool swap = predicate == Opcode::CmpSle ||
-        predicate == Opcode::CmpSgt ||
-        predicate == Opcode::CmpUle ||
-        predicate == Opcode::CmpUgt;
-    instruction(unsigned_compare ? "sltu" : "slt",
-                std::string{"$at,"} + reg_name(swap ? right : left) +
-                    "," + reg_name(swap ? left : right));
-    return predicate == Opcode::CmpSlt || predicate == Opcode::CmpSgt ||
-        predicate == Opcode::CmpUlt || predicate == Opcode::CmpUgt;
-}
-
 void AssemblyEmitter::emit_edge_jump(
     const machine::Function& function, const EdgeJump& jump) {
     const auto target = std::get<machine::BlockOperand>(jump.transfer.operands.front()).target;
@@ -31314,7 +31315,6 @@ void AssemblyEmitter::emit_terminator(
     std::string_view resume_after_compare) {
     const auto& planned_block = layout.block(predecessor);
     const auto* delay = slot.occupant;
-    const bool fixed_delay = slot.fixed;
     const bool planned_delay = slot.had_donor;
     const auto emit_delay = [&] {
         if (delay) emit_delay_slot(function, *delay);
@@ -31377,376 +31377,53 @@ void AssemblyEmitter::emit_terminator(
         return;
     }
     if (value.kind == machine::InstructionKind::ConditionalBranch) {
-        const auto condition = value.uses.front();
-        const auto yes =
-            std::get<machine::BlockOperand>(value.operands[1]).target;
-        const auto no =
-            std::get<machine::BlockOperand>(value.operands[2]).target;
-        const bool yes_copies = edge_has_phi_copies(
-            function, predecessor, yes);
-        const bool no_copies = edge_has_phi_copies(
-            function, predecessor, no);
-        const auto next = layout_successor(function, predecessor);
-        // An ordinary transfer may use its PHI fallback after a HI/LO
-        // writer has been moved out of the slot.
-        const auto* phi_slot = planned_block.branch_slot == BranchSlot::Phi
-            ? value.delay_slot.get()
-            : (planned_block.inspect_likely_phi || !delay) ? planned_block.phi_slot.get() : nullptr;
-        // A branch to an empty block that falls into its successor names
-        // the block where code resumes.
-        const auto branch_label = [&](machine::BlockId target) {
-            for (std::size_t step = 0; step < function.blocks.size();
-                 ++step) {
+        const auto yes = std::get<machine::BlockOperand>(value.operands[1]).target;
+        const auto no = std::get<machine::BlockOperand>(value.operands[2]).target;
+        const auto* phi = planned_block.branch_slot == BranchSlot::Phi
+            ? value.delay_slot.get() : (planned_block.inspect_likely_phi || !delay)
+            ? planned_block.phi_slot.get() : nullptr;
+        const auto& selected = phi ? *planned_block.phi_branch : *planned_block.primary;
+        const auto& word = selected.word;
+        auto target = std::get<machine::BlockOperand>(word.operands.front()).target;
+        const auto other = target == yes ? no : yes;
+        const auto* taken = planned_block.branch_slot == BranchSlot::Successor && !phi
+            ? layout.edge(predecessor, target) : nullptr;
+        std::string destination;
+        if (taken) destination = resume_label(function, *taken);
+        else if (selected.copy_stub) destination = local_label(function);
+        else {
+            for (std::size_t step = 0; step < function.blocks.size(); ++step) {
                 const auto next = falls_into_successor(function, layout, target);
                 if (!next) break;
                 target = *next;
             }
-            return block_label(function, target);
-        };
-        const SuccessorDelayEntry* taken_delay{};
-        const machine::Instruction* taken_candidate{};
-        // The edge the branch instruction takes: the one not laid out next,
-        // or, when neither is, the true edge, or the copy-free one of an
-        // edge pair that needs a copy stub.
-        const bool neither_next = next != yes && next != no;
-        const auto& planned = layout.block(predecessor);
-        if (planned.taken_edge && !fixed_delay) {
-            taken_delay = layout.edge(predecessor, *planned.taken_edge);
-            if (taken_delay) {
-                taken_candidate = planned.branch_slot == BranchSlot::Successor ? value.delay_slot.get()
-                    : &find_block(function, taken_delay->successor)
-                           ->instructions[taken_delay->instruction];
-            }
+            destination = block_label(function, target);
         }
-        const bool likely_slot = !taken_delay || !taken_delay->speculative;
-        const auto taken_resume = taken_delay
-            ? resume_label(function, *taken_delay) : std::string{};
-        if (!value.condition_predicate.empty()) {
-            const auto predicate = decode_opcode(value.condition_predicate);
-            const auto emit_fused_branch = [&, this](
-                                               machine::BlockId target,
-                                               bool branch_on_truth,
-                                               const machine::Instruction* copy = nullptr,
-                                               std::string_view target_label =
-                                                   {},
-                                               bool use_taken_delay = false,
-                                               bool annul_copy = true) {
-                const auto destination = target_label.empty()
-                    ? branch_label(target)
-                    : std::string{target_label};
-                const auto selected_delay = [&] {
-                    if (copy) {
-                        emit_delay_slot(function, *copy);
-                    } else if (use_taken_delay && taken_candidate) {
-                        emit_successor_delay_instruction(function, *taken_candidate);
-                    } else {
-                        emit_delay();
-                    }
-                };
-                if (predicate == Opcode::Iszero ||
-                    (predicate >= Opcode::CmpEq &&
-                     predicate <= Opcode::CmpUge)) {
-                    if (value.uses.empty()) return false;
-                    if (predicate == Opcode::Iszero ||
-                        predicate == Opcode::CmpEq ||
-                        predicate == Opcode::CmpNe) {
-                        const auto left = gpr_operand(function, value.uses[0]);
-                        const auto* immediate = fused_immediate(value);
-                        const auto right = predicate == Opcode::Iszero ||
-                                (immediate && immediate->value == 0)
-                            ? std::string_view{"zero"}
-                            : value.uses.size() >= 2
-                                  ? gpr_operand(function, value.uses[1])
-                                  : std::string_view{};
-                        if (right.empty()) return false;
-                        const bool truth_on_equal =
-                            predicate != Opcode::CmpNe;
-                        auto branch = branch_on_truth == truth_on_equal
-                            ? std::string{"beq"} : std::string{"bne"};
-                        if ((copy && annul_copy) ||
-                            (use_taken_delay && likely_slot)) {
-                            branch += 'l';
-                        }
-                        instruction(branch,
-                                    reg_name(left) + "," + reg_name(right) +
-                                        "," + destination);
-                        selected_delay();
-                        return true;
-                    }
-                    if (const auto zero = zero_compare_branch(value)) {
-                        const auto tested = gpr_operand(function, value.uses[0]);
-                        auto branch = std::string{
-                            branch_on_truth ? zero->first : zero->second};
-                        if ((copy && annul_copy) ||
-                            (use_taken_delay && likely_slot)) {
-                            branch += 'l';
-                        }
-                        instruction(branch,
-                                    reg_name(tested) + "," + destination);
-                        selected_delay();
-                        return true;
-                    }
-                    const auto truth_on_nonzero =
-                        emit_fused_order_compare(function, value);
-                    if (!truth_on_nonzero) return false;
-                    if (!resume_after_compare.empty()) {
-                        place_label(std::string(resume_after_compare));
-                    }
-                    auto branch = branch_on_truth == *truth_on_nonzero
-                        ? std::string{"bne"} : std::string{"beq"};
-                    if ((copy && annul_copy) ||
-                        (use_taken_delay && likely_slot)) {
-                        branch += 'l';
-                    }
-                    instruction(branch,
-                                "$at,$zero," +
-                                    destination);
-                    selected_delay();
-                    return true;
-                }
-
-                if (predicate == Opcode::BranchFloatTrue ||
-                    predicate == Opcode::BranchFloatFalse) {
-                    // A donated compare resumes before its condition's
-                    // hazard padding, which both entries need.
-                    if (!resume_after_compare.empty()) {
-                        place_label(std::string(resume_after_compare));
-                    }
-                    floating_branch(branch_on_truth == (predicate == Opcode::BranchFloatTrue),
-                                    destination,
-                                    (copy && annul_copy) ||
-                                        (use_taken_delay && likely_slot),
-                                    fpr_name({value.uses.front().id}));
-                    selected_delay();
-                    return true;
-                }
-                return false;
-            };
-
-            if (!yes_copies && !no_copies && taken_delay &&
-                taken_candidate) {
-                if (emit_fused_branch(
-                        taken_delay->edge_target,
-                        taken_delay->edge_target == yes, nullptr,
-                        taken_resume, true)) {
-                    if (neither_next) {
-                        emit_edge_jump(function, *planned.edge_jump);
-                    }
-                    return;
-                }
-            }
-
-            if (!yes_copies && !no_copies) {
-                if (next == yes) {
-                    if (!emit_fused_branch(no, false)) {
-                        diagnostics_.error(value.location,
-                                           "malformed fused MIPS comparison branch");
-                    }
-                    return;
-                }
-                if (next == no) {
-                    if (!emit_fused_branch(yes, true)) {
-                        diagnostics_.error(value.location,
-                                           "malformed fused MIPS comparison branch");
-                    }
-                    return;
-                }
-                if (!emit_fused_branch(yes, true)) {
-                    diagnostics_.error(value.location,
-                                       "malformed fused MIPS comparison branch");
-                    return;
-                }
-                emit_edge_jump(function, *planned.edge_jump);
-                return;
-            }
-            if (phi_slot) {
-                const bool truth = next == no;
-                if (emit_fused_branch(truth ? yes : no, truth, phi_slot,
-                                      {}, false, planned.inspect_likely_phi)) {
-                    return;
-                }
-            }
-            // A branch-likely slot may run the copy-free taken edge's first
-            // operation; the fallthrough's copies follow the slot.
-            const bool taken_slot = taken_delay && taken_candidate;
-            const auto taken_label = taken_slot
-                ? std::string_view{taken_resume}
-                : std::string_view{};
-            if (next == no && !yes_copies) {
-                if (!emit_fused_branch(yes, true, nullptr, taken_label,
-                                       taken_slot)) {
-                    diagnostics_.error(
-                        value.location,
-                        "malformed fused MIPS comparison branch");
-                    return;
-                }
-                emit_phi_edge_copies(function, layout, predecessor, no, true);
-                return;
-            }
-            if (next == yes && !no_copies) {
-                if (!emit_fused_branch(no, false, nullptr, taken_label,
-                                       taken_slot)) {
-                    diagnostics_.error(
-                        value.location,
-                        "malformed fused MIPS comparison branch");
-                    return;
-                }
-                emit_phi_edge_copies(function, layout, predecessor, yes, true);
-                return;
-            }
-            if (!yes_copies) {
-                if (!emit_fused_branch(yes, true, nullptr, taken_label,
-                                       taken_slot)) {
-                    diagnostics_.error(
-                        value.location,
-                        "malformed fused MIPS comparison branch");
-                    return;
-                }
-                emit_phi_edge_copies(function, layout, predecessor, no, true);
-                return;
-            }
-            if (!no_copies) {
-                if (!emit_fused_branch(no, false, nullptr, taken_label,
-                                       taken_slot)) {
-                    diagnostics_.error(
-                        value.location,
-                        "malformed fused MIPS comparison branch");
-                    return;
-                }
-                emit_phi_edge_copies(function, layout, predecessor, yes, true);
-                return;
-            }
-            const auto yes_edge = local_label(function);
-            if (!emit_fused_branch(yes, true, nullptr, yes_edge)) {
-                diagnostics_.error(
-                    value.location,
-                    "malformed fused MIPS comparison branch");
-                return;
-            }
-            emit_phi_edge_copies(function, layout, predecessor, no, true);
-            code_label(yes_edge);
+        if (!resume_after_compare.empty()) place_label(std::string(resume_after_compare));
+        const auto test = decode_opcode(word.condition_predicate);
+        if (test == Opcode::BranchFloatTrue || test == Opcode::BranchFloatFalse) {
+            floating_branch(test == Opcode::BranchFloatTrue, destination, selected.likely,
+                            fpr_name({word.uses.front().id}));
+        } else {
+            auto mnemonic = std::string(opcode_name(word.condition_predicate).substr(5));
+            std::string inputs;
+            for (const auto use : word.uses) inputs += reg_name(gpr_operand(function, use)) + ",";
+            if (selected.likely) mnemonic += 'l';
+            instruction(mnemonic, inputs + destination);
+        }
+        if (phi) {
+            emit_delay_slot(function, *phi);
+            return;
+        }
+        if (taken) emit_successor_delay_instruction(function, *value.delay_slot);
+        else emit_delay();
+        if (planned_block.edge_jump) emit_edge_jump(function, *planned_block.edge_jump);
+        else if (edge_has_phi_copies(function, predecessor, other))
+            emit_phi_edge_copies(function, layout, predecessor, other, true);
+        if (selected.copy_stub) {
+            code_label(destination);
             emit_phi_edge_copies(function, layout, predecessor, yes, true);
-            return;
         }
-        if (!yes_copies && !no_copies && taken_delay &&
-            taken_candidate) {
-            const auto condition_gpr = gpr_operand(function, condition);
-            std::string branch =
-                taken_delay->edge_target == yes ? "bnez" : "beqz";
-            if (likely_slot) branch += 'l';
-            instruction(branch, reg_name(condition_gpr) + "," +
-                                    taken_resume);
-            emit_successor_delay_instruction(function, *taken_candidate);
-            if (neither_next) {
-                emit_edge_jump(function, *planned.edge_jump);
-            }
-            return;
-        }
-        if (!yes_copies && !no_copies) {
-            if (next == yes) {
-                instruction("beq", reg_name(gpr_operand(function, condition)) +
-                    ",$zero," + branch_label(no));
-                emit_delay();
-                return;
-            }
-            if (next == no) {
-                instruction("bne", reg_name(gpr_operand(function, condition)) +
-                    ",$zero," + branch_label(yes));
-                emit_delay();
-                return;
-            }
-            const auto condition_gpr = gpr_operand(function, condition);
-            instruction("bne", reg_name(condition_gpr) + ",$zero," +
-                                   branch_label(yes));
-            emit_delay();
-            emit_edge_jump(function, *planned.edge_jump);
-            return;
-        }
-        if (planned.inspect_likely_phi) {
-            if (phi_slot) {
-                const auto condition_gpr = gpr_operand(function, condition);
-                const bool truth = next == no;
-                instruction(truth ? "bnezl" : "beqzl",
-                            reg_name(condition_gpr) + "," + branch_label(truth ? yes : no));
-                emit_delay_slot(function, *phi_slot);
-                return;
-            }
-        } else if (phi_slot) {
-            const bool truth = next == no;
-            instruction(truth ? "bne" : "beq",
-                        reg_name(gpr_operand(function, condition)) +
-                            ",$zero," + branch_label(truth ? yes : no));
-            emit_delay_slot(function, *phi_slot);
-            return;
-        }
-        // When the laid-out edge owns the PHI copies and the taken edge does
-        // not, branch directly to the copy-free destination and perform the
-        // copies only after the ordinary delay slot. This is the complement
-        // of the branch-likely form above and is especially useful after a
-        // loop body has been rotated ahead of its test.
-        if (next == no && !yes_copies) {
-            const auto condition_gpr = gpr_operand(function, condition);
-            if (taken_delay && taken_candidate) {
-                instruction("bnezl", reg_name(condition_gpr) + "," +
-                                         taken_resume);
-                emit_successor_delay_instruction(function, *taken_candidate);
-            } else {
-                instruction("bne", reg_name(condition_gpr) + ",$zero," +
-                                       branch_label(yes));
-                emit_delay();
-            }
-            emit_phi_edge_copies(function, layout, predecessor, no, true);
-            return;
-        }
-        if (next == yes && !no_copies) {
-            const auto condition_gpr = gpr_operand(function, condition);
-            if (taken_delay && taken_candidate) {
-                instruction("beqzl", reg_name(condition_gpr) + "," +
-                                         taken_resume);
-                emit_successor_delay_instruction(function, *taken_candidate);
-            } else {
-                instruction("beq", reg_name(condition_gpr) + ",$zero," +
-                                       branch_label(no));
-                emit_delay();
-            }
-            emit_phi_edge_copies(function, layout, predecessor, yes, true);
-            return;
-        }
-        if (!yes_copies) {
-            const auto condition_gpr = gpr_operand(function, condition);
-            if (taken_delay && taken_candidate) {
-                instruction("bnezl", reg_name(condition_gpr) + "," +
-                                         taken_resume);
-                emit_successor_delay_instruction(function, *taken_candidate);
-            } else {
-                instruction("bne", reg_name(condition_gpr) + ",$zero," +
-                                       branch_label(yes));
-                emit_delay();
-            }
-            emit_phi_edge_copies(function, layout, predecessor, no, true);
-            return;
-        }
-        if (!no_copies) {
-            const auto condition_gpr = gpr_operand(function, condition);
-            if (taken_delay && taken_candidate) {
-                instruction("beqzl", reg_name(condition_gpr) + "," +
-                                         taken_resume);
-                emit_successor_delay_instruction(function, *taken_candidate);
-            } else {
-                instruction("beq", reg_name(condition_gpr) + ",$zero," +
-                                      branch_label(no));
-                emit_delay();
-            }
-            emit_phi_edge_copies(function, layout, predecessor, yes, true);
-            return;
-        }
-        const auto yes_edge = local_label(function);
-        const auto condition_gpr = gpr_operand(function, condition);
-        instruction("bne", reg_name(condition_gpr) + ",$zero," + yes_edge);
-        emit_delay();
-        emit_phi_edge_copies(function, layout, predecessor, no, true);
-        code_label(yes_edge);
-        emit_phi_edge_copies(function, layout, predecessor, yes, true);
         return;
     }
     if (value.kind == machine::InstructionKind::IndirectBranch) {
@@ -32315,6 +31992,24 @@ void AssemblyEmitter::select_transfer_templates(const machine::Function& functio
             const auto no = std::get<machine::BlockOperand>(exit.operands[2]).target;
             const bool yes_copies = edge_has_phi_copies(function, id, yes);
             const bool no_copies = edge_has_phi_copies(function, id, no);
+            const auto& branch = plan.condition_branch ? *plan.condition_branch : exit;
+            const auto select = [&](bool truth, bool likely, bool stub) {
+                ConditionalTransfer selected;
+                auto& word = selected.word;
+                word.kind = Kind::ConditionalBranch;
+                const auto test = decode_opcode(branch.condition_predicate);
+                word.condition_predicate = truth ? test : invert_branch(test);
+                word.uses = branch.uses;
+                word.operands.emplace_back(machine::BlockOperand{truth ? yes : no});
+                selected.likely = likely;
+                selected.copy_stub = stub;
+                return selected;
+            };
+            const bool truth = yes_copies == no_copies ? yes_copies || next != yes : !yes_copies;
+            const auto* taken = layout.edge(id, truth ? yes : no);
+            const bool filled = plan.branch_slot == BranchSlot::Successor && taken;
+            plan.primary = select(truth, filled && !taken->speculative, yes_copies && no_copies);
+            if (plan.phi_slot) plan.phi_branch = select(next == no, plan.inspect_likely_phi, false);
             if (next != yes && next != no && !yes_copies && !no_copies) jump = no;
             if (yes_copies) {
                 const bool falls_through = (!no_copies && next == yes) ||
@@ -32355,14 +32050,8 @@ void AssemblyEmitter::select_transfer_templates(const machine::Function& functio
                                         .instructions[resume->instruction];
                 if (!resume->fused_compare) {
                     slot = donor;
-                } else if (floating_predicate(decode_opcode(donor.condition_predicate))) {
-                    slot = layout.block(resume->successor).before_exit.front();
                 } else {
-                    slot = donor;
-                    slot.kind = Kind::Target;
-                    slot.opcode = Opcode::OrderCondition;
-                    slot.defs = {machine::Register::physical_register({1}, machine::i32)};
-                    slot.delay_slot.reset();
+                    slot = layout.block(resume->successor).before_exit.front();
                 }
             }
             edge.transfer.delay_slot = std::make_shared<const machine::Instruction>(std::move(slot));

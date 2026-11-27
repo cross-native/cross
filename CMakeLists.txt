@@ -5960,6 +5960,33 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/target/mips/branch_transfers.cmake")
     set_tests_properties(cross_mips_branch_transfers_codegen PROPERTIES
         LABELS "check.compile;arch.mips;backend.native;feature.delay_slots;feature.block_layout;isa.vr4300;endian.big;opt.O2;opt.Os;opt.Oz")
+    foreach(branch_cpu r3000 vr4300 mips32r2 mips32r6)
+        if(branch_cpu STREQUAL "mips32r6")
+            set(branch_emulator -DQEMU_CPU=mips32r6-generic -DMIPS_RELEASE6=ON)
+        else()
+            set(branch_emulator -DQEMU_CPU=MIPS64R2-generic)
+        endif()
+        foreach(branch_endian b l)
+            if(branch_endian STREQUAL "b")
+                set(branch_order big)
+            else()
+                set(branch_order little)
+            endif()
+            set(branch_case cross_mips_branch_forms_${branch_cpu}_${branch_endian})
+            add_test(NAME ${branch_case}
+                COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/branch_forms.x
+                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${branch_case}
+                    -DMIPS_CPUS=${branch_cpu} -DMIPS_ENDIANS=${branch_endian}
+                    -DMIPS_SINGLE_CASE=ON ${branch_emulator} -DEXPECTED=P
+                    "-DCC_FLAGS=-O2;-fno-eval-calls"
+                    -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+            set_tests_properties(${branch_case} PROPERTIES
+                LABELS "check.runtime;arch.mips;backend.native;feature.block_layout;isa.${branch_cpu};endian.${branch_order};opt.O2"
+                SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        endforeach()
+    endforeach()
     foreach(branch_level O2 Os)
         foreach(branch_cpu vr4300 r3000)
             foreach(branch_endian b l)
