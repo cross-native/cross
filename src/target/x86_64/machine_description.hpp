@@ -25,6 +25,12 @@ enum class Opcode : std::uint16_t {
     Count,
 };
 
+enum class AddressRelocation : std::uint16_t {
+    None,
+    Rip, Absolute, GotPcRelative, Got, GotOffset, PltOffset, ThreadOffset,
+    GotThreadOffset, SectionRelative, GotBaseRip, GotBaseDelta, TlsIndexRip, TlsIndexAbsolute,
+};
+
 [[nodiscard]] constexpr bool explicit_simd_form(machine::TargetOpcodeId opcode) {
     return opcode.value > static_cast<unsigned>(Opcode::SimdFormBegin) &&
            opcode.value < static_cast<unsigned>(Opcode::SimdFormEnd);

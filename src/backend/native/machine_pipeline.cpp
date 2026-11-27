@@ -23,7 +23,7 @@ mir::ManagedAssembly run_machine_pipeline(
     if (!backend.finalize_machine(module, hir_module, subtarget, options, diagnostics) ||
         !machine::verify(module, diagnostics)) return {};
     if (!backend.verify_machine(module, subtarget, options, diagnostics) ||
-        !audit_standalone(module, hir_module, diagnostics)) {
+        !audit_standalone(module, hir_module, backend, subtarget, diagnostics)) {
         return {};
     }
     if (!backend.prints_final_machine_layout()) {

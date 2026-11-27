@@ -28,6 +28,23 @@ public:
         return x86_64::machine_names();
     }
 
+    bool is_implicit_machine_symbol(const machine::SymbolOperand& symbol,
+                                    const Subtarget& subtarget) const override {
+        using R = AddressRelocation;
+        switch (static_cast<R>(symbol.relocation.value)) {
+        case R::GotBaseRip:
+        case R::GotBaseDelta:
+            return subtarget.object_format() == ObjectFormat::Elf &&
+                   symbol.name == "_GLOBAL_OFFSET_TABLE_";
+        case R::TlsIndexRip:
+        case R::TlsIndexAbsolute:
+            return subtarget.object_format() == ObjectFormat::Coff &&
+                   symbol.name == "_tls_index";
+        default:
+            return false;
+        }
+    }
+
     bool validate_hir(
         const hir::Module& hir_module, const Subtarget& subtarget,
         const CompilerOptions& options,

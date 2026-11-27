@@ -1398,11 +1398,6 @@ enum class SymbolAddress {
     ElfInitialExec, ElfLocalExec, CoffTls, CoffFarTls,
 };
 
-enum class AddressRelocation {
-    Rip, Absolute, GotPcRelative, Got, GotOffset, PltOffset, ThreadOffset,
-    GotThreadOffset, SectionRelative, GotBaseRip, GotBaseDelta, TlsIndexRip, TlsIndexAbsolute,
-};
-
 enum class ThreadSegment { Fs, Gs };
 
 machine::Instruction layout_step(const machine::Instruction& source, Opcode opcode) {
@@ -2836,8 +2831,8 @@ private:
     void relocation(Op op, machine::SymbolOperand symbol, AddressRelocation kind,
                     Reg dest, std::optional<Reg> base = {}, unsigned anchor = 0) {
         auto& inst = step(op);
-        inst.operands = {imm(static_cast<unsigned>(kind))};
-        if (!symbol.name.empty()) inst.operands.push_back(std::move(symbol));
+        symbol.relocation = {static_cast<std::uint16_t>(kind)};
+        inst.operands.push_back(std::move(symbol));
         if (base) {
             inst.uses.push_back(*base);
             inst.operands.push_back(r(*base));
@@ -2869,10 +2864,10 @@ private:
         symbol.addend = 0;
         if (kind == SymbolAddress::CoffTls || kind == SymbolAddress::CoffFarTls) {
             if (kind == SymbolAddress::CoffFarTls) {
-                relocation(Op::RelocMovabsq, {}, R::TlsIndexAbsolute, temp);
+                relocation(Op::RelocMovabsq, {"_tls_index", 0, false, {}}, R::TlsIndexAbsolute, temp);
                 form(Op::SimdMovl, {machine::FrameAddressOperand{temp, 0}}, r(view(temp, 32)));
             } else {
-                relocation(Op::RelocMovl, {}, R::TlsIndexRip, view(temp, 32));
+                relocation(Op::RelocMovl, {"_tls_index", 0, false, {}}, R::TlsIndexRip, view(temp, 32));
             }
             segment_access(Op::SegmentMovq, ThreadSegment::Gs, 88, dest);
             indexed_symbol_load(dest, temp, 8);
@@ -2895,10 +2890,10 @@ private:
                 label.operands = {imm(anchor)};
                 label.has_side_effects = true;
                 form(Op::RelocAnchorLea, {imm(anchor)}, r(dest));
-                relocation(Op::RelocMovabsq, {}, R::GotBaseDelta, temp, {}, anchor);
+                relocation(Op::RelocMovabsq, {"_GLOBAL_OFFSET_TABLE_", 0, false, {}}, R::GotBaseDelta, temp, {}, anchor);
                 wide_form(Op::SimdAddq, {r(temp)}, r(dest), true);
             } else {
-                relocation(Op::RelocLeaq, {}, R::GotBaseRip, dest);
+                relocation(Op::RelocLeaq, {"_GLOBAL_OFFSET_TABLE_", 0, false, {}}, R::GotBaseRip, dest);
             }
             relocation(Op::RelocMovabsq, symbol, kind == SymbolAddress::ElfGot ? R::Got
                        : kind == SymbolAddress::ElfPltOffset ? R::PltOffset : R::GotOffset, temp);
@@ -26125,22 +26120,23 @@ private:
             return;
         }
         using R = AddressRelocation;
-        const auto* symbol = std::get_if<machine::SymbolOperand>(&value.operands[1]);
-        std::string source = symbol ? symbol_with_addend(*symbol) : std::string{};
-        switch (static_cast<R>(integer(0))) {
-        case R::Rip: source += "(%rip)"; break;
-        case R::Absolute: source = "$" + source; break;
+        const auto& symbol = std::get<machine::SymbolOperand>(value.operands.front());
+        auto source = symbol_with_addend(symbol);
+        switch (static_cast<R>(symbol.relocation.value)) {
+        case R::None: break;
+        case R::Rip:
+        case R::GotBaseRip:
+        case R::TlsIndexRip: source += "(%rip)"; break;
+        case R::Absolute:
+        case R::TlsIndexAbsolute: source = "$" + source; break;
         case R::GotPcRelative: source += "@GOTPCREL(%rip)"; break;
         case R::Got: source = "$" + source + "@GOT"; break;
         case R::GotOffset: source = "$" + source + "@GOTOFF"; break;
         case R::PltOffset: source = "$" + source + "@PLTOFF"; break;
-        case R::ThreadOffset: source += "@TPOFF(" + reg(2) + ")"; break;
+        case R::ThreadOffset: source += "@TPOFF(" + reg(1) + ")"; break;
         case R::GotThreadOffset: source += "@GOTTPOFF(%rip)"; break;
-        case R::SectionRelative: source += "@SECREL32(" + reg(2) + ")"; break;
-        case R::GotBaseRip: source = "_GLOBAL_OFFSET_TABLE_(%rip)"; break;
-        case R::GotBaseDelta: source = "$_GLOBAL_OFFSET_TABLE_-" + anchor(static_cast<unsigned>(integer(1))); break;
-        case R::TlsIndexRip: source = "_tls_index(%rip)"; break;
-        case R::TlsIndexAbsolute: source = "$_tls_index"; break;
+        case R::SectionRelative: source += "@SECREL32(" + reg(1) + ")"; break;
+        case R::GotBaseDelta: source = "$" + source + "-" + anchor(static_cast<unsigned>(integer(1))); break;
         }
         const auto mnemonic = value.opcode == Opcode::RelocLeaq ? "leaq" :
                               value.opcode == Opcode::RelocMovl ? "movl" :

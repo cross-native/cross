@@ -60,6 +60,17 @@ constexpr auto descriptors = std::array{
 
 static_assert(descriptors.size() == static_cast<std::size_t>(Opcode::Count));
 
+std::string_view relocation_name(machine::TargetRelocationId id) {
+    using namespace std::string_view_literals;
+    static constexpr std::array names{
+        ""sv, "rip"sv, "absolute"sv, "gotpcrel"sv, "got"sv, "gotoff"sv, "pltoff"sv,
+        "tpoff"sv, "gottpoff"sv, "secrel32"sv, "got-base-rip"sv, "got-base-delta"sv,
+        "tls-index-rip"sv, "tls-index-absolute"sv,
+    };
+    static_assert(names.size() == static_cast<unsigned>(AddressRelocation::TlsIndexAbsolute) + 1);
+    return id.value < names.size() ? names[id.value] : std::string_view{};
+}
+
 } // namespace
 
 Opcode decode_opcode(machine::TargetOpcodeId opcode) noexcept {
@@ -116,7 +127,7 @@ native::MachineNames machine_names() {
                 }
                 const auto* view = fit ? fit : widest;
                 return view ? std::string(view->name) : std::string();
-            }};
+            }, relocation_name};
 }
 
 machine::TargetOpcodeId base_opcode(

@@ -102,6 +102,13 @@ public:
         return true;
     }
 
+    // References provided by the object format or platform ABI, such as a
+    // linker-created table, may have no declaration in the source.
+    [[nodiscard]] virtual bool is_implicit_machine_symbol(
+        const machine::SymbolOperand&, const Subtarget&) const {
+        return false;
+    }
+
     // Targets that plan layout with their assembly lowering print the final
     // dump after that plan has been selected.
     [[nodiscard]] virtual bool prints_final_machine_layout() const { return false; }

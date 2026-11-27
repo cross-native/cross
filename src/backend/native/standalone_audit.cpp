@@ -5,6 +5,7 @@
 #include "common/diagnostic.hpp"
 #include "middle/hir.hpp"
 #include "middle/machine_ir.hpp"
+#include "target/backend.hpp"
 
 #include <algorithm>
 #include <string>
@@ -13,6 +14,7 @@ namespace cross::native {
 
 bool audit_standalone(const machine::Module& machine_module,
                       const hir::Module& hir_module,
+                      const TargetBackend& backend, const Subtarget& subtarget,
                       Diagnostics& diagnostics) {
     bool valid = true;
     for (const auto& function : machine_module.functions) {
@@ -23,7 +25,8 @@ bool audit_standalone(const machine::Module& machine_module,
                         std::get_if<machine::SymbolOperand>(&operand);
                     if (!symbol ||
                         (symbol->jump_table &&
-                         *symbol->jump_table < function.jump_tables.size())) {
+                         *symbol->jump_table < function.jump_tables.size()) ||
+                        backend.is_implicit_machine_symbol(*symbol, subtarget)) {
                         continue;
                     }
                     if (symbol->label && symbol->label->value < hir_module.labels.size()) {

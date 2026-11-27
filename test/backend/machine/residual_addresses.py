@@ -27,8 +27,9 @@ def main():
             encoding = ("x86.call.plt" if use_plt else "x86.call.got") + " @external_function"
         objects = []
         for name, forms in (
-            ("relocation_models", (encoding, "x86.address.relocmovq") if args.model == "small"
-             else (encoding, "x86.address.relocmovabsq", "x86.address.reloclabel")),
+            ("relocation_models", (encoding, "x86.address.relocmovq @external_data reloc(gotpcrel)")
+             if args.model == "small" else (encoding, "x86.address.reloclabel",
+                                           "@_GLOBAL_OFFSET_TABLE_ reloc(got-base-delta)")),
             ("tls_models", ("x86.address.segmentmovq", "x86.address.segmentaddq")),
         ):
             obj = args.output / (name + plt_flag + ".o")
