@@ -1,7 +1,7 @@
 # Copyright (C) 2026 Cross contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-foreach(required CC SOURCE PARSER_ERRORS LOWERING_ERRORS STACK_ERROR HOME_ERROR
+foreach(required CC SOURCE PARSER_ERRORS LOWERING_ERRORS STACK_SOURCE HOME_ERROR
                  REUSE_HOME_SOURCE CUSTOM_RESULT_ERROR CUSTOM_RESULT_SOURCE
                  CUSTOM_MODEL CLOBBER_ERROR OUTPUT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
@@ -180,16 +180,18 @@ endforeach()
 
 execute_process(
     COMMAND "${CC}" -S -O0 -fno-optimize-sibling-calls
-            -target x86_64-unknown-linux-gnu "${STACK_ERROR}"
-            -o "${OUTPUT}-stack-error.s"
+            -target x86_64-unknown-linux-gnu "${STACK_SOURCE}"
+            -o "${OUTPUT}-stack.s"
     RESULT_VARIABLE stack_status
     OUTPUT_VARIABLE stack_stdout
     ERROR_VARIABLE stack_stderr
 )
-if(stack_status EQUAL 0 OR NOT stack_stderr MATCHES
-   "x86-64 cannot satisfy musttail: a tail argument is not a direct scalar register value")
-    message(FATAL_ERROR
-        "x86 stack musttail boundary was not diagnosed\n${stack_stdout}\n${stack_stderr}")
+if(NOT stack_status EQUAL 0)
+    message(FATAL_ERROR "x86 stack musttail failed\n${stack_stdout}\n${stack_stderr}")
+endif()
+file(READ "${OUTPUT}-stack.s" stack_assembly)
+if(NOT stack_assembly MATCHES "[\t ]jmp[\t ]+musttail_stack_callee")
+    message(FATAL_ERROR "x86 stack musttail did not select a sibling jump")
 endif()
 
 execute_process(

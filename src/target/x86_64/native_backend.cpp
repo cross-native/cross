@@ -1063,6 +1063,10 @@ bool returns_twice_or_interrupt(const hir::Function& entity) {
                        special);
 }
 
+std::optional<std::vector<std::size_t>> sibling_stack_stores(
+    const std::vector<machine::Instruction>& code, std::size_t call,
+    std::vector<std::uint64_t> offsets);
+
 bool has_dynamic_stack(const machine::Function& function) {
     if (const auto& program = function.frame.program; program && program->addresses)
         return program->addresses->dynamic;
@@ -1455,8 +1459,11 @@ public:
         if (op == Op::AbiAddress || op == Op::AbiLoad || op == Op::AbiStore || op == Op::AbiImmediate ||
             op == Op::AbiMemoryCopy || op == Op::AbiX87Push || op == Op::AbiX87Pop) {
             abi_access(diagnostics);
-        } else if (op == Op::IncomingLoad || op == Op::OutgoingStore) {
-            scalar_stack_transfer(op == Op::IncomingLoad, op == Op::IncomingLoad
+        } else if (op == Op::IndexedLoad || op == Op::IndexedStore ||
+                   op == Op::FindexedLoad || op == Op::FindexedStore) {
+            indexed_access(diagnostics);
+        } else if (op == Op::IncomingLoad || op == Op::IncomingStore || op == Op::OutgoingStore) {
+            scalar_stack_transfer(op == Op::IncomingLoad, op != Op::OutgoingStore
                 ? machine::AbiStackArea::Incoming : machine::AbiStackArea::Outgoing);
         } else if (op == Op::IndexedAddress || op == Op::ScaleIndex ||
             op == Op::StackAddress || op == Op::LabelAddress) {
@@ -1995,6 +2002,97 @@ private:
         } else {
             const auto source = value_.uses.front();
             copy_storage(slot(source, 8), value_.operands.front(), representation_bytes(source.mode));
+        }
+    }
+
+    void indexed_access(Diagnostics& diagnostics) {
+        const auto op = value_.opcode;
+        const bool load = op == Op::IndexedLoad || op == Op::FindexedLoad;
+        const bool floating = op == Op::FindexedLoad || op == Op::FindexedStore;
+        const auto value = load ? value_.defs.front() : value_.uses.back();
+        const auto bits = value.mode.bits;
+        const auto bytes = mode_bytes(value.mode);
+        if (load && (floating ? bytes != 4 && bytes != 8 && bytes != 16
+                              : bytes != 1 && bytes != 2 && bytes != 4 && bytes != 8 && bytes != 16)) {
+            diagnostics.error(value_.location, floating ? "x86-64 floating indexed load has an invalid size"
+                                                       : "x86-64 indexed load has an unsupported element size");
+            return;
+        }
+        if (!load && (value_.uses.size() != 3 || value_.operands.size() < 4)) {
+            diagnostics.error(value_.location, floating ? "invalid floating indexed store operands"
+                                                       : "invalid indexed store operands");
+            return;
+        }
+        const auto base_value = value_.uses[0];
+        const auto index_value = value_.uses[1];
+        const auto base = color(base_value).value_or(gpr("rax", 64));
+        auto index = color(index_value).value_or(gpr("rcx", 64));
+        load_integer(base_value, base);
+        load_integer(index_value, index);
+        const auto at = load ? 2U : 3U;
+        auto scale = value_.operands.size() > at
+            ? std::get<machine::ImmediateOperand>(value_.operands[at]).value : bytes;
+        const auto displacement = value_.operands.size() > at + 1
+            ? std::get<machine::ImmediateOperand>(value_.operands[at + 1]).value : 0;
+        if (scale != 1 && scale != 2 && scale != 4 && scale != 8) {
+            const auto rcx = gpr("rcx", 64);
+            move(Op::SimdMovq, index, rcx);
+            index = rcx;
+            if (std::has_single_bit(scale))
+                wide_form(Op::SimdShlq, {imm(static_cast<unsigned>(std::countr_zero(scale)))}, r(index), true);
+            else
+                wide_form(Op::SimdImulq, {imm(scale), r(index)}, r(index));
+            scale = 1;
+        }
+        const auto transfer = [&](Op opcode, Reg data, unsigned offset = 0) -> machine::Instruction& {
+            auto& inst = step(opcode);
+            inst.operands = {r(data), r(base), r(index), imm(scale), imm(displacement + offset, true)};
+            inst.uses = {base, index};
+            if (load) inst.defs = {data};
+            else inst.uses.push_back(data);
+            inst.may_load = load;
+            inst.may_store = !load;
+            inst.has_side_effects = value_.has_side_effects;
+            inst.may_trap = value_.may_trap;
+            return inst;
+        };
+        if (!floating) {
+            const auto low = gpr("r10", 64);
+            const auto high = gpr("r11", 64);
+            if (load) {
+                transfer(Op::ScalarIndexedMovq, low);
+                transfer(Op::ScalarIndexedMovq, high, 8);
+                store_halves(value, low, high);
+            } else {
+                load_halves(value, low, high);
+                transfer(Op::ScalarIndexedMovq, low);
+                transfer(Op::ScalarIndexedMovq, high, 8);
+            }
+            return;
+        }
+        if (bits == 80) {
+            if (load) {
+                transfer(Op::ScalarIndexedFldt, st(0));
+                auto& store = form(Op::SimdFstpt, {}, slot(value, 80));
+                store.uses = {st(0)};
+                store.clobbers = {st(0)};
+            } else {
+                form(Op::SimdFldt, {slot(value, 80)}).defs = {st(0)};
+                transfer(Op::ScalarIndexedFstpt, st(0)).clobbers = {st(0)};
+            }
+        } else {
+            const auto temp = color(value).value_or(xmm(0, bits));
+            const auto opcode = bits == 128 ? Op::SimdMemoryMovdqu
+                                           : bits == 32 ? Op::ScalarIndexedMovss : Op::ScalarIndexedMovsd;
+            if (load) {
+                transfer(opcode, temp);
+                if (bits == 128) form(Op::ScalarMovdqu, {r(temp)}, slot(value, bits));
+                else store_float(value, temp);
+            } else {
+                if (bits == 128) form(Op::ScalarMovdqu, {slot(value, bits)}, r(temp));
+                else load_float(value, temp);
+                transfer(opcode, temp);
+            }
         }
     }
 
@@ -20101,6 +20199,45 @@ private:
         return false;
     }
 
+    void select_sibling_calls(bool dynamic_stack) {
+        for (auto& block : current_.blocks) {
+            auto& code = block.instructions;
+            for (std::size_t index = 0; index < code.size(); ++index) {
+                auto& call = code[index];
+                if (call.kind != machine::InstructionKind::Call || call.tail_transfer) continue;
+                const auto failure = tail_call_failure(hir_, manual_plans_, dynamic_plans_, subtarget_,
+                    options_, dynamic_stack, current_, code, index);
+                if (!failure.empty()) {
+                    if (call.must_tail)
+                        diagnostics_.error(call.location, "x86-64 cannot satisfy musttail: " + std::string(failure));
+                    continue;
+                }
+                std::vector<std::uint64_t> offsets;
+                for (const auto& operand : std::span(call.operands).subspan(1))
+                    if (const auto* offset = std::get_if<machine::ImmediateOperand>(&operand))
+                        offsets.push_back(offset->value);
+                const auto stores = sibling_stack_stores(code, index, std::move(offsets));
+                for (const auto store : *stores) {
+                    auto& transport = code[store];
+                    transport.opcode = Opcode::IncomingStore;
+                }
+                for (auto& operand : std::span(call.operands).subspan(1))
+                    if (const auto* offset = std::get_if<machine::ImmediateOperand>(&operand))
+                        operand = machine::AbiStackOperand{machine::AbiStackArea::Incoming,
+                                                          static_cast<std::uint32_t>(offset->value)};
+                call.tail_transfer = true;
+                call.defs.clear();
+                call.live_across_call.clear();
+                auto terminal = std::move(code.back());
+                terminal.uses.clear();
+                terminal.operands.clear();
+                code.resize(index + 1);
+                code.push_back(std::move(terminal));
+                break;
+            }
+        }
+    }
+
     void finalize_frame() {
         const bool dynamic_stack = has_dynamic_stack(current_);
         if (options_.optimize_sibling_calls) {
@@ -20112,6 +20249,7 @@ private:
                         options_, dynamic_stack, current_, code, index).empty();
                 });
         }
+        select_sibling_calls(dynamic_stack);
         std::size_t largest_outgoing = 0;
         std::size_t largest_outgoing_alignment = 16;
         bool has_call = false;
@@ -20119,10 +20257,7 @@ private:
             for (std::size_t index = 0; index < block.instructions.size(); ++index) {
                 const auto& instruction = block.instructions[index];
                 if (instruction.kind != machine::InstructionKind::Call) continue;
-                const bool tail =
-                    tail_call_failure(hir_, manual_plans_, dynamic_plans_, subtarget_,
-                                      options_, dynamic_stack, current_,
-                                      block.instructions, index).empty();
+                const bool tail = instruction.tail_transfer;
                 has_call |= !tail;
                 if (tail) continue;
                 const auto area = call_outgoing_area(instruction, nullptr, true);
@@ -21197,6 +21332,32 @@ std::string_view manual_tail_call_failure(
     return {};
 }
 
+// A tail call can reuse its incoming area once every possibly aliasing
+// argument read has finished. The remaining loads may read local homes.
+std::optional<std::vector<std::size_t>> sibling_stack_stores(
+    const std::vector<machine::Instruction>& code, std::size_t call,
+    std::vector<std::uint64_t> offsets) {
+    std::vector<std::size_t> stores;
+    while (!offsets.empty() && call != 0) {
+        const auto& step = code[--call];
+        if (step.opcode == Opcode::OutgoingStore) {
+            const auto offset = std::get<machine::ImmediateOperand>(step.operands[1]).value;
+            const auto found = std::ranges::find(offsets, offset);
+            if (found == offsets.end()) return std::nullopt;
+            offsets.erase(found);
+            stores.push_back(call);
+        } else if (step.kind == machine::InstructionKind::Call || step.may_store ||
+                   step.has_side_effects ||
+                   (step.may_load && std::ranges::none_of(step.operands, [](const auto& operand) {
+                       return std::holds_alternative<machine::StackSlotOperand>(operand);
+                   }))) {
+            return std::nullopt;
+        }
+    }
+    if (!offsets.empty()) return std::nullopt;
+    return stores;
+}
+
 // Why the call at `position` of `code` cannot leave as a tail call, if it
 // cannot.
 std::string_view tail_call_failure(
@@ -21403,32 +21564,40 @@ std::string_view tail_call_failure(
     for (const auto physical : function.callee_saved_registers) {
         restored.insert(physical.value);
     }
+    std::vector<std::uint64_t> incoming_offsets;
     for (std::size_t index = 0; index < locations.size(); ++index) {
-        const auto* source = std::get_if<machine::RegisterOperand>(
-            &call.operands[index + 1U]);
+        const auto& operand = call.operands[index + 1];
+        const auto* source = std::get_if<machine::RegisterOperand>(&operand);
         const auto type = call.call_argument_types[index];
         // A register output argument is the caller's own transport
         // pointer; an output cell of this frame never reaches here.
         const bool reference = index < callee.parameters.size() &&
             callee.parameters[index].mode != ParameterMode::In;
         const auto& location = locations[index];
-        if (!source ||
-            (!reference && (is_aggregate(module, type) ||
-                            is_vector(module, type) ||
-                            is_floating(module, type))) ||
-            source->value.mode.bits > 64 || location.indirect ||
-            location.pieces.size() != 1 ||
-            location.pieces.front().location.kind != LocationKind::Register) {
-            return "a tail argument is not a direct scalar register value";
+        if ((!reference && (is_aggregate(module, type) ||
+                            is_vector(module, type) || is_floating(module, type))) ||
+            location.indirect || location.pieces.size() != 1) {
+            return "a tail argument is not a direct scalar value";
         }
-        const auto* endpoint = find_register_view(
-            location.pieces.front().location.reg);
+        const auto& piece = location.pieces.front();
+        if (piece.location.kind == LocationKind::Stack) {
+            const auto* offset = std::get_if<machine::ImmediateOperand>(&operand);
+            if (!call.fixed_arguments || !offset || offset->value != piece.location.stack_offset)
+                return "a tail stack argument has no selected outgoing store";
+            incoming_offsets.push_back(offset->value);
+            continue;
+        }
+        if (!source || source->value.mode.bits > 64 || piece.location.kind != LocationKind::Register)
+            return "a tail argument is not a direct scalar value";
+        const auto* endpoint = find_register_view(piece.location.reg);
         if (!endpoint ||
             endpoint->register_class != RegisterClass::integer ||
             restored.contains(endpoint->storage_id)) {
             return "a tail argument endpoint conflicts with caller restoration";
         }
     }
+    if (!sibling_stack_stores(code, position, std::move(incoming_offsets)))
+        return "tail stack stores would overwrite an argument that is still being read";
     return {};
 }
 
@@ -23114,21 +23283,11 @@ private:
         return *blocks_by_id_[id.value];
     }
 
-    std::string_view tail_failure(const machine::Function& function,
-                                  const std::vector<machine::Instruction>& code,
-                                  std::size_t index) const {
-        return tail_call_failure(hir_, manual_plans_, dynamic_plans_, subtarget_, options_,
-                                 has_dynamic_stack(function), function, code,
-                                 index);
-    }
-
     bool has_calls(const machine::Function& function) const {
         for (const auto& candidate : function.blocks) {
             for (std::size_t index = 0; index < candidate.instructions.size(); ++index) {
                 const auto& value = candidate.instructions[index];
-                if (value.kind != machine::InstructionKind::Call) continue;
-                if (tail_failure(function, candidate.instructions, index).empty()) continue;
-                return true;
+                if (value.kind == machine::InstructionKind::Call && !value.tail_transfer) return true;
             }
         }
         return false;
@@ -24940,117 +25099,6 @@ private:
         store(function, target, destination);
     }
 
-    void emit_indexed_load(const machine::Function& function,
-                           const machine::Instruction& value) {
-        const auto base =
-            std::get<machine::RegisterOperand>(value.operands[0]).value;
-        const auto index =
-            std::get<machine::RegisterOperand>(value.operands[1]).value;
-        const auto target = value.defs.front();
-        const auto bytes = mode_bytes(target.mode);
-        auto scale = value.operands.size() > 2
-            ? std::get<machine::ImmediateOperand>(
-                  value.operands[2]).value
-            : bytes;
-        const auto displacement = value.operands.size() > 3
-            ? static_cast<std::int64_t>(
-                  std::get<machine::ImmediateOperand>(
-                      value.operands[3]).value)
-            : std::int64_t{};
-        if (bytes != 1 && bytes != 2 && bytes != 4 && bytes != 8 &&
-            bytes != 16) {
-            diagnostics_.error(value.location,
-                               "x86-64 indexed load has an unsupported "
-                               "element size");
-            return;
-        }
-        const auto address_register = [&](machine::Register source,
-                                          std::string_view scratch) {
-            if (const auto* assigned =
-                    assigned_integer_register(function, source)) {
-                return std::string(assigned->storage_name);
-            }
-            load(function, source, scratch);
-            return std::string(scratch);
-        };
-        const auto base_register = address_register(base, "rax");
-        auto index_register = address_register(index, "rcx");
-        if (scale != 1 && scale != 2 && scale != 4 && scale != 8) {
-            load(function, index, "rcx");
-            index_register = "rcx";
-            if (std::has_single_bit(scale)) {
-                instruction("shlq", "$" + std::to_string(
-                    std::countr_zero(scale)) + ", %rcx");
-            } else {
-                instruction("imulq", "$" + std::to_string(scale) +
-                                         ", %rcx, %rcx");
-            }
-            scale = 1;
-        }
-        const auto address_at = [&](std::int64_t additional) {
-            const auto offset = displacement + additional;
-            return (offset == 0 ? std::string{} : std::to_string(offset)) +
-                "(%" + base_register + ",%" + index_register +
-                (scale == 1 ? ")" :
-                    "," + std::to_string(scale) + ")");
-        };
-        instruction("movq", address_at(0) + ", %r10");
-        instruction("movq", address_at(8) + ", %r11");
-        store(function, target, "r10", "r11");
-    }
-
-    void emit_indexed_store(const machine::Function& function,
-                            const machine::Instruction& value) {
-        if (value.uses.size() != 3 || value.operands.size() < 4) {
-            diagnostics_.error(value.location,
-                               "invalid indexed store operands");
-            return;
-        }
-        const auto base = value.uses[0];
-        const auto index = value.uses[1];
-        const auto source = value.uses[2];
-        auto scale = std::get<machine::ImmediateOperand>(
-            value.operands[3]).value;
-        const auto displacement = value.operands.size() > 4
-            ? static_cast<std::int64_t>(
-                  std::get<machine::ImmediateOperand>(
-                      value.operands[4]).value)
-            : std::int64_t{};
-        const auto address_register = [&](machine::Register reg,
-                                          std::string_view scratch) {
-            if (const auto* assigned =
-                    assigned_integer_register(function, reg)) {
-                return std::string(assigned->storage_name);
-            }
-            load(function, reg, scratch);
-            return std::string(scratch);
-        };
-        const auto base_register = address_register(base, "rax");
-        auto index_register = address_register(index, "rcx");
-        if (scale != 1 && scale != 2 && scale != 4 && scale != 8) {
-            load(function, index, "rcx");
-            index_register = "rcx";
-            if (std::has_single_bit(scale)) {
-                instruction("shlq", "$" + std::to_string(
-                    std::countr_zero(scale)) + ", %rcx");
-            } else {
-                instruction("imulq", "$" + std::to_string(scale) +
-                                         ", %rcx, %rcx");
-            }
-            scale = 1;
-        }
-        const auto address_at = [&](std::int64_t additional) {
-            const auto offset = displacement + additional;
-            return (offset == 0 ? std::string{} : std::to_string(offset)) +
-                "(%" + base_register + ",%" + index_register +
-                (scale == 1 ? ")" :
-                    "," + std::to_string(scale) + ")");
-        };
-        load(function, source, "r10", "r11");
-        instruction("movq", "%r10, " + address_at(0));
-        instruction("movq", "%r11, " + address_at(8));
-    }
-
     void emit_pointer_access(const machine::Function& function,
                              const machine::Instruction& value) {
         const auto address = std::get<machine::RegisterOperand>(value.operands[0]).value;
@@ -25122,134 +25170,6 @@ private:
         }
     }
 
-    void emit_float_indexed_load(const machine::Function& function,
-                                 const machine::Instruction& value) {
-        const auto base = std::get<machine::RegisterOperand>(value.operands[0]).value;
-        const auto index = std::get<machine::RegisterOperand>(value.operands[1]).value;
-        const auto target = value.defs.front();
-        const auto bytes = mode_bytes(target.mode);
-        auto scale = value.operands.size() > 2
-            ? std::get<machine::ImmediateOperand>(
-                  value.operands[2]).value
-            : bytes;
-        const auto displacement = value.operands.size() > 3
-            ? static_cast<std::int64_t>(
-                  std::get<machine::ImmediateOperand>(
-                      value.operands[3]).value)
-            : std::int64_t{};
-        if (bytes != 4 && bytes != 8 && bytes != 16) {
-            diagnostics_.error(value.location, "x86-64 floating indexed load has an invalid size");
-            return;
-        }
-        const auto address_register = [&](machine::Register source,
-                                          std::string_view scratch) {
-            if (const auto* assigned =
-                    assigned_integer_register(function, source)) {
-                return std::string(assigned->storage_name);
-            }
-            load(function, source, scratch);
-            return std::string(scratch);
-        };
-        const auto base_register = address_register(base, "rax");
-        auto index_register = address_register(index, "rcx");
-        if (scale != 1 && scale != 2 && scale != 4 && scale != 8) {
-            load(function, index, "rcx");
-            index_register = "rcx";
-            if (std::has_single_bit(scale)) {
-                instruction("shlq", "$" + std::to_string(
-                    std::countr_zero(scale)) + ", %rcx");
-            } else {
-                instruction("imulq", "$" + std::to_string(scale) +
-                                         ", %rcx, %rcx");
-            }
-            scale = 1;
-        }
-        const auto address =
-            (displacement == 0 ? std::string{}
-                               : std::to_string(displacement)) +
-            "(%" + base_register + ",%" +
-            index_register + (scale == 1 ? ")" :
-                "," + std::to_string(scale) + ")");
-        if (target.mode.bits == 80) {
-            instruction("fldt", address);
-            store_x87(function, target);
-            return;
-        }
-        const auto* assigned_target = assigned_simd_register(function, target);
-        const auto destination = assigned_target
-            ? std::string(assigned_target->name) : std::string("xmm0");
-        if (bytes == 16) {
-            instruction("movdqu", address + ", %" + destination);
-        } else {
-            instruction(target.mode.bits == 32 ? "movss" : "movsd",
-                        address + ", %" + destination);
-        }
-        store_float(function, target, destination);
-    }
-
-    void emit_float_indexed_store(
-        const machine::Function& function,
-        const machine::Instruction& value) {
-        if (value.uses.size() != 3 || value.operands.size() < 4) {
-            diagnostics_.error(value.location,
-                               "invalid floating indexed store operands");
-            return;
-        }
-        const auto address_register = [&](machine::Register source,
-                                          std::string_view scratch) {
-            if (const auto* assigned =
-                    assigned_integer_register(function, source)) {
-                return std::string(assigned->storage_name);
-            }
-            load(function, source, scratch);
-            return std::string(scratch);
-        };
-        const auto base_register =
-            address_register(value.uses[0], "rax");
-        auto index_register =
-            address_register(value.uses[1], "rcx");
-        auto scale = std::get<machine::ImmediateOperand>(
-            value.operands[3]).value;
-        const auto displacement = value.operands.size() > 4
-            ? static_cast<std::int64_t>(
-                  std::get<machine::ImmediateOperand>(
-                      value.operands[4]).value)
-            : std::int64_t{};
-        if (scale != 1 && scale != 2 && scale != 4 && scale != 8) {
-            load(function, value.uses[1], "rcx");
-            index_register = "rcx";
-            if (std::has_single_bit(scale)) {
-                instruction("shlq", "$" + std::to_string(
-                    std::countr_zero(scale)) + ", %rcx");
-            } else {
-                instruction("imulq", "$" + std::to_string(scale) +
-                                         ", %rcx, %rcx");
-            }
-            scale = 1;
-        }
-        const auto address =
-            (displacement == 0 ? std::string{}
-                               : std::to_string(displacement)) +
-            "(%" + base_register + ",%" + index_register +
-            (scale == 1 ? ")" :
-                "," + std::to_string(scale) + ")");
-        const auto source = value.uses[2];
-        if (source.mode.bits == 80) {
-            load_x87(function, source);
-            instruction("fstpt", address);
-            return;
-        }
-        const auto* assigned_source =
-            assigned_simd_register(function, source);
-        const auto source_register = assigned_source
-            ? std::string(assigned_source->name) : std::string("xmm0");
-        if (!assigned_source) load_float(function, source, source_register);
-        instruction(source.mode.bits == 128
-                        ? "movdqu"
-                        : source.mode.bits == 32 ? "movss" : "movsd",
-                    "%" + source_register + ", " + address);
-    }
-
     std::string simd_vector_move_opcode(unsigned bits) const {
         return bits == 512 ? "vmovdqu64" :
                bits == 256 ? "vmovdqu" : "movdqu";
@@ -25309,7 +25229,7 @@ private:
     }
 
     void emit_fixed_call(const machine::Function& function,
-                         const machine::Instruction& value, bool tail) {
+                         const machine::Instruction& value) {
         if (uses_wide_vectors_ &&
             std::ranges::none_of(value.uses, [](machine::Register reg) {
                 return reg.kind == machine::RegisterKind::Physical && reg.mode.bits > 128;
@@ -25318,7 +25238,7 @@ private:
         if (value.direct_callee) {
             const auto& callee = hir_.function(*value.direct_callee);
             const auto& symbol = std::get<machine::SymbolOperand>(value.operands.front());
-            if (tail) {
+            if (value.tail_transfer) {
                 emit_frame_exit(function);
                 emit_tail_call_transfer(callee, symbol);
             } else {
@@ -25328,7 +25248,7 @@ private:
             const auto target =
                 std::get<machine::RegisterOperand>(value.operands.front()).value;
             const auto* assigned = assigned_integer_register(function, target);
-            if (tail) {
+            if (value.tail_transfer) {
                 emit_frame_exit(function);
                 instruction("jmp", "*%" + std::string(canonical_storage_view({target.id})->storage_name));
             } else {
@@ -25348,7 +25268,7 @@ private:
             diagnostics_.error(value.location, "x86-64 cannot select the call transport");
             return;
         }
-        emit_fixed_call(function, value, false);
+        emit_fixed_call(function, value);
     }
 
     // The scalar phi copies of the edge from `predecessor` to `successor`,
@@ -26229,7 +26149,7 @@ private:
     // Selected SIMD operands are in assembly order. Indexed addresses
     // remain separate frame/base, index, scale and displacement operands.
     void emit_simd_form(const machine::Function& function, const machine::Instruction& value) {
-        enum class Layout { Plain, HighByte, Masked, Literal, FrameIndexed, Address, CompareAddress, LeaIndexed, SwapMask, X87Binary };
+        enum class Layout { Plain, HighByte, Masked, Literal, FrameIndexed, Address, CompareAddress, X87Address, LeaIndexed, SwapMask, X87Binary };
         std::string_view mnemonic;
         Layout layout{};
         switch (decode_opcode(value.opcode)) {
@@ -26314,7 +26234,7 @@ private:
                 append(address);
                 append(render_register(reg(3)));
             }
-        } else if (layout == Layout::Address || layout == Layout::CompareAddress) {
+        } else if (layout == Layout::Address || layout == Layout::CompareAddress || layout == Layout::X87Address) {
             const std::size_t at = value.opcode == O::SimdMemoryExtractPs ? 2 : 1;
             const bool indexed = value.operands.size() == at + 4;
             const auto displacement = static_cast<std::int64_t>(integer(value.operands.size() - 1));
@@ -26327,7 +26247,9 @@ private:
                 if (scale != 1) address += "," + std::to_string(scale);
             }
             address += ")";
-            if (value.may_store) {
+            if (layout == Layout::X87Address) {
+                append(std::move(address));
+            } else if (value.may_store) {
                 for (std::size_t i = 0; i < at; ++i) append(render(value.operands[i]));
                 append(std::move(address));
             } else {
@@ -26676,14 +26598,6 @@ private:
             emit_float_pointer_access(function, value);
         } else if (value.opcode == Opcode::ZextLoad || value.opcode == Opcode::SextLoad) {
             emit_extending_load(function, value);
-        } else if (value.opcode == Opcode::IndexedLoad) {
-            emit_indexed_load(function, value);
-        } else if (value.opcode == Opcode::IndexedStore) {
-            emit_indexed_store(function, value);
-        } else if (value.opcode == Opcode::FindexedLoad) {
-            emit_float_indexed_load(function, value);
-        } else if (value.opcode == Opcode::FindexedStore) {
-            emit_float_indexed_store(function, value);
         } else if (value.opcode == Opcode::AtomicCompilerFence) {
             return;
         } else if (value.opcode == Opcode::PatchField || value.opcode == Opcode::PatchFieldEnd ||
@@ -26902,27 +26816,15 @@ private:
             current_operation_ = instruction_value.opcode.empty()
                 ? std::string("machine control")
                 : std::string(opcode_name(instruction_value.opcode));
-            if (instruction_value.kind ==
-                    machine::InstructionKind::Call &&
-                tail_failure(function, value.instructions, index).empty()) {
-                emit_fixed_call(function, instruction_value, true);
-                return;
-            }
-            if (instruction_value.kind ==
-                    machine::InstructionKind::Call &&
-                instruction_value.must_tail) {
-                diagnostics_.error(
-                    instruction_value.location,
-                    "x86-64 cannot satisfy musttail: " +
-                        std::string(tail_failure(
-                            function, value.instructions, index)));
-                return;
-            }
             switch (instruction_value.kind) {
             case machine::InstructionKind::Target:
                 emit_target(function, instruction_value);
                 break;
             case machine::InstructionKind::Call:
+                if (instruction_value.tail_transfer) {
+                    emit_fixed_call(function, instruction_value);
+                    return;
+                }
                 emit_call(function, instruction_value);
                 break;
             case machine::InstructionKind::Branch:

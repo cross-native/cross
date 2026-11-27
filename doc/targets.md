@@ -262,12 +262,14 @@ the sign bit, and `$::sqrt`, `$::fmin`, and `$::fmax` are errors. The `f80`
 forms round as the x87 precision control selects, which must be the 64-bit
 significand.
 
-A `[[musttail]]` call cannot target a variadic function or leave a function
-that binds variadic state, and passes every argument in a register. With
-automatic locations, each argument must be an integer or a pointer and the
-result must fit in one register. A function with register or stack locations
-can tail-call only another such function or function pointer, and neither may
-have `out` or `inout` parameters.
+A `[[musttail]]` call requires a nonvariadic callee and a caller with no
+variadic bindings. With automatic locations, each argument must be an
+integer or a pointer and the result must fit in one register. Scalar stack
+arguments reuse the caller's incoming area when the callee's classified
+stack layout fits and the argument reads finish before those slots are
+overwritten. A function with register or stack locations can tail-call
+only another such function or function pointer, and neither may have `out`
+or `inout` parameters.
 
 `[[naked]]` functions can inline `[[raw_inline]]` functions whose locals,
 control flow, pointer accesses, and integer, `f32`, and `f64` operations fit

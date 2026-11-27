@@ -13368,6 +13368,17 @@ if(BUILD_TESTING)
                     LABELS "check.runtime;arch.x86_64;backend.native;feature.pic;feature.tls;abi.${address_abi};opt.O2")
             endforeach()
         endforeach()
+        foreach(sibling_abi sysv_abi ms_abi)
+            set(sibling_test cross_x86_64_residual_sibling_${sibling_abi})
+            add_test(NAME ${sibling_test}
+                COMMAND "${Python3_EXECUTABLE}"
+                    "${CMAKE_SOURCE_DIR}/test/backend/machine/residual_sibling.py"
+                    --cc $<TARGET_FILE:cross_cc> --cxx "${CMAKE_CXX_COMPILER}"
+                    --abi "${sibling_abi}"
+                    --output "${CMAKE_CURRENT_BINARY_DIR}/${sibling_test}")
+            set_tests_properties(${sibling_test} PROPERTIES
+                LABELS "check.runtime;arch.x86_64;backend.native;feature.calls;feature.abi;abi.${sibling_abi};opt.O2")
+        endforeach()
         foreach(frame_abi sysv_abi ms_abi)
             add_test(NAME cross_x86_64_frame_program_${frame_abi}
                 COMMAND "${Python3_EXECUTABLE}"
@@ -15753,7 +15764,7 @@ if(BUILD_TESTING)
                 -DSOURCE=${CMAKE_SOURCE_DIR}/test/language/musttail.x
                 -DPARSER_ERRORS=${CMAKE_SOURCE_DIR}/test/language/musttail_parser_errors.x
                 -DLOWERING_ERRORS=${CMAKE_SOURCE_DIR}/test/language/musttail_lowering_errors.x
-                -DSTACK_ERROR=${CMAKE_SOURCE_DIR}/test/language/musttail_stack_error.x
+                -DSTACK_SOURCE=${CMAKE_SOURCE_DIR}/test/language/musttail_stack_error.x
                 -DHOME_ERROR=${CMAKE_SOURCE_DIR}/test/language/musttail_home_error.x
                 -DREUSE_HOME_SOURCE=${CMAKE_SOURCE_DIR}/test/language/musttail_reuse_home.x
                 -DCUSTOM_RESULT_ERROR=${CMAKE_SOURCE_DIR}/test/language/musttail_custom_result_error.x

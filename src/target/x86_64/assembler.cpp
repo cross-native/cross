@@ -1535,6 +1535,7 @@ std::optional<assembler::RelocationChoice> X86Target::relocation(
         switch (kind) {
         case data8.value: return choice(coff_addr64);
         case data4.value:
+        case fixup_signed4:
             if (specifier == spec_secrel32) return choice(coff_secrel);
             if (specifier == spec_imgrel) return choice(coff_addr32nb);
             return choice(coff_addr32);
@@ -1548,7 +1549,6 @@ std::optional<assembler::RelocationChoice> X86Target::relocation(
         case section_offset4.value: return choice(coff_secrel);
         case section_index2.value: return choice(coff_section);
         case image_offset4.value: return choice(coff_addr32nb);
-        case fixup_signed4: return choice(coff_addr32);
         default:
             as.error(fixup.location, "unsupported COFF relocation");
             return std::nullopt;

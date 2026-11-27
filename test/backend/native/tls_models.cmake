@@ -95,6 +95,18 @@ if(NOT status EQUAL 0)
     message(FATAL_ERROR "COFF static TLS object failed\n${stdout}\n${stderr}")
 endif()
 
+find_program(llvm_readobj NAMES llvm-readobj llvm-readobj-21)
+if(llvm_readobj)
+    execute_process(
+        COMMAND "${llvm_readobj}" --relocations "${OUTPUT}-coff.o"
+        OUTPUT_VARIABLE coff_relocations
+        COMMAND_ERROR_IS_FATAL ANY
+    )
+    if(NOT coff_relocations MATCHES "IMAGE_REL_AMD64_SECREL +local_tls")
+        message(FATAL_ERROR "COFF TLS address requires a section-relative displacement")
+    endif()
+endif()
+
 execute_process(
     COMMAND "${CC}" -S -target x86_64-apple-darwin
             "${SOURCE}" -o "${OUTPUT}-macho.s"
