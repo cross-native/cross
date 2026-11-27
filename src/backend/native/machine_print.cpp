@@ -223,6 +223,11 @@ private:
         } else if (const auto* stack = std::get_if<machine::AbiStackOperand>(&value)) {
             out_ << (stack->area == machine::AbiStackArea::Incoming ? "incoming" : "outgoing");
             offset(stack->offset);
+        } else if (const auto* address = std::get_if<machine::FrameAddressOperand>(&value)) {
+            out_ << '[';
+            reg(address->base);
+            offset(address->offset);
+            out_ << ']';
         } else {
             const auto& slot = std::get<machine::StackSlotOperand>(value);
             out_ << slot_name(slot.slot);

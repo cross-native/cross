@@ -46,8 +46,9 @@ foreach(pattern ".seh_pushreg %rbp" ".seh_setframe %rbp,")
 endforeach()
 
 file(READ "${OUTPUT}-vla.s" vla)
-foreach(pattern ".seh_pushreg %rbp" ".seh_pushreg %r15"
-                ".seh_setframe %r15,")
+# The VLA caller passes a manual argument in R15, so R14 anchors its CFA.
+foreach(pattern ".seh_pushreg %rbp" ".seh_pushreg %r14"
+                ".seh_setframe %r14,")
     string(FIND "${vla}" "${pattern}" position)
     if(position EQUAL -1)
         message(FATAL_ERROR "VLA COFF unwind lacks ${pattern}\n${vla}")

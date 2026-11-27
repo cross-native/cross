@@ -105,9 +105,56 @@ bool verify_frame_program(const Function& function, Diagnostics& diagnostics) {
         !std::has_single_bit(program.entry_alignment) ||
         !std::has_single_bit(program.body_alignment) ||
         program.entry_stack_residue >= program.entry_alignment ||
-        program.body_alignment > program.entry_alignment) {
+        (!program.target_stack_effects && program.body_alignment > program.entry_alignment)) {
         fail("fixed machine frame program has an invalid stack or alignment contract");
         return false;
+    }
+    if (program.target_stack_effects) {
+        // Check register effects and typed save/restore pairing even when
+        // control flow or alignment prevents a linear displacement proof.
+        std::unordered_set<std::uint32_t> saves;
+        std::unordered_set<std::uint32_t> restores;
+        for (const auto* region : {&program.prologue, &program.epilogue}) {
+            for (const auto& inst : *region) {
+                if (inst.kind != InstructionKind::Target || inst.opcode.empty() ||
+                    !inst.has_side_effects || !std::ranges::all_of(inst.defs, physical) ||
+                    !std::ranges::all_of(inst.uses, physical) ||
+                    !std::ranges::all_of(inst.clobbers, physical)) {
+                    fail("target frame program requires selected physical instructions");
+                    continue;
+                }
+                if (!inst.frame_effect) continue;
+                const auto& effect = *inst.frame_effect;
+                const auto expected = frame_instruction(inst.opcode, effect, inst.location);
+                if (inst.defs != expected.defs || inst.uses != expected.uses ||
+                    inst.may_load != expected.may_load || inst.may_store != expected.may_store) {
+                    fail("target frame register or memory effects disagree with its operation");
+                }
+                for (const auto& transfer : effect.transfers) {
+                    const bool load = effect.operation == FrameOperation::Restore;
+                    auto& slots = load ? restores : saves;
+                    if (!transfer.slot || transfer.slot->value >= function.stack_slots.size()) {
+                        fail("target frame transfer requires a typed stack slot");
+                        continue;
+                    }
+                    const auto& slot = function.stack_slots[transfer.slot->value];
+                    if (slot.elided || slot.saved_register != transfer.reg || !slot.frame_offset ||
+                        slot.size * 8 != transfer.reg.mode.bits ||
+                        (!load && region != &program.prologue) ||
+                        !slots.insert(slot.id.value).second || (load && !saves.contains(slot.id.value))) {
+                        fail("target frame transfer does not match its save slot");
+                    }
+                }
+            }
+        }
+        if (!function.frame.elide_incoming_saves && saves != restores)
+            fail("target frame program does not restore its incoming saves");
+        for (const auto reg : function.callee_saved_registers) {
+            if (std::ranges::none_of(saves, [&](auto id) {
+                    return function.stack_slots[id].saved_register->id == reg.value;
+                })) fail("target frame program omits a required incoming register save");
+        }
+        return ok;
     }
     std::unordered_map<std::uint32_t, std::int64_t> bases;
     bases.emplace(program.stack_pointer.id, 0);

@@ -13255,6 +13255,18 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
     set_tests_properties(cross_runtime_native_stack_alignment PROPERTIES
         LABELS "check.runtime;arch.x86_64;backend.native;feature.frame;opt.O2")
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        foreach(frame_abi sysv_abi ms_abi)
+            add_test(NAME cross_x86_64_frame_program_${frame_abi}
+                COMMAND "${Python3_EXECUTABLE}"
+                    "${CMAKE_SOURCE_DIR}/test/backend/machine/frame_program.py"
+                    --cc $<TARGET_FILE:cross_cc> --cxx "${CMAKE_CXX_COMPILER}"
+                    --abi "${frame_abi}"
+                    --output "${CMAKE_CURRENT_BINARY_DIR}/frame-program-${frame_abi}")
+            set_tests_properties(cross_x86_64_frame_program_${frame_abi} PROPERTIES
+                LABELS "check.runtime;arch.x86_64;backend.native;feature.frame;feature.debug;opt.O2")
+        endforeach()
+    endif()
     add_test(NAME cross_runtime_native_dynamic_call_alignment
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>

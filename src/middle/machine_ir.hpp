@@ -192,8 +192,15 @@ struct AbiStackOperand {
     friend bool operator==(const AbiStackOperand&, const AbiStackOperand&) = default;
 };
 
+struct FrameAddressOperand {
+    Register base;
+    std::int32_t offset{};
+    friend bool operator==(const FrameAddressOperand&, const FrameAddressOperand&) = default;
+};
+
 using Operand = std::variant<RegisterOperand, ImmediateOperand, SymbolOperand,
-                             BlockOperand, StackSlotOperand, AbiStackOperand>;
+                             BlockOperand, StackSlotOperand, AbiStackOperand,
+                             FrameAddressOperand>;
 
 enum class StackSlotKind { Local, Spill, OutgoingArgument, IncomingArgument, CalleeSave };
 
@@ -445,6 +452,14 @@ struct CallArgumentOperands {
 [[nodiscard]] CallArgumentOperands call_argument_operands(
     const Instruction& call, std::size_t index);
 
+struct FrameAddresses {
+    FrameAddressOperand local;
+    FrameAddressOperand return_address;
+    std::uint32_t red_zone_storage{};
+    std::uint32_t stack_usage{};
+    bool dynamic{};
+};
+
 struct FrameProgram {
     Register stack_pointer;
     std::uint32_t stack_size{};
@@ -456,6 +471,10 @@ struct FrameProgram {
     std::vector<Instruction> prologue;
     std::vector<Instruction> epilogue;
     std::vector<FrameUnwindRecord> entry_unwind;
+    std::optional<FrameAddresses> addresses;
+    // Realignment, probing, and red-zone storage use target-specific stack
+    // semantics beyond the common fixed, linear RSP displacement model.
+    bool target_stack_effects{};
 };
 
 // A preserved register that frame instructions inside blocks save and

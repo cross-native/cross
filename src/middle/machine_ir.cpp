@@ -173,6 +173,12 @@ bool verify_instruction(const Instruction& instruction, const Function& function
             if (!blocks_by_id.contains(block->target.value)) {
                 ok = fail(diagnostics, instruction.location, "machine instruction targets an unknown block");
             }
+        } else if (const auto* address = std::get_if<FrameAddressOperand>(&operand)) {
+            if (address->base.kind != RegisterKind::Physical || !address->base.mode.valid() ||
+                std::ranges::find(instruction.uses, address->base) == instruction.uses.end()) {
+                ok = fail(diagnostics, instruction.location,
+                          "machine frame address requires an explicit physical base use");
+            }
         } else if (const auto* stack = std::get_if<StackSlotOperand>(&operand)) {
             if (stack->slot.value >= function.stack_slots.size() || !stack->mode.valid()) {
                 ok = fail(diagnostics, instruction.location,
