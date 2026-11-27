@@ -10,6 +10,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument("--cc", required=True)
 parser.add_argument("--host", required=True)
 parser.add_argument("--abi", choices=("sysv_abi", "ms_abi"), required=True)
+parser.add_argument("--operations", choices=("simd", "compound"), default="simd")
 parser.add_argument("--isa", choices=("sse2", "avx2", "avx512"), required=True)
 parser.add_argument("--output", type=Path, required=True)
 args = parser.parse_args()
@@ -35,18 +36,33 @@ arch, required, forms = {
 }[args.isa]
 cpuinfo = Path("/proc/cpuinfo").read_text()
 missing_features = required - set(cpuinfo.split())
+compound = args.operations == "compound"
+stem = f"{args.operations}_staging"
+if compound:
+    forms = ("adcq", "sbbq", "divq", "fucomip", "fcomip", "fsqrt", "fcmovu", "testb")
+    forms += ("comisd",) if args.isa == "sse2" else ("vcomisd",)
+    if args.isa == "avx2":
+        forms += ("vptest",)
+else:
+    forms += ("movss.frame.load", "movss.frame.store", "unpcklpd")
+    if args.isa != "sse2":
+        forms += ("vextractps.address",)
 for mode, flags in (("colored", []), ("spilled", ["-fno-register-allocation"])):
     obj = args.output / f"{mode}.o"
     dump = run(args.cc, "-target", "x86_64-unknown-linux-gnu", f"-mabi={args.abi}",
                "-O3", f"-march={arch}", "-fno-eval-calls", *flags, "--print-machine-after=final",
-               "-c", fixture / "simd_staging.x", "-o", obj)
-    for form in (*forms, "movss.frame.load", "movss.frame.store", "unpcklpd"):
+               "-c", fixture / f"{stem}.x", "-o", obj)
+    for form in forms:
         assert f"x86.simd.{form}" in dump, f"{mode} {args.isa} lacks {form}\n{dump}"
     assert not re.search(r"x86\.(vcmp\.|vreduce\.|vextract |vinsert |vsplat[ .]|vbroadcast\.|vbswap16)", dump)
+    if compound and mode == "colored":
+        assert "x86.simd.cmpl.address" in dump, dump
+        if args.isa == "avx2":
+            assert re.search(r"x86\.flags\.backedge\.(eq|ult)", dump), dump
     if not missing_features:
         exe = args.output / mode
         run(args.host, "-O2", f"-DTEST_MS_ABI={int(args.abi == 'ms_abi')}",
-            fixture / "simd_staging.cpp", obj, "-o", exe)
+            fixture / f"{stem}.cpp", obj, "-o", exe)
         run(exe)
 if missing_features:
     print(f"Compiled and assembled explicit {args.isa} forms. Host runtime lacks {sorted(missing_features)}.")

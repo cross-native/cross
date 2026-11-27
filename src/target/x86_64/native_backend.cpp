@@ -78,12 +78,14 @@ AssemblySymbolVisibility assembly_visibility(
 
 std::string_view flags_condition(machine::TargetOpcodeId opcode) {
     switch (decode_opcode(opcode)) {
+    case Opcode::FlagsBackedgeEq:
     case Opcode::FlagsEq: return "e";
     case Opcode::FlagsNe: return "ne";
     case Opcode::FlagsSlt: return "l";
     case Opcode::FlagsSle: return "le";
     case Opcode::FlagsSgt: return "g";
     case Opcode::FlagsSge: return "ge";
+    case Opcode::FlagsBackedgeUlt:
     case Opcode::FlagsUlt: return "b";
     case Opcode::FlagsUle: return "be";
     case Opcode::FlagsUgt: return "a";
@@ -1348,6 +1350,8 @@ void append_location_move(std::vector<machine::Instruction>& code,
     code.push_back(std::move(move));
 }
 
+unsigned masked_test_bits(unsigned source_bits, const machine::ImmediateOperand& mask);
+
 class SimdSelection {
     using Reg = machine::Register;
     using Mode = machine::IntegerMode;
@@ -1371,6 +1375,12 @@ public:
             shuffle();
         } else if (value_.opcode == Op::VsignMask) {
             sign_mask(shape);
+        } else if (integer_lane_fallback(shape)) {
+            integer_lanes(shape);
+        } else if (wide_integer_form(value_)) {
+            wide_integer();
+        } else if (x87_form(value_)) {
+            x87();
         } else if (value_.opcode == Op::Vextract) {
             extract(shape);
         } else if (value_.opcode == Op::Vinsert) {
@@ -1394,6 +1404,101 @@ public:
             code_.back().defs.push_back(value_.defs.front());
         }
         return true;
+    }
+
+    Op predicate(std::optional<machine::Instruction> advance) {
+        const auto op = value_.condition_predicate;
+        if (op == Op::VcmpNone) {
+            if (advance) code_.push_back(std::move(*advance));
+            return compare(vector_shape(value_), true);
+        }
+        if (op == Op::VtestNone) {
+            const auto input = value_.uses.front();
+            const auto tested = load_vector(input, 0, 0, input.mode.bits);
+            if (advance) code_.push_back(std::move(*advance));
+            form(Op::SimdVptest, {r(tested), r(tested)}).defs = {flags()};
+            return Op::FlagsEq;
+        }
+        if (has_property(op, OpcodeProperty::Floating)) {
+            const bool swap = op == Op::FcmpLt || op == Op::FcmpLe;
+            const auto left = value_.uses[swap ? 1 : 0];
+            const auto right = value_.uses[swap ? 0 : 1];
+            const auto first = color(left).value_or(xmm(0, left.mode.bits));
+            const auto second = right == left ? first : color(right).value_or(xmm(1, right.mode.bits));
+            load_float(left, first);
+            if (right != left) load_float(right, second);
+            const bool single = left.mode.bits == 32;
+            auto& cmp = form(avx() ? (single ? Op::SimdVcomiss : Op::SimdVcomisd)
+                                   : (single ? Op::SimdComiss : Op::SimdComisd),
+                             {r(second), r(first)});
+            cmp.defs = {flags()};
+            cmp.may_trap = true;
+            return op == Op::FcmpGt || op == Op::FcmpLt ? Op::FlagsUgt : Op::FlagsUge;
+        }
+
+        const auto left = value_.uses.front();
+        const auto bits = left.mode.bits;
+        const bool memory = has_property(op, OpcodeProperty::Memory);
+        const auto left_reg = color(left).value_or(gpr(memory ? "rdx" : "rax", bits));
+        const auto base = base_opcode(op);
+        if (memory) {
+            const auto address = std::get<machine::RegisterOperand>(value_.operands[3]).value;
+            const auto* idx = std::get_if<machine::RegisterOperand>(&value_.operands[4]);
+            const auto base_reg = color(address).value_or(gpr("rax", 64));
+            load_integer(address, base_reg);
+            std::optional<Reg> index;
+            if (idx) {
+                index = color(idx->value).value_or(gpr("rcx", 64));
+                load_integer(idx->value, *index);
+            }
+            load_integer(left, left_reg);
+            const auto code = by_lane(bits, Op::SimdMemoryCmpB, Op::SimdMemoryCmpW,
+                                            Op::SimdMemoryCmpL, Op::SimdMemoryCmpQ);
+            auto& cmp = form(code, {r(left_reg)});
+            cmp.defs = {flags()};
+            cmp.may_load = true;
+            append_address(cmp, view(base_reg, 64), index,
+                std::get<machine::ImmediateOperand>(value_.operands[5]).value,
+                std::get<machine::ImmediateOperand>(value_.operands[6]));
+        } else {
+            load_integer(left, left_reg);
+            const auto cmp = by_lane(bits, Op::SimdCmpb, Op::SimdCmpw, Op::SimdCmpl, Op::SimdCmpq);
+            const auto test = [](unsigned width) {
+                return by_lane(width, Op::SimdTestb, Op::SimdTestw, Op::SimdTestl, Op::SimdTestq);
+            };
+            if (has_property(op, OpcodeProperty::Test)) {
+                const auto& mask = std::get<machine::ImmediateOperand>(value_.operands.back());
+                const auto width = masked_test_bits(bits, mask);
+                form(test(width), {imm(mask.value, true), r(view(left_reg, width))}).defs = {flags()};
+                return op == Op::TestEqImm ? Op::FlagsEq : Op::FlagsNe;
+            }
+            if (has_property(op, OpcodeProperty::Immediate)) {
+                const auto& bound = std::get<machine::ImmediateOperand>(value_.operands.back());
+                if (bound.value == 0 && bound.high == 0 && (base == Op::CmpSlt || base == Op::CmpSge)) {
+                    form(test(bits), {r(left_reg), r(left_reg)}).defs = {flags()};
+                } else {
+                    form(cmp, {imm(bound.value, bits == 64), r(left_reg)}).defs = {flags()};
+                }
+            } else {
+                const auto right = value_.uses.back();
+                const auto right_reg = color(right).value_or(gpr("rcx", bits));
+                load_integer(right, right_reg);
+                form(cmp, {r(view(right_reg, bits)), r(left_reg)}).defs = {flags()};
+            }
+        }
+        switch (decode_opcode(base)) {
+        case Op::CmpEq: return Op::FlagsEq;
+        case Op::CmpNe: return Op::FlagsNe;
+        case Op::CmpSlt: return Op::FlagsSlt;
+        case Op::CmpSle: return Op::FlagsSle;
+        case Op::CmpSgt: return Op::FlagsSgt;
+        case Op::CmpSge: return Op::FlagsSge;
+        case Op::CmpUlt: return Op::FlagsUlt;
+        case Op::CmpUle: return Op::FlagsUle;
+        case Op::CmpUgt: return Op::FlagsUgt;
+        case Op::CmpUge: return Op::FlagsUge;
+        default: return Op::Invalid;
+        }
     }
 
 private:
@@ -1622,16 +1727,20 @@ private:
         }
     }
 
-    void compare(const VectorShape& shape) {
-        const auto target = value_.defs.front();
+    Op compare(const VectorShape& shape, bool branch = false) {
+        const auto target = branch ? Reg{} : value_.defs.front();
         const auto bits = shape.element_bits;
-        const auto width = shape.floating ? floating_operation_width(subtarget_, options_, target)
-                                          : integer_operation_width(subtarget_, options_, value_, shape);
+        const auto width = branch ? value_.uses.front().mode.bits
+            : shape.floating ? floating_operation_width(subtarget_, options_, target)
+                             : integer_operation_width(subtarget_, options_, value_, shape);
         if (!width) {
             compare_lanes(shape);
-            return;
+            return Op::None;
         }
-        const auto opcode = value_.opcode;
+        const auto opcode = branch
+            ? machine::TargetOpcodeId{static_cast<std::uint32_t>(std::get<machine::ImmediateOperand>(
+                value_.operands[value_.operands.size() - 2]).value)}
+            : value_.opcode;
         const bool equal = opcode == Op::VcmpEq || opcode == Op::VcmpNe;
         const bool unsigned_compare = opcode == Op::VcmpUlt || opcode == Op::VcmpUle ||
                                       opcode == Op::VcmpUgt || opcode == Op::VcmpUge;
@@ -1643,7 +1752,8 @@ private:
         const bool vex = shape.floating ? avx() : vex_packed_integer_form(subtarget_, width);
         auto predicate = *packed_vector_compare_predicate(opcode);
         if (shape.floating && swap) predicate = opcode == Op::VcmpSgt ? 1 : 2;
-        const auto bias = xmm(2, width);
+        const bool supplied_mask = branch && value_.uses.size() == 3;
+        const bool test_all = supplied_mask && invert;
         const auto mask = Reg::physical_register({find_register_view("k1")->storage_id},
                                                  mode(width / bits));
         const auto packed_compare = [&] {
@@ -1662,9 +1772,12 @@ private:
                 by_lane(bits, Op::SimdVpcmpgtb, Op::SimdVpcmpgtw, Op::SimdVpcmpgtd, Op::SimdVpcmpgtq) :
                 by_lane(bits, Op::SimdPcmpgtb, Op::SimdPcmpgtw, Op::SimdPcmpgtd, Op::SimdPcmpgtq);
         }();
-        for (unsigned chunk = 0; chunk < target.mode.bits / width; ++chunk) {
+        const auto chunks = branch ? 1U : target.mode.bits / width;
+        for (unsigned chunk = 0; chunk < chunks; ++chunk) {
             auto left = load_vector(value_.uses[0], 0, chunk, width);
             auto right = load_vector(value_.uses[1], 1, chunk, width);
+            const auto scratch = xmm(2, width);
+            const auto bias = supplied_mask ? load_vector(value_.uses[2], 2, chunk, width) : scratch;
             if (width == 512) {
                 if (shape.floating && swap) std::swap(left, right);
                 form(packed_compare, {imm(predicate), r(right), r(left)}, r(mask)).may_trap = value_.may_trap;
@@ -1673,7 +1786,7 @@ private:
                 continue;
             }
             if (unsigned_compare) {
-                sign_bias(bias, bits, vex);
+                if (!supplied_mask) sign_bias(bias, bits, vex);
                 const auto x0 = xmm(0, width);
                 const auto x1 = xmm(1, width);
                 if (vex) {
@@ -1689,14 +1802,15 @@ private:
                 right = x1;
             }
             if (swap) std::swap(left, right);
-            auto destination = resident(target, width).value_or(xmm(shape.floating ? 2 : 0, width));
+            const auto color = branch ? std::optional<Reg>{} : resident(target, width);
+            auto destination = color.value_or(xmm(shape.floating ? 2 : 0, width));
             if (vex) {
                 if (shape.floating)
                     form(packed_compare, {imm(predicate), r(right), r(left)}, r(destination)).may_trap = value_.may_trap;
                 else
                     form(packed_compare, {r(right), r(left)}, r(destination));
             } else {
-                if (!resident(target, width) || destination == right) {
+                if (!color || destination == right) {
                     destination = left == xmm(0) || left == xmm(1)
                         ? left : xmm(right == xmm(0) ? 1 : 0);
                 }
@@ -1706,13 +1820,18 @@ private:
                 else
                     form(packed_compare, {r(right)}, r(destination), true);
             }
-            if (invert && !shape.floating) {
-                all_ones(bias, vex);
-                if (vex) form(Op::SimdVpxor, {r(bias), r(destination)}, r(destination));
-                else form(Op::SimdPxor, {r(bias)}, r(destination), true);
+            if (invert && !shape.floating && !test_all) {
+                all_ones(scratch, vex);
+                if (vex) form(Op::SimdVpxor, {r(scratch), r(destination)}, r(destination));
+                else form(Op::SimdPxor, {r(scratch)}, r(destination), true);
+            }
+            if (branch) {
+                form(Op::SimdVptest, {r(test_all ? bias : destination), r(destination)}).defs = {flags()};
+                return test_all ? Op::FlagsUlt : Op::FlagsEq;
             }
             store_vector(target, destination, chunk);
         }
+        return Op::None;
     }
 
     void shuffle() {
@@ -2117,6 +2236,233 @@ private:
             scalar_add(part, acc, bits);
         }
         store_float(target, acc);
+    }
+
+    bool integer_lane_fallback(const VectorShape& shape) const {
+        if (shape.floating || value_.uses.size() != 2 || value_.defs.size() != 1) return false;
+        const auto op = value_.opcode;
+        const bool supported = op == Op::Vshl || op == Op::VshrS || op == Op::VshrU ||
+            op == Op::Vsdiv || op == Op::Vudiv || op == Op::Vsrem || op == Op::Vurem ||
+            op == Op::Vadd || op == Op::Vsub || op == Op::Vmul ||
+            op == Op::Vand || op == Op::Vor || op == Op::Vxor;
+        return supported && integer_operation_width(subtarget_, options_, value_, shape) == 0;
+    }
+
+    void integer_lanes(const VectorShape& shape) {
+        const auto op = value_.opcode;
+        const auto bits = shape.element_bits;
+        const auto left = gpr("rax", 64);
+        const auto right = gpr("r10", 64);
+        const auto high = gpr("rdx", 64);
+        const auto count = gpr("rcx", 64);
+        const bool divide = op == Op::Vsdiv || op == Op::Vudiv || op == Op::Vsrem || op == Op::Vurem;
+        const bool signed_divide = op == Op::Vsdiv || op == Op::Vsrem;
+        const bool shift = op == Op::Vshl || op == Op::VshrS || op == Op::VshrU;
+        for (unsigned lane = 0; lane < shape.lanes; ++lane) {
+            load_integer_lane(value_.uses[0], bits, lane, left,
+                              divide ? signed_divide : shape.signed_integer);
+            if (shift) {
+                load_integer_lane(value_.uses[1], bits, lane, count, false);
+                const auto opcode = op == Op::Vshl ? Op::SimdShlq :
+                                    op == Op::VshrS ? Op::SimdSarq : Op::SimdShrq;
+                form(opcode, {r(view(count, 8))}, r(left), true).clobbers = {flags()};
+            } else if (divide) {
+                load_integer_lane(value_.uses[1], bits, lane, right, signed_divide);
+                if (signed_divide) {
+                    auto& extend = step(Op::SimdCqto);
+                    extend.uses = {left};
+                    extend.defs = {high};
+                } else {
+                    zero(Op::SimdXorq, high, false);
+                    code_.back().clobbers = {flags()};
+                }
+                auto& division = form(signed_divide ? Op::SimdIdivq : Op::SimdDivq, {r(right)});
+                division.uses.insert(division.uses.end(), {left, high});
+                division.defs = {left, high};
+                division.ties = {{0, 1}, {1, 2}};
+                division.clobbers = {flags()};
+                division.may_trap = true;
+                if (op == Op::Vsrem || op == Op::Vurem) move(Op::SimdMovq, high, left);
+            } else {
+                load_integer_lane(value_.uses[1], bits, lane, right, shape.signed_integer);
+                const auto opcode = op == Op::Vadd ? Op::SimdAddq :
+                                    op == Op::Vsub ? Op::SimdSubq :
+                                    op == Op::Vmul ? Op::SimdImulq :
+                                    op == Op::Vand ? Op::SimdAndq :
+                                    op == Op::Vor ? Op::SimdOrq : Op::SimdXorq;
+                form(opcode, {r(right)}, r(left), true).clobbers = {flags()};
+            }
+            form(integer_move(bits), {r(view(left, bits))}, lane_slot(value_.defs.front(), bits, lane));
+        }
+    }
+
+    static bool wide_integer_form(const machine::Instruction& inst) {
+        if (inst.patch || inst.uses.empty() || inst.uses.front().mode.bits != 128) return false;
+        const auto op = inst.opcode;
+        return op == Op::Add || op == Op::Sub || op == Op::And || op == Op::Or ||
+               op == Op::Xor || op == Op::Mul || op == Op::Neg || op == Op::Not ||
+               op == Op::CmpEq || op == Op::CmpNe || op == Op::Iszero;
+    }
+
+    void wide_integer() {
+        const auto target = value_.defs.front();
+        const auto op = value_.opcode;
+        const auto low = gpr("rax", 64);
+        const auto high = gpr("rdx", 64);
+        const auto low_rhs = gpr("r10", 64);
+        const auto high_rhs = gpr("r11", 64);
+        const auto low_product = gpr("r9", 64);
+        const auto high_product = gpr("r8", 64);
+        const auto al = view(low, 8);
+        const auto load = [&](Reg value, Reg first, Reg second) {
+            form(Op::SimdMovq, {slot(value, 64)}, r(first)).uses.push_back(value);
+            form(Op::SimdMovq, {slot(value, 64, 8)}, r(second)).uses.push_back(value);
+        };
+        const auto arithmetic = [&](Op opcode, Operand from, Reg to, bool carry = false) {
+            auto& inst = form(opcode, {std::move(from)}, r(to), true);
+            inst.defs.push_back(flags());
+            if (carry) inst.uses.push_back(flags());
+        };
+        const auto unary = [&](Op opcode, Reg to, bool writes_flags) {
+            auto& inst = form(opcode, {}, r(to), true);
+            if (writes_flags) inst.defs.push_back(flags());
+        };
+        load(value_.uses[0], low, high);
+        if (value_.uses.size() == 2) load(value_.uses[1], low_rhs, high_rhs);
+        if (op == Op::Iszero || op == Op::CmpEq || op == Op::CmpNe) {
+            if (op != Op::Iszero) {
+                arithmetic(Op::SimdXorq, r(low_rhs), low);
+                arithmetic(Op::SimdXorq, r(high_rhs), high);
+            }
+            arithmetic(Op::SimdOrq, r(high), low);
+            form(op == Op::CmpNe ? Op::SimdSetne : Op::SimdSete, {}, r(al)).uses.push_back(flags());
+            store_integer(target, al);
+            return;
+        }
+        if (op == Op::Add || op == Op::Sub) {
+            arithmetic(op == Op::Add ? Op::SimdAddq : Op::SimdSubq, r(low_rhs), low);
+            arithmetic(op == Op::Add ? Op::SimdAdcq : Op::SimdSbbq, r(high_rhs), high, true);
+        } else if (op == Op::Mul) {
+            move(Op::SimdMovq, low, low_product);
+            move(Op::SimdMovq, high, high_product);
+            auto& multiply = form(Op::SimdMulq, {r(low_rhs)});
+            multiply.uses.push_back(low);
+            multiply.defs = {low, high, flags()};
+            arithmetic(Op::SimdImulq, r(high_rhs), low_product);
+            arithmetic(Op::SimdImulq, r(low_rhs), high_product);
+            arithmetic(Op::SimdAddq, r(low_product), high);
+            arithmetic(Op::SimdAddq, r(high_product), high);
+        } else if (op == Op::Not) {
+            unary(Op::SimdNotq, low, false);
+            unary(Op::SimdNotq, high, false);
+        } else if (op == Op::Neg) {
+            unary(Op::SimdNegq, low, true);
+            arithmetic(Op::SimdAdcq, imm(0), high, true);
+            unary(Op::SimdNegq, high, true);
+        } else {
+            const auto opcode = op == Op::And ? Op::SimdAndq : op == Op::Or ? Op::SimdOrq : Op::SimdXorq;
+            arithmetic(opcode, r(low_rhs), low);
+            arithmetic(opcode, r(high_rhs), high);
+        }
+        form(Op::SimdMovq, {r(low)}, slot(target, 64));
+        form(Op::SimdMovq, {r(high)}, slot(target, 64, 8));
+    }
+
+    static bool x87_form(const machine::Instruction& inst) {
+        if (inst.uses.empty() || inst.uses.front().mode.bits != 80) return false;
+        const auto op = inst.opcode;
+        return (has_property(op, OpcodeProperty::Comparison) && has_property(op, OpcodeProperty::Floating)) ||
+               op == Op::Fiszero || op == Op::Fsqrt || op == Op::Fabs ||
+               op == Op::Fmin || op == Op::Fmax;
+    }
+
+    void x87() {
+        const auto op = value_.opcode;
+        const auto target = value_.defs.front();
+        const auto st0 = x87_top();
+        const auto st1 = Reg::physical_register({find_register_view("st1")->storage_id}, {80});
+        const auto input = value_.uses.front();
+        const auto push = [&](Reg value, bool second) {
+            append_location_move(code_, value_, Op::X87SlotLoad, slot(value, 80), r(st0));
+            auto& load = code_.back();
+            load.uses.push_back(value);
+            if (second) {
+                load.uses.push_back(st0);
+                load.defs.push_back(st1);
+            }
+        };
+        const auto pop = [&](bool second) {
+            auto& discard = form(Op::SimdFstp, {r(st0)});
+            if (second) {
+                discard.uses.push_back(st1);
+                discard.defs.push_back(st0);
+                discard.clobbers.push_back(st1);
+            } else {
+                discard.clobbers.push_back(st0);
+            }
+        };
+        if (op == Op::Fmin || op == Op::Fmax) {
+            push(value_.uses[1], false);
+            push(input, true);
+            form(Op::SimdFucomi, {r(st0), r(st0)}).defs = {flags()};
+            const auto conditional_move = [&](Op condition) {
+                form(condition, {r(st1)}, r(st0), true).uses.push_back(flags());
+            };
+            conditional_move(Op::SimdFcmovu);
+            if (op == Op::Fmax) {
+                auto& exchange = form(Op::SimdFxch, {r(st1)});
+                exchange.uses.push_back(st0);
+                exchange.defs = {st0, st1};
+            }
+            form(Op::SimdFucomi, {r(st1), r(st0)}).defs = {flags()};
+            conditional_move(op == Op::Fmin ? Op::SimdFcmovnbe : Op::SimdFcmovbe);
+            auto& select_second = form(Op::SimdFstp, {r(st1)});
+            select_second.uses.push_back(st0);
+            select_second.defs = {st0};
+            select_second.clobbers = {st1};
+            append_location_move(code_, value_, Op::X87SlotStore, r(st0), slot(target, 80));
+            return;
+        }
+        push(input, false);
+        if (op == Op::Fsqrt || op == Op::Fabs) {
+            auto& arithmetic = step(op == Op::Fsqrt ? Op::SimdFsqrt : Op::SimdFabs);
+            arithmetic.uses = {st0};
+            arithmetic.defs = {st0};
+            arithmetic.ties = {{0, 0}};
+            arithmetic.may_trap = value_.may_trap;
+            append_location_move(code_, value_, Op::X87SlotStore, r(st0), slot(target, 80));
+            return;
+        }
+        if (op == Op::Fiszero) {
+            auto& zero = step(Op::SimdFldz);
+            zero.uses = {st0};
+            zero.defs = {st0, st1};
+        } else {
+            const auto right = value_.uses[1];
+            push(right, true);
+            pop(true);
+            pop(false);
+            push(right, false);
+            push(input, true);
+        }
+        const bool unequal = op == Op::FcmpNe;
+        const bool quiet = op == Op::FcmpEq || unequal || op == Op::Fiszero;
+        auto& compare = form(quiet ? Op::SimdFucomip : Op::SimdFcomip, {r(st1), r(st0)});
+        compare.defs = {flags(), st0};
+        compare.clobbers = {st1};
+        compare.may_trap = true;
+        pop(false);
+        const auto condition = unequal ? Op::SimdSetne :
+            op == Op::FcmpLt ? Op::SimdSetb : op == Op::FcmpLe ? Op::SimdSetbe :
+            op == Op::FcmpGt ? Op::SimdSeta : op == Op::FcmpGe ? Op::SimdSetae : Op::SimdSete;
+        const auto result = gpr("rax", 8);
+        form(condition, {}, r(result)).uses.push_back(flags());
+        if (op != Op::FcmpGt && op != Op::FcmpGe) {
+            const auto parity = gpr("rdx", 8);
+            form(unequal ? Op::SimdSetp : Op::SimdSetnp, {}, r(parity)).uses.push_back(flags());
+            form(unequal ? Op::SimdOrb : Op::SimdAndb, {r(parity)}, r(result), true).clobbers = {flags()};
+        }
+        store_integer(target, result);
     }
 
     void append_address(machine::Instruction& access, Reg base, std::optional<Reg> index,
@@ -16737,6 +17083,7 @@ public:
             index_storage(function);
             copy_locations_.emplace(function);
             hoisted_edge_copies_.clear();
+            plan_fused_integer_address_adds(function);
             plan_speculative_vector_advances(function);
             for (auto& source : function.blocks) {
                 if (source.instructions.empty() || source.successors.empty()) continue;
@@ -16767,6 +17114,7 @@ public:
                     source.edge_programs.push_back({target, std::move(code)});
                 }
             }
+            prepare_predicates(function);
         }
     }
 
@@ -17164,6 +17512,85 @@ private:
         machine::Register index;
         std::uint32_t step{};
     };
+
+    machine::Instruction vector_advance_step(const machine::Function& function, const machine::Instruction& branch,
+                                             const SpeculativeVectorAdvance& advance, bool restore) {
+        const auto mode = advance.index.mode;
+        const auto unit = register_unit(function, advance.index).value();
+        const auto index = machine::Register::physical_register({static_cast<std::uint32_t>(unit)}, mode);
+        const auto flags = machine::Register::physical_register(flags_storage, machine::i64);
+        machine::Instruction result;
+        result.location = branch.location;
+        result.inline_site = branch.inline_site;
+        result.debug_state = branch.debug_state;
+        result.opcode = restore ? (mode.bits == 32 ? Opcode::SimdSubl : Opcode::SimdSubq)
+                                : (mode.bits == 32 ? Opcode::SimdAddl : Opcode::SimdAddq);
+        result.defs = {index};
+        result.uses = {index};
+        result.operands = {machine::ImmediateOperand{advance.step, 0, mode, false}, register_operand(index)};
+        result.ties = {{0, 0}};
+        result.clobbers = {flags};
+        if (!restore) result.defs.push_back(advance.additive->defs.front());
+        return result;
+    }
+
+    void prepare_predicates(machine::Function& function) {
+        std::vector<std::optional<machine::StackSlotId>> homes(function.virtual_registers.size());
+        for (const auto& slot : function.stack_slots)
+            if (slot.spill_for && !homes[slot.spill_for->value]) homes[slot.spill_for->value] = slot.id;
+        for (auto& owner : function.blocks) {
+            if (owner.instructions.empty()) continue;
+            const auto& branch = owner.instructions.back();
+            const auto predicate = branch.condition_predicate;
+            if (branch.kind != machine::InstructionKind::ConditionalBranch ||
+                predicate.empty() || !flags_condition(predicate).empty()) continue;
+            auto result = branch;
+            std::vector<machine::Instruction> prefix;
+            const auto before_branch = std::ranges::find_if(owner.edge_programs, [](const auto& edge) { return !edge.target; });
+            if (before_branch != owner.edge_programs.end()) {
+                prefix = std::move(before_branch->instructions);
+                owner.edge_programs.erase(before_branch);
+            }
+
+            const auto spec = speculative_vector_advances_.find(&branch);
+            const bool advances = spec != speculative_vector_advances_.end();
+            std::optional<machine::Instruction> advance;
+            if (advances) {
+                const auto truth = std::get<machine::BlockOperand>(branch.operands[1]).target;
+                const auto falsity = std::get<machine::BlockOperand>(branch.operands[2]).target;
+                const auto& plan = spec->second;
+                advance = vector_advance_step(function, branch, plan, false);
+                auto restore = vector_advance_step(function, branch, plan, true);
+                const auto output = advance->defs.back();
+                function.virtual_register_assignments[output.id] =
+                    machine::PhysicalRegisterId{advance->defs.front().id};
+
+                // The selected add already writes the loop PHI's location.
+                // Restore the prior index before the exit edge's other copies.
+                std::erase_if(owner.edge_programs, [&](const auto& program) { return program.target == truth; });
+                const auto exit = std::ranges::find_if(owner.edge_programs, [&](const auto& edge) { return edge.target == falsity; });
+                if (exit == owner.edge_programs.end()) owner.edge_programs.push_back({falsity, {std::move(restore)}});
+                else exit->instructions.insert(exit->instructions.begin(), std::move(restore));
+            }
+
+            auto selected = SimdSelection(function, subtarget_, options_, homes, branch, prefix).predicate(
+                std::move(advance));
+            if (advances) selected = selected == Opcode::FlagsEq ? Opcode::FlagsBackedgeEq : Opcode::FlagsBackedgeUlt;
+            const auto flags = machine::Register::physical_register(flags_storage, machine::i64);
+            result.condition_predicate = selected;
+            result.uses = {flags};
+            result.operands.resize(3);
+            result.operands.front() = register_operand(flags);
+            result.clobbers.clear();
+            result.may_load = false;
+            result.may_trap = false;
+            if (advances) owner.instructions.pop_back();
+            owner.instructions.pop_back();
+            owner.instructions.insert(owner.instructions.end(),
+                std::make_move_iterator(prefix.begin()), std::make_move_iterator(prefix.end()));
+            owner.instructions.push_back(std::move(result));
+        }
+    }
 
     unsigned byte_swap_literal_bytes_{};
 
@@ -18947,19 +19374,6 @@ private:
                                     shape.element_bits));
     }
 
-    std::optional<unsigned> vector_compare_predicate(
-        machine::TargetOpcodeId opcode) const {
-        return packed_vector_compare_predicate(opcode);
-    }
-
-    bool unsigned_vector_comparison(
-        machine::TargetOpcodeId opcode) const {
-        return opcode == Opcode::VcmpUlt ||
-               opcode == Opcode::VcmpUle ||
-               opcode == Opcode::VcmpUgt ||
-               opcode == Opcode::VcmpUge;
-    }
-
     void plan_fused_integer_address_adds(
         const machine::Function& function) {
         fused_integer_adds_.clear();
@@ -19105,7 +19519,6 @@ private:
     void plan_speculative_vector_advances(
         const machine::Function& function) {
         speculative_vector_advances_.clear();
-        speculative_vector_advance_adds_.clear();
         if (!options_.peephole2 || !options_.vector_combine ||
             !options_.expensive_optimizations ||
             options_.optimize_for != OptimizationGoal::Speed) {
@@ -19245,27 +19658,7 @@ private:
                 SpeculativeVectorAdvance{
                     &additive, index,
                     static_cast<std::uint32_t>(immediate->value)});
-            speculative_vector_advance_adds_.insert(&additive);
         }
-    }
-
-    void emit_speculative_vector_advance(
-        const machine::Function& function,
-        const SpeculativeVectorAdvance& advance,
-        bool restore) {
-        const auto* assigned =
-            assigned_integer_register(function, advance.index);
-        if (!assigned) {
-            diagnostics_.error(
-                advance.additive->location,
-                "speculative x86 vector advance lost its register assignment");
-            return;
-        }
-        const auto bits = advance.index.mode.bits;
-        instruction(
-            std::string(restore ? "sub" : "add") + suffix(bits),
-            "$" + std::to_string(advance.step) + ", " +
-                register_name(assigned->storage_name, bits));
     }
 
     void emit_fused_integer_address_add(
@@ -19305,279 +19698,6 @@ private:
                     register_name(target->storage_name, bits));
         }
         store(function, final.defs.front(), target->storage_name);
-    }
-
-    void emit_vector_integer_fallback(
-        const machine::Function& function,
-        const machine::Instruction& value, const VectorShape& shape) {
-        if (value.uses.size() != 2 || value.defs.size() != 1) {
-            diagnostics_.error(
-                value.location,
-                "unselected integer vector operation '" +
-                    std::string(opcode_name(value.opcode)) +
-                    "' has invalid fallback operands");
-            return;
-        }
-        const auto left = value.uses[0];
-        const auto right = value.uses[1];
-        const auto target = value.defs.front();
-        const bool divide = value.opcode == Opcode::Vsdiv ||
-                            value.opcode == Opcode::Vudiv ||
-                            value.opcode == Opcode::Vsrem ||
-                            value.opcode == Opcode::Vurem;
-        const bool signed_divide = value.opcode == Opcode::Vsdiv ||
-                                   value.opcode == Opcode::Vsrem;
-        for (unsigned lane = 0; lane < shape.lanes; ++lane) {
-            const bool signed_left = divide ? signed_divide
-                                            : shape.signed_integer;
-            load_lane(function, left, lane, shape, "rax", signed_left);
-            if (value.opcode == Opcode::Vshl ||
-                value.opcode == Opcode::VshrS ||
-                value.opcode == Opcode::VshrU) {
-                load_lane(function, right, lane, shape, "rcx", false);
-                instruction(value.opcode == Opcode::Vshl ? "shlq" :
-                                value.opcode == Opcode::VshrS ? "sarq" :
-                                                               "shrq",
-                            "%cl, %rax");
-            } else if (divide) {
-                load_lane(function, right, lane, shape, "r10",
-                          signed_divide);
-                if (signed_divide) instruction("cqto");
-                else instruction("xorq", "%rdx, %rdx");
-                instruction(signed_divide ? "idivq" : "divq", "%r10");
-                if (value.opcode == Opcode::Vsrem ||
-                    value.opcode == Opcode::Vurem) {
-                    instruction("movq", "%rdx, %rax");
-                }
-            } else {
-                load_lane(function, right, lane, shape, "r10", shape.signed_integer);
-                if (value.opcode == Opcode::Vadd) {
-                    instruction("addq", "%r10, %rax");
-                } else if (value.opcode == Opcode::Vsub) {
-                    instruction("subq", "%r10, %rax");
-                } else if (value.opcode == Opcode::Vmul) {
-                    instruction("imulq", "%r10, %rax");
-                } else if (value.opcode == Opcode::Vand) {
-                    instruction("andq", "%r10, %rax");
-                } else if (value.opcode == Opcode::Vor) {
-                    instruction("orq", "%r10, %rax");
-                } else if (value.opcode == Opcode::Vxor) {
-                    instruction("xorq", "%r10, %rax");
-                } else {
-                    diagnostics_.error(value.location,
-                                       "unselected integer vector operation '" +
-                                           std::string(opcode_name(
-                                               value.opcode)) + "'");
-                    return;
-                }
-            }
-            store_lane(function, target, lane, shape, "rax");
-        }
-    }
-
-    void emit_vector_compare_sign_bias(unsigned width,
-                                       unsigned element_bits) {
-        const bool vex = width == 256 || subtarget_.has_feature(Feature::Avx2);
-        const auto scratch = width == 512 ? "zmm2" :
-                             width == 256 ? "ymm2" : "xmm2";
-        if (!vex) {
-            const auto constant = element_bits == 8 ? "$0x80808080" :
-                                  element_bits == 16 ? "$0x80008000" :
-                                                       "$0x80000000";
-            instruction("movl", std::string(constant) + ", %eax");
-            instruction("movd", "%eax, %xmm2");
-            instruction("pshufd", "$0, %xmm2, %xmm2");
-            return;
-        }
-        if (element_bits == 8) {
-            instruction("movl", "$128, %eax");
-            instruction("vmovd", "%eax, %xmm2");
-            instruction("vpbroadcastb", "%xmm2, %" + std::string(scratch));
-            return;
-        }
-        if (element_bits == 64) {
-            instruction("vpcmpeqd", "%" + std::string(scratch) + ", %" +
-                                         std::string(scratch) + ", %" +
-                                         std::string(scratch));
-            instruction("vpsllq", "$63, %" + std::string(scratch) + ", %" +
-                                      std::string(scratch));
-        } else {
-            instruction("vpcmpeqd", "%" + std::string(scratch) + ", %" +
-                                         std::string(scratch) + ", %" +
-                                         std::string(scratch));
-            const auto shift = element_bits == 16 ? 15U : 31U;
-            instruction("vpsll" + packed_lane_suffix(element_bits),
-                        "$" + std::to_string(shift) + ", %" +
-                            std::string(scratch) + ", %" +
-                            std::string(scratch));
-        }
-    }
-
-    void materialize_avx512_mask(unsigned element_bits) {
-        const bool quad = element_bits == 64;
-        instruction(quad ? "movq" : "movl",
-                    quad ? "$-1, %rax" : "$-1, %eax");
-        instruction("vpbroadcast" + packed_lane_suffix(element_bits),
-                    std::string(quad ? "%rax" : "%eax") +
-                        ", %zmm0 {%k1} {z}");
-    }
-
-    void emit_vector_integer_compare(
-        const machine::Function& function,
-        const machine::Instruction& value, const VectorShape& shape,
-        unsigned width, bool test_none = false) {
-        const auto predicate = vector_compare_predicate(value.opcode);
-        if (!predicate) {
-            diagnostics_.error(value.location,
-                               "invalid packed comparison operation");
-            return;
-        }
-        const bool unsigned_compare =
-            unsigned_vector_comparison(value.opcode);
-        const bool equal = value.opcode == Opcode::VcmpEq ||
-                           value.opcode == Opcode::VcmpNe;
-        const bool invert = value.opcode == Opcode::VcmpNe ||
-                            value.opcode == Opcode::VcmpSle ||
-                            value.opcode == Opcode::VcmpUle ||
-                            value.opcode == Opcode::VcmpSge ||
-                            value.opcode == Opcode::VcmpUge;
-        const bool swap = value.opcode == Opcode::VcmpSlt ||
-                          value.opcode == Opcode::VcmpUlt ||
-                          value.opcode == Opcode::VcmpSge ||
-                          value.opcode == Opcode::VcmpUge;
-        const bool supplied_test_mask =
-            test_none && value.uses.size() >= 3;
-        const bool test_all = supplied_test_mask && invert;
-        const auto left_register = vector_register(
-            value.uses[0], 0, width);
-        const auto right_register = vector_register(
-            value.uses[1], 1, width);
-        const auto chunks = test_none
-            ? 1U : vector_chunks(value.defs.front(), width);
-        for (unsigned chunk = 0; chunk < chunks; ++chunk) {
-            load_vector(function, value.uses[0], 0, chunk, width);
-            load_vector(function, value.uses[1], 1, chunk, width);
-            if (supplied_test_mask) {
-                load_vector(function, value.uses[2], 2, chunk, width);
-            }
-            if (width == 512) {
-                const auto root = unsigned_compare ? "vpcmpu" : "vpcmp";
-                instruction(std::string(root) +
-                                packed_lane_suffix(shape.element_bits),
-                            "$" + std::to_string(*predicate) + ", %" +
-                                right_register + ", %" + left_register +
-                                ", %k1");
-                materialize_avx512_mask(shape.element_bits);
-                store_vector_from(function, value.defs.front(), "zmm0",
-                                  chunk, width);
-                continue;
-            }
-
-            const bool vex = width == 256 ||
-                             subtarget_.has_feature(Feature::Avx2);
-            const auto prefix = width == 256 ? std::string("ymm")
-                                             : std::string("xmm");
-            if (vex) {
-                auto left_operand = left_register;
-                auto right_operand = right_register;
-                if (unsigned_compare && !equal) {
-                    std::string bias = prefix + "2";
-                    if (supplied_test_mask) {
-                        bias = vector_register(
-                            value.uses[2], 2, width);
-                    } else {
-                        emit_vector_compare_sign_bias(
-                            width, shape.element_bits);
-                    }
-                    left_operand = prefix + "0";
-                    right_operand = prefix + "1";
-                    instruction("vpxor", "%" + bias + ", %" +
-                                            left_register + ", %" +
-                                            left_operand);
-                    instruction("vpxor", "%" + bias + ", %" +
-                                            right_register + ", %" +
-                                            right_operand);
-                }
-                auto destination = test_none
-                    ? prefix + "0"
-                    : vector_is_assigned(
-                          function, value.defs.front(), width)
-                        ? vector_register(value.defs.front(), 2, width)
-                        : prefix + "0";
-                const auto compare =
-                    std::string(equal ? "vpcmpeq" : "vpcmpgt") +
-                    packed_lane_suffix(shape.element_bits);
-                instruction(compare,
-                            swap && !equal
-                                ? "%" + left_operand + ", %" +
-                                      right_operand + ", %" + destination
-                                : "%" + right_operand + ", %" +
-                                      left_operand + ", %" + destination);
-                if (invert && !test_all) {
-                    instruction("vpcmpeqd", "%" + prefix + "2, %" +
-                                                 prefix + "2, %" +
-                                                 prefix + "2");
-                    instruction("vpxor", "%" + prefix + "2, %" +
-                                            destination + ", %" +
-                                            destination);
-                }
-                if (test_none) {
-                    const auto tested = test_all
-                        ? vector_register(value.uses[2], 2, width)
-                        : destination;
-                    instruction("vptest", "%" + tested + ", %" +
-                                             destination);
-                } else {
-                    store_vector_from(function, value.defs.front(),
-                                      destination, chunk, width);
-                }
-                continue;
-            }
-            // The destructive compare runs in XMM0 or XMM1 (where a home
-            // operand was loaded), so an operand in its register survives.
-            auto first = swap && !equal ? right_register : left_register;
-            auto second = swap && !equal ? left_register : right_register;
-            if (unsigned_compare && !equal) {
-                emit_vector_compare_sign_bias(width, shape.element_bits);
-                if (left_register != "xmm0") {
-                    instruction("movdqa", "%" + left_register + ", %xmm0");
-                }
-                instruction("pxor", "%xmm2, %xmm0");
-                if (right_register != "xmm1") {
-                    instruction("movdqa", "%" + right_register + ", %xmm1");
-                }
-                instruction("pxor", "%xmm2, %xmm1");
-                first = swap ? "xmm1" : "xmm0";
-                second = swap ? "xmm0" : "xmm1";
-            }
-            auto accumulator = first;
-            if (!test_none &&
-                vector_is_assigned(function, value.defs.front(), width) &&
-                vector_register(value.defs.front(), 2, width) != second) {
-                accumulator = vector_register(value.defs.front(), 2, width);
-            } else if (first != "xmm0" && first != "xmm1") {
-                accumulator = second == "xmm0" ? "xmm1" : "xmm0";
-            }
-            if (accumulator != first) {
-                instruction("movdqa", "%" + first + ", %" + accumulator);
-            }
-            const auto compare = std::string(equal ? "pcmpeq" : "pcmpgt") +
-                                 packed_lane_suffix(shape.element_bits);
-            instruction(compare, "%" + second + ", %" + accumulator);
-            if (invert && !test_all) {
-                instruction("pcmpeqd", "%xmm2, %xmm2");
-                instruction("pxor", "%xmm2, %" + accumulator);
-            }
-            if (test_none) {
-                const auto tested = test_all
-                    ? vector_register(value.uses[2], 2, width)
-                    : accumulator;
-                instruction("vptest", "%" + tested + ", %" + accumulator);
-            } else {
-                store_vector_from(function, value.defs.front(), accumulator,
-                                  chunk, width);
-            }
-        }
     }
 
     // A vector of constant lanes loads from its literal, chunk by chunk
@@ -20037,7 +20157,7 @@ private:
         if (!shape.floating) {
             const auto width = integer_operation_width(subtarget_, options_, value, shape);
             if (width == 0) {
-                emit_vector_integer_fallback(function, value, shape);
+                diagnostics_.error(value.location, "unselected integer vector fallback");
                 return;
             }
             if ((value.opcode == Opcode::Vmul ||
@@ -20412,13 +20532,10 @@ private:
         // A value fused into the instruction that reads it is never in its
         // register; a home that another value shares does not keep it.
         std::vector<bool> fused(function.virtual_registers.size());
-        for (const auto* skipped : {&fused_integer_add_outputs_,
-                                    &speculative_vector_advance_adds_}) {
-            for (const auto* instruction : *skipped) {
-                for (const auto& def : instruction->defs) {
-                    if (def.kind == machine::RegisterKind::Virtual && def.id < fused.size())
-                        fused[def.id] = true;
-                }
+        for (const auto* instruction : fused_integer_add_outputs_) {
+            for (const auto& def : instruction->defs) {
+                if (def.kind == machine::RegisterKind::Virtual && def.id < fused.size())
+                    fused[def.id] = true;
             }
         }
         std::vector<std::optional<native::DebugLocation>> homes(function.virtual_registers.size());
@@ -21668,46 +21785,6 @@ private:
                 "or comparison form");
             return;
         }
-        if (left.mode.bits == 80) {
-            load_x87(function, left);
-            load_x87(function, right);
-            // Reload in comparison order: st(0)=left, st(1)=right. The
-            // relational operators are signaling comparisons.
-            instruction("fstp", "%st(0)");
-            instruction("fstp", "%st(0)");
-            load_x87(function, right);
-            load_x87(function, left);
-            instruction(value.opcode == Opcode::FcmpEq ||
-                                value.opcode == Opcode::FcmpNe
-                            ? "fucomip" : "fcomip",
-                        "%st(1), %st");
-            instruction("fstp", "%st(0)");
-            std::string condition;
-            if (value.opcode == Opcode::FcmpEq) condition = "e";
-            else if (value.opcode == Opcode::FcmpNe) condition = "ne";
-            else if (value.opcode == Opcode::FcmpLt) condition = "b";
-            else if (value.opcode == Opcode::FcmpLe) condition = "be";
-            else if (value.opcode == Opcode::FcmpGt) condition = "a";
-            else if (value.opcode == Opcode::FcmpGe) condition = "ae";
-            else {
-                diagnostics_.error(
-                    value.location,
-                    "unselected x87 floating operation '" +
-                        std::string(opcode_name(value.opcode)) + "'");
-                return;
-            }
-            instruction("set" + condition, "%al");
-            if (value.opcode == Opcode::FcmpNe) {
-                instruction("setp", "%dl");
-                instruction("orb", "%dl, %al");
-            } else if (value.opcode != Opcode::FcmpGt &&
-                       value.opcode != Opcode::FcmpGe) {
-                instruction("setnp", "%dl");
-                instruction("andb", "%dl, %al");
-            }
-            store(function, target, "rax");
-            return;
-        }
         const auto suffix = float_suffix(left);
         if (value.opcode == Opcode::Fadd || value.opcode == Opcode::Fsub ||
             value.opcode == Opcode::Fmul || value.opcode == Opcode::Fdiv) {
@@ -21840,17 +21917,6 @@ private:
             }
             return;
         }
-        if (source.mode.bits == 80) {
-            load_x87(function, source);
-            instruction("fldz");
-            instruction("fucomip", "%st(1), %st");
-            instruction("fstp", "%st(0)");
-            instruction("sete", "%al");
-            instruction("setnp", "%dl");
-            instruction("andb", "%dl, %al");
-            store(function, target, "rax");
-            return;
-        }
         const auto suffix = float_suffix(source);
         const auto* assigned_source =
             assigned_simd_register(function, source);
@@ -21913,27 +21979,8 @@ private:
             return;
         }
         if (x.mode.bits == 80) {
-            if (opcode == Opcode::Fmin || opcode == Opcode::Fmax) {
-                // st(0) = isnan(x) ? y : x, then the ordered comparison with
-                // y keeps that left operand unless y is strictly beyond it.
-                load_x87(function, value.uses[1]);
-                load_x87(function, x);
-                instruction("fucomi", "%st(0), %st");
-                instruction("fcmovu", "%st(1), %st");
-                if (opcode == Opcode::Fmin) {
-                    instruction("fucomi", "%st(1), %st");
-                    instruction("fcmovnbe", "%st(1), %st");
-                } else {
-                    instruction("fxch", "%st(1)");
-                    instruction("fucomi", "%st(1), %st");
-                    instruction("fcmovbe", "%st(1), %st");
-                }
-                instruction("fstp", "%st(1)");
-                store_x87(function, target);
-                return;
-            }
             load_x87(function, x);
-            instruction(opcode == Opcode::Fsqrt ? "fsqrt" : "fabs");
+            instruction("fabs");
             if (opcode == Opcode::Fcopysign) {
                 const auto positive = private_label(function, "copysign");
                 instruction("testb", "$128, " +
@@ -23981,27 +24028,6 @@ private:
         store(function, target, "rax");
     }
 
-    void emit_unary128(const machine::Function& function,
-                       const machine::Instruction& value) {
-        const auto source = value.uses.front();
-        const auto target = value.defs.front();
-        load(function, source, "rax", "rdx");
-        if (value.opcode == Opcode::Neg) {
-            instruction("negq", "%rax");
-            instruction("adcq", "$0, %rdx");
-            instruction("negq", "%rdx");
-        } else if (value.opcode == Opcode::Not) {
-            instruction("notq", "%rax");
-            instruction("notq", "%rdx");
-        } else if (value.opcode == Opcode::Iszero) {
-            instruction("orq", "%rdx, %rax");
-            instruction("sete", "%al");
-            store(function, target, "rax");
-            return;
-        }
-        store(function, target, "rax", "rdx");
-    }
-
     // A bit intrinsic in the form bit_operation_instructions chose: LZCNT,
     // TZCNT, or POPCNT; BSR or BSF into a scratch, kept by CMOVNE over the
     // result for zero, a BSR index flipped into a count by XOR; BSWAP, or
@@ -24071,10 +24097,6 @@ private:
 
     void emit_unary(const machine::Function& function,
                     const machine::Instruction& value) {
-        if (value.uses.front().mode.bits == 128) {
-            emit_unary128(function, value);
-            return;
-        }
         const auto source = value.uses.front();
         const auto target = value.defs.front();
         const auto* assigned = assigned_integer_register(function, target);
@@ -24231,16 +24253,6 @@ private:
                          machine::Register target) {
         load(function, left, "rax", "rdx");
         load(function, right, "r10", "r11");
-        if (value.opcode == Opcode::CmpEq ||
-            value.opcode == Opcode::CmpNe) {
-            instruction("xorq", "%r10, %rax");
-            instruction("xorq", "%r11, %rdx");
-            instruction("orq", "%rdx, %rax");
-            instruction(value.opcode == Opcode::CmpEq ? "sete" : "setne",
-                        "%al");
-            store(function, target, "rax");
-            return;
-        }
         const bool signed_compare = value.opcode == Opcode::CmpSlt ||
                                     value.opcode == Opcode::CmpSle ||
                                     value.opcode == Opcode::CmpSgt ||
@@ -24423,39 +24435,7 @@ private:
             emit_divide128(function, value, left, right, target);
             return;
         }
-        load(function, left, "rax", "rdx");
-        load(function, right, "r10", "r11");
-        if (value.opcode == Opcode::Add) {
-            instruction("addq", "%r10, %rax");
-            instruction("adcq", "%r11, %rdx");
-        } else if (value.opcode == Opcode::Sub) {
-            instruction("subq", "%r10, %rax");
-            instruction("sbbq", "%r11, %rdx");
-        } else if (value.opcode == Opcode::And ||
-                   value.opcode == Opcode::Or ||
-                   value.opcode == Opcode::Xor) {
-            const auto opcode =
-                value.opcode == Opcode::And ? "andq" :
-                value.opcode == Opcode::Or ? "orq" : "xorq";
-            instruction(opcode, "%r10, %rax");
-            instruction(opcode, "%r11, %rdx");
-        } else if (value.opcode == Opcode::Mul) {
-            // Low 128 bits of (a1:a0)*(b1:b0).
-            instruction("movq", "%rax, %r9");
-            instruction("movq", "%rdx, %r8");
-            instruction("mulq", "%r10");
-            instruction("imulq", "%r11, %r9");
-            instruction("imulq", "%r10, %r8");
-            instruction("addq", "%r9, %rdx");
-            instruction("addq", "%r8, %rdx");
-        } else {
-            diagnostics_.error(
-                value.location,
-                "unselected 128-bit x86 machine operation '" +
-                    std::string(opcode_name(value.opcode)) + "'");
-            return;
-        }
-        store(function, target, "rax", "rdx");
+        diagnostics_.error(value.location, "unselected 128-bit x86 binary operation");
     }
 
     void emit_binary_immediate(const machine::Function& function,
@@ -27486,231 +27466,14 @@ private:
                 std::get<machine::BlockOperand>(value.operands[1]).target;
             const auto falsity =
                 std::get<machine::BlockOperand>(value.operands[2]).target;
-            const auto advance_found =
-                speculative_vector_advances_.find(&value);
-            const auto* speculative_advance =
-                advance_found == speculative_vector_advances_.end()
-                    ? nullptr : &advance_found->second;
+            const bool speculative_advance = value.condition_predicate == Opcode::FlagsBackedgeEq ||
+                                             value.condition_predicate == Opcode::FlagsBackedgeUlt;
             emit_edge_copies(function, owner.id, std::nullopt);
             std::string truth_code = "ne";
             std::string falsity_code = "e";
             if (!flags_condition(value.condition_predicate).empty()) {
                 truth_code = condition_code(value.condition_predicate);
                 falsity_code = inverse_condition_code(truth_code);
-            } else if (value.condition_predicate == Opcode::VcmpNone) {
-                if ((value.uses.size() != 2 && value.uses.size() != 3) ||
-                    value.operands.size() < 6 ||
-                    value.uses[0].mode != value.uses[1].mode ||
-                    (value.uses.size() == 3 &&
-                     value.uses[0].mode != value.uses[2].mode) ||
-                    (value.uses.front().mode.bits != 128 &&
-                     value.uses.front().mode.bits != 256) ||
-                    !subtarget_.has_feature(Feature::Avx)) {
-                    diagnostics_.error(
-                        value.location,
-                        "malformed fused x86 vector-comparison branch");
-                    return;
-                }
-                const auto* encoded =
-                    std::get_if<machine::ImmediateOperand>(
-                        &value.operands[value.operands.size() - 2]);
-                const auto comparison_opcode = encoded
-                    ? machine::TargetOpcodeId{
-                          static_cast<std::uint32_t>(encoded->value)}
-                    : machine::TargetOpcodeId{};
-                if (!encoded ||
-                    !has_property(comparison_opcode,
-                                  OpcodeProperty::Comparison) ||
-                    !has_property(comparison_opcode,
-                                  OpcodeProperty::Vector) ||
-                    has_property(comparison_opcode,
-                                 OpcodeProperty::Floating) ||
-                    !vector_compare_predicate(comparison_opcode)) {
-                    diagnostics_.error(
-                        value.location,
-                        "malformed fused x86 vector-comparison predicate");
-                    return;
-                }
-                machine::Instruction comparison;
-                comparison.kind = machine::InstructionKind::Target;
-                comparison.opcode = comparison_opcode;
-                comparison.location = value.location;
-                comparison.operands = {
-                    value.operands[0], value.operands[3],
-                    value.operands.back()};
-                comparison.uses = value.uses;
-                const bool tests_all = value.uses.size() == 3 &&
-                    (comparison_opcode == Opcode::VcmpSle ||
-                     comparison_opcode == Opcode::VcmpSge ||
-                     comparison_opcode == Opcode::VcmpUle ||
-                     comparison_opcode == Opcode::VcmpUge);
-                truth_code = tests_all ? "b" : "e";
-                falsity_code = tests_all ? "ae" : "ne";
-                if (speculative_advance) {
-                    emit_speculative_vector_advance(
-                        function, *speculative_advance, false);
-                }
-                emit_vector_integer_compare(
-                    function, comparison, vector_shape(comparison),
-                    value.uses.front().mode.bits, true);
-            } else if (value.condition_predicate == Opcode::VtestNone) {
-                if (value.uses.size() != 1 || value.operands.size() < 4 ||
-                    (value.uses.front().mode.bits != 128 &&
-                     value.uses.front().mode.bits != 256) ||
-                    !subtarget_.has_feature(Feature::Avx)) {
-                    diagnostics_.error(
-                        value.location,
-                        "malformed fused x86 vector-test branch");
-                    return;
-                }
-                truth_code = "e";
-                falsity_code = "ne";
-                const auto source = value.uses.front();
-                const auto width = source.mode.bits;
-                load_vector(function, source, 0, 0, width);
-                const auto source_register =
-                    vector_register(source, 0, width);
-                if (speculative_advance) {
-                    emit_speculative_vector_advance(
-                        function, *speculative_advance, false);
-                }
-                instruction("vptest", "%" + source_register + ", %" +
-                                         source_register);
-            } else if (has_property(value.condition_predicate,
-                             OpcodeProperty::Test)) {
-                if (value.uses.size() != 1 || value.operands.size() < 4) {
-                    diagnostics_.error(
-                        value.location,
-                        "malformed fused x86 masked-test branch");
-                    return;
-                }
-                truth_code = value.condition_predicate == Opcode::TestEqImm
-                    ? "e" : "ne";
-                falsity_code = truth_code == "e" ? "ne" : "e";
-                const auto source = value.uses.front();
-                const auto* assigned =
-                    assigned_integer_register(function, source);
-                const auto source_register = assigned
-                    ? std::string(assigned->storage_name)
-                    : std::string("rax");
-                if (!assigned) load(function, source, source_register);
-                const auto& mask = std::get<machine::ImmediateOperand>(
-                    value.operands.back());
-                const auto test_bits =
-                    masked_test_bits(source.mode.bits, mask);
-                instruction(
-                    "test" + std::string(1, suffix(test_bits)),
-                    "$" + std::to_string(
-                        static_cast<std::int64_t>(mask.value)) + ", " +
-                        register_name(source_register, test_bits));
-            } else if (has_property(value.condition_predicate,
-                                    OpcodeProperty::Floating)) {
-                // L > R is A and L >= R is AE after COMIS R, L; a less-than
-                // test compares the other way round.
-                const auto predicate = value.condition_predicate;
-                const bool swap = predicate == Opcode::FcmpLt ||
-                                  predicate == Opcode::FcmpLe;
-                const bool strict = predicate == Opcode::FcmpGt ||
-                                    predicate == Opcode::FcmpLt;
-                if (value.uses.size() != 2 ||
-                    (!swap && predicate != Opcode::FcmpGt &&
-                     predicate != Opcode::FcmpGe)) {
-                    diagnostics_.error(value.location,
-                                       "malformed fused x86 floating branch");
-                    return;
-                }
-                const auto left = value.uses[swap ? 1 : 0];
-                const auto right = value.uses[swap ? 0 : 1];
-                const auto operand_register = [&](machine::Register source,
-                                                  std::string_view scratch) {
-                    if (const auto* assigned =
-                            assigned_simd_register(function, source)) {
-                        return std::string(assigned->name);
-                    }
-                    load_float(function, source, scratch);
-                    return std::string(scratch);
-                };
-                const auto left_register = operand_register(left, "xmm0");
-                const auto right_register = right == left
-                    ? left_register : operand_register(right, "xmm1");
-                instruction(std::string(subtarget_.has_feature(Feature::Avx)
-                                            ? "v" : "") +
-                                "comi" + float_suffix(left),
-                            "%" + right_register + ", %" + left_register);
-                truth_code = strict ? "a" : "ae";
-                falsity_code = strict ? "be" : "b";
-            } else if (has_property(value.condition_predicate,
-                                    OpcodeProperty::Comparison)) {
-                const auto base =
-                    x86_64::base_opcode(value.condition_predicate);
-                truth_code = condition_code(base);
-                falsity_code = inverse_condition_code(truth_code);
-                if (truth_code.empty() || falsity_code.empty() ||
-                    value.uses.empty()) {
-                    diagnostics_.error(
-                        value.location,
-                        "malformed fused x86 comparison branch");
-                    return;
-                }
-                const auto left = value.uses.front();
-                const auto bits = left.mode.bits;
-                const bool memory_compare = has_property(
-                    value.condition_predicate, OpcodeProperty::Memory);
-                const auto memory_operand = memory_compare
-                    ? std::get<0>(folded_memory_operand(function, value)) : std::string{};
-                const auto* assigned_left =
-                    assigned_integer_register(function, left);
-                const auto left_register = assigned_left
-                    ? std::string(assigned_left->storage_name)
-                    : std::string(memory_compare ? "rdx" : "rax");
-                if (!assigned_left) load(function, left, left_register);
-                std::string right_operand;
-                bool signed_zero_test = false;
-                if (has_property(value.condition_predicate,
-                                 OpcodeProperty::Immediate)) {
-                    const auto& immediate =
-                        std::get<machine::ImmediateOperand>(
-                            value.operands.back());
-                    signed_zero_test = immediate.value == 0 &&
-                        immediate.high == 0 &&
-                        (base == Opcode::CmpSlt ||
-                         base == Opcode::CmpSge);
-                    right_operand = "$" +
-                        (bits == 64
-                             ? std::to_string(static_cast<std::int64_t>(
-                                   immediate.value))
-                             : std::to_string(immediate.value));
-                } else if (memory_compare) {
-                    right_operand = memory_operand;
-                } else {
-                    if (value.uses.size() != 2) {
-                        diagnostics_.error(
-                            value.location,
-                            "fused x86 comparison branch has no right "
-                            "operand");
-                        return;
-                    }
-                    const auto right = value.uses.back();
-                    const auto* assigned_right =
-                        assigned_integer_register(function, right);
-                    const auto right_register = assigned_right
-                        ? std::string(assigned_right->storage_name)
-                        : std::string("rcx");
-                    if (!assigned_right) {
-                        load(function, right, right_register);
-                    }
-                    right_operand = register_name(right_register, bits);
-                }
-                if (signed_zero_test) {
-                    const auto operand =
-                        register_name(left_register, bits);
-                    instruction("test" + std::string(1, suffix(bits)),
-                                operand + ", " + operand);
-                } else {
-                    instruction("cmp" + std::string(1, suffix(bits)),
-                                right_operand + ", " +
-                                    register_name(left_register, bits));
-                }
             } else {
                 const auto condition = value.uses.front();
                 const auto* assigned_condition =
@@ -27731,8 +27494,6 @@ private:
             if (speculative_advance) {
                 instruction("j" + truth_code,
                             block_label(function, truth));
-                emit_speculative_vector_advance(
-                    function, *speculative_advance, true);
                 emit_edge_copies(function, owner.id, falsity);
                 if (!next_block || falsity != *next_block) {
                     instruction("jmp", block_label(function, falsity));
@@ -28048,7 +27809,7 @@ private:
     // Selected SIMD operands are in assembly order. Indexed addresses
     // remain separate frame/base, index, scale and displacement operands.
     void emit_simd_form(const machine::Function& function, const machine::Instruction& value) {
-        enum class Layout { Plain, Masked, Literal, FrameIndexed, Address, SwapMask };
+        enum class Layout { Plain, Masked, Literal, FrameIndexed, Address, CompareAddress, SwapMask, X87Binary };
         std::string_view mnemonic;
         Layout layout{};
         switch (decode_opcode(value.opcode)) {
@@ -28058,9 +27819,16 @@ private:
 #undef SIMD_FORM
         default: return;
         }
-        const auto render_register = [&](machine::Register reg) {
+        const auto render_register = [&](machine::Register reg) -> std::string {
             const auto* view = selected_view(function, reg);
-            if (!view) return "%k" + std::to_string(reg.id - find_register_view("k0")->storage_id);
+            if (!view) {
+                const auto st0 = find_register_view("st0")->storage_id;
+                const auto k0 = find_register_view("k0")->storage_id;
+                if (reg.id >= st0 && reg.id < st0 + 8U) {
+                    return "%st(" + std::to_string(reg.id - st0) + ")";
+                }
+                return "%k" + std::to_string(reg.id - k0);
+            }
             if (view->register_class == RegisterClass::simd)
                 return "%" + simd_register(*view, reg.mode.bits);
             if (view->register_class == RegisterClass::integer)
@@ -28106,11 +27874,12 @@ private:
                 append(address);
                 append(render_register(reg(3)));
             }
-        } else if (layout == Layout::Address) {
+        } else if (layout == Layout::Address || layout == Layout::CompareAddress) {
             const std::size_t at = value.opcode == O::SimdMemoryExtractPs ? 2 : 1;
             const bool indexed = value.operands.size() == at + 4;
             const auto displacement = static_cast<std::int64_t>(integer(value.operands.size() - 1));
-            auto address = (indexed && displacement == 0 ? std::string{} : std::to_string(displacement)) +
+            auto address = ((indexed || layout == Layout::CompareAddress) && displacement == 0
+                                ? std::string{} : std::to_string(displacement)) +
                            "(" + render_register(reg(at));
             if (indexed) {
                 address += "," + render_register(reg(at + 1));
@@ -28125,6 +27894,9 @@ private:
                 append(std::move(address));
                 append(render_register(reg(0)));
             }
+        } else if (layout == Layout::X87Binary) {
+            append(render_register(reg(0)));
+            append("%st");
         } else {
             if (layout == Layout::SwapMask)
                 append(swap16_label_ + "(%rip)");
@@ -28760,9 +28532,7 @@ private:
                 (void)emit_early_masked_select_test(
                     function, *early_test_before[index]);
             }
-            if (fused_integer_add_outputs_.contains(&instruction_value) ||
-                speculative_vector_advance_adds_.contains(
-                    &instruction_value)) {
+            if (fused_integer_add_outputs_.contains(&instruction_value)) {
                 continue;
             }
             emitting_block_ = value.id.value;
@@ -28889,7 +28659,6 @@ private:
         red_zone_base_ = 0;
         red_zone_storage_ = 0;
         plan_fused_integer_address_adds(function);
-        plan_speculative_vector_advances(function);
         loop_headers_.clear();
         if (options_.loop_alignment > 1) {
             // A block a later block branches back to starts a loop in the
@@ -29512,8 +29281,6 @@ private:
     std::unordered_map<const machine::Instruction*,
                        SpeculativeVectorAdvance>
         speculative_vector_advances_;
-    std::unordered_set<const machine::Instruction*>
-        speculative_vector_advance_adds_;
     std::unordered_set<const machine::Instruction*> early_select_tests_;
     std::unordered_set<std::uint32_t> zero_extended_dwords_;
     std::unordered_set<std::uint32_t> loop_headers_;

@@ -13534,6 +13534,15 @@ if(BUILD_TESTING)
                             --output "${CMAKE_CURRENT_BINARY_DIR}/${simd_test}")
                 set_tests_properties(${simd_test} PROPERTIES SKIP_RETURN_CODE 77
                     LABELS "check.compile;check.runtime;arch.x86_64;backend.native;feature.vector;abi.${operand_abi};isa.${simd_isa};opt.O3")
+                set(compound_test cross_x86_64_compound_staging_${operand_abi}_${simd_isa})
+                add_test(NAME ${compound_test}
+                    COMMAND "${Python3_EXECUTABLE}"
+                            "${CMAKE_SOURCE_DIR}/test/backend/machine/simd_staging.py"
+                            --cc $<TARGET_FILE:cross_cc> --host "${CMAKE_CXX_COMPILER}"
+                            --abi ${operand_abi} --isa ${simd_isa} --operations compound
+                            --output "${CMAKE_CURRENT_BINARY_DIR}/${compound_test}")
+                set_tests_properties(${compound_test} PROPERTIES SKIP_RETURN_CODE 77
+                    LABELS "check.compile;check.runtime;arch.x86_64;backend.native;feature.floating;feature.control;abi.${operand_abi};isa.${simd_isa};opt.O3")
             endforeach()
         endforeach()
         foreach(save_level O1 O2)
