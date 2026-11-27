@@ -5963,6 +5963,8 @@ if(BUILD_TESTING)
     add_test(NAME cross_mips_late_data_words
         COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
             -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/late_data.x
+            -DPIC_SOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/abicalls_runtime.x
+            -DPOOL_SOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/optimization/codegen.x
             -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-late-data
             -P "${CMAKE_SOURCE_DIR}/test/target/mips/late_data.cmake")
     set_tests_properties(cross_mips_late_data_words PROPERTIES

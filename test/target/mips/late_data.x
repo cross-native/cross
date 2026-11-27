@@ -18,10 +18,27 @@ global u32 ordered(in f64 x, in f64 y) {
     return 9u32;
 }
 
+global i16 samples[4];
+global i16 distant[40002];
+
+[[noinline]]
+global i16* far_cell() {
+    return &distant[40001u32];
+}
+
+[[noinline]]
+global i32 read_sample(in u32 i) {
+    return (i32)samples[i];
+}
+
 global u32 test_entry() {
     if (rotate_sum(0x80000000u32, 1u32, 1u32) != 0xc0000000u32) return 1u32;
     if (quotient_sum(-31i32, 7i32) != -7i32) return 2u32;
     if (ordered(3.5f64, 1.0f64) != 5u32 || ordered(-0.0f64, 2.0f64) != 7u32)
         return 3u32;
+    samples[2u32] = -321i16;
+    if (read_sample(2u32) != -321i32) return 4u32;
+    *far_cell() = 123i16;
+    if (distant[40001u32] != 123i16) return 5u32;
     return 0u32;
 }
