@@ -7116,7 +7116,8 @@ private:
         std::vector<bool> formable;
     };
 
-    HomeAllocation build_home_allocation(machine::Function& function, const native::RegisterFile& file) {
+    HomeAllocation build_home_allocation(machine::Function& function, const native::RegisterFile& file,
+                                         bool separate_call_views) {
         HomeAllocation prepared;
         const auto count = function.virtual_registers.size();
         const auto& entity = hir_.function(function.source);
@@ -7755,6 +7756,14 @@ private:
                 const auto target = virtual_id(instruction.defs.front());
                 if (*source == *target ||
                     interference[*source].contains(*target)) {
+                    continue;
+                }
+                if (separate_call_views &&
+                    std::ranges::any_of(problem.values[*source].calls, [&](auto call) {
+                        return std::ranges::binary_search(problem.values[*target].calls, call);
+                    })) {
+                    interference[*target].insert(*source);
+                    interference[*source].insert(*target);
                     continue;
                 }
                 affinity[*target].insert(*source);
@@ -9728,7 +9737,7 @@ private:
         return changed;
     }
 
-    bool allocate_registers(machine::Function& function) {
+    bool allocate_registers(machine::Function& function, bool separate_call_views = false) {
         const auto& entity = hir_.function(function.source);
         function.virtual_register_homes.clear();
         if (!options_.register_allocation && !naked_) {
@@ -9770,7 +9779,7 @@ private:
         if (count == 0) return false;
 
         auto file = register_file(function);
-        auto prepared = build_home_allocation(function, file);
+        auto prepared = build_home_allocation(function, file, separate_call_views);
         auto& problem = prepared.problem;
         if (!naked_) for (std::uint32_t id = 0; id < count; ++id) {
             const auto cls = file.class_for(function.virtual_register_classes[id], function.virtual_registers[id].bits);
@@ -10515,6 +10524,22 @@ private:
         // call. Stable colors need no traffic; volatile colors retain their
         // existing spill home for one store/reload pair around that call.
         const auto call_live_homes = native::mark_call_splits(function, problem);
+        if (!separate_call_views && call_live_homes.count() > 1) {
+            // Coalesced views hold the same bits, but a call that clobbers
+            // their register gives each its own reload. Allocate again with
+            // views that cross a common call kept apart.
+            for (const auto& call : problem.calls) {
+                std::vector<std::uint32_t> colors;
+                for (const auto value : function.blocks[call.block].instructions[call.instruction].live_across_call) {
+                    if (const auto reg = machine::storage_register(function, value.id)) colors.push_back(reg->value);
+                }
+                std::ranges::sort(colors);
+                if (std::ranges::adjacent_find(colors) != colors.end()) {
+                    function.virtual_register_assignments = initial_assignments;
+                    return allocate_registers(function, true);
+                }
+            }
+        }
         // Each value's home slots.
         std::vector<std::vector<std::size_t>> homes(count);
         for (std::size_t slot = 0; slot < function.stack_slots.size(); ++slot) {

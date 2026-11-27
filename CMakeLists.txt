@@ -10032,6 +10032,26 @@ if(BUILD_TESTING)
                 SKIP_REGULAR_EXPRESSION "skipping MIPS")
         endforeach()
     endforeach()
+    foreach(views_cpu r3000 mips32 mips32r2)
+        foreach(views_level O1 O2)
+            set(name cross_mips_call_views_${views_cpu}_${views_level})
+            set(views_qemu)
+            if(NOT views_cpu STREQUAL r3000)
+                set(views_qemu -DQEMU_CPU=MIPS64R2-generic)
+            endif()
+            add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/call_views.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${name}
+                -DEXPECTED=P "-DCC_FLAGS=-${views_level};-fno-eval-calls"
+                -DMIPS_CPUS=${views_cpu} ${views_qemu}
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+            set_tests_properties(${name} PROPERTIES
+                LABELS "check.runtime;arch.mips;backend.native;feature.register_allocation;isa.${views_cpu};profile.o32;endian.big;endian.little;opt.${views_level}"
+                SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        endforeach()
+    endforeach()
     add_test(NAME cross_mips_scratch_spill_results_codegen
         COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
             -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/scratch_spill_results.x
