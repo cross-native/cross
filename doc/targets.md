@@ -405,6 +405,10 @@ the format checkers read; `char`, `short`, `int`, `long long`, `intmax_t`,
 | `size_t`, `ptrdiff_t` | `u32`, `i32` | `u64`, `i64` |
 | `long double` | `f64` | `f128` |
 
+On MIPS with 32-bit general registers, `i64` and `u64` arithmetic uses
+32-bit words. The `o32` ABI also passes and returns these values in
+32-bit pieces.
+
 A 128-bit integer has 16-byte alignment under `n64` and `x64`, as GCC's
 `__int128` under n64, and 8-byte alignment under the other ABIs. It travels
 as two 64-bit pieces under `x64` and `n64` and as

@@ -16452,7 +16452,8 @@ std::optional<UInt128> unsigned_bound_in_block(
 // `t[zext(i)]` and the element after it. Lineage: LLVM InstCombine on
 // `zext(add nuw)`, which proves the no-wrap flag from ranges.
 bool widen_bounded_index_additions(ManagedFunction& function,
-                                   const hir::Module& hir_module) {
+                                   const hir::Module& hir_module,
+                                   unsigned selected_bits) {
     std::optional<DominatorTree> dominance;
     bool changed = false;
     for (auto& block : function.blocks) {
@@ -16468,7 +16469,9 @@ bool widen_bounded_index_additions(ManagedFunction& function,
             const auto& sum = function.values[cast.operands[0].value];
             const auto narrow = type_bits(hir_module, sum.type);
             const auto wide = type_bits(hir_module, cast.type);
-            if (sum.kind != ValueKind::Binary ||
+            // After wide expansion a boundary cast may still join words.
+            // Keep its addition in the narrow type if the target split it.
+            if (wide > selected_bits || sum.kind != ValueKind::Binary ||
                 sum.binary != BinaryOperation::Add ||
                 sum.operands.size() != 2 ||
                 !unsigned_integer_type(hir_module, sum.type) ||
@@ -30429,7 +30432,8 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
                 simplify_integer_operations(function, hir_module, subtarget.target(), size_goal,
                                         options.tree_dce);
-                if (widen_bounded_index_additions(function, hir_module) &&
+                if (widen_bounded_index_additions(function, hir_module,
+                                                  subtarget.selected_integer_bits()) &&
                     options.tree_fre) {
                     // The widened operand is often extended already.
                     eliminate_fully_redundant_expressions(

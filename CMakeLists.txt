@@ -6325,6 +6325,19 @@ if(BUILD_TESTING)
         -P "${CMAKE_SOURCE_DIR}/test/target/mips/split64_codegen.cmake")
     set_tests_properties(cross_mips_split64_codegen PROPERTIES
         LABELS "check.compile;arch.mips;backend.native;feature.integer64;feature.atomic;isa.r3000;isa.mips32r2;isa.allegrex;endian.big;endian.little;opt.O2")
+    foreach(level O1 O2)
+        add_test(NAME cross_mips_wide_bounded_add_${level} COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/wide_bounded_add.x
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-wide-bounded-add-${level}
+            "-DMIPS_CPUS=r3000;vr4300" "-DMIPS_ENDIANS=b;l"
+            -DEXPECTED=P "-DCC_FLAGS=-${level};-fno-eval-calls"
+            -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_mips_wide_bounded_add_${level} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.integer64;feature.optimization;feature.abi;profile.o32;isa.r3000;isa.vr4300;endian.big;endian.little;opt.${level}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
     foreach(split_cpu r3000 mips32r2)
         foreach(split_endian b l)
             foreach(split_level O0 O2 Os)
