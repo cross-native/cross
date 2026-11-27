@@ -49,6 +49,14 @@ function(reject label code pattern)
     endif()
 endfunction()
 
+execute_process(COMMAND "${CC}" -S -O2 -target mips-unknown-elf -march=mips32r2
+    --print-machine-after=allocate-registers "${SOURCE}" -o "${OUTPUT}-ties.s"
+    RESULT_VARIABLE status ERROR_VARIABLE selected)
+if(NOT status EQUAL 0 OR NOT selected MATCHES "mips[.]machine [^
+]*ties[(]def0=use0[)]")
+    message(FATAL_ERROR "registry in/out has no allocation tie")
+endif()
+
 compile(mips32r2 -target mips-unknown-elf -march=mips32r2)
 # A pure form fills the return's delay slot.
 body("${text}" pure_add code)
@@ -74,9 +82,9 @@ body("${text}" ordered_trap code)
 expect(ordered_trap "${code}" "\tsw\t[^\n]*\n(\t[^\n]*\n)*\tteq\t[$]a1,[$]a2\n(\t[^\n]*\n)*\tlw\t")
 # MOVN and INS start their destination as its input, which the move gives.
 body("${text}" kept_destination code)
-expect(kept_destination "${code}" "\tmove\t[$]v0,[$]a2\n\tmovn\t[$]v0,[$]a1,[$]a0\n")
+expect(kept_destination "${code}" "\tmove\t[$]v0,[$]a2\n\tjr\t[$]ra\n\tmovn\t[$]v0,[$]a1,[$]a0\n")
 body("${text}" insert_field code)
-expect(insert_field "${code}" "\tmove\t[$]v0,[$]a0\n\tins\t[$]v0,[$]a1,4,8\n")
+expect(insert_field "${code}" "\tmove\t[$]v0,[$]a0\n\tjr\t[$]ra\n\tins\t[$]v0,[$]a1,4,8\n")
 # DIVU's literal $zero.
 body("${text}" quotient code)
 expect(quotient "${code}" "\tdivu\t[$]zero,[$]a0,[$]a1\n\tmflo\t[$]v0\n")

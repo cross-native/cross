@@ -2593,6 +2593,31 @@ bool select_integer_branches(machine::Function& function) {
     return changed;
 }
 
+const ModelInstruction& registry_entry(const TargetInfo& target, const InstructionEntry& form) {
+    const auto& table = *model_registry().instruction_table(target.architecture);
+    const auto& entry = table.entries[table.builtin_entries[instruction_form_id(target, form).value]];
+    return entry.is_alias() ? table.entries[entry.alias_entry] : entry;
+}
+
+// Keep omitted encoding operands in Machine IR. A default inherited from
+// another field refers to that operand, so folding an address or assigning
+// a tied register also updates the inherited field.
+void select_registry_fields(machine::Instruction& value, const ModelInstruction& entry,
+                            const InstructionEntry& form) {
+    std::size_t supplied = 0;
+    for (const auto& operand : entry.operands) {
+        if (!operand.name.empty() && supplied < form.operands.size()) {
+            ++supplied;
+        } else if (operand.default_operand) {
+            value.operands.emplace_back(machine::ImmediateOperand{*operand.default_operand, 0, machine::i32});
+        } else {
+            const auto number = operand.name.empty() ? static_cast<std::int64_t>(operand.literal_number)
+                                                     : operand.default_value.value_or(0);
+            value.operands.emplace_back(machine::ImmediateOperand{static_cast<std::uint64_t>(number), 0, machine::i64, true});
+        }
+    }
+}
+
 class MachineLowerer {
 public:
     MachineLowerer(const mir::ManagedModule& managed,
@@ -6038,6 +6063,8 @@ private:
                 result.operands.push_back(register_operand(output));
                 result.defs.push_back(output);
                 if (field.role == InstructionOperandRole::Output) continue;
+                result.ties.push_back({static_cast<std::uint16_t>(result.defs.size() - 1),
+                                       static_cast<std::uint16_t>(result.uses.size())});
             }
             if (next >= value.operands.size()) {
                 diagnostics_.error(value.location,
@@ -6048,7 +6075,20 @@ private:
             const auto operand = value.operands[next++];
             const auto& source = source_->values[operand.value];
             if (field.allow_register || field.allow_memory) {
-                const auto input = reg(operand);
+                auto input = reg(operand);
+                if (field.allow_register && field.role == InstructionOperandRole::InOut &&
+                    options_.register_allocation && !naked_) {
+                    const auto stage = create_integer_temporary(current_, input.mode, value.location, "tied");
+                    current_.virtual_register_classes[stage.id] = field.register_class == "floating"
+                        ? machine::VirtualRegisterClass::Floating : machine::VirtualRegisterClass::Integer;
+                    machine::Instruction copy;
+                    copy.kind = machine::InstructionKind::Copy;
+                    copy.location = value.location;
+                    copy.defs = {stage};
+                    copy.uses = {input};
+                    prelude_.push_back(std::move(copy));
+                    input = stage;
+                }
                 result.operands.push_back(register_operand(input));
                 result.uses.push_back(input);
                 if (field.allow_memory) {
@@ -6075,6 +6115,7 @@ private:
             return std::find(resources.begin(), resources.end(), name) !=
                    resources.end();
         };
+        select_registry_fields(result, registry_entry(target, *form), *form);
         result.may_load = names(form->implicit_reads, "memory");
         result.may_store = names(form->implicit_writes, "memory");
         result.has_side_effects =
@@ -6903,28 +6944,13 @@ private:
     // aggregate and unaligned accesses and the entry and return boundaries.
     // An INS result never holds its field (allocation_constraints), so INS
     // works in its result.
-    // Preparing a tied integer output can overwrite an independent
-    // register input. The form encoder then uses an integer temporary.
-    bool form_needs_gpr_scratch(const machine::Instruction& value) const {
-        const auto& form = subtarget_.target().instructions.at(
-            std::get<machine::ImmediateOperand>(value.operands.front()).value);
-        return std::ranges::any_of(form.operands, [](const auto& field) {
-            return field.allow_register && field.register_class != "floating" &&
-                field.role == InstructionOperandRole::InOut;
-        }) && std::ranges::any_of(form.operands, [](const auto& field) {
-            return field.allow_memory ||
-                (field.role == InstructionOperandRole::Input &&
-                 field.allow_register && field.register_class != "floating");
-        });
-    }
-
     bool uses_scratch_colors(const machine::Instruction& value) const {
         if (value.kind == machine::InstructionKind::Return ||
             value.kind == machine::InstructionKind::Call) return true;
         if (value.kind != machine::InstructionKind::Target) return false;
         switch (decode_opcode(value.opcode)) {
         case Opcode::Machine:
-            return form_needs_gpr_scratch(value);
+            return false;
         case Opcode::AggregateIndexedLoad:
         case Opcode::AggregateLoad:
         case Opcode::AggregateStore:
@@ -7027,7 +7053,7 @@ private:
             opcode == Opcode::LifetimeEnd || opcode == Opcode::IntrinsicNoop) {
             return true;
         }
-        if (opcode == Opcode::Machine) return !form_needs_gpr_scratch(value);
+        if (opcode == Opcode::Machine) return true;
         if (!registers_colorable(true)) return false;
         if (order_test(value)) return true;
         if ((opcode >= Opcode::Add && opcode <= Opcode::CmpUge) ||
@@ -7100,6 +7126,12 @@ private:
             instruction.defs.front().mode.bits <= 32 && subtarget_.has_feature(Feature::CondMove) &&
             subtarget_.has_instruction(Instruction::Movn)) {
             result.distinct.emplace_back(instruction.defs.front(), instruction.uses.front());
+        }
+        for (const auto tie : instruction.ties) {
+            for (auto input : instruction.uses) {
+                if (input != instruction.uses[tie.use])
+                    result.distinct.emplace_back(instruction.defs[tie.definition], input);
+            }
         }
         // INS copies its base into its result before it reads the field.
         if (instruction.opcode == Opcode::Insert && instruction.uses.size() == 2 &&
@@ -7244,6 +7276,11 @@ private:
         selection.is_phi = phi_instruction;
         selection.constraints = [&](const machine::Instruction& instruction) {
             return allocation_constraints(function, instruction);
+        };
+        selection.preferred_uses = [](const machine::Instruction& value) {
+            std::vector<std::size_t> uses;
+            for (auto tie : value.ties) uses.push_back(tie.use);
+            return uses;
         };
         auto& problem = prepared.problem = native::build_allocation_problem(function, file, selection);
         const auto& liveness = problem.live;
@@ -21025,8 +21062,9 @@ private:
                     });
                     verify_registers(function);
                 }
+                const bool ties = !diagnostics_.errors() && resolve_registry_ties(function);
                 const auto conversions = split_unsigned_conversions(function);
-                return describe_constant_temporaries(function) || conversions || calls;
+                return describe_constant_temporaries(function) || conversions || calls || ties;
             });
         passes.add(
             {{LoweringPass::EliminateIdentityCopies},
@@ -22483,6 +22521,42 @@ private:
         native::color_home_slots(function, memory, used, phi_instruction, true);
     }
 
+    bool resolve_registry_ties(machine::Function& function) {
+        bool changed = false;
+        for (auto& block : function.blocks) {
+            for (std::size_t i = 0; i < block.instructions.size(); ++i) {
+                auto& value = block.instructions[i];
+                if (value.ties.empty()) continue;
+                const auto tie = value.ties.front();
+                const auto dst = value.defs[tie.definition], src = value.uses[tie.use];
+                const auto unit = [&](machine::Register r) {
+                    return r.kind == machine::RegisterKind::Physical ? machine::PhysicalRegisterId{r.id}
+                                                                     : *machine::storage_register(function, r.id);
+                };
+                if (unit(dst) == unit(src)) continue;
+                const auto work = machine::Register::physical_register(unit(dst), dst.mode);
+                const auto& form = subtarget_.target().instructions.at(
+                    std::get<machine::ImmediateOperand>(value.operands.front()).value);
+                std::size_t pos = 1;
+                for (const auto& field : form.operands) {
+                    if (field.role == InstructionOperandRole::InOut && field.allow_register) break;
+                    pos += field.allow_memory ? 2 : 1;
+                }
+                value.operands[pos + 1] = machine::RegisterOperand{work};
+                value.uses[tie.use] = work;
+                machine::Instruction copy;
+                copy.kind = machine::InstructionKind::Copy;
+                copy.location = value.location;
+                copy.inline_site = value.inline_site;
+                copy.defs = {work};
+                copy.uses = {src};
+                block.instructions.insert(block.instructions.begin() + i++, std::move(copy));
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
     void select_storage_operands(machine::Function& function) {
         using Class = machine::VirtualRegisterClass;
         const auto file = register_file(function);
@@ -22983,10 +23057,28 @@ public:
             return true;
         }
         if (value.kind != machine::InstructionKind::Target) return false;
-        if (op == O::ReadStackPointer || op == O::ReturnAddress) {
+        if (op == O::Machine) {
+            const auto& form = subtarget_.target().instructions.at(
+                std::get<machine::ImmediateOperand>(value.operands.front()).value);
+            const bool load = form.assembly_mnemonic == "ldc1";
+            if ((!load && form.assembly_mnemonic != "sdc1") || !split_fp_access(load)) return false;
+            const auto data = physical(std::get<machine::RegisterOperand>(value.operands.at(1)).value);
+            const auto base = physical(std::get<machine::RegisterOperand>(value.operands.at(2)).value);
+            const auto offset = std::get<machine::ImmediateOperand>(value.operands.at(3)).value;
+            access(data, 64, load, false, {base, static_cast<std::int64_t>(offset), {}});
+        } else if (op == O::ReadStackPointer || op == O::ReturnAddress) {
             copy(def(), reg(op == O::ReturnAddress ? 31 : 29, def().mode));
         } else if (op == O::FloatCondition || op == O::UnorderedCondition || op == O::OrderedLessCondition) {
             condition(op);
+        } else if (op >= O::Movn && op <= O::SelD) {
+            static constexpr O selected[] = {
+                O::DataMovn, O::DataMovz, O::DataMovt, O::DataMovf,
+                O::DataMovnS, O::DataMovzS, O::DataMovtS, O::DataMovfS,
+                O::DataMovnD, O::DataMovzD, O::DataMovtD, O::DataMovfD,
+                O::DataSeleqz, O::DataSelnez, O::DataSelS, O::DataSelD};
+            word(selected[static_cast<unsigned>(op) - static_cast<unsigned>(O::Movn)], {def(), use(), use(1)});
+        } else if (op == O::Andi) {
+            word(O::DataAndi, {def(), use(), value.operands.front()});
         } else if (op == O::Fconstant) {
             const auto& imm = std::get<machine::ImmediateOperand>(value.operands.front());
             if (imm.value || imm.high)
@@ -23373,10 +23465,14 @@ private:
         else w.operands.push_back(Field(address.offset).operand);
     }
 
+    bool split_fp_access(bool load) const {
+        return !feature(Feature::Mips2) || (feature(Feature::Fp32) &&
+            !subtarget_.has_instruction(load ? Instruction::Ldc1 : Instruction::Sdc1));
+    }
+
     void access(R data, unsigned bits, bool load, bool sign, Address address) {
         const auto opcode = access_opcode(bits, load, fp(data), sign);
-        const bool pair = fp(data) && bits > 32 && (!feature(Feature::Mips2) ||
-            (feature(Feature::Fp32) && !subtarget_.has_instruction(load ? Instruction::Ldc1 : Instruction::Sdc1)));
+        const bool pair = fp(data) && bits > 32 && split_fp_access(load);
         if (!pair) { memory_word(opcode, data, address); return; }
         const bool little = subtarget_.target().data_layout.byte_order == ByteOrder::Little;
         // The first load can use the second load for its delay. Only the last
@@ -24600,15 +24696,6 @@ private:
                 .value);
     }
 
-    // The instruction table's entry that encodes a registry form.
-    const ModelInstruction& encoded_entry(const InstructionEntry& form) const {
-        const auto& target = subtarget_.target();
-        const auto& table = *model_registry().instruction_table(target.architecture);
-        const auto& entry = table.entries[table.builtin_entries[
-            instruction_form_id(target, form).value]];
-        return entry.is_alias() ? table.entries[entry.alias_entry] : entry;
-    }
-
     // The ISA level of a function's `.set` directive: the CPU's, except
     // that MIPS II code with odd single-precision registers, which MIPS II
     // lacks, leaves the ISA to the assembler's CPU.
@@ -24654,151 +24741,44 @@ private:
                          });
     }
 
-    // A scratch register for a form's operand that it reads and writes, of
-    // the bank of `floating`, other than `taken`: one of the emitter's own,
-    // or in a naked function one of its clobbers.
-    std::string_view form_scratch(bool floating,
-                                  std::span<const std::string_view> taken) const {
-        const auto free = [&](std::string_view name) {
-            return std::find(taken.begin(), taken.end(), name) == taken.end() &&
-                (!naked_writable_ ||
-                 naked_writable_->contains(std::string(name)));
-        };
-        if (floating) {
-            for (const std::string_view name : {"f4", "f2", "f0"}) {
-                if (free(name)) return name;
-            }
-            if (naked_writable_) {
-                for (const auto name : fpr_names) {
-                    if (free(name)) return name;
-                }
-            }
-            return "f4";
-        }
-        for (const std::string_view name : {"t2", "t3", "t1", "t0"}) {
-            if (free(name)) return name;
-        }
-        if (naked_writable_) {
-            for (const auto name : gpr_names) {
-                if (name != "zero" && name != "at" && free(name)) return name;
-            }
-        }
-        return "at";
-    }
-
     void emit_machine_form(const machine::Function& function,
                            const machine::Instruction& value) {
         const auto& form = machine_form(value);
-        const auto& entry = encoded_entry(form);
+        const auto& entry = registry_entry(subtarget_.target(), form);
         std::vector<std::string> texts;
         std::vector<std::uint64_t> immediates(form.operands.size());
-        std::vector<bool> signed_immediates(form.operands.size());
-        // Register numbers, immediates, and memory offsets by operand of
-        // the form, and the bases of its memory operands.
-        std::vector<std::int64_t> numbers(form.operands.size());
-        std::vector<std::int64_t> bases(form.operands.size());
-        std::vector<std::string_view> inputs;
-        std::optional<machine::Register> output;
-        std::string_view output_name;
-        bool floating_output = false;
-        // The operand that the form reads and writes, and its input.
-        std::optional<std::size_t> tied;
-        std::string_view tied_input;
-        const auto number = [](std::string_view name) -> std::int64_t {
-            if (const auto gpr = gpr_id(name)) return gpr->value;
-            const auto fpr = fpr_id(name);
-            return fpr ? fpr->value - fpr_physical_base : 0;
-        };
-        // The registers of the operands, by operand: the result, the input
-        // of an operand that the form also reads, and the others' inputs.
-        struct Registers {
-            std::optional<machine::Register> result;
-            std::optional<machine::Register> input;
-        };
-        std::vector<Registers> registers(form.operands.size());
+        std::vector<std::int64_t> numbers, bases;
+        std::optional<std::string_view> output;
         std::size_t next = 1;
-        for (std::size_t index = 0; index < form.operands.size(); ++index) {
-            const auto& field = form.operands[index];
-            const auto take = [&] {
-                return std::get<machine::RegisterOperand>(value.operands[next++]).value;
-            };
-            if (field.allow_register && field.role != InstructionOperandRole::Input) {
-                registers[index].result = take();
-                if (field.role == InstructionOperandRole::InOut) registers[index].input = take();
-            } else if (field.allow_register || field.allow_memory) {
-                registers[index].input = take();
+        for (const auto& field : form.operands) {
+            const auto& operand = value.operands.at(next++);
+            std::int64_t number = 0, base = 0;
+            if (const auto* r = std::get_if<machine::RegisterOperand>(&operand)) {
+                const auto id = r->value.kind == machine::RegisterKind::Physical
+                    ? machine::PhysicalRegisterId{r->value.id} : *machine::storage_register(function, r->value.id);
+                const bool floating = field.register_class == "floating";
+                const auto name = floating ? fpr_name(id) : gpr_name(id);
+                number = floating ? id.value - fpr_physical_base : id.value;
                 if (field.allow_memory) {
-                    numbers[index] = static_cast<std::int64_t>(
-                        std::get<machine::ImmediateOperand>(value.operands[next++]).value);
+                    base = number;
+                    number = static_cast<std::int64_t>(std::get<machine::ImmediateOperand>(value.operands.at(next++)).value);
+                    texts.push_back(memory(number, name));
+                } else {
+                    texts.push_back(reg_name(name));
+                    if (field.role != InstructionOperandRole::Input) output = name;
+                    if (field.role == InstructionOperandRole::InOut) ++next;
                 }
             } else {
-                const auto& immediate =
-                    std::get<machine::ImmediateOperand>(value.operands[next++]);
-                // A signed constant is written as its value, not its bits.
-                const auto bits = immediate.mode.bits;
-                const auto shift = bits && bits < 64U ? 64U - bits : 0U;
-                const auto written = immediate.is_signed
-                    ? static_cast<std::int64_t>(immediate.value << shift) >> shift
-                    : static_cast<std::int64_t>(immediate.value);
-                immediates[index] = static_cast<std::uint64_t>(written);
-                signed_immediates[index] = immediate.is_signed;
-                numbers[index] = written;
-            }
-        }
-        std::vector<std::string_view> input_names(form.operands.size());
-        for (std::size_t index = 0; index < form.operands.size(); ++index) {
-            const auto& input = registers[index].input;
-            if (!input) continue;
-            const bool floating = form.operands[index].register_class == "floating";
-            input_names[index] = floating ? fpr_operand(function, *input)
-                                          : gpr_operand(function, *input);
-            if (registers[index].result) {
-                tied = index;
-                tied_input = input_names[index];
-            } else {
-                inputs.push_back(input_names[index]);
-            }
-        }
-        for (std::size_t index = 0; index < form.operands.size(); ++index) {
-            const auto& field = form.operands[index];
-            if (const auto& result = registers[index].result) {
-                const bool floating = field.register_class == "floating";
-                output = *result;
-                output_name = floating ? fpr_operand(function, *result)
-                                       : gpr_operand(function, *result);
-                floating_output = floating;
-                numbers[index] = number(output_name);
-                texts.push_back(reg_name(output_name));
-            } else if (field.allow_memory) {
-                bases[index] = number(input_names[index]);
-                texts.push_back(memory(numbers[index], input_names[index]));
-            } else if (field.allow_register) {
-                numbers[index] = number(input_names[index]);
-                texts.push_back(reg_name(input_names[index]));
-            } else {
-                const auto text = signed_immediates[index]
-                    ? std::to_string(static_cast<std::int64_t>(immediates[index]))
-                    : std::to_string(immediates[index]);
+                const auto& imm = std::get<machine::ImmediateOperand>(operand);
+                const unsigned shift = imm.mode.bits && imm.mode.bits < 64 ? 64 - imm.mode.bits : 0;
+                number = imm.is_signed ? static_cast<std::int64_t>(imm.value << shift) >> shift :
+                                         static_cast<std::int64_t>(imm.value);
+                immediates[texts.size()] = number;
+                const auto text = imm.is_signed ? std::to_string(number) : std::to_string(imm.value);
                 texts.push_back(field.assembly_register_number ? "$" + text : text);
             }
-        }
-        // The register that the form reads and writes starts as its input;
-        // where another operand reads the output register, a scratch works.
-        std::string_view work = output_name;
-        if (tied && tied_input != output_name) {
-            const auto& field = form.operands[*tied];
-            const bool floating = field.register_class == "floating";
-            if (std::find(inputs.begin(), inputs.end(), output_name) != inputs.end()) {
-                std::vector<std::string_view> taken = inputs;
-                taken.push_back(output_name);
-                taken.push_back(tied_input);
-                work = form_scratch(floating, taken);
-                texts[*tied] = reg_name(work);
-                numbers[*tied] = number(work);
-            }
-            instruction(floating ? (field.value_bits > 32 ? "mov.d" : "mov.s")
-                                 : "move",
-                        reg_name(work) + "," + reg_name(tied_input));
+            numbers.push_back(number);
+            bases.push_back(base);
         }
         std::string operands;
         const auto literals = [&](std::size_t position) {
@@ -24817,7 +24797,7 @@ private:
         // A naked function writes only its contract's registers.
         if (naked_writable_) {
             std::vector<std::string> written;
-            if (output) written.emplace_back(work);
+            if (output) written.emplace_back(*output);
             for (const auto name : form.implicit_writes) {
                 if (find_register(subtarget_.target(), name)) written.emplace_back(name);
             }
@@ -24833,15 +24813,15 @@ private:
             for (std::size_t slot = 0; slot < entry.operands.size(); ++slot) {
                 const auto& operand = entry.operands[slot];
                 if (operand.name.empty()) {
-                    values[slot] = operand.literal_number;
+                    values[slot] = std::get<machine::ImmediateOperand>(value.operands.at(next++)).value;
                 } else if (position < numbers.size()) {
                     values[slot] = numbers[position];
                     entry_bases[slot] = bases[position];
                     ++position;
                 } else if (operand.default_operand) {
-                    values[slot] = values[*operand.default_operand];
+                    values[slot] = values[std::get<machine::ImmediateOperand>(value.operands.at(next++)).value];
                 } else {
-                    values[slot] = operand.default_value.value_or(0);
+                    values[slot] = std::get<machine::ImmediateOperand>(value.operands.at(next++)).value;
                 }
             }
             word = encode_entry(entry, values, entry_bases);
@@ -24879,20 +24859,13 @@ private:
             !memory_load(form.assembly_mnemonic) &&
             std::find(entry.hazards.begin(), entry.hazards.end(), "load") !=
                 entry.hazards.end()) {
-            mark_delayed_result(work);
+            mark_delayed_result(*output);
         }
         // A raw jump has a delay slot, which RFE fills in the exception
         // return of MIPS I and II; ERET has none.
         if (form.control != InstructionControlEffect::None && form.delay_slot) {
             instruction(form.name == "$::_rfe" ? "rfe" : "nop");
         }
-        if (work != output_name) {
-            instruction(floating_output
-                            ? (form.operands[*tied].value_bits > 32 ? "mov.d" : "mov.s")
-                            : "move",
-                        reg_name(output_name) + "," + reg_name(work));
-        }
-
     }
 
     // A naked function has no frame: every value it computes must be in a
@@ -28080,7 +28053,7 @@ private:
         // classes and -mfix4300's multiply separation stay in place.
         if (opcode == Opcode::Machine) {
             const auto& form = machine_form(candidate);
-            const auto& entry = encoded_entry(form);
+            const auto& entry = registry_entry(subtarget_.target(), form);
             if (!entry.hazards.empty() ||
                 (subtarget_.has_feature(Feature::Fix4300) &&
                  form.assembly_mnemonic.starts_with("mul."))) {
@@ -30355,6 +30328,7 @@ bool AssemblyEmitter::print_data_words(const machine::Function& function, const 
             std::get_if<machine::LiteralPoolOperand>(&word.operands.back());
         const auto fields = word.operands.size() - (symbol || pool || raw ? 1U : 0U);
         const auto reg_text = [&](machine::Register reg) {
+            if (reg.id == fcc0.value) return std::string("$fcc0");
             return reg_name(reg.id < fpr_physical_base ? gpr_name({reg.id}) : fpr_name({reg.id}));
         };
         const auto register_at = [&](std::size_t i) {
@@ -30651,32 +30625,6 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
     if (materialization) {
         emit_target(function, materialization->compare);
         condition_value(function, *materialization);
-        return;
-    }
-    if (opcode >= Opcode::Movn && opcode <= Opcode::Andi) {
-        const auto name = opcode_name(value.opcode).substr(5);
-        const auto register_name = [&](machine::Register reg) {
-            const auto unit = physical_storage(reg);
-            if (unit == fcc0) return std::string{"$fcc0"};
-            return reg_name(unit.value < fpr_physical_base ? gpr_name(unit) : fpr_name(unit));
-        };
-        const auto result = register_name(value.defs.front());
-        const auto source = register_name(value.uses[0]);
-        if (opcode == Opcode::Andi) {
-            instruction(name, result + "," + source + "," +
-                std::to_string(std::get<machine::ImmediateOperand>(value.operands.front()).value));
-        } else {
-            const auto condition = register_name(value.uses[1]);
-            const auto operands = result + "," + source + "," + condition;
-            if (opcode == Opcode::Movn || opcode == Opcode::Movz) {
-                encoded(table_word(name, {physical_storage(value.defs.front()).value,
-                                          physical_storage(value.uses[0]).value,
-                                          physical_storage(value.uses[1]).value}),
-                        std::string(name) + " " + operands);
-            } else {
-                instruction(name, operands);
-            }
-        }
         return;
     }
     if (opcode == Opcode::ImmediateOne) {
