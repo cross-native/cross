@@ -458,6 +458,8 @@ struct FrameAddresses {
     std::uint32_t red_zone_storage{};
     std::uint32_t stack_usage{};
     bool dynamic{};
+    // Negative callee-save displacements use this incoming-frame base.
+    std::optional<Register> fixed_save_base;
 };
 
 struct FrameProgram {
@@ -472,8 +474,8 @@ struct FrameProgram {
     std::vector<Instruction> epilogue;
     std::vector<FrameUnwindRecord> entry_unwind;
     std::optional<FrameAddresses> addresses;
-    // Realignment, probing, and red-zone storage use target-specific stack
-    // semantics beyond the common fixed, linear RSP displacement model.
+    // Realignment and probing use stack effects beyond the common linear
+    // displacement model.
     bool target_stack_effects{};
 };
 

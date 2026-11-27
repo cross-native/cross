@@ -62,30 +62,41 @@ CfiState FrameCfi::after(CfiState state,
     return state;
 }
 
-std::vector<machine::FrameUnwindRecord>
-FrameCfi::changes(const CfiState& current, const CfiState& target) {
+namespace {
+
+template <typename Emit>
+void describe_changes(const CfiState& current, const CfiState& target, Emit emit) {
     using enum machine::FrameUnwindKind;
-    std::vector<machine::FrameUnwindRecord> records;
     if (target.cfa_register != current.cfa_register &&
         target.cfa_offset != current.cfa_offset) {
-        records.push_back({Cfa, target.cfa_register, target.cfa_offset});
+        emit({Cfa, target.cfa_register, target.cfa_offset});
     } else if (target.cfa_register != current.cfa_register) {
-        records.push_back({CfaRegister, target.cfa_register});
+        emit({CfaRegister, target.cfa_register});
     } else if (target.cfa_offset != current.cfa_offset) {
-        records.push_back({CfaOffset, 0, target.cfa_offset});
+        emit({CfaOffset, 0, target.cfa_offset});
     }
     for (const auto& save : target.saves) {
         if (std::find(current.saves.begin(), current.saves.end(), save) ==
             current.saves.end()) {
-            records.push_back({Offset, save.first, save.second});
+            emit({Offset, save.first, save.second});
         }
     }
     for (const auto& save : current.saves) {
         if (std::none_of(target.saves.begin(), target.saves.end(),
                          [&](const auto& kept) { return kept.first == save.first; })) {
-            records.push_back({Restore, save.first});
+            emit({Restore, save.first});
         }
     }
+}
+
+} // namespace
+
+std::vector<machine::FrameUnwindRecord>
+FrameCfi::changes(const CfiState& current, const CfiState& target) {
+    std::vector<machine::FrameUnwindRecord> records;
+    describe_changes(current, target, [&](machine::FrameUnwindRecord record) {
+        records.push_back(record);
+    });
     return records;
 }
 
@@ -156,7 +167,9 @@ void FrameCfi::apply(CfiState& state, const machine::FrameUnwindRecord& record) 
 
 void FrameCfi::transition(std::ostream& output, CfiState& current,
                           const CfiState& target) const {
-    for (const auto& record : changes(current, target)) emit(output, record);
+    describe_changes(current, target, [&](const machine::FrameUnwindRecord& record) {
+        emit(output, record);
+    });
     current = target;
 }
 

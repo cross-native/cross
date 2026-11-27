@@ -277,6 +277,18 @@ private:
         out_ << ')';
     }
 
+    void frame_unwind(const std::vector<machine::FrameUnwindRecord>& records) {
+        for (const auto& record : records) {
+            static constexpr std::string_view names[] = {
+                "cfa", "cfa-register", "cfa-offset", "offset", "restore", "undefined",
+                "seh-push", "seh-alloc", "seh-frame", "seh-save", "seh-save-xmm",
+                "seh-end-prologue",
+            };
+            out_ << " unwind(" << names[static_cast<unsigned>(record.kind)]
+                 << ' ' << record.reg << ' ' << record.offset << ')';
+        }
+    }
+
     void instruction(const machine::Instruction& value, std::string_view indent) {
         out_ << indent;
         if (!value.defs.empty()) {
@@ -405,15 +417,7 @@ private:
         if (value.must_tail) out_ << " musttail";
         if (value.tail_transfer) out_ << " tail-transfer";
         if (value.frame_effect) frame_effect(*value.frame_effect);
-        for (const auto& record : value.frame_unwind) {
-            static constexpr std::string_view names[] = {
-                "cfa", "cfa-register", "cfa-offset", "offset", "restore", "undefined",
-                "seh-push", "seh-alloc", "seh-frame", "seh-save", "seh-save-xmm",
-                "seh-end-prologue",
-            };
-            out_ << " unwind(" << names[static_cast<unsigned>(record.kind)]
-                 << ' ' << record.reg << ' ' << record.offset << ')';
-        }
+        frame_unwind(value.frame_unwind);
         out_ << '\n';
         if (value.delay_slot) {
             out_ << indent << "  delay-slot ";
@@ -500,7 +504,16 @@ private:
              << program.entry_alignment << " entry-residue "
              << program.entry_stack_residue << " body-align "
              << program.body_alignment << '\n';
-        out_ << "  prologue\n";
+        if (program.addresses) {
+            out_ << "  frame-addresses local ";
+            operand(program.addresses->local);
+            out_ << " return-address ";
+            operand(program.addresses->return_address);
+            out_ << '\n';
+        }
+        out_ << "  prologue";
+        frame_unwind(program.entry_unwind);
+        out_ << '\n';
         for (const auto& value : program.prologue) instruction(value, "    ");
         out_ << "  epilogue\n";
         for (const auto& value : program.epilogue) instruction(value, "    ");

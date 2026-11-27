@@ -19,12 +19,24 @@ def main():
     args.output.mkdir(parents=True, exist_ok=True)
     obj = args.output / "frame.o"
     exe = args.output / "frame"
-    subprocess.run(
+    compiled = subprocess.run(
         [args.cc, "-target", "x86_64-unknown-linux-gnu", f"-mabi={args.abi}",
-         "-O2", "-g", "-funwind-tables", "-mred-zone", "-c",
-         source / "frame_program.x", "-o", obj],
-        check=True,
+         "-O2", "-g", "-funwind-tables", "-mred-zone", "--print-machine-after=final",
+         "-c", source / "frame_program.x", "-o", obj],
+        capture_output=True,
+        text=True,
     )
+    if compiled.returncode:
+        raise RuntimeError(compiled.stderr)
+    machine = compiled.stderr
+    for function in machine.split("# Machine IR after final\n")[1:]:
+        if "frame-program" not in function or "frame-addresses local" not in function:
+            raise RuntimeError(f"missing final frame plan for {function.splitlines()[0]}")
+    for required in ("x86.frame.jump", "x86.frame.push", "unwind(cfa"):
+        if required not in machine:
+            raise RuntimeError(f"expected selected frame operation {required}")
+    if any(op in machine for op in ("x86.stack.allocate", "x86.stack.restore", "x86.call.finish")):
+        raise RuntimeError("unexpanded stack operation in final Machine IR")
     subprocess.run(
         [args.cxx, "-std=c++20", "-O2", "-rdynamic",
          f"-DTEST_MS_ABI={int(args.abi == 'ms_abi')}",

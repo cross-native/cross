@@ -288,15 +288,6 @@ const RegisterView* register_mode_view(machine::Register reg) {
     return nullptr;
 }
 
-const RegisterView* callee_save_view(const machine::Function& function,
-                                    machine::PhysicalRegisterId physical) {
-    for (const auto& slot : function.stack_slots) {
-        if (slot.saved_register && slot.saved_register->id == physical.value)
-            return register_mode_view(*slot.saved_register);
-    }
-    return nullptr;
-}
-
 std::string_view simd_save_opcode(const RegisterView& view) {
     return view.bits == 512 || view.storage_id >= 32 ? "vmovdqu64"
          : view.bits == 256 ? "vmovdqu" : "movdqu";
@@ -1071,6 +1062,8 @@ bool returns_twice_or_interrupt(const hir::Function& entity) {
 }
 
 bool has_dynamic_stack(const machine::Function& function) {
+    if (const auto& program = function.frame.program; program && program->addresses)
+        return program->addresses->dynamic;
     return std::any_of(
         function.blocks.begin(), function.blocks.end(),
         [](const machine::Block& block) {
@@ -20084,11 +20077,6 @@ public:
           diagnostics_(diagnostics),
           format_(subtarget.object_format()),
           debug_(debug && debug->active() ? debug : nullptr) {
-        for (const auto& function : module.functions) {
-            const auto& program = function.frame.program;
-            dynamic_stacks_.emplace(function.source.value, program && program->addresses
-                ? program->addresses->dynamic : has_dynamic_stack(function));
-        }
         if (!subtarget.lacks_instructions()) return;
         const auto& instructions = subtarget.target().instruction_costs;
         for (std::size_t index = 0; index < instructions.size(); ++index) {
@@ -20123,11 +20111,11 @@ public:
             const bool compact = can_push_allocated_preserved_registers(function, entity);
             const bool shrink_wrap_candidate =
                 !unwind_enabled() && options_.unwind_model == UnwindModel::None &&
-                !dynamic_stacks_.at(function.source.value) && function.frame.stack_alignment <= 16 &&
+                !has_dynamic_stack(function) && function.frame.stack_alignment <= 16 &&
                 function.frame.local_size < 4096 && !entity.variadic &&
                 !manual_plans_.find(function.source) && !has_hard_registers(function) &&
                 (compact || !use_red_zone(function, entity, function.frame.local_size));
-            prepare_extended_frame(function, compact);
+            prepare_frame(function, compact);
             if (!function.frame.program) continue;
             if (shrink_wrap_candidate && can_shrink_wrap(function, entity)) {
                 function.frame.prologue_block =
@@ -20394,7 +20382,7 @@ private:
         return address;
     }
 
-    void prepare_extended_frame(machine::Function& function, bool compact) {
+    void prepare_frame(machine::Function& function, bool compact) {
         using namespace machine;
         using enum FrameUnwindKind;
         const auto& frame = function.frame;
@@ -20403,7 +20391,7 @@ private:
         const auto fp = fixed_gpr("rbp", i64);
         const auto r10 = fixed_gpr("r10", i64);
         const auto r11 = fixed_gpr("r11", i64);
-        const bool dynamic = dynamic_stacks_.at(function.source.value);
+        const bool dynamic = has_dynamic_stack(function);
         const bool realigned = frame.stack_alignment > 16;
         const bool anchored = realigned && dynamic;
         const bool fp_save = frame.has_frame_pointer &&
@@ -20452,8 +20440,7 @@ private:
         program.entry_stack_residue = 8;
         program.body_alignment = realigned ? frame.stack_alignment
             : compact && !call ? 8U : local != 0 || fp_save || call ? 16U : 1U;
-        program.target_stack_effects = biased_saves || probe || red_zone ||
-            (fp_save && frame.elide_incoming_saves);
+        program.target_stack_effects = realigned || probe || (fp_save && frame.elide_incoming_saves);
         program.addresses = FrameAddresses{
             {dynamic ? fp : sp, dynamic && !anchored ? -static_cast<std::int32_t>(local + prefix) :
                 red_zone ? -static_cast<std::int32_t>(stack_aligned) : 0},
@@ -20463,6 +20450,7 @@ private:
             red_zone ? storage : 0U,
             program.stack_size + (red_zone ? stack_aligned : 0U) + 8U,
             dynamic,
+            prefix != 0 ? std::optional(anchor) : std::nullopt,
         };
 
         auto unwind = frame_cfi();
@@ -20686,6 +20674,7 @@ private:
         if (fp_slot)
             transfer(function.stack_slots[fp_slot->value], sp, 0, true, true);
         if (frame.elide_incoming_saves) program.epilogue.clear();
+        if (cfi) plan_unsaved_registers(function, program, fp_save);
         function.frame.program = std::move(program);
     }
 
@@ -20907,161 +20896,9 @@ private:
         }
     }
 
-    void prepare_fixed_frame(machine::Function& function, bool compact) {
-        using namespace machine;
-        const auto sp = Register::physical_register({find_register_view("rsp")->storage_id}, i64);
-        const auto fp = Register::physical_register({find_register_view("rbp")->storage_id}, i64);
-        const auto storage = function.frame.local_size;
-        const auto fp_save = function.frame.has_frame_pointer &&
-            !function.frame.elide_incoming_saves ? 8U : 0U;
-        const bool call = has_calls(function);
-        const bool pad = compact && call && function.callee_saved_registers.size() % 2U == 0;
-        const auto local = compact
-            ? static_cast<std::uint32_t>(function.callee_saved_registers.size() * 8U + (pad ? 8U : 0U))
-            : fp_save != 0 ? align_up(storage, 16U)
-            : storage != 0 || call ? align_up(storage + 8U, 16U) - 8U : 0U;
-        FrameProgram program;
-        program.stack_pointer = sp;
-        program.stack_size = local + fp_save;
-        program.entry_alignment = 16;
-        program.entry_stack_residue = 8;
-        program.body_alignment = compact && !call ? 8
-            : local != 0 || fp_save != 0 || call ? 16 : 1;
-        const auto adjustment = [&](std::int32_t delta) {
-            FrameEffect effect;
-            effect.operation = FrameOperation::AdjustStack;
-            effect.base = sp;
-            effect.stack_delta = delta;
-            auto result = frame_instruction(Opcode::FrameAdjust, std::move(effect), function.location);
-            result.clobbers.push_back(Register::physical_register(flags_storage, i64));
-            return result;
-        };
-        const auto transfer = [&](const StackSlot& slot, bool load, bool push_pop) {
-            FrameEffect effect;
-            effect.operation = load ? FrameOperation::Restore : FrameOperation::Save;
-            effect.base = sp;
-            effect.transfers.push_back({*slot.saved_register, push_pop ? 0 : *slot.frame_offset, slot.id});
-            if (push_pop) {
-                effect.stack_delta = load ? 8 : -8;
-                effect.update = load ? FrameUpdate::AfterMemory : FrameUpdate::BeforeMemory;
-            }
-            const auto opcode = push_pop ? (load ? Opcode::FramePop : Opcode::FramePush)
-                                         : (load ? Opcode::FrameRestore : Opcode::FrameSave);
-            return frame_instruction(opcode, std::move(effect), function.location);
-        };
-        std::optional<StackSlotId> fp_slot;
-        if (fp_save != 0) {
-            StackSlot slot;
-            slot.id = {static_cast<std::uint32_t>(function.stack_slots.size())};
-            slot.kind = StackSlotKind::CalleeSave;
-            slot.saved_register = fp;
-            slot.size = 8;
-            slot.alignment = 8;
-            slot.frame_offset = static_cast<std::int32_t>(local);
-            slot.location = function.location;
-            slot.name = "$frame.rbp";
-            fp_slot = slot.id;
-            function.stack_slots.push_back(std::move(slot));
-            program.prologue.push_back(transfer(function.stack_slots[fp_slot->value], false, true));
-        }
-        if (function.frame.has_frame_pointer) {
-            FrameEffect effect;
-            effect.operation = FrameOperation::CopyBase;
-            effect.base = sp;
-            effect.destination = fp;
-            program.prologue.push_back(frame_instruction(Opcode::FrameCopy, std::move(effect), function.location));
-        }
-        if (!compact && local != 0) {
-            program.prologue.push_back(adjustment(-static_cast<std::int32_t>(local)));
-        }
-        std::uint32_t pushed{};
-        std::vector<StackSlotId> saves;
-        for (const auto reg : function.callee_saved_registers) {
-            const auto slot = std::find_if(function.stack_slots.begin(), function.stack_slots.end(),
-                [&](const StackSlot& item) {
-                    return item.saved_register && item.saved_register->id == reg.value;
-                });
-            if (slot == function.stack_slots.end() || !slot->frame_offset) {
-                diagnostics_.error(function.location, "x86-64 frame register has no typed save slot");
-                continue;
-            }
-            if (compact) {
-                pushed += 8;
-                slot->frame_offset = static_cast<std::int32_t>(program.stack_size - pushed);
-            }
-            saves.push_back(slot->id);
-            program.prologue.push_back(transfer(*slot, false, compact));
-        }
-        if (pad) program.prologue.push_back(adjustment(-8));
-        if (!function.frame.elide_incoming_saves) {
-            if (pad) program.epilogue.push_back(adjustment(8));
-            for (auto id = saves.rbegin(); id != saves.rend(); ++id) {
-                program.epilogue.push_back(transfer(function.stack_slots[id->value], true, compact));
-            }
-            if (!compact && local != 0) {
-                program.epilogue.push_back(adjustment(static_cast<std::int32_t>(local)));
-            }
-            if (fp_slot) program.epilogue.push_back(transfer(function.stack_slots[fp_slot->value], true, true));
-        }
-        plan_fixed_unwind(program);
-        function.frame.program = std::move(program);
-    }
-
     bool describe_frame_with_cfi() const {
         return (unwind_enabled() && assembly_uses_dwarf_cfi(format_)) ||
                (options_.debug_info && options_.debug_info->frames && format_ != ObjectFormat::MachO);
-    }
-
-    void plan_fixed_unwind(machine::FrameProgram& program) {
-        using enum machine::FrameUnwindKind;
-        const bool cfi = describe_frame_with_cfi();
-        const bool seh = format_ == ObjectFormat::Coff && unwind_enabled();
-        if (!cfi && !seh) return;
-        const auto cfi_writer = frame_cfi();
-        auto state = cfi_writer.entry();
-        const auto describe = [&](machine::Instruction& inst) {
-            if (!cfi) return;
-            auto after = cfi_writer.after(state, *inst.frame_effect);
-            inst.frame_unwind = cfi_writer.changes(state, after);
-            state = std::move(after);
-        };
-        for (auto& inst : program.prologue) {
-            describe(inst);
-            if (!seh) continue;
-            const auto& effect = *inst.frame_effect;
-            switch (effect.operation) {
-            case machine::FrameOperation::AdjustStack:
-                inst.frame_unwind.push_back({SehAllocate, 0, -effect.stack_delta});
-                break;
-            case machine::FrameOperation::CopyBase:
-                inst.frame_unwind.push_back({SehFrame, 6});
-                break;
-            case machine::FrameOperation::Save: {
-                const auto& transfer = effect.transfers.front();
-                const auto* view = register_mode_view(transfer.reg);
-                if (view->register_class == RegisterClass::simd && view->storage_id >= 32) {
-                    diagnostics_.error(inst.location,
-                        "Win64 unwind cannot describe callee-saved register '" +
-                        std::string(view->name) + "'");
-                    break;
-                }
-                const auto reg = *dwarf_register(canonical_storage_view({transfer.reg.id})->name);
-                inst.frame_unwind.push_back({
-                    effect.stack_delta != 0 ? SehPush
-                        : view->register_class == RegisterClass::simd ? SehSaveXmm : SehSave,
-                    reg, transfer.offset});
-                break;
-            }
-            case machine::FrameOperation::Restore:
-                break;
-            }
-        }
-        if (seh) {
-            auto& records = program.prologue.empty() ? program.entry_unwind
-                                                     : program.prologue.back().frame_unwind;
-            records.push_back({SehEndPrologue});
-        }
-        for (auto& inst : program.epilogue) describe(inst);
     }
 
     // Shrink-wrapping moves only the fixed frame program. Entry work that
@@ -21125,8 +20962,9 @@ private:
     }
 
     void emit_frame_unwind(std::span<const machine::FrameUnwindRecord> records) {
+        const auto unwind = frame_cfi();
         for (const auto& record : records) {
-            frame_cfi().emit(output_, record);
+            unwind.emit(output_, record);
             native::FrameCfi::apply(cfi_state_, record);
         }
     }
@@ -21171,9 +21009,6 @@ private:
             options_.asynchronous_unwind_tables;
     }
 
-    // Whether the active function's frame is described with .cfi directives.
-    bool dwarf_cfi_enabled() const { return cfi_; }
-
     static constexpr std::string_view dwarf_general_[] = {
         "rax", "rdx", "rcx", "rbx", "rsi", "rdi", "rbp", "rsp",
         "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15",
@@ -21217,7 +21052,8 @@ private:
 
     // A function that never returns and skips its incoming saves loses the
     // incoming values of the preserved registers it overwrites.
-    void describe_unsaved_registers(const machine::Function& function) {
+    void plan_unsaved_registers(const machine::Function& function,
+                               machine::FrameProgram& program, bool saved_fp) {
         if (!function.frame.elide_incoming_saves) return;
         std::set<unsigned> lost;
         const auto add = [&](std::uint32_t storage) {
@@ -21238,25 +21074,19 @@ private:
             for (const auto& reg : value.clobbers)
                 if (reg.kind == machine::RegisterKind::Physical) add(reg.id);
         });
-        if (function.frame.has_frame_pointer && frame_pointer_save_size_ == 0)
+        if (function.frame.has_frame_pointer && !saved_fp)
             add(find_register_view("rbp")->storage_id);
-        for (const auto number : lost) frame_cfi().undefined(output_, number);
+        for (const auto number : lost)
+            program.entry_unwind.push_back({machine::FrameUnwindKind::Undefined, number});
     }
 
     // A frame-program function describes each block with the entry state
     // or, once its prologue has run, the body state.
     void cfi_enter_block(const machine::Function& function, machine::BlockId id) {
-        if (!cfi_ || !function.frame.program) return;
+        if (!cfi_) return;
         frame_cfi().transition(output_, cfi_state_,
                                framed_[id.value] && function.frame.prologue_block != id
                                    ? cfi_body_ : frame_cfi().entry());
-    }
-
-    // Legacy frames describe each exit between .cfi_remember_state and
-    // .cfi_restore_state; this ends that region after the leaving transfer.
-    void finish_frame_exit() {
-        if (cfi_exit_) output_ << ".cfi_restore_state\n";
-        cfi_exit_ = false;
     }
 
     struct FloatLiteral {
@@ -21823,42 +21653,12 @@ private:
 
     std::string memory(std::int32_t offset) const {
         require_frame();
-        if (const auto& program = active_function_->frame.program; program && program->addresses)
-            return frame_memory(local_address(*program, offset));
-        if (realigned_dynamic_frame_) {
-            return std::to_string(offset) + "(%rbp)";
-        }
-        if (dynamic_stack_) {
-            const auto relative = static_cast<std::int64_t>(offset) -
-                frame_size_ - fixed_cfa_storage_;
-            return std::to_string(relative) + "(%rbp)";
-        }
-        if (red_zone_storage_ != 0 && offset >= 0 &&
-            static_cast<std::uint32_t>(offset) < red_zone_storage_) {
-            return std::to_string(static_cast<std::int64_t>(offset) +
-                                  red_zone_base_) +
-                   "(%rsp)";
-        }
-        return std::to_string(offset) + "(%rsp)";
+        return frame_memory(local_address(*active_function_->frame.program, offset));
     }
 
-    // The DWARF register (RBP 6, RSP 7) and the offset that memory(offset)
-    // addresses.
     std::pair<unsigned, std::int64_t> frame_home(std::int32_t offset) const {
-        if (const auto& program = active_function_->frame.program; program && program->addresses) {
-            const auto address = local_address(*program, offset);
-            return {frame_dwarf_reg(address.base), address.offset};
-        }
-        if (realigned_dynamic_frame_) return {6, offset};
-        if (dynamic_stack_) {
-            return {6, static_cast<std::int64_t>(offset) - frame_size_ -
-                           fixed_cfa_storage_};
-        }
-        if (red_zone_storage_ != 0 && offset >= 0 &&
-            static_cast<std::uint32_t>(offset) < red_zone_storage_) {
-            return {7, static_cast<std::int64_t>(offset) + red_zone_base_};
-        }
-        return {7, offset};
+        const auto address = local_address(*active_function_->frame.program, offset);
+        return {frame_dwarf_reg(address.base), address.offset};
     }
 
     std::string outgoing_memory(std::size_t offset) const {
@@ -21870,46 +21670,19 @@ private:
                                      std::string_view index,
                                      unsigned scale) const {
         require_frame();
-        std::int64_t relative = offset;
-        std::string_view base = "rsp";
-        if (const auto& program = active_function_->frame.program; program && program->addresses) {
-            auto address = local_address(*program, offset);
-            if (program->addresses->red_zone_storage != 0)
-                address.offset = program->addresses->local.offset + offset;
-            relative = address.offset;
-            base = canonical_storage_view({address.base.id})->storage_name;
-        } else if (realigned_dynamic_frame_) {
-            base = "rbp";
-        } else if (dynamic_stack_) {
-            relative -= frame_size_ + fixed_cfa_storage_;
-            base = "rbp";
-        } else if (red_zone_storage_ != 0) {
-            relative += red_zone_base_;
-        }
-        return std::to_string(relative) + "(%" + std::string(base) +
-               ",%" + std::string(index) + "," +
-               std::to_string(scale) + ")";
+        const auto base = active_function_->frame.program->addresses->local;
+        const auto* view = canonical_storage_view({base.base.id});
+        return std::to_string(static_cast<std::int64_t>(base.offset) + offset) +
+               "(" + register_name(view->storage_name, 64) + ",%" +
+               std::string(index) + "," + std::to_string(scale) + ")";
     }
 
     std::string incoming_memory(std::size_t caller_offset) const {
         require_frame();
-        // ABI offsets precede CALL's return-address word and any saved RBP.
-        if (const auto& program = active_function_->frame.program; program && program->addresses) {
-            auto address = program->addresses->return_address;
-            address.offset += static_cast<std::int32_t>(caller_offset + 8U);
-            return frame_memory(address);
-        }
-        if (realigned_dynamic_frame_) {
-            return std::to_string(caller_offset + 24U) + "(%" +
-                   dynamic_frame_anchor_register_ + ")";
-        }
-        if (frame_pointer_active_) {
-            return std::to_string(caller_offset + 8U + frame_pointer_save_size_) +
-                   "(%rbp)";
-        }
-        return memory(
-            entry_delta_ + incoming_stack_base_ +
-            static_cast<std::int32_t>(caller_offset));
+        // The caller's stack arguments begin just above the return address.
+        auto address = active_function_->frame.program->addresses->return_address;
+        address.offset += static_cast<std::int32_t>(caller_offset + 8U);
+        return frame_memory(address);
     }
 
     template <typename SourceAddress, typename DestinationAddress>
@@ -22186,7 +21959,7 @@ private:
                                   const std::vector<machine::Instruction>& code,
                                   std::size_t index) const {
         return tail_call_failure(hir_, manual_plans_, dynamic_plans_, subtarget_, options_,
-                                 dynamic_stacks_.at(function.source.value), function, code,
+                                 has_dynamic_stack(function), function, code,
                                  index);
     }
 
@@ -22210,7 +21983,7 @@ private:
             function.frame.has_frame_pointer ||
             function.frame.stack_alignment > 16 ||
             function.frame.outgoing_argument_size != 0 ||
-            dynamic_stacks_.at(function.source.value) ||
+            has_dynamic_stack(function) ||
             entity.variadic || manual_plans_.find(function.source) ||
             automatic_interface_uses_stack(entity)) {
             return false;
@@ -22225,7 +21998,7 @@ private:
         for (const auto& slot : function.stack_slots) {
             if (slot.elided) continue;
             ++active_slots;
-            if (!slot.name.starts_with("$callee.save.") ||
+            if (slot.kind != machine::StackSlotKind::CalleeSave ||
                 slot.size != 8 || slot.alignment > 8) {
                 return false;
             }
@@ -22252,7 +22025,7 @@ private:
                       std::uint32_t storage) const {
         if (!resolved_bool(options_, "m.red-zone") ||
             format_ == ObjectFormat::Coff || storage == 0 ||
-            function.frame.has_frame_pointer || dynamic_stacks_.at(function.source.value) ||
+            function.frame.has_frame_pointer || has_dynamic_stack(function) ||
             has_calls(function) || entity.variadic ||
             manual_plans_.find(function.source) ||
             dynamic_plans_.find(function.source) ||
@@ -22263,22 +22036,11 @@ private:
         return span <= 128U;
     }
 
-    bool static_frame_needs_probe(const machine::Function& function) const {
-        const auto maximum_drop =
-            static_cast<std::uint64_t>(frame_size_) +
-            fixed_cfa_save_size(function) +
-            (realigned_stack_
-                 ? static_cast<std::uint64_t>(
-                       function.frame.stack_alignment - 1U)
-                 : 0U);
-        return maximum_drop >= 4096U;
-    }
-
     std::uint32_t fixed_cfa_save_size(
         const machine::Function& function) const {
         std::uint32_t distance{};
         for (const auto& slot : function.stack_slots) {
-            if (!slot.name.starts_with("$callee.save.") ||
+            if (slot.kind != machine::StackSlotKind::CalleeSave ||
                 !slot.frame_offset || *slot.frame_offset >= 0) {
                 continue;
             }
@@ -22287,86 +22049,6 @@ private:
                 static_cast<std::uint32_t>(-*slot.frame_offset));
         }
         return align_up(distance, 16U);
-    }
-
-    std::string fixed_cfa_memory(std::int32_t offset) const {
-        return std::to_string(offset) + "(%" +
-               (realigned_dynamic_frame_
-                    ? dynamic_frame_anchor_register_
-                    : std::string("rbp")) +
-               ")";
-    }
-
-    void emit_probed_static_frame(const machine::Function& function,
-                                  std::uint32_t frame_prefix = 0) {
-        // The ABI inputs have not been captured yet. Preserve both scratch
-        // registers in the frame being allocated so probing cannot corrupt a
-        // manual endpoint or an unusual model-defined parameter register.
-        // Without a frame pointer the CFA follows RSP, and R11, which holds
-        // the final RSP, while the probe loop moves RSP.
-        const bool stack_cfa = dwarf_cfi_enabled() &&
-                               !function.frame.has_frame_pointer &&
-                               format_ != ObjectFormat::MachO;
-        instruction("pushq", "%r10");
-        if (stack_cfa) output_ << ".cfi_def_cfa_offset 16\n";
-        instruction("pushq", "%r11");
-        if (stack_cfa) output_ << ".cfi_def_cfa_offset 24\n";
-        if (function.frame.has_frame_pointer) {
-            instruction(
-                "leaq",
-                std::to_string(-static_cast<std::int64_t>(
-                                   frame_size_ + frame_prefix)) +
-                    "(%rbp), %r11");
-        } else {
-            instruction(
-                "leaq",
-                std::to_string(
-                    16 - static_cast<std::int64_t>(frame_size_)) +
-                    "(%rsp), %r11");
-            if (stack_cfa)
-                output_ << ".cfi_def_cfa %r11, " << frame_size_ + 8U << '\n';
-        }
-        if (realigned_stack_) {
-            instruction(
-                "andq",
-                "$-" + std::to_string(function.frame.stack_alignment) +
-                    ", %r11");
-        }
-
-        const auto probe = private_label(function, "frame.probe");
-        const auto final_probe = private_label(function, "frame.final");
-        output_ << probe << ":\n";
-        instruction("leaq", "-4096(%rsp), %r10");
-        instruction("cmpq", "%r11, %r10");
-        instruction("jbe", final_probe);
-        instruction("movq", "%r10, %rsp");
-        instruction("testb", "$0, (%rsp)");
-        instruction("jmp", probe);
-        output_ << final_probe << ":\n";
-        instruction("movq", "%r11, %rsp");
-        if (stack_cfa)
-            output_ << ".cfi_def_cfa %rsp, " << frame_size_ + 8U << '\n';
-        instruction("testb", "$0, (%rsp)");
-
-        if (function.frame.has_frame_pointer) {
-            instruction(
-                "movq",
-                std::to_string(-static_cast<std::int64_t>(
-                                   frame_prefix + 8U)) +
-                    "(%rbp), %r10");
-            instruction(
-                "movq",
-                std::to_string(-static_cast<std::int64_t>(
-                                   frame_prefix + 16U)) +
-                    "(%rbp), %r11");
-        } else {
-            instruction(
-                "movq",
-                std::to_string(frame_size_ - 8U) + "(%rsp), %r10");
-            instruction(
-                "movq",
-                std::to_string(frame_size_ - 16U) + "(%rsp), %r11");
-        }
     }
 
     bool has_patch(const machine::Function& function) const {
@@ -22496,135 +22178,6 @@ private:
         return std::ranges::any_of(function.stack_slots, [](const auto& slot) {
             return slot.hard_register.has_value();
         });
-    }
-
-    std::vector<const RegisterView*> hard_register_views(
-        const machine::Function& function) const {
-        std::vector<const RegisterView*> result;
-        std::unordered_set<std::uint16_t> seen;
-        for (const auto& slot : function.stack_slots) {
-            if (!slot.hard_register) continue;
-            const auto* view = machine_register_view(*slot.hard_register);
-            if (view && seen.insert(view->storage_id).second) {
-                result.push_back(view);
-            }
-        }
-        return result;
-    }
-
-    void save_allocated_preserved_registers(
-        const machine::Function& function, bool seh) {
-        if (compact_gpr_saves_) return;
-        for (const auto physical : function.callee_saved_registers) {
-            const auto* view = callee_save_view(function, physical);
-            if (!view) continue;
-            const auto slot = named_slot_offset(
-                function,
-                "$callee.save." + std::string(view->storage_name));
-            if (!slot) {
-                diagnostics_.error(
-                    function.location,
-                    "allocated callee-saved register has no frame slot");
-                continue;
-            }
-            const bool fixed_cfa = *slot < 0;
-            const auto address = fixed_cfa
-                ? fixed_cfa_memory(*slot)
-                : memory(*slot);
-            if (view->register_class == RegisterClass::simd) {
-                if (seh && view->storage_id >= 32) {
-                    diagnostics_.error(function.location,
-                        "Win64 unwind cannot describe callee-saved register '" +
-                            std::string(view->name) + "'");
-                    continue;
-                }
-                instruction(simd_save_opcode(*view), "%" + std::string(view->name) +
-                                          ", " + address);
-                if (seh) {
-                    output_ << ".seh_savexmm %"
-                            << canonical_storage_view(physical)->name << ", "
-                            << (fixed_cfa
-                                    ? static_cast<std::int64_t>(
-                                          fixed_cfa_save_size(function)) +
-                                          *slot
-                                    : *slot)
-                            << '\n';
-                }
-            } else {
-                instruction("movq", register_name(view->storage_name, 64) +
-                                        ", " + address);
-                if (seh) {
-                    output_ << ".seh_savereg %" << view->storage_name << ", "
-                            << (fixed_cfa
-                                    ? static_cast<std::int64_t>(
-                                          fixed_cfa_save_size(function)) +
-                                          *slot
-                                    : *slot)
-                            << '\n';
-                }
-            }
-            if (dwarf_cfi_enabled()) {
-                const auto cfa_offset = fixed_cfa
-                    ? static_cast<std::int64_t>(*slot) -
-                          (realigned_dynamic_frame_ ? 24 : 16)
-                    : static_cast<std::int64_t>(*slot) + red_zone_base_ -
-                          frame_size_ -
-                          (function.frame.has_frame_pointer ? 16 : 8);
-                output_ << ".cfi_offset %" << canonical_storage_view(physical)->name << ", "
-                        << cfa_offset << '\n';
-            }
-        }
-    }
-
-    void restore_allocated_preserved_registers(
-        const machine::Function& function) {
-        if (function.frame.program) return;
-        if (compact_gpr_saves_) {
-            auto cfa_offset = 8U + static_cast<unsigned>(
-                function.callee_saved_registers.size() * 8U) +
-                (compact_gpr_call_pad_ ? 8U : 0U);
-            if (compact_gpr_call_pad_) {
-                instruction("addq", "$8, %rsp");
-                cfa_offset -= 8U;
-                if (dwarf_cfi_enabled()) {
-                    output_ << ".cfi_def_cfa_offset " << cfa_offset
-                            << '\n';
-                }
-            }
-            for (auto item = function.callee_saved_registers.rbegin();
-                 item != function.callee_saved_registers.rend(); ++item) {
-                const auto* view = canonical_storage_view(*item);
-                if (!view) continue;
-                instruction("popq", "%" +
-                                        std::string(view->storage_name));
-                if (dwarf_cfi_enabled()) {
-                    cfa_offset -= 8U;
-                    output_ << ".cfi_restore %" << view->storage_name
-                            << "\n.cfi_def_cfa_offset " << cfa_offset
-                            << '\n';
-                }
-            }
-            return;
-        }
-        for (auto item = function.callee_saved_registers.rbegin();
-             item != function.callee_saved_registers.rend(); ++item) {
-            const auto* view = callee_save_view(function, *item);
-            if (!view) continue;
-            const auto slot = named_slot_offset(
-                function,
-                "$callee.save." + std::string(view->storage_name));
-            if (!slot) continue;
-            const auto address = *slot < 0
-                ? fixed_cfa_memory(*slot)
-                : memory(*slot);
-            if (view->register_class == RegisterClass::simd) {
-                instruction(simd_save_opcode(*view), address + ", %" +
-                                          std::string(view->name));
-            } else {
-                instruction("movq", address + ", " +
-                                        register_name(view->storage_name, 64));
-            }
-        }
     }
 
     std::vector<std::int32_t> edge_offsets(
@@ -24354,90 +23907,6 @@ private:
         store(function, value.defs.front(), target);
     }
 
-    void emit_dynamic_stack(const machine::Function& function,
-                            const machine::Instruction& value) {
-        if (value.opcode == Opcode::StackSave) {
-            const auto* assigned =
-                assigned_integer_register(function, value.defs.front());
-            const auto destination = assigned
-                ? std::string(assigned->storage_name) : std::string("rax");
-            instruction("movq", "%rsp, %" + destination);
-            store(function, value.defs.front(), destination);
-            return;
-        }
-        if (value.opcode == Opcode::StackRestore) {
-            load(function, value.uses.front(), "rax");
-            instruction("movq", "%rax, %rsp");
-            return;
-        }
-        const auto& metadata =
-            std::get<machine::ImmediateOperand>(
-                value.operands[value.operands.size() - 2]);
-        const auto& alignment_metadata =
-            std::get<machine::ImmediateOperand>(value.operands.back());
-        const auto bound = value.uses.front();
-        const auto valid = private_label(function, "vla.valid");
-        const auto overflow = private_label(function, "vla.overflow");
-        const auto probe = private_label(function, "vla.probe");
-        const auto final_probe = private_label(function, "vla.final");
-        const auto ready = private_label(function, "vla.ready");
-        load(function, bound, "rcx");
-        const auto bound_bits = bound.mode.bits;
-        instruction("test" + std::string(1, suffix(bound_bits)),
-                    register_name("rcx", bound_bits) + ", " +
-                        register_name("rcx", bound_bits));
-        instruction(metadata.is_signed ? "jg" : "jne", valid);
-        instruction("ud2");
-        output_ << valid << ":\n";
-        if (bound_bits == 8) {
-            instruction("movzbl", "%cl, %ecx");
-        } else if (bound_bits == 16) {
-            instruction("movzwl", "%cx, %ecx");
-        }
-        if (metadata.value != 1) {
-            if (metadata.value <=
-                static_cast<std::uint64_t>(
-                    std::numeric_limits<std::int32_t>::max())) {
-                instruction("imulq", "$" + std::to_string(metadata.value) +
-                                         ", %rcx, %rcx");
-            } else {
-                instruction("movabsq", "$" +
-                                           std::to_string(metadata.value) +
-                                           ", %rdx");
-                instruction("imulq", "%rdx, %rcx");
-            }
-            instruction("jo", overflow);
-        }
-        const auto alignment =
-            std::max<std::uint64_t>(16, alignment_metadata.value);
-        instruction("addq", "$" + std::to_string(alignment - 1U) +
-                                ", %rcx");
-        instruction("jo", overflow);
-        instruction("andq", "$-" + std::to_string(alignment) +
-                                ", %rcx");
-        instruction("movq", "%rsp, %rdx");
-        instruction("subq", "%rcx, %rdx");
-        instruction("jc", overflow);
-        instruction("andq", "$-" + std::to_string(alignment) +
-                                ", %rdx");
-        output_ << probe << ":\n";
-        instruction("leaq", "-4096(%rsp), %rax");
-        instruction("cmpq", "%rdx, %rax");
-        instruction("jbe", final_probe);
-        instruction("movq", "%rax, %rsp");
-        instruction("testb", "$0, (%rsp)");
-        instruction("jmp", probe);
-        output_ << final_probe << ":\n";
-        instruction("movq", "%rdx, %rsp");
-        instruction("testb", "$0, (%rsp)");
-        instruction("jmp", ready);
-        output_ << overflow << ":\n";
-        instruction("ud2");
-        output_ << ready << ":\n";
-        instruction("movq", "%rsp, %rax");
-        store(function, value.defs.front(), "rax");
-    }
-
     struct AtomicMetadata {
         unsigned bits{};
         mir::MemoryOrder order{mir::MemoryOrder::SeqCst};
@@ -26163,7 +25632,6 @@ private:
             if (tail) {
                 emit_frame_exit(function);
                 emit_tail_call_transfer(callee, symbol);
-                finish_frame_exit();
             } else {
                 emit_call_transfer(function, callee, symbol, value.location);
             }
@@ -26174,99 +25642,10 @@ private:
             if (tail) {
                 emit_frame_exit(function);
                 instruction("jmp", "*%" + std::string(canonical_storage_view({target.id})->storage_name));
-                finish_frame_exit();
             } else {
                 instruction("call", assigned ? "*%" + std::string(assigned->storage_name)
                                               : "*" + memory(vreg_offset(function, target)));
             }
-        }
-    }
-
-    std::optional<std::int32_t> dynamic_call_rsp_home(
-        const machine::Function& function) const {
-        if (dynamic_stack_ &&
-            (function.frame.outgoing_argument_alignment > 16 ||
-             function.frame.outgoing_argument_size >= 4096))
-            return named_slot_offset(function, "$dynamic.call.rsp");
-        return std::nullopt;
-    }
-
-    void prepare_call_frame(const machine::Function& function,
-                            const machine::Instruction& value) {
-        if (!dynamic_stack_) return;
-        const bool probe_dynamic_call = function.frame.outgoing_argument_size >= 4096;
-        const auto saved_dynamic_rsp = dynamic_call_rsp_home(function);
-        if (function.frame.outgoing_argument_alignment > 16 ||
-            probe_dynamic_call) {
-            if (!saved_dynamic_rsp) {
-                diagnostics_.error(
-                    value.location,
-                    "over-aligned dynamic call frame has no saved stack "
-                    "pointer slot");
-                return;
-            }
-        }
-        std::optional<std::int32_t> saved_dynamic_r10;
-        std::optional<std::int32_t> saved_dynamic_r11;
-        if (probe_dynamic_call) {
-            saved_dynamic_r10 = named_slot_offset(
-                function, "$dynamic.call.r10");
-            saved_dynamic_r11 = named_slot_offset(
-                function, "$dynamic.call.r11");
-            if (!saved_dynamic_r10 || !saved_dynamic_r11) {
-                diagnostics_.error(
-                    value.location,
-                    "dynamic outgoing stack probe has no scratch-register "
-                    "save slots");
-                return;
-            }
-        }
-        if (saved_dynamic_rsp) {
-            instruction("movq", "%rsp, " + memory(*saved_dynamic_rsp));
-        }
-        if (probe_dynamic_call) {
-            instruction("movq", "%r10, " + memory(*saved_dynamic_r10));
-            instruction("movq", "%r11, " + memory(*saved_dynamic_r11));
-            instruction("movq", "%rsp, %r11");
-            instruction(
-                "subq",
-                "$" + std::to_string(
-                           function.frame.outgoing_argument_size) +
-                    ", %r11");
-            if (function.frame.outgoing_argument_alignment > 16) {
-                instruction(
-                    "andq",
-                    "$-" + std::to_string(
-                                function.frame
-                                    .outgoing_argument_alignment) +
-                        ", %r11");
-            }
-            const auto probe = private_label(
-                function, "call.probe");
-            const auto final_probe = private_label(
-                function, "call.final");
-            output_ << probe << ":\n";
-            instruction("leaq", "-4096(%rsp), %r10");
-            instruction("cmpq", "%r11, %r10");
-            instruction("jbe", final_probe);
-            instruction("movq", "%r10, %rsp");
-            instruction("testb", "$0, (%rsp)");
-            instruction("jmp", probe);
-            output_ << final_probe << ":\n";
-            instruction("movq", "%r11, %rsp");
-            instruction("testb", "$0, (%rsp)");
-            instruction("movq", memory(*saved_dynamic_r10) + ", %r10");
-            instruction("movq", memory(*saved_dynamic_r11) + ", %r11");
-        } else if (function.frame.outgoing_argument_size != 0) {
-            instruction(
-                "subq",
-                "$" + std::to_string(
-                           function.frame.outgoing_argument_size) +
-                    ", %rsp");
-        }
-        if (saved_dynamic_rsp && !probe_dynamic_call) {
-            instruction("andq", "$-" + std::to_string(
-                function.frame.outgoing_argument_alignment) + ", %rsp");
         }
     }
 
@@ -26281,35 +25660,6 @@ private:
             return;
         }
         emit_fixed_call(function, value, false);
-        if (function.frame.program) return;
-        if (realigned_dynamic_frame_) {
-            const auto anchor = named_slot_offset(
-                function, "$dynamic.frame.anchor");
-            if (!anchor) {
-                diagnostics_.error(
-                    value.location,
-                    "realigned dynamic frame has no call-preserved anchor");
-            } else {
-                instruction(
-                    "movq", memory(*anchor) + ", %" +
-                                dynamic_frame_anchor_register_);
-            }
-        }
-        if (!value.deferred_frame_restore) restore_call_frame(function);
-    }
-
-    void restore_call_frame(const machine::Function& function) {
-        if (dynamic_stack_) {
-            if (const auto saved_dynamic_rsp = dynamic_call_rsp_home(function)) {
-                instruction("movq", memory(*saved_dynamic_rsp) + ", %rsp");
-            } else if (function.frame.outgoing_argument_size != 0) {
-                instruction(
-                    "addq",
-                    "$" + std::to_string(
-                               function.frame.outgoing_argument_size) +
-                        ", %rsp");
-            }
-        }
     }
 
     // The scalar phi copies of the edge from `predecessor` to `successor`,
@@ -26969,14 +26319,6 @@ private:
     // A shrink-wrapped exit that runs before the prologue has no frame.
     void emit_frame_exit(const machine::Function& function) {
         if (!frame_active_) return;
-        // Only an exit that changes the described state needs the region.
-        cfi_exit_ = cfi_ && !function.frame.program &&
-                    format_ != ObjectFormat::MachO &&
-                    (compact_gpr_saves_ || realigned_dynamic_frame_ ||
-                     (function.frame.has_frame_pointer
-                          ? frame_pointer_save_size_ != 0
-                          : frame_size_ + fixed_cfa_storage_ != 0));
-        if (cfi_exit_) output_ << ".cfi_remember_state\n";
         // The teardown keeps what is in registers the function does not
         // restore.
         if (locations_) {
@@ -26991,61 +26333,8 @@ private:
                                         });
                 }));
         }
-        restore_allocated_preserved_registers(function);
-        emit_frame_teardown(function);
-    }
-
-    void emit_frame_teardown(const machine::Function& function) {
-        if (function.frame.program) {
-            for (const auto& instruction : function.frame.program->epilogue) {
-                emit_frame_instruction(function, instruction);
-            }
-            return;
-        }
-        if (compact_gpr_saves_) return;
-        if (realigned_dynamic_frame_) {
-            instruction(
-                "movq", "%" + dynamic_frame_anchor_register_ + ", %rsp");
-            if (dwarf_cfi_enabled()) {
-                output_ << ".cfi_def_cfa %rsp, 24\n";
-            }
-            instruction("popq", "%" + dynamic_frame_anchor_register_);
-            if (dwarf_cfi_enabled()) {
-                output_ << ".cfi_restore %"
-                        << dynamic_frame_anchor_register_
-                        << "\n.cfi_def_cfa %rsp, 16\n";
-            }
-            instruction("popq", "%rbp");
-            if (dwarf_cfi_enabled()) {
-                output_ << ".cfi_restore %rbp\n";
-                if (format_ == ObjectFormat::Elf) {
-                    output_ << ".cfi_def_cfa %rsp, 8\n";
-                }
-            }
-            return;
-        }
-        if (realigned_stack_) {
-            instruction("movq", "%rbp, %rsp");
-        } else if (frame_size_ + fixed_cfa_storage_ != 0) {
-            instruction("addq",
-                        "$" + std::to_string(frame_size_ + fixed_cfa_storage_) +
-                            ", %rsp");
-            // As at the frame-pointer pop below, Darwin's compact-unwind
-            // path takes no CFA reset before the return.
-            if (!function.frame.has_frame_pointer && dwarf_cfi_enabled() &&
-                format_ != ObjectFormat::MachO) {
-                output_ << ".cfi_def_cfa_offset 8\n";
-            }
-        }
-        if (function.frame.has_frame_pointer && frame_pointer_save_size_ != 0) {
-            instruction("popq", "%rbp");
-            // Darwin's compact-unwind assembly path rejects a terminal CFA
-            // reset after the frame-pointer pop. The procedure ends at the
-            // following return, so only ELF needs this explicit transition.
-            if (format_ == ObjectFormat::Elf && dwarf_cfi_enabled()) {
-                output_ << ".cfi_def_cfa %rsp, 8\n";
-            }
-        }
+        for (const auto& instruction : function.frame.program->epilogue)
+            emit_frame_instruction(function, instruction);
     }
 
     void emit_epilogue(const machine::Function& function,
@@ -27072,9 +26361,6 @@ private:
         } else {
             instruction("retq");
         }
-        // The return block may precede other blocks in layout, whose rows
-        // describe the body state again.
-        finish_frame_exit();
     }
 
     void emit_terminator(const machine::Function& function,
@@ -27596,8 +26882,7 @@ private:
             } else {
                 const auto op = value.condition_predicate;
                 instruction(op == Opcode::None ? "jmp" : op == Opcode::FrameOverflow ? "jo" :
-                    op == Opcode::FrameCarry ? "jc" : op == Opcode::CmpNe ? "jne" :
-                    "j" + condition_code(op), frame_labels_[id]);
+                    op == Opcode::FrameCarry ? "jc" : "j" + condition_code(op), frame_labels_[id]);
             }
             return;
         }
@@ -27834,15 +27119,10 @@ private:
         } else if (value.opcode == Opcode::AbiStackRewind) {
             const auto bytes = std::get<machine::ImmediateOperand>(value.operands.front()).value;
             instruction("leaq", "-" + std::to_string(bytes) + "(%rsp), %rsp");
-        } else if (value.opcode == Opcode::FinishCall) {
-            restore_call_frame(function);
         } else if (value.opcode == Opcode::PrepareCall) {
-            if (!function.frame.program) prepare_call_frame(function, value);
-            if (!value.operands.empty()) {
-                const auto& symbol = std::get<machine::SymbolOperand>(value.operands.front());
-                (void)prepare_call_target(function, hir_.function(*symbol.function),
-                                          symbol, value.location);
-            }
+            const auto& symbol = std::get<machine::SymbolOperand>(value.operands.front());
+            (void)prepare_call_target(function, hir_.function(*symbol.function),
+                                      symbol, value.location);
         } else if (value.opcode == Opcode::OutgoingStore) {
             const auto source = value.uses.front();
             const auto offset = std::get<machine::ImmediateOperand>(value.operands[1]).value;
@@ -27889,23 +27169,6 @@ private:
             emit_global_address(function, value);
         } else if (value.opcode == Opcode::IndexedAddress) {
             emit_indexed_address(function, value);
-        } else if (value.opcode == Opcode::ReturnAddress || value.opcode == Opcode::ReadStackPointer) {
-            const auto* assigned = assigned_integer_register(function, value.defs.front());
-            const auto destination = assigned ? std::string(assigned->storage_name) : std::string("rax");
-            std::string source = "%rsp";
-            if (value.opcode == Opcode::ReturnAddress) {
-                source = !frame_active_ ? "0(%rsp)" : realigned_dynamic_frame_
-                    ? std::to_string(16) + "(%" + dynamic_frame_anchor_register_ + ")"
-                    : frame_pointer_active_
-                        ? std::to_string(frame_pointer_save_size_) + "(%rbp)"
-                        : std::to_string(entry_delta_) + "(%rsp)";
-            }
-            instruction("movq", source + ", %" + destination);
-            store(function, value.defs.front(), destination);
-        } else if (value.opcode == Opcode::StackSave ||
-                   value.opcode == Opcode::StackAllocate ||
-                   value.opcode == Opcode::StackRestore) {
-            emit_dynamic_stack(function, value);
         } else if (value.opcode == Opcode::Fparameter) {
             diagnostics_.error(value.location, "x86-64 cannot select the parameter transport");
         } else if (value.opcode == Opcode::Constant) {
@@ -28328,23 +27591,6 @@ private:
                 break;
             }
         }
-        dynamic_stack_ = dynamic_stacks_.at(function.source.value);
-        frame_pointer_active_ = function.frame.has_frame_pointer;
-        realigned_stack_ = function.frame.stack_alignment > 16;
-        realigned_dynamic_frame_ = realigned_stack_ && dynamic_stack_;
-        frame_pointer_save_size_ = function.frame.has_frame_pointer ? 8U : 0U;
-        if (function.frame.elide_incoming_saves && !dynamic_stack_ &&
-            !realigned_stack_) {
-            frame_pointer_save_size_ = 0;
-        }
-        compact_gpr_saves_ =
-            can_push_allocated_preserved_registers(function, entity);
-        compact_gpr_call_pad_ = compact_gpr_saves_ &&
-            has_calls(function) &&
-            function.callee_saved_registers.size() % 2U == 0;
-        dynamic_frame_anchor_register_.clear();
-        red_zone_base_ = 0;
-        red_zone_storage_ = 0;
         plan_fused_integer_address_adds(function);
         loop_headers_.clear();
         if (options_.loop_alignment > 1) {
@@ -28395,28 +27641,6 @@ private:
                     }
                 }
             }
-        }
-        if (realigned_dynamic_frame_) {
-            const auto* anchor = function.frame.cfa_anchor_register
-                ? canonical_storage_view(
-                      *function.frame.cfa_anchor_register)
-                : nullptr;
-            if (!anchor || anchor->register_class != RegisterClass::integer) {
-                diagnostics_.error(
-                    function.location,
-                    "over-aligned VLA frame has no selected x86-64 CFA "
-                    "anchor register");
-                return;
-            }
-            dynamic_frame_anchor_register_ = anchor->storage_name;
-        }
-        if (realigned_stack_ &&
-            function.frame.stack_alignment > (std::uint32_t{1} << 31U)) {
-            diagnostics_.error(
-                function.location,
-                "x86-64 stack alignment exceeds the encodable frame "
-                "realignment mask");
-            return;
         }
         if (!safe_assembly_text(function.symbol) ||
             (entity.section && !safe_assembly_text(*entity.section))) {
@@ -28511,239 +27735,28 @@ private:
         // Mach-O block labels are not temporary symbols, and llvm-mc takes
         // no CFI directive after one; -g describes no Mach-O frames.
         cfi_ = describe_frame_with_cfi();
-        cfi_state_ = frame_cfi().entry();
-        cfi_exit_ = false;
-        if (function.frame.program) {
-            cfi_body_ = cfi_state_;
-            for (const auto& instruction : function.frame.program->prologue)
-                for (const auto& record : instruction.frame_unwind)
-                    native::FrameCfi::apply(cfi_body_, record);
-        }
+        const auto& program = *function.frame.program;
+        cfi_state_ = cfi_body_ = frame_cfi().entry();
+        for (const auto& inst : program.prologue)
+            for (const auto& record : inst.frame_unwind)
+                native::FrameCfi::apply(cfi_body_, record);
+
         if (debug_) debug_->begin_function(function.source);
         pending_location_ = function.location;
         pending_site_.reset();
-        if (dwarf_cfi_enabled()) {
-            output_ << ".cfi_startproc\n";
-            describe_unsaved_registers(function);
-        }
+        if (cfi_) output_ << ".cfi_startproc\n";
         const bool seh = format_ == ObjectFormat::Coff && unwind_enabled();
         if (seh) output_ << ".seh_proc " << symbol << "\n";
-        const auto prologue_start = output_.tellp();
+        emit_frame_unwind(program.entry_unwind);
 
-        const auto storage = function.frame.local_size;
-        const auto red_zone = !compact_gpr_saves_ &&
-            use_red_zone(function, entity, storage);
-        fixed_cfa_storage_ = fixed_cfa_save_size(function);
-        const auto fixed_cfa_storage = fixed_cfa_storage_;
-        if (seh && fixed_cfa_storage > 240) {
-            diagnostics_.error(function.location,
-                "Win64 unwind cannot describe a frame-register offset greater than 240 bytes");
-            return;
-        }
         framed_ = machine::framed_blocks(function);
-        if (function.frame.program) {
-            emit_frame_unwind(function.frame.program->entry_unwind);
-            frame_size_ = function.frame.program->stack_size - frame_pointer_save_size_;
-            if (!function.frame.prologue_block) {
-                for (const auto &instruction : function.frame.program->prologue) {
-                    emit_frame_instruction(function, instruction);
-                }
-            }
-        } else {
-            if (compact_gpr_saves_) {
-                frame_size_ = static_cast<std::uint32_t>(
-                    function.callee_saved_registers.size() * 8U +
-                    (compact_gpr_call_pad_ ? 8U : 0U));
-            } else if (realigned_dynamic_frame_) {
-                instruction("pushq", "%rbp");
-                if (seh)
-                    output_ << ".seh_pushreg %rbp\n";
-                if (dwarf_cfi_enabled()) {
-                    output_ << ".cfi_def_cfa_offset 16\n"
-                               ".cfi_offset %rbp, -16\n";
-                }
-                instruction("movq", "%rsp, %rbp");
-                if (dwarf_cfi_enabled()) {
-                    output_ << ".cfi_def_cfa_register %rbp\n";
-                }
-                instruction("pushq", "%" + dynamic_frame_anchor_register_);
-                if (seh) {
-                    output_ << ".seh_pushreg %" << dynamic_frame_anchor_register_
-                            << "\n";
-                }
-                if (dwarf_cfi_enabled()) {
-                    output_ << ".cfi_offset %" << dynamic_frame_anchor_register_
-                            << ", -24\n";
-                }
-                instruction("movq", "%rsp, %" + dynamic_frame_anchor_register_);
-                if (dwarf_cfi_enabled()) {
-                    output_ << ".cfi_def_cfa %" << dynamic_frame_anchor_register_
-                            << ", 24\n";
-                }
-                frame_size_ = storage;
-            } else if (function.frame.has_frame_pointer) {
-                // A function that never returns may skip saving RBP.
-                if (frame_pointer_save_size_ != 0) {
-                    instruction("pushq", "%rbp");
-                    if (seh)
-                        output_ << ".seh_pushreg %rbp\n";
-                    if (dwarf_cfi_enabled()) {
-                        output_ << ".cfi_def_cfa_offset 16\n"
-                                   ".cfi_offset %rbp, -16\n";
-                    }
-                }
-                instruction("movq", "%rsp, %rbp");
-                if (seh && !realigned_stack_ && fixed_cfa_storage == 0) {
-                    output_ << ".seh_setframe %rbp, 0\n";
-                }
-                if (dwarf_cfi_enabled()) {
-                    output_ << ".cfi_def_cfa_register %rbp\n";
-                }
-                frame_size_ = realigned_stack_                ? storage
-                              : frame_pointer_save_size_ != 0 ? align_up(storage, 16)
-                              : storage != 0 || has_calls(function)
-                                  ? align_up(storage + 8U, 16U) - 8U
-                                  : 0U;
-            } else if (red_zone) {
-                const auto span = align_up(storage + 8U, 16U) - 8U;
-                red_zone_base_ = -static_cast<std::int32_t>(span);
-                red_zone_storage_ = storage;
-                frame_size_ = 0;
-            } else {
-                const bool needs_frame = storage != 0 || has_calls(function);
-                frame_size_ = needs_frame ? align_up(storage + 8U, 16U) - 8U : 0U;
-            }
-            if (!compact_gpr_saves_ && !red_zone && !realigned_stack_ &&
-                frame_size_ < storage) {
-                frame_size_ = align_up(storage + 8U, 16U) - 8U;
-            }
-            const bool fixed_cfa_prologue =
-                realigned_stack_ || fixed_cfa_storage != 0;
-            if (fixed_cfa_prologue) {
-                if (fixed_cfa_storage != 0) {
-                    instruction("subq",
-                                "$" + std::to_string(fixed_cfa_storage) + ", %rsp");
-                    if (seh) {
-                        output_ << ".seh_stackalloc " << fixed_cfa_storage << '\n';
-                    }
-                }
-                if (seh) {
-                    output_ << ".seh_setframe %"
-                            << (realigned_dynamic_frame_
-                                    ? dynamic_frame_anchor_register_
-                                    : std::string("rbp"))
-                            << ", " << fixed_cfa_storage << '\n';
-                }
-                save_allocated_preserved_registers(function, seh);
-                // Win64 cannot encode an arbitrary stack-align instruction. The
-                // stable frame-register relationship and all fixed saves are
-                // complete here; the local region begins after prologue.
-                if (seh)
-                    output_ << ".seh_endprologue\n";
-            }
-            if (compact_gpr_saves_) {
-                auto cfa_offset = 8U;
-                for (const auto physical : function.callee_saved_registers) {
-                    const auto *view = canonical_storage_view(physical);
-                    if (!view)
-                        continue;
-                    instruction("pushq", "%" + std::string(view->storage_name));
-                    if (seh) {
-                        output_ << ".seh_pushreg %" << view->storage_name << '\n';
-                    }
-                    if (dwarf_cfi_enabled()) {
-                        cfa_offset += 8U;
-                        output_ << ".cfi_def_cfa_offset " << cfa_offset
-                                << "\n.cfi_offset %" << view->storage_name << ", -"
-                                << cfa_offset << '\n';
-                    }
-                }
-                if (compact_gpr_call_pad_) {
-                    instruction("subq", "$8, %rsp");
-                    if (seh)
-                        output_ << ".seh_stackalloc 8\n";
-                    if (dwarf_cfi_enabled()) {
-                        cfa_offset += 8U;
-                        output_ << ".cfi_def_cfa_offset " << cfa_offset << '\n';
-                    }
-                }
-            } else if (!red_zone && static_frame_needs_probe(function)) {
-                emit_probed_static_frame(function, realigned_dynamic_frame_
-                                                       ? fixed_cfa_storage + 8U
-                                                       : fixed_cfa_storage);
-                if (dwarf_cfi_enabled() && !function.frame.has_frame_pointer &&
-                    format_ == ObjectFormat::MachO) {
-                    output_ << ".cfi_def_cfa_offset " << frame_size_ + 8U << '\n';
-                }
-            } else if (realigned_stack_) {
-                if (frame_size_ != 0) {
-                    instruction("subq", "$" +
-                                            std::to_string(
-                                                frame_size_ +
-                                                (realigned_dynamic_frame_ ? 8U : 0U)) +
-                                            ", %rsp");
-                }
-                instruction("andq", "$-" +
-                                        std::to_string(function.frame.stack_alignment) +
-                                        ", %rsp");
-            } else if (frame_size_ != 0) {
-                instruction("subq", "$" + std::to_string(frame_size_) + ", %rsp");
-                if (seh && !fixed_cfa_prologue) {
-                    output_ << ".seh_stackalloc " << frame_size_ << "\n";
-                }
-                if (dwarf_cfi_enabled() && !function.frame.has_frame_pointer) {
-                    output_ << ".cfi_def_cfa_offset " << frame_size_ + 8U << '\n';
-                }
-            }
-            if (realigned_dynamic_frame_) {
-                instruction("movq", "%rsp, %rbp");
-                const auto anchor =
-                    named_slot_offset(function, "$dynamic.frame.anchor");
-                if (!anchor) {
-                    diagnostics_.error(
-                        function.location,
-                        "realigned dynamic frame has no anchor spill slot");
-                    return;
-                }
-                instruction("movq", "%" + dynamic_frame_anchor_register_ + ", " +
-                                        memory(*anchor));
-            }
-            if (!fixed_cfa_prologue) {
-                save_allocated_preserved_registers(function, seh);
-                if (seh)
-                    output_ << ".seh_endprologue\n";
-            }
-        }
-        // A cold part of a frame without a program starts from the frame
-        // the prologue describes.
-        std::string prologue_cfi;
-        if (dwarf_cfi_enabled() && !function.frame.program) {
-            std::istringstream prologue(output_.str().substr(
-                static_cast<std::size_t>(prologue_start)));
-            for (std::string line; std::getline(prologue, line);) {
-                if (line.starts_with(".cfi_")) prologue_cfi += line + '\n';
-            }
-        }
-        entry_delta_ =
-            static_cast<std::int32_t>(frame_size_ + frame_pointer_save_size_);
-        // ABI stack-piece offsets are relative to the caller's RSP
-        // immediately before call. At callee entry only the return-address
-        // word precedes them.
-        incoming_stack_base_ = 8;
-        // Entry captures run before a shrink-wrapped prologue.
         frame_active_ = !function.frame.prologue_block;
+        if (frame_active_) {
+            for (const auto& inst : program.prologue)
+                emit_frame_instruction(function, inst);
+        }
         if (debug_) debug_->end_prologue();
-        // Below the caller's stack pointer: the return address, the frame
-        // pointer, saves, and frame, the anchor of a realigned dynamic frame,
-        // the most a realignment can skip, and red-zone storage.
-        stack_usage_ = function.frame.program
-            ? mir::StackUsage{function.frame.program->addresses->stack_usage,
-                              function.frame.program->addresses->dynamic}
-            : mir::StackUsage{8U + frame_pointer_save_size_ + fixed_cfa_storage_ + frame_size_ +
-                                  (realigned_dynamic_frame_ ? 16U : 0U) +
-                                  (realigned_stack_ ? function.frame.stack_alignment - 8U : 0U) +
-                                  static_cast<std::uint32_t>(-red_zone_base_),
-                              dynamic_stack_};
+        stack_usage_ = {program.addresses->stack_usage, program.addresses->dynamic};
 
         edge_temporaries_ = edge_offsets(function);
         deferred_edge_stubs_.clear();
@@ -28754,7 +27767,7 @@ private:
                 if (block(function, stub.predecessor).cold != cold) continue;
                 frame_active_ = framed_[stub.predecessor.value];
                 output_ << stub.label << ":\n";
-                if (cfi_ && function.frame.program)
+                if (cfi_)
                     frame_cfi().transition(output_, cfi_state_,
                                            frame_active_ ? cfi_body_ : frame_cfi().entry());
                 if (const auto& from = block(function, stub.predecessor).instructions;
@@ -28784,15 +27797,14 @@ private:
                     diagnostics_.error(function.location, section_error);
                     return;
                 }
-                if (dwarf_cfi_enabled()) output_ << ".cfi_endproc\n";
+                if (cfi_) output_ << ".cfi_endproc\n";
                 if (debug_) debug_->split_function(output_, cold_symbol);
                 output_ << ".size " << symbol << ", .-" << symbol << '\n' << *cold_section
                         << "\n.type " << cold_symbol << ",@function\n" << cold_symbol << ":\n";
-                if (dwarf_cfi_enabled()) {
+                if (cfi_) {
                     output_ << ".cfi_startproc\n";
-                    describe_unsaved_registers(function);
-                    output_ << prologue_cfi;
                     cfi_state_ = frame_cfi().entry();
+                    emit_frame_unwind(program.entry_unwind);
                 }
                 cold_part = true;
             }
@@ -28808,7 +27820,7 @@ private:
         native::finish_function_code(emitted_instructions_ != 0, [&](const auto& trap) {
             emit_terminator(function, block(function, function.entry), trap, std::nullopt);
         });
-        if (dwarf_cfi_enabled()) output_ << ".cfi_endproc\n";
+        if (cfi_) output_ << ".cfi_endproc\n";
         if (seh) output_ << ".seh_endproc\n";
         // Slot homes hold their variables in every block of a frame that is
         // set up at entry; those of a shrink-wrapped frame are given from
@@ -28878,7 +27890,6 @@ private:
     }
 
     machine::Module& module_;
-    std::unordered_map<std::uint32_t, bool> dynamic_stacks_;
     const hir::Module& hir_;
     const ManualAbiPlans& manual_plans_;
     const DynamicAbiPlans& dynamic_plans_;
@@ -28899,7 +27910,6 @@ private:
     std::unordered_set<std::string> reported_unavailable_;
     bool cfi_{};
     // Inside a legacy frame's exit, between remember and restore.
-    bool cfi_exit_{};
     // The state the printed directives describe, and that of the body.
     native::CfiState cfi_state_;
     native::CfiState cfi_body_;
@@ -28917,20 +27927,6 @@ private:
     std::vector<unsigned> copy_loop_depths_;
     std::uint32_t next_label_{};
     std::array<std::string, static_cast<unsigned>(FrameLabel::Count)> frame_labels_;
-    std::uint32_t frame_size_{};
-    std::uint32_t frame_pointer_save_size_{};
-    std::int32_t red_zone_base_{};
-    std::uint32_t red_zone_storage_{};
-    std::int32_t entry_delta_{};
-    std::int32_t incoming_stack_base_{};
-    bool dynamic_stack_{};
-    bool frame_pointer_active_{};
-    bool realigned_stack_{};
-    bool realigned_dynamic_frame_{};
-    // Bytes of callee-save homes kept directly below the RBP frame record.
-    std::uint32_t fixed_cfa_storage_{};
-    bool compact_gpr_saves_{};
-    bool compact_gpr_call_pad_{};
     bool uses_wide_vectors_{};
     bool check_vector_encoding_{};
     std::array<bool, 64> unsavable_vector_views_{};
@@ -28938,7 +27934,6 @@ private:
     // code being emitted does.
     std::vector<bool> framed_;
     bool frame_active_{true};
-    std::string dynamic_frame_anchor_register_;
     std::string current_operation_;
     const machine::Function* active_function_{};
     std::size_t emitted_instructions_{};

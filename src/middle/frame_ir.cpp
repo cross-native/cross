@@ -162,6 +162,18 @@ bool verify_frame_program(const Function& function, Diagnostics& diagnostics) {
     std::unordered_set<std::uint32_t> overwritten_bases;
     std::unordered_set<std::uint32_t> restored;
     const auto stack_offset = [&]() { return bases.at(program.stack_pointer.id); };
+    const auto red_zone = program.addresses && program.addresses->red_zone_storage
+        ? program.addresses->local.offset : 0;
+    const auto slot_address = [&](const StackSlot& slot) -> std::optional<std::int64_t> {
+        if (!slot.frame_offset) return std::nullopt;
+        if (program.addresses && program.addresses->fixed_save_base &&
+            slot.kind == StackSlotKind::CalleeSave && *slot.frame_offset < 0) {
+            const auto base = bases.find(program.addresses->fixed_save_base->id);
+            if (base == bases.end()) return std::nullopt;
+            return base->second + *slot.frame_offset;
+        }
+        return *slot.frame_offset - static_cast<std::int64_t>(program.stack_size) + red_zone;
+    };
     const auto adjust = [&](Register base, std::int32_t delta) {
         if (base != program.stack_pointer) {
             fail("frame writeback must update the declared stack pointer");
@@ -259,7 +271,7 @@ bool verify_frame_program(const Function& function, Diagnostics& diagnostics) {
                 }
                 const auto bytes = static_cast<std::uint32_t>(transfer.reg.mode.bits / 8U);
                 const auto address = origin + transfer.offset;
-                if (address < stack_offset() || address + bytes > 0) {
+                if (address < stack_offset() + red_zone || address + bytes > 0) {
                     fail("machine frame transfer lies outside allocated stack storage");
                 }
                 if (!transfer.slot) {
@@ -270,9 +282,7 @@ bool verify_frame_program(const Function& function, Diagnostics& diagnostics) {
                     } else {
                         const auto& slot = function.stack_slots[transfer.slot->value];
                         if (slot.elided || slot.size != bytes ||
-                            slot.saved_register != transfer.reg || !slot.frame_offset ||
-                            *slot.frame_offset - static_cast<std::int64_t>(program.stack_size) !=
-                                address) {
+                            slot.saved_register != transfer.reg || slot_address(slot) != address) {
                             fail("machine frame transfer size disagrees with its stack slot");
                         }
                     }
@@ -292,8 +302,7 @@ bool verify_frame_program(const Function& function, Diagnostics& diagnostics) {
                         if (slot.elided || !slot.frame_offset || slot.hard_register ||
                             slot.kind == StackSlotKind::CalleeSave ||
                             slot.kind == StackSlotKind::IncomingArgument) continue;
-                        const auto begin = *slot.frame_offset -
-                            static_cast<std::int64_t>(program.stack_size);
+                        const auto begin = *slot_address(slot);
                         if (address < begin + slot.size && begin < address + bytes) {
                             fail("machine frame incoming save overlaps live frame storage");
                         }

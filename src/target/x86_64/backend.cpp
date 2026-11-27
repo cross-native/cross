@@ -191,13 +191,19 @@ public:
         const machine::Module& module, const Subtarget& subtarget,
         const CompilerOptions&, Diagnostics& diagnostics) const override {
         bool valid = true;
+        const auto frame_base = [](machine::Register reg) {
+            return reg.kind == machine::RegisterKind::Physical && reg.id < 16 &&
+                   reg.mode == machine::i64;
+        };
         for (const auto& function : module.functions) {
-            if (function.frame.program &&
+            if (!function.frame.program || !function.frame.program->addresses ||
+                !frame_base(function.frame.program->addresses->local.base) ||
+                !frame_base(function.frame.program->addresses->return_address.base) ||
                 function.frame.program->stack_pointer !=
                     machine::Register::physical_register(
                         {find_register_view("rsp")->storage_id}, machine::i64)) {
                 diagnostics.error(function.location,
-                                  "x86-64 frame program must use RSP in 64-bit mode");
+                                  "x86-64 requires a frame program with resolved 64-bit stack addresses");
                 valid = false;
             }
             for (const auto& slot : function.stack_slots) {
@@ -248,6 +254,11 @@ public:
                                           "illegal selected x86-64 operands");
                         valid = false;
                     };
+                    for (const auto& operand : instruction.operands) {
+                        if (const auto* address = std::get_if<machine::FrameAddressOperand>(&operand);
+                            address && !frame_base(address->base))
+                            bad_operands();
+                    }
                     if (explicit_simd_form(instruction.opcode)) {
                         for (const auto& operand : instruction.operands) {
                             if (const auto* reg = std::get_if<machine::RegisterOperand>(&operand)) {
