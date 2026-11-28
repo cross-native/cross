@@ -4488,7 +4488,7 @@ The following object, type, and symbol attributes are normative:
 | `retain` | Requires the object format/linker retention flag as well as emission. |
 | `weak` | Gives an external definition weak binding. |
 | `weakref("name")` | Emits a weak undefined reference to the given link name. |
-| `alias("name")` | Defines the entity as an alias of a compatible definition with that link name. |
+| `alias("name")` | Defines the entity as an alias of a compatible definition with that link name. The alias declaration determines the linkage of the alias regardless of the order of compatible declarations in the group. |
 | `visibility("kind")` | Selects `default`, `hidden`, `protected`, or `internal` visibility when supported. |
 | `noinit` | Places an uninitialized static-duration object in non-zeroed storage. |
 | `address(N)` | On a declaration without an initializer or body: the entity is at the fixed address `N`, a nonzero `uptr` value; it has no link symbol, no storage is emitted, and references use that address. A definition of it in the group, or `alias`, `weakref`, or `thread_local` with it, is an error. |

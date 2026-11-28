@@ -286,3 +286,28 @@ foreach(pattern
             "symbol-indirection diagnostic lacks '${pattern}'\n${error_stderr}")
     endif()
 endforeach()
+
+set(group_dir "${CMAKE_CURRENT_LIST_DIR}/alias_group")
+foreach(profile n64 aarch64-linux x86_64-elf)
+    foreach(first left right)
+        if(first STREQUAL "left")
+            set(second right)
+        else()
+            set(second left)
+        endif()
+        execute_process(
+            COMMAND "${CC}" -S -O2 -mprofile=${profile}
+                    "${group_dir}/${first}.x" "${group_dir}/${second}.x"
+                    "${group_dir}/limits.x" -o -
+            RESULT_VARIABLE status OUTPUT_VARIABLE assembly ERROR_VARIABLE errors)
+        if(NOT status EQUAL 0)
+            message(FATAL_ERROR "${profile} alias group failed: ${errors}")
+        endif()
+        foreach(pair "adjusted_left,adjust_left" "adjusted_right,adjust_right" "shared_reading,reading_value")
+            string(REGEX REPLACE ",.*" "" alias_name "${pair}")
+            if(NOT assembly MATCHES "[.]set ${pair}" OR NOT assembly MATCHES "[.]weak ${alias_name}")
+                message(FATAL_ERROR "${profile} missing weak alias ${pair}")
+            endif()
+        endforeach()
+    endforeach()
+endforeach()

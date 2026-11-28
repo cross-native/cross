@@ -12390,7 +12390,7 @@ if(BUILD_TESTING)
                 -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/symbol-indirection
                 -P "${CMAKE_SOURCE_DIR}/test/backend/native/symbol_indirection.cmake")
     set_tests_properties(cross_symbol_indirection PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;backend.native;feature.object;feature.calls")
+        LABELS "check.compile;arch.x86_64;arch.aarch64;arch.mips;backend.native;feature.object;feature.calls")
     foreach(arch IN ITEMS
             "x86_64;x86_64-unknown-linux-gnu,x86_64-w64-windows-gnu,x86_64-apple-darwin"
             "mips;mips-unknown-elf,mips64el-unknown-elf")

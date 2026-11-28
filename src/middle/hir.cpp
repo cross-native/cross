@@ -1802,6 +1802,16 @@ private:
         }
     }
 
+    template <typename Entity>
+    static auto symbol_definition(const Entity& entity) {
+        if (entity.definition) return entity.definition;
+        for (const auto* declaration : entity.declarations)
+            for (const auto& attribute : declaration->attributes)
+                if (attribute.name == "alias")
+                    return declaration;
+        return entity.definition;
+    }
+
     // IDs follow emission order: source units in command-line order and,
     // within a unit, definitions in definition order. An entity without a
     // definition keeps the place of its first declaration.
@@ -1818,7 +1828,8 @@ private:
         std::vector<std::pair<std::size_t, std::size_t>> places;
         places.reserve(entities.size());
         for (const auto& entity : entities) {
-            const auto* source = entity.definition ? entity.definition : entity.declarations.front();
+            const auto* source = symbol_definition(entity);
+            if (!source) source = entity.declarations.front();
             const auto unit = units.find(source->source_unit);
             places.emplace_back(unit == units.end() ? units.size() : unit->second,
                                 positions.at(source));
@@ -1888,9 +1899,8 @@ private:
                     }
                 }
             }
-            const auto* representative = function.definition
-                                             ? function.definition
-                                             : function.declarations.back();
+            const auto* representative = symbol_definition(function);
+            if (!representative) representative = function.declarations.back();
             std::vector<const Attribute*> address_attributes;
             for (const auto* declaration : function.declarations)
                 if (const auto* attribute = declaration->attribute("address")) {
@@ -2539,9 +2549,8 @@ private:
     ContinuationTask<void> finish_objects_async() {
         for (auto& object : module_.objects) {
             if (resource_failed()) co_return;
-            const auto* representative = object.definition
-                                             ? object.definition
-                                             : object.declarations.back();
+            const auto* representative = symbol_definition(object);
+            if (!representative) representative = object.declarations.back();
             if (object.definition)
                 (void)complete_object_type(object.type, representative->location);
             object.location = representative->location;
