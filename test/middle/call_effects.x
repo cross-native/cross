@@ -30,6 +30,9 @@ global i32 (*hook)(i32);
     *p = *p + 1;
     bumps = bumps + 1;
 }
+[[noinline]] static void bump_indexed(i32 index) {
+    bump_counted(&values[index & 3]);
+}
 // Keeps its argument; the next writes through what it kept.
 [[noinline]] static void keep(i32 *p) { kept = p; }
 [[noinline]] static void poke(i32 k) {
@@ -95,6 +98,29 @@ global i32 (*hook)(i32);
         bump(&limit);
     }
     return total;
+}
+
+// The transitive stores reach values and bumps, so limit leaves the loop
+// and a second read forwards across the call.
+[[noinline]] global i32 distinct_loop(i32 n) {
+    i32 total = 0;
+    for (i32 i = 0; i < n; i++) {
+        total += limit;
+        bump_indexed(i);
+    }
+    return total;
+}
+
+[[noinline]] global i32 distinct_forward(i32 i) {
+    i32 before = limit;
+    bump_indexed(i);
+    return before + limit;
+}
+
+[[noinline]] global i32 unknown_forward(i32 i) {
+    i32 before = values[1];
+    poke(i);
+    return before + values[1];
 }
 
 // The array's address reaches only `fill`, which does not keep it, so
@@ -217,6 +243,13 @@ global u32 test_entry() {
     if ($::runtime(counted(4)) != 604) return 2u32;
     limit = 5;
     if ($::runtime(limit_through_argument(3)) != 18 || limit != 8) return 3u32;
+    values[0] = 0;
+    values[1] = 3;
+    bumps = 0;
+    if ($::runtime(distinct_loop(2)) != 16 || values[1] != 4 || bumps != 2) return 15u32;
+    if ($::runtime(distinct_forward(1)) != 16 || values[1] != 5 || bumps != 3) return 16u32;
+    keep(values);
+    if ($::runtime(unknown_forward(2)) != 45 || values[1] != 40) return 17u32;
     if ($::runtime(local_scan(6)) != 16) return 4u32;
     if ($::runtime(kept_scan(5)) != 95) return 5u32;
     values[0] = 1;

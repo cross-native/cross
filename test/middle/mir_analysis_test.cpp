@@ -938,10 +938,11 @@ bool capture_context_checks() {
     ok &= expect(!analysis.call_may_write(values[8], store) &&
                      analysis.call_may_write(values[9], store),
                  "unknown calls reach a local only after capture");
-    GroupEffects effects(1);
-    effects[0].known = true;
-    effects[0].writes_through = {true};
-    effects[0].captures = {false};
+    GroupEffects effects;
+    effects.functions.resize(1);
+    effects.functions[0].known = true;
+    effects.functions[0].writes_through = {true};
+    effects.functions[0].captures = {false};
     values[13].callee = hir::FunctionId{0};
     const AccessAnalysis noncapturing(function, module, target, &effects);
     ok &= expect(noncapturing.call_may_write(values[13], *noncapturing.access(values[12])),

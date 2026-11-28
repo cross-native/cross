@@ -80,6 +80,9 @@ struct FunctionEffects {
     // The kinds of those writes, without repeats; only the kind of any
     // write once one may be of any kind.
     std::vector<WrittenKind> other_kinds;
+    // Named storage reached by those writes. A missing set means some base
+    // is unknown or the set exceeded its budget.
+    std::optional<std::vector<hir::ObjectId>> other_objects{std::in_place};
     // By argument position: it may write the object the pointer points
     // into, and the pointer may outlive the call (stored, returned, or
     // passed where it may be).
@@ -87,8 +90,12 @@ struct FunctionEffects {
     std::vector<bool> captures;
     friend bool operator==(const FunctionEffects&, const FunctionEffects&) = default;
 };
-// Indexed by function; a function without a known body has `known` false.
-using GroupEffects = std::vector<FunctionEffects>;
+struct GroupEffects {
+    // Indexed by function; a function without a known body has `known` false.
+    std::vector<FunctionEffects> functions;
+    // Defined objects with distinct storage and a stable binding.
+    std::vector<bool> named_objects;
+};
 [[nodiscard]] GroupEffects infer_group_effects(const ManagedModule& module,
                                                const hir::Module& hir_module,
                                                const TargetInfo& target,

@@ -159,8 +159,8 @@ void set(std::vector<bool>& bits, std::size_t index) {
     bits[index] = true;
 }
 
-// Records a write of `kind` to memory that no argument points into.
-void write_other(FunctionEffects& effects, const WrittenKind& kind) {
+// Records the kind of a write to memory that no argument points into.
+void write_other_kind(FunctionEffects& effects, const WrittenKind& kind) {
     effects.writes_other = true;
     auto& kinds = effects.other_kinds;
     const WrittenKind any;
@@ -187,16 +187,50 @@ void write_other(FunctionEffects& effects, const WrittenKind& kind) {
     }
 }
 
+void write_other_object(FunctionEffects& effects, std::optional<hir::ObjectId> object) {
+    auto& objects = effects.other_objects;
+    if (!objects) return;
+    if (object && std::ranges::find(*objects, *object) != objects->end()) return;
+    constexpr std::size_t maximum_objects = 16;
+    if (!object || objects->size() == maximum_objects)
+        objects.reset();
+    else
+        objects->push_back(*object);
+}
+
+void write_other(FunctionEffects& effects, const WrittenKind& kind,
+                 std::optional<hir::ObjectId> object = std::nullopt) {
+    write_other_kind(effects, kind);
+    write_other_object(effects, object);
+}
+
+void merge_other_writes(FunctionEffects& into, const FunctionEffects& from) {
+    for (const auto& kind : from.other_kinds) write_other_kind(into, kind);
+    if (!from.other_objects) {
+        write_other_object(into, std::nullopt);
+    } else {
+        for (const auto object : *from.other_objects) write_other_object(into, object);
+    }
+}
+
+bool defined_storage(const hir::Object& entity) {
+    return entity.definition && !entity.provides_storage && !entity.weak &&
+           !entity.alias_target && !entity.weakref_target && !entity.fixed_address;
+}
+
+bool interposable(Linkage linkage, hir::SymbolVisibility visibility,
+                  const CompilerOptions& options) {
+    return linkage == Linkage::Global && visibility == hir::SymbolVisibility::Default &&
+           options.position_independent && !options.pie && options.semantic_interposition;
+}
+
 // The records that the object holds whose address `object` is, for one
 // that a definition names, as MemoryAccess::defined holds them.
 std::optional<hir::DefinedRecords> defined_object(const hir::Module& module,
                                                   const TargetInfo& target,
                                                   hir::ObjectId object) {
     const auto& entity = module.object(object);
-    if (!entity.definition || entity.provides_storage || entity.weak ||
-        entity.alias_target || entity.weakref_target || entity.fixed_address) {
-        return std::nullopt;
-    }
+    if (!defined_storage(entity)) return std::nullopt;
     return module.defined_records(entity.type, target);
 }
 
@@ -269,10 +303,6 @@ void summarize_body(const ManagedFunction& function, const hir::Module& hir_modu
     const auto keep = [&](ValueId id) {
         if (argument[id.value]) set(effects.captures, *argument[id.value]);
     };
-    const auto write = [&](ValueId address, const WrittenKind& kind) {
-        if (argument[address.value]) set(effects.writes_through, *argument[address.value]);
-        else if (!own[address.value]) write_other(effects, kind);
-    };
     // The bytes of its record's object that a store's access path reaches.
     const auto stored_bytes = [&](const ManagedValue& store)
         -> std::optional<std::pair<std::uint64_t, std::uint64_t>> {
@@ -281,13 +311,21 @@ void summarize_body(const ManagedFunction& function, const hir::Module& hir_modu
         if (!store.access_record || !store.access_offset || !size) return std::nullopt;
         return std::pair{*store.access_offset, *store.access_offset + *size};
     };
-    // The defined object that a stored address points into.
-    const auto defined_at = [&](ValueId address) -> std::optional<hir::DefinedRecords> {
+    const auto named = [&](std::optional<hir::ObjectId> object) {
+        return object && group.named_objects[object->value] ? object : std::nullopt;
+    };
+    const auto write = [&](ValueId address, WrittenKind kind, bool direct_store = false) {
+        if (argument[address.value]) {
+            set(effects.writes_through, *argument[address.value]);
+            return;
+        }
+        if (own[address.value]) return;
         auto root = address.value;
         while (arithmetic(function.values[root])) root = function.values[root].operands[0].value;
-        const auto& value = function.values[root];
-        if (value.kind != ValueKind::GlobalAddress || !value.object) return std::nullopt;
-        return defined_object(hir_module, target, *value.object);
+        const auto& base = function.values[root];
+        const auto object = base.kind == ValueKind::GlobalAddress ? base.object : std::nullopt;
+        if (direct_store && object) kind.defined = defined_object(hir_module, target, *object);
+        write_other(effects, kind, named(object));
     };
     for (const auto& block : function.blocks) {
         if (block.terminator.value) keep(*block.terminator.value);
@@ -307,7 +345,7 @@ void summarize_body(const ManagedFunction& function, const hir::Module& hir_modu
                 break;
             case ValueKind::PointerStore:
                 write(value.operands[0], {value.type_classes, value.access_record,
-                                          stored_bytes(value), defined_at(value.operands[0])});
+                                          stored_bytes(value), std::nullopt}, true);
                 keep(value.operands[1]);
                 break;
             case ValueKind::Store:
@@ -315,17 +353,17 @@ void summarize_body(const ManagedFunction& function, const hir::Module& hir_modu
                 break;
             case ValueKind::GlobalStore:
                 write_other(effects, {value.type_classes, value.access_record, std::nullopt,
-                                      defined_object(hir_module, target, *value.object)});
+                                      defined_object(hir_module, target, *value.object)},
+                            named(value.object));
                 keep(value.operands[0]);
                 break;
             case ValueKind::Call: {
-                const auto* callee = value.callee && value.callee->value < group.size() &&
-                                             group[value.callee->value].known
-                                         ? &group[value.callee->value]
+                const auto* callee = value.callee && value.callee->value < group.functions.size() &&
+                                             group.functions[value.callee->value].known
+                                         ? &group.functions[value.callee->value]
                                          : nullptr;
                 if (!callee) write_other(effects, {});
-                else if (callee->writes_other)
-                    for (const auto& kind : callee->other_kinds) write_other(effects, kind);
+                else if (callee->writes_other) merge_other_writes(effects, *callee);
                 for (std::size_t index = 0; index < value.call_arguments.size(); ++index) {
                     const auto& passed = value.call_arguments[index];
                     if (!passed.value) continue;
@@ -404,16 +442,17 @@ GroupEffects infer_group_effects(const ManagedModule& module,
                                  const hir::Module& hir_module,
                                  const TargetInfo& target,
                                  const CompilerOptions& options) {
-    GroupEffects group(hir_module.functions.size());
+    GroupEffects group;
+    group.functions.resize(hir_module.functions.size());
+    group.named_objects.reserve(hir_module.objects.size());
+    for (const auto& object : hir_module.objects)
+        group.named_objects.push_back(defined_storage(object) &&
+            !interposable(object.linkage, object.visibility, options));
     for (const auto& function : module.functions) {
         const auto& entity = hir_module.function(function.source);
         // A definition that the link or loader can replace is unknown.
-        const bool preemptible =
-            entity.linkage == Linkage::Global &&
-            entity.visibility == hir::SymbolVisibility::Default &&
-            options.position_independent && !options.pie &&
-            options.semantic_interposition;
-        auto& effects = group[function.source.value];
+        const bool preemptible = interposable(entity.linkage, entity.visibility, options);
+        auto& effects = group.functions[function.source.value];
         effects.known = !entity.weak && !entity.alias_target && !entity.weakref_target &&
                         !preemptible;
         // An argument beyond the named parameters stays unknown.
@@ -430,7 +469,7 @@ GroupEffects infer_group_effects(const ManagedModule& module,
     for (bool changed = true; changed;) {
         changed = false;
         for (const auto& function : module.functions) {
-            auto& effects = group[function.source.value];
+            auto& effects = group.functions[function.source.value];
             if (!effects.known) continue;
             auto next = effects;
             summarize_body(function, hir_module, target, group, next);
@@ -730,10 +769,10 @@ bool AccessAnalysis::may_read_written(const MemoryAccess& store, const MemoryAcc
 
 const FunctionEffects* AccessAnalysis::callee_effects(const ManagedValue& call) const {
     if (!effects_ || call.kind != ValueKind::Call || !call.callee ||
-        call.callee->value >= effects_->size()) {
+        call.callee->value >= effects_->functions.size()) {
         return nullptr;
     }
-    const auto& effects = (*effects_)[call.callee->value];
+    const auto& effects = effects_->functions[call.callee->value];
     return effects.known ? &effects : nullptr;
 }
 
@@ -798,10 +837,15 @@ bool AccessAnalysis::call_writes(const ManagedValue& call, const MemoryAccess& a
                 hir::record_meets_defined(*access.sharing, std::nullopt, access.size,
                                           *kind.defined, std::nullopt, 0));
     };
-    if (effects->writes_other &&
-        (!later_load || at.base == MemoryAddress::Base::Object ||
-         std::any_of(effects->other_kinds.begin(), effects->other_kinds.end(), reads))) {
-        return true;
+    if (effects->writes_other) {
+        const bool named = at.base == MemoryAddress::Base::Object;
+        if (named && effects->other_objects && effects_->named_objects[at.id]) {
+            const auto& objects = *effects->other_objects;
+            if (std::ranges::find(objects, hir::ObjectId{at.id}) != objects.end()) return true;
+        } else if (!later_load || named ||
+                   std::ranges::any_of(effects->other_kinds, reads)) {
+            return true;
+        }
     }
     for (std::size_t index = 0; index < call.call_arguments.size(); ++index) {
         const auto& argument = call.call_arguments[index];
