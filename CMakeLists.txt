@@ -7944,7 +7944,7 @@ if(BUILD_TESTING)
     set_tests_properties(cross_runtime_x86_64_schedule_pressure PROPERTIES
         LABELS "check.runtime;arch.x86_64;backend.native;feature.register_allocation;opt.O2")
     # RAX and RCX as ordinary allocation colors under pressure.
-    foreach(scratch_mode O0 O1 O2 O3 Os Oz O2-avx2 O2-no-register-allocation)
+    foreach(scratch_mode O0 O1 O2 O3 Os Oz O2-avx2 O2-no-register-allocation O2-no-schedule-insns)
         string(REGEX MATCH "^O[0-9sz]" scratch_level "${scratch_mode}")
         set(scratch_flags "-${scratch_level}")
         if(scratch_mode MATCHES "-avx2$")

@@ -19200,12 +19200,75 @@ private:
         }
     }
 
+    void forward_scalar_spills(std::vector<machine::Instruction>& code,
+                               const std::vector<unsigned>& reads,
+                               const std::vector<bool>& debug_homes) {
+        std::size_t kept = 0;
+        for (std::size_t i = 0; i < code.size(); ++i) {
+            auto& save = code[i];
+            if (save.opcode == Opcode::SpillSave && save.defs.size() == 1 &&
+                save.defs.front().kind == machine::RegisterKind::Virtual && i + 1 < code.size()) {
+                const auto value = save.defs.front();
+                const auto scratch = save.uses.front();
+                auto& read = code[i + 1];
+                const auto integer = current_.virtual_register_classes[value.id] ==
+                    machine::VirtualRegisterClass::Integer;
+                const auto& home = std::get<machine::StackSlotOperand>(save.operands.front());
+                if (integer && scratch.mode == value.mode && home.mode == value.mode &&
+                    reads[value.id] == 1 && !debug_homes[value.id] && read.may_load &&
+                    !read.has_side_effects && !read.patch) {
+                    if (read.opcode == Opcode::SpillRestore && read.uses.size() == 1 &&
+                        read.uses.front() == value && read.operands.front() == machine::Operand(home) &&
+                        read.defs.front().mode == scratch.mode) {
+                        const auto target = read.defs.front();
+                        if (target == scratch && target.mode.bits != 32) ++i;
+                        else if (target == scratch) {
+                            // A dword reload also clears the upper half.
+                            read.opcode = Opcode::SimdMovl;
+                            read.uses = {scratch};
+                            read.operands = {register_operand(scratch), register_operand(target)};
+                            read.may_load = false;
+                        } else {
+                            read = integer_copy(read, target, scratch);
+                        }
+                        current_.stack_slots[home.slot.value].elided = true;
+                        continue;
+                    }
+                    // These selected forms accept the scratch as a
+                    // register operand without any other expansion.
+                    const bool cast = read.opcode == Opcode::Trunc ||
+                        read.opcode == Opcode::Zext || read.opcode == Opcode::Sext ||
+                        read.opcode == Opcode::Reinterpret;
+                    const auto binary = !scalar_arithmetic(read.opcode).empty() &&
+                        read.uses.size() == 2 && !read.ties.empty();
+                    const std::size_t input = binary ? 1 : 0;
+                    if ((cast || binary) && input < read.uses.size() &&
+                        read.uses[input] == value && read.operands[input] == machine::Operand(home)) {
+                        read.uses[input] = scratch;
+                        read.operands[input] = register_operand(scratch);
+                        read.may_load = false;
+                        current_.stack_slots[home.slot.value].elided = true;
+                        continue;
+                    }
+                }
+            }
+            if (kept != i) code[kept] = std::move(code[i]);
+            ++kept;
+        }
+        code.resize(kept);
+    }
+
     void materialize_scalar_spills() {
         const auto homes = spill_homes();
         const auto slot = [&](machine::Register value) {
             return machine::StackSlotOperand{homes[value.id].value(), 0, value.mode};
         };
         const auto reads = allocated_value_reads(current_);
+        std::vector<bool> debug_homes(reads.size());
+        for (const auto& state : current_.debug_states)
+            for (const auto& binding : state)
+                if (binding.value && binding.value->kind == machine::RegisterKind::Virtual)
+                    debug_homes[binding.value->id] = true;
 
         const auto scalar_result = [](const machine::Instruction& value) {
             return value.defs.size() == 1 && value.defs.front().mode.bits <= 64;
@@ -19962,6 +20025,7 @@ private:
                 }
                 code.push_back(std::move(operation));
             }
+            if (options_.peephole2) forward_scalar_spills(code, reads, debug_homes);
             block.instructions = std::move(code);
         }
     }
