@@ -98,12 +98,13 @@ struct NameKey {
     NameKey() = default;
     explicit NameKey(std::string_view name, SourceLocation location = {})
         : spelling(name) {
-        const auto origin = token_origin(location);
-        fresh = origin.fresh;
-        if (origin.context && origin.context->kind == SyntaxContext::Kind::DefinitionSite)
-            context = origin.context->expansion;
+        if (const auto* origin = location.file ? location.file->token_origin_at(location.offset) : nullptr) {
+            fresh = origin->fresh;
+            if (origin->context && origin->context->kind == SyntaxContext::Kind::DefinitionSite)
+                context = origin->context->expansion;
+        }
     }
-    void bind(ValueBinding value) {
+    void bind(const ValueBinding& value) {
         binding = value;
         if (value.kind != ValueBinding::Kind::Unknown) context = value.mark;
         if (value.kind == ValueBinding::Kind::Local && value.placement)

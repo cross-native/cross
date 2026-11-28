@@ -5308,14 +5308,14 @@ TypePtr infer_generic_actual(const Expr& expression, const FunctionDecl* caller,
         }, [&] { return program.evaluation_resource_errors != resources; }, memo);
 }
 
-bool signed_value(const EvalValue& value) {
-    if (!value.type || value.type->kind != Type::Kind::Builtin) return false;
-    return value.type->builtin == BuiltinType::I8 ||
-           value.type->builtin == BuiltinType::I16 ||
-           value.type->builtin == BuiltinType::I32 ||
-           value.type->builtin == BuiltinType::I64 ||
-           value.type->builtin == BuiltinType::I128 ||
-           value.type->builtin == BuiltinType::Iptr;
+bool signed_integer_type(const TypePtr& type) {
+    if (!type || type->kind != Type::Kind::Builtin) return false;
+    return type->builtin == BuiltinType::I8 ||
+           type->builtin == BuiltinType::I16 ||
+           type->builtin == BuiltinType::I32 ||
+           type->builtin == BuiltinType::I64 ||
+           type->builtin == BuiltinType::I128 ||
+           type->builtin == BuiltinType::Iptr;
 }
 
 IntegerType evaluation_integer_type(const TypePtr& type, unsigned address_bits) {
@@ -5325,7 +5325,7 @@ IntegerType evaluation_integer_type(const TypePtr& type, unsigned address_bits) 
          (type->builtin == BuiltinType::Iptr || type->builtin == BuiltinType::Uptr ||
           type->builtin == BuiltinType::Label))))
         bits = address_bits;
-    return {bits, signed_value(EvalValue{UInt128{}, type}),
+    return {bits, signed_integer_type(type),
             type && type->kind == Type::Kind::Builtin && type->builtin == BuiltinType::Bool};
 }
 
@@ -10200,6 +10200,18 @@ public:
         co_return result;
     }
 
+    std::optional<EvalValue> integer_literal(const Expr& expression) {
+        if (expression.evaluated_integer) return parse_integer_value(expression, program_.address_bits);
+        auto [entry, inserted] = integer_literals_.try_emplace(expression.text);
+        if (inserted) {
+            auto value = parse_integer_value(expression, program_.address_bits);
+            if (value) entry->second = Expr::IntegerConstant{value->integer, value->type->builtin};
+            return value;
+        }
+        if (!entry->second) return std::nullopt;
+        return EvalValue{entry->second->value, builtin_type(entry->second->type)};
+    }
+
     EvaluationTask<std::optional<EvalValue>> expression_async(const Expr& expression) {
         if (resource_exhausted_ || context_unavailable_) co_return std::nullopt;
         if (!step(expression.location)) co_return std::nullopt;
@@ -10287,7 +10299,7 @@ public:
             fail(expression.location, "materialized bytes are not an expression");
             co_return std::nullopt;
         case Expr::Kind::Integer: {
-            auto value = parse_integer_value(expression, program_.address_bits);
+            auto value = integer_literal(expression);
             if (!value) fail(expression.location, unrepresentable_integer_literal);
             co_return value;
         }
@@ -10466,7 +10478,7 @@ public:
         case Expr::Kind::Unary:
             co_return (co_await unary_async(expression));
         case Expr::Kind::Binary:
-            co_return (co_await binary_async(expression));
+            co_return co_await binary_async(expression, expression.text, *expression.left, *expression.right);
         case Expr::Kind::Conditional: {
             const auto type = expression_type(expression);
             auto condition = (co_await this->expression_async(*expression.left));
@@ -10479,7 +10491,8 @@ public:
             co_return co_await convert_async(*value, type, expression.location);
         }
         case Expr::Kind::Assign:
-            co_return (co_await assign_async(expression));
+            if (!expression.left || !expression.right) co_return std::nullopt;
+            co_return co_await assign_async(expression, expression.text, *expression.left, *expression.right);
         case Expr::Kind::Call:
             co_return (co_await call_expression_async(expression));
         case Expr::Kind::AggregateInitializer:
@@ -12176,7 +12189,7 @@ private:
         case Expr::Kind::VoidValue: return builtin_type(BuiltinType::Void);
         case Expr::Kind::Quote: return tokens_type();
         case Expr::Kind::Integer: {
-            const auto value = parse_integer_value(expression, program_.address_bits);
+            const auto value = integer_literal(expression);
             return value ? value->type : nullptr;
         }
         case Expr::Kind::Character: return builtin_type(BuiltinType::U32);
@@ -13206,17 +13219,16 @@ private:
         co_return value;
     }
 
-    std::optional<EvalValue> calculate(IntegerOperation operation, EvalValue left,
-                                       EvalValue right, SourceLocation location) {
-        const auto left_type = left.type;
-        const auto right_type = right.type;
+    std::optional<EvalValue> calculate(IntegerOperation operation, const EvalValue& left,
+                                       const EvalValue& right, SourceLocation location) {
+        const auto lhs = integer_type(left.type);
+        const auto rhs = integer_type(right.type);
         const bool shift = operation == IntegerOperation::ShiftLeft ||
                            operation == IntegerOperation::ShiftRight;
-        const auto type = shift ? promote_integer(integer_type(left.type))
-                               : common_integer_type(integer_type(left.type), integer_type(right.type));
-        left.integer = convert_integer(left.integer, integer_type(left.type), type);
-        if (!shift) right.integer = convert_integer(right.integer, integer_type(right.type), type);
-        const auto result = checked_integer_operation(operation, left.integer, right.integer, type,
+        const auto type = shift ? promote_integer(lhs) : common_integer_type(lhs, rhs);
+        const auto a = convert_integer(left.integer, lhs, type);
+        const auto b = shift ? right.integer : convert_integer(right.integer, rhs, type);
+        const auto result = checked_integer_operation(operation, a, b, type,
             program_.evaluation_layout.wrap_signed);
         if (result.error != IntegerError::None) {
             const auto note = result.error == IntegerError::Overflow && operation == IntegerOperation::ShiftLeft
@@ -13230,8 +13242,7 @@ private:
         }
         const bool comparison = operation >= IntegerOperation::Equal;
         return EvalValue{result.value, comparison ? builtin_type(BuiltinType::Bool)
-            : arithmetic_integer_result(type, left_type,
-                                        shift ? TypePtr{} : right_type)};
+            : arithmetic_integer_result(type, left.type, shift ? TypePtr{} : right.type)};
     }
 
     EvaluationTask<std::optional<EvalValue>> calculate_floating_async(std::string_view operation,
@@ -15595,18 +15606,15 @@ private:
         }
         if (expression.text == "++" || expression.text == "--" ||
             expression.text == "post++" || expression.text == "post--") {
-            Expr assignment;
-            assignment.kind = Expr::Kind::Assign;
-            assignment.location = expression.location;
-            assignment.text = expression.text.ends_with("++") ? "+=" : "-=";
-            assignment.left = clone_expr(*expression.left);
-            assignment.right = std::make_unique<Expr>();
-            assignment.right->kind = Expr::Kind::Integer;
-            assignment.right->location = expression.location;
-            assignment.right->text = "1i32";
+            Expr one;
+            one.location = expression.location;
+            one.text = "1i32";
+            one.evaluated_integer = Expr::IntegerConstant{UInt128{1}, BuiltinType::I32};
             std::optional<EvalValue> previous;
-            auto value = (co_await assign_async(assignment, &previous));
-            co_return value && expression.text.starts_with("post") ? previous : value;
+            const bool postfix = expression.text.starts_with("post");
+            auto value = co_await assign_async(expression, expression.text.ends_with("++") ? "+=" : "-=",
+                *expression.left, one, &previous);
+            co_return value && postfix ? std::move(previous) : std::move(value);
         }
         auto value = (co_await this->expression_async(*expression.left));
         if (value && value->object && is_vector(value->type)) {
@@ -15672,33 +15680,50 @@ private:
         co_return std::nullopt;
     }
 
-    EvaluationTask<std::optional<EvalValue>> binary_async(const Expr& expression) {
-        if (expression.text == "pointer_member" ||
-            expression.text == "member") {
+    bool vector_operand(const Expr& operand) {
+        switch (operand.kind) {
+        case Expr::Kind::Character:
+        case Expr::Kind::Floating:
+            return false;
+        case Expr::Kind::Integer:
+            return operand.evaluated_integer && is_vector(operand.type);
+        case Expr::Kind::Name:
+            if (!operand.deferred_generic_signature && !(operand.name_context && operand.name_context->label_address))
+                if (auto* cell = lookup_mutable(operand)) return is_vector(cell->value.type);
+            break;
+        default: break;
+        }
+        return is_vector(expression_type(operand));
+    }
+
+    EvaluationTask<std::optional<EvalValue>> binary_async(const Expr& expression, std::string_view operation,
+                                                           const Expr& lhs, const Expr& rhs) {
+        if (operation == "pointer_member" ||
+            operation == "member") {
             auto pointer = (co_await meta_member_pointer_async(expression));
             if (!pointer) co_return std::nullopt;
             co_return co_await read_meta_pointer_async(*pointer, expression.location);
         }
-        if (expression.text == "index") {
-            const auto owner = expression_type(*expression.left);
+        if (operation == "index") {
+            const auto owner = expression_type(lhs);
             if (owner && owner->kind == Type::Kind::Vector) {
                 auto pointer = (co_await meta_vector_lane_pointer_async(expression));
                 if (!pointer) co_return std::nullopt;
                 co_return co_await read_meta_pointer_async(*pointer, expression.location);
             }
         }
-        auto left = (co_await this->expression_async(*expression.left));
+        auto left = (co_await this->expression_async(lhs));
         if (!left) co_return std::nullopt;
-        if (is_vector(left->type) || is_vector(expression_type(*expression.right))) {
-            auto right = (co_await this->expression_async(*expression.right));
+        if (is_vector(left->type) || vector_operand(rhs)) {
+            auto right = (co_await this->expression_async(rhs));
             if (!right) co_return std::nullopt;
-            co_return co_await vector_binary_values_async(expression.text, *left, *right, expression.location);
+            co_return co_await vector_binary_values_async(operation, *left, *right, expression.location);
         }
-        if ((expression.text == "==" || expression.text == "!=") &&
+        if ((operation == "==" || operation == "!=") &&
             (left->bytes || left->string)) {
-            const auto right_type = expression_type(*expression.right);
+            const auto right_type = expression_type(rhs);
             if (left->bytes || (right_type && right_type->kind == Type::Kind::Bytes)) {
-                auto right = (co_await this->expression_async(*expression.right));
+                auto right = (co_await this->expression_async(rhs));
                 if (!right) co_return std::nullopt;
                 const auto contents = [](const EvalValue& value) -> std::optional<std::string_view> {
                     if (value.bytes)
@@ -15713,7 +15738,7 @@ private:
                     co_return std::nullopt;
                 }
                 const bool equal = *a == *b;
-                co_return EvalValue{UInt128{expression.text == "==" ? equal : !equal},
+                co_return EvalValue{UInt128{operation == "==" ? equal : !equal},
                                     builtin_type(BuiltinType::Bool)};
             }
         }
@@ -15721,21 +15746,20 @@ private:
             fail(expression.location, "meta values do not support scalar operators");
             co_return std::nullopt;
         }
-        const auto operation = expression.text;
         if (operation == "&&" || operation == "||") {
             if (!known_truth(*left, expression.location)) co_return std::nullopt;
-            const bool lhs = left->truthy();
-            if ((operation == "&&" && !lhs) ||
-                (operation == "||" && lhs)) {
+            const bool truth = left->truthy();
+            if ((operation == "&&" && !truth) ||
+                (operation == "||" && truth)) {
                 co_return EvalValue{{operation == "||", 0},
                                  builtin_type(BuiltinType::Bool)};
             }
-            auto right = (co_await this->expression_async(*expression.right));
+            auto right = (co_await this->expression_async(rhs));
             if (!right || !known_truth(*right, expression.location)) co_return std::nullopt;
             co_return EvalValue{{right->truthy(), 0},
                              builtin_type(BuiltinType::Bool)};
         }
-        auto right = (co_await this->expression_async(*expression.right));
+        auto right = (co_await this->expression_async(rhs));
         if (!right) co_return std::nullopt;
         if (is_label_type(left->type) || is_label_type(right->type)) {
             if ((operation == "==" || operation == "!=") &&
@@ -15761,7 +15785,7 @@ private:
         if ((comparison && (left->pointer() || right->pointer())) ||
             (operation == "-" && left->pointer() && right->pointer()))
             co_return co_await compare_addresses_async(*left, *right, operation, expression.location);
-        if (expression.text == "index") {
+        if (operation == "index") {
             if (left->address)
                 if (auto view = co_await constant_pointer_async(*left, expression.location)) left = std::move(view);
             if (left->meta_pointer) {
@@ -15799,11 +15823,21 @@ private:
                                        expression.location));
         if (pointer_resolver_ && (left->address || right->address) &&
             (operation == "+" || operation == "-")) {
-            auto source = clone_expr(expression);
-            source->left = value_expression(*left, expression.left->location);
-            source->right = value_expression(*right, expression.right->location);
-            if (!source->left || !source->right) co_return std::nullopt;
-            const auto type = expression_type(expression);
+            auto source = expression.kind == Expr::Kind::Binary ? clone_expr(expression) : std::make_unique<Expr>();
+            source->kind = Expr::Kind::Binary;
+            source->text = operation;
+            source->location = expression.location;
+            auto a = value_expression(*left, lhs.location);
+            auto b = value_expression(*right, rhs.location);
+            if (!a || !b) co_return std::nullopt;
+            // A compound assignment needs the type of its binary operation.
+            if (expression.kind != Expr::Kind::Binary) {
+                source->left = clone_expr(lhs);
+                source->right = clone_expr(rhs);
+            }
+            const auto type = expression_type(expression.kind == Expr::Kind::Binary ? expression : *source);
+            source->left = std::move(a);
+            source->right = std::move(b);
             if (!type || type->kind != Type::Kind::Pointer) co_return std::nullopt;
             co_return co_await resolve_pointer_async(std::move(source), type);
         }
@@ -15811,7 +15845,9 @@ private:
             fail(expression.location, "emitted object addresses cannot be inspected during translation-time evaluation");
             co_return std::nullopt;
         }
-        co_return (co_await scalar_binary_values_async(operation, *left, *right, expression.location));
+        if (is_integer(left->type) && is_integer(right->type) && !left->floating && !right->floating)
+            co_return integer_binary_value(operation, *left, *right, expression.location);
+        co_return co_await scalar_binary_values_async(operation, *left, *right, expression.location);
     }
 
     EvaluationTask<std::optional<EvalValue>> scalar_binary_values_async(std::string_view operation,
@@ -15824,6 +15860,11 @@ private:
         }
         if (left.floating || right.floating)
             co_return (co_await calculate_floating_async(operation, left, right, location));
+        co_return integer_binary_value(operation, left, right, location);
+    }
+
+    std::optional<EvalValue> integer_binary_value(std::string_view operation,
+        const EvalValue& left, const EvalValue& right, SourceLocation location) {
         static constexpr std::pair<std::string_view, IntegerOperation> operations[] = {
             {"+", IntegerOperation::Add}, {"-", IntegerOperation::Subtract},
             {"*", IntegerOperation::Multiply}, {"/", IntegerOperation::Divide},
@@ -15835,8 +15876,8 @@ private:
             {">", IntegerOperation::Greater}, {">=", IntegerOperation::GreaterEqual},
         };
         for (const auto& [token, opcode] : operations)
-            if (operation == token) co_return calculate(opcode, left, right, location);
-        co_return std::nullopt;
+            if (operation == token) return calculate(opcode, left, right, location);
+        return std::nullopt;
     }
 
     bool meta_write_target(const EvalValue& pointer, SourceLocation location) {
@@ -16149,19 +16190,15 @@ private:
 
     }
 
-    EvaluationTask<std::optional<EvalValue>> assign_async(const Expr& expression,
+    EvaluationTask<std::optional<EvalValue>> assign_async(const Expr& expression, std::string_view operation,
+                                  const Expr& left, const Expr& right,
                                   std::optional<EvalValue>* previous_value = nullptr) {
-        if (!expression.left || !expression.right) {
-            co_return std::nullopt;
-        }
-        const Expr* designator = expression.left.get();
+        const Expr* designator = &left;
         while (designator && designator->kind == Expr::Kind::Parenthesized)
             designator = designator->left.get();
+        auto* destination = designator && designator->kind == Expr::Kind::Name ? lookup_mutable(*designator) : nullptr;
         if (designator &&
-            ((designator->kind == Expr::Kind::Name &&
-              lookup_mutable(*designator) &&
-              (lookup_mutable(*designator)->storage ||
-               lookup_mutable(*designator)->value.object)) ||
+            ((destination && (destination->storage || destination->value.object)) ||
              (designator->kind == Expr::Kind::Binary &&
               (designator->text == "index" ||
                designator->text == "member" ||
@@ -16178,7 +16215,7 @@ private:
             const auto offset = (co_await meta_access_index_async(*pointer, designator->location, true));
             if (!offset) co_return std::nullopt;
             std::optional<EvalValue> prior_value;
-            if (expression.text != "=") {
+            if (operation != "=") {
                 if (pointer->type->pointee->kind != Type::Kind::Pointer &&
                     !is_vector(pointer->type->pointee) &&
                     !scalar_meta_pointer(*pointer, designator->location)) {
@@ -16191,11 +16228,11 @@ private:
                 if (previous_value) *previous_value = prior_value;
             }
             record_read_.reset();
-            auto source = (co_await this->expression_async(*expression.right));
+            auto source = (co_await this->expression_async(right));
             if (!source) co_return std::nullopt;
-            if (expression.text == "=" && pointer->type->pointee->kind == Type::Kind::Record &&
+            if (operation == "=" && pointer->type->pointee->kind == Type::Kind::Record &&
                 record_read_ && record_read_->storage == pointer->meta_pointer->mutable_buffer.get() &&
-                object_designator(*expression.right)) {
+                object_designator(right)) {
                 // The source read last is the object the lvalue designates.
                 const auto size = *(co_await meta_object_size_async(pointer->type->pointee));
                 if (record_read_->offset < *offset + size && *offset < record_read_->offset + record_read_->size &&
@@ -16205,25 +16242,22 @@ private:
                 }
             }
             if (prior_value) {
-                if (prior_value->meta_pointer && expression.text != "+=" && expression.text != "-=") {
+                if (prior_value->meta_pointer && operation != "+=" && operation != "-=") {
                     fail(expression.location, "pointer compound assignment requires += or -=");
                     co_return std::nullopt;
                 }
                 if (prior_value->meta_pointer)
                     source = co_await meta_pointer_offset_async(*prior_value, *source,
-                        expression.text == "-=", expression.location);
+                        operation == "-=", expression.location);
                 else if (is_vector(prior_value->type))
                     source = co_await vector_binary_values_async(
-                        expression.text.substr(0, expression.text.size() - 1), *prior_value, *source, expression.location);
+                        operation.substr(0, operation.size() - 1), *prior_value, *source, expression.location);
                 else source = co_await scalar_binary_values_async(
-                    expression.text.substr(0, expression.text.size() - 1), *prior_value, *source, expression.location);
+                    operation.substr(0, operation.size() - 1), *prior_value, *source, expression.location);
                 if (!source) co_return std::nullopt;
             }
             co_return (co_await store_meta_pointer_async(pointer, source, designator->location));
         }
-        if (!designator || designator->kind != Expr::Kind::Name)
-            co_return std::nullopt;
-        auto* destination = lookup_mutable(*designator);
         if (!destination) co_return std::nullopt;
         if (!translation_cell(*destination, designator->location)) co_return std::nullopt;
         if (destination->read_only) {
@@ -16231,30 +16265,23 @@ private:
             co_return std::nullopt;
         }
         const auto destination_type = destination->value.type;
-        if (expression.text == "=") {
-            auto source = (co_await this->expression_async(*expression.right));
+        if (operation == "=") {
+            auto source = (co_await this->expression_async(right));
             if (!source) co_return std::nullopt;
-            source = (co_await convert_async(*source, destination_type, expression.location));
+            source = (co_await convert_async(std::move(*source), destination_type, expression.location));
             if (!source) co_return std::nullopt;
-            *lookup_mutable(*designator) = {*source, true, false};
+            *destination = {*source, true, false};
             co_return source;
         }
         if (previous_value) {
-            *previous_value = (co_await lookup_async(*designator));
+            *previous_value = (co_await read_cell_async(*destination, designator->location));
             if (!*previous_value) co_return std::nullopt;
         }
-        Expr binary_expression;
-        binary_expression.kind = Expr::Kind::Binary;
-        binary_expression.location = expression.location;
-        binary_expression.text =
-            expression.text.substr(0, expression.text.size() - 1);
-        binary_expression.left = clone_expr(*expression.left);
-        binary_expression.right = clone_expr(*expression.right);
-        auto result = (co_await binary_async(binary_expression));
+        auto result = co_await binary_async(expression, operation.substr(0, operation.size() - 1), left, right);
         if (!result) co_return std::nullopt;
-        result = (co_await convert_async(*result, destination_type, expression.location));
+        result = (co_await convert_async(std::move(*result), destination_type, expression.location));
         if (!result) co_return std::nullopt;
-        *lookup_mutable(*designator) = {*result, true, false};
+        *destination = {*result, true, false};
         co_return result;
     }
 
@@ -18014,6 +18041,7 @@ private:
     std::unordered_map<const ObjectDecl*, EvalValue> constant_values_;
     std::uint64_t constant_phase_{};
     EvaluationConstantValues::Work* work_{};
+    std::unordered_map<std::string, std::optional<Expr::IntegerConstant>> integer_literals_;
     // The storage of the record value read last, which an assignment from
     // an lvalue compares with its destination.
     struct RecordRead {
@@ -18669,7 +18697,7 @@ void replace_required_integer(std::unique_ptr<Expr>& expression,
     auto width = type_bits(value.type);
     if (value.type->builtin == BuiltinType::Iptr ||
         value.type->builtin == BuiltinType::Uptr) width = address_bits;
-    if (signed_value(value) && bit(value.integer, width - 1)) {
+    if (signed_integer_type(value.type) && bit(value.integer, width - 1)) {
         expression->text = "-" + to_decimal(mask_to(negate(value.integer), width)) +
                            literal_suffix(value.type);
     }
