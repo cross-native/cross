@@ -1092,6 +1092,29 @@ std::vector<unsigned> allocated_value_reads(const machine::Function& function) {
     return reads;
 }
 
+bool writes_dword_value(const machine::Instruction& value) {
+    if (value.defs.size() != 1 || value.defs.front().mode.bits != 32) return false;
+    const auto op = value.opcode;
+    const auto base = base_opcode(op);
+    // Same-width casts or a zero-count shift can leave the register unchanged.
+    const bool widening = (op == Opcode::Zext || op == Opcode::Sext) &&
+        !value.uses.empty() && value.uses.front().mode.bits < 32;
+    const auto* count = value.operands.size() >= 2
+        ? std::get_if<machine::ImmediateOperand>(&value.operands[1]) : nullptr;
+    const bool shifted = (op == Opcode::ShlImm || op == Opcode::ShrUImm ||
+                          op == Opcode::ShrSImm || op == Opcode::RotlImm ||
+                          op == Opcode::RotrImm) &&
+        count && count->value % 32U != 0;
+    return base == Opcode::Add || base == Opcode::Sub || base == Opcode::And ||
+        base == Opcode::Or || base == Opcode::Xor || op == Opcode::Mul ||
+        shifted || op == Opcode::Neg || op == Opcode::Not ||
+        op == Opcode::ScalarCmov || op == Opcode::ScalarCmovInverted ||
+        op == Opcode::PointerLoad || op == Opcode::ScalarPointerLoad ||
+        op == Opcode::IndexedLoad || op == Opcode::ScalarIndexedLoad ||
+        op == Opcode::Load || op == Opcode::ZextLoad || op == Opcode::SextLoad ||
+        widening;
+}
+
 bool returns_twice_or_interrupt(const hir::Function& entity) {
     const auto special = [](const cross::FunctionDecl* declaration) {
         return declaration && (declaration->attribute("returns_twice") ||
@@ -1645,8 +1668,7 @@ public:
         form(Op::LayoutJumpIndirect, {r(offset)}).has_side_effects = true;
     }
 
-    bool residual_scalar(const std::unordered_set<std::uint32_t>& zero_extended,
-                         bool literal_pool, Diagnostics& diagnostics) {
+    bool residual_scalar(bool zero_extended, bool literal_pool, Diagnostics& diagnostics) {
         const auto start = code_.size();
         const auto op = value_.opcode;
         if (value_.kind == machine::InstructionKind::Copy || op == Op::ScalarMove ||
@@ -1965,7 +1987,7 @@ private:
         return sign ? Op::SimdMovslq : Op::SimdMovl;
     }
 
-    void scalar_cast(const std::unordered_set<std::uint32_t>& zero_extended) {
+    void scalar_cast(bool zero_extended) {
         const auto source = value_.uses.front();
         const auto target = value_.defs.front();
         const unsigned from = source.mode.bits;
@@ -1981,8 +2003,7 @@ private:
             if (!memory && floating(*input) != floating(*output)) {
                 form(to == 32 ? Op::SimdMovd : Op::SimdMovq, {physical(operand)}, r(*output));
             } else if (extend) {
-                if (!sign && from == 32 && same && source.kind == machine::RegisterKind::Virtual &&
-                    zero_extended.contains(source.id)) return;
+                if (!sign && from == 32 && same && zero_extended) return;
                 form(extension(from, to, sign), {physical(operand)}, r(view(*output, sign && to == 64 ? 64 : 32)));
             } else if (!same) {
                 if (floating(*output)) {
@@ -16783,16 +16804,24 @@ private:
         select_boundary_homes();
         const auto count = current_.virtual_registers.size();
         const auto& parameters = hir_.function(current_.source).parameters;
-        const bool share_dwords = options_.peephole2 &&
-            std::ranges::none_of(current_.blocks, [](const auto& block) {
-                return std::ranges::any_of(block.instructions, [](const auto& op) {
-                    return op.kind == machine::InstructionKind::Call;
-                });
-            });
         const bool manual = manual_plans_.find(current_.source);
+        const bool leaf = std::ranges::none_of(current_.blocks, [](const auto& block) {
+            return std::ranges::any_of(block.instructions, [](const auto& op) {
+                return op.kind == machine::InstructionKind::Call;
+            });
+        });
         for (auto& block : current_.blocks) {
+            native::LiveSet dword_writes;
             for (auto& instruction : block.instructions) {
-                select_allocation_operands(instruction, share_dwords);
+                if (instruction.kind == machine::InstructionKind::Call) dword_writes = {};
+                const bool local_write = instruction.opcode == Opcode::Zext &&
+                    !instruction.uses.empty() &&
+                    instruction.uses.front().kind == machine::RegisterKind::Virtual &&
+                    dword_writes.contains(instruction.uses.front().id);
+                select_allocation_operands(instruction, options_.peephole2 && (leaf || local_write));
+                if (!leaf && options_.peephole2 && writes_dword_value(instruction) &&
+                    instruction.defs.front().kind == machine::RegisterKind::Virtual)
+                    dword_writes.insert(instruction.defs.front().id);
                 const auto require_home = [&](machine::Register reg) {
                     if (reg.kind == machine::RegisterKind::Virtual)
                         instruction.required_homes.push_back({reg.id});
@@ -22747,35 +22776,9 @@ private:
                         if (def.kind == machine::RegisterKind::Virtual && def.mode.bits == 32)
                             zero_extended_dwords.insert(def.id);
                 }
-                if (value.defs.size() != 1 || value.defs.front().kind != machine::RegisterKind::Virtual ||
-                    value.defs.front().mode.bits != 32)
-                    continue;
-                const auto op = value.opcode;
-                const auto base = x86_64::base_opcode(op);
-                // A same-width extension may emit nothing, so only a
-                // narrower source proves a 32-bit write.
-                const bool widening = (op == Opcode::Zext || op == Opcode::Sext) &&
-                    !value.uses.empty() && value.uses.front().mode.bits < 32;
-                // A shift or rotate by zero may leave its register as it
-                // was, so only nonzero constant counts count.
-                const auto* count = value.operands.size() >= 2
-                    ? std::get_if<machine::ImmediateOperand>(&value.operands[1])
-                    : nullptr;
-                const bool shifted = (op == Opcode::ShlImm || op == Opcode::ShrUImm ||
-                                      op == Opcode::ShrSImm || op == Opcode::RotlImm ||
-                                      op == Opcode::RotrImm) &&
-                    count && count->value % 32U != 0;
-                if (base == Opcode::Add || base == Opcode::Sub ||
-                    base == Opcode::And || base == Opcode::Or ||
-                    base == Opcode::Xor || op == Opcode::Mul || shifted ||
-                    op == Opcode::Neg || op == Opcode::Not ||
-                    op == Opcode::ScalarCmov || op == Opcode::ScalarCmovInverted ||
-                    op == Opcode::PointerLoad || op == Opcode::ScalarPointerLoad ||
-                    op == Opcode::IndexedLoad || op == Opcode::ScalarIndexedLoad ||
-                    op == Opcode::Load ||
-                    op == Opcode::ZextLoad || op == Opcode::SextLoad || widening) {
+                if (writes_dword_value(value) &&
+                    value.defs.front().kind == machine::RegisterKind::Virtual)
                     zero_extended_dwords.insert(value.defs.front().id);
-                }
             }
         }
         // A PHI of such dwords is one too: its copies move 32 bits.
@@ -22804,10 +22807,45 @@ private:
         const auto select = [&](std::vector<machine::Instruction>& body) {
             std::vector<machine::Instruction> code;
             code.reserve(body.size());
+            native::LiveSet zero_upper;
             for (auto& op : body) {
+                bool proven = false;
+                if (options_.peephole2 && op.opcode == Opcode::Zext &&
+                    op.uses.front().mode.bits == 32 &&
+                    std::holds_alternative<machine::RegisterOperand>(op.operands.front())) {
+                    const auto input = op.uses.front();
+                    const auto unit = register_unit(function, input);
+                    proven = (unit && zero_upper.contains(*unit)) ||
+                        (input.kind == machine::RegisterKind::Virtual &&
+                         zero_extended_dwords.contains(input.id));
+                }
+                const auto first = code.size();
                 if (!SimdSelection(function, subtarget_, options_, homes, op, code)
-                        .residual_scalar(zero_extended_dwords, !absolute_data_model(), diagnostics_))
+                        .residual_scalar(proven, !absolute_data_model(), diagnostics_))
                     code.push_back(std::move(op));
+                if (!options_.peephole2) continue;
+                for (const auto& selected : std::span(code).subspan(first)) {
+                    if (selected.opcode == Opcode::IntrinsicNoop) continue;
+                    const bool known_form = writes_selected_dword(selected) ||
+                        selected.opcode == Opcode::SpillRestore ||
+                        selected.opcode == Opcode::ScalarPointerLoad ||
+                        selected.opcode == Opcode::ScalarIndexedLoad;
+                    // An opaque operation or call may write the upper half
+                    // even when a value in the low half survives.
+                    if (!known_form || selected.has_side_effects) {
+                        zero_upper = {};
+                        continue;
+                    }
+                    for (const auto clobber : selected.clobbers)
+                        if (const auto unit = register_unit(function, clobber))
+                            zero_upper.erase(*unit);
+                    for (const auto def : selected.defs)
+                        if (const auto unit = register_unit(function, def))
+                            zero_upper.erase(*unit);
+                    for (const auto def : selected.defs)
+                        if (def.kind == machine::RegisterKind::Physical && def.mode.bits == 32)
+                            zero_upper.insert(def.id);
+                }
             }
             body = std::move(code);
         };
