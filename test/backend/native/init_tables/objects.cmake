@@ -46,7 +46,8 @@ foreach(section "[.]CRT[$]XCU" "[.]CRT[$]XCT00101" "[.]dtors" "[.]dtors[.]65434"
         "RELOCATION RECORDS FOR \\[${section}\\]:\n[^\n]*\n0+ IMAGE_REL_AMD64_ADDR64 ${adapter}")
 endforeach()
 run_checked(coff-code "${LLVM_OBJDUMP}" -d "${OUTPUT}/coff.o")
-expect(coff "${stdout}" "movq\t%rsi, " "movq\t%rdi, " "movdqu\t%xmm6, " "movdqu\t%xmm15, ")
+expect(coff "${stdout}" "pushq\t%rsi" "pushq\t%rdi" "movaps\t%xmm6, " "movaps\t%xmm15, "
+       "popq\t%rdi" "popq\t%rsi")
 
 run_checked(macho "${CC}" -O2 -target x86_64-apple-darwin -c "${SOURCE}"
             -o "${OUTPUT}/macho.o")
