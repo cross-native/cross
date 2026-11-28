@@ -3,6 +3,7 @@
 
 #include "target/mips/native_backend.hpp"
 
+#include "backend/native/call_interfaces.hpp"
 #include "backend/native/debug_info.hpp"
 #include "backend/native/function_code.hpp"
 #include "backend/native/frame_cfi.hpp"
@@ -1771,27 +1772,6 @@ std::optional<SignatureLayout> classify_managed_interface(
     if (!classified) return std::nullopt;
     apply_dynamic_plan(module, entity, classified.layout);
     return std::move(classified.layout);
-}
-
-// Whether an argument or result of a classified interface travels in the
-// register `name`.
-bool layout_uses_register(const SignatureLayout& layout, std::string_view name) {
-    const auto in = [&](const std::vector<ValuePiece>& pieces) {
-        return std::any_of(pieces.begin(), pieces.end(), [&](const ValuePiece& piece) {
-            return piece.location.kind == LocationKind::Register && piece.location.reg == name;
-        });
-    };
-    return std::any_of(layout.call.implicit_register_values.begin(),
-                       layout.call.implicit_register_values.end(),
-                       [&](const AbiImplicitRegisterValue& value) { return value.reg == name; }) ||
-           std::any_of(layout.call.arguments.begin(), layout.call.arguments.end(),
-                       [&](const ArgumentAssignment& argument) {
-                           return in(argument.pieces) || in(argument.shadows);
-                       }) ||
-           std::any_of(layout.results.begin(), layout.results.end(),
-                       [&](const ReturnAssignment& result) {
-                           return in(result.pieces) || result.indirect_result_reg == name;
-                       });
 }
 
 const AbiEntry* managed_abi_model(const hir::Module& module,
@@ -22324,6 +22304,44 @@ private:
             subtarget_.has_feature(Feature::Mips3);
     }
 
+    void list_call_interface(const machine::Function& function) const {
+        const auto& entity = hir_.function(function.source);
+        auto& entry = options_.call_interfaces->functions[entity.id.value];
+        const auto* base = abi_model(entity.abi);
+        const auto* chosen = abi_model(function.abi);
+        entry.fallback = "base-layout";
+        entry.private_layout = chosen != base || entity.dynamic_registers.has_value() ||
+                               !entry.constants.empty();
+        const auto summary = private_clobbers_.find(entity.id.value);
+        if (summary == private_clobbers_.end()) return;
+        const auto layout = classify_function_interface(entity, *chosen);
+        if (!layout) return;
+        const auto file = register_file(function);
+        const auto fixed = native::call_preservation(file, subtarget_.target(), *base,
+            pic_ != PicModel::None, physical_register_id);
+        const auto gpr_bits = subtarget_.integer_register_bits();
+        auto kept_bits = preserved_integer_bits(*chosen, gpr_bits);
+        if (entity.dynamic_registers)
+            kept_bits = std::min<unsigned>(kept_bits, private_kept_bits_.at(entity.id.value));
+        for (const auto& unit : file.units) {
+            const auto id = unit.id;
+            const bool floating = id.value >= fpr_physical_base;
+            const auto name = floating ? fpr_name(id) : gpr_name(id);
+            if (file.reserved.contains(id.value) || data_base_register(id) ||
+                (find_register(subtarget_.target(), name)->hard_scalar_modes.empty() && name != "fp") ||
+                (name == "t9" && pic_ != PicModel::None) ||
+                (floating && (!colorable_floating(subtarget_, 32) ||
+                              (id.value % 2 && !odd_single_fprs(subtarget_)))) ||
+                std::ranges::find(summary->second, id) != summary->second.end() ||
+                layout_uses_register(*layout, name)) continue;
+            const unsigned bits = floating || keeps_whole(name, hir_.address_bits == 32)
+                ? unit.bits : kept_bits;
+            if (bits > fixed.preserved_bits[id.value])
+                entry.kept.push_back(std::string(name) +
+                    (bits < unit.bits ? "/" + std::to_string(bits) : ""));
+        }
+    }
+
     void record_private_clobbers(const machine::Function& function) {
         const auto& entity = hir_.function(function.source);
         if (!private_clobbers(entity)) return;
@@ -22773,6 +22791,7 @@ private:
         select_frame_anchor(entity);
         odd_fpr_colors_ = permits_odd_fpr_colors(current_);
         optimize_machine_function(entry_copies);
+        if (options_.call_interfaces) list_call_interface(current_);
         return std::move(current_);
     }
 

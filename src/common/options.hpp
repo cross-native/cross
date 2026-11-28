@@ -20,6 +20,8 @@
 
 namespace cross {
 
+namespace native { struct CallInterfaces; }
+
 enum class EmitKind {
     Link,
     Assembly,
@@ -340,6 +342,9 @@ struct CompilerOptions {
     // selection, allocation, and final, after which Machine IR is printed
     // to standard error; `all` names every one.
     std::vector<std::string> print_machine_after;
+    bool print_call_interfaces{};
+    // The listing of this compilation group, shared with its target passes.
+    std::shared_ptr<native::CallInterfaces> call_interfaces;
 
     // Profiles supply defaults only. These markers preserve explicit routing
     // choices independently of argument order. Registered -f/-m settings are

@@ -10,6 +10,25 @@
 #include <utility>
 
 namespace cross {
+
+bool layout_uses_register(const SignatureLayout& layout, std::string_view name) {
+    const auto in = [&](const std::vector<ValuePiece>& pieces) {
+        return std::any_of(pieces.begin(), pieces.end(), [&](const ValuePiece& piece) {
+            return piece.location.kind == LocationKind::Register && piece.location.reg == name;
+        });
+    };
+    return std::any_of(layout.call.implicit_register_values.begin(),
+                       layout.call.implicit_register_values.end(),
+                       [&](const AbiImplicitRegisterValue& value) { return value.reg == name; }) ||
+           std::any_of(layout.call.arguments.begin(), layout.call.arguments.end(),
+                       [&](const ArgumentAssignment& argument) {
+                           return in(argument.pieces) || in(argument.shadows);
+                       }) ||
+           std::any_of(layout.results.begin(), layout.results.end(),
+                       [&](const ReturnAssignment& result) {
+                           return in(result.pieces) || result.indirect_result_reg == name;
+                       });
+}
 namespace {
 
 struct PieceRequest {

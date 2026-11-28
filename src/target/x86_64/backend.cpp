@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "target/x86_64/backend.hpp"
 
+#include "backend/native/call_interfaces.hpp"
 #include "middle/machine_ir.hpp"
 #include "middle/mir_transform.hpp"
 #include "model/model.hpp"
@@ -19,6 +20,46 @@
 
 namespace cross::x86_64 {
 namespace {
+
+void list_call_interfaces(const mir::ManagedModule& managed_module, const hir::Module& hir_module,
+                          const ManualAbiPlans& manual_plans, const DynamicAbiPlans& dynamic_plans,
+                          const Subtarget& subtarget, const CompilerOptions& options) {
+    const auto& target = subtarget.target();
+    for (const auto& body : managed_module.functions) {
+        const auto& entity = hir_module.function(body.source);
+        auto& entry = options.call_interfaces->functions[body.source.value];
+        const auto* plan = dynamic_plans.find(body.source);
+        if (!plan) {
+            entry.fallback = manual_plans.find(body.source) ? "manual" : "target-unsupported";
+            continue;
+        }
+        entry.private_layout = true;
+        if (!options.ipa_ra) continue;
+        const auto& abi = *model_registry().find_abi(entity.abi);
+        const auto& fixed = dynamic_plans.abi_preserved_ranges(entity.abi);
+        const auto& kept = dynamic_plans.preserved_ranges(hir_module, body.source);
+        std::array<bool, 64> transport{};
+        const auto mark = [&](const auto& pieces) {
+            for (const auto& piece : pieces)
+                if (piece.location.kind == LocationKind::Register)
+                    transport[find_register_view(piece.location.reg)->storage_id] = true;
+        };
+        for (const auto& arg : plan->call.arguments) mark(arg.pieces);
+        if (plan->result) mark(plan->result->pieces);
+        std::array<const RegisterView*, 64> widest{};
+        for (const auto& view : register_views()) {
+            const auto id = view.storage_id;
+            const PreservedRegisterRange range{view.bit_offset, unsigned(view.bit_offset) + view.bits};
+            if (transport[id] || !kept[id].contains(range) || fixed[id].contains(range) ||
+                !subtarget.supports_registry_feature(find_register(target, view.name)->feature) ||
+                register_reserved(target, options, abi, view.name) ||
+                (widest[id] && widest[id]->bits >= view.bits)) continue;
+            widest[id] = &view;
+        }
+        for (const auto* view : widest)
+            if (view) entry.kept.emplace_back(view->name);
+    }
+}
 
 class Backend final : public TargetBackend {
 public:
@@ -199,6 +240,8 @@ public:
             managed_module, hir_module, manual_plans, subtarget, options, diagnostics);
         if (diagnostics.errors() != 0) return {};
 
+        if (options.call_interfaces)
+            list_call_interfaces(managed_module, hir_module, manual_plans, dynamic_plans, subtarget, options);
         return x86_64::lower_managed_machine(
             managed_module, hir_module, manual_plans, dynamic_plans,
             subtarget, options, diagnostics);

@@ -240,6 +240,10 @@ struct SignatureLayout {
     std::vector<ReturnAssignment> results;
 };
 
+// Whether an argument or result of a classified interface travels in the
+// register `name`.
+bool layout_uses_register(const SignatureLayout& layout, std::string_view name);
+
 struct SignatureClassificationResult {
     SignatureLayout layout;
     ClassificationError error{ClassificationError::None};

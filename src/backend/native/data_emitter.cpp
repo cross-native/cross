@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "backend/native/data_emitter.hpp"
 
+#include "backend/native/call_interfaces.hpp"
 #include "common/diagnostic.hpp"
 #include "common/options.hpp"
 #include "middle/codegen_module.hpp"
@@ -11,6 +12,7 @@
 #include <algorithm>
 #include <bit>
 #include <cstdint>
+#include <iostream>
 #include <set>
 #include <sstream>
 #include <string>
@@ -92,6 +94,8 @@ public:
         });
         std::vector<std::pair<std::uint32_t, std::string>> parts;
         for (auto& function : functions) {
+            if (options_.call_interfaces)
+                options_.call_interfaces->print(std::cerr, hir.function(function.function), options_.private_abi);
             parts.emplace_back(hir.function(function.function).unit_index,
                                std::move(function.text));
         }

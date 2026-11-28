@@ -1262,6 +1262,65 @@ assigned to a physical register, and `$REG:iBITS` a physical register,
 spelled as the target's assembler spells it. The format is meant for reading
 and may change.
 
+### Direct call interfaces
+
+`--print-call-interfaces` goes with `-S` or `-c`. It writes one tab-separated
+line to standard error for each function body, in emission order. Declarations,
+aliases and functions removed by optimization have no entry. A hot/cold split
+shares one entry because calls still enter the same function.
+
+| Field | Meaning |
+| --- | --- |
+| `call-interface` | Record tag. |
+| Link name | The emitted function's symbol. |
+| `fixed` or `private` | Direct calls use the function's fixed ABI or a private interface chosen for this body. |
+| `reason=` | The primary reason for a fixed interface, or `-` for a private one. |
+| `dropped=` | Zero-based positions of `in` parameters that callers omit. |
+| `constants=` | `position=value` for each parameter read replaced by an integer constant, in decimal with the parameter's signedness. A position also appears in `dropped` if its transport was removed. |
+| `returned=` | `position=register` for each `out` or `inout` cell returned in a register. |
+| `kept=` | With `-fipa-ra`, additional register views available to direct callers using this callee's summary, compared with its fixed ABI. A suffix such as `/32` means the low 32 bits. |
+
+Lists use commas and an empty list is `-`. In names, a percent sign, comma,
+equals sign, space, or ASCII control byte is escaped as `%HH` with uppercase
+hex digits. Parameter positions follow declaration order. A private interface
+may change ordinary register placements even when its parameter lists are
+empty. Fixed interfaces can also have a nonempty `kept` list. A call that
+precedes its callee's summary, such as a recursive call, uses the available
+ABI information. Placing additional variadic arguments can overwrite more
+registers at an individual call.
+
+The fixed reasons are `disabled` for a disabled private-interface option,
+`weak`, `variadic`, `explicit-abi`, `global`, `naked`, `address-taken`,
+`retained`, `manual`, `target-unsupported` when the target has no private
+interface for the signature, and `base-layout` when the planner keeps the
+base layout. Disabling private ABIs gives `disabled` for every function.
+
+For example, save this source as `offset.x`.
+
+```x
+[[noinline, link_name("adjust")]]
+static void adjust_cell(in i32 ignored, in i32 offset, inout i32 cell, out i32 copy) {
+    cell = cell + offset;
+    copy = cell ^ 12;
+}
+global i32 apply(in i32 x) {
+    i32 copy;
+    adjust_cell(x, -7, x, copy);
+    return x + copy;
+}
+```
+
+The first seven fields show what crosses the private boundary.
+
+```sh
+cc -S -O2 -target aarch64-none-elf --print-call-interfaces offset.x -o offset.s 2>interfaces.tsv
+awk -F '\t' '$2 == "adjust"' interfaces.tsv | cut -f1-7
+```
+
+```text
+call-interface	adjust	private	reason=-	dropped=0,1	constants=1=-7	returned=2=x2,3=x0
+```
+
 ## Diagnostics
 
 Diagnostics have the form `file:line:column: error: message`, followed by the

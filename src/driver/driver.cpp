@@ -11,6 +11,7 @@
 #include "backend/gcc/gimple_ir.hpp"
 #endif
 #include "backend/native/data_emitter.hpp"
+#include "backend/native/call_interfaces.hpp"
 #include "backend/native/debug_info.hpp"
 #include "backend/native/stack_usage.hpp"
 #include "common/options.hpp"
@@ -1340,6 +1341,8 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
     for (auto& group : groups) {
         group->options = options;
         group->options.group = group->name;
+        if (options.print_call_interfaces)
+            group->options.call_interfaces = std::make_shared<native::CallInterfaces>();
         if (group->name.empty()) continue;
         group->options.group_sections = std::make_shared<GroupSections>();
         group->options.group_sections->unique = ++named_groups;
@@ -1603,6 +1606,8 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         if (diagnostics.errors() != 0) return false;
         for (auto& function : managed_mir.functions)
             function.interface_registers = backend->interface_registers();
+        if (group_options.call_interfaces)
+            group_options.call_interfaces->record_addresses(managed_mir, data_module, hir_module);
         // The inliner reads call counts from the profile.
         managed_mir.sample_profile = sample_profile;
         mir::optimize(

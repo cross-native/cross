@@ -1625,6 +1625,7 @@ bool parse_cc_options(int argc, char** argv, CompilerOptions& options,
         if (argument == "--print-builtins") { options.print_builtins = true; continue; }
         if (argument == "--print-instructions") { options.print_instructions = true; continue; }
         if (argument == "--print-features") { options.print_features = true; continue; }
+        if (argument == "--print-call-interfaces") { options.print_call_interfaces = true; continue; }
         if (argument == "--print-machine-after" ||
             argument.starts_with("--print-machine-after=")) {
             // An unknown name is reported once the target's passes are known.
@@ -1675,6 +1676,8 @@ bool parse_cc_options(int argc, char** argv, CompilerOptions& options,
     // An output file without -S, -c, or -E is an object; with none of them,
     // cc evaluates its inputs as a script.
     if (options.emit == EmitKind::Link && options.output) options.emit = EmitKind::Object;
+    if (options.print_call_interfaces && options.emit != EmitKind::Assembly && options.emit != EmitKind::Object)
+        diagnostics.command_error("--print-call-interfaces requires -S or -c");
     if (!options.print_machine_after.empty() && options.emit != EmitKind::Assembly &&
         options.emit != EmitKind::Object)
         diagnostics.command_error("--print-machine-after requires -S or -c");
@@ -1882,6 +1885,8 @@ void print_cc_help() {
   --print-builtins      list implemented $:: names and categories
   --print-instructions  list instruction built-ins
   --print-features      list feature queries
+  --print-call-interfaces
+                        with -S or -c, list direct call interfaces on standard error
   --print-machine-after=NAME[,NAME...]
                         with -S or -c, print Machine IR to standard error
                         after each named target pass or point (selection,

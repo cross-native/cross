@@ -249,6 +249,7 @@ target_link_libraries(cross_raw_backend PUBLIC cross_middle cross_targets
 cross_component(cross_raw_backend)
 
 add_library(cross_native_backend
+    src/backend/native/call_interfaces.cpp
     src/backend/native/data_emitter.cpp
     src/backend/native/frame_cfi.cpp
     src/backend/native/jump_tables.cpp
@@ -11919,6 +11920,11 @@ if(BUILD_TESTING)
         else()
             set(print_labels "endian.little")
         endif()
+        add_test(NAME cross_call_interfaces_${print_arch}
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/backend/abi/call_interfaces.py"
+                    $<TARGET_FILE:cross_cc> ${print_arch} ${CMAKE_CURRENT_BINARY_DIR}/call-interfaces-${print_arch})
+        set_tests_properties(cross_call_interfaces_${print_arch} PROPERTIES
+            LABELS "check.compile;arch.${print_arch};backend.native;feature.abi;feature.driver;opt.O2;${print_labels}")
         add_test(NAME cross_machine_print_${print_arch}
             COMMAND "${CMAKE_COMMAND}"
                     -DCC=$<TARGET_FILE:cross_cc>

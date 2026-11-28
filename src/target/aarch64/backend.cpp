@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "target/aarch64/backend.hpp"
 
+#include "backend/native/call_interfaces.hpp"
 #include "common/options.hpp"
 #include "middle/mir_analysis.hpp"
 #include "middle/mir_transform.hpp"
@@ -267,7 +268,7 @@ public:
         // folds into its body; its own calls may then pass constants in
         // turn, and its interface drops the parameter.
         for (unsigned round = 0; options.private_abi && options.ipa_ra && round < 4 &&
-                                 mir::propagate_constant_arguments(managed, module);
+                                 native::propagate_call_constants(managed, module, options.call_interfaces.get());
              ++round) {
             CompilerOptions cleanup_options = options;
             cleanup_options.inline_functions = false;
@@ -421,6 +422,12 @@ public:
                 printer.print(native::MachinePoint::Allocation, function.function);
                 if (!finalize_frame(function, entity, *abi, own, options, diagnostics)) continue;
             }
+            if (options.call_interfaces) {
+                auto& entry = options.call_interfaces->functions[entity.id.value];
+                entry.private_layout = !entity.dynamic_unread.empty() || returns_cells(entity) ||
+                                       !entry.constants.empty();
+                entry.fallback = summaries ? "base-layout" : "disabled";
+            }
             if (summaries && summarized(entity, options.position_independent)) {
                 auto& written = summary[entity.id.value];
                 written = written_registers(function.function, file, own);
@@ -433,6 +440,18 @@ public:
                 }
                 std::sort(written.begin(), written.end());
                 written.erase(std::unique(written.begin(), written.end()), written.end());
+                if (options.call_interfaces) {
+                    auto& kept = options.call_interfaces->functions[entity.id.value].kept;
+                    const auto layout = classify_function(hir_module, entity, subtarget, *abi);
+                    for (const auto& name : abi->call_clobbers) {
+                        const auto unit = physical_register(name);
+                        if (!unit || file.reserved.contains(*unit) || own.preserved_bits[*unit] ||
+                            (vector_register(*unit) && !subtarget.supports_registry_feature("fp")) ||
+                            std::binary_search(written.begin(), written.end(), *unit) ||
+                            (layout && layout_uses_register(*layout, name))) continue;
+                        kept.push_back(name);
+                    }
+                }
             }
             lowered[position] = std::move(function.function);
         }

@@ -3,6 +3,7 @@
 
 #include "target/mips/backend.hpp"
 
+#include "backend/native/call_interfaces.hpp"
 #include "common/options.hpp"
 #include "middle/machine_ir.hpp"
 #include "middle/mir_transform.hpp"
@@ -471,7 +472,7 @@ public:
         // turn, and its interface may drop the parameter.
         for (unsigned round = 0;
              options.ipa_ra && options.private_abi && round < 4 &&
-             mir::propagate_constant_arguments(managed_module, hir_module);
+             native::propagate_call_constants(managed_module, hir_module, options.call_interfaces.get());
              ++round) {
             CompilerOptions cleanup_options = options;
             cleanup_options.inline_functions = false;
