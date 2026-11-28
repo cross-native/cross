@@ -48,6 +48,7 @@
 #include <iterator>
 #include <limits>
 #include <memory>
+#include <numeric>
 #include <sstream>
 #include <string>
 #include <unordered_map>
@@ -1134,6 +1135,45 @@ struct CompilationGroup {
     LayoutQuery align_of;
 };
 
+// Disjoint arithmetic progressions let each source unit number its cells
+// independently. Copies of a managed site keep their original identity.
+bool number_patch_sites(const hir::Module& hir, mir::ManagedModule& managed, mir::RawModule& raw,
+                        std::size_t units, std::size_t groups, unsigned group, Diagnostics& diagnostics) {
+    if (units == 1) return true;
+    // Compiler-created units follow the primary inputs, one lane per group.
+    std::vector<std::uint64_t> next(units + groups + 1);
+    std::iota(next.begin(), next.end(), std::uint64_t{0});
+    const auto assign = [&](std::uint32_t& id, const hir::Function& function) {
+        const auto unit = function.unit_index < units ? function.unit_index : units + group;
+        auto& number = next[unit];
+        if (number > std::numeric_limits<std::uint32_t>::max()) {
+            diagnostics.error(function.location, "too many patch sites for one object");
+            return false;
+        }
+        id = static_cast<std::uint32_t>(number);
+        number += next.size();
+        return true;
+    };
+    std::unordered_map<std::uint32_t, std::uint32_t> sites;
+    for (auto& function : managed.functions) {
+        for (auto& value : function.values) {
+            if (value.kind != mir::ValueKind::PatchValue) continue;
+            auto [site, fresh] = sites.try_emplace(value.patch_id);
+            if (fresh && !assign(site->second, hir.function(function.source))) return false;
+            value.patch_id = site->second;
+        }
+    }
+    // Raw immediate fields have a separate label namespace.
+    std::iota(next.begin(), next.end(), std::uint64_t{0});
+    for (auto& function : raw.functions)
+        for (auto& block : function.blocks)
+            for (auto& instruction : block.instructions)
+                for (auto& operand : instruction.operands)
+                    if (operand.kind == mir::Operand::Kind::Immediate && operand.immediate.patch &&
+                        !assign(operand.immediate.patch_id, hir.function(function.source))) return false;
+    return true;
+}
+
 // The labels at the start of a named group's sections, which the table
 // refers to: each section opened once before the group's code.
 std::string group_preamble(const GroupSections& sections) {
@@ -1563,7 +1603,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
     };
 
     // The groups of one object share its line table.
-    native::DebugFiles debug_files;
+    native::DebugFiles debug_files(options, unit_names.size() > 1);
     std::shared_ptr<const sample::Profile> sample_profile;
     if (!options.profile_sample_use.empty()) {
         auto profile = sample::read(options.profile_sample_use, diagnostics);
@@ -1594,6 +1634,9 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         auto managed_mir = mir::lower_managed(
             hir_module, *subtarget, group_options, diagnostics);
         if (diagnostics.errors() != 0) return false;
+        if (!number_patch_sites(hir_module, managed_mir, raw_mir, unit_names.size(), named_groups,
+                                group_options.group_sections ? group_options.group_sections->unique : 0,
+                                diagnostics)) return false;
         for (auto& function : managed_mir.functions)
             function.interface_registers = backend->interface_registers();
         if (group_options.call_interfaces)
@@ -1741,7 +1784,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         assembly += body;
     }
     if (named_groups != 0) assembly += group_table(groups, subtarget->abi_info().address_bits / 8);
-    assembly = std::move(header) + std::move(assembly);
+    assembly = std::move(header) + debug_files.directives() + std::move(assembly);
 
     const auto output = options.output.value_or(default_output(options));
     if (options.emit == EmitKind::LlvmTextDebug || options.emit == EmitKind::GimpleTextDebug ||

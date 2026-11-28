@@ -16076,6 +16076,16 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/language/groups/groups.cmake")
     set_tests_properties(cross_compilation_groups PROPERTIES
         LABELS "check.runtime;diagnostics;arch.x86_64;arch.mips;arch.aarch64;backend.native;feature.linkage;feature.driver;feature.object;endian.big;endian.little")
+    foreach(triple IN ITEMS x86_64-unknown-linux-gnu x86_64-w64-windows-gnu x86_64-apple-darwin
+                            aarch64-none-elf mips-unknown-elf mipsel-unknown-elf
+                            mips64-unknown-elf mips64el-unknown-elf)
+        string(REGEX MATCH "^(x86_64|mips|aarch64)" arch "${triple}")
+        add_test(NAME cross_unit_numbers_${triple}
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/language/groups/unit_numbers.py"
+                    $<TARGET_FILE:cross_cc> "${triple}" "${CMAKE_CURRENT_BINARY_DIR}/unit-numbers/${triple}")
+        set_tests_properties(cross_unit_numbers_${triple} PROPERTIES
+            LABELS "check.compile;arch.${arch};backend.native;feature.groups;feature.patch;feature.debug")
+    endforeach()
     # File-scope $::eval items, $::io::write, and cc as a script.
     add_test(NAME cross_eval_items
         COMMAND "${CMAKE_COMMAND}"

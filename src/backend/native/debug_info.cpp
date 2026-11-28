@@ -672,9 +672,6 @@ DebugInfo::DebugInfo(const CompilerOptions& options, const hir::Module& module,
     : options_(options), module_(module), managed_(managed),
       enumerations_(enumerations), subtarget_(subtarget),
       format_(subtarget.object_format()),
-      unit_(options.inputs.empty()
-                ? std::string()
-                : mapped_source_path(options, options.inputs.front())),
       name_(group_unit(options)), files_(files) {}
 
 void DebugInfo::begin_function(hir::FunctionId function) {
@@ -703,16 +700,52 @@ void DebugInfo::begin_function(hir::FunctionId function) {
 std::optional<DebugInfo::Position> DebugInfo::position(SourceLocation location) {
     const auto place = written_location(location);
     if (!place.valid() || place.line == 0) return std::nullopt;
-    return Position{file_number(mapped_source_path(options_, *place.file)),
+    const auto path = mapped_source_path(options_, *place.file);
+    return Position{files_.number(path),
                     place.line, place.column, location.discriminator};
 }
 
-unsigned DebugInfo::file_number(const std::string& path) {
-    if (path == unit_) return 0;
-    auto [found, inserted] = files_.numbers.try_emplace(
-        path, static_cast<unsigned>(files_.paths.size() + 1));
-    if (inserted) files_.paths.push_back(path);
+DebugFiles::DebugFiles(const CompilerOptions& options, bool multiple_units) {
+    for (const auto& input : options.inputs) number(mapped_source_path(options, input));
+    multiple_ = multiple_units;
+}
+
+unsigned DebugFiles::number(const std::string& path) {
+    const auto [found, fresh] = numbers_.try_emplace(path, static_cast<unsigned>(paths_.size()));
+    if (fresh) {
+        paths_.push_back(path);
+        auto& key = keys_.emplace_back();
+        if (multiple_) {
+            // Assemblers require dense indices. Spell uses of an included
+            // path with its key so another unit cannot renumber its rows.
+            key = ".Lcross.file.";
+            constexpr char digits[] = "0123456789abcdef";
+            for (const char character : path) {
+                const auto c = static_cast<unsigned char>(character);
+                key += digits[c >> 4];
+                key += digits[c & 15];
+            }
+        }
+    }
     return found->second;
+}
+
+std::string DebugFiles::directive(std::string_view op, unsigned file) const {
+    if (!keys_[file].empty()) return keys_[file] + ' ' + std::string(op);
+    return std::string(op) + ' ' + std::to_string(file);
+}
+
+std::string DebugFiles::directives() const {
+    if (!used) return {};
+    std::string header = ".file 0 \".\" " + assembly_string(paths_.front()) + '\n';
+    for (std::size_t i = 1; i < paths_.size(); ++i) {
+        const auto index = std::to_string(i);
+        header += ".file " + index + ' ' + assembly_string(paths_[i]) + '\n';
+        if (!keys_[i].empty())
+            header += ".macro " + keys_[i] + " op line column flag arg value\n"
+                      "\\op " + index + " \\line \\column \\flag \\arg \\value\n.endm\n";
+    }
+    return header;
 }
 
 std::string DebugInfo::place_label(std::ostream& output) {
@@ -762,7 +795,7 @@ void DebugInfo::row(std::ostream& output, SourceLocation location,
             return place.file == current->file && place.line == current->line &&
                    place.column == current->column;
         });
-    output << ".loc " << current->file << ' ' << current->line << ' '
+    output << files_.directive(".loc", current->file) << ' ' << current->line << ' '
            << current->column << (prologue_end_ && !parameter ? " prologue_end" : "");
     if (current->discriminator != 0) output << " discriminator " << current->discriminator;
     output << '\n';
@@ -916,7 +949,7 @@ std::string DebugInfo::finish(std::string assembly) {
     const auto add_declaration = [&](Die& die, SourceLocation location) {
         if (!line_table) return;
         if (const auto place = position(location)) {
-            die.attributes.push_back({dw::at_decl_file, dw::form_udata, udata(place->file)});
+            die.attributes.push_back({dw::at_decl_file, dw::form_udata, "\t" + files_.directive(".uleb128", place->file) + '\n'});
             die.attributes.push_back({dw::at_decl_line, dw::form_udata, udata(place->line)});
         }
     };
@@ -1087,7 +1120,7 @@ std::string DebugInfo::finish(std::string assembly) {
                                        writer.reference(abstract(site.callee))});
             add_ranges(item, function.sites[index]);
             if (const auto place = position(site.location)) {
-                item.attributes.push_back({dw::at_call_file, dw::form_udata, udata(place->file)});
+                item.attributes.push_back({dw::at_call_file, dw::form_udata, "\t" + files_.directive(".uleb128", place->file) + '\n'});
                 item.attributes.push_back({dw::at_call_line, dw::form_udata, udata(place->line)});
                 item.attributes.push_back({dw::at_call_column, dw::form_udata,
                                            udata(place->column)});
@@ -1312,14 +1345,7 @@ std::string DebugInfo::finish(std::string assembly) {
     }
 
     std::string header;
-    if (line_table) {
-        if (!files_.root) header += ".file 0 \".\" " + assembly_string(unit_) + '\n';
-        files_.root = true;
-        for (; files_.printed < files_.paths.size(); ++files_.printed) {
-            header += ".file " + std::to_string(files_.printed + 1) + ' ' +
-                      assembly_string(files_.paths[files_.printed]) + '\n';
-        }
-    }
+    if (line_table) files_.used = true;
     if (frames() && !entry.eh_frame) {
         const bool unwind_tables =
             (options_.unwind_tables || options_.asynchronous_unwind_tables) &&

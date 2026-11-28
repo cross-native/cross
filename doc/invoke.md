@@ -101,7 +101,10 @@ assembly, GNU `as`'s `.section NAME,FLAGS,TYPE,unique,N`), and a
 ([targets.md](targets.md#object-formats)), which `ld` reads; the default
 group's sections are those it does not list. With `-g`, each group's
 debugging information is a compilation unit of its own, named after the
-group's first input, and the units share the object's line table. Named
+group's first input, and the units share the object's line table. Patch
+labels are numbered per primary input. Primary paths have reserved line-table
+indices. Assembly for included paths uses stable file keys in multi-unit
+output. Named
 groups need an ELF target, and `-emit-llvm` and `-emit-gimple` take only the
 default group.
 

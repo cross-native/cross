@@ -32,20 +32,25 @@ struct DebugLocation {
     friend bool operator==(const DebugLocation&, const DebugLocation&) = default;
 };
 
-// The file table of an object's line table, which the compilation groups of
-// the object fill in turn: whether `.file 0` is printed, the paths after
-// -ffile-prefix-map (index N is `.file N + 1`), and how many are printed.
+// All groups share a dense assembler file table. Primary paths have
+// reserved indices; other paths in a multi-unit object have stable keys.
 struct DebugFiles {
-    bool root{};
-    std::vector<std::string> paths;
-    std::unordered_map<std::string, unsigned> numbers;
-    std::size_t printed{};
+    DebugFiles(const CompilerOptions& options, bool multiple_units);
+    unsigned number(const std::string& path);
+    std::string directive(std::string_view op, unsigned file) const;
+    std::string directives() const;
+
+    bool used{};
+private:
+    std::vector<std::string> paths_;
+    std::vector<std::string> keys_;
+    std::unordered_map<std::string, unsigned> numbers_;
+    bool multiple_{};
 };
 
 // The DWARF description of one compilation group, written as assembler
 // directives. Target emitters print line rows and call-frame directives and
-// record each function they emit; finish() adds the files new to the table
-// before the assembly and the debugging sections after it.
+// record each function they emit; finish() appends its debugging sections.
 class DebugInfo {
 public:
     DebugInfo(const CompilerOptions& options, const hir::Module& module,
@@ -153,7 +158,6 @@ private:
     };
 
     [[nodiscard]] std::optional<Position> position(SourceLocation location);
-    [[nodiscard]] unsigned file_number(const std::string& path);
     // Prints and returns a new label in the function being emitted.
     std::string place_label(std::ostream& output);
 
@@ -163,9 +167,7 @@ private:
     std::span<const EnumDecl> enumerations_;
     const Subtarget& subtarget_;
     ObjectFormat format_;
-    // The first input, `.file 0`, and the unit, named after the group's
-    // first input.
-    std::string unit_;
+    // The compilation unit is named after its group's first input.
     std::string name_;
     DebugFiles& files_;
     std::vector<Function> functions_;
