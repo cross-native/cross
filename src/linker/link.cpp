@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "linker/link.hpp"
+#include "linker/format.hpp"
 
 #include <algorithm>
 #include <fstream>
@@ -425,7 +426,7 @@ bool Link::open_input(const Input& input, std::vector<std::uint8_t> bytes, const
 std::optional<std::string> Link::find_script_input(const script::ScriptInput& input) {
     // GNU ld's search for a file INPUT or GROUP names: the naming script's
     // directory, the current directory, then the library directories.
-    if (input.library) return find_library(input.name);
+    if (input.kind == script::ScriptInput::Kind::Library) return find_library(input.name);
     std::vector<std::filesystem::path> candidates;
     const std::filesystem::path name(input.name);
     if (name.is_relative() && !input.directory.empty()) candidates.push_back(input.directory / name);
@@ -468,7 +469,9 @@ bool Link::read_inputs() {
         for (std::size_t index = first; index < script_.inputs.size(); ++index) {
             auto input = script_.inputs[index];
             if (!implicit) input.directory.clear();
-            named.push_back({{input.library ? Input::Kind::Library : Input::Kind::File, input.name, {}}, input});
+            const auto kind = input.kind == script::ScriptInput::Kind::Format ? Input::Kind::Format :
+                              input.kind == script::ScriptInput::Kind::Library ? Input::Kind::Library : Input::Kind::File;
+            named.push_back({{kind, input.name, {}}, input});
         }
         requests.insert(requests.begin() + static_cast<std::ptrdiff_t>(std::min(position, requests.size())),
                         named.begin(), named.end());
@@ -476,14 +479,30 @@ bool Link::read_inputs() {
     script_inputs(0, options_.script_position, false);
     std::vector<Loaded> loaded;
     bool ok = true;
+    bool binary = false;
+    std::string script_target;
     for (std::size_t index = 0; index < requests.size(); ++index) {
-        const auto request = requests[index];
+        auto request = requests[index];
+        if (request.input.kind == Input::Kind::Format) {
+            const auto& name = request.input.name;
+            binary = name == "binary";
+            if (request.named || !script_target.empty()) script_target = name;
+            if (!binary && name != "default" && !std::ranges::any_of(elf_formats,
+                    [&](const Format& fmt) { return fmt.name == name; })) {
+                const auto error = "unsupported input format '" + name + "'";
+                if (request.named) diagnostics_.error(request.named->location, error);
+                else diagnostics_.command_error(error);
+                return false;
+            }
+            continue;
+        }
+        const bool startup = request.named && request.named->kind == script::ScriptInput::Kind::Startup;
         std::string path = request.input.name;
         if (request.named) {
             const auto found = find_script_input(*request.named);
             if (!found) {
                 diagnostics_.error(request.named->location,
-                                   "cannot find " + std::string(request.named->library ? "-l" : "") +
+                                   "cannot find " + std::string(request.named->kind == script::ScriptInput::Kind::Library ? "-l" : "") +
                                        request.named->name);
                 ok = false;
                 continue;
@@ -498,6 +517,8 @@ bool Link::read_inputs() {
             }
             path = *found;
         }
+        if (binary && !startup && request.input.kind != Input::Kind::JustSymbols)
+            request.input.kind = Input::Kind::Binary;
         auto bytes = read_file(path, diagnostics_);
         if (!bytes) {
             ok = false;
@@ -523,9 +544,21 @@ bool Link::read_inputs() {
             script_inputs(first_input, index + 1, true);
             continue;
         }
-        loaded.push_back({request.input, std::move(path), std::move(*bytes)});
+        Loaded file{request.input, std::move(path), std::move(*bytes)};
+        if (startup) loaded.insert(loaded.begin(), std::move(file));
+        else loaded.push_back(std::move(file));
     }
     if (!ok) return false;
+    if (options_.output.empty()) options_.output = script_.output.value_or("a.out");
+    if (options_.executable_output || options_.relocatable) {
+        for (const auto& file : loaded) {
+            std::error_code error;
+            if (std::filesystem::equivalent(file.path, options_.output, error)) {
+                diagnostics_.command_error("input file '" + file.path + "' is the same as output file");
+                return false;
+            }
+        }
+    }
 
     // The first ELF object, possibly an archive member, decides what the
     // command line leaves open.
@@ -554,12 +587,34 @@ bool Link::read_inputs() {
         first = info;
         break;
     }
+    // TARGET supplies the default output target unless an output format
+    // was specified. Binary input is supported with an ELF output format.
+    if (!options_.machine && !script_target.empty()) {
+        const auto& name = script_.output_formats.empty() ? script_target : script_.output_formats.front();
+        if (name == "binary") {
+            diagnostics_.command_error("binary output is unsupported; select an ELF output format");
+            return false;
+        }
+        for (const auto& format : elf_formats) {
+            if (format.name != name) continue;
+            options_.machine = format.machine;
+            options_.elf64 = format.elf64;
+            if (!options_.big_endian) options_.big_endian = format.big_endian;
+            if (!options_.page_size) options_.page_size = format.page_size;
+            options_.format.traditional = format.traditional;
+        }
+    }
+    if (!first && !loaded.empty() && options_.machine) {
+        first.emplace();
+        first->machine = *options_.machine;
+    }
     if (!first) {
         diagnostics_.command_error(loaded.empty() ? "no input files"
                                                   : "no input object determines the target");
         return false;
     }
     object_ = *first;
+    if (options_.machine) object_.machine = *options_.machine;
     if (options_.elf64) object_.elf64 = *options_.elf64;
     if (options_.big_endian) object_.big_endian = *options_.big_endian;
     const auto factory = lookup_(object_.machine);
@@ -801,7 +856,8 @@ void Link::collect_garbage() {
 
 bool Link::gc_root_defined() const {
     std::vector<std::string> roots = options_.undefined;
-    roots.push_back(options_.entry.value_or("_start"));
+    roots.insert(roots.end(), script_.externs.begin(), script_.externs.end());
+    roots.push_back(options_.entry.value_or(script_.entry.value_or("_start")));
     return std::any_of(roots.begin(), roots.end(), [&](const std::string& name) {
         const auto* target = find(name);
         return target && target->defined() && target->section;
@@ -995,10 +1051,6 @@ bool Link::check_cross_references() {
 }
 
 bool Link::run() {
-    if (options_.script && options_.relocatable) {
-        diagnostics_.command_error("-r does not take a linker script");
-        return false;
-    }
     if (options_.pie && options_.relocatable) {
         diagnostics_.command_error("-r and -pie may not be used together");
         return false;
@@ -1052,10 +1104,19 @@ bool Link::run() {
                                    std::to_string(object_.machine));
         return false;
     }
-    if (!options_.relocatable && !script_.images && (!options_.script || script_.has_insert)) {
-        const auto kind = options_.pie ? OutputKind::PositionIndependent : OutputKind::Executable;
+    if (!script_.images && (!options_.script || script_.has_insert)) {
+        const auto first = script_.commands.size();
+        const auto kind = options_.relocatable ? OutputKind::Relocatable :
+                          options_.pie ? OutputKind::PositionIndependent : OutputKind::Executable;
         const auto* source = sources_.add("<default script>", target_->default_script(kind));
         if (!script::parse(*source, script_, {}, sources_, diagnostics_)) return false;
+        // The default relocatable script places each output at VMA zero.
+        if (options_.relocatable) {
+            for (auto i = first; i < script_.commands.size(); ++i) {
+                auto* section = std::get_if<script::OutputSection>(&script_.commands[i]);
+                if (section && !section->address) section->address = std::make_unique<script::Expression>();
+            }
+        }
     }
     if (!script_.images) each_expression(script_, [&](const script::Expression& expression, std::size_t command) {
         collect_references(expression, script_references_, addressed_sections_, command);
@@ -1093,14 +1154,16 @@ bool Link::run() {
         }
         // A relocatable link keeps common symbols common unless -d.
         if (options_.define_common) allocate_commons();
-        parse_frames();
-        if (options_.gc_sections) {
-            if (!options_.keep_exported && !gc_root_defined()) {
-                diagnostics_.command_error("--gc-sections requires a defined symbol root specified by -e or -u");
-                return false;
-            }
-            collect_garbage();
+        if (script_.images) {
+            diagnostics_.command_error("-r requires an ELF section layout; IMAGES produces final images");
+            return false;
         }
+        parse_frames();
+        if (options_.gc_sections && !options_.keep_exported && !gc_root_defined()) {
+            diagnostics_.command_error("--gc-sections requires a defined symbol root specified by -e or -u");
+            return false;
+        }
+        if (!place_sections()) return false;
         edit_frames(true);
         return write_relocatable();
     }

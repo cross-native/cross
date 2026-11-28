@@ -366,6 +366,30 @@ private:
                     if (!commands(true, false)) return false;
                     continue;
                 }
+                if (keyword("OUTPUT")) {
+                    if (!expect("(")) return false;
+                    auto name = required_word("an output file name");
+                    if (!expect(")")) return false;
+                    if (!script_.output) script_.output = std::move(name);
+                    continue;
+                }
+                const bool startup = keyword("STARTUP");
+                if (startup || keyword("TARGET")) {
+                    if (startup && script_.has_startup) {
+                        error(start, "multiple STARTUP files");
+                        return false;
+                    }
+                    if (!expect("(")) return false;
+                    ScriptInput input;
+                    input.kind = startup ? ScriptInput::Kind::Startup : ScriptInput::Kind::Format;
+                    input.location = location(pos_);
+                    input.directory = file_.path.parent_path();
+                    input.name = required_word(startup ? "a file name" : "an input format");
+                    if (!expect(")")) return false;
+                    script_.inputs.push_back(std::move(input));
+                    script_.has_startup |= startup;
+                    continue;
+                }
                 if (keyword("OUTPUT_ARCH")) {
                     if (!expect("(")) return false;
                     required_word("an architecture");
@@ -520,7 +544,6 @@ private:
     bool section_attributes(OutputSection& section) {
         while (true) {
             skip();
-            const auto attribute = pos_;
             if (keyword("AT")) {
                 if (!expect("(")) return false;
                 section.load_address = expression();
@@ -540,8 +563,7 @@ private:
             } else if (keyword("ONLY_IF_RW")) {
                 section.constraint = OutputSection::Constraint::ReadWrite;
             } else if (keyword("SPECIAL")) {
-                error(attribute, "unsupported output section attribute");
-                return false;
+                // These ELF emulations have no target-specific filter.
             } else {
                 return true;
             }
@@ -920,7 +942,7 @@ private:
             }
             // ELF has no constructor sets, so CONSTRUCTORS places nothing;
             // LINKER_VERSION places nothing without --enable-linker-version.
-            if (keyword("CONSTRUCTORS") || keyword("LINKER_VERSION")) {
+            if (keyword("CONSTRUCTORS") || keyword("LINKER_VERSION") || keyword("CREATE_OBJECT_SYMBOLS")) {
                 consume(";");
                 continue;
             }
@@ -929,7 +951,7 @@ private:
                 if (!include_items(items)) return false;
                 continue;
             }
-            if (keyword("CREATE_OBJECT_SYMBOLS") || keyword("ASCIZ")) {
+            if (keyword("ASCIZ")) {
                 error(start, "unsupported output section command");
                 return false;
             }
@@ -1004,7 +1026,7 @@ private:
             input.location = location(start);
             input.directory = file_.path.parent_path();
             if (name.starts_with("-l")) {
-                input.library = true;
+                input.kind = ScriptInput::Kind::Library;
                 name = name.substr(2);
             }
             input.name = std::move(name);

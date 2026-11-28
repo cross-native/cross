@@ -951,7 +951,7 @@ section descriptions), `INPUT` and `GROUP` (files, `-lNAME` libraries, and
 `AS_NEEDED` lists, searched in the current directory and the library
 directories), `SEARCH_DIR`, `EXTERN`, `INSERT AFTER` and `INSERT BEFORE`,
 `REGION_ALIAS`, `NOCROSSREFS`, `NOCROSSREFS_TO`, `ASSERT`, `OUTPUT_ARCH`,
-`OUTPUT_FORMAT` (both ignored), and assignments, also inside `PROVIDE`,
+`OUTPUT_FORMAT` (selects the ELF output format with `TARGET`), and assignments, also inside `PROVIDE`,
 `HIDDEN`, and `PROVIDE_HIDDEN`. `PROVIDE` and `PROVIDE_HIDDEN` supply a
 symbol only when it is referenced and defined nowhere else; an object or
 `--defsym` definition takes precedence regardless of which side of `-T` the
@@ -995,9 +995,13 @@ and the functions `ABSOLUTE`, `ADDR`, `ALIGN`, `ALIGNOF`, `BLOCK`, `CONSTANT`,
 `DATA_SEGMENT_ALIGN`, `DATA_SEGMENT_END`, `DATA_SEGMENT_RELRO_END`, `DEFINED`,
 `LENGTH`, `LOADADDR`, `LOG2CEIL`, `MAX`, `MIN`, `NEXT`, `ORIGIN`,
 `SEGMENT_START`, `SIZEOF`, and `SIZEOF_HEADERS`; `NEXT_SECTION` names the next
-output section. Other commands, such as `STARTUP`, `OUTPUT`, `TARGET`,
-`CREATE_OBJECT_SYMBOLS`, and the `SPECIAL` constraint,
-are diagnosed.
+output section. `STARTUP(file)` places one input first. The first `OUTPUT(file)`
+sets the output path unless the command specifies `-o`. `TARGET(format)`
+selects the input format for subsequent files, including files on the command
+line after the script. It accepts `binary`, `default`, and the supported ELF
+format names. When reading binary input, select an ELF output with
+`--oformat` or `OUTPUT_FORMAT`. `CREATE_OBJECT_SYMBOLS` adds no symbols on
+ELF. `SPECIAL` requires no input filter on MIPS or AArch64.
 
 **Layout.** Addresses, load addresses, empty sections, and the location
 counter follow GNU ld. An omitted section still has an address for `ADDR`
@@ -1226,8 +1230,8 @@ symbols those reach through relocations, COMDAT groups as wholes, note, init
 and fini array sections, `.ctors`, `.dtors`, OS- and processor-specific
 sections, and `.eh_frame`; of a file with a live allocated section, it keeps
 the debugging sections and the non-allocated sections without relocations
-(so MIPS `.pdr` goes), and of other files none. An undefined symbol that no
-remaining relocation refers to leaves the symbol table. The symbol table
+(so MIPS `.pdr` goes), and of other files none. Section GC drops an undefined symbol
+with no remaining relocation unless `-u` or `EXTERN` requests it. The symbol table
 starts with a symbol for each output section, then each file's local
 symbols (of the files that place a section in an output section with
 contents, including those of an `.eh_frame` input section that editing
@@ -1250,7 +1254,9 @@ section group keep their own and the group stays; relocations remain,
 against output section symbols with their addends adjusted, and common
 symbols stay common unless `-d` makes them `.bss` (MIPS small commons
 `.scommon`) space; an empty `.note.GNU-stack` stays when an input has one,
-executable when an input's is; `-r` takes `--defsym` but no linker script.
+executable when an input's is. A GNU section script supplied with `-r -T`
+controls placement, data and symbols in the relocatable object. Its section
+addresses are VMAs and its section-defined symbol values are offsets.
 
 ## Inspecting the compiler
 

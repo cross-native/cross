@@ -1,0 +1,32 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <string_view>
+
+namespace cross::linker {
+
+struct Format {
+    std::string_view name;
+    bool elf64;
+    bool big_endian;
+    std::uint64_t page_size;
+    bool traditional;
+    std::uint16_t machine{8}; // EM_MIPS
+};
+
+inline constexpr std::array elf_formats{
+    Format{"elf64-littleaarch64", true, false, 0x10000, false, 183},
+    Format{"elf32-tradbigmips", false, true, 0x10000, true},
+    Format{"elf32-tradlittlemips", false, false, 0x10000, true},
+    Format{"elf32-bigmips", false, true, 0x1000, false},
+    Format{"elf32-littlemips", false, false, 0x1000, false},
+    Format{"elf64-tradbigmips", true, true, 0x10000, true},
+    Format{"elf64-tradlittlemips", true, false, 0x10000, true},
+    Format{"elf64-bigmips", true, true, 0x10000, false},
+    Format{"elf64-littlemips", true, false, 0x10000, false},
+};
+
+} // namespace cross::linker

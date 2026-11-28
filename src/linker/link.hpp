@@ -250,6 +250,8 @@ private:
 
     // Contents and files (output.cpp).
     [[nodiscard]] bool contributes(const InputFile& file) const;
+    void partition_image_groups();
+    void copy_contents(const Placement& placement);
     bool write_contents();
     bool write_executable();
     bool write_images();
@@ -259,7 +261,7 @@ private:
     void write_map() const;
     std::uint64_t entry_address();
 
-    const Options& options_;
+    Options options_;
     TargetLookup lookup_;
     Diagnostics& diagnostics_;
     SourceManager sources_;

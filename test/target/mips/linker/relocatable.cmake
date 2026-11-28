@@ -85,9 +85,6 @@ foreach(variant o32-big o32-little n64-big n64-little)
         message(FATAL_ERROR "${variant}: symbols differ\n${run_stdout}\n${direct_symbols}")
     endif()
 endforeach()
-run_failing("script" "${LD}" -r -T "${script}" "${OUTPUT}/o32-big-a.o" -o "${OUTPUT}/x.o")
-expect("script" "${run_stderr}" "ld: error: -r does not take a linker script")
-
 # -r --gc-sections --gc-keep-exported -d: exported symbols are the roots,
 # hidden and local code goes, commons become .bss and .scommon space.
 file(WRITE "${OUTPUT}/gc.s" ".set noreorder\n.section .text.exported,\"ax\",@progbits\n.globl exported\nexported: jal used\nnop\n"

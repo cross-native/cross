@@ -20,115 +20,61 @@ std::uint64_t align_up(std::uint64_t value, std::uint64_t alignment) {
 
 } // namespace
 
+// A partial link keeps input image groups addressable by a later IMAGES
+// link, even if the script collects them under the same output name.
+void Link::partition_image_groups() {
+    std::vector<Step> steps;
+    for (const auto& step : steps_) {
+        steps.push_back(step);
+        auto* placement = step.placement;
+        if (!placement || !placement->output) continue;
+        std::vector<std::string> groups;
+        for (const auto& item : placement->items) {
+            for (const auto* section : item.sections) {
+                if (std::find(groups.begin(), groups.end(), section->image_group) == groups.end())
+                    groups.push_back(section->image_group);
+            }
+        }
+        if (groups.empty()) continue;
+        placement->output->image = groups.front();
+        for (std::size_t i = 1; i < groups.size(); ++i) {
+            auto part = std::make_unique<Placement>(*placement);
+            auto output = std::make_unique<OutputSection>(*placement->output);
+            output->image = groups[i];
+            part->output = output.get();
+            for (auto& item : part->items) {
+                std::erase_if(item.sections, [&](auto* section) { return section->image_group != groups[i]; });
+            }
+            steps.push_back({step.command, part.get()});
+            placements_.push_back(std::move(part));
+            outputs_.push_back(std::move(output));
+        }
+        if (groups.size() > 1) {
+            for (auto& item : placement->items) {
+                std::erase_if(item.sections, [&](auto* section) { return section->image_group != groups.front(); });
+            }
+        }
+    }
+    steps_ = std::move(steps);
+}
+
 bool Link::write_relocatable() {
-    // --defsym assignments, the only script a relocatable link takes.
-    final_ = true;
-    for (const auto& command : script_.commands) {
-        if (const auto* assignment = std::get_if<script::Assignment>(&command)) {
-            assign(*assignment, nullptr, true);
-        }
-    }
-    if (diagnostics_.errors() != 0) return false;
     prune_records();
-    // GNU ld's relocatable layout: the target's output sections first, each
-    // collecting the input sections its patterns name, then the others by
-    // name in order of appearance; members of a section group keep their own
-    // output sections so that the group survives.
-    std::vector<std::pair<std::string, std::vector<InputSection*>>> layout;
-    std::unordered_set<const InputSection*> assigned;
-    script::Script relocatable;
-    const auto* layout_script = sources_.add("<relocatable script>", target_->default_script(OutputKind::Relocatable));
-    if (!script::parse(*layout_script, relocatable, {}, sources_, diagnostics_)) return false;
-    for (const auto& command : relocatable.commands) {
-        const auto* statement = std::get_if<script::OutputSection>(&command);
-        if (!statement) continue;
-        std::vector<InputSection*> sections;
-        for (const auto& item : statement->items) {
-            const auto* pattern = std::get_if<script::InputPattern>(&item);
-            if (!pattern) continue;
-            for (const auto& file : files_) {
-                for (const auto& section : file->sections) {
-                    if (!section || !section->included() || section->group || assigned.contains(section.get()) ||
-                        !matches(*pattern, *section)) {
-                        continue;
-                    }
-                    assigned.insert(section.get());
-                    sections.push_back(section.get());
-                }
-            }
-        }
-        if (!sections.empty()) layout.emplace_back(statement->name, std::move(sections));
-    }
-    std::unordered_map<std::string, std::size_t> by_name;
-    for (std::size_t index = 0; index < layout.size(); ++index) by_name.emplace(layout[index].first, index);
-    for (const auto& file : files_) {
-        for (const auto& section : file->sections) {
-            if (!section || !section->included() || assigned.contains(section.get())) continue;
-            // Allocated common symbols (-d) join .bss, which they create
-            // here if no other input did (GNU ld).
-            if (section->name == "COMMON") {
-                if (const auto found = by_name.find(".bss"); found != by_name.end()) {
-                    layout[found->second].second.push_back(section.get());
-                } else {
-                    by_name[".bss"] = layout.size();
-                    layout.emplace_back(".bss", std::vector<InputSection*>{section.get()});
-                }
-                continue;
-            }
-            if (!section->group) {
-                if (const auto found = by_name.find(section->name); found != by_name.end()) {
-                    layout[found->second].second.push_back(section.get());
-                    continue;
-                }
-                by_name[section->name] = layout.size();
-            }
-            layout.emplace_back(section->name, std::vector<InputSection*>{section.get()});
+    for (auto& placement : placements_) {
+        for (auto& item : placement->items) {
+            std::erase_if(item.sections, [](auto* section) { return !section->included(); });
+            // A partial link preserves even zero-length input sections.
+            if (!item.sections.empty()) placement->keep = true;
         }
     }
+    if (!layout() || !check_cross_references()) return false;
     std::vector<OutputSection*> order;
-    // Sections from different compilation groups must remain distinct even
-    // when the target's relocatable script gives them the same name.
-    decltype(layout) grouped_layout;
-    for (auto& [name, sections] : layout) {
-        std::unordered_map<std::string, std::size_t> by_group;
-        for (auto* section : sections) {
-            auto [found, inserted] = by_group.emplace(section->image_group, grouped_layout.size());
-            if (inserted) grouped_layout.emplace_back(name, std::vector<InputSection*>{});
-            grouped_layout[found->second].second.push_back(section);
-        }
-    }
-    layout = std::move(grouped_layout);
-    for (const auto& [name, sections] : layout) {
-        auto created = std::make_unique<OutputSection>();
-        auto* output = created.get();
-        output->name = name;
-        output->image = sections.front()->image_group;
-        outputs_.push_back(std::move(created));
-        order.push_back(output);
-        for (auto* section : sections) {
-            if (output->sections.empty()) {
-                output->type = section->type;
-                output->flags = section->flags;
-                output->entry_size = section->entry_size;
-            } else {
-                constexpr auto merge = elf::shf_merge | elf::shf_strings;
-                if ((output->flags & merge) != (section->flags & merge) ||
-                    output->entry_size != section->entry_size) {
-                    output->flags &= ~merge;
-                    output->entry_size = 0;
-                }
-                output->flags |= section->flags & ~merge;
-                if (output->type != section->type) {
-                    output->type = output->nobits() && section->nobits() ? elf::sht_nobits
-                                                                         : elf::sht_progbits;
-                }
-            }
-            section->output = output;
-            section->offset = align_up(output->size, section->alignment);
-            output->size = section->offset + section->size;
-            output->alignment = std::max(output->alignment, section->alignment);
-            output->sections.push_back(section);
-        }
+    // ELF headers follow section creation order even when an orphan was
+    // inserted between two script statements for address calculation.
+    for (const auto& placement : placements_) {
+        if (!placement->emitted) continue;
+        order.push_back(placement->output);
+        if (!placement->output->nobits()) copy_contents(*placement);
     }
     std::vector<std::pair<const InputFile*, std::size_t>> groups;
     for (const auto& file : files_) {
@@ -142,15 +88,6 @@ bool Link::write_relocatable() {
             }
         }
     }
-    for (auto* output : order) {
-        if (output->nobits()) continue;
-        output->data.assign(output->size, 0);
-        for (const auto* section : output->sections) {
-            std::copy(section->data.begin(), section->data.end(),
-                      output->data.begin() + static_cast<std::ptrdiff_t>(section->offset));
-        }
-    }
-
     // Section indices: groups first, as ELF requires, then each output
     // section followed by its relocations, then the tables.
     std::uint32_t next = static_cast<std::uint32_t>(groups.size()) + 1;
@@ -231,33 +168,38 @@ bool Link::write_relocatable() {
                 add_symbol(entry.name, value, entry.size, elf::stb_local, entry.type, entry.other, shndx);
         }
     }
-    const auto first_global = count;
+    std::uint32_t first_global = count;
     std::unordered_map<const Symbol*, std::uint32_t> global_index;
-    for (const auto& entry : symbols_) {
-        std::uint32_t shndx = 0;
-        std::uint64_t value = 0;
-        std::uint64_t size = entry.size;
-        if (entry.kind == Symbol::Kind::Common) {
-            shndx = entry.common_index;
-            value = entry.common_alignment;
-        } else if (entry.defined()) {
-            if (entry.section) {
-                if (!entry.section->included()) continue;
-                shndx = entry.section->output->index;
-                value = entry.section->offset + entry.value;
+    for (bool local : {true, false}) {
+        if (!local) first_global = count;
+        for (const auto& entry : symbols_) {
+            if (entry.hidden != local) continue;
+            std::uint32_t shndx = 0;
+            std::uint64_t value = 0;
+            std::uint64_t size = entry.size;
+            if (entry.kind == Symbol::Kind::Common) {
+                shndx = entry.common_index;
+                value = entry.common_alignment;
+            } else if (entry.defined()) {
+                if (entry.section) {
+                    if (!entry.section->included()) continue;
+                    shndx = entry.section->output->index;
+                    value = entry.section->offset + entry.value;
+                } else {
+                    const auto* home = entry.output;
+                    if (home && !home->index) home = nearby_section(*home, entry.value);
+                    shndx = home ? home->index : shn_abs;
+                    value = home ? mask(entry.value - home->address) : entry.value;
+                }
+            } else if (!entry.forced_undefined && (!entry.referenced || !entry.file ||
+                       (options_.gc_sections && !live_references_.contains(&entry)))) {
+                continue;
             } else {
-                shndx = shn_abs;
-                value = entry.value;
+                size = 0;
             }
-        } else if (!entry.referenced || !entry.file ||
-                   (options_.gc_sections && !live_references_.contains(&entry))) {
-            continue;
-        } else {
-            size = 0;
+            const auto binding = entry.hidden ? elf::stb_local : entry.weak ? elf::stb_weak : elf::stb_global;
+            global_index[&entry] = add_symbol(entry.name, value, size, binding, entry.type, entry.other, shndx);
         }
-        global_index[&entry] = add_symbol(entry.name, value, size,
-                                          entry.weak ? elf::stb_weak : elf::stb_global, entry.type,
-                                          entry.other, shndx);
     }
 
     // Relocations, against the output symbols; a section symbol's addend
@@ -382,6 +324,7 @@ bool Link::write_relocatable() {
         assembler::ElfSection header;
         header.name = names.add(output->name);
         header.type = output->type;
+        header.address = output->address;
         header.flags = output->flags;
         header.alignment = output->alignment;
         header.entry_size = output->entry_size;
@@ -489,8 +432,11 @@ bool Link::write_relocatable() {
     sections.push_back(std::move(section_names));
     sections.back().data = names.data();
 
+    assembler::ElfExecutable header;
+    header.type = 1; // ET_REL
+    if (options_.entry || script_.entry) header.entry = entry_address();
     const auto bytes = assembler::write_elf(object_, target_->output_flags(), sections,
-                                            static_cast<std::uint32_t>(sections.size()));
+                                            static_cast<std::uint32_t>(sections.size()), &header);
     std::ofstream out(options_.output, std::ios::binary | std::ios::trunc);
     out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
     out.close();
@@ -498,7 +444,8 @@ bool Link::write_relocatable() {
         diagnostics_.command_error("cannot write '" + options_.output.string() + "'");
         return false;
     }
-    return true;
+    if (options_.map) write_map();
+    return diagnostics_.errors() == 0;
 }
 
 } // namespace cross::linker

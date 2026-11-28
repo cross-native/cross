@@ -4,6 +4,7 @@
 #include "common/options.hpp"
 #include "frontend/preprocessor.hpp"
 #include "linker/linker.hpp"
+#include "linker/format.hpp"
 #include "model/model.hpp"
 #include "target/subtarget.hpp"
 #include "target/target.hpp"
@@ -20,31 +21,14 @@ namespace {
 
 using namespace cross;
 
-struct Format {
-    std::string_view name;
-    bool elf64;
-    bool big_endian;
-    std::uint64_t page_size;
-    bool traditional;
-};
+using linker::Format;
 
-// GNU ld's MIPS and AArch64 emulations and output formats.
+// GNU ld's MIPS and AArch64 emulations.
 constexpr std::array emulations{
     Format{"elf32btsmip", false, true, 0x10000, true}, Format{"elf32ltsmip", false, false, 0x10000, true},
     Format{"elf32ebmip", false, true, 0x1000, false},  Format{"elf32elmip", false, false, 0x1000, false},
     Format{"elf64btsmip", true, true, 0x10000, true},  Format{"elf64ltsmip", true, false, 0x10000, true},
-    Format{"aarch64linux", true, false, 0x10000, false}, Format{"aarch64elf", true, false, 0x10000, false},
-};
-constexpr std::array output_formats{
-    Format{"elf64-littleaarch64", true, false, 0x10000, false},
-    Format{"elf32-tradbigmips", false, true, 0x10000, true},
-    Format{"elf32-tradlittlemips", false, false, 0x10000, true},
-    Format{"elf32-bigmips", false, true, 0x1000, false},
-    Format{"elf32-littlemips", false, false, 0x1000, false},
-    Format{"elf64-tradbigmips", true, true, 0x10000, true},
-    Format{"elf64-tradlittlemips", true, false, 0x10000, true},
-    Format{"elf64-bigmips", true, true, 0x10000, false},
-    Format{"elf64-littlemips", true, false, 0x10000, false},
+    Format{"aarch64linux", true, false, 0x10000, false, 183}, Format{"aarch64elf", true, false, 0x10000, false, 183},
 };
 
 void print_help() {
@@ -155,12 +139,10 @@ public:
         : argc_(argc), argv_(argv), diagnostics_(diagnostics) {}
 
     bool parse(linker::Options& options, bool& help, bool& version) {
-        bool binary = false;
         while (++index_ < argc_) {
             const std::string_view argument = argv_[index_];
             if (argument.size() < 2 || argument[0] != '-') {
                 linker::Input input;
-                input.kind = binary ? linker::Input::Kind::Binary : linker::Input::Kind::File;
                 const auto equals = argument.find('=');
                 if (equals != std::string_view::npos) {
                     input.group = argument.substr(0, equals);
@@ -247,16 +229,9 @@ public:
                 }
                 options.small_data_limit = static_cast<unsigned>(*size);
             } else if ((value = take(argument, "--oformat", {}))) {
-                if (!format(options, *value, output_formats, "output format")) return false;
+                if (!format(options, *value, linker::elf_formats, "output format")) return false;
             } else if ((value = take(argument, "--format", "-b", true))) {
-                if (*value == "binary") {
-                    binary = true;
-                } else if (*value == "default" || value->starts_with("elf")) {
-                    binary = false;
-                } else {
-                    diagnostics_.command_error("unsupported input format '" + *value + "'");
-                    return false;
-                }
+                options.inputs.push_back({linker::Input::Kind::Format, *value, {}});
             } else if ((value = take(argument, "--output", "-o", true))) {
                 const auto equals = value->find('=');
                 if (equals == std::string::npos) {
@@ -367,6 +342,7 @@ private:
                 std::string_view what) {
         for (const auto& entry : table) {
             if (entry.name != name) continue;
+            options.machine = entry.machine;
             options.elf64 = entry.elf64;
             if (!options.big_endian) options.big_endian = entry.big_endian;
             if (!options.page_size) options.page_size = entry.page_size;

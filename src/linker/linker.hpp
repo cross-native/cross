@@ -334,7 +334,7 @@ public:
 using TargetFactory = std::unique_ptr<Target> (*)(const assembler::ObjectInfo& output);
 
 struct Input {
-    enum class Kind : std::uint8_t { File, Library, JustSymbols, Binary };
+    enum class Kind : std::uint8_t { File, Library, JustSymbols, Binary, Format };
     Kind kind{Kind::File};
     std::string name;
     std::string group;
@@ -358,7 +358,7 @@ struct Options {
     std::optional<std::filesystem::path> script;
     // How many inputs precede the script, where its INPUT and GROUP files go.
     std::size_t script_position{};
-    std::filesystem::path output{"a.out"};
+    std::filesystem::path output;
     bool executable_output{true};
     std::vector<std::pair<std::string, std::filesystem::path>> image_outputs;
     // The driver supplies the in-process script preprocessor.
@@ -375,6 +375,7 @@ struct Options {
     std::optional<std::uint64_t> page_size;
     // Output format from `-m`, `--oformat`, `-EB`, and `-EL`; the first
     // object decides what these leave open.
+    std::optional<std::uint16_t> machine;
     std::optional<bool> elf64;
     std::optional<bool> big_endian;
     OutputFormat format;

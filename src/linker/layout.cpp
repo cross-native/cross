@@ -229,6 +229,9 @@ bool Link::place_sections() {
             entry.item = &item;
             if (const auto* pattern = std::get_if<script::InputPattern>(&item)) {
                 if (!select(*pattern, statement->image, entry.sections)) return false;
+                if (options_.relocatable && !discard) {
+                    std::erase_if(entry.sections, [](auto* section) { return section->group.has_value(); });
+                }
                 for (auto* section : entry.sections) {
                     assigned.insert(section);
                     if (pattern->keep) {
@@ -271,11 +274,14 @@ bool Link::place_sections() {
     }
     resolve_inserts();
     if (diagnostics_.errors() != 0) return false;
+    if (options_.relocatable && options_.gc_sections) collect_garbage();
     std::vector<InputSection*> orphans;
     for (auto* section : candidates) {
-        if (!assigned.contains(section) && (!script_.images || !image_content(*section))) orphans.push_back(section);
+        if (section->included() && !assigned.contains(section) && (!script_.images || !image_content(*section)))
+            orphans.push_back(section);
     }
     place_orphans(orphans);
+    if (options_.relocatable && !image_groups_.empty()) partition_image_groups();
     propagate_load_regions();
     return diagnostics_.errors() == 0;
 }
@@ -369,8 +375,9 @@ void Link::place_orphans(std::vector<InputSection*>& orphans) {
     std::vector<std::pair<std::string, std::vector<InputSection*>>> groups;
     for (auto* section : orphans) {
         const std::string name = section->name == "COMMON" ? ".bss" : section->name;
-        auto group = std::find_if(groups.begin(), groups.end(),
-                                  [&](const auto& entry) { return entry.first == name; });
+        auto group = std::find_if(groups.begin(), groups.end(), [&](const auto& entry) {
+            return entry.first == name && (!options_.relocatable || (!section->group && !entry.second.front()->group));
+        });
         if (group == groups.end()) {
             groups.emplace_back(name, std::vector<InputSection*>{});
             group = std::prev(groups.end());
@@ -394,7 +401,15 @@ void Link::place_orphans(std::vector<InputSection*>& orphans) {
         Placement::Item item;
         item.sections = sections;
         auto existing = std::find_if(placements_.begin(), placements_.end(), [&](const auto& placement) {
-            return placement->output && placement->output->name == name;
+            if (!placement->output || placement->output->name != name) return false;
+            if (!options_.relocatable) return true;
+            if (sections.front()->group || (!placement->statement &&
+                placement->items.front().sections.front()->group)) return false;
+            // An allocated common joins an existing .bss, or creates one
+            // in orphan order when garbage collection removed its inputs.
+            return sections.front()->name == name || std::ranges::any_of(placement->items, [](const auto& item) {
+                return std::ranges::any_of(item.sections, [](const auto* input) { return input->included(); });
+            });
         });
         if (existing != placements_.end()) {
             (*existing)->items.push_back(std::move(item));
@@ -1072,6 +1087,7 @@ void Link::lay_out_section(Placement& placement, bool final) {
     const auto outer = dot_;
     std::optional<std::uint64_t> fixed;
     if (image) fixed = dot_;
+    if (options_.relocatable && !statement) fixed = 0;
     if (output) {
         for (const auto& [name, start] : options_.section_starts) {
             if (name == output->name) fixed = start;
@@ -1406,8 +1422,10 @@ void Link::compute_output_attributes() {
                 absorb(*section);
             }
         }
-        output.flags &= ~(elf::shf_group | elf::shf_merge | elf::shf_strings | elf::shf_info_link |
-                          elf::shf_exclude | std::uint64_t{0x80});
+        output.flags &= ~(elf::shf_merge | elf::shf_strings);
+        if (!options_.relocatable) {
+            output.flags &= ~(elf::shf_group | elf::shf_info_link | elf::shf_exclude | std::uint64_t{0x80});
+        }
         output.entry_size = entry_size.value_or(0);
         if (output.entry_size != 0) output.flags |= merge_flags.value_or(0);
         using Kind = script::OutputSection::Kind;

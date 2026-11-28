@@ -166,7 +166,7 @@ struct Region {
 // A file that INPUT, GROUP, or STARTUP names; `-lNAME` searches libraries.
 struct ScriptInput {
     std::string name;
-    bool library{};
+    enum class Kind { File, Library, Format, Startup } kind{};
     // The directory of the script that names it, searched first when that
     // is an implicit script.
     std::filesystem::path directory;
@@ -183,6 +183,8 @@ struct CrossReferences {
 struct Script {
     bool images{};
     std::optional<std::string> entry;
+    std::optional<std::string> output;
+    bool has_startup{};
     std::vector<std::filesystem::path> search_directories;
     std::vector<std::string> externs;
     std::vector<Region> regions;

@@ -85,6 +85,36 @@ std::unique_ptr<RelocationContext> Link::context(const InputSection& section) {
     return std::make_unique<SectionContext>(*this, section);
 }
 
+void Link::copy_contents(const Placement& placement) {
+    auto& output = *placement.output;
+    output.data.assign(output.size, 0);
+    // Each gap repeats its fill pattern from the gap's start.
+    final_ = true;
+    for (const auto& gap : placement.padding) {
+        if (!gap.fill) continue;
+        const auto pattern = fill_pattern(*gap.fill);
+        if (!pattern || pattern->empty()) continue;
+        for (std::uint64_t index = 0; index < gap.size; ++index) {
+            output.data[gap.offset + index] = (*pattern)[index % pattern->size()];
+        }
+    }
+    for (const auto& item : placement.items) {
+        for (const auto* section : item.sections) {
+            if (section->nobits() || !section->included()) continue;
+            std::copy(section->data.begin(), section->data.end(),
+                      output.data.begin() + static_cast<std::ptrdiff_t>(section->offset));
+        }
+        if (item.item) {
+            if (const auto* data = std::get_if<script::Data>(item.item)) {
+                for (unsigned index = 0; index < data->size; ++index) {
+                    const unsigned shift = object_.big_endian ? (data->size - 1 - index) * 8 : index * 8;
+                    output.data[item.offset + index] = static_cast<std::uint8_t>(item.value >> shift);
+                }
+            }
+        }
+    }
+}
+
 bool Link::write_contents() {
     relatives_.clear();
     target_->fill_sections(included_sections(),
@@ -94,32 +124,7 @@ bool Link::write_contents() {
         if (!placement || !placement->output || !placement->emitted) continue;
         auto& output = *placement->output;
         if (output.nobits()) continue;
-        output.data.assign(output.size, 0);
-        // Each gap repeats its fill pattern from the gap's start.
-        final_ = true;
-        for (const auto& gap : placement->padding) {
-            if (!gap.fill) continue;
-            const auto pattern = fill_pattern(*gap.fill);
-            if (!pattern || pattern->empty()) continue;
-            for (std::uint64_t index = 0; index < gap.size; ++index) {
-                output.data[gap.offset + index] = (*pattern)[index % pattern->size()];
-            }
-        }
-        for (const auto& item : placement->items) {
-            for (const auto* section : item.sections) {
-                if (section->nobits() || !section->included()) continue;
-                std::copy(section->data.begin(), section->data.end(),
-                          output.data.begin() + static_cast<std::ptrdiff_t>(section->offset));
-            }
-            if (item.item) {
-                if (const auto* data = std::get_if<script::Data>(item.item)) {
-                    for (unsigned index = 0; index < data->size; ++index) {
-                        const unsigned shift = object_.big_endian ? (data->size - 1 - index) * 8 : index * 8;
-                        output.data[item.offset + index] = static_cast<std::uint8_t>(item.value >> shift);
-                    }
-                }
-            }
-        }
+        copy_contents(*placement);
         if (output.name == ".eh_frame") patch_frame_pointers(output);
         for (const auto* section : output.sections) {
             if (section->relocations.empty() || section->nobits()) continue;
