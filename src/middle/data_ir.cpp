@@ -507,17 +507,18 @@ bool apply_address_offset(AddressConstant& address, const Expr& expression,
     return true;
 }
 
-bool compatible_static_pointee(const hir::Module& module, hir::TypeId source,
+bool compatible_static_pointee(hir::Module& module, hir::TypeId source,
                                const TypePtr& destination,
                                unsigned depth = 0, bool nested_qualification = true) {
     auto to = destination;
     bool immediate = depth == 0;
     while (to) {
         const auto& from = module.type(source);
-        if ((from.is_const && !to->is_const) ||
-            (from.is_volatile && !to->is_volatile) ||
-            from.is_atomic != to->is_atomic) return false;
-        if (!nested_qualification &&
+        const bool arrays = from.kind == hir::Type::Kind::Array && to->kind == Type::Kind::Array;
+        if (from.is_atomic != to->is_atomic) return false;
+        if (!arrays && ((from.is_const && !to->is_const) ||
+                        (from.is_volatile && !to->is_volatile))) return false;
+        if (!arrays && !nested_qualification &&
             ((!from.is_const && to->is_const) ||
              (!from.is_volatile && to->is_volatile))) return false;
         if (immediate &&
@@ -541,8 +542,9 @@ bool compatible_static_pointee(const hir::Module& module, hir::TypeId source,
             if ((to->kind == Type::Kind::Array ? from.kind != hir::Type::Kind::Array
                                               : from.kind != hir::Type::Kind::Vector) ||
                 !from.element || from.lanes != to->lanes || from.scalable != to->scalable) return false;
-            source = *from.element;
-            to = to->element;
+            source = arrays ? module.add_qualifiers(*from.element, from.is_const, from.is_volatile)
+                            : *from.element;
+            to = arrays ? qualified_element_type(to) : to->element;
             break;
         case Type::Kind::Record:
             return from.kind == hir::Type::Kind::Record && from.nominal_key() == to->nominal_key();
@@ -1760,9 +1762,9 @@ ContinuationTask<bool> normalize_generic_pointer_async(Program& program, std::un
                 ? std::optional<hir::TypeId>(module.intern_type(value->cast_pointee))
                 : value->pointee;
             if (function_pointer || !pointee ||
-                (value->owner_const && !destination->pointee->is_const) ||
-                (value->owner_volatile && !destination->pointee->is_volatile) ||
-                !compatible_static_pointee(module, *pointee, destination->pointee))
+                !compatible_static_pointee(module,
+                    module.add_qualifiers(*pointee, value->owner_const, value->owner_volatile),
+                    destination->pointee))
                 co_return reject(expression->location, "generic pointer argument has an incompatible pointed-to type or qualifiers");
             normalized.kind = cross::AddressConstant::Kind::Object;
             normalized.object = object.definition ? object.definition

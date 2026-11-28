@@ -327,7 +327,10 @@ File-scope array bounds are translation-time values. A runtime block-scope
 bound creates a variable-length array under the managed-frame rules.
 
 `const`, `volatile`, and `restrict` qualify the type immediately built at their
-declarator position. A `const` object cannot be changed through that qualified
+declarator position. A record member inherits the record lvalue's `const`
+and `volatile`. On an array these qualifiers apply to its element type
+through every array dimension, including when a typedef names the array.
+A `const` object cannot be changed through that qualified
 lvalue, and modifying an object whose definition has a `const`-qualified type
 is undefined. `volatile` and `restrict` have the contracts defined later.
 `typedef` declares aliases, not objects. An alias does not create a distinct

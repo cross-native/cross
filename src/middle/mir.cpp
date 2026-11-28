@@ -1778,7 +1778,7 @@ private:
         return value;
     }
 
-    hir::TypeId qualified_array_element(hir::TypeId array) {
+    hir::TypeId qualified_array_element(hir::TypeId array) const {
         const auto& type = hir_.type(array);
         return hir_.add_qualifiers(*type.element, type.is_const, type.is_volatile,
                                    type.may_alias);
@@ -4436,10 +4436,11 @@ private:
         for (;;) {
             const auto& from = hir_.type(source);
             const auto& to = hir_.type(destination);
-            if ((from.is_const && !to.is_const) ||
-                (from.is_volatile && !to.is_volatile) ||
-                from.is_atomic != to.is_atomic) return false;
-            if (!immediate && !intermediate_const &&
+            const bool arrays = array_type(hir_, source) && array_type(hir_, destination);
+            if (from.is_atomic != to.is_atomic) return false;
+            if (!arrays && ((from.is_const && !to.is_const) ||
+                            (from.is_volatile && !to.is_volatile))) return false;
+            if (!arrays && !immediate && !intermediate_const &&
                 ((!from.is_const && to.is_const) ||
                  (!from.is_volatile && to.is_volatile))) return false;
             if (immediate &&
@@ -4459,8 +4460,8 @@ private:
             if ((from.kind == hir::Type::Kind::Array || from.kind == hir::Type::Kind::Vector) &&
                 from.kind == to.kind && from.element && to.element) {
                 if (from.lanes != to.lanes || from.scalable != to.scalable) return false;
-                source = *from.element;
-                destination = *to.element;
+                source = arrays ? qualified_array_element(source) : *from.element;
+                destination = arrays ? qualified_array_element(destination) : *to.element;
                 continue;
             }
             // Callable identity ignores may_alias at every level.

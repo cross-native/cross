@@ -13357,6 +13357,7 @@ if(BUILD_TESTING)
     add_native_matrix_runtime(loop_edge_facts loop-edge-facts middle "middle;feature.optimization")
     add_native_matrix_runtime(partial_load_joins partial-load-joins middle "middle;feature.optimization")
     add_native_matrix_runtime(static_index_addresses static-index-addresses frontend "frontend;feature.initializer")
+    add_native_matrix_runtime(qualified_array_members qualified-array-members frontend "frontend;feature.types")
     add_test(NAME cross_loop_edge_codegen
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/middle/loop_edge_codegen.py"
                 $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/loop_edge_probes.x")

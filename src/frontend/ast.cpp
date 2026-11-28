@@ -963,10 +963,11 @@ PointeeCompatibility compare_pointee(const TypePtr& source, const TypePtr& desti
         return type->kind == Type::Kind::Builtin && type->builtin == BuiltinType::Void;
     };
     while (from && to) {
-        if ((from->is_const && !to->is_const) ||
-            (from->is_volatile && !to->is_volatile) ||
-            from->is_atomic != to->is_atomic) return Result::Incompatible;
-        if (!nested_qualification &&
+        const bool arrays = from->kind == Type::Kind::Array && to->kind == Type::Kind::Array;
+        if (from->is_atomic != to->is_atomic) return Result::Incompatible;
+        if (!arrays && ((from->is_const && !to->is_const) ||
+                        (from->is_volatile && !to->is_volatile))) return Result::Incompatible;
+        if (!arrays && !nested_qualification &&
             ((!from->is_const && to->is_const) ||
              (!from->is_volatile && to->is_volatile))) return Result::Incompatible;
         if (immediate && (is_void(from) || is_void(to)))
@@ -993,8 +994,8 @@ PointeeCompatibility compare_pointee(const TypePtr& source, const TypePtr& desti
             if ((!pending_extent && from->lanes != to->lanes) || from->scalable != to->scalable)
                 return Result::Incompatible;
             pending = pending || pending_extent;
-            from = from->element;
-            to = to->element;
+            from = arrays ? qualified_element_type(from) : from->element;
+            to = arrays ? qualified_element_type(to) : to->element;
             continue;
         }
         auto unqualified_from = without_alignment(from);
