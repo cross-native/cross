@@ -473,7 +473,7 @@ private:
         case InstructionKind::IndirectBranch: instruction.opcode = Opcode::Br; return;
         case InstructionKind::Call: {
             const bool direct = std::holds_alternative<machine::SymbolOperand>(instruction.operands.front());
-            if (instruction.must_tail) {
+            if (instruction.must_tail || instruction.tail_transfer) {
                 epilogue(instruction);
                 instruction.opcode = direct ? Opcode::B : Opcode::Br;
                 tail_transfer_ = true;

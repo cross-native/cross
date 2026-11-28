@@ -1,0 +1,38 @@
+# Copyright (C) 2026 Cross contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+cmake_minimum_required(VERSION 3.20)
+
+set(FLAGS "-mabi=aapcs64 -fno-inline -fno-eval-calls -fno-ipa-ra")
+if(MODE STREQUAL off)
+    string(APPEND FLAGS " -fno-optimize-sibling-calls")
+endif()
+separate_arguments(compile_flags NATIVE_COMMAND "${FLAGS}")
+file(MAKE_DIRECTORY "${OUTPUT}")
+execute_process(COMMAND "${CC}" -S -target aarch64-none-elf -O2 ${compile_flags}
+    "${SOURCE}" -o "${OUTPUT}/calls.s" COMMAND_ERROR_IS_FATAL ANY)
+file(READ "${OUTPUT}/calls.s" assembly)
+
+function(expect_call caller opcode target)
+    string(FIND "${assembly}" "\n${caller}:" begin)
+    string(FIND "${assembly}" ".size ${caller}," end)
+    math(EXPR length "${end} - ${begin}")
+    string(SUBSTRING "${assembly}" ${begin} ${length} body)
+    if(NOT body MATCHES "[\t ]${opcode}[\t ]+${target}\n")
+        message(FATAL_ERROR "${caller} needs ${opcode} ${target}\n${body}")
+    endif()
+endfunction()
+
+if(MODE STREQUAL off)
+    expect_call(reg_sibling bl plus)
+    expect_call(stack_sibling bl stack_mix)
+    expect_call(indirect_sibling blr "x[0-9]+")
+    expect_call(kept_call bl kept)
+else()
+    expect_call(reg_sibling b plus)
+    expect_call(stack_sibling b stack_mix)
+    expect_call(indirect_sibling br "x[0-9]+")
+    expect_call(kept_call b kept)
+endif()
+expect_call(too_much_stack bl stack_mix)
+expect_call(own_address bl load)
+include("${CMAKE_CURRENT_LIST_DIR}/runtime.cmake")

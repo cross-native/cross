@@ -16,6 +16,7 @@
 #include <bit>
 #include <limits>
 #include <map>
+#include <ranges>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -220,6 +221,7 @@ public:
         const auto errors = diagnostics_.errors();
         result_ = {};
         source_ = &source;
+        sibling_frame_safe_.reset();
         reported_.clear();
         value_blocks_.clear();
         captures_.clear();
@@ -1769,6 +1771,16 @@ private:
         function.layout.push_back({block.id.value});
         block_ = &function.blocks.back();
         tail_call_ = false;
+        sibling_candidate_.reset();
+        if (options_.optimize_sibling_calls && block.terminator.kind == mir::TerminatorKind::Return) {
+            const auto last = std::ranges::find_if(block.values | std::views::reverse,
+                [&](mir::ValueId id) { return value(id).kind != mir::ValueKind::LifetimeEnd; });
+            if (last != block.values.rend() && value(*last).kind == mir::ValueKind::Call &&
+                (has_result(value(*last)) ? block.terminator.value == *last
+                                          : !block.terminator.value)) {
+                sibling_candidate_ = *last;
+            }
+        }
         block_cells_.clear();
         if (debug_selection_) debug_selection_->begin_block(block, *block_);
         // The instructions selected for a value, which the next value or
@@ -4789,6 +4801,7 @@ private:
     // addresses of a copy that the callee owns.
     bool aggregate_argument(const mir::ManagedValue& call, const mir::CallArgument& argument,
                             const ArgumentAssignment& assignment,
+                            std::optional<machine::StackSlotId> argument_area,
                             std::vector<Placement>& placements) {
         const auto slot = aggregates_.at(argument.value->value);
         const auto size = aggregate_bytes(argument.type);
@@ -4819,7 +4832,7 @@ private:
                     unsupported(call.location, "[[musttail]] calls with stack arguments");
                     return false;
                 }
-                copy_bytes(Address::in_slot(*result_.outgoing_arguments,
+                copy_bytes(Address::in_slot(*argument_area,
                                             static_cast<std::int64_t>(piece.location.stack_offset)),
                            Address::in_slot(slot, offset), (piece.value_bits + 7U) / 8U,
                            std::min(offset_alignment(offset),
@@ -4866,6 +4879,98 @@ private:
         return extend(from, piece.carrier_bits, piece.extension == AbiExtensionKind::Sign, 64);
     }
 
+    native::CallPreservation call_preservation(const hir::FunctionSignature& signature,
+                                              const AbiEntry& abi) {
+        const auto [cached, inserted] = call_preservations_.try_emplace(abi.id.value);
+        if (inserted) {
+            const auto registers = allocation_register_file(subtarget_, options_, abi);
+            cached->second = preservation(registers, subtarget_, options_, abi);
+        }
+        auto kept = cached->second;
+        for (const auto& name : signature.clobbers) {
+            if (auto unit = physical_register(name)) kept.preserved_bits[*unit] = 0;
+        }
+        return kept;
+    }
+
+    bool can_sibling_call(const mir::ManagedValue& item, const hir::FunctionSignature& signature,
+                          const AbiEntry& abi, const SignatureLayout& layout,
+                          const native::CallPreservation& kept) {
+        const auto& caller = hir_.function(source_->source);
+        const auto* callee = item.callee ? &hir_.function(*item.callee) : nullptr;
+        const auto in_only = [](const hir::Parameter& parameter) {
+            return parameter.mode == ParameterMode::In;
+        };
+        const auto special = [](const hir::Function& entity) {
+            const auto has_attribute = [&](const FunctionDecl* decl) {
+                return decl && (decl->attribute("returns_twice") || decl->attribute("interrupt"));
+            };
+            return has_attribute(entity.definition) ||
+                   std::ranges::any_of(entity.declarations, has_attribute);
+        };
+        if (caller.naked || !caller.variadic_bindings.empty() || signature.variadic ||
+            special(caller) || (callee && special(*callee)) ||
+            !std::ranges::all_of(caller.parameters, in_only) ||
+            !std::ranges::all_of(signature.parameters, in_only)) {
+            return false;
+        }
+        // The two ABIs must agree on the return address and the callee's
+        // argument area must fit at the caller's entry SP.
+        if (abi_->return_address_bytes != abi.return_address_bytes ||
+            layout_->call.outgoing_area_alignment % layout.call.outgoing_area_alignment != 0 ||
+            layout.call.outgoing_area_size > layout_->call.outgoing_area_size ||
+            caller.result_type != signature.result_type ||
+            layout_->results.size() != layout.results.size()) {
+            return false;
+        }
+        for (std::size_t index = 0; index < layout.results.size(); ++index) {
+            const auto& own = layout_->results[index];
+            const auto& called = layout.results[index];
+            if (own.indirect || called.indirect ||
+                !std::ranges::equal(own.pieces, called.pieces,
+                    [](const ValuePiece& a, const ValuePiece& b) {
+                        return a.location.kind == LocationKind::Register &&
+                               b.location.kind == LocationKind::Register &&
+                               physical_register(a.location.reg) == physical_register(b.location.reg) &&
+                               a.value_bit_offset == b.value_bit_offset &&
+                               a.value_bits == b.value_bits && a.carrier_bits == b.carrier_bits &&
+                               a.promotion == b.promotion && a.extension == b.extension;
+                    })) return false;
+        }
+        const auto clobbered = [&](std::string_view reg) {
+            const auto unit = physical_register(reg);
+            return unit && *unit != link_register && std::ranges::any_of(abi_->call_clobbers, [&](const std::string& name) {
+                return physical_register(name) == unit;
+            });
+        };
+        for (const auto& assignment : layout.call.arguments) {
+            if (assignment.indirect) return false;
+            for (const auto* piece : argument_pieces(assignment)) {
+                if (piece->location.kind == LocationKind::Register &&
+                    !clobbered(piece->location.reg)) return false;
+            }
+        }
+        for (const auto& hidden : layout.call.implicit_register_values) {
+            if (!clobbered(hidden.reg)) return false;
+        }
+
+        if (!sibling_frame_safe_) {
+            const mir::AccessAnalysis access(*source_, hir_, target_);
+            sibling_frame_safe_ =
+                std::ranges::none_of(source_->slots, [&](const mir::ManagedSlot& slot) {
+                    return slot.physical_location || access.escaped(slot.id);
+                }) &&
+                std::ranges::none_of(source_->values, [](const mir::ManagedValue& value) {
+                    return value.kind == mir::ValueKind::DynamicAlloca;
+                });
+            const auto file = allocation_register_file(subtarget_, options_, *abi_);
+            sibling_preserved_ = function_preservation(file, subtarget_, options_, caller);
+        }
+        return *sibling_frame_safe_ &&
+            std::ranges::equal(sibling_preserved_.preserved_bits, kept.preserved_bits,
+                [](auto required, auto preserved) { return required <= preserved; });
+    }
+
     void lower_call(const mir::ManagedValue& item) {
         const auto signature = hir::call_signature(hir_, item.callee, item.call_signature);
         const hir::Function* callee = item.callee ? &hir_.function(*item.callee) : nullptr;
@@ -4902,8 +5007,14 @@ private:
             unsupported(item.location, "[[musttail]] calls that return records in memory");
             return;
         }
+        const auto kept = call_preservation(*signature, *abi);
+        const bool sibling = !item.must_tail && sibling_candidate_ == item.id &&
+            can_sibling_call(item, *signature, *abi, layout, kept);
+        const bool tail = item.must_tail || sibling;
+        std::optional<machine::StackSlotId> argument_area;
         if (layout.call.outgoing_area_size != 0) {
-            (void)outgoing_slot(static_cast<std::uint32_t>(layout.call.outgoing_area_size));
+            const auto size = static_cast<std::uint32_t>(layout.call.outgoing_area_size);
+            argument_area = sibling ? incoming_slot(0, size, item.location) : outgoing_slot(size);
         }
         // Each argument piece's register, then stack stores before any
         // register placement, which no later instruction may overwrite.
@@ -4912,7 +5023,7 @@ private:
             const auto& argument = item.call_arguments[index];
             const auto& assignment = layout.call.arguments[index];
             if (argument.value && aggregates_.contains(argument.value->value)) {
-                if (!aggregate_argument(item, argument, assignment, placements)) return;
+                if (!aggregate_argument(item, argument, assignment, argument_area, placements)) return;
                 continue;
             }
             if (assignment.indirect) {
@@ -4965,7 +5076,7 @@ private:
         }
         // A result in memory goes to its slot, whose addresses the call
         // passes.
-        if (has_result(item) && aggregates_.contains(item.id.value) && !item.must_tail &&
+        if (has_result(item) && aggregates_.contains(item.id.value) && !tail &&
             layout.results.size() == 1 && layout.results.front().indirect) {
             for (const auto& piece : layout.results.front().pieces) {
                 placements.push_back({slot_address(aggregates_.at(item.id.value),
@@ -4976,6 +5087,7 @@ private:
         Instruction call;
         call.kind = machine::InstructionKind::Call;
         call.must_tail = item.must_tail;
+        call.tail_transfer = sibling;
         call.has_side_effects = true;
         std::vector<std::pair<Register, Register>> implicit;
         for (const auto& value : layout.call.implicit_register_values) {
@@ -5004,8 +5116,7 @@ private:
                                   : placement.piece->value_bits;
             const auto bytes = (std::min<unsigned>(placement.source.mode.bits, bits) + 7U) / 8U;
             const auto address = Address::in_slot(
-                *result_.outgoing_arguments,
-                static_cast<std::int64_t>(placement.piece->location.stack_offset));
+                *argument_area, static_cast<std::int64_t>(placement.piece->location.stack_offset));
             auto instruction = target(bytes == 1    ? Opcode::Store8
                                       : bytes == 2  ? Opcode::Store16
                                       : bytes == 4  ? Opcode::Store32
@@ -5065,7 +5176,7 @@ private:
         // The result pieces' registers, which copies take after the call.
         std::vector<std::pair<Register, const ValuePiece*>> results;
         const bool aggregate_result = has_result(item) && aggregates_.contains(item.id.value);
-        if (has_result(item) && held(item.id) && !item.must_tail) {
+        if (has_result(item) && held(item.id) && !tail) {
             if (layout.results.size() != 1) {
                 unsupported(item.location, "results that the ABI returns in memory");
                 return;
@@ -5075,9 +5186,9 @@ private:
                 return;
             }
         }
-        if (aggregate_result && !item.must_tail && layout.results.front().indirect) {
+        if (aggregate_result && !tail && layout.results.front().indirect) {
             // The callee writes the result to its slot.
-        } else if (has_result(item) && held(item.id) && !item.must_tail) {
+        } else if (has_result(item) && held(item.id) && !tail) {
             const auto bits = aggregate_result ? 64U : chunks(item.id).front().mode.bits;
             for (const auto& piece : layout.results.front().pieces) {
                 if (piece.location.kind != LocationKind::Register) {
@@ -5095,7 +5206,7 @@ private:
                 results.emplace_back(view, &piece);
             }
         }
-        if (item.must_tail) {
+        if (tail) {
             tail_call_ = true;
             if (std::holds_alternative<machine::RegisterOperand>(call.operands.front())) {
                 using C = machine::OperandConstraint;
@@ -5115,15 +5226,6 @@ private:
                 call.defs.push_back(view);
                 cells.emplace_back(index, view);
             }
-        }
-        const auto [cached, inserted] = call_preservations_.try_emplace(abi->id.value);
-        if (inserted) {
-            const auto registers = allocation_register_file(subtarget_, options_, *abi);
-            cached->second = preservation(registers, subtarget_, options_, *abi);
-        }
-        auto kept = cached->second;
-        for (const auto& name : signature->clobbers) {
-            if (auto unit = physical_register(name)) kept.preserved_bits[*unit] = 0;
         }
         for (std::size_t unit = 0; unit < kept.preserved_bits.size(); ++unit) {
             if (kept.preserved_bits[unit]) call.call_preserved_views.push_back(
@@ -5506,8 +5608,10 @@ private:
     machine::Block* block_{};
     SourceLocation location_;
     std::optional<mir::InlineSiteId> site_;
-    // The block makes a [[musttail]] call: the return after it transfers
-    // nothing more.
+    std::optional<bool> sibling_frame_safe_;
+    native::CallPreservation sibling_preserved_;
+    std::optional<mir::ValueId> sibling_candidate_;
+    // A tail transfer leaves no work for this block's return.
     bool tail_call_{};
 };
 

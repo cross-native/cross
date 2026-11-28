@@ -209,7 +209,7 @@ private:
                                                   [&](const machine::Instruction& instruction) {
                                                       return instruction.kind ==
                                                                  machine::InstructionKind::Call &&
-                                                             (tail || !instruction.must_tail);
+                                                             (tail || (!instruction.must_tail && !instruction.tail_transfer));
                                                   });
                            });
     }

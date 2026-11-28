@@ -6643,6 +6643,20 @@ if(BUILD_TESTING)
     # frames, and call sequences in the assembly; and the diagnostics of
     # what it does not support.
     set(aarch64_codegen ${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen)
+    foreach(mode on off)
+        add_test(NAME cross_aarch64_sibling_calls_${mode}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DAS=$<TARGET_FILE:cross_as>
+                -DLD=$<TARGET_FILE:cross_ld>
+                -DSOURCE=${aarch64_codegen}/sibling_calls.x
+                -DMODE=${mode}
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/sibling-calls-${mode}
+                -P "${aarch64_codegen}/sibling_calls.cmake")
+        set_tests_properties(cross_aarch64_sibling_calls_${mode} PROPERTIES
+            LABELS "check.codegen;check.runtime;arch.aarch64;backend.native;feature.calls;feature.optimization;endian.little;opt.O2"
+            SKIP_REGULAR_EXPRESSION "skipping: qemu")
+    endforeach()
     foreach(runtime_case calls memory control bits noreturn records vla)
         foreach(runtime_level O0 O2)
             add_test(NAME cross_aarch64_codegen_${runtime_case}_${runtime_level}
