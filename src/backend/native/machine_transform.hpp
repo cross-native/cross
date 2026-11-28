@@ -297,6 +297,10 @@ struct BranchTailPolicy {
 [[nodiscard]] bool merge_branch_tails(machine::Function& function,
                                       const BranchTailPolicy& policy);
 
+// Remove a tail-call edge and its PHI inputs after selecting the transfer.
+void detach_return_edge(machine::Block& head, machine::Block& tail,
+                        const MachineInstructionPredicate& is_phi);
+
 // Replace an unconditional edge to a return-only block by its return,
 // resolving a returned PHI on that edge. Only commit the change when the
 // target proves that the preceding call can leave as a sibling call.

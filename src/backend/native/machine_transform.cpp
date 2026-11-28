@@ -2473,6 +2473,30 @@ bool elide_unused_virtual_spill_slots(machine::Function& function) {
     return changed;
 }
 
+void detach_return_edge(machine::Block& head, machine::Block& tail,
+                        const MachineInstructionPredicate& is_phi) {
+    head.successors.clear();
+    std::erase(tail.predecessors, head.id);
+    for (auto& remaining : tail.instructions) {
+        if (!is_phi(remaining)) continue;
+        for (std::size_t i = 0; i < remaining.operands.size(); i += 2) {
+            if (std::get<machine::BlockOperand>(remaining.operands[i]).target != head.id) continue;
+            const auto offset = static_cast<std::ptrdiff_t>(i);
+            remaining.operands.erase(remaining.operands.begin() + offset,
+                                     remaining.operands.begin() + offset + 2);
+            remaining.uses.erase(remaining.uses.begin() + offset / 2);
+            break;
+        }
+    }
+    if (tail.predecessors.empty()) {
+        machine::Instruction unreachable;
+        unreachable.kind = machine::InstructionKind::Unreachable;
+        unreachable.location = tail.location;
+        tail.instructions = {std::move(unreachable)};
+        tail.reachable = false;
+    }
+}
+
 bool duplicate_tail_returns(
     machine::Function& function, const MachineInstructionPredicate& is_phi,
     const std::function<bool(machine::Register, machine::Register)>& same_register,
@@ -2544,26 +2568,7 @@ bool duplicate_tail_returns(
             code.push_back(std::move(branch));
             continue;
         }
-        head.successors.clear();
-        std::erase(tail.predecessors, head.id);
-        if (phi) {
-            auto& remaining = tail.instructions.front();
-            for (std::size_t i = 0; i < remaining.operands.size(); i += 2) {
-                if (std::get<machine::BlockOperand>(remaining.operands[i]).target != head.id) continue;
-                const auto offset = static_cast<std::ptrdiff_t>(i);
-                remaining.operands.erase(remaining.operands.begin() + offset,
-                                         remaining.operands.begin() + offset + 2);
-                remaining.uses.erase(remaining.uses.begin() + offset / 2);
-                break;
-            }
-        }
-        if (tail.predecessors.empty()) {
-            machine::Instruction unreachable;
-            unreachable.kind = machine::InstructionKind::Unreachable;
-            unreachable.location = tail.location;
-            tail.instructions = {std::move(unreachable)};
-            tail.reachable = false;
-        }
+        detach_return_edge(head, tail, is_phi);
         changed = true;
     }
     return changed;

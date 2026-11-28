@@ -34,6 +34,19 @@ global u64 own_address(in u64 a) {
 
 global u64 kept_call(in u64 a) { return kept(a); }
 
+global u64 choose(in bool side, in u64 x) {
+    return side ? kept(x) : plus(x, 5u64);
+}
+
+global u64 mixed(in bool side, in u64 x) {
+    return side ? kept(x) : plus(x, 5u64) + 1u64;
+}
+
+global u32 choice;
+global void set_first() { choice = 1; }
+global void set_second() { choice = 2; }
+global void choose_void(in bool side) { if (side) set_first(); else set_second(); }
+
 global i32 test_main() {
     if (reg_sibling(23u64, 4u64) != 27u64) return 1;
     if (stack_sibling(1u64, 2u64, 3u64, 4u64, 5u64, 6u64, 7u64, 8u64,
@@ -42,5 +55,11 @@ global i32 test_main() {
     if (too_much_stack(2u64, 3u64) != 52u64) return 4;
     if (own_address(19u64) != 19u64) return 5;
     if (kept_call(7u64) != 14u64) return 6;
+    if (choose(1, 4u64) != 8u64 || choose(0, 4u64) != 9u64) return 7;
+    if (mixed(1, 4u64) != 8u64 || mixed(0, 4u64) != 10u64) return 8;
+    choose_void(1);
+    if (choice != 1) return 9;
+    choose_void(0);
+    if (choice != 2) return 10;
     return 0;
 }

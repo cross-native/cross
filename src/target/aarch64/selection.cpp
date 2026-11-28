@@ -283,6 +283,12 @@ public:
         native::DebugBindingSelection debug(source, function);
         debug_selection_ = debug.active() ? &debug : nullptr;
         for (const auto& block : source.blocks) lower_block(block);
+        for (const auto id : forwarded_returns_) {
+            auto& head = function.blocks[id.value];
+            native::detach_return_edge(head, function.blocks[head.successors.front().value],
+                [](const auto& instruction) { return instruction.opcode == Opcode::Phi; });
+        }
+        forwarded_returns_.clear();
         debug_selection_ = nullptr;
         debug.finish(hir_, subtarget_.target(), [&](mir::ValueId id) -> std::optional<Register> {
             if (id.value >= registers_.size() || !registers_[id.value]) return std::nullopt;
@@ -1754,6 +1760,29 @@ private:
 
     // --- Blocks ---
 
+    std::optional<mir::ValueId> returned_call(const mir::ManagedBlock& block) const {
+        const auto last = std::ranges::find_if(block.values | std::views::reverse,
+            [&](mir::ValueId id) { return value(id).kind != mir::ValueKind::LifetimeEnd; });
+        if (last == block.values.rend() || value(*last).kind != mir::ValueKind::Call) return {};
+        const auto& end = block.terminator;
+        const auto result = has_result(value(*last)) ? std::optional(*last) : std::nullopt;
+        if (end.kind == mir::TerminatorKind::Return)
+            return end.value == result ? std::optional(*last) : std::nullopt;
+        if (end.kind != mir::TerminatorKind::Branch || end.successors.size() != 1) return {};
+        const auto& tail = source_->blocks[end.successors.front().value];
+        if (tail.terminator.kind != mir::TerminatorKind::Return || tail.id == source_->entry ||
+            std::ranges::any_of(source_->labels, [&](const auto& label) { return label.block == tail.id; }))
+            return {};
+        if (tail.values.empty())
+            return tail.terminator.value == result ? std::optional(*last) : std::nullopt;
+        if (!result || tail.values.size() != 1 || tail.terminator.value != tail.values.front()) return {};
+        const auto& phi = value(tail.values.front());
+        if (phi.kind == mir::ValueKind::Phi && std::ranges::any_of(phi.incoming, [&](const auto& edge) {
+                return edge.predecessor == block.id && edge.value == *last;
+            })) return *last;
+        return {};
+    }
+
     void lower_block(const mir::ManagedBlock& block) {
         auto& function = result_.function;
         machine::Block target;
@@ -1771,16 +1800,7 @@ private:
         function.layout.push_back({block.id.value});
         block_ = &function.blocks.back();
         tail_call_ = false;
-        sibling_candidate_.reset();
-        if (options_.optimize_sibling_calls && block.terminator.kind == mir::TerminatorKind::Return) {
-            const auto last = std::ranges::find_if(block.values | std::views::reverse,
-                [&](mir::ValueId id) { return value(id).kind != mir::ValueKind::LifetimeEnd; });
-            if (last != block.values.rend() && value(*last).kind == mir::ValueKind::Call &&
-                (has_result(value(*last)) ? block.terminator.value == *last
-                                          : !block.terminator.value)) {
-                sibling_candidate_ = *last;
-            }
-        }
+        sibling_candidate_ = options_.optimize_sibling_calls ? returned_call(block) : std::nullopt;
         block_cells_.clear();
         if (debug_selection_) debug_selection_->begin_block(block, *block_);
         // The instructions selected for a value, which the next value or
@@ -1843,7 +1863,14 @@ private:
         location_ = block.terminator.location;
         site_ = block.terminator.inline_site;
         if (!pending_phi_copies_.empty()) flush_phi_copies();
-        lower_terminator(block.terminator);
+        if (tail_call_ && block.terminator.kind == mir::TerminatorKind::Branch) {
+            Instruction terminal;
+            terminal.kind = machine::InstructionKind::Return;
+            emit(std::move(terminal));
+            forwarded_returns_.push_back(block_->id);
+        } else {
+            lower_terminator(block.terminator);
+        }
         if (debug_selection_) debug_selection_->mark(block_->instructions, marked);
     }
 
@@ -5613,6 +5640,7 @@ private:
     std::optional<mir::ValueId> sibling_candidate_;
     // A tail transfer leaves no work for this block's return.
     bool tail_call_{};
+    std::vector<machine::BlockId> forwarded_returns_;
 };
 
 } // namespace
