@@ -29,6 +29,8 @@ MachineLiveness compute_liveness(const machine::Function& function, std::size_t 
     const LivenessIdentity& identity, const InstructionPredicate& is_phi) {
     MachineLiveness result;
     result.size = identities;
+    result.blocks.reserve(function.blocks.size());
+    result.block_indices.reserve(function.blocks.size());
     for (std::size_t b = 0; b < function.blocks.size(); ++b) {
         result.block_indices.emplace(function.blocks[b].id.value, b);
         result.blocks.emplace_back();
@@ -55,18 +57,44 @@ MachineLiveness compute_liveness(const machine::Function& function, std::size_t 
             if (auto id = identity(value)) edge_uses[result.index(predecessor)].insert(*id);
         }
     }
-    std::vector<std::vector<std::size_t>> predecessors(function.blocks.size());
+    std::vector<std::vector<std::size_t>> predecessors(function.blocks.size()), successors(function.blocks.size());
     for (std::size_t b = 0; b < function.blocks.size(); ++b) {
-        for (auto successor : function.blocks[b].successors) predecessors[result.index(successor)].push_back(b);
+        for (auto successor : function.blocks[b].successors) {
+            const auto target = result.index(successor);
+            predecessors[target].push_back(b);
+            successors[b].push_back(target);
+        }
     }
     std::vector<std::size_t> pending;
-    std::vector<bool> queued(function.blocks.size(), true);
-    for (std::size_t b = 0; b < function.blocks.size(); ++b) pending.push_back(b);
+    // Solve successors first. In an acyclic region a predecessor then
+    // reads its outgoing edges just once, including multiway dispatches.
+    std::vector<bool> queued(function.blocks.size());
+    std::vector<std::pair<std::size_t, std::size_t>> stack;
+    for (std::size_t root = 0; root < function.blocks.size(); ++root) {
+        if (queued[root]) continue;
+        queued[root] = true;
+        stack.emplace_back(root, 0);
+        while (!stack.empty()) {
+            auto& [b, at] = stack.back();
+            if (at == successors[b].size()) {
+                pending.push_back(b);
+                stack.pop_back();
+            } else {
+                const auto child = successors[b][at++];
+                if (queued[child]) continue;
+                queued[child] = true;
+                stack.emplace_back(child, 0);
+            }
+        }
+    }
+    std::reverse(pending.begin(), pending.end());
     while (!pending.empty()) {
         const auto b = pending.back(); pending.pop_back(); queued[b] = false;
         auto& live = result.blocks[b];
         auto out = edge_uses[b];
-        for (auto successor : function.blocks[b].successors) out.unite(result.blocks[result.index(successor)].in);
+        out.unite_inputs(successors[b], [&](std::size_t successor) -> const LiveSet& {
+            return result.blocks[successor].in;
+        });
         auto in = out;
         in.subtract(live.defs);
         in.unite(live.uses);

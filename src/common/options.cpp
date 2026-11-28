@@ -774,6 +774,14 @@ std::span<const OptionDefinition> common_option_definitions() {
          std::uint64_t{1048576}, {}, 1, 1048576, OptionCategory::Optimization, true,
          OptionImplementation::Implemented,
          "estimated instructions above which a caller pays more for inlining"},
+        {"f.inline-once-insns", {}, OptionValueKind::Unsigned,
+         std::uint64_t{2700}, {}, 0, 1048576, OptionCategory::Optimization, true,
+         OptionImplementation::Implemented,
+         "estimated result size above which called-once inlining limits growth"},
+        {"f.inline-once-growth", {}, OptionValueKind::Unsigned,
+         std::uint64_t{100}, {}, 0, 1048576, OptionCategory::Optimization, true,
+         OptionImplementation::Implemented,
+         "maximum percentage growth of a large caller in called-once inlining"},
         {"f.inline-hot-limit", {}, OptionValueKind::Unsigned,
          std::uint64_t{0}, {}, 0, 1048576, OptionCategory::Optimization, true,
          OptionImplementation::Implemented,
@@ -1293,6 +1301,10 @@ bool resolve_registered_options(
         resolved_unsigned(options, "f.inline-callee-growth", 0));
     options.inline_large_function = static_cast<unsigned>(
         resolved_unsigned(options, "f.inline-large-function", 1048576));
+    options.inline_once_insns = static_cast<unsigned>(
+        resolved_unsigned(options, "f.inline-once-insns", 2700));
+    options.inline_once_growth = static_cast<unsigned>(
+        resolved_unsigned(options, "f.inline-once-growth", 100));
     options.inline_hot_limit = static_cast<unsigned>(
         resolved_unsigned(options, "f.inline-hot-limit", 0));
     options.omit_frame_pointer =

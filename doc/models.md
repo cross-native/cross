@@ -150,7 +150,10 @@ Properties of `optimization` and `profile` entries whose names begin with
 `m.red-zone = false` means `-mno-red-zone`, and `w.all = true` means
 `-Wall`. Models use canonical option names. `f.inline` gates discretionary inlining;
 `f.inline-functions` and `f.inline-functions-called-once` independently
-select the small-callee and single-call rules. Presets cannot set warnings.
+select the small-callee and single-call rules. For a single call,
+`f.inline-once-insns` sets the estimated result size above which
+`f.inline-once-growth` limits the percentage growth of the largest original
+body at the call. Presets cannot set warnings.
 
 A value must suit its option: `true` or `false` for an on/off option, an
 integer in the option's range, or one of the option's text values. An

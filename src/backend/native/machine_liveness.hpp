@@ -56,12 +56,31 @@ public:
         return std::binary_search(items_.begin(), items_.end(), id);
     }
     void unite(const LiveSet& other) {
+        if (other.items_.empty()) return;
+        if (items_.empty()) {
+            items_ = other.items_;
+            return;
+        }
         std::vector<std::size_t> result;
         result.reserve(items_.size() + other.items_.size());
         std::set_union(items_.begin(), items_.end(), other.items_.begin(), other.items_.end(), std::back_inserter(result));
         items_ = std::move(result);
     }
+    template <typename Blocks, typename GetSet>
+    void unite_inputs(const Blocks& inputs, GetSet get) {
+        if (inputs.size() <= 2) {
+            for (auto block : inputs) unite(get(block));
+            return;
+        }
+        for (auto block : inputs) {
+            const auto& items = get(block).items_;
+            items_.insert(items_.end(), items.begin(), items.end());
+        }
+        std::sort(items_.begin(), items_.end());
+        items_.erase(std::unique(items_.begin(), items_.end()), items_.end());
+    }
     void subtract(const LiveSet& other) {
+        if (items_.empty() || other.items_.empty()) return;
         std::vector<std::size_t> result;
         result.reserve(items_.size());
         std::set_difference(items_.begin(), items_.end(), other.items_.begin(), other.items_.end(), std::back_inserter(result));

@@ -261,11 +261,10 @@ private:
 
     // Whether no destination of the run is one of the blocks it removes.
     bool leaves_run(const Ladder& ladder, std::size_t first, std::size_t last) const {
-        const auto inside = [&](BlockId id) {
-            return std::any_of(ladder.blocks.begin() + static_cast<std::ptrdiff_t>(first) + 1,
-                               ladder.blocks.begin() + static_cast<std::ptrdiff_t>(last) + 1,
-                               [&](std::size_t at) { return at == id.value; });
-        };
+        const std::unordered_set<std::size_t> removed(
+            ladder.blocks.begin() + static_cast<std::ptrdiff_t>(first + 1),
+            ladder.blocks.begin() + static_cast<std::ptrdiff_t>(last + 1));
+        const auto inside = [&](BlockId id) { return removed.contains(id.value); };
         if (inside(ladder.tests[last].falsity)) return false;
         for (auto at = first; at <= last; ++at) {
             if (inside(ladder.tests[at].truth)) return false;
@@ -332,6 +331,14 @@ private:
         std::optional<Choice> best;
         const auto count = ladder.tests.size();
         for (std::size_t first = 0; first + 1 < count; ++first) {
+            // No later run has more cases. Even a dense table with free
+            // landings, a zero base and no range check must beat the best.
+            const auto remaining = count - first;
+            if (best && policy_.costs.step.bytes >= policy_.costs.entry_bytes) {
+                const auto upper = cost_saving(remaining, remaining, false, false, 0);
+                if (!upper || *upper < best->saving ||
+                    (*upper == best->saving && remaining <= best->cases)) break;
+            }
             const auto bound = maximum(ladder, first);
             std::unordered_set<std::uint64_t> seen;
             auto smallest = ~std::uint64_t{0};
@@ -475,8 +482,9 @@ private:
                                                                    : ladder.tests[at].truth);
         }
         std::vector<BlockId> successors;
+        std::unordered_set<std::uint32_t> seen_successors;
         const auto add_successor = [&](BlockId id) {
-            if (std::find(successors.begin(), successors.end(), id) == successors.end()) {
+            if (seen_successors.insert(id.value).second) {
                 successors.push_back(id);
             }
         };
@@ -503,13 +511,13 @@ private:
             return root;
         };
         std::vector<BlockId> destinations;
+        std::unordered_set<std::uint32_t> seen_destinations;
         for (auto at = plan.first; at <= plan.last; ++at) {
-            if (std::find(destinations.begin(), destinations.end(), ladder.tests[at].truth) ==
-                destinations.end()) {
+            if (seen_destinations.insert(ladder.tests[at].truth.value).second) {
                 destinations.push_back(ladder.tests[at].truth);
             }
         }
-        if (std::find(destinations.begin(), destinations.end(), fallback) == destinations.end()) {
+        if (!seen_destinations.contains(fallback.value)) {
             destinations.push_back(fallback);
         }
         for (const auto destination : destinations) {

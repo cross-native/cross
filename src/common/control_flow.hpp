@@ -13,8 +13,8 @@
 namespace cross {
 
 // Dominance over a control-flow graph whose blocks are numbered densely. The
-// immediate dominators come from Cooper, Harvey, and Kennedy's "A Simple, Fast
-// Dominance Algorithm"; queries compare dominator-tree interval numbers.
+// immediate dominators use the Lengauer-Tarjan algorithm with path compression.
+// Queries compare dominator-tree interval numbers.
 // Blocks unreachable from the entry dominate nothing and are dominated by
 // nothing.
 class Dominance {
@@ -27,53 +27,63 @@ public:
         : reachable_(count), idom_(count, none), children_(count),
           enter_(count), exit_(count) {
         if (entry >= count) return;
-        std::vector<std::uint32_t> postorder;
-        std::vector<std::uint32_t> number(count, none);
+        std::vector<std::uint32_t> order{entry}, number(count, none), parent(count, none);
         std::vector<std::pair<std::uint32_t, std::size_t>> stack{{entry, 0}};
         reachable_[entry] = true;
+        number[entry] = 0;
         while (!stack.empty()) {
-            const auto [block, next] = stack.back();
+            auto& [block, next] = stack.back();
             const auto& edges = successors(block);
-            if (next < edges.size()) {
-                ++stack.back().second;
-                const auto successor = edges[next].value;
-                if (successor < count && !reachable_[successor]) {
-                    reachable_[successor] = true;
-                    stack.push_back({successor, 0});
-                }
+            if (next == edges.size()) {
+                stack.pop_back();
                 continue;
             }
-            number[block] = static_cast<std::uint32_t>(postorder.size());
-            postorder.push_back(block);
-            stack.pop_back();
+            const auto child = edges[next++].value;
+            if (child >= count || reachable_[child]) continue;
+            reachable_[child] = true;
+            parent[child] = block;
+            number[child] = static_cast<std::uint32_t>(order.size());
+            order.push_back(child);
+            stack.emplace_back(child, 0);
         }
 
-        idom_[entry] = entry;
-        const auto intersect = [&](std::uint32_t left, std::uint32_t right) {
-            while (left != right) {
-                while (number[left] < number[right]) left = idom_[left];
-                while (number[right] < number[left]) right = idom_[right];
+        auto semi = number;
+        std::vector<std::uint32_t> ancestor(count, none), label(count), path;
+        for (auto block : order) label[block] = block;
+        // The label of least semidominator number on the linked DFS path.
+        const auto eval = [&](std::uint32_t block) {
+            path.clear();
+            for (auto v = block; ancestor[v] != none && ancestor[ancestor[v]] != none; v = ancestor[v])
+                path.push_back(v);
+            for (auto it = path.rbegin(); it != path.rend(); ++it) {
+                const auto v = *it, a = ancestor[v];
+                if (semi[label[a]] < semi[label[v]]) label[v] = label[a];
+                ancestor[v] = ancestor[a];
             }
-            return left;
+            return label[block];
         };
-        for (bool changed = true; changed;) {
-            changed = false;
-            for (auto item = postorder.rbegin(); item != postorder.rend(); ++item) {
-                if (*item == entry) continue;
-                auto selected = none;
-                for (const auto predecessor : predecessors(*item)) {
-                    if (predecessor.value >= count || idom_[predecessor.value] == none) continue;
-                    selected = selected == none ? predecessor.value
-                                                : intersect(predecessor.value, selected);
-                }
-                if (selected != none && idom_[*item] != selected) {
-                    idom_[*item] = selected;
-                    changed = true;
-                }
+        std::vector<std::uint32_t> bucket(count, none), next_in_bucket(count);
+        for (std::size_t i = order.size(); --i != 0;) {
+            const auto w = order[i];
+            for (const auto edge : predecessors(w)) {
+                if (edge.value < count && reachable_[edge.value])
+                    semi[w] = std::min(semi[w], semi[eval(edge.value)]);
             }
+            const auto s = order[semi[w]];
+            next_in_bucket[w] = bucket[s];
+            bucket[s] = w;
+            const auto p = parent[w];
+            ancestor[w] = p;
+            for (auto v = bucket[p]; v != none; v = next_in_bucket[v]) {
+                const auto best = eval(v);
+                idom_[v] = semi[best] < semi[v] ? best : p;
+            }
+            bucket[p] = none;
         }
-
-        idom_[entry] = none;
+        for (std::size_t i = 1; i < order.size(); ++i) {
+            const auto w = order[i];
+            if (idom_[w] != order[semi[w]]) idom_[w] = idom_[idom_[w]];
+        }
         for (std::uint32_t block = 0; block < count; ++block)
             if (idom_[block] != none) children_[idom_[block]].push_back(block);
         std::uint32_t clock = 0;
@@ -343,34 +353,41 @@ std::vector<std::uint64_t> static_block_frequencies(
         }
     }
     std::vector<std::vector<std::uint32_t>> next(count);
+    std::vector<std::size_t> seen_from(count, count);
     for (std::uint32_t block = 0; block < count; ++block) {
-        auto& list = next[block];
         for (const auto& successor : successors(block)) {
-            if (successor.value < count &&
-                std::find(list.begin(), list.end(), successor.value) == list.end()) {
-                list.push_back(successor.value);
+            if (successor.value < count && seen_from[successor.value] != block) {
+                seen_from[successor.value] = block;
+                next[block].push_back(successor.value);
             }
         }
     }
-    // A successor that calls, that `block` dominates and that does not
-    // post-dominate it: the function can leave from `other`, the other
-    // successor, without passing through it.
+    // A guarded call can be bypassed on a path to an exit. In the
+    // reverse graph rooted at all exits, its block cannot dominate that
+    // alternative successor.
+    std::optional<Dominance> postdominance;
     const auto guarded_call = [&](std::uint32_t block, std::uint32_t target,
                                   std::uint32_t other) {
-        if (!calls[target] || target == block || !dominance.dominates(block, target)) {
-            return false;
+        if (!calls[target] || target == block || !dominance.dominates(block, target)) return false;
+        if (!postdominance) {
+            struct Node { std::uint32_t value; };
+            const auto exit = static_cast<std::uint32_t>(count);
+            std::vector<std::vector<Node>> forward(count + 1), reverse(count + 1);
+            for (std::uint32_t from = 0; from < count; ++from) {
+                for (auto to : next[from]) {
+                    forward[from].push_back({to});
+                    reverse[to].push_back({from});
+                }
+                if (next[from].empty()) {
+                    forward[from].push_back({exit});
+                    reverse[exit].push_back({from});
+                }
+            }
+            postdominance.emplace(count + 1, exit,
+                [&](std::uint32_t id) -> const auto& { return reverse[id]; },
+                [&](std::uint32_t id) -> const auto& { return forward[id]; });
         }
-        std::vector<bool> seen(count);
-        std::vector<std::uint32_t> pending{other};
-        while (!pending.empty()) {
-            const auto at = pending.back();
-            pending.pop_back();
-            if (at == target || seen[at]) continue;
-            seen[at] = true;
-            if (next[at].empty()) return true;
-            for (const auto successor : next[at]) pending.push_back(successor);
-        }
-        return false;
+        return postdominance->reachable(other) && !postdominance->dominates(target, other);
     };
     // Edge probabilities in units of 2^-20.
     constexpr std::uint64_t certain = std::uint64_t{1} << 20;
@@ -418,6 +435,10 @@ std::vector<std::uint64_t> static_block_frequencies(
         }
         std::reverse(order.begin(), order.end());
     }
+    // Multiway edges have uniform odds. Once traversal order is fixed,
+    // sort their destinations for predecessor lookup.
+    for (auto& list : next)
+        if (list.size() > 2) std::sort(list.begin(), list.end());
     std::uint64_t ceiling = certain;
     for (unsigned depth = 0; depth < 6; ++depth) ceiling *= iterations;
     std::vector<std::uint64_t> frequency(count);
@@ -427,8 +448,9 @@ std::vector<std::uint64_t> static_block_frequencies(
             const auto source = predecessor.value;
             if (source >= count || dominance.dominates(block, source)) continue;
             const auto& list = next[source];
-            const auto found = std::find(list.begin(), list.end(), block);
-            if (found == list.end()) continue;
+            const auto found = list.size() > 2 ? std::lower_bound(list.begin(), list.end(), block)
+                                               : std::find(list.begin(), list.end(), block);
+            if (found == list.end() || *found != block) continue;
             const auto odds = probability[source][static_cast<std::size_t>(found - list.begin())];
             incoming = std::min(incoming + frequency[source] / certain * odds +
                                     frequency[source] % certain * odds / certain,

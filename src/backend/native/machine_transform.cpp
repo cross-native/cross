@@ -8,8 +8,10 @@
 
 #include <algorithm>
 #include <iterator>
+#include <list>
 #include <map>
 #include <optional>
+#include <set>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -168,6 +170,7 @@ using ReplacementMap = std::unordered_map<std::uint32_t, machine::Register>;
 
 machine::Register resolve_replacement(machine::Register value,
                                       const ReplacementMap& replacements) {
+    if (value.kind != machine::RegisterKind::Virtual || !replacements.contains(value.id)) return value;
     std::unordered_set<std::uint32_t> seen;
     while (value.kind == machine::RegisterKind::Virtual &&
            seen.insert(value.id).second) {
@@ -179,29 +182,36 @@ machine::Register resolve_replacement(machine::Register value,
     return value;
 }
 
-void apply_replacements(machine::Function& function,
-                        const ReplacementMap& replacements) {
+template <typename Replace>
+void rewrite_register_uses(machine::Function& function, Replace replace) {
     for (auto& block : function.blocks) {
         for (auto& instruction : block.instructions) {
             for (auto& use : instruction.uses) {
-                use = resolve_replacement(use, replacements);
+                use = replace(use);
             }
             for (auto& live : instruction.live_across_call) {
-                live = resolve_replacement(live, replacements);
+                live = replace(live);
             }
             for (auto& operand : instruction.operands) {
                 if (auto* reg =
                         std::get_if<machine::RegisterOperand>(&operand)) {
-                    reg->value = resolve_replacement(reg->value, replacements);
+                    reg->value = replace(reg->value);
                 }
             }
         }
     }
     for (auto& state : function.debug_states) {
         for (auto& value : state) {
-            if (value.value) value.value = resolve_replacement(*value.value, replacements);
+            if (value.value) value.value = replace(*value.value);
         }
     }
+}
+
+void apply_replacements(machine::Function& function,
+                        const ReplacementMap& replacements) {
+    if (!replacements.empty()) rewrite_register_uses(function, [&](machine::Register value) {
+        return resolve_replacement(value, replacements);
+    });
 }
 
 bool erase_replaced_definitions(
@@ -619,16 +629,15 @@ bool same_allocated_instruction(const machine::Function& function,
 
 bool crossjump_allocated_tails(machine::Function& function,
                                const CrossjumpPolicy& policy) {
+    std::unordered_set<std::uint32_t> address_taken;
+    for (const auto& label : function.labels) address_taken.insert(label.block.value);
+    for (const auto& table : function.jump_tables) {
+        address_taken.insert(table.fallback.value);
+        for (const auto entry : table.entries) address_taken.insert(entry.value);
+    }
     const auto pinned = [&](machine::BlockId id) {
         return id == function.entry || function.frame.prologue_block == id ||
-            (policy.is_addressable && policy.is_addressable(id)) ||
-            std::any_of(function.labels.begin(), function.labels.end(),
-                [&](const auto& label) { return label.block == id; }) ||
-            std::any_of(function.jump_tables.begin(), function.jump_tables.end(),
-                [&](const auto& table) {
-                    return table.fallback == id ||
-                        std::find(table.entries.begin(), table.entries.end(), id) != table.entries.end();
-                });
+            address_taken.contains(id.value) || (policy.is_addressable && policy.is_addressable(id));
     };
     const auto eligible = [&](const machine::Instruction& value) {
         return !policy.is_phi(value) && !value.patch && !value.frame_effect &&
@@ -641,177 +650,276 @@ bool crossjump_allocated_tails(machine::Function& function,
         branch.operands = {machine::BlockOperand{id}};
         return branch;
     };
-    bool changed = false;
-    // Each merge removes code. Restart because a new shared tail can also
-    // match another predecessor, and retain dense block identities.
-    for (;;) {
-        bool merged = false;
-        // Only blocks with the same successors share a tail: the blocks of
-        // each successor list, in order.
-        std::map<std::vector<std::uint32_t>, std::vector<std::size_t>> peers;
-        for (std::size_t b = 0; b < function.blocks.size(); ++b) {
-            std::vector<std::uint32_t> key;
-            for (const auto successor : function.blocks[b].successors) key.push_back(successor.value);
-            peers[std::move(key)].push_back(b);
-        }
-        for (std::size_t a = 0; a < function.blocks.size() && !merged; ++a) {
-            const auto& left = function.blocks[a];
-            if (!left.reachable || left.instructions.empty()) continue;
-            const auto kind = left.instructions.back().kind;
-            if (kind != machine::InstructionKind::Branch &&
-                kind != machine::InstructionKind::ConditionalBranch &&
-                kind != machine::InstructionKind::Return) continue;
-            std::vector<std::uint32_t> key;
-            for (const auto successor : left.successors) key.push_back(successor.value);
-            const auto& group = peers.at(key);
-            for (auto peer = std::upper_bound(group.begin(), group.end(), a); peer != group.end(); ++peer) {
-                const auto b = *peer;
-                const auto& right = function.blocks[b];
-                if (!right.reachable || right.instructions.empty() ||
-                    std::find(left.successors.begin(), left.successors.end(), right.id) != left.successors.end() ||
-                    std::find(right.successors.begin(), right.successors.end(), left.id) != right.successors.end()) continue;
-                // One shared outgoing edge must perform the same PHI copies
-                // whichever predecessor reaches the shared tail.
-                bool phis_match = true;
-                for (auto successor : left.successors) {
-                    for (const auto& phi : function.blocks[successor.value].instructions) {
-                        if (!policy.is_phi(phi)) continue;
-                        std::optional<machine::Register> x, y;
-                        for (std::size_t i = 0; i + 1 < phi.operands.size(); i += 2) {
-                            const auto edge = std::get<machine::BlockOperand>(phi.operands[i]).target;
-                            const auto reg = std::get<machine::RegisterOperand>(phi.operands[i + 1]).value;
-                            if (edge == left.id) x = allocated_register(function, reg);
-                            if (edge == right.id) y = allocated_register(function, reg);
-                        }
-                        if (!x || x != y) phis_match = false;
-                    }
-                }
-                if (!phis_match) continue;
-                std::size_t length = 0;
-                unsigned cost = 0;
-                while (length < left.instructions.size() && length < right.instructions.size()) {
-                    const auto& x = left.instructions[left.instructions.size() - length - 1];
-                    const auto& y = right.instructions[right.instructions.size() - length - 1];
-                    if (!eligible(x) || !eligible(y) ||
-                        !same_allocated_instruction(function, x, y)) break;
-                    cost += policy.instruction_cost(x);
-                    ++length;
-                }
-                if (length == 0) continue;
-                const bool whole_left = length == left.instructions.size() && !pinned(left.id);
-                const bool whole_right = length == right.instructions.size() && !pinned(right.id);
-                if (!whole_left && !whole_right && cost <= policy.jump_cost) continue;
-                // Prefer an existing whole block; otherwise split the first
-                // tail after its prefix, which then falls into the shared code.
-                const auto host = whole_left ? left.id : whole_right ? right.id
-                    : machine::BlockId{static_cast<std::uint32_t>(function.blocks.size())};
-                const auto other = whole_right && !whole_left ? left.id : right.id;
-                const auto host_index = host == right.id ? b : a;
-                const auto other_index = other.value;
-                const bool redirect = length == function.blocks[other_index].instructions.size() &&
-                    !pinned(other);
-                if (!redirect && cost <= policy.jump_cost) continue;
-                ReplacementMap replacements;
-                const auto& kept = function.blocks[host_index].instructions;
-                const auto& removed = function.blocks[other_index].instructions;
-                for (std::size_t i = 0; i < length; ++i) {
-                    const auto& x = kept[kept.size() - length + i];
-                    const auto& y = removed[removed.size() - length + i];
-                    for (std::size_t j = 0; j < y.defs.size(); ++j) {
-                        if (y.defs[j].kind == machine::RegisterKind::Virtual && y.defs[j] != x.defs[j])
-                            replacements[y.defs[j].id] = x.defs[j];
-                    }
-                }
-                const auto successors = left.successors;
-                const auto left_id = left.id, right_id = right.id;
-                if (!whole_left && !whole_right) {
-                    machine::Block tail;
-                    tail.id = host;
-                    tail.reachable = true;
-                    tail.location = left.location;
-                    tail.predecessors = {left_id, right_id};
-                    tail.successors = successors;
-                    tail.origins = left.origins;
-                    tail.origins.insert(tail.origins.end(), right.origins.begin(), right.origins.end());
-                    auto& head = function.blocks[a].instructions;
-                    tail.instructions.assign(head.end() - static_cast<std::ptrdiff_t>(length), head.end());
-                    head.resize(head.size() - length);
-                    head.push_back(branch_to(host));
-                    function.blocks[a].successors = {host};
-                    function.blocks.push_back(std::move(tail));
-                    const auto at = std::find(function.layout.begin(), function.layout.end(), left_id);
-                    function.layout.insert(at + 1, host);
-                }
-                auto& duplicate = function.blocks[other_index];
-                const bool whole_duplicate = length == duplicate.instructions.size() && !pinned(duplicate.id);
-                if (whole_duplicate) {
-                    for (auto pred : duplicate.predecessors) {
-                        auto& predecessor = function.blocks[pred.value];
-                        for (auto& instruction : predecessor.instructions)
-                            for (auto& operand : instruction.operands)
-                                if (auto* edge = std::get_if<machine::BlockOperand>(&operand);
-                                    edge && edge->target == duplicate.id) edge->target = host;
-                        for (auto& successor : predecessor.successors)
-                            if (successor == duplicate.id) successor = host;
-                        auto& branch = predecessor.instructions.back();
-                        if (branch.kind == machine::InstructionKind::ConditionalBranch &&
-                            predecessor.successors.size() == 2 &&
-                            predecessor.successors[0] == predecessor.successors[1] &&
-                            (branch.condition_predicate.empty() ||
-                             (policy.condition_is_pure && policy.condition_is_pure(branch)))) {
-                            branch = branch_to(host);
-                            predecessor.successors = {host};
-                        }
-                        auto& incoming = function.blocks[host.value].predecessors;
-                        if (std::find(incoming.begin(), incoming.end(), pred) == incoming.end()) incoming.push_back(pred);
-                    }
-                    std::erase(function.blocks[host.value].predecessors, duplicate.id);
-                    duplicate.predecessors.clear();
-                    duplicate.successors.clear();
-                    duplicate.instructions = {machine::Instruction{}};
-                    duplicate.instructions[0].kind = machine::InstructionKind::Unreachable;
-                    duplicate.reachable = false;
-                    std::erase(function.layout, duplicate.id);
-                    function.layout.push_back(duplicate.id);
-                } else {
-                    duplicate.instructions.resize(duplicate.instructions.size() - length);
-                    duplicate.instructions.push_back(branch_to(host));
-                    duplicate.successors = {host};
-                    auto& incoming = function.blocks[host.value].predecessors;
-                    if (std::find(incoming.begin(), incoming.end(), duplicate.id) == incoming.end()) incoming.push_back(duplicate.id);
-                }
-                for (auto successor : successors) {
-                    auto& block = function.blocks[successor.value];
-                    std::erase(block.predecessors, left_id);
-                    std::erase(block.predecessors, right_id);
-                    if (std::find(block.predecessors.begin(), block.predecessors.end(), host) == block.predecessors.end())
-                        block.predecessors.push_back(host);
-                    for (auto& phi : block.instructions) {
-                        if (!policy.is_phi(phi)) continue;
-                        bool kept_edge = false;
-                        for (std::size_t i = 0; i + 1 < phi.operands.size();) {
-                            auto& edge = std::get<machine::BlockOperand>(phi.operands[i]);
-                            if (edge.target != left_id && edge.target != right_id) { i += 2; continue; }
-                            if (!kept_edge) { edge.target = host; kept_edge = true; i += 2; }
-                            else phi.operands.erase(phi.operands.begin() + static_cast<std::ptrdiff_t>(i),
-                                                    phi.operands.begin() + static_cast<std::ptrdiff_t>(i + 2));
-                        }
-                        phi.uses.clear();
-                        for (std::size_t i = 1; i < phi.operands.size(); i += 2)
-                            phi.uses.push_back(std::get<machine::RegisterOperand>(phi.operands[i]).value);
-                    }
-                }
-                auto& shared = function.blocks[host.value];
-                for (auto& instruction : shared.instructions) {
-                    instruction.memory.reset();
-                    instruction.debug_state = 0;
-                }
-                apply_replacements(function, replacements);
-                merged = changed = true;
-                break;
+    // Index the shortest profitable suffix. Shorter tails can merge only
+    // when both are whole blocks. Exact comparison below decides a match.
+    using Key = std::vector<std::uint64_t>;
+    std::map<Key, std::set<std::uint32_t>> peers;
+    std::vector<std::optional<Key>> keys(function.blocks.size());
+    std::set<std::uint32_t> pending;
+    const auto index = [&](machine::BlockId id) {
+        if (id.value >= keys.size()) keys.resize(id.value + 1);
+        auto& key = keys[id.value];
+        if (key) peers[*key].erase(id.value);
+        key.reset();
+        const auto& block = function.blocks[id.value];
+        if (!block.reachable || block.instructions.empty()) return;
+        const auto kind = block.instructions.back().kind;
+        if (kind != machine::InstructionKind::Branch &&
+            kind != machine::InstructionKind::ConditionalBranch &&
+            kind != machine::InstructionKind::Return) return;
+        Key suffix{block.successors.size()};
+        for (const auto next : block.successors) suffix.push_back(next.value);
+        unsigned cost = 0;
+        for (auto i = block.instructions.rbegin(); i != block.instructions.rend(); ++i) {
+            if (!eligible(*i)) return;
+            suffix.push_back(static_cast<unsigned>(i->kind));
+            suffix.push_back(i->opcode.value);
+            suffix.push_back(i->operands.size());
+            for (const auto& operand : i->operands) {
+                suffix.push_back(operand.index());
+                if (const auto* reg = std::get_if<machine::RegisterOperand>(&operand))
+                    suffix.push_back(allocated_register(function, reg->value).id);
+                else if (const auto* imm = std::get_if<machine::ImmediateOperand>(&operand))
+                    suffix.push_back(imm->value);
             }
+            cost += policy.instruction_cost(*i);
+            if (cost > policy.jump_cost) break;
         }
-        if (!merged) break;
+        if (cost <= policy.jump_cost && pinned(id)) return;
+        key = std::move(suffix);
+        peers[*key].insert(id.value);
+    };
+    for (const auto& block : function.blocks) {
+        index(block.id);
+    }
+    for (const auto& [key, candidates] : peers) pending.insert(*candidates.begin());
+    // A split inserts after its prefix; a redirected block moves to the
+    // end. Stable positions avoid shifting the whole layout on each merge.
+    std::list<machine::BlockId> layout;
+    std::vector<decltype(layout)::iterator> positions;
+    // Deleting one incoming edge from a large join must not shift all
+    // the others. Keep stable offsets until a block's edges are read.
+    using EdgeOffsets = std::unordered_multimap<std::uint32_t, std::size_t>;
+    std::unordered_map<std::uint32_t, EdgeOffsets> incoming_offsets;
+    const machine::BlockId erased_edge{~std::uint32_t{0}};
+    const auto update_incoming = [&](machine::BlockId block, machine::BlockId pred, bool add) {
+        auto& edges = function.blocks[block.value].predecessors;
+        if (edges.size() < 8) {
+            if (!add) std::erase(edges, pred);
+            else if (std::find(edges.begin(), edges.end(), pred) == edges.end()) edges.push_back(pred);
+            return;
+        }
+        auto [at, created] = incoming_offsets.try_emplace(block.value);
+        auto& offsets = at->second;
+        if (created) {
+            for (std::size_t i = 0; i < edges.size(); ++i) offsets.emplace(edges[i].value, i);
+        }
+        if (add) {
+            if (!offsets.contains(pred.value)) {
+                offsets.emplace(pred.value, edges.size());
+                edges.push_back(pred);
+            }
+        } else {
+            const auto [first, last] = offsets.equal_range(pred.value);
+            for (auto it = first; it != last; ++it) edges[it->second] = erased_edge;
+            offsets.erase(first, last);
+        }
+    };
+    bool changed = false;
+    std::vector<ReplacementMap> renamings;
+    while (!pending.empty()) {
+        const auto a = *pending.begin();
+        pending.erase(pending.begin());
+        if (!keys[a]) continue;
+        const auto& left = function.blocks[a];
+        const auto& group = peers.at(*keys[a]);
+        const auto next = group.upper_bound(a);
+        if (next != group.end()) pending.insert(*next);
+        for (auto peer = next; peer != group.end(); ++peer) {
+            const auto b = *peer;
+            const auto& right = function.blocks[b];
+            if (!right.reachable || right.instructions.empty() ||
+                std::find(left.successors.begin(), left.successors.end(), right.id) != left.successors.end() ||
+                std::find(right.successors.begin(), right.successors.end(), left.id) != right.successors.end()) continue;
+            // One shared outgoing edge must perform the same PHI copies
+            // whichever predecessor reaches the shared tail.
+            bool phis_match = true;
+            for (auto successor : left.successors) {
+                for (const auto& phi : function.blocks[successor.value].instructions) {
+                    if (!policy.is_phi(phi)) continue;
+                    std::optional<machine::Register> x, y;
+                    for (std::size_t i = 0; i + 1 < phi.operands.size(); i += 2) {
+                        const auto edge = std::get<machine::BlockOperand>(phi.operands[i]).target;
+                        const auto reg = std::get<machine::RegisterOperand>(phi.operands[i + 1]).value;
+                        if (edge == left.id) x = allocated_register(function, reg);
+                        if (edge == right.id) y = allocated_register(function, reg);
+                    }
+                    if (!x || x != y) phis_match = false;
+                }
+            }
+            if (!phis_match) continue;
+            std::size_t length = 0;
+            unsigned cost = 0;
+            while (length < left.instructions.size() && length < right.instructions.size()) {
+                const auto& x = left.instructions[left.instructions.size() - length - 1];
+                const auto& y = right.instructions[right.instructions.size() - length - 1];
+                if (!eligible(x) || !eligible(y) ||
+                    !same_allocated_instruction(function, x, y)) break;
+                cost += policy.instruction_cost(x);
+                ++length;
+            }
+            if (length == 0) continue;
+            const bool whole_left = length == left.instructions.size() && !pinned(left.id);
+            const bool whole_right = length == right.instructions.size() && !pinned(right.id);
+            if (!whole_left && !whole_right && cost <= policy.jump_cost) continue;
+            // Prefer an existing whole block; otherwise split the first
+            // tail after its prefix, which then falls into the shared code.
+            const auto host = whole_left ? left.id : whole_right ? right.id
+                : machine::BlockId{static_cast<std::uint32_t>(function.blocks.size())};
+            const auto other = whole_right && !whole_left ? left.id : right.id;
+            const auto host_index = host == right.id ? b : a;
+            const auto other_index = other.value;
+            const bool redirect = length == function.blocks[other_index].instructions.size() &&
+                !pinned(other);
+            if (!redirect && cost <= policy.jump_cost) continue;
+            if (!changed) {
+                positions.resize(function.blocks.size());
+                for (auto id : function.layout) positions[id.value] = layout.insert(layout.end(), id);
+            }
+            std::vector<machine::BlockId> affected{left.id, right.id};
+            if (redirect) {
+                auto& incoming = function.blocks[other_index].predecessors;
+                if (incoming_offsets.erase(other.value)) std::erase(incoming, erased_edge);
+                affected.insert(affected.end(), incoming.begin(), incoming.end());
+            }
+            if (host.value == function.blocks.size()) affected.push_back(host);
+            ReplacementMap replacements;
+            const auto& kept = function.blocks[host_index].instructions;
+            const auto& removed = function.blocks[other_index].instructions;
+            for (std::size_t i = 0; i < length; ++i) {
+                const auto& x = kept[kept.size() - length + i];
+                const auto& y = removed[removed.size() - length + i];
+                for (std::size_t j = 0; j < y.defs.size(); ++j) {
+                    if (y.defs[j].kind == machine::RegisterKind::Virtual && y.defs[j] != x.defs[j])
+                        replacements[y.defs[j].id] = x.defs[j];
+                }
+            }
+            const auto successors = left.successors;
+            const auto left_id = left.id, right_id = right.id;
+            if (!whole_left && !whole_right) {
+                machine::Block tail;
+                tail.id = host;
+                tail.reachable = true;
+                tail.location = left.location;
+                tail.predecessors = {left_id, right_id};
+                tail.successors = successors;
+                tail.origins = left.origins;
+                tail.origins.insert(tail.origins.end(), right.origins.begin(), right.origins.end());
+                auto& head = function.blocks[a].instructions;
+                tail.instructions.assign(head.end() - static_cast<std::ptrdiff_t>(length), head.end());
+                head.resize(head.size() - length);
+                head.push_back(branch_to(host));
+                function.blocks[a].successors = {host};
+                function.blocks.push_back(std::move(tail));
+                positions.push_back(layout.insert(std::next(positions[a]), host));
+            }
+            auto& duplicate = function.blocks[other_index];
+            const bool whole_duplicate = length == duplicate.instructions.size() && !pinned(duplicate.id);
+            if (whole_duplicate) {
+                for (auto pred : duplicate.predecessors) {
+                    auto& predecessor = function.blocks[pred.value];
+                    for (auto& instruction : predecessor.instructions)
+                        for (auto& operand : instruction.operands)
+                            if (auto* edge = std::get_if<machine::BlockOperand>(&operand);
+                                edge && edge->target == duplicate.id) edge->target = host;
+                    for (auto& successor : predecessor.successors)
+                        if (successor == duplicate.id) successor = host;
+                    auto& branch = predecessor.instructions.back();
+                    if (branch.kind == machine::InstructionKind::ConditionalBranch &&
+                        predecessor.successors.size() == 2 &&
+                        predecessor.successors[0] == predecessor.successors[1] &&
+                        (branch.condition_predicate.empty() ||
+                         (policy.condition_is_pure && policy.condition_is_pure(branch)))) {
+                        branch = branch_to(host);
+                        predecessor.successors = {host};
+                    }
+                    update_incoming(host, pred, true);
+                }
+                update_incoming(host, duplicate.id, false);
+                duplicate.predecessors.clear();
+                duplicate.successors.clear();
+                duplicate.instructions = {machine::Instruction{}};
+                duplicate.instructions[0].kind = machine::InstructionKind::Unreachable;
+                duplicate.reachable = false;
+                layout.splice(layout.end(), layout, positions[duplicate.id.value]);
+            } else {
+                duplicate.instructions.resize(duplicate.instructions.size() - length);
+                duplicate.instructions.push_back(branch_to(host));
+                duplicate.successors = {host};
+                update_incoming(host, duplicate.id, true);
+            }
+            for (auto successor : successors) {
+                auto& block = function.blocks[successor.value];
+                update_incoming(successor, left_id, false);
+                update_incoming(successor, right_id, false);
+                update_incoming(successor, host, true);
+                for (auto& phi : block.instructions) {
+                    if (!policy.is_phi(phi)) continue;
+                    bool kept_edge = false;
+                    for (std::size_t i = 0; i + 1 < phi.operands.size();) {
+                        auto& edge = std::get<machine::BlockOperand>(phi.operands[i]);
+                        if (edge.target != left_id && edge.target != right_id) { i += 2; continue; }
+                        if (!kept_edge) { edge.target = host; kept_edge = true; i += 2; }
+                        else phi.operands.erase(phi.operands.begin() + static_cast<std::ptrdiff_t>(i),
+                                                phi.operands.begin() + static_cast<std::ptrdiff_t>(i + 2));
+                    }
+                    phi.uses.clear();
+                    for (std::size_t i = 1; i < phi.operands.size(); i += 2)
+                        phi.uses.push_back(std::get<machine::RegisterOperand>(phi.operands[i]).value);
+                }
+            }
+            auto& shared = function.blocks[host.value];
+            for (auto& instruction : shared.instructions) {
+                instruction.memory.reset();
+                instruction.debug_state = 0;
+            }
+            // Later matches compare allocated registers. Uses of a removed
+            // definition can keep their old, identically colored name until
+            // the last merge, including when copied into a new shared tail.
+            if (!replacements.empty()) renamings.push_back(std::move(replacements));
+            // Only rewritten blocks have new tails. PHI copies on the
+            // other incoming edges retain their allocated registers.
+            for (const auto id : affected) index(id);
+            for (const auto id : affected) {
+                if (!keys[id.value]) continue;
+                pending.insert(*peers.at(*keys[id.value]).begin());
+            }
+            changed = true;
+            break;
+        }
+    }
+    if (changed) function.layout.assign(layout.begin(), layout.end());
+    for (const auto& [id, offsets] : incoming_offsets)
+        std::erase(function.blocks[id].predecessors, erased_edge);
+    if (!renamings.empty()) {
+        ReplacementMap final;
+        const auto later = [&](machine::Register reg) {
+            if (reg.kind == machine::RegisterKind::Virtual) {
+                if (const auto found = final.find(reg.id); found != final.end()) return found->second;
+            }
+            return reg;
+        };
+        // Each merge substituted simultaneously. Compose in reverse order
+        // so an earlier rename cannot act on a name a later merge introduces.
+        for (auto step = renamings.rbegin(); step != renamings.rend(); ++step) {
+            ReplacementMap combined;
+            for (const auto& [from, to] : *step) {
+                const auto source = machine::Register::virtual_register({from}, to.mode);
+                combined.emplace(from, later(resolve_replacement(source, *step)));
+            }
+            for (const auto& [from, to] : combined) final[from] = to;
+        }
+        rewrite_register_uses(function, later);
     }
     return changed;
 }
@@ -1200,6 +1308,7 @@ bool hoist_loop_constants(machine::Function& function,
     }
     const auto dominance = block_dominance(function);
     auto loops = natural_loops(function, dominance);
+    if (loops.empty()) return false;
     std::stable_sort(loops.begin(), loops.end(),
                      [](const NaturalLoop& left, const NaturalLoop& right) {
                          return left.size < right.size;

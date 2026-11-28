@@ -8284,6 +8284,14 @@ if(BUILD_TESTING)
     endforeach()
     # Called-once inlining measures growth from the bodies that ordinary and
     # required inlining leave.
+    add_test(NAME cross_inline_interpreter
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/inline-interpreter
+                -P "${CMAKE_SOURCE_DIR}/test/middle/inline_interpreter.cmake")
+    set_tests_properties(cross_inline_interpreter PROPERTIES
+        LABELS "check.runtime;arch.x86_64;arch.mips;middle;feature.optimization;feature.calls;opt.O2")
     add_test(NAME cross_inline_once_growth
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>

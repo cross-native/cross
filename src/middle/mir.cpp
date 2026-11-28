@@ -11444,9 +11444,9 @@ InlineSize inline_size(const ManagedFunction& function, const hir::Module& hir_m
 // including the callee; stack grows from the original caller frame chain.
 // MIR slots conservatively include sibling inline frames.
 bool inline_once_growth(const ManagedFunction& caller, const ManagedValue& call,
-                        const InlineSize& callee, hir::FunctionId callee_id,
+                        const InlineSize& current, const InlineSize& callee,
+                        hir::FunctionId callee_id,
                         const std::vector<InlineSize>& original,
-                        const hir::Module& hir_module, const Subtarget& subtarget,
                         const CompilerOptions& options) {
     auto largest = original[caller.source.value];
     for (auto site = call.inline_site; site; site = caller.inline_sites[site->value].parent) {
@@ -11455,10 +11455,9 @@ bool inline_once_growth(const ManagedFunction& caller, const ManagedValue& call,
         largest.stack = std::max(largest.stack, frame.stack);
     }
     largest.operations = std::max(largest.operations, original[callee_id.value].operations);
-    const auto current = inline_size(caller, hir_module, subtarget, options);
     const auto operations = current.operations + callee.operations - 1;
-    if (operations >= callee.operations && operations > 2700 &&
-        operations > largest.operations * 2) return false;
+    if (operations >= callee.operations && operations > options.inline_once_insns &&
+        operations > largest.operations + largest.operations * options.inline_once_growth / 100) return false;
     const auto stack = current.stack + callee.stack;
     return !callee.stack || stack <= 256 || stack <= largest.stack * 11 ||
            stack <= current.stack;
@@ -11494,6 +11493,7 @@ void inline_single_call_functions(ManagedModule& module, hir::Module& hir_module
         bool changed = false;
         for (auto& caller : module.functions) {
             if (hir_module.function(caller.source).naked) continue;
+            std::optional<InlineSize> caller_size;
             for (const auto& block : caller.blocks) {
                 for (std::size_t position = 0; position < block.values.size(); ++position) {
                     const auto& call = caller.values[block.values[position].value];
@@ -11509,9 +11509,11 @@ void inline_single_call_functions(ManagedModule& module, hir::Module& hir_module
                     bool in_frame = caller.source == *call.callee;
                     for (auto site = call.inline_site; site; site = caller.inline_sites[site->value].parent)
                         in_frame |= caller.inline_sites[site->value].callee == *call.callee;
-                    if (in_frame || !inline_once_growth(caller, call,
+                    if (in_frame) continue;
+                    if (!caller_size) caller_size = inline_size(caller, hir_module, subtarget, options);
+                    if (!inline_once_growth(caller, call, *caller_size,
                             inline_size(*callee, hir_module, subtarget, options), *call.callee,
-                            original, hir_module, subtarget, options)) continue;
+                            original, options)) continue;
                     std::vector<BlockId> layout;
                     for (const auto& current : caller.blocks) layout.push_back(current.id);
                     const auto site = block.id;
@@ -11708,7 +11710,7 @@ class ScalarSlotPromotion {
 public:
     ScalarSlotPromotion(ManagedFunction& function, const hir::Module& hir_module)
         : function_(function), reachable_(mir_reachable_blocks(function)),
-          occurrences_(function.slots.size()), candidates_(function.slots.size()),
+          region_index_(function.blocks.size()), occurrences_(function.slots.size()), candidates_(function.slots.size()),
           inserted_phis_(function.blocks.size()), variables_(function.slots.size()) {
         for (std::uint32_t index = 0; index < function.debug_variables.size(); ++index) {
             if (const auto slot = function.debug_variables[index].slot)
@@ -11814,20 +11816,21 @@ private:
     // Definite assignment is a forward intersection problem. Reachable
     // non-entry blocks start at the lattice top so initialized loop-carried
     // cells converge to true instead of being rejected on the first round.
-    void definitely_assigned(const std::vector<const Group*>& by_block,
+    void definitely_assigned(const std::vector<BlockId>& region,
+                             const std::vector<const Group*>& by_block,
                              std::vector<bool>& assigned_in,
                              std::vector<bool>& assigned_out) const {
-        const auto count = function_.blocks.size();
+        const auto count = region.size();
         assigned_in.assign(count, true);
         assigned_out.assign(count, true);
         for (std::size_t index = 0; index < count; ++index) {
-            if (!reachable_[index]) {
+            if (!reachable_[region[index].value]) {
                 assigned_in[index] = false;
                 assigned_out[index] = false;
             }
         }
-        assigned_in[function_.entry.value] = false;
-        const auto transfer = [&](std::uint32_t block, bool assigned) {
+
+        const auto transfer = [&](std::size_t block, bool assigned) {
             if (!by_block[block]) return assigned;
             for (const auto id : by_block[block]->second) {
                 const auto& value = function_.values[id.value];
@@ -11841,23 +11844,25 @@ private:
         };
         for (bool changed = true; changed;) {
             changed = false;
-            for (const auto& block : function_.blocks) {
+            for (std::size_t index = 0; index < count; ++index) {
+                const auto& block = function_.blocks[region[index].value];
                 if (!reachable_[block.id.value]) continue;
                 bool next_in = false;
                 if (block.id != function_.entry && !block.predecessors.empty()) {
                     next_in = std::all_of(
                         block.predecessors.begin(), block.predecessors.end(),
                         [&](BlockId predecessor) {
-                            return predecessor.value < reachable_.size() &&
-                                   reachable_[predecessor.value] &&
-                                   assigned_out[predecessor.value];
+                            return predecessor.value < region_index_.size() &&
+                                   region_index_[predecessor.value] < count &&
+                                   region[region_index_[predecessor.value]] == predecessor &&
+                                   assigned_out[region_index_[predecessor.value]];
                         });
                 }
-                const auto next_out = transfer(block.id.value, next_in);
-                if (assigned_in[block.id.value] != next_in ||
-                    assigned_out[block.id.value] != next_out) {
-                    assigned_in[block.id.value] = next_in;
-                    assigned_out[block.id.value] = next_out;
+                const auto next_out = transfer(index, next_in);
+                if (assigned_in[index] != next_in ||
+                    assigned_out[index] != next_out) {
+                    assigned_in[index] = next_in;
+                    assigned_out[index] = next_out;
                     changed = true;
                 }
             }
@@ -11866,16 +11871,47 @@ private:
 
     bool promote(SlotId slot) {
         const auto& groups = occurrences_[slot.value];
-        const auto count = function_.blocks.size();
+        // With stores in one block, a definitely assigned edge must leave
+        // that block or one it dominates. Other accesses enter unassigned.
+        std::optional<BlockId> store;
+        bool multiple = false;
+        for (const auto& [block, values] : groups) {
+            if (!reachable_[block]) return false;
+            if (std::any_of(values.begin(), values.end(), [&](ValueId id) {
+                    return function_.values[id.value].kind == ValueKind::Store;
+                })) {
+                multiple = store.has_value();
+                store = BlockId{block};
+                if (multiple) break;
+            }
+        }
+        std::vector<BlockId> region;
+        if (multiple) {
+            for (const auto& block : function_.blocks) region.push_back(block.id);
+        } else {
+            if (store) {
+                if (!dominance_) dominance_.emplace(function_);
+                region.push_back(*store);
+                for (std::size_t i = 0; i < region.size(); ++i) {
+                    const auto& children = dominance_->children(region[i]);
+                    region.insert(region.end(), children.begin(), children.end());
+                }
+            }
+            for (const auto& group : groups) region.push_back(BlockId{group.first});
+            std::sort(region.begin(), region.end(), [](BlockId a, BlockId b) { return a.value < b.value; });
+            region.erase(std::unique(region.begin(), region.end()), region.end());
+        }
+        const auto count = region.size();
+        for (std::size_t i = 0; i < count; ++i) region_index_[region[i].value] = i;
         std::vector<const Group*> by_block(count);
-        for (const auto& group : groups) by_block[group.first] = &group;
+        for (const auto& group : groups) by_block[region_index_[group.first]] = &group;
 
         std::vector<bool> assigned_in;
         std::vector<bool> assigned_out;
-        definitely_assigned(by_block, assigned_in, assigned_out);
+        definitely_assigned(region, by_block, assigned_in, assigned_out);
         for (const auto& [block, values] : groups) {
             if (!reachable_[block]) return false;
-            bool assigned = assigned_in[block];
+            bool assigned = assigned_in[region_index_[block]];
             for (const auto id : values) {
                 const auto& value = function_.values[id.value];
                 if (value.kind == ValueKind::Load && !assigned) return false;
@@ -11895,13 +11931,14 @@ private:
         };
         std::vector<ReachingValue> entry(count);
         std::vector<ReachingValue> outgoing(count);
-        std::vector<std::optional<ValueId>> phis(count);
-        std::vector<BlockId> phi_blocks;
+
+        std::vector<std::pair<BlockId, ValueId>> phi_blocks;
         const auto first_phi = function_.values.size();
-        for (const auto& block : function_.blocks) {
+        for (std::size_t index = 0; index < count; ++index) {
+            const auto& block = function_.blocks[region[index].value];
             if (!reachable_[block.id.value]) continue;
-            if (!assigned_in[block.id.value]) {
-                entry[block.id.value].resolved = true;
+            if (!assigned_in[index]) {
+                entry[index].resolved = true;
                 continue;
             }
             if (block.predecessors.size() <= 1) continue;
@@ -11911,13 +11948,12 @@ private:
             phi.type = function_.slots[slot.value].type;
             phi.kind = ValueKind::Phi;
             function_.values.push_back(std::move(phi));
-            phis[block.id.value] = function_.values.back().id;
-            entry[block.id.value] = {true, function_.values.back().id};
-            phi_blocks.push_back(block.id);
+            entry[index] = {true, function_.values.back().id};
+            phi_blocks.emplace_back(block.id, function_.values.back().id);
         }
         const auto discard_phis = [&] { function_.values.resize(first_phi); };
 
-        const auto simulate = [&](std::uint32_t block, std::optional<ValueId> current) {
+        const auto simulate = [&](std::size_t block, std::optional<ValueId> current) {
             if (!by_block[block]) return current;
             for (const auto id : by_block[block]->second) {
                 const auto& value = function_.values[id.value];
@@ -11932,50 +11968,51 @@ private:
         };
         for (bool progress = true; progress;) {
             progress = false;
-            for (const auto& block : function_.blocks) {
-                if (!reachable_[block.id.value] || outgoing[block.id.value].resolved) {
+            for (std::size_t index = 0; index < count; ++index) {
+                const auto& block = function_.blocks[region[index].value];
+                if (!reachable_[block.id.value] || outgoing[index].resolved) {
                     continue;
                 }
-                auto& block_entry = entry[block.id.value];
+                auto& block_entry = entry[index];
                 if (!block_entry.resolved) {
                     if (block.predecessors.size() != 1) continue;
                     const auto predecessor = block.predecessors.front();
-                    if (!outgoing[predecessor.value].resolved) continue;
-                    block_entry = outgoing[predecessor.value];
+                    if (!outgoing[region_index_[predecessor.value]].resolved) continue;
+                    block_entry = outgoing[region_index_[predecessor.value]];
                 }
-                outgoing[block.id.value] = {true, simulate(block.id.value, block_entry.value)};
+                outgoing[index] = {true, simulate(index, block_entry.value)};
                 progress = true;
             }
         }
         for (std::size_t index = 0; index < count; ++index) {
-            if (reachable_[index] && !outgoing[index].resolved) {
+            if (reachable_[region[index].value] && !outgoing[index].resolved) {
                 discard_phis();
                 return false;
             }
         }
-        for (const auto block : phi_blocks) {
-            auto& phi = function_.values[phis[block.value]->value];
+        for (const auto& [block, id] : phi_blocks) {
+            auto& phi = function_.values[id.value];
             for (const auto predecessor : function_.blocks[block.value].predecessors) {
-                if (!outgoing[predecessor.value].value) {
+                if (!outgoing[region_index_[predecessor.value]].value) {
                     // Definite assignment guaranteed an incoming value here.
                     discard_phis();
                     return false;
                 }
-                phi.incoming.push_back({predecessor, *outgoing[predecessor.value].value});
+                phi.incoming.push_back({predecessor, *outgoing[region_index_[predecessor.value]].value});
             }
         }
-        for (const auto block : phi_blocks)
-            inserted_phis_[block.value].push_back(*phis[block.value]);
+        for (const auto& [block, id] : phi_blocks)
+            inserted_phis_[block.value].push_back(id);
 
         std::vector<std::uint32_t> removed;
         std::vector<PendingBinding> bindings;
         const auto variable = variables_[slot.value];
         if (variable) {
-            for (const auto block : phi_blocks)
-                bindings.push_back({*variable, *phis[block.value], block, {}});
+            for (const auto& [block, id] : phi_blocks)
+                bindings.push_back({*variable, id, block, {}});
         }
         for (const auto& [block, values] : groups) {
-            auto current = entry[block].value;
+            auto current = entry[region_index_[block]].value;
             for (const auto id : values) {
                 const auto& value = function_.values[id.value];
                 if (value.kind == ValueKind::Load) {
@@ -12001,6 +12038,8 @@ private:
 
     ManagedFunction& function_;
     std::vector<bool> reachable_;
+    std::vector<std::size_t> region_index_;
+    std::optional<DominatorTree> dominance_;
     std::vector<std::vector<Group>> occurrences_;
     std::vector<bool> candidates_;
     std::vector<std::vector<ValueId>> inserted_phis_;
@@ -12456,13 +12495,15 @@ void propagate_phi_scc_copies(ManagedFunction& function) {
     }
 
     std::unordered_set<std::uint32_t> removed;
+    ValueReplacements replacements;
     for (const auto& component : components) {
         std::unordered_set<std::uint32_t> members;
         for (const auto id : component) members.insert(id.value);
         std::optional<ValueId> replacement;
         bool compatible = true;
         for (const auto id : component) {
-            const auto& phi = function.values[id.value];
+            auto& phi = function.values[id.value];
+            replacements.rewrite(phi);
             for (const auto& incoming : phi.incoming) {
                 if (members.contains(incoming.value.value)) continue;
                 if (!replacement) replacement = incoming.value;
@@ -12479,10 +12520,11 @@ void propagate_phi_scc_copies(ManagedFunction& function) {
             continue;
         }
         for (const auto id : component) {
-            replace_value_uses(function, id, *replacement);
+            replacements.add(id, *replacement);
             removed.insert(id.value);
         }
     }
+    replacements.apply(function);
     remove_replaced_values(function, removed);
 }
 
@@ -12492,8 +12534,10 @@ void propagate_trivial_copies(ManagedFunction& function) {
     // whole is when it has exactly one incoming value from outside. Collapse
     // those cycles before the ordinary one-phi copy rules.
     propagate_phi_scc_copies(function);
+    ValueReplacements replacements;
     std::unordered_set<std::uint32_t> removed;
     for (auto& value : function.values) {
+        replacements.rewrite(value);
         std::optional<ValueId> replacement;
         if (value.kind == ValueKind::Phi && !value.incoming.empty()) {
             std::optional<ValueId> candidate;
@@ -12524,9 +12568,10 @@ void propagate_trivial_copies(ManagedFunction& function) {
             replacement = value.operands[1];
         }
         if (!replacement) continue;
-        replace_value_uses(function, value.id, *replacement);
+        replacements.add(value.id, *replacement);
         removed.insert(value.id.value);
     }
+    replacements.apply(function);
     remove_replaced_values(function, removed);
 }
 
@@ -16821,6 +16866,7 @@ bool if_convert_one_diamond(ManagedFunction& function,
                             const hir::Module& hir_module,
                             const Subtarget& subtarget,
                             std::size_t owner_index,
+                            std::optional<DominatorTree>& dominance,
                             const CompilerOptions& options,
                             std::unordered_map<std::uint32_t, EffectId>& forwarded) {
     auto& owner = function.blocks[owner_index];
@@ -16898,16 +16944,12 @@ bool if_convert_one_diamond(ManagedFunction& function,
         }
         return expected == 0 && length >= 4;
     };
-    if (options.jump_tables && dense_equality_tail()) {
-        return false;
-    }
 
     const auto truth_id = owner.terminator.successors[0];
     const auto falsity_id = owner.terminator.successors[1];
     auto& truth = function.blocks[truth_id.value];
     auto& falsity = function.blocks[falsity_id.value];
     // An arm runs in OWNER: pure operations, and loads OWNER may run.
-    std::optional<DominatorTree> dominance;
     const auto pure_arm = [&](const ManagedBlock& arm) {
         return arm.predecessors.size() == 1 &&
                arm.predecessors.front() == owner.id &&
@@ -16916,23 +16958,18 @@ bool if_convert_one_diamond(ManagedFunction& function,
                    [&](const ManagedLabel& label) {
                        return label.block == arm.id;
                    }) &&
-               std::all_of(
-                   arm.values.begin(), arm.values.end(),
-                   [&](ValueId id) {
-                       const auto& value = function.values[id.value];
-                       if (value.kind == ValueKind::PointerLoad ||
-                           value.kind == ValueKind::GlobalLoad) {
-                           if (!dominance) dominance.emplace(function);
-                           return dereferenceable_load(
-                               value, function, hir_module,
-                               subtarget.target(), *dominance, owner.id);
-                       }
-                       return safely_speculatable_for_if_conversion(
-                                  value, function, hir_module) ||
-                              speculatable_floating_value(
-                                  value, function, hir_module,
-                                  options.floating_environment);
-                   });
+               std::all_of(arm.values.begin(), arm.values.end(), [&](ValueId id) {
+                   const auto& value = function.values[id.value];
+                   return value.kind == ValueKind::PointerLoad || value.kind == ValueKind::GlobalLoad ||
+                          safely_speculatable_for_if_conversion(value, function, hir_module) ||
+                          speculatable_floating_value(value, function, hir_module, options.floating_environment);
+               }) &&
+               std::all_of(arm.values.begin(), arm.values.end(), [&](ValueId id) {
+                   const auto& value = function.values[id.value];
+                   if (value.kind != ValueKind::PointerLoad && value.kind != ValueKind::GlobalLoad) return true;
+                   if (!dominance) dominance.emplace(function);
+                   return dereferenceable_load(value, function, hir_module, subtarget.target(), *dominance, owner.id);
+               });
     };
     // A diamond has two arms. A triangle has one, which branches to the
     // other successor; that block then joins the arm and OWNER itself. Each
@@ -16940,15 +16977,21 @@ bool if_convert_one_diamond(ManagedFunction& function,
     std::vector<ManagedBlock*> arms;
     auto truth_source = truth_id;
     auto falsity_source = falsity_id;
-    if (pure_arm(truth) && pure_arm(falsity)) {
+    const bool returns = truth.terminator.kind == TerminatorKind::Return &&
+                         falsity.terminator.kind == TerminatorKind::Return;
+    const bool joins = truth.terminator.kind == TerminatorKind::Branch &&
+                       falsity.terminator.kind == TerminatorKind::Branch &&
+                       truth.terminator.successors.size() == 1 &&
+                       truth.terminator.successors == falsity.terminator.successors &&
+                       function.blocks[truth.terminator.successors.front().value].predecessors.size() == 2;
+    if (returns || joins) {
         arms = {&truth, &falsity};
     } else {
         for (const unsigned side : {0U, 1U}) {
             auto& arm = side == 0 ? truth : falsity;
             const auto join_id = side == 0 ? falsity_id : truth_id;
             const auto& join = function.blocks[join_id.value];
-            if (pure_arm(arm) &&
-                arm.terminator.kind == TerminatorKind::Branch &&
+            if (arm.terminator.kind == TerminatorKind::Branch &&
                 arm.terminator.successors == std::vector<BlockId>{join_id} &&
                 join.predecessors.size() == 2 &&
                 std::find(join.predecessors.begin(), join.predecessors.end(),
@@ -16960,6 +17003,8 @@ bool if_convert_one_diamond(ManagedFunction& function,
         }
         if (arms.empty()) return false;
     }
+    if (std::any_of(arms.begin(), arms.end(), [&](const auto* arm) { return !pure_arm(*arm); }) ||
+        (options.jump_tables && dense_equality_tail())) return false;
     // The loads of the arms join OWNER's effect chain, truth arm first; the
     // result is the effect at the end of the joined chain.
     const auto join_arm_effects = [&] {
@@ -17567,6 +17612,7 @@ bool if_convert_diamonds(
     // diamond whose arm was this one), so sweep until nothing changes.
     std::unordered_map<std::uint32_t, EffectId> forwarded;
     bool changed = false;
+    std::optional<DominatorTree> dominance;
     for (bool converted = true; converted;) {
         converted = false;
         for (std::size_t index = 0; index < function.blocks.size(); ++index) {
@@ -17574,10 +17620,12 @@ bool if_convert_diamonds(
                 continue;
             }
             while (if_convert_one_diamond(function, hir_module, subtarget,
-                                          index, options, forwarded) ||
+                                          index, dominance, options, forwarded) ||
                    combine_branch_conditions(function, hir_module, subtarget,
-                                             index, options, forwarded, true))
+                                             index, options, forwarded, true)) {
+                dominance.reset();
                 converted = changed = true;
+            }
         }
     }
     if (changed) {

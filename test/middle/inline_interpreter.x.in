@@ -1,0 +1,25 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+global volatile u32 operand_bias;
+
+@helpers@
+global u32 interpret(in u32 opcode, in u32 input) {
+    switch (opcode) {
+@cases@
+    default: return 0u32;
+    }
+}
+
+global u32 test_entry() {
+    for (u32 opcode = 0u32; opcode < @count@u32; opcode += 1u32) {
+        u32 input = opcode + 3u32;
+        u32 expected = input;
+        for (u32 i = 0u32; i < 8u32; i += 1u32)
+            expected = (expected * 33u32) ^ (opcode + i);
+        if (interpret(opcode, input) != expected + input) return 1u32;
+    }
+    return 0u32;
+}
+
+global u32 test_main() { return test_entry(); }
