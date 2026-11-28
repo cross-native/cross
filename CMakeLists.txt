@@ -13347,6 +13347,7 @@ if(BUILD_TESTING)
     endfunction()
     add_loop_edge_runtime(loop_test_reload loop-test-reload)
     add_loop_edge_runtime(loop_edge_facts loop-edge-facts)
+    add_loop_edge_runtime(partial_load_joins partial-load-joins)
     add_test(NAME cross_loop_edge_codegen
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/middle/loop_edge_codegen.py"
                 $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/loop_edge_probes.x")

@@ -1537,7 +1537,6 @@ bool forward_memory_values(ManagedFunction& function,
     }
     bool inserted = false;
     std::optional<DominatorTree> dominators;
-    std::optional<std::vector<std::optional<BlockId>>> defined;
     for (unsigned round = 0; round < 4; ++round) {
         bool added = false;
         for (const auto id : order) {
@@ -1656,11 +1655,6 @@ bool forward_memory_values(ManagedFunction& function,
                 if (dominators->dominates(id, *missing)) continue;
                 // The load's address, unless it has none, must reach the end
                 // of that predecessor.
-                if (!defined) {
-                    defined.emplace(function.values.size());
-                    for (const auto& owner : function.blocks)
-                        for (const auto value_id : owner.values) (*defined)[value_id.value] = owner.id;
-                }
                 // An address that this block forms is formed again before
                 // the load.
                 std::optional<ValueId> address;
@@ -1668,7 +1662,10 @@ bool forward_memory_values(ManagedFunction& function,
                     address = form_address_again(
                         function, function.values[load.value].operands.front(), *missing,
                         function.blocks[missing->value].values.size(),
-                        [&](ValueId value) { return (*defined)[value.value] != id; });
+                        [&](ValueId value) {
+                            return std::find(block.values.begin(), block.values.end(), value) ==
+                                   block.values.end();
+                        });
                     if (!address) continue;
                 }
                 auto copy = function.values[load.value];
