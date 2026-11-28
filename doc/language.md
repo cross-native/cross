@@ -982,7 +982,8 @@ other operand of such a conditional.
 
 An explicit cast reinterprets a function pointer as any other function-pointer
 type, with no wrapper; calling through it with an interface that differs from
-the function's own is undefined. A cast to `uptr` gives the code address, also
+the function's own is undefined. The cast preserves the selected entry address
+in translation-time and runtime comparisons. A cast to `uptr` gives the code address, also
 in a static initializer, and a cast back from `uptr` restores the pointer:
 
 ```x

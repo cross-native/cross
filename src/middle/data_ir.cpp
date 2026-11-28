@@ -918,8 +918,12 @@ bool lower_scalar_initializer(Object& result, const hir::Module& module,
         // An explicit cast reinterprets the function's own address.
         const Expr* written = &expression;
         while (written->kind == Expr::Kind::Parenthesized && written->left) written = written->left.get();
-        const bool reinterpreted = expected_function && written->kind == Expr::Kind::Cast &&
-            result.address->kind == AddressKind::Function;
+        // An evaluated address already has the interface checked at its
+        // conversion, including a reinterpretation copied from a constant.
+        const bool typed_pointer = written->kind == Expr::Kind::Cast ||
+            (written->kind == Expr::Kind::Address && written->evaluated_address && written->type &&
+             written->type->kind == Type::Kind::Pointer);
+        const bool reinterpreted = expected_function && typed_pointer && result.address->kind == AddressKind::Function;
         if (!reinterpreted && expected_function) {
             const auto actual =
                 hir::call_signature(module, result.address->function, {});

@@ -3647,6 +3647,29 @@ std::optional<std::size_t> designated_position(const Program& program, const Rec
         [](const RecordMemberDecl& candidate) { return candidate.initialized(); }));
 }
 
+// The adapter supplies the rest of the destination interface: ABI,
+// endpoints, result location, clobbers, and stack cleanup.
+bool matches_adapter_signature(const FunctionDecl& source,
+                           const FunctionType& destination) {
+    if (source.variadic != destination.variadic ||
+        source.parameters.size() != destination.parameters.size() ||
+        !same_type(callable_result_type(source.return_type),
+                   callable_result_type(destination.result))) {
+        return false;
+    }
+    for (std::size_t index = 0; index < source.parameters.size(); ++index) {
+        if (source.parameters[index].mode !=
+                destination.parameters[index].mode ||
+            !same_type(callable_parameter_type(source.parameters[index].type,
+                                               source.parameters[index].mode),
+                       callable_parameter_type(destination.parameters[index].type,
+                                               destination.parameters[index].mode))) {
+            return false;
+        }
+    }
+    return true;
+}
+
 class FunctionPointerAdapterLifter {
 public:
     FunctionPointerAdapterLifter(Program& program,
@@ -3685,29 +3708,6 @@ private:
                        type->pointee->kind == Type::Kind::Function
                    ? type->pointee->function.get()
                    : nullptr;
-    }
-
-    // The adapter supplies the rest of the destination interface: ABI,
-    // endpoints, result location, clobbers, and stack cleanup.
-    static bool same_signature(const FunctionDecl& source,
-                               const FunctionType& destination) {
-        if (source.variadic != destination.variadic ||
-            source.parameters.size() != destination.parameters.size() ||
-            !same_type(callable_result_type(source.return_type),
-                       callable_result_type(destination.result))) {
-            return false;
-        }
-        for (std::size_t index = 0; index < source.parameters.size(); ++index) {
-            if (source.parameters[index].mode !=
-                    destination.parameters[index].mode ||
-                !same_type(callable_parameter_type(source.parameters[index].type,
-                                                   source.parameters[index].mode),
-                           callable_parameter_type(destination.parameters[index].type,
-                                                   destination.parameters[index].mode))) {
-                return false;
-            }
-        }
-        return true;
     }
 
     static std::string explicit_abi(const FunctionDecl& function) {
@@ -4027,7 +4027,7 @@ private:
                              expression->evaluated_address;
         const auto* source = named_function(*expression);
         if (!source || evaluation_only(*source) || source->variadic ||
-            !same_signature(*source, *signature)) {
+            !matches_adapter_signature(*source, *signature)) {
             return false;
         }
         adopt_registered_abi(*source, destination->pointee);
@@ -4677,6 +4677,8 @@ struct EvalValue {
     // A named function has not yet acquired its contextual pointer ABI.
     // Binding it to a typed cell/parameter/result consumes this distinction.
     bool function_designator{};
+    // The entry selected by a designator conversion, independent of later casts.
+    TypePtr entry_interface;
     // Immutable token storage is distinct from both strings and integers.
     std::shared_ptr<const TokenSequence> tokens;
     std::shared_ptr<const SyntaxMatchValue> syntax_match;
@@ -12996,7 +12998,15 @@ private:
                 cast->left = std::move(source);
                 source = std::move(cast);
             }
-            co_return co_await resolve_pointer_async(std::move(source), type);
+            auto result = co_await resolve_pointer_async(std::move(source), type);
+            if (result && result->address && result->address->function) {
+                result->entry_interface = value.entry_interface;
+                if (value.function_designator && type->pointee && type->pointee->function &&
+                    !result->address->function->variadic &&
+                    matches_adapter_signature(*result->address->function, *type->pointee->function))
+                    result->entry_interface = type->pointee;
+            }
+            co_return result;
         }
         if (value.address) {
             // Normalization has already established these target address bits.
@@ -14728,6 +14738,7 @@ private:
         bool null{};
         const ObjectDecl* object{};
         const FunctionDecl* function{};
+        TypePtr entry_interface;
         const void* backing{};
         std::uint64_t offset{};
         // The extent of a string literal or translation-time storage.
@@ -14763,6 +14774,7 @@ private:
                 ? AddressPlace::Kind::Object : AddressPlace::Kind::Function;
             place.object = value.address->object;
             place.function = value.address->function;
+            place.entry_interface = value.entry_interface;
             place.offset = static_cast<std::uint64_t>(value.address->addend);
         } else if (value.address) {
             place.absolute = value.address->absolute;
@@ -14815,10 +14827,17 @@ private:
 
     // An adapter's address is the function it adapts at the adapter's
     // interface; two adapters are distinct functions.
-    static bool same_function_place(const FunctionDecl& left, const FunctionDecl& right) {
-        if (left.adapted_function && right.adapted_function) return same_function_entity(left, right);
-        return same_function_entity(left.adapted_function ? *left.adapted_function : left,
-                                    right.adapted_function ? *right.adapted_function : right);
+    bool same_function_place(const AddressPlace& left, const AddressPlace& right) const {
+        const auto& a = *left.function;
+        const auto& b = *right.function;
+        if (!same_function_entity(a.adapted_function ? *a.adapted_function : a,
+                                  b.adapted_function ? *b.adapted_function : b)) return false;
+        const auto interface = [&](const AddressPlace& place) {
+            auto type = place.entry_interface ? clone_type(place.entry_interface) : source_function_type(*place.function);
+            canonicalize_callable_abis(type, program_.canonical_callable_abi);
+            return type;
+        };
+        return compare_source_types(interface(left), interface(right)) != TypeComparison::Different;
     }
 
     bool same_place(const AddressPlace& left, const AddressPlace& right) const {
@@ -14826,7 +14845,7 @@ private:
         switch (left.kind) {
         case AddressPlace::Kind::Absolute: return true;
         case AddressPlace::Kind::Object: return same_object_entity(*left.object, *right.object);
-        case AddressPlace::Kind::Function: return same_function_place(*left.function, *right.function);
+        case AddressPlace::Kind::Function: return same_function_place(left, right);
         case AddressPlace::Kind::String:
         case AddressPlace::Kind::Storage: return left.backing == right.backing;
         }
@@ -14906,6 +14925,16 @@ private:
         if (!left.pointer() && a->null) a->absolute = right.null_address;
         if (!right.pointer() && b->null) b->absolute = left.null_address;
         using Kind = AddressPlace::Kind;
+        if (a->kind == Kind::Function && b->kind == Kind::Function) {
+            // Comparison gives a named function the other operand's interface.
+            const auto contextualize = [&](AddressPlace& place, const EvalValue& designator, const TypePtr& other) {
+                if (designator.function_designator && other->pointee && other->pointee->function &&
+                    !place.function->variadic && matches_adapter_signature(*place.function, *other->pointee->function))
+                    place.entry_interface = other->pointee;
+            };
+            contextualize(*a, left, right.type);
+            contextualize(*b, right, left.type);
+        }
         if (same_place(*a, *b)) {
             auto from = a->kind == Kind::Absolute ? mask_to(a->absolute, program_.address_bits) : UInt128{a->offset};
             auto to = b->kind == Kind::Absolute ? mask_to(b->absolute, program_.address_bits) : UInt128{b->offset};
