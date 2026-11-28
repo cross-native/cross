@@ -14151,6 +14151,7 @@ private:
         std::vector<bool> boundary_only(count, true);
         // Readers that convert an extended word can take its bits in an FPR.
         std::vector<bool> converts_to_float(count), other_reads(count);
+        std::vector<unsigned> reads(count);
         const auto boundary_reader = [](const machine::Instruction& value) {
             return value.kind == machine::InstructionKind::Call ||
                 (value.kind == machine::InstructionKind::Return &&
@@ -14182,6 +14183,7 @@ private:
                         use.id >= count) {
                         continue;
                     }
+                    ++reads[use.id];
                     if (!boundary) boundary_only[use.id] = false;
                     if (conversion) converts_to_float[use.id] = true;
                     else other_reads[use.id] = true;
@@ -14211,6 +14213,7 @@ private:
                 for (const auto use : instruction.live_across_call) {
                     if (use.kind == machine::RegisterKind::Virtual && use.id < count) {
                         other_reads[use.id] = true;
+                        ++reads[use.id];
                     }
                 }
             }
@@ -14224,7 +14227,32 @@ private:
                  (value.mode.bits <= 64 &&
                   subtarget_.has_feature(Feature::Mips3)));
         };
+        // The entire single-use truth tree can produce words. Widen the
+        // inputs too so a PHI edge never needs a copy between modes.
+        const auto merged_truth = [&](auto&& proves_truth, machine::Register value,
+                                      std::vector<machine::Register>& tree) -> bool {
+            if (tree.size() == 32 || !integer(value) || value.mode != machine::i8 ||
+                !definitions[value.id] || reads[value.id] != 1) {
+                return false;
+            }
+            tree.push_back(value);
+            const auto& definition = *definitions[value.id];
+            const auto opcode = decode_opcode(definition.opcode);
+            if (opcode == Opcode::Phi) {
+                return !definition.uses.empty() &&
+                    std::ranges::all_of(definition.uses, [&](machine::Register incoming) {
+                        return proves_truth(proves_truth, incoming, tree);
+                    });
+            }
+            return (opcode == Opcode::Constant || opcode == Opcode::Iszero ||
+                    opcode == Opcode::Fiszero ||
+                    (opcode >= Opcode::CmpEq && opcode <= Opcode::CmpUge) ||
+                    (opcode >= Opcode::FcmpEq && opcode <= Opcode::FcmpGe)) &&
+                known_extension(definition, definitions).zero <= 1;
+        };
         std::vector<machine::Instruction*> folded;
+        std::unordered_map<std::uint32_t, machine::Register> widened_truths;
+        std::vector<bool> absorbed(count);
         bool changed = false;
         for (auto& block : function.blocks) {
             for (auto& instruction : block.instructions) {
@@ -14294,6 +14322,20 @@ private:
                     redundant = normal != 0 &&
                         (opcode == Opcode::Zext ? known.zero <= normal
                                                 : known.sign <= normal);
+                    if (opcode == Opcode::Zext && width == 8 &&
+                        target.mode == machine::i32 && reads[source.id] == 1 &&
+                        definitions[source.id]->opcode == Opcode::Phi) {
+                        std::vector<machine::Register> tree;
+                        if (merged_truth(merged_truth, source, tree)) {
+                            widened_truths.emplace(source.id, target);
+                            for (auto value : std::span(tree).subspan(1)) {
+                                value.mode = machine::i32;
+                                widened_truths.emplace(value.id, value);
+                                function.virtual_registers[value.id] = machine::i32;
+                            }
+                            absorbed[target.id] = true;
+                        }
+                    }
                 } else if (opcode == Opcode::And) {
                     const auto* mask = instruction.operands.size() == 2
                         ? std::get_if<machine::ImmediateOperand>(
@@ -14336,14 +14378,29 @@ private:
             }
             instruction->operands = {machine::RegisterOperand{source}};
         }
-        if (!promoted.empty()) {
+        if (!promoted.empty() || !widened_truths.empty()) {
             const auto source = [&](machine::Register value) {
                 const auto found = value.kind == machine::RegisterKind::Virtual
                     ? promoted.find(value.id) : promoted.end();
                 return found == promoted.end() ? value : found->second;
             };
+            const auto widened = [&](machine::Register& value) {
+                if (value.kind != machine::RegisterKind::Virtual) return;
+                if (const auto found = widened_truths.find(value.id);
+                    found != widened_truths.end()) {
+                    value = found->second;
+                }
+            };
             for (auto& block : function.blocks) {
                 for (auto& instruction : block.instructions) {
+                    if (!widened_truths.empty()) {
+                        for (auto& definition : instruction.defs) widened(definition);
+                        for (auto& use : instruction.uses) widened(use);
+                        for (auto& operand : instruction.operands) {
+                            if (auto* reg = std::get_if<machine::RegisterOperand>(&operand))
+                                widened(reg->value);
+                        }
+                    }
                     if (!boundary_reader(instruction)) continue;
                     for (auto& use : instruction.uses) use = source(use);
                     for (auto& operand : instruction.operands) {
@@ -14354,11 +14411,12 @@ private:
                 std::erase_if(block.instructions, [&](const machine::Instruction& value) {
                     return value.defs.size() == 1 &&
                         value.defs.front().kind == machine::RegisterKind::Virtual &&
-                        promoted.contains(value.defs.front().id);
+                        (promoted.contains(value.defs.front().id) ||
+                         (value.opcode == Opcode::Zext && absorbed[value.defs.front().id]));
                 });
             }
         }
-        return changed || !folded.empty();
+        return changed || !folded.empty() || !widened_truths.empty();
     }
 
     bool select_integer_immediates(machine::Function& function) {

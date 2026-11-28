@@ -92,6 +92,14 @@ static i32 before_returns(in struct Node *n, in i32 key, in f32 limit) {
     return node * 16 + steps;
 }
 
+[[noinline]] global u32 recorded_byte(in bool predicate, in u8 byte,
+                                     in u32 *out_) {
+    u8 result = 1u8;
+    if (!predicate) result = (u8)(byte + 1u8);
+    *out_ = (u32)result;
+    return result == 0u8 ? 9u32 : 7u32;
+}
+
 // Selects on the results and their comparisons with constants.
 [[noinline]] global i32 tally(in i32 key, in f32 limit) {
     i32 total = 0;
@@ -260,6 +268,12 @@ global u32 test_entry() {
         }
     }
     if (sum != 1213532062u32) return 11u32;
+    u32 stored;
+    if (recorded_byte((bool)0, 255u8, &stored) != 9u32 || stored != 0u32 ||
+        recorded_byte((bool)1, 255u8, &stored) != 7u32 || stored != 1u32 ||
+        recorded_byte((bool)0, 250u8, &stored) != 7u32 || stored != 251u32) {
+        return 12u32;
+    }
     return 0u32;
 }
 
