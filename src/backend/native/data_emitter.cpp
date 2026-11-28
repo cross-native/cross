@@ -597,7 +597,6 @@ private:
         const auto name = assembly_symbol(format_, entity.link_symbol);
         if (object.initializer == data::InitializerKind::Declaration) {
             if (entity.alias_target || entity.fixed_address) return;
-            out_ << ".extern " << name << '\n';
             std::string symbol_error;
             const auto directives = assembly_symbol_directives(
                 format_, {name, true, false,

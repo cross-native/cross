@@ -12106,7 +12106,7 @@ if(BUILD_TESTING)
                 -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/symbol-metadata
                 -P "${CMAKE_SOURCE_DIR}/test/backend/native/symbol_metadata.cmake")
     set_tests_properties(cross_symbol_metadata PROPERTIES
-        LABELS "check.compile;arch.x86_64;arch.mips;backend.native;feature.object")
+        LABELS "check.compile;arch.x86_64;arch.mips;arch.aarch64;backend.native;feature.object")
     # Static functions whose addresses are taken: tables, a conditional
     # choice, and a pointer of another ABI through an adapter.
     foreach(level O0 O2)

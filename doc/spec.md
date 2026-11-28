@@ -3078,6 +3078,7 @@ namespace scope, an undecorated declaration without an initializer or function
 body is a forward declaration, not a C tentative definition. An object forward
 declaration allocates no storage and may name an incomplete record type; taking
 its address does not require completeness, but reading or copying it does.
+An unreferenced object forward declaration introduces no undefined symbol.
 Object forwards are linkage-neutral: a definition supplies the linkage, and a
 `static` definition can satisfy forwards in its own source unit. Writing
 `T object;` before `static T object = value;` is therefore valid; writing two

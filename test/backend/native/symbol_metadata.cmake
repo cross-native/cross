@@ -218,3 +218,26 @@ foreach(pattern
     endif()
     math(EXPR error_case "${error_case} + 1")
 endforeach()
+
+# A relocation in code or data imports the symbol on each native format.
+find_program(LLVM_NM NAMES llvm-nm REQUIRED)
+foreach(target x86_64-unknown-linux-gnu x86_64-w64-windows-gnu x86_64-apple-darwin
+               mips-unknown-elf mips64el-unknown-elf aarch64-none-elf)
+    set(source "${CMAKE_CURRENT_LIST_DIR}/object_imports.x")
+    compile_assembly(assembly "${source}" "${target}" "imports-${target}")
+    if(assembly MATCHES "[.]extern " OR assembly MATCHES "spare_(count|palette)")
+        message(FATAL_ERROR "${target} emitted an external declaration")
+    endif()
+    execute_process(COMMAND "${CC}" -c -O2 -target ${target} "${source}"
+                            -o "${OUTPUT}-imports-${target}.o" COMMAND_ERROR_IS_FATAL ANY)
+    execute_process(COMMAND "${LLVM_NM}" -u "${OUTPUT}-imports-${target}.o"
+                    OUTPUT_VARIABLE imports COMMAND_ERROR_IS_FATAL ANY)
+    foreach(name sample_count palette)
+        if(NOT imports MATCHES "(^|[ \n])_?${name}(\n|$)")
+            message(FATAL_ERROR "${target} is missing import ${name}: ${imports}")
+        endif()
+    endforeach()
+    if(imports MATCHES "spare_")
+        message(FATAL_ERROR "${target} imported an unreferenced declaration")
+    endif()
+endforeach()
