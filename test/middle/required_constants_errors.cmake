@@ -32,7 +32,13 @@ reject(argument "static i32 helper(in i32 x) { return x; } global i32 value = 1 
 reject(pointer_argument "static i32 helper(in const u32 *x) { return 7; } global i32 value = 1 || helper(\"bad\");"
     "incompatible argument type")
 reject(dereference "global i32 value = 0 && *1;" "dereference requires a pointer operand")
-reject(operand "global i32 value = 0 && (\"bad\" + 1);" "unsupported type|non-integer operation|unsupported operation")
+reject(operand "global i32 value = 0 && (\"bad\" * 1);" "scalar operator requires numeric operands")
+file(WRITE "${OUTPUT}/pointer_operand.x" "global i32 value = 0 && (\"bad\" + 1);\n")
+execute_process(COMMAND "${CC}" -S -O0 -fno-eval-calls "${OUTPUT}/pointer_operand.x"
+    -o "${OUTPUT}/pointer_operand.s" RESULT_VARIABLE s ERROR_VARIABLE err)
+if(NOT s EQUAL 0)
+    message(FATAL_ERROR "valid pointer operand rejected\n${err}")
+endif()
 reject(conditional "global i32 value = 1 ? 7 : \"bad\";"
     "conditional pointer/integer operands require an integer constant zero")
 reject(runtime "global i32 value = $::runtime(7);" "runtime is invalid")

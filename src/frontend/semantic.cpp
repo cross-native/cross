@@ -8308,7 +8308,7 @@ public:
     }
     // The truth value of a required condition, absent when taking it traps.
     std::optional<bool> required_truth(const EvalValue& value, SourceLocation location) {
-        if (!floating_truth_permitted(value, location)) return std::nullopt;
+        if (!known_truth(value, location)) return std::nullopt;
         return value.truthy();
     }
     bool validate_required_tree(const Expr& source) {
@@ -9100,10 +9100,8 @@ public:
             fail(source.location, "meta byte values cannot be used as a runtime scalar");
             co_return std::nullopt;
         }
-        if (!value || value->pointer() ||
-            (!is_integer(value->type) && !is_floating(value->type))) {
-            fail(source.location,
-                 "required expression is not a scalar translation-time value");
+        if (!value || !is_scalar(value->type)) {
+            fail(source.location, "required expression is not a scalar translation-time value");
             co_return std::nullopt;
         }
         co_return value;
@@ -11879,6 +11877,8 @@ private:
             const bool scalar = left && right &&
                 (is_integer(left) || is_floating(left)) &&
                 (is_integer(right) || is_floating(right));
+            const bool logical = node.kind == Expr::Kind::Binary && (node.text == "&&" || node.text == "||") &&
+                is_scalar(left) && is_scalar(right);
             const bool floating_operands = scalar &&
                 (is_floating(left) || is_floating(right));
             const bool floating_operator = node.kind == Expr::Kind::Conditional ||
@@ -11917,7 +11917,7 @@ private:
                                      left->kind != Type::Kind::Vector) ||
                             !right || !is_integer(right))
                          : (!pointer_operation && !meta_pointer_operation &&
-                            !pointer_pair && !vector_operation && !value_conditional && !label_comparison && !null_comparison &&
+                            !logical && !pointer_pair && !vector_operation && !value_conditional && !label_comparison && !null_comparison &&
                             (!scalar || (floating_operands && !floating_operator)))) {
                 fail(node.location, "unsupported operation in required scalar expression");
                 co_return false;
@@ -17670,7 +17670,7 @@ private:
             // value. Every reached assertion observes the current call/iteration,
             // sharing its ordinary evaluation budgets and retained name bindings.
             const auto value = (co_await required_scalar_async(*statement.expression));
-            if (!value || !floating_truth_permitted(*value, statement.location)) co_return {Flow::Failed};
+            if (!value || !known_truth(*value, statement.location)) co_return {Flow::Failed};
             if (!value->truthy()) {
                 fail(statement.location, "$::static_assert failed: " + statement.assertion_message);
                 co_return {Flow::Failed};
@@ -19071,6 +19071,7 @@ EvaluationTask<void> rewrite_eval_expr_async(std::unique_ptr<Expr>& expression,
         Evaluator evaluator(program, diagnostics, caller);
         const auto value = co_await evaluator.required_scalar_async(*expression);
         if (!value) evaluator.diagnose(expression->location);
+        else if (value->pointer()) diagnostics.error(expression->location, "a translation-time pointer cannot escape");
         else replace_eval_value(expression, *value);
         co_return;
     }
@@ -21006,7 +21007,8 @@ EvaluationTask<bool> expand_evaluation_impl_async(Program& program, Diagnostics&
                             assertion.source_namespace);
         const auto value = co_await evaluator.required_scalar_with_types_async(*assertion.condition,
                             assertion.local_types);
-        if (value) replace_eval_value(assertion.condition, *value);
+        const auto truth = value ? evaluator.required_truth(*value, assertion.location) : std::nullopt;
+        if (truth) replace_eval_value(assertion.condition, EvalValue{UInt128{*truth}, builtin_type(BuiltinType::Bool)});
         else evaluator.diagnose(assertion.location);
         if (stopped()) co_return false;
     }

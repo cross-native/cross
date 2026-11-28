@@ -1,0 +1,24 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+static i32 cell;
+static i32 *const present = &cell;
+static i32 *const absent = 0;
+static i32 read_cell() { return cell; }
+static i32 (*const reader)() = read_cell;
+
+$::static_assert(present, "object address");
+$::static_assert(reader && present, "function and object addresses");
+$::static_assert(absent || reader, "right operand");
+$::static_assert(present || *absent, "short circuit");
+
+static i32 *volatile runtime_present = &cell;
+static i32 *volatile runtime_absent;
+
+global i32 test_entry() {
+    i32 *p = runtime_present;
+    i32 *q = runtime_absent;
+    return !(reader && p) || !(q || reader) || !(p || *q);
+}
+
+global i32 test_main() { return test_entry(); }

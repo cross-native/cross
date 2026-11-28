@@ -655,7 +655,7 @@ global u64 lookup(const u8 *name) {
 | `$::runtime(expr)` | Never compute during compilation; an error if a constant expression evaluates it. |
 | `[[eval_only]]` | The function only runs during compilation and has no symbol. |
 | `[[runtime_only]]` | The function never runs during compilation. |
-| `$::static_assert(condition, "message");` | Compile-time assertion. |
+| `$::static_assert(condition, "message");` | Compile-time assertion of a scalar condition. An object or function pointer may be used directly. |
 | `$::eval(expr);` at file scope | Run `expr` once during compilation, for its effects. |
 
 Compile-time code uses the target's type sizes and arithmetic. It cannot

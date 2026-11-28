@@ -112,3 +112,5 @@ reject(function_order 1:21 "function addresses have no translation-time order"
     [=[$::static_assert(fp < g, "");]=])
 reject(labels 1:30 "comparison of distinct code labels depends on emitted addresses"
     [=[$::static_assert(scan::digit != scan::other, "");]=])
+reject(weak_assert 1:1 "whether the address of weak 'w' is null depends on linking"
+    [=[$::static_assert(&w, "");]=])
