@@ -4,9 +4,11 @@
 #include "linker/link.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <fstream>
 #include <map>
 #include <set>
+#include <span>
 
 namespace cross::linker {
 namespace {
@@ -58,6 +60,93 @@ struct Edge {
     std::size_t to{};
     double weight{};
 };
+
+using Affinities = std::vector<std::map<std::size_t, double>>;
+
+double samples_per_line(const Node& node, std::uint64_t line) {
+    return node.density() * static_cast<double>(line);
+}
+
+Affinities interference(const std::vector<Node>& nodes, std::span<const Edge> edges,
+                        std::size_t recorded_count, const std::vector<double>& inflow, std::uint64_t line) {
+    Affinities weights(nodes.size());
+    const auto add = [&](std::size_t a, std::size_t b, double weight) {
+        weights[a][b] += weight;
+        weights[b][a] += weight;
+    };
+    std::vector<std::vector<const Edge*>> callees(nodes.size());
+    for (const auto& edge : edges) {
+        if (edge.weight == 0) continue;
+        add(edge.from, edge.to, edge.weight);
+        callees[edge.from].push_back(&edge);
+    }
+    for (const auto& list : callees) {
+        for (std::size_t a = 0; a < list.size(); ++a) {
+            for (std::size_t b = a + 1; b < list.size(); ++b) {
+                add(list[a]->to, list[b]->to, std::min(list[a]->weight, list[b]->weight));
+            }
+        }
+    }
+
+    // Propagate calls only along observed edges. A path accounts for a
+    // fraction of the intermediate function's entries and can carry at most
+    // as many calls as reached it. Keep shortest paths to avoid feeding a
+    // recursive call back into the estimate.
+    constexpr unsigned max_depth = 4;
+    // Every extra hop adds uncertainty about reuse in the ancestor's body.
+    constexpr double depth_discount = 3;
+    callees.assign(nodes.size(), {});
+    for (const auto& edge : edges.first(recorded_count)) {
+        if (edge.weight > 0) callees[edge.from].push_back(&edge);
+    }
+    Affinities related(nodes.size());
+    for (std::size_t root = 0; root < nodes.size(); ++root) {
+        if (callees[root].empty()) continue;
+        std::vector<bool> seen(nodes.size());
+        seen[root] = true;
+        std::map<std::size_t, double> layer;
+        for (const auto* edge : callees[root]) {
+            seen[edge->to] = true;
+            layer.emplace(edge->to, edge->weight);
+        }
+        for (unsigned depth = 2; depth <= max_depth && !layer.empty(); ++depth) {
+            std::map<std::size_t, double> next;
+            for (const auto& [from, calls] : layer) {
+                const auto entries = std::max(nodes[from].calls, inflow[from]);
+                for (const auto* edge : callees[from]) {
+                    const auto to = edge->to;
+                    if (seen[to]) continue;
+                    next[to] += calls * std::min(edge->weight / entries, 1.0) / depth_discount;
+                }
+            }
+            for (const auto& [to, calls] : next) {
+                seen[to] = true;
+                add(root, to, calls);
+                // A direct callee may run between visits to a different
+                // branch of the same ancestor. Use the strongest such
+                // witness when multiple ancestors see the same pair.
+                for (const auto* edge : callees[root]) {
+                    const auto a = std::min(edge->to, to), b = std::max(edge->to, to);
+                    auto& weight = related[a][b];
+                    weight = std::max(weight, std::min(edge->weight, calls));
+                }
+            }
+            layer = std::move(next);
+        }
+    }
+    for (std::size_t a = 0; a < nodes.size(); ++a) {
+        for (const auto& [b, weight] : related[a]) {
+            if (!weights[a].contains(b)) add(a, b, weight);
+        }
+    }
+    // A line cannot be displaced more often than it is used.
+    for (std::size_t a = 0; a < nodes.size(); ++a) {
+        for (auto& [b, weight] : weights[a]) {
+            weight = std::min({weight, samples_per_line(nodes[a], line), samples_per_line(nodes[b], line)});
+        }
+    }
+    return weights;
+}
 
 // Call-chain clustering (C3, lld's CallGraphSort with sample weights): the
 // hot nodes' clusters, densest first, each a list of nodes.
@@ -131,33 +220,18 @@ std::vector<std::vector<std::size_t>> cluster(const std::vector<Node>& nodes, co
 // often as the lesser of their samples per line.
 class Placer {
 public:
-    Placer(const std::vector<Node>& nodes, const std::vector<Edge>& edges, const InstructionCache& cache,
+    Placer(const std::vector<Node>& nodes, const Affinities& affinity, const InstructionCache& cache,
            std::uint64_t start)
         : nodes_(nodes), line_(cache.line), ways_(cache.ways),
           sets_(std::max<std::uint64_t>(cache.size / (cache.line * cache.ways), 1)), occupants_(sets_),
-          affinity_(nodes.size()), placed_(nodes.size()), position_(start) {
-        // A caller and its callee run interleaved, and so do two callees of
-        // one caller, as often as the lesser of their calls from it.
-        std::vector<std::vector<const Edge*>> callees(nodes.size());
-        for (const auto& edge : edges) {
-            add_affinity(edge.from, edge.to, edge.weight);
-            callees[edge.from].push_back(&edge);
-        }
-        for (const auto& list : callees) {
-            for (std::size_t a = 0; a < list.size(); ++a) {
-                for (std::size_t b = a + 1; b < list.size(); ++b) {
-                    add_affinity(list[a]->to, list[b]->to, std::min(list[a]->weight, list[b]->weight));
-                }
-            }
-        }
-    }
+          affinity_(affinity), placed_(nodes.size()), position_(start) {}
 
     // Code outside the description that runs: `samples` over `size` bytes
     // at `address`.
     void occupy(std::uint64_t address, std::uint64_t size, double samples) {
         const auto heat = samples / static_cast<double>(size) * static_cast<double>(line_);
         for (auto line = address / line_; line <= (address + size - 1) / line_; ++line) {
-            occupants_[line % sets_].push_back({heat, 0});
+            occupants_[line % sets_].push_back({line, used, heat, 0});
         }
     }
 
@@ -170,35 +244,68 @@ public:
         cold_ = std::move(cold);
     }
 
-    void place(const std::vector<std::size_t>& members, std::vector<std::size_t>& order) {
-        const auto shift = best_shift(members);
+    [[nodiscard]] std::uint64_t shifts() const { return std::min(sets_, spare_ / line_ + 1); }
+
+    void place(const std::vector<std::size_t>& members, std::vector<std::size_t>& order,
+               std::optional<std::uint64_t> initial_shift = {}) {
+        const auto shift = initial_shift ? *initial_shift : best_shift(members);
         if (shift != 0) fill(position_ + shift * line_, order);
         for (const auto index : members) {
             const auto& section = *nodes_[index].section;
             position_ = align_up(position_, section.alignment);
             placed_[index] = {position_ / line_, (position_ + section.size - 1) / line_ + 1};
             for (auto line = placed_[index].first; line < placed_[index].second; ++line) {
-                occupants_[line % sets_].push_back({heat(index), nodes_[index].explained});
+                occupants_[line % sets_].push_back({line, index, heat(index), nodes_[index].explained});
             }
             position_ += section.size;
             order.push_back(index);
         }
     }
 
+    [[nodiscard]] double score() const {
+        double result = 0;
+        std::vector<std::uint64_t> lines;
+        for (const auto& occupants : occupants_) {
+            if (occupants.size() <= ways_) continue;
+            lines.clear();
+            for (const auto& occupant : occupants) lines.push_back(occupant.line);
+            std::sort(lines.begin(), lines.end());
+            if (static_cast<std::uint64_t>(std::unique(lines.begin(), lines.end()) - lines.begin()) <= ways_) continue;
+            for (std::size_t a = 0; a < occupants.size(); ++a) {
+                for (std::size_t b = a + 1; b < occupants.size(); ++b) {
+                    const auto& left = occupants[a];
+                    const auto& right = occupants[b];
+                    if (left.line == right.line || (left.node == used && right.node == used)) continue;
+                    result += heat_cost(left.heat, left.explained, right);
+                    if (left.node != used && right.node != used) {
+                        const auto& row = affinity_[left.node];
+                        if (const auto it = row.find(right.node); it != row.end()) result += it->second;
+                    }
+                }
+            }
+        }
+        return result;
+    }
+
 private:
     struct Occupant {
+        std::uint64_t line{};
+        std::size_t node{};
         double heat{};
         double explained{};
     };
 
-    void add_affinity(std::size_t a, std::size_t b, double weight) {
-        affinity_[a][b] += weight;
-        affinity_[b][a] += weight;
+    [[nodiscard]] static double heat_cost(double heat, double known, const Occupant& other) {
+        // Even full entry counts leave the interleaving of separate calls
+        // unknown. Retain a small sample-based contribution for it.
+        constexpr double unexplained_interleaving = 1.0 / 8;
+        return (1 - (1 - unexplained_interleaving) * std::max(known, other.explained)) *
+               std::min(heat, other.heat);
     }
 
     // Samples per cache line.
     [[nodiscard]] double heat(std::size_t index) const {
-        return nodes_[index].samples / static_cast<double>(nodes_[index].section->size) * static_cast<double>(line_);
+        return samples_per_line(nodes_[index], line_);
     }
 
     // The shift whose interference is least, the smallest of equal ones.
@@ -226,7 +333,7 @@ private:
             const auto known = nodes_[index].explained;
             for (std::uint64_t set = 0; set < sets_; ++set) {
                 for (const auto& occupant : occupants_[set]) {
-                    row[set] += (1 - std::max(known, occupant.explained)) * std::min(mine, occupant.heat);
+                    row[set] += heat_cost(mine, known, occupant);
                 }
             }
             for (const auto& [other, weight] : affinity_[index]) {
@@ -237,8 +344,7 @@ private:
         }
         std::uint64_t best = 0;
         double least = 0;
-        const auto shifts = std::min<std::uint64_t>(sets_, spare_ / line_ + 1);
-        for (std::uint64_t shift = 0; shift < shifts; ++shift) {
+        for (std::uint64_t shift = 0; shift < shifts(); ++shift) {
             double cost = 0;
             for (const auto& [member, line] : lines) {
                 const auto set = (line + shift) % sets_;
@@ -275,7 +381,7 @@ private:
     // The samples per line of the code in each set, and how much of its
     // calls the call targets explain.
     std::vector<std::vector<Occupant>> occupants_;
-    std::vector<std::map<std::size_t, double>> affinity_;
+    const Affinities& affinity_;
     // The lines each placed node takes, [first, end).
     std::vector<std::pair<std::uint64_t, std::uint64_t>> placed_;
     std::vector<std::size_t> cold_;
@@ -337,9 +443,33 @@ bool Link::order_sections() {
     std::unordered_map<std::string_view, unsigned> names;
     for (const auto* section : included) ++names[section->name];
     std::string fragment;
+    const auto write_section = [&](const InputSection& section, bool keep) {
+        if (keep) fragment += "KEEP(";
+        const auto& file = *section.file;
+        fragment += names[section.name] > 1
+                        ? script_name(file.member.empty() ? file.path : file.path + ":" + file.member)
+                        : "*";
+        fragment += "(" + script_name(section.name) + ")";
+        fragment += keep ? ")\n" : "\n";
+    };
     for (auto& placement : placements_) {
+        // One INCLUDE can replace adjacent descriptions. Preserve the tail
+        // of an earlier description before naming sections from a later one.
+        std::vector<std::pair<const InputSection*, bool>> pending;
+        bool writing_run = false;
         for (auto& item : placement->items) {
-            if (item.item && !std::holds_alternative<script::InputPattern>(*item.item)) continue;
+            const auto* pattern = std::get_if<script::InputPattern>(item.item);
+            if (item.item && !pattern) {
+                pending.clear();
+                writing_run = false;
+                continue;
+            }
+            const bool keep = pattern && pattern->keep;
+            const auto defer = [&](std::span<InputSection* const> tail) {
+                for (const auto* section : tail) {
+                    if (section->included()) pending.emplace_back(section, keep);
+                }
+            };
             std::vector<Node> nodes;
             std::unordered_map<const InputSection*, std::size_t> index;
             std::vector<std::size_t> hot;
@@ -354,7 +484,10 @@ bool Link::order_sections() {
                 nodes.push_back({section, samples, calls, 0});
             }
             // One section that ran has nothing to be ordered with.
-            if (hot.size() < 2) continue;
+            if (hot.size() < 2) {
+                if (writing_run) defer(item.sections);
+                continue;
+            }
             // The call graph of the hot sections: the calls that the
             // profile's call targets record, and the static call graph of
             // the relocations, whose callers share each callee's other calls
@@ -399,12 +532,14 @@ bool Link::order_sections() {
             }
             const auto clusters = cluster(nodes, hot, edges, cache ? cache->size : unbounded_cluster);
             std::vector<std::size_t> order;
+            std::optional<double> score;
             if (!cache) {
                 for (const auto& members : clusters) order.insert(order.end(), members.begin(), members.end());
             } else {
                 // The code that runs elsewhere in the output section keeps
                 // its sets.
-                Placer placer(nodes, edges, *cache, addresses ? placement->output->address + item.offset : 0);
+                const auto affinity = interference(nodes, edges, recorded.size(), inflow, cache->line);
+                Placer placer(nodes, affinity, *cache, addresses ? placement->output->address + item.offset : 0);
                 for (const auto* section : included) {
                     const auto found = counts.find(section);
                     if (addresses && found != counts.end() && found->second.samples > 0 &&
@@ -413,7 +548,26 @@ bool Link::order_sections() {
                     }
                 }
                 placer.fillers(cold);
-                for (const auto& members : clusters) placer.place(members, order);
+                std::set<std::vector<std::size_t>> starts;
+                const auto trial = [&](std::optional<std::uint64_t> shift) {
+                    auto candidate = placer;
+                    std::vector<std::size_t> ordered;
+                    candidate.place(clusters.front(), ordered, shift);
+                    if (!starts.insert(ordered).second) return;
+                    for (std::size_t i = 1; i < clusters.size(); ++i) candidate.place(clusters[i], ordered);
+                    const auto cost = candidate.score();
+                    if (!score || cost < *score) {
+                        score = cost;
+                        order = std::move(ordered);
+                    }
+                };
+                trial({});
+                // Sample starting shifts across the reachable part of one way.
+                // The first trial retains the ordinary greedy order on ties.
+                const auto attempts = std::min<std::uint64_t>(16, placer.shifts());
+                for (std::uint64_t i = 0; i < attempts && *score > 0; ++i) {
+                    trial(i * placer.shifts() / attempts);
+                }
             }
             // The order first, then the description's other sections.
             std::vector<bool> ordered(nodes.size());
@@ -427,22 +581,26 @@ bool Link::order_sections() {
                 if (found == index.end() || !ordered[found->second]) sections.push_back(section);
             }
             item.sections = std::move(sections);
+            if (!options_.section_order) continue;
+            for (const auto& [section, retain] : pending) write_section(*section, retain);
+            pending.clear();
+            writing_run = true;
             // Each order follows a comment that names its description.
-            const auto* pattern = item.item ? std::get_if<script::InputPattern>(item.item) : nullptr;
             fragment += "/* " + (placement->output ? placement->output->name : std::string("?"));
             if (pattern && pattern->location.file) {
                 fragment += ": " + pattern->location.file->path.filename().string() + ":" +
                             std::to_string(pattern->location.line);
             }
             fragment += " */\n";
-            for (const auto node : order) {
-                const auto& section = *nodes[node].section;
-                const auto& file = *section.file;
-                fragment += names[section.name] > 1
-                                ? script_name(file.member.empty() ? file.path : file.path + ":" + file.member)
-                                : "*";
-                fragment += "(" + script_name(section.name) + ")\n";
+            if (score) {
+                char value[64];
+                const auto formatted = std::to_chars(value, value + sizeof(value), *score);
+                fragment += "/* cache interference score = ";
+                fragment.append(value, formatted.ptr);
+                fragment += " */\n";
             }
+            for (const auto node : order) write_section(*nodes[node].section, keep);
+            defer(std::span(item.sections).subspan(order.size()));
         }
     }
     if (!options_.section_order) return true;

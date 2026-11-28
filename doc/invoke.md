@@ -753,7 +753,7 @@ and runs no other program.
 | `--no-dynamic-linker` | Accepted; images name no dynamic linker. |
 | `--sample-profile=FILE` | Order hot code by the sample profile FILE ([Linking](#linking), code order). |
 | `-march=CPU`, `--model=FILE` | The CPU whose instruction cache the order follows: a `cpu` model entry of the inputs' architecture, spelled as for `cc`, from the shipped models or a model file of your own. |
-| `--print-section-order=FILE` | Write the order to FILE as input section descriptions. |
+| `--print-section-order=FILE` | Write the order to FILE as input section descriptions with a comment giving the cache interference score when cache facts are available. |
 
 **Code order.** `--sample-profile=FILE` reads a sample profile in the
 format of `-fprofile-sample-use` ([Sample profiles](#sample-profiles)) and
@@ -781,27 +781,36 @@ ran.
   level-1 unified cache, with its sets, ways, and line size. Each cluster,
   densest first, goes at the number of lines past the previous one, below one
   way's worth, at which it interferes least with the code already in the
-  sets it takes, the smallest of equal ones; code of the same output section
+  sets it takes, the smallest of equal ones. Code of the same output section
   outside the description that ran counts as already there. Code that never
-  ran from the description, largest first, fills the gap. Two pieces of code
-  interfere at a set where their lines and the others there exceed the ways:
-  by the calls between them, by the lesser of their calls from a caller of
-  both, and, as far as the call targets leave the calls of both unexplained,
-  by the lesser of their samples per line. Without `-march`, or for a CPU
-  without cache facts, the order is the clusters'.
+  ran from the description, largest first, fills the gap. Set conflicts
+  occur when the number of lines exceeds the ways. The model weighs calls
+  between the sections, including observed paths up to four calls deep, and
+  co-activity among callees of a common ancestor. The path weight accounts
+  for the share of intermediate calls made under that ancestor and
+  decreases with each additional hop. Samples per line bound the call
+  weight and account for interference the call graph leaves unexplained.
+  The linker tries several shifts of the first cluster with the available
+  gap fillers and keeps the complete order with the lowest modeled
+  interference score. Without cache facts, the order follows the clusters.
 
 The order depends only on the inputs, the script, the profile, and the
 cache, and is the same on every host. `--print-section-order=FILE` writes it
 as input section descriptions, one per line: `*(NAME)`, or `PATH(NAME)` with
 the path as the command line gives it when several input sections share
-NAME; each description's order follows a comment that names its output
-section and script line. A script of your own takes the order with `INCLUDE
-FILE` inside the output section, in place of its catch-all or ahead of it,
-also for GNU ld; since GNU ld and `ld` place an input section by the first
-description that matches it, the script should not place the ordered
-sections earlier. While `ld` writes FILE, it reads an `INCLUDE` of FILE as
-empty, so a link with the script that includes the order writes the next
-one:
+NAME. Each description's order follows a comment naming its output section
+and script line. With cache facts, a second comment reports the modeled
+score for that description. It is a weighted sum over cache sets. Lower
+scores indicate less estimated interference with the same inputs and cache.
+
+Place `INCLUDE FILE` inside the output section immediately before the
+descriptions to order, for either GNU ld or Cross `ld`. One INCLUDE can
+cover adjacent input section descriptions. Split the generated fragment at
+output section boundaries and intervening script commands such as symbol
+assignments. Both linkers place each input section at the first description
+that matches it. Leave the original descriptions in the script to collect
+sections the file omits. While `ld` writes FILE, it reads an `INCLUDE` of
+FILE as empty, so linking with the same script regenerates the order.
 
 ```text
 .text : {

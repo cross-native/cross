@@ -39,6 +39,7 @@ function(expect_symbols label image)
 endfunction()
 
 set(header "/* .text: cache_order.ld:5 */\n")
+set(zero "/* cache interference score = 0 */\n")
 foreach(endian big little)
     set(out "${OUTPUT}/${endian}")
     file(MAKE_DIRECTORY "${out}")
@@ -61,10 +62,13 @@ foreach(endian big little)
         set(march)
         if(NOT cpu STREQUAL none)
             set(march -march=${cpu} ${model})
+            set(score "${zero}")
+        else()
+            set(score "")
         endif()
         run_checked("${cpu} ${endian}" ${link} ${profile} ${march} --print-section-order=${out}/${cpu}.order
                     -o "${out}/${cpu}.elf")
-        expect_file("${cpu} ${endian}" "${out}/${cpu}.order" "${header}*(.text.main)\n*(.text.hot_a)\n")
+        expect_file("${cpu} ${endian}" "${out}/${cpu}.order" "${header}${score}*(.text.main)\n*(.text.hot_a)\n")
         expect_symbols("${cpu} ${endian}" "${out}/${cpu}.elf" main=80001000 hot_a=80001020)
     endforeach()
     # Direct mapped, hot_a would share sets 0-3 with vec_handler: cold_c
@@ -72,7 +76,7 @@ foreach(endian big little)
     run_checked("direct ${endian}" ${link} ${profile} -march=tiny-direct ${model}
                 --print-section-order=${out}/direct.order -o "${out}/direct.elf")
     expect_file("direct ${endian}" "${out}/direct.order"
-                "${header}*(.text.cold_c)\n*(.text.main)\n*(.text.hot_a)\n")
+                "${header}${zero}*(.text.cold_c)\n*(.text.main)\n*(.text.hot_a)\n")
     expect_symbols("direct ${endian}" "${out}/direct.elf" cold_c=80001000 main=80001080 hot_a=800010a0
                    cold_a=80001100 vec_handler=80001200)
     run_checked("again ${endian}" ${link} ${profile} -march=tiny-direct ${model}
@@ -97,7 +101,7 @@ foreach(endian big little)
                     -march=tiny-direct ${model} --print-section-order=${out}/include.order
                     -o "${out}/include.elf")
         expect_file("include ${pass} ${endian}" "${out}/include.order"
-                    "/* .text: include.ld:5 */\n*(.text.cold_c)\n*(.text.main)\n*(.text.hot_a)\n")
+                    "/* .text: include.ld:5 */\n${zero}*(.text.cold_c)\n*(.text.main)\n*(.text.hot_a)\n")
         expect_symbols("include ${pass} ${endian}" "${out}/include.elf" main=80001080 hot_a=800010a0)
     endforeach()
     # Both linkers lay out the script with the order included alike.
@@ -126,6 +130,72 @@ set(tail "*(.text.a)\n*(.text.b)\n*(.text.c)\n${out}/chain.o(.text.helper)\n*(.t
 set(header "/* .text: <default script>:7 */\n")
 expect_file("chain" "${out}/chain.order" "${header}*(.text.cb)\n*(.text.main)\n*(.text.disp)\n${tail}")
 expect_file("targets" "${out}/targets.order" "${header}*(.text.main)\n*(.text.disp)\n*(.text.cb)\n${tail}")
+
+set(out "${OUTPUT}/placement")
+file(MAKE_DIRECTORY "${out}")
+run_checked("assemble placement" "${AS}" -target mips-unknown-elf "${sources}/cache_order_paths.s"
+            -o "${out}/placement.o")
+set(cached -march=tiny-direct ${model})
+set(discard "*(.reginfo) *(.MIPS.abiflags) *(.pdr) *(.gnu.attributes)")
+
+# The root and middle fill seven sets. The bystander fills the eighth.
+# The leaf would start on the root's sets. A recorded path through middle
+# puts one of its lines on the bystander's set instead. The control keeps
+# the relocation-derived root-to-middle edge for C3.
+file(WRITE "${out}/depth.ld"
+     "ENTRY(root)\nSECTIONS { . = 0x80001000; .text : { *(.text.depth.*) }\n"
+     "/DISCARD/ : { ${discard} *(.text.shift.*) *(.outside) } }\n")
+foreach(case depth control)
+    set(target "")
+    if(case STREQUAL depth)
+        set(target " middle:128")
+    endif()
+    file(WRITE "${out}/${case}.prof"
+         "root:20000:1\n 0: 20000${target}\nmiddle:6000:128\n 0: 6000 leaf:64\n"
+         "bystander:2000:0\n 0: 2000\nleaf:128:64\n 0: 128\n")
+    run_checked("${case}" "${LD}" -T "${out}/depth.ld" "${out}/placement.o"
+                "--sample-profile=${out}/${case}.prof" ${cached} -o "${out}/${case}.elf")
+endforeach()
+expect_symbols("direct edges only" "${out}/control.elf" root=80001000 middle=800010a0 leaf=80001100)
+expect_symbols("depth-two interference" "${out}/depth.elf" root=80001000 middle=800010a0 leaf=800011e0)
+
+# Four one-line fillers can move the large cluster off the fixed obstacle.
+# The greedy start puts the first cluster on the only set that would allow
+# that move. Starting it one line later gives a zero-score placement.
+file(WRITE "${out}/shift.ld"
+     "ENTRY(first)\nSECTIONS { . = 0x80001000;\n"
+     "  .text : { *(.text.shift.*) . = 0x180; *(.outside) }\n"
+     "  /DISCARD/ : { ${discard} *(.text.depth.*) } }\n")
+file(WRITE "${out}/shift.prof" "first:8:0\n 0: 8\nsecond:24:0\n 0: 24\noutside:1:0\n 0: 1\n")
+run_checked("shift selection" "${LD}" -T "${out}/shift.ld" "${out}/placement.o"
+            "--sample-profile=${out}/shift.prof" ${cached} --print-section-order=${out}/shift.order
+            -o "${out}/shift.elf")
+expect_symbols("shift selection" "${out}/shift.elf" first=80001020 second=800010a0 outside=80001180)
+file(READ "${out}/shift.order" contents)
+string(FIND "${contents}" "${zero}" score_pos)
+if(score_pos LESS 0)
+    message(FATAL_ERROR "shift selection: ${contents}")
+endif()
+
+# The first description's unprofiled tail must precede the next description
+# when one INCLUDE names sections from both.
+file(WRITE "${out}/adjacent.ld"
+     "ENTRY(first)\nSECTIONS { . = 0x80001000; .text : {\n"
+     "  INCLUDE ${out}/adjacent.order\n"
+     "  *(.text.shift.*)\n  KEEP(*(.outside))\n  *(.text.depth.*)\n"
+     "} /DISCARD/ : { ${discard} } }\n")
+file(WRITE "${out}/adjacent.prof" "first:8:0\nsecond:24:0\nroot:24:0\nbystander:12:0\n")
+run_checked("adjacent descriptions" "${LD}" -T "${out}/adjacent.ld" "${out}/placement.o"
+            "--sample-profile=${out}/adjacent.prof" --print-section-order=${out}/adjacent.order
+            -o "${out}/adjacent.elf")
+run_checked("adjacent descriptions included" "${LD}" -T "${out}/adjacent.ld" "${out}/placement.o"
+            -o "${out}/adjacent-included.elf")
+same_as_gnu("adjacent descriptions included" "${out}/adjacent.elf" "${out}/adjacent-included.elf")
+if(GNU_LD)
+    run_checked("adjacent descriptions GNU ld" "${GNU_LD}" -EB -T "${out}/adjacent.ld" "${out}/placement.o"
+                -o "${out}/adjacent-gnu.elf")
+    same_as_gnu("adjacent descriptions GNU ld" "${out}/adjacent.elf" "${out}/adjacent-gnu.elf")
+endif()
 
 # Diagnostics.
 set(object "${OUTPUT}/big/loop.o")
