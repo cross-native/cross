@@ -16565,14 +16565,105 @@ private:
                             });
     }
 
+    void select_allocation_operands(machine::Instruction& instruction, bool share_dwords) {
+        if (instruction.defs.empty() || instruction.uses.empty()) return;
+        using Kind = machine::AllocationOperand::Kind;
+        using RegisterKind = machine::RegisterKind;
+        using Class = machine::VirtualRegisterClass;
+        const auto target = instruction.defs.front();
+        const auto input = instruction.uses.front();
+        const auto count = static_cast<std::uint16_t>(instruction.uses.size());
+        const auto class_of = [&](machine::Register reg) { return current_.virtual_register_classes[reg.id]; };
+        const auto same_class = [&](machine::Register source) {
+            return target.kind == RegisterKind::Virtual && source.kind == RegisterKind::Virtual &&
+                   class_of(target) == class_of(source);
+        };
+        const auto add = [&](Kind kind, std::uint16_t use, std::optional<std::uint16_t> when_dead = {}) {
+            instruction.allocation_operands.push_back({{0, use}, kind, when_dead});
+        };
+        const auto prefer = [&](std::uint16_t use) {
+            if (same_class(instruction.uses[use])) add(Kind::Prefer, use);
+        };
+        const auto late = [&](std::uint16_t use) { add(Kind::ReadAfterWrite, use); };
+        const auto op = instruction.opcode;
+        const auto base = binary_base_opcode(op);
+        const bool commute = base == Opcode::Add || base == Opcode::Mul ||
+                             base == Opcode::And || base == Opcode::Or || base == Opcode::Xor;
+        if (instruction.defs.size() == 1) {
+            // A dword write can share storage with its zero extension. Keep
+            // the preference where the post-allocation pass can erase it.
+            if (share_dwords && op == Opcode::Zext && count == 1 &&
+                input.mode.bits == 32 && target.mode.bits == 64 && same_class(input) &&
+                class_of(target) == Class::Integer)
+                add(Kind::PreserveLowBits, 0);
+            if (op == Opcode::Vsplat && count == 1 && input.mode.bits <= 64 && target.mode.bits >= 128 &&
+                target.kind == RegisterKind::Virtual && input.kind == RegisterKind::Virtual &&
+                class_of(target) == Class::Vector && class_of(input) == Class::Floating)
+                add(Kind::PreserveLowBits, 0);
+
+            // Folded arithmetic can load memory into the result first when
+            // it commutes. Prefer the in-place update if its accumulator dies.
+            if (has_property(op, OpcodeProperty::Memory)) {
+                for (std::uint16_t i = 1; i < count; ++i) {
+                    const auto address = instruction.uses[i];
+                    if (!same_class(address)) continue;
+                    if (!commute) late(i);
+                    else if (address != input) add(Kind::ReadAfterWrite, i, 0);
+                }
+            }
+            if (op == Opcode::Vcast && target.mode.bits != input.mode.bits) late(0);
+            if (op == Opcode::VreduceAddOrdered) {
+                late(count - 1);
+                if (count == 2) add(Kind::Prefer, 0);
+            }
+            if ((op == Opcode::VreduceAdd || op == Opcode::VreduceXor ||
+                 op == Opcode::VreduceAnd || op == Opcode::VreduceOr) && count == 2)
+                late(0);
+            if (op == Opcode::Vinsert)
+                for (std::uint16_t i = 1; i < count; ++i) late(i);
+            if (op == Opcode::Select && count >= 3) {
+                prefer(count - 2);
+                prefer(count - 1);
+            }
+            const bool legacy_shift = !selects_bmi2_shifts(subtarget_) &&
+                (base == Opcode::Shl || base == Opcode::ShrS || base == Opcode::ShrU);
+            const bool legacy_float = !subtarget_.has_feature(Feature::Avx) &&
+                (op == Opcode::Fsub || op == Opcode::Fdiv);
+            if ((base == Opcode::Sub || legacy_shift || legacy_float) &&
+                count >= 2 && same_class(instruction.uses[1]))
+                late(1);
+        }
+        const bool rotate_anywhere = (op == Opcode::RotlImm || op == Opcode::RotrImm) &&
+            options_.optimize_for == OptimizationGoal::Speed && overwritten_sources(instruction).empty();
+        if (options_.cprop_registers && op == Opcode::Expect) {
+            for (std::uint16_t i = 0; i < count; ++i) prefer(i);
+        } else if (commute || base == Opcode::Sub || base == Opcode::Shl ||
+                   base == Opcode::ShrS || base == Opcode::ShrU ||
+                   ((base == Opcode::Rotl || base == Opcode::Rotr) && !rotate_anywhere) ||
+                   op == Opcode::Neg || op == Opcode::Not || op == Opcode::Sext ||
+                   op == Opcode::Zext || op == Opcode::Trunc || op == Opcode::Reinterpret ||
+                   op == Opcode::Fneg || op == Opcode::Fadd || op == Opcode::Fsub ||
+                   op == Opcode::Fmul || op == Opcode::Fdiv || op == Opcode::Vinsert) {
+            prefer(0);
+            if (commute && count >= 2) prefer(1);
+        }
+    }
+
     void select_operand_homes() {
         if (!allocates_registers()) return;
         select_boundary_homes();
         const auto count = current_.virtual_registers.size();
         const auto& parameters = hir_.function(current_.source).parameters;
+        const bool share_dwords = options_.peephole2 &&
+            std::ranges::none_of(current_.blocks, [](const auto& block) {
+                return std::ranges::any_of(block.instructions, [](const auto& op) {
+                    return op.kind == machine::InstructionKind::Call;
+                });
+            });
         const bool manual = manual_plans_.find(current_.source);
         for (auto& block : current_.blocks) {
             for (auto& instruction : block.instructions) {
+                select_allocation_operands(instruction, share_dwords);
                 const auto require_home = [&](machine::Register reg) {
                     if (reg.kind == machine::RegisterKind::Virtual)
                         instruction.required_homes.push_back({reg.id});
@@ -16879,13 +16970,9 @@ private:
                    instruction.opcode == Opcode::Vphi;
         };
         const auto liveness = native::virtual_liveness(current_, is_phi);
-        std::vector<std::unordered_set<std::uint32_t>> live_out(current_.blocks.size());
-        for (const auto& block : current_.blocks) {
-            liveness.blocks[liveness.index(block.id)].out.each(
-                [&](auto id) {
-                    live_out[block.id.value].insert(static_cast<std::uint32_t>(id));
-                });
-        }
+        const auto virtual_id = [](machine::Register reg) -> std::optional<std::size_t> {
+            return reg.kind == machine::RegisterKind::Virtual ? std::optional<std::size_t>(reg.id) : std::nullopt;
+        };
 
         const auto* rax = find_register_view("rax");
         const auto* rcx = find_register_view("rcx");
@@ -17095,330 +17182,6 @@ private:
                 }
                 return false;
             };
-        std::vector<std::unordered_set<std::uint32_t>> interference(count);
-        std::vector<std::unordered_set<std::uint32_t>> affinity(count);
-        std::vector<std::unordered_set<std::uint32_t>>
-            backedge_affinity(count), forward_phi_affinity(count);
-        const Dominance dominance(
-            current_.blocks.size(), current_.entry.value,
-            [&](std::uint32_t block) -> const std::vector<machine::BlockId>& {
-                return current_.blocks[block].successors;
-            },
-            [&](std::uint32_t block) -> const std::vector<machine::BlockId>& {
-                return current_.blocks[block].predecessors;
-            });
-        // A zero-extended dword is its source's register with the upper
-        // half cleared, which the source's readers ignore, so the two may
-        // share a register. That pays where emission can then drop the
-        // extension: with -fpeephole2, in a function without calls.
-        std::vector<std::optional<std::uint32_t>> dword_source(count);
-        const bool share_dwords = options_.peephole2 &&
-            std::none_of(current_.blocks.begin(), current_.blocks.end(),
-                         [](const machine::Block& block) {
-                             return std::any_of(
-                                 block.instructions.begin(), block.instructions.end(),
-                                 [](const machine::Instruction& value) {
-                                     return value.kind == machine::InstructionKind::Call;
-                                 });
-                         });
-        for (const auto& block : current_.blocks) {
-            if (!share_dwords) break;
-            for (const auto& instruction : block.instructions) {
-                if (instruction.opcode != Opcode::Zext ||
-                    instruction.defs.size() != 1 ||
-                    instruction.uses.size() != 1) {
-                    continue;
-                }
-                const auto target = instruction.defs.front();
-                const auto source = instruction.uses.front();
-                if (target.kind == machine::RegisterKind::Virtual &&
-                    source.kind == machine::RegisterKind::Virtual &&
-                    target.id < count && source.id < count &&
-                    source.mode.bits == 32 && target.mode.bits == 64 &&
-                    current_.virtual_register_classes[target.id] ==
-                        machine::VirtualRegisterClass::Integer &&
-                    current_.virtual_register_classes[source.id] ==
-                        machine::VirtualRegisterClass::Integer) {
-                    dword_source[target.id] = source.id;
-                }
-            }
-        }
-        for (const auto& block : current_.blocks) {
-            for (const auto& instruction : block.instructions) {
-                if (!is_phi(instruction)) {
-                    // Distinct operands consumed by one instruction are live
-                    // at the same machine point even when both die there.
-                    // Reverse liveness alone inserts them only after visiting
-                    // the instruction, so add the otherwise-missing use/use
-                    // edges explicitly. This is particularly important for
-                    // folded memory forms whose accumulator, base, and index
-                    // must all retain their incoming values.
-                    for (std::size_t left = 0;
-                         left < instruction.uses.size(); ++left) {
-                        const auto lhs = instruction.uses[left];
-                        if (lhs.kind !=
-                                machine::RegisterKind::Virtual ||
-                            lhs.id >= count) {
-                            continue;
-                        }
-                        for (std::size_t right = left + 1;
-                             right < instruction.uses.size(); ++right) {
-                            const auto rhs = instruction.uses[right];
-                            if (rhs.kind !=
-                                    machine::RegisterKind::Virtual ||
-                                rhs.id >= count || lhs.id == rhs.id ||
-                                current_.virtual_register_classes[lhs.id] !=
-                                    current_.virtual_register_classes[rhs.id] ||
-                                dword_source[lhs.id] == rhs.id ||
-                                dword_source[rhs.id] == lhs.id) {
-                                continue;
-                            }
-                            interference[lhs.id].insert(rhs.id);
-                            interference[rhs.id].insert(lhs.id);
-                        }
-                    }
-                }
-                if (has_property(instruction.opcode,
-                                 OpcodeProperty::Memory) &&
-                    instruction.defs.size() == 1 &&
-                    instruction.uses.size() >= 2) {
-                    const auto target = instruction.defs.front();
-                    // Scalar folded-memory arithmetic is emitted by first
-                    // placing uses[0] in the two-address destination. A
-                    // commutative operation whose result shares an address
-                    // input's register loads memory into it first and
-                    // consumes uses[0] second (liveness below decides where
-                    // that costs a move); SUB would also need a NEG, so its
-                    // result keeps out of its address registers.
-                    const auto base = binary_base_opcode(instruction.opcode);
-                    const bool commutative =
-                        base == Opcode::Add || base == Opcode::Mul ||
-                        base == Opcode::And || base == Opcode::Or ||
-                        base == Opcode::Xor;
-                    for (std::size_t index = 1; !commutative &&
-                         index < instruction.uses.size(); ++index) {
-                        const auto address = instruction.uses[index];
-                        if (target.kind !=
-                                machine::RegisterKind::Virtual ||
-                            address.kind !=
-                                machine::RegisterKind::Virtual ||
-                            target.id >= count || address.id >= count ||
-                            target.id == address.id ||
-                            current_.virtual_register_classes[target.id] !=
-                                current_.virtual_register_classes[address.id]) {
-                            continue;
-                        }
-                        interference[target.id].insert(address.id);
-                        interference[address.id].insert(target.id);
-                    }
-                }
-                // Operands an expansion reads after it first writes its
-                // result interfere with it, though they die here: a widening
-                // or narrowing cast's source, an ordered reduction's vector,
-                // another reduction's seed, and the element and variable lane
-                // of an insertion that copies its vector into the result.
-                std::vector<machine::Register> read_after_result;
-                if (instruction.defs.size() == 1 &&
-                    !instruction.uses.empty()) {
-                    const auto& operands = instruction.uses;
-                    if (instruction.opcode == Opcode::Vcast) {
-                        if (instruction.defs.front().mode.bits !=
-                            operands.front().mode.bits) {
-                            read_after_result.push_back(operands.front());
-                        }
-                    } else if (instruction.opcode ==
-                               Opcode::VreduceAddOrdered) {
-                        read_after_result.push_back(operands.back());
-                    } else if ((instruction.opcode == Opcode::VreduceAdd ||
-                                instruction.opcode == Opcode::VreduceXor ||
-                                instruction.opcode == Opcode::VreduceAnd ||
-                                instruction.opcode == Opcode::VreduceOr) &&
-                               operands.size() == 2) {
-                        read_after_result.push_back(operands.front());
-                    } else if (instruction.opcode == Opcode::Vinsert) {
-                        read_after_result.assign(operands.begin() + 1,
-                                                 operands.end());
-                    }
-                }
-                for (const auto& operand : read_after_result) {
-                    const auto target = instruction.defs.front();
-                    if (target.kind == machine::RegisterKind::Virtual &&
-                        operand.kind == machine::RegisterKind::Virtual &&
-                        target.id != operand.id) {
-                        interference[target.id].insert(operand.id);
-                        interference[operand.id].insert(target.id);
-                    }
-                }
-                if (instruction.opcode == Opcode::VreduceAddOrdered &&
-                    instruction.defs.size() == 1 &&
-                    instruction.uses.size() == 2) {
-                    const auto target = instruction.defs.front();
-                    const auto initial = instruction.uses.front();
-                    if (target.kind == machine::RegisterKind::Virtual &&
-                        initial.kind == machine::RegisterKind::Virtual &&
-                        target.id != initial.id) {
-                        // Ordered reduction consumes the scalar seed
-                        // before updating it, so this is an ordinary
-                        // destructive accumulator affinity.
-                        affinity[target.id].insert(initial.id);
-                        affinity[initial.id].insert(target.id);
-                    }
-                }
-                if (instruction.opcode == Opcode::Select &&
-                    instruction.defs.size() == 1 &&
-                    instruction.uses.size() >= 3) {
-                    const auto target = instruction.defs.front();
-                    for (std::size_t index = instruction.uses.size() - 2;
-                         index < instruction.uses.size(); ++index) {
-                        const auto source = instruction.uses[index];
-                        if (target.kind == machine::RegisterKind::Virtual &&
-                            source.kind == machine::RegisterKind::Virtual &&
-                            target.id != source.id &&
-                            current_.virtual_register_classes[target.id] ==
-                                current_.virtual_register_classes[source.id]) {
-                            affinity[target.id].insert(source.id);
-                            affinity[source.id].insert(target.id);
-                        }
-                    }
-                }
-                if (instruction.opcode == Opcode::Vsplat &&
-                    instruction.defs.size() == 1 &&
-                    instruction.uses.size() == 1) {
-                    const auto target = instruction.defs.front();
-                    const auto source = instruction.uses.front();
-                    if (target.kind == machine::RegisterKind::Virtual &&
-                        source.kind == machine::RegisterKind::Virtual &&
-                        target.id != source.id && source.mode.bits <= 64 &&
-                        target.mode.bits >= 128 &&
-                        current_.virtual_register_classes[target.id] ==
-                            machine::VirtualRegisterClass::Vector &&
-                        current_.virtual_register_classes[source.id] ==
-                            machine::VirtualRegisterClass::Floating) {
-                        // VBROADCAST (and the legacy unpack sequence) may use
-                        // the scalar's own XMM storage as the packed target:
-                        // the replicated low lane remains bit-identical for
-                        // later scalar cleanup uses.
-                        affinity[target.id].insert(source.id);
-                        affinity[source.id].insert(target.id);
-                    }
-                }
-                const bool edge_copy = options_.cprop_registers &&
-                    (is_phi(instruction) ||
-                     instruction.opcode == Opcode::Expect);
-                if (options_.cprop_registers && is_phi(instruction) &&
-                    instruction.defs.size() == 1) {
-                    const auto target = instruction.defs.front();
-                    for (std::size_t index = 0;
-                         index + 1 < instruction.operands.size(); index += 2) {
-                        const auto* predecessor =
-                            std::get_if<machine::BlockOperand>(
-                                &instruction.operands[index]);
-                        const auto* source =
-                            std::get_if<machine::RegisterOperand>(
-                                &instruction.operands[index + 1]);
-                        if (!predecessor || !source ||
-                            target.kind !=
-                                machine::RegisterKind::Virtual ||
-                            source->value.kind !=
-                                machine::RegisterKind::Virtual ||
-                            target.id >= count || source->value.id >= count ||
-                            target.id == source->value.id ||
-                            current_.virtual_register_classes[target.id] !=
-                                current_.virtual_register_classes[
-                                    source->value.id]) {
-                            continue;
-                        }
-                        auto& links = dominance.dominates(block.id.value,
-                                                          predecessor->target.value)
-                            ? backedge_affinity : forward_phi_affinity;
-                        links[target.id].insert(source->value.id);
-                        links[source->value.id].insert(target.id);
-                    }
-                }
-                const auto base = binary_base_opcode(instruction.opcode);
-                // At speed a rotate by a constant that RORX can write to
-                // another register leaves its register to other links.
-                const bool rotate_anywhere =
-                    (instruction.opcode == Opcode::RotlImm ||
-                     instruction.opcode == Opcode::RotrImm) &&
-                    options_.optimize_for == OptimizationGoal::Speed &&
-                    overwritten_sources(instruction).empty();
-                const bool destructive_candidate =
-                    instruction.opcode == Opcode::Neg ||
-                    instruction.opcode == Opcode::Not ||
-                    instruction.opcode == Opcode::Sext ||
-                    instruction.opcode == Opcode::Zext ||
-                    instruction.opcode == Opcode::Trunc ||
-                    instruction.opcode == Opcode::Reinterpret ||
-                    base == Opcode::Add || base == Opcode::Sub ||
-                    base == Opcode::Mul || base == Opcode::And ||
-                    base == Opcode::Or || base == Opcode::Xor ||
-                    base == Opcode::Shl || base == Opcode::ShrS ||
-                    base == Opcode::ShrU ||
-                    ((base == Opcode::Rotl || base == Opcode::Rotr) &&
-                     !rotate_anywhere) ||
-                    instruction.opcode == Opcode::Fneg ||
-                    instruction.opcode == Opcode::Fadd ||
-                    instruction.opcode == Opcode::Fsub ||
-                    instruction.opcode == Opcode::Fmul ||
-                    instruction.opcode == Opcode::Fdiv ||
-                    instruction.opcode == Opcode::Vinsert;
-                // A two-address noncommutative form cannot overwrite its
-                // right operand before consuming it.  Model that destructive
-                // constraint explicitly instead of letting the emitter fall
-                // back to RAX/XMM0, where it could clobber another allocated
-                // live range.
-                const bool destructive_right_must_differ =
-                    base == Opcode::Sub ||
-                    ((!selects_bmi2_shifts(subtarget_)) &&
-                     (base == Opcode::Shl || base == Opcode::ShrS ||
-                      base == Opcode::ShrU)) ||
-                    ((!subtarget_.has_feature(Feature::Avx)) &&
-                     (instruction.opcode == Opcode::Fsub ||
-                      instruction.opcode == Opcode::Fdiv));
-                if (destructive_right_must_differ &&
-                    instruction.defs.size() == 1 &&
-                    instruction.uses.size() >= 2) {
-                    const auto target = instruction.defs.front();
-                    const auto right = instruction.uses[1];
-                    if (target.kind == machine::RegisterKind::Virtual &&
-                        right.kind == machine::RegisterKind::Virtual &&
-                        target.id != right.id &&
-                        current_.virtual_register_classes[target.id] ==
-                            current_.virtual_register_classes[right.id]) {
-                        interference[target.id].insert(right.id);
-                        interference[right.id].insert(target.id);
-                    }
-                }
-                if ((!edge_copy && !destructive_candidate) ||
-                    instruction.defs.empty() || instruction.uses.empty()) {
-                    continue;
-                }
-                const auto target = instruction.defs.front();
-                const bool commutative_candidate =
-                    base == Opcode::Add || base == Opcode::Mul ||
-                    base == Opcode::And || base == Opcode::Or ||
-                    base == Opcode::Xor;
-                const auto source_count = edge_copy
-                    ? instruction.uses.size()
-                    : commutative_candidate
-                        ? std::min<std::size_t>(2,
-                                                instruction.uses.size())
-                        : std::size_t{1};
-                for (std::size_t index = 0; index < source_count; ++index) {
-                    const auto source = instruction.uses[index];
-                    if (target.kind != machine::RegisterKind::Virtual ||
-                        source.kind != machine::RegisterKind::Virtual ||
-                        target.id == source.id ||
-                        current_.virtual_register_classes[target.id] !=
-                            current_.virtual_register_classes[source.id]) {
-                        continue;
-                    }
-                    affinity[target.id].insert(source.id);
-                    affinity[source.id].insert(target.id);
-                }
-            }
-        }
         const auto has_operand_of_class =
             [&](const machine::Instruction& instruction,
                 machine::VirtualRegisterClass value_class) {
@@ -17632,87 +17395,32 @@ private:
                    canonical_storage_view({reg.id}) != nullptr;
         };
         for (auto& block : current_.blocks) {
-            auto live = live_out[block.id.value];
             // Fixed registers that later operands in the block read.
             std::unordered_set<std::uint32_t> physical_live;
-            for (auto item = block.instructions.rbegin();
-                 item != block.instructions.rend(); ++item) {
+            native::walk_liveness(block, liveness.blocks[liveness.index(block.id)], virtual_id, is_phi,
+                [&](std::size_t position, const native::LiveSet&, const native::LiveSet& after) {
+                auto* item = &block.instructions[position];
                 const bool phi = is_phi(*item);
-                // A source whose register the result may share.
-                std::optional<std::uint32_t> shared_source;
-                if (item->opcode == Opcode::Vsplat &&
-                    item->defs.size() == 1 && item->uses.size() == 1) {
-                    const auto target = item->defs.front();
-                    const auto source = item->uses.front();
-                    if (target.kind == machine::RegisterKind::Virtual &&
-                        source.kind == machine::RegisterKind::Virtual &&
-                        source.mode.bits <= 64 && target.mode.bits >= 128 &&
-                        current_.virtual_register_classes[target.id] ==
-                            machine::VirtualRegisterClass::Vector &&
-                        current_.virtual_register_classes[source.id] ==
-                            machine::VirtualRegisterClass::Floating) {
-                        shared_source = source.id;
-                    }
-                }
-                if (item->defs.size() == 1 &&
-                    item->defs.front().kind == machine::RegisterKind::Virtual &&
-                    item->defs.front().id < count &&
-                    dword_source[item->defs.front().id]) {
-                    shared_source = dword_source[item->defs.front().id];
-                }
-                // A commutative folded-memory operation whose register input
-                // dies here updates that input in place; sharing an address
-                // register would load memory first and add a move. Where the
-                // input stays live, the load-first form costs nothing more.
-                if (has_property(item->opcode, OpcodeProperty::Memory) &&
-                    item->defs.size() == 1 && item->uses.size() >= 2) {
-                    const auto target = item->defs.front();
-                    const auto input = item->uses.front();
-                    if (target.kind == machine::RegisterKind::Virtual &&
-                        input.kind == machine::RegisterKind::Virtual &&
-                        target.id < count && !live.contains(input.id)) {
-                        for (std::size_t index = 1; index < item->uses.size();
-                             ++index) {
-                            const auto address = item->uses[index];
-                            if (address.kind != machine::RegisterKind::Virtual ||
-                                address.id >= count || address == input ||
-                                address.id == target.id ||
-                                current_.virtual_register_classes[target.id] !=
-                                    current_.virtual_register_classes[address.id]) {
-                                continue;
-                            }
-                            interference[target.id].insert(address.id);
-                            interference[address.id].insert(target.id);
-                        }
-                    }
-                }
+                auto live = after;
                 for (const auto& definition : item->defs) {
                     if (definition.kind != machine::RegisterKind::Virtual) {
                         // Values live across a write of a fixed register
                         // keep out of it.
                         if (fixed_register(definition)) {
-                            for (const auto id : live) {
+                            live.each([&](std::size_t id) {
                                 // The same value can keep its endpoint across
                                 // a copy that then emits no write.
                                 if (copy_into_fixed_register(*item) &&
                                     item->uses.front().kind == machine::RegisterKind::Virtual &&
-                                    item->uses.front().id == id) continue;
-                                if (id < count) forbidden[id].insert(definition.id);
-                            }
+                                    item->uses.front().id == id) return;
+                                forbidden[id].insert(definition.id);
+                            });
                             physical_live.erase(definition.id);
                         }
                         continue;
                     }
                     forbidden[definition.id].insert(physical_live.begin(),
                                                     physical_live.end());
-                    for (const auto other : live) {
-                        if (other == definition.id ||
-                            (shared_source && other == *shared_source)) {
-                            continue;
-                        }
-                        interference[definition.id].insert(other);
-                        interference[other].insert(definition.id);
-                    }
                     live.erase(definition.id);
                 }
                 for (const auto& tie : item->ties) {
@@ -17795,14 +17503,10 @@ private:
                 }
                 if (!phi) {
                     for (const auto& use : item->uses) {
-                        if (use.kind == machine::RegisterKind::Virtual) {
-                            live.insert(use.id);
-                        } else if (fixed_register(use)) {
-                            physical_live.insert(use.id);
-                        }
+                        if (fixed_register(use)) physical_live.insert(use.id);
                     }
                 }
-            }
+            });
         }
 
         const auto& entity = hir_.function(current_.source);
@@ -18476,6 +18180,10 @@ private:
             {"xmm3", "xmm4", "xmm5", "xmm6", "xmm7", "xmm8",
              "xmm9", "xmm10", "xmm11", "xmm12", "xmm13", "xmm14",
              "xmm15"}, false);
+        const Dominance dominance(
+            current_.blocks.size(), current_.entry.value,
+            [&](std::uint32_t block) -> const auto& { return current_.blocks[block].successors; },
+            [&](std::uint32_t block) -> const auto& { return current_.blocks[block].predecessors; });
         std::vector<unsigned> block_loop_depth(current_.blocks.size());
         std::vector<std::unordered_set<std::uint32_t>> natural_loop_blocks(
             current_.blocks.size());
@@ -18687,6 +18395,8 @@ private:
                     return bits == 64 && view && view->register_class == RegisterClass::integer ? 1U : 0U;
                 };
             policy.is_phi = is_phi;
+            policy.copy_affinities = options_.cprop_registers;
+            policy.stack_home_interference = true;
             policy.encoding_cost = [&](std::uint32_t id, native::RegisterCandidate color) {
                 // Avoid reshuffling long-lived address and integer ranges
                 // for prefix bytes at speed. A qword data form already has W.
@@ -18727,11 +18437,12 @@ private:
                 }
                 const auto from = operation.uses.front().mode.bits;
                 const auto to = operation.defs.front().mode.bits;
-                const auto result = operation.defs.front();
                 // MOVZX can write either register. Prefer the source only
                 // for a removable dword extension or a staged extension.
-                if ((base == Opcode::Zext && result.kind == machine::RegisterKind::Virtual &&
-                     dword_source[result.id]) ||
+                if ((base == Opcode::Zext && std::ranges::any_of(operation.allocation_operands,
+                     [](const auto& operand) {
+                         return operand.kind == machine::AllocationOperand::Kind::PreserveLowBits;
+                     })) ||
                     (!options_.peephole2 && from < to &&
                      (base == Opcode::Sext || (base == Opcode::Zext && from < 32))) ||
                     !variable_shift(base).empty() || base == Opcode::Neg || base == Opcode::Not)
@@ -18770,18 +18481,6 @@ private:
                     : 6 * (value.uses + 1);
                 else if (!integer) value.fresh_save_budget = value.spill_cost;
                 for (const auto blocked : forbidden[id]) value.forbidden.insert(blocked);
-                value.neighbors.assign(interference[id].begin(), interference[id].end());
-                std::sort(value.neighbors.begin(), value.neighbors.end());
-                if (!options_.cprop_registers) {
-                    value.affinities.clear();
-                    value.backedges.clear();
-                }
-                for (const auto link : affinity[id]) {
-                    if (general(link) == integer) value.affinities.push_back(link);
-                }
-                for (const auto link : backedge_affinity[id]) {
-                    if (general(link) == integer) value.backedges.push_back(link);
-                }
                 const bool literal = current_.rematerialized_immediates[id].has_value();
                 if (!integer) {
                     if (literal && (!value.calls.empty() || current_.virtual_register_classes[id] ==
@@ -18871,9 +18570,9 @@ private:
             if (!defining[id] || !is_phi(*defining[id])) continue;
             const auto color = current_.virtual_register_assignments[id];
             if (!color) continue;
-            for (const auto source : forward_phi_affinity[id]) {
+            for (const auto source : problem.values[id].forward_phis) {
                 const auto* definition = defining[source];
-                if (!definition || !eligible[source] || !backedge_affinity[source].empty() ||
+                if (!definition || !eligible[source] || !problem.values[source].backedges.empty() ||
                     parameter_endpoints[source] || fixed_result_endpoints[source] ||
                     fixed_argument_endpoints[source] || direct_return_endpoints[source] ||
                     forbidden[source].contains(color->value) ||
@@ -18882,7 +18581,7 @@ private:
                                              current_.virtual_registers[source].bits) ||
                     (definition->opcode != Opcode::Load && definition->opcode != Opcode::PointerLoad &&
                      definition->opcode != Opcode::IndexedLoad && definition->opcode != Opcode::Constant)) continue;
-                if (std::none_of(interference[source].begin(), interference[source].end(),
+                if (std::ranges::none_of(problem.values[source].neighbors,
                     [&](std::uint32_t other) {
                         return current_.virtual_register_assignments[other] == color;
                     })) current_.virtual_register_assignments[source] = color;
@@ -18934,16 +18633,12 @@ private:
                     }
                 };
                 for (const auto& block : current_.blocks) {
-                    auto live = live_out[block.id.value];
-                    for (auto item = block.instructions.rbegin();
-                         item != block.instructions.rend(); ++item) {
+                    native::walk_liveness(block, liveness.blocks[liveness.index(block.id)], virtual_id, is_phi,
+                        [&](std::size_t index, const native::LiveSet&, const native::LiveSet& after) {
+                        const auto* item = &block.instructions[index];
                         const bool phi = is_phi(*item);
-                        for (const auto& definition : item->defs) {
-                            if (definition.kind ==
-                                machine::RegisterKind::Virtual) {
-                                live.erase(definition.id);
-                            }
-                        }
+                        auto live = after;
+                        for (const auto reg : item->defs) if (const auto id = virtual_id(reg)) live.erase(*id);
                         // An indexed store stages a stored value in R10.
                         const auto staged_uses_end =
                             item->opcode == Opcode::IndexedStore &&
@@ -18960,7 +18655,7 @@ private:
                              std::any_of(item->defs.begin(), item->defs.end(),
                                          in_home) ||
                              staged_capture(*item))) {
-                            for (const auto id : live) check(id);
+                            live.each([&](std::size_t id) { check(static_cast<std::uint32_t>(id)); });
                             for (const auto& reg : item->uses) {
                                 check_register(reg);
                             }
@@ -18978,7 +18673,7 @@ private:
                                     conflict(id, rdx->storage_id);
                                 }
                             };
-                            for (const auto id : live) check_rdx(id);
+                            live.each([&](std::size_t id) { check_rdx(static_cast<std::uint32_t>(id)); });
                             for (const auto& reg : item->uses) {
                                 if (reg.kind == machine::RegisterKind::Virtual) check_rdx(reg.id);
                             }
@@ -18986,13 +18681,7 @@ private:
                                 if (reg.kind == machine::RegisterKind::Virtual) check_rdx(reg.id);
                             }
                         }
-                        if (phi) continue;
-                        for (const auto& use : item->uses) {
-                            if (use.kind == machine::RegisterKind::Virtual) {
-                                live.insert(use.id);
-                            }
-                        }
-                    }
+                    });
                 }
             };
             const auto forbid_scratch = [&](std::uint32_t id, std::uint32_t storage) {
@@ -19012,10 +18701,10 @@ private:
                     // Its copy partners follow it, so that they can still
                     // share one color.
                     forbid_scratch(id, storage);
-                    for (const auto partner : affinity[id]) {
+                    for (const auto partner : problem.values[id].operand_affinities) {
                         forbid_scratch(partner, storage);
                     }
-                    for (const auto partner : backedge_affinity[id]) {
+                    for (const auto partner : problem.values[id].backedges) {
                         forbid_scratch(partner, storage);
                     }
                     conflicts = true;
@@ -19099,9 +18788,9 @@ private:
         }
         std::sort(spill_order.begin(), spill_order.end(),
                   [&](std::uint32_t left, std::uint32_t right) {
-                      if (interference[left].size() != interference[right].size()) {
-                          return interference[left].size() >
-                                 interference[right].size();
+                      if (problem.values[left].neighbors.size() != problem.values[right].neighbors.size()) {
+                          return problem.values[left].neighbors.size() >
+                                 problem.values[right].neighbors.size();
                       }
                       return current_.virtual_registers[left].bits >
                              current_.virtual_registers[right].bits;
@@ -19114,7 +18803,7 @@ private:
         std::vector<std::optional<std::uint32_t>> spill_colors(count);
         for (const auto id : spill_order) {
             std::unordered_set<std::uint32_t> occupied;
-            for (const auto neighbor : interference[id]) {
+            for (const auto neighbor : problem.values[id].neighbors) {
                 if (neighbor < count && spill_colors[neighbor]) {
                     occupied.insert(*spill_colors[neighbor]);
                 }
@@ -19152,6 +18841,8 @@ private:
         for (const auto storage : ordered_preserved) {
             add_preserved_storage(storage);
         }
+        for (auto& block : current_.blocks)
+            for (auto& instruction : block.instructions) instruction.allocation_operands.clear();
     }
 
     std::vector<std::optional<machine::StackSlotId>> spill_homes() const {

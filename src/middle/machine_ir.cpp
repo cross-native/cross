@@ -123,6 +123,13 @@ bool verify_instruction(const Instruction& instruction, const Function& function
             ok = fail(diagnostics, instruction.location, "invalid machine operand tie");
         }
     }
+    for (const auto& operand : instruction.allocation_operands) {
+        if (operand.pair.definition >= instruction.defs.size() ||
+            operand.pair.use >= instruction.uses.size() ||
+            (operand.when_dead && (*operand.when_dead >= instruction.uses.size() ||
+                operand.kind != AllocationOperand::Kind::ReadAfterWrite)))
+            ok = fail(diagnostics, instruction.location, "invalid machine allocation operand");
+    }
     using Constraint = OperandConstraint;
     for (const auto& constraint : instruction.constraints) {
         const auto& values = constraint.role == Constraint::Role::Def ? instruction.defs : instruction.uses;

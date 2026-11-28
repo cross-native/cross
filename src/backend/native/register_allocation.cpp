@@ -108,6 +108,7 @@ AllocationProblem build_allocation_problem(const machine::Function& function,
     const bool weighted = policy.priority == AllocationPriority::Weight;
     const auto loop = loops(function, result.live);
     const auto required_homes = required_allocation_homes(function);
+    const bool stack_homes = policy.stack_home_interference;
     std::vector<bool> uses_register(count);
     result.values.resize(count);
     result.copies_of.resize(count);
@@ -129,18 +130,52 @@ AllocationProblem build_allocation_problem(const machine::Function& function,
     }
     const auto edge = [&](Register a, Register b) {
         if (a.kind == b.kind && a.id == b.id) return;
-        if ((virtual_reg(a) && !uses_register[a.id]) ||
-            (virtual_reg(b) && !uses_register[b.id])) return;
         if (virtual_reg(a) && virtual_reg(b)) {
+            if (!stack_homes && (!uses_register[a.id] || !uses_register[b.id])) return;
             result.values[a.id].neighbors.push_back(b.id);
             result.values[b.id].neighbors.push_back(a.id);
         } else {
-            if (virtual_reg(a)) result.values[a.id].forbidden.insert(b.id);
-            else if (virtual_reg(b)) result.values[b.id].forbidden.insert(a.id);
+            if (virtual_reg(a) && uses_register[a.id]) result.values[a.id].forbidden.insert(b.id);
+            else if (virtual_reg(b) && uses_register[b.id]) result.values[b.id].forbidden.insert(a.id);
         }
     };
+    using LinkSets = std::vector<std::unordered_set<std::uint32_t>>;
+    LinkSets preferred(count), forward_phis(stack_homes ? count : 0),
+        loop_phis(stack_homes ? count : 0);
+    std::vector<std::optional<std::uint32_t>> low_bits(count);
+    const auto same_class = [&](Register a, Register b) {
+        return function.virtual_register_classes[a.id] == function.virtual_register_classes[b.id];
+    };
+    const auto link = [](LinkSets& links, Register a, Register b) {
+        if (!virtual_reg(a) || !virtual_reg(b) || a.id == b.id) return;
+        links[a.id].insert(b.id);
+        links[b.id].insert(a.id);
+    };
+    using OperandKind = machine::AllocationOperand::Kind;
+    for (std::size_t b = 0; b < function.blocks.size(); ++b) {
+        for (const auto& instruction : function.blocks[b].instructions) {
+            for (const auto& operand : instruction.allocation_operands) {
+                const auto def = instruction.defs[operand.pair.definition];
+                const auto use = instruction.uses[operand.pair.use];
+                if (operand.kind == OperandKind::PreserveLowBits && virtual_reg(def) && virtual_reg(use))
+                    low_bits[def.id] = use.id;
+                if (operand.kind != OperandKind::ReadAfterWrite) link(preferred, def, use);
+            }
+            if (!stack_homes || !policy.copy_affinities || !policy.is_phi(instruction)) continue;
+            const auto target = instruction.defs.front();
+            for (std::size_t i = 0; i + 1 < instruction.operands.size(); i += 2) {
+                const auto from = result.live.index(std::get<machine::BlockOperand>(instruction.operands[i]).target);
+                const auto source = std::get<machine::RegisterOperand>(instruction.operands[i + 1]).value;
+                if (virtual_reg(target) && virtual_reg(source) && same_class(target, source)) {
+                    link(preferred, target, source);
+                    link(loop.dominators[from].contains(b) ? loop_phis : forward_phis, target, source);
+                }
+            }
+        }
+    }
     const auto affinity = [&](Register a, Register b, bool backedge) {
         if (virtual_reg(a) && virtual_reg(b)) {
+            if (!policy.copy_affinities) return;
             result.values[a.id].affinities.push_back(b.id);
             result.values[b.id].affinities.push_back(a.id);
             if (backedge) {
@@ -190,26 +225,46 @@ AllocationProblem build_allocation_problem(const machine::Function& function,
                 if (weighted || policy.prioritize_spill_cost)
                     before.each([&](std::size_t id) { ++result.values[id].length; });
                 if (!phi) for (std::size_t i = 0; i < instruction.uses.size(); ++i) {
-                    for (std::size_t j = 0; j < i; ++j) edge(instruction.uses[i], instruction.uses[j]);
+                    const auto left = instruction.uses[i];
+                    for (std::size_t j = 0; j < i; ++j) {
+                        const auto right = instruction.uses[j];
+                        if (virtual_reg(left) && virtual_reg(right) &&
+                            ((stack_homes && !same_class(left, right)) ||
+                             low_bits[left.id] == right.id || low_bits[right.id] == left.id)) continue;
+                        edge(left, right);
+                    }
                 }
+                for (const auto& operand : instruction.allocation_operands) {
+                    if (operand.kind != OperandKind::ReadAfterWrite) continue;
+                    if (operand.when_dead) {
+                        const auto input = instruction.uses[*operand.when_dead];
+                        if (!virtual_reg(input) || after.contains(input.id)) continue;
+                    }
+                    edge(instruction.defs[operand.pair.definition], instruction.uses[operand.pair.use]);
+                }
+                auto across = after;
                 for (std::size_t i = 0; i < instruction.defs.size(); ++i) {
                     const auto def = instruction.defs[i];
-                    for (std::size_t j = 0; j < i; ++j) edge(def, instruction.defs[j]);
-                    after.each([&](std::size_t id) {
+                    for (std::size_t j = 0; j < i; ++j) {
+                        const auto earlier = instruction.defs[j];
+                        if (!stack_homes || !virtual_reg(def) || !virtual_reg(earlier)) edge(def, earlier);
+                    }
+                    (stack_homes && virtual_reg(def) ? across : after).each([&](std::size_t id) {
                         const auto other = Register::virtual_register({static_cast<std::uint32_t>(id)}, function.virtual_registers[id]);
                         if (def == other || (source && *source == other && !virtual_reg(def)) ||
-                            (constraints.same_bits && instruction.uses.size() == 1 && instruction.uses.front() == other)) return;
+                            (virtual_reg(def) && low_bits[def.id] == id) ||
+                            (!stack_homes && constraints.same_bits && instruction.uses.size() == 1 &&
+                             instruction.uses.front() == other)) return;
                         if (instruction.kind == InstructionKind::Call && !virtual_reg(def)) return;
                         edge(def, other);
                     });
                     if (virtual_reg(def)) {
+                        across.erase(def.id);
                         physical_after[index].each([&](std::size_t unit) {
                             if (!source || virtual_reg(*source) || source->id != unit) result.values[def.id].forbidden.insert(unit);
                         });
                     }
                 }
-                auto across = after;
-                for (auto def : instruction.defs) if (virtual_reg(def)) across.erase(def.id);
                 for (const auto& reservation : instruction.register_reservations) {
                     using Scope = machine::RegisterReservation::Scope;
                     if (result.reservations.empty())
@@ -322,6 +377,12 @@ AllocationProblem build_allocation_problem(const machine::Function& function,
     for (std::uint32_t id = 0; id < count; ++id) {
         auto& value = result.values[id];
         unique(value.neighbors); unique(value.affinities); unique(value.backedges); unique(value.destructive);
+        value.operand_affinities.assign(preferred[id].begin(), preferred[id].end());
+        value.affinities.insert(value.affinities.end(), preferred[id].begin(), preferred[id].end());
+        if (stack_homes) {
+            value.forward_phis.assign(forward_phis[id].begin(), forward_phis[id].end());
+            value.backedges.insert(value.backedges.end(), loop_phis[id].begin(), loop_phis[id].end());
+        }
         value.unspillable |= weighted && value.active && value.length <= 1 && !value.candidates.empty();
     }
     return result;

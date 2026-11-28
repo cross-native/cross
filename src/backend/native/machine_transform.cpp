@@ -596,6 +596,7 @@ bool same_allocated_instruction(const machine::Function& function,
         left.call_argument_pieces == right.call_argument_pieces &&
         left.call_memory_alignments == right.call_memory_alignments &&
         left.required_homes == right.required_homes &&
+        left.allocation_operands == right.allocation_operands &&
         left.register_reservations == right.register_reservations &&
         left.call_preserved_views == right.call_preserved_views &&
         left.result_slot == right.result_slot &&

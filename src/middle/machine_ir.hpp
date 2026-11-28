@@ -364,6 +364,18 @@ struct OperandConstraint {
 struct OperandTie {
     std::uint16_t definition{};
     std::uint16_t use{};
+    friend bool operator==(const OperandTie&, const OperandTie&) = default;
+};
+
+// Relationships between a selected definition and input. An input read
+// after the result is written must retain its storage until that read.
+struct AllocationOperand {
+    enum class Kind : std::uint8_t { Prefer, PreserveLowBits, ReadAfterWrite };
+    OperandTie pair;
+    Kind kind;
+    // The selected form writes first only when this input dies here.
+    std::optional<std::uint16_t> when_dead;
+    friend bool operator==(const AllocationOperand&, const AllocationOperand&) = default;
 };
 
 // A physical endpoint or scratch that selection makes unavailable at a
@@ -389,6 +401,7 @@ struct Instruction {
     std::vector<Register> clobbers;
     std::vector<OperandConstraint> constraints;
     std::vector<OperandTie> ties;
+    std::vector<AllocationOperand> allocation_operands;
     std::vector<RegisterReservation> register_reservations;
     // Selected operands or results whose expansion addresses their frame homes.
     std::vector<VirtualRegisterId> required_homes;

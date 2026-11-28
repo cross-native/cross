@@ -44,6 +44,9 @@ struct AllocationPolicy {
     SelectConstraints constraints;
     bool enabled{true};
     InstructionPredicate is_phi;
+    bool copy_affinities{true};
+    // Retain simultaneous values even when their only storage is a stack home.
+    bool stack_home_interference{};
     InstructionPredicate is_rematerializable;
     // The uses whose register an instruction's result preferably shares,
     // as an operation that copies one of them into its result first.
@@ -70,6 +73,7 @@ struct AllocationPolicy {
 struct AllocationValue {
     std::vector<RegisterCandidate> candidates;
     std::vector<std::uint32_t> neighbors, affinities, backedges;
+    std::vector<std::uint32_t> operand_affinities, forward_phis;
     std::vector<std::uint16_t> endpoints;
     std::vector<RankedEndpoint> ranked_endpoints;
     std::vector<std::uint32_t> destructive;

@@ -329,6 +329,13 @@ private:
         if (value.uses != operand_registers) registers(" uses", value.uses);
         if (!value.clobbers.empty()) registers(" clobbers", value.clobbers);
         for (const auto id : value.required_homes) out_ << " needs-home(%" << id.value << ')';
+        for (const auto& operand : value.allocation_operands) {
+            constexpr std::string_view kinds[] = {"prefer", "preserve-low-bits", "read-after-write"};
+            out_ << ' ' << kinds[static_cast<unsigned>(operand.kind)] << "(def"
+                 << operand.pair.definition << ", use" << operand.pair.use;
+            if (operand.when_dead) out_ << " if dead use" << *operand.when_dead;
+            out_ << ')';
+        }
         for (const auto& reservation : value.register_reservations) {
             constexpr std::string_view scopes[] = {"across", "uses", "defs", "phi-uses", "phi-defs"};
             out_ << " reserve(" << physical(reservation.unit, machine::i64) << ' '

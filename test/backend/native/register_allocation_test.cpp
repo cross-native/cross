@@ -891,6 +891,44 @@ bool reservation_test() {
                   "an output reservation applies to definitions");
 }
 
+bool allocation_operands_test() {
+    using Kind = machine::AllocationOperand::Kind;
+    machine::Function function;
+    function.virtual_registers = {machine::i32, machine::i64, machine::i64, machine::i64};
+    function.virtual_register_classes.assign(4, machine::VirtualRegisterClass::Integer);
+    function.blocks.resize(1);
+    const auto narrow = machine::Register::virtual_register({0}, machine::i32);
+    machine::Instruction input, extend, address, folded, consume;
+    input.defs = {narrow};
+    extend.defs = {reg(1)};
+    extend.uses = {narrow};
+    extend.allocation_operands = {{{0, 0}, Kind::PreserveLowBits, {}}};
+    address.defs = {reg(2)};
+    address.required_homes = {{2}};
+    folded.defs = {reg(3)};
+    folded.uses = {reg(1), reg(2)};
+    folded.allocation_operands = {{{0, 1}, Kind::ReadAfterWrite, 0}};
+    consume.uses = {narrow, reg(3)};
+    auto& code = function.blocks.front().instructions;
+    code = {input, extend, address, folded, consume};
+    native::AllocationPolicy policy;
+    policy.is_phi = is_phi;
+    policy.stack_home_interference = true;
+    const auto file = tiny_file(3);
+    const auto dead = native::build_allocation_problem(function, file, policy);
+    bool ok = expect(dead.values[1].affinities == std::vector<std::uint32_t>{0} &&
+                     std::ranges::find(dead.values[1].neighbors, 0) == dead.values[1].neighbors.end(),
+                     "preserved low bits share storage with the live input");
+    ok &= expect(dead.values[2].candidates.empty() &&
+                 std::ranges::find(dead.values[3].neighbors, 2) != dead.values[3].neighbors.end(),
+                 "a folded in-place update keeps its late input's home distinct");
+    code.back().uses.push_back(reg(1));
+    const auto live = native::build_allocation_problem(function, file, policy);
+    ok &= expect(std::ranges::find(live.values[3].neighbors, 2) == live.values[3].neighbors.end(),
+                 "a live accumulator selects the load-first form");
+    return ok;
+}
+
 bool preservation_test() {
     native::CallPreservation p{{64, 32, 0, 64}};
     const native::CallPreservation callee{{32, 32, 64, 0}};
@@ -901,4 +939,4 @@ bool preservation_test() {
                   p.preserves({1}, 32) && !p.preserves({2}, 64), "preserved view widths");
 }
 }
-int main() { return liveness_test() && reservation_test() && preservation_test() && register_file_test() && pair_candidate_test() && verifier_test() && allocation_test() && constraint_test() && degree_eviction_test() && selection_inputs_test() && edge_program_cost_test() && endpoint_backedge_test() && shared_save_cost_test() && spill_priority_test() && split_eviction_test() && phi_cycle_test(false) && phi_cycle_test(true) && mixed_phi_cycle_test(false) && mixed_phi_cycle_test(true) && unswappable_phi_cycle_test() && parallel_verifier_test() && home_verifier_test() && spill_contract_test() && home_color_test() ? 0 : 1; }
+int main() { return liveness_test() && allocation_operands_test() && reservation_test() && preservation_test() && register_file_test() && pair_candidate_test() && verifier_test() && allocation_test() && constraint_test() && degree_eviction_test() && selection_inputs_test() && edge_program_cost_test() && endpoint_backedge_test() && shared_save_cost_test() && spill_priority_test() && split_eviction_test() && phi_cycle_test(false) && phi_cycle_test(true) && mixed_phi_cycle_test(false) && mixed_phi_cycle_test(true) && unswappable_phi_cycle_test() && parallel_verifier_test() && home_verifier_test() && spill_contract_test() && home_color_test() ? 0 : 1; }
