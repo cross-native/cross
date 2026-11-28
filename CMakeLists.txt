@@ -4852,6 +4852,26 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/target/mips/narrow_conversions.cmake")
     set_tests_properties(cross_mips_narrow_conversions_codegen PROPERTIES
         LABELS "check.compile;arch.mips;backend.native;feature.optimization;feature.floating;profile.o32;profile.n64;isa.vr4300;isa.r3000;endian.big;opt.O2")
+    add_test(NAME cross_mips_truncated_stores_runtime
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/truncated_stores.x
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-truncated-stores-runtime
+            -DMIPS_CPUS=vr4300
+            -DEXPECTED=P "-DCC_FLAGS=-O2;-fno-eval-calls"
+            -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+    set_tests_properties(cross_mips_truncated_stores_runtime PROPERTIES
+        LABELS "check.runtime;arch.mips;backend.native;feature.optimization;feature.floating;profile.o32;isa.vr4300;endian.big;endian.little;opt.O2"
+        SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    add_test(NAME cross_mips_truncated_stores_codegen
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/truncated_stores.x
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-truncated-stores
+            -P "${CMAKE_SOURCE_DIR}/test/target/mips/truncated_stores.cmake")
+    set_tests_properties(cross_mips_truncated_stores_codegen PROPERTIES
+        LABELS "check.compile;arch.mips;backend.native;feature.optimization;feature.floating;profile.o32;profile.n64;isa.vr4300;endian.big;opt.O2")
     # A region whose speed-goal latency order costs nothing keeps it beside
     # loops whose orders need more moves. Results at each level and the
     # release body's order at -O2 and -O3.

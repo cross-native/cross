@@ -634,6 +634,7 @@ bool trap_only(const machine::Instruction& value) {
     case Opcode::Uitofp:
     case Opcode::Fptosi:
     case Opcode::Fptoui:
+    case Opcode::FtruncateInt:
     case Opcode::Fextend:
     case Opcode::Ftruncate: return true;
     default: return opcode >= Opcode::FcmpEq && opcode <= Opcode::FcmpGe;
@@ -14148,6 +14149,8 @@ private:
         // Whether every reader of a value is a return, a call, or a copy to
         // a fixed register, which read its register as an ABI piece.
         std::vector<bool> boundary_only(count, true);
+        // Readers that convert an extended word can take its bits in an FPR.
+        std::vector<bool> converts_to_float(count), other_reads(count);
         const auto boundary_reader = [](const machine::Instruction& value) {
             return value.kind == machine::InstructionKind::Call ||
                 (value.kind == machine::InstructionKind::Return &&
@@ -14166,6 +14169,8 @@ private:
                 }
                 const auto opcode = decode_opcode(instruction.opcode);
                 const bool boundary = boundary_reader(instruction);
+                const bool conversion = instruction.kind == machine::InstructionKind::Target &&
+                    opcode == Opcode::Sitofp && instruction.uses.size() == 1;
                 const bool store =
                     instruction.kind == machine::InstructionKind::Target &&
                     (opcode == Opcode::Store || opcode == Opcode::PointerStore ||
@@ -14178,6 +14183,8 @@ private:
                         continue;
                     }
                     if (!boundary) boundary_only[use.id] = false;
+                    if (conversion) converts_to_float[use.id] = true;
+                    else other_reads[use.id] = true;
                     // A pointer store's address comes first.
                     const bool value_operand = store &&
                         (opcode == Opcode::PointerStore ? index == 1
@@ -14198,6 +14205,12 @@ private:
                         reg->value.id < count) {
                         stored_only[reg->value.id] = false;
                         boundary_only[reg->value.id] = false;
+                        other_reads[reg->value.id] = true;
+                    }
+                }
+                for (const auto use : instruction.live_across_call) {
+                    if (use.kind == machine::RegisterKind::Virtual && use.id < count) {
+                        other_reads[use.id] = true;
                     }
                 }
             }
@@ -14303,18 +14316,25 @@ private:
             }
         }
         // A boundary reader takes the source of an extension that its ABI
-        // piece promotes anyway; any other reader takes a copy.
+        // piece promotes anyway. A word used only to convert to float
+        // transfers directly from the already extended register.
         std::unordered_map<std::uint32_t, machine::Register> promoted;
         for (auto* instruction : folded) {
             const auto opcode = decode_opcode(instruction->opcode);
             const auto target = instruction->defs.front();
-            if ((opcode == Opcode::Sext || opcode == Opcode::Zext) &&
-                boundary_only[target.id]) {
-                promoted.emplace(target.id, instruction->uses.front());
-            }
+            const auto source = instruction->uses.front();
             instruction->opcode = Opcode::Reinterpret;
-            instruction->operands = {
-                machine::RegisterOperand{instruction->uses.front()}};
+            if (opcode == Opcode::Sext || opcode == Opcode::Zext) {
+                if (boundary_only[target.id]) {
+                    promoted.emplace(target.id, source);
+                } else if (source.mode.bits < 32 && target.mode == machine::i32 &&
+                           converts_to_float[target.id] && !other_reads[target.id]) {
+                    instruction->opcode = Opcode::Freinterpret;
+                    function.virtual_register_classes[target.id] =
+                        machine::VirtualRegisterClass::Floating;
+                }
+            }
+            instruction->operands = {machine::RegisterOperand{source}};
         }
         if (!promoted.empty()) {
             const auto source = [&](machine::Register value) {
@@ -15058,7 +15078,7 @@ private:
         };
 
         bool changed = false;
-        // Floating constants and GPR-carried parameters that only stores read.
+        // Values that only stores read can stay in their producer's bank.
         survey();
         std::vector<unsigned> stored(function.virtual_registers.size());
         std::vector<bool> volatile_store(stored.size());
@@ -15083,13 +15103,26 @@ private:
         for (auto& block : function.blocks) {
             for (auto& value : block.instructions) {
                 if (value.kind != machine::InstructionKind::Target ||
-                    value.defs.size() != 1 ||
-                    !floating(value.defs.front())) {
+                    value.defs.size() != 1 || !virtual_id(value.defs.front())) {
                     continue;
                 }
                 const auto id = value.defs.front().id;
                 if (uses[id] == 0 || stored[id] != uses[id]) continue;
                 const auto opcode = decode_opcode(value.opcode);
+                if (opcode == Opcode::Fptosi && !value.patch &&
+                    integer(value.defs.front()) &&
+                    value.defs.front().mode == machine::i32 &&
+                    value.uses.size() == 1 && floating(value.uses.front()) &&
+                    subtarget_.has_feature(Feature::Mips2)) {
+                    const auto replacement = create_floating_temporary(
+                        function, value.location, "stored.word");
+                    value.opcode = Opcode::FtruncateInt;
+                    value.defs = {replacement};
+                    retyped[id] = replacement;
+                    changed = true;
+                    continue;
+                }
+                if (!floating(value.defs.front())) continue;
                 if (opcode == Opcode::Fconstant) {
                     if (!whole(value.defs.front())) continue;
                 } else if (opcode == Opcode::Freinterpret && value.uses.size() == 2 &&
@@ -15532,6 +15565,7 @@ private:
                         ? 0U : 1U);
         case Opcode::Fptosi:
         case Opcode::Fptoui:
+        case Opcode::FtruncateInt:
             return sum({instruction.uses.empty() ||
                                 instruction.uses.front().mode.bits <= 32
                             ? I::TruncWS : I::TruncWD});
@@ -15633,6 +15667,7 @@ private:
         case Opcode::Uitofp: return issue(single ? I::CvtSW : I::CvtDW);
         case Opcode::Fptosi:
         case Opcode::Fptoui:
+        case Opcode::FtruncateInt:
             return issue(instruction.uses.empty() ||
                                  instruction.uses.front().mode.bits <= 32
                              ? I::TruncWS : I::TruncWD);
