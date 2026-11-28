@@ -479,7 +479,8 @@ public:
         const Symbol& symbol, const Section* symbol_section) const = 0;
     // Orders one section's REL relocations, which arrive in the order their
     // fixups were created; by default by offset.
-    virtual void order_relocations(std::vector<Relocation>& relocations) const {
+    virtual void order_relocations(const Assembler&, std::span<std::uint8_t>,
+                                   std::vector<Relocation>& relocations) const {
         std::stable_sort(relocations.begin(), relocations.end(),
                          [](const Relocation& left, const Relocation& right) {
                              return left.offset < right.offset;

@@ -2711,6 +2711,10 @@ if(BUILD_TESTING)
             LABELS "feature.assembler;arch.mips;check.compile;${labels}")
     endfunction()
     set(mips_assembler_checks ${CMAKE_SOURCE_DIR}/test/target/mips/assembler)
+    cross_mips_assembler_words(hi_addend_big hi_addend.s
+        "-target mips-unknown-elf" "-EB -32" "endian.big;feature.relocation")
+    cross_mips_assembler_words(hi_addend_little hi_addend.s
+        "-target mipsel-unknown-elf" "-EL -32" "endian.little;feature.relocation" -DORDER=little)
     cross_mips_assembler_words(fpr_names fpr_names.s
         "-target mips-unknown-elf -march=vr4300 -mabi=32" "-EB -march=vr4300 -mabi=32"
         "endian.big" -DCHECK=${mips_assembler_checks}/fpr_names_check.cmake)

@@ -781,11 +781,13 @@ public:
     std::optional<assembler::RelocationChoice> relocation(
         Assembler& as, const assembler::Fixup& fixup, const assembler::Value& value,
         const assembler::Symbol& symbol, const assembler::Section* symbol_section) const override;
-    void order_relocations(std::vector<assembler::Relocation>& relocations) const override;
+    void order_relocations(const Assembler& as, std::span<std::uint8_t> contents,
+                   std::vector<assembler::Relocation>& relocations) const override;
     // GNU as keeps relocations in the order of their fixups and moves each
     // HI16 (or GOT16 of a local symbol) that its next fixup does not match
     // before the LO16 it pairs with, the most recent first.
-    void gnu_order(std::vector<assembler::Relocation>& relocations) const;
+    void gnu_order(const Assembler& as, std::span<std::uint8_t> contents,
+                   std::vector<assembler::Relocation>& relocations) const;
 
 private:
     struct Settings {
@@ -3404,11 +3406,12 @@ std::optional<assembler::RelocationChoice> MipsTarget::relocation(
     return std::nullopt;
 }
 
-void MipsTarget::order_relocations(std::vector<assembler::Relocation>& relocations) const {
+void MipsTarget::order_relocations(const Assembler& as, std::span<std::uint8_t> contents,
+                            std::vector<assembler::Relocation>& relocations) const {
     // A REL HI16 must precede a LO16 of the same symbol and addend, the
     // linker's rule for reassembling the split addend.
     if (model_.gnu) {
-        gnu_order(relocations);
+        gnu_order(as, contents, relocations);
         return;
     }
     std::stable_sort(relocations.begin(), relocations.end(),
@@ -3451,7 +3454,8 @@ void MipsTarget::order_relocations(std::vector<assembler::Relocation>& relocatio
     for (const auto& entry : sorted) relocations[index++] = entry.relocation;
 }
 
-void MipsTarget::gnu_order(std::vector<assembler::Relocation>& relocations) const {
+void MipsTarget::gnu_order(const Assembler& as, std::span<std::uint8_t> contents,
+                            std::vector<assembler::Relocation>& relocations) const {
     // The section's fixups in creation order; a fixup resolved in place is
     // a gap, which separates a HI16 from the LO16 after it.
     struct Link {
@@ -3509,7 +3513,20 @@ void MipsTarget::gnu_order(std::vector<assembler::Relocation>& relocations) cons
     std::vector<assembler::Relocation> ordered;
     ordered.reserve(relocations.size());
     for (const auto& link : chain) {
-        if (link.relocation) ordered.push_back(*link.relocation);
+        if (!link.relocation) continue;
+        auto& record = ordered.emplace_back(*link.relocation);
+        if (record.target_addend == link.addend) continue;
+        // Preserve the section offset folded into a local symbol's addend.
+        const auto addend = static_cast<std::uint64_t>(record.addend) -
+                            static_cast<std::uint64_t>(record.target_addend) +
+                            static_cast<std::uint64_t>(link.addend);
+        record.target_addend = link.addend;
+        record.addend = static_cast<std::int64_t>(addend);
+        if (record.offset <= contents.size() && contents.size() - record.offset >= 4) {
+            auto field = contents.subspan(record.offset, 4);
+            const auto word = static_cast<std::uint32_t>(as.read_integer(field));
+            as.write_integer(field, insert_field(word, high16(addend)));
+        }
     }
     relocations = std::move(ordered);
 }

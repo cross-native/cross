@@ -4622,9 +4622,7 @@ bool Assembler::Impl::resolve_fixups() {
         }
     }
     for (auto& entries : relocations) {
-        if (as.object_.format == Format::Elf && !as.object_.rela) {
-            as.target_.order_relocations(entries);
-        } else {
+        if (as.object_.format != Format::Elf || as.object_.rela) {
             std::stable_sort(entries.begin(), entries.end(),
                              [](const Relocation& left, const Relocation& right) {
                                  return left.offset < right.offset;
@@ -4885,6 +4883,7 @@ std::vector<std::uint8_t> Assembler::Impl::write_elf_object() {
             entry.data = as.section_contents(SectionId{static_cast<std::uint32_t>(index)});
         }
         if (relocation_index[index] == 0) continue;
+        if (!as.object_.rela) as.target_.order_relocations(as, entry.data, relocations[index]);
         auto& rel = output[relocation_index[index] - 1];
         rel.name = strings.add((as.object_.rela ? ".rela" : ".rel") + section.name);
         rel.type = as.object_.rela ? elf::sht_rela : elf::sht_rel;

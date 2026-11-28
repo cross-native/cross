@@ -599,6 +599,9 @@ mode, `as` puts a `sync` before every `ll` and `lld` that does not follow
 one, and before an instruction at a local label that a branch between an
 `ll` and the `sc` after it targets, within the last five instructions.
 
+In ELF32 REL output, an unmatched `%hi` paired with a different `%lo`
+addend encodes the rounded high half of the selected low relocation’s addend.
+
 The objects carry the MIPS ELF header flags, `.MIPS.abiflags`, `.reginfo`
 (ELF32) or `.MIPS.options` (ELF64), neither loaded into the image, `.pdr`
 with a record for each `.end`, and `.gnu.attributes` with the floating-point
