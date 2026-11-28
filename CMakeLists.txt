@@ -16004,6 +16004,13 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/frontend/preprocessor_conditions.cmake")
     set_tests_properties(cross_preprocessor_conditions PROPERTIES
         LABELS "check.compile;arch.x86_64;arch.mips;frontend;feature.preprocessor")
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME cross_line_directive
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/frontend/line_directive.py"
+                    $<TARGET_FILE:cross_cc> "${CMAKE_CURRENT_BINARY_DIR}/line-directive")
+        set_tests_properties(cross_line_directive PROPERTIES
+            LABELS "check.compile;arch.x86_64;arch.mips;arch.aarch64;frontend;feature.preprocessor;diagnostics")
+    endif()
     add_test(NAME cross_preprocessor_dependencies
         COMMAND "${CMAKE_COMMAND}"
                 -DCPP=$<TARGET_FILE:cross_cpp>

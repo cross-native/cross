@@ -116,7 +116,8 @@ void Diagnostics::emit(DiagnosticLevel level, SourceLocation location,
             return;
         }
         item = item.file->logical_location(item);
-        stream_ << item.file->path.string() << ':' << item.line << ':'
+        const auto presumed = presumed_location(item);
+        stream_ << presumed.file->path.string() << ':' << presumed.line << ':'
                 << item.column << ": " << item_label << ": "
                 << item_message << '\n';
         const auto source_line = item.file->line(item.line);

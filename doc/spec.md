@@ -1758,7 +1758,7 @@ Cross preprocessing supports object-like, function-like, and variadic macros;
 argument prescan and rescanning; recursive-expansion prevention;
 stringification with `#`; token pasting with `##`; `#define`, `#undef`,
 `#if`, `#elif`, `#else`, `#endif`, `#ifdef`, `#ifndef`, `defined`, `#error`,
-`#warning`, `#require`, and active pragmas. The special replacement token
+`#warning`, `#require`, `#line`, and active pragmas. The special replacement token
 `$::macro::args`, or C's `__VA_ARGS__`, denotes the variadic arguments of a
 variadic macro.
 
@@ -1844,11 +1844,22 @@ and separate compilation”); preprocessing does not rename them.
 
 ### Source positions and dependency output
 
-`cpp` emits `#line` around inputs/includes. Diagnostics and dependencies use
-original paths and positions, and `$::source::file` uses the original path
-after `-ffile-prefix-map`; diagnostics include file, line, column when known,
-and reason. Lines and columns are those of the written source: a token that a
-source-macro expansion produces is located at the macro's invocation, and every
+`#line N` sets the presumed line number of the next source line in the
+current file. `#line N "file"` also sets its presumed file name to the
+contents of the string literal. `N` is a sequence of decimal digits with a
+value from 1 to 2147483647 inclusive. If the written operands match neither
+form, they undergo ordinary macro expansion and must then match one of the
+two forms. A skipped group ignores the directive.
+
+`$::source::line`, `$::source::file`, diagnostics, debug line tables, and
+the `#line` markers in preprocessed output use presumed positions.
+`-ffile-prefix-map` applies to the file macro and debugging information.
+Include lookup, dependencies, and primary source-unit identity use the
+actual files. Each included file starts at line 1 under its own name and
+the including file resumes its own numbering on return.
+
+Diagnostics include file, line, column when known, and reason. A token that
+a source-macro expansion produces is located at the macro's invocation, and every
 other token keeps its own position, unaffected by comments, line splices, and
 expansions earlier on its line.
 

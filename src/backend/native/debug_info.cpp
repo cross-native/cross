@@ -703,7 +703,7 @@ void DebugInfo::begin_function(hir::FunctionId function) {
 std::optional<DebugInfo::Position> DebugInfo::position(SourceLocation location) {
     const auto place = written_location(location);
     if (!place.valid() || place.line == 0) return std::nullopt;
-    return Position{file_number(mapped_source_path(options_, place.file->path)),
+    return Position{file_number(mapped_source_path(options_, *place.file)),
                     place.line, place.column, location.discriminator};
 }
 

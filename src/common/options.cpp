@@ -1479,9 +1479,7 @@ bool floating_contraction(const CompilerOptions& options) {
            floating::permits_contraction(options.floating_environment);
 }
 
-std::string mapped_source_path(const CompilerOptions& options,
-                               const std::filesystem::path& path) {
-    auto spelling = path.generic_string();
+static std::string map_file_prefix(const CompilerOptions& options, std::string spelling) {
     for (auto map = options.file_prefix_maps.rbegin();
          map != options.file_prefix_maps.rend(); ++map) {
         if (spelling.starts_with(map->first)) {
@@ -1489,6 +1487,15 @@ std::string mapped_source_path(const CompilerOptions& options,
         }
     }
     return spelling;
+}
+
+std::string mapped_source_path(const CompilerOptions& options,
+                               const std::filesystem::path& path) {
+    return map_file_prefix(options, path.generic_string());
+}
+
+std::string mapped_source_path(const CompilerOptions& options, const SourceFile& file) {
+    return map_file_prefix(options, file.filename());
 }
 
 std::string_view option_origin_name(OptionOrigin origin) {

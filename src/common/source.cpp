@@ -151,8 +151,8 @@ std::string_view SourceFile::line(unsigned number) const {
     return std::string_view(text).substr(begin, end - begin);
 }
 
-const SourceFile* SourceManager::load(const std::filesystem::path& path,
-                                      std::string& error) {
+SourceFile* SourceManager::load(const std::filesystem::path& path,
+                                std::string& error) {
     std::ifstream input(path, std::ios::binary);
     if (!input) {
         error = "cannot open input file '" + path.string() + "'";
@@ -164,11 +164,22 @@ const SourceFile* SourceManager::load(const std::filesystem::path& path,
         error = "cannot read input file '" + path.string() + "'";
         return nullptr;
     }
-    return add(path, buffer.str());
+    return store(std::make_unique<SourceFile>(path, buffer.str()));
 }
 
-const SourceFile* SourceManager::add(std::filesystem::path path, std::string text) {
-    return add(std::move(path), std::move(text), {});
+const SourceFile* SourceManager::line_filename(const std::string& name) {
+    const auto [entry, inserted] = line_filenames_.try_emplace(name);
+    if (inserted) {
+        auto* file = store(std::make_unique<SourceFile>(name, ""));
+        file->presumed_filename = &entry->first;
+        entry->second = file;
+    }
+    return entry->second;
+}
+
+SourceFile* SourceManager::store(std::unique_ptr<SourceFile> file) {
+    files_.push_back(std::move(file));
+    return files_.back().get();
 }
 
 const SourceFile* SourceManager::add(
@@ -178,11 +189,10 @@ const SourceFile* SourceManager::add(
     std::vector<SourceLocation> line_origins,
     std::vector<std::string> line_units,
     std::vector<ColumnOrigin> column_origins) {
-    files_.push_back(std::make_unique<SourceFile>(
+    return store(std::make_unique<SourceFile>(
         std::move(path), std::move(text), std::move(expansions),
         std::move(token_origins), std::move(line_origins),
         std::move(line_units), std::move(column_origins)));
-    return files_.back().get();
 }
 
 bool write_file(const std::filesystem::path& path, std::string_view text,
@@ -232,6 +242,21 @@ std::string quote_command_arg(std::string_view value) {
     return result;
 }
 
+SourceLocation presumed_location(SourceLocation written) {
+    if (!written.file || written.file->line_directives.empty()) return written;
+    const auto& directives = written.file->line_directives;
+    const auto after = std::upper_bound(directives.begin(), directives.end(), written.line,
+        [](unsigned line, const SourceFile::LineDirective& directive) {
+            return line < directive.physical_line;
+        });
+    if (after != directives.begin()) {
+        const auto& directive = *std::prev(after);
+        written.file = directive.presumed_file;
+        written.line = directive.presumed_line + (written.line - directive.physical_line);
+    }
+    return written;
+}
+
 SourceLocation written_location(SourceLocation location) {
     for (unsigned depth = 0; location.valid() && depth < 64; ++depth) {
         const auto* file = location.file;
@@ -242,15 +267,15 @@ SourceLocation written_location(SourceLocation location) {
         }
         if (location.line != 0 && location.line <= file->line_origins.size() &&
             file->line_origins[location.line - 1].valid())
-            return file->logical_location(location);
+            return presumed_location(file->logical_location(location));
         if (const auto* token = file->token_origin_at(location.offset);
             token && token->span.valid() && token->span.file != file) {
             location = token->span;
             continue;
         }
-        return location;
+        break;
     }
-    return location;
+    return presumed_location(location);
 }
 
 } // namespace cross

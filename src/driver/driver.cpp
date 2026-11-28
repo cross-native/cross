@@ -805,17 +805,17 @@ std::string with_line_markers(std::string_view source,
     std::istringstream input{std::string(source)};
     std::ostringstream output;
     std::string line;
-    std::filesystem::path previous;
+    std::string previous;
     unsigned previous_line = 0;
     bool inside_comment = false;
     std::size_t index = 0;
     while (std::getline(input, line)) {
-        const auto origin = index < origins.size() ? origins[index] : SourceLocation{};
-        const auto path = origin.file ? origin.file->path : primary;
+        const auto origin = index < origins.size() ? presumed_location(origins[index]) : SourceLocation{};
+        const auto path = origin.file ? origin.file->filename() : primary.generic_string();
         const auto number = origin.file ? origin.line : static_cast<unsigned>(index + 1);
         if (!inside_comment &&
             (index == 0 || path != previous || number != previous_line + 1))
-            output << "#line " << number << ' ' << std::quoted(path.generic_string()) << '\n';
+            output << "#line " << number << ' ' << quote_source_filename(path) << '\n';
         output << line << '\n';
         if (!inside_comment) {
             previous = path;
@@ -834,7 +834,6 @@ std::string without_line_markers(SourceManager& sources, const SourceFile& sourc
                                  Diagnostics& diagnostics) {
     std::istringstream input(source.text);
     std::ostringstream output;
-    std::unordered_map<std::string, const SourceFile*> named;
     std::unordered_map<std::string, unsigned> unit_counts;
     const SourceFile* logical = &source;
     unsigned logical_line = 1;
@@ -858,24 +857,14 @@ std::string without_line_markers(SourceManager& sources, const SourceFile& sourc
         if (!inside_comment && line.starts_with("#line") &&
             (line.size() == 5 ||
              std::isspace(static_cast<unsigned char>(line[5])) != 0)) {
-            std::istringstream marker(line.substr(5));
-            unsigned number = 0;
-            std::string path;
-            marker >> std::ws;
-            const auto first = marker.peek();
-            if (first >= 0 && std::isdigit(static_cast<unsigned char>(first)) != 0)
-                marker >> number >> std::ws;
-            if (marker.peek() == '"') marker >> std::quoted(path);
-            marker >> std::ws;
-            if (!marker || !marker.eof() || number == 0 || path.empty()) {
+            const auto control = parse_line_control(std::string_view(line).substr(5));
+            if (!control) {
                 diagnostics.error({&source, 0, physical_line, 1},
                                   "malformed preprocessed #line marker");
                 continue;
             }
-            auto [entry, inserted] = named.try_emplace(path, nullptr);
-            if (inserted) entry->second = sources.add(path, "");
-            logical = entry->second;
-            logical_line = number;
+            if (control->filename) logical = sources.line_filename(*control->filename);
+            logical_line = control->number;
             continue;
         }
         output << line << '\n';

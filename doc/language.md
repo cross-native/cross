@@ -601,6 +601,9 @@ The preprocessor is C99's with these changes:
   also does, and `$::source::file` and `$::source::line` replace `__FILE__`
   and `__LINE__`. An unresolved C spelling gives the corresponding Cross
   spelling in a diagnostic note. There are no date or time macros.
+  `#line 200 "grammar.y"` makes the next line appear as line 200 of
+  `grammar.y` in `$::source::line` and `$::source::file`, diagnostics,
+  and debug line tables. Omitting the file name keeps the current name.
 - Includes search only the including file's directory and explicit `-I` and
   `-isystem` directories. `#pragma once` is supported.
 - `#require condition, "reason"` fails translation when the condition is

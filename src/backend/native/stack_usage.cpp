@@ -22,7 +22,7 @@ std::string stack_usage_report(const hir::Module& module,
         const auto& entity = module.function(function->function);
         const auto place = written_location(entity.location);
         if (place.valid()) {
-            report += mapped_source_path(options, place.file->path) + ':' +
+            report += mapped_source_path(options, *place.file) + ':' +
                       std::to_string(place.line) + ':' +
                       std::to_string(place.column) + ':';
         }

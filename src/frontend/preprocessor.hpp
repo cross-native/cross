@@ -22,6 +22,16 @@ struct TextRun {
     SourceLocation location;
 };
 
+struct PreprocessingLine;
+
+struct LineControl {
+    unsigned number;
+    std::optional<std::string> filename;
+};
+
+std::optional<LineControl> parse_line_control(std::string_view operand);
+std::string quote_source_filename(std::string_view name);
+
 class Preprocessor {
 public:
     Preprocessor(SourceManager& sources, Diagnostics& diagnostics,
@@ -55,12 +65,10 @@ private:
 
     // Appends the file's lines, with their positions, and records it as
     // included.
-    bool load_file(const std::filesystem::path& path, std::vector<std::string>& lines,
-                   std::vector<SourceLocation>& locations,
-                   std::vector<std::vector<TextRun>>& runs);
+    SourceFile* load_file(const std::filesystem::path& path, std::vector<PreprocessingLine>& lines);
     // Evaluates conditionals, inserts the files that active #include
     // directives name, and expands macros.
-    std::string expand_macros(std::vector<std::string> lines, const SourceFile* file);
+    std::string expand_macros(std::vector<PreprocessingLine> lines);
     static constexpr std::size_t max_include_depth = 200;
     void record_columns(const std::vector<ExpandedOrigin>& origins, SourceLocation location,
                         const std::vector<TextRun>& runs);
@@ -75,6 +83,7 @@ private:
         ExpandedOrigin origin;
         std::vector<std::string> hidden;
         bool paste{};
+        unsigned presumed_line{};
     };
     static std::vector<Token> tokenize(std::string_view text);
     std::vector<Token> expand_tokens(std::vector<Token> tokens, unsigned depth,
@@ -92,7 +101,8 @@ private:
                             std::optional<SourceLocation> condition = {},
                             std::optional<SourceLocation> origin = {},
                             std::optional<OpenInvocation>* open = nullptr,
-                            std::vector<ExpandedOrigin>* origins = nullptr) const;
+                            std::vector<ExpandedOrigin>* origins = nullptr,
+                            std::span<const TextRun> runs = {}, std::size_t text_offset = 0) const;
     std::string evaluate_query(std::string_view name,
                                const std::vector<std::string>& arguments,
                                std::optional<SourceLocation> origin) const;
@@ -103,8 +113,7 @@ private:
     std::unordered_map<std::string, Macro> macros_;
     std::unordered_set<std::string> pragma_once_files_;
     std::unordered_set<std::string> already_included_;
-    std::vector<SourceLocation> line_locations_;
-    std::vector<std::vector<TextRun>> line_runs_;
+    std::vector<SourceLocation> unterminated_comments_;
     std::vector<SourceLocation> output_line_locations_;
     std::vector<ColumnOrigin> output_column_origins_;
     std::vector<std::filesystem::path> dependencies_;

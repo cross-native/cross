@@ -13,11 +13,22 @@
 #include <algorithm>
 #include <charconv>
 #include <cctype>
-#include <iomanip>
 #include <iterator>
 #include <sstream>
 
 namespace cross {
+
+struct PreprocessingLine {
+    SourceFile* file;
+    std::size_t offset;
+    unsigned number;
+    std::string text;
+    std::vector<TextRun> runs;
+    unsigned physical_lines{1};
+
+    SourceLocation location() const { return {file, offset, number, 1}; }
+};
+
 namespace {
 
 std::string trim(std::string_view text) {
@@ -54,7 +65,7 @@ std::string normalized(const std::filesystem::path& path) {
 }
 
 // `start` locates text[0]; `runs` are the later discontinuities, in order.
-SourceLocation run_location(SourceLocation start, const std::vector<TextRun>& runs,
+SourceLocation run_location(SourceLocation start, std::span<const TextRun> runs,
                             std::size_t index) {
     const auto after = std::upper_bound(
         runs.begin(), runs.end(), index,
@@ -69,19 +80,12 @@ SourceLocation run_location(SourceLocation start, const std::vector<TextRun>& ru
     return start;
 }
 
-struct PreprocessingLine {
-    std::string text;
-    SourceLocation location;
-    // Empty when every character follows `location` in the written line.
-    std::vector<TextRun> runs;
-};
-
 // Splicing precedes comment removal. Keep original positions even though
 // includes and continued directive lines later form one flattened stream.
-std::vector<PreprocessingLine> preprocessing_lines(const SourceFile& file,
-                                                 Diagnostics& diagnostics) {
+std::vector<PreprocessingLine> preprocessing_lines(SourceFile& file,
+                                                  std::vector<SourceLocation>& unterminated_comments) {
     std::vector<PreprocessingLine> result;
-    PreprocessingLine current{{}, {&file, 0, 1, 1}, {}};
+    PreprocessingLine current{&file, 0, 1, {}, {}};
     unsigned line = 1;
     const auto& text = file.text;
     for (std::size_t i = 0; i < text.size();) {
@@ -91,13 +95,14 @@ std::vector<PreprocessingLine> preprocessing_lines(const SourceFile& file,
             (next == '\r' && i + 2 < text.size() && text[i + 2] == '\n'))) {
             i += next == '\n' ? 2 : 3;
             ++line;
+            ++current.physical_lines;
             current.runs.push_back({current.text.size(), {&file, i, line, 1}});
             continue;
         }
         if (ch == '\n' || (ch == '\r' && next == '\n')) {
             i += ch == '\r' && next == '\n' ? 2 : 1;
             result.push_back(std::move(current));
-            current = {{}, {&file, i, ++line, 1}, {}};
+            current = {&file, i, ++line, {}, {}};
             continue;
         }
         current.text.push_back(ch);
@@ -138,7 +143,7 @@ std::vector<PreprocessingLine> preprocessing_lines(const SourceFile& file,
                 keep(' ', i);
                 if (next == '/') break;
                 block_comment = true;
-                comment_location = run_location(item.location, raw_runs, i);
+                comment_location = run_location(item.location(), raw_runs, i);
                 i += 2;
                 continue;
             }
@@ -147,16 +152,16 @@ std::vector<PreprocessingLine> preprocessing_lines(const SourceFile& file,
             ++i;
         }
         if (raw_runs.empty() && from.size() == raw.size()) continue;
-        auto expected = item.location;
+        auto expected = item.location();
         for (std::size_t index = 0; index < from.size(); ++index) {
-            const auto written = run_location(item.location, raw_runs, from[index]);
+            const auto written = run_location(item.location(), raw_runs, from[index]);
             if (written.line != expected.line || written.column != expected.column)
                 item.runs.push_back({index, written});
             expected = written;
             ++expected.column;
         }
     }
-    if (block_comment) diagnostics.error(comment_location, "unterminated block comment");
+    if (block_comment) unterminated_comments.push_back(comment_location);
     return result;
 }
 
@@ -193,7 +198,7 @@ std::optional<std::size_t> top_level_comma(std::string_view text) {
     return std::nullopt;
 }
 
-std::optional<std::string> require_reason(std::string_view text) {
+std::optional<std::string> single_string_literal(std::string_view text) {
     const auto literal = trim(text);
     if (literal.size() < 2 || literal.front() != '"') return std::nullopt;
     for (std::size_t index = 1; index < literal.size(); ++index) {
@@ -223,6 +228,31 @@ bool valid_macro_name(std::string_view text) {
 }
 
 } // namespace
+
+std::optional<LineControl> parse_line_control(std::string_view operand) {
+    const auto text = trim(operand);
+    unsigned number{};
+    const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), number);
+    if (error != std::errc{} || number == 0 || number > 2147483647U) return {};
+    const auto filename = trim(std::string_view(end, text.data() + text.size()));
+    if (filename.empty()) return LineControl{number, {}};
+    if (auto name = single_string_literal(filename)) return LineControl{number, std::move(name)};
+    return {};
+}
+
+std::string quote_source_filename(std::string_view name) {
+    std::string result = "\"";
+    for (const char ch : name) {
+        switch (ch) {
+        case '\n': result += "\\n"; break;
+        case '\r': result += "\\r"; break;
+        case '\0': result += "\\000"; break;
+        case '"': case '\\': result += '\\'; [[fallthrough]];
+        default: result += ch; break;
+        }
+    }
+    return result + '"';
+}
 
 Preprocessor::Preprocessor(SourceManager& sources, Diagnostics& diagnostics,
                            const CompilerOptions& options)
@@ -316,24 +346,20 @@ std::filesystem::path Preprocessor::find_include(
     return {};
 }
 
-bool Preprocessor::load_file(const std::filesystem::path& path, std::vector<std::string>& lines,
-                             std::vector<SourceLocation>& locations,
-                             std::vector<std::vector<TextRun>>& runs) {
+SourceFile* Preprocessor::load_file(const std::filesystem::path& path, std::vector<PreprocessingLine>& lines) {
     std::string error;
-    const auto* file = sources_.load(path, error);
+    auto* file = sources_.load(path, error);
     if (!file) {
         diagnostics_.command_error(error);
-        return false;
+        return nullptr;
     }
     const auto identity = normalized(path);
     already_included_.insert(identity);
     if (dependency_identities_.insert(identity).second) dependencies_.push_back(path);
-    for (auto& line : preprocessing_lines(*file, diagnostics_)) {
-        lines.push_back(std::move(line.text));
-        locations.push_back(line.location);
-        runs.push_back(std::move(line.runs));
-    }
-    return true;
+    auto loaded = preprocessing_lines(*file, unterminated_comments_);
+    lines.insert(lines.end(), std::make_move_iterator(loaded.begin()),
+                 std::make_move_iterator(loaded.end()));
+    return file;
 }
 
 std::vector<Preprocessor::Token> Preprocessor::tokenize(std::string_view text) {
@@ -678,11 +704,11 @@ std::vector<Preprocessor::Token> Preprocessor::expand_tokens(
             if (parenthesized) ++end;
             replacement = tokenize(macros_.contains(tokens[operand].text) ? "1 " : "0 ");
         } else if (origin && origin->valid() && name == "$::source::file") {
-            std::ostringstream spelling;
-            spelling << std::quoted(mapped_source_path(options_, origin->file->path));
-            replacement = tokenize(spelling.str());
+            const auto file = presumed_location(*origin).file;
+            replacement = tokenize(quote_source_filename(mapped_source_path(options_, *file)));
         } else if (origin && origin->valid() && name == "$::source::line") {
-            replacement = tokenize(std::to_string(origin->line));
+            const auto line = token.presumed_line ? token.presumed_line : presumed_location(*origin).line;
+            replacement = tokenize(std::to_string(line));
         } else {
             const auto found = macros_.find(name);
             if (found == macros_.end() ||
@@ -744,6 +770,7 @@ std::vector<Preprocessor::Token> Preprocessor::expand_tokens(
         }
         for (auto& part : replacement) {
             part.origin = {token.origin.input, true};
+            part.presumed_line = token.presumed_line;
             for (const auto& item : hidden)
                 if (std::find(part.hidden.begin(), part.hidden.end(), item) == part.hidden.end())
                     part.hidden.push_back(item);
@@ -763,8 +790,16 @@ std::string Preprocessor::expand_text(std::string_view text,
                                       std::optional<SourceLocation> condition,
                                       std::optional<SourceLocation> origin,
                                       std::optional<OpenInvocation>* open_invocation,
-                                      std::vector<ExpandedOrigin>* origins) const {
+                                      std::vector<ExpandedOrigin>* origins,
+                                      std::span<const TextRun> runs, std::size_t text_offset) const {
     auto input = tokenize(text);
+    if (origin && !runs.empty()) {
+        for (auto& token : input) {
+            if (token.identifier)
+                token.presumed_line = presumed_location(
+                    run_location(*origin, runs, text_offset + token.origin.input)).line;
+        }
+    }
     for (auto& token : input) token.hidden.assign(disabled.begin(), disabled.end());
     const auto tokens = expand_tokens(std::move(input), depth, condition, origin, open_invocation);
     std::string output;
@@ -814,7 +849,7 @@ void Preprocessor::record_columns(const std::vector<ExpandedOrigin>& origins,
     }
 }
 
-std::string Preprocessor::expand_macros(std::vector<std::string> lines, const SourceFile* file) {
+std::string Preprocessor::expand_macros(std::vector<PreprocessingLine> lines) {
     std::ostringstream output;
     // One past the last line of each file an active #include inserted.
     std::vector<std::size_t> included_ends;
@@ -829,50 +864,42 @@ std::string Preprocessor::expand_macros(std::vector<std::string> lines, const So
     const auto* target = target_for_triple(options_.target);
     const auto* abi = target ? find_abi(*target, options_.abi, options_.target) : nullptr;
     const auto address_bits = abi && abi->address_bits ? abi->address_bits : 64U;
-    const auto evaluate = [&](std::string_view expression, SourceLocation location) {
-        std::unordered_set<std::string> disabled;
-        const auto errors = diagnostics_.errors();
-        const auto expanded = expand_text(expression, disabled, 0, location,
-                                          location);
-        return diagnostics_.errors() == errors &&
-            evaluate_preprocessing_condition(expanded, location, diagnostics_, address_bits);
-    };
     std::size_t line_number = 0;
     while (line_number < lines.size()) {
         while (!included_ends.empty() && line_number >= included_ends.back())
             included_ends.pop_back();
-        auto line = std::move(lines[line_number++]);
+        auto item = std::move(lines[line_number++]);
+        auto& line = item.text;
         const auto stripped = trim(line);
-        const auto location = line_number <= line_locations_.size()
-            ? line_locations_[line_number - 1]
-            : SourceLocation{file, 0, static_cast<unsigned>(line_number), 1};
+        const auto location = item.location();
         const bool active = conditions.empty() || conditions.back().active;
         if (!stripped.starts_with('#')) {
             if (active) {
                 // An invocation's arguments may span lines; it ends at the
                 // matching parenthesis. Its expansion takes the first line.
-                auto runs = line_number <= line_runs_.size()
-                    ? line_runs_[line_number - 1] : std::vector<TextRun>{};
+                auto& runs = item.runs;
                 for (;;) {
                     std::unordered_set<std::string> disabled;
                     std::optional<OpenInvocation> open;
                     std::vector<ExpandedOrigin> origins;
-                    auto expanded = expand_text(line, disabled, 0, {}, location, &open, &origins);
+                    const auto presumed_runs = item.file->line_directives.empty()
+                        ? std::span<const TextRun>{} : std::span<const TextRun>(runs);
+                    auto expanded = expand_text(line, disabled, 0, {}, location, &open, &origins,
+                                                presumed_runs);
                     const auto next = line_number < lines.size()
-                        ? trim(lines[line_number]) : std::string{};
+                        ? trim(lines[line_number].text) : std::string{};
                     if (open && line_number < lines.size() && !next.starts_with('#') &&
                         (open->arguments || next.starts_with('('))) {
-                        const auto joined = line_number < line_locations_.size()
-                            ? line_locations_[line_number] : location;
+                        const auto& continuation = lines[line_number++];
+                        const auto joined = continuation.location();
                         runs.push_back({line.size(), joined});
                         line += ' ';
                         runs.push_back({line.size(), joined});
-                        if (line_number < line_runs_.size())
-                            for (auto run : line_runs_[line_number]) {
-                                run.index += line.size();
-                                runs.push_back(run);
-                            }
-                        line += lines[line_number++];
+                        for (auto run : continuation.runs) {
+                            run.index += line.size();
+                            runs.push_back(run);
+                        }
+                        line += continuation.text;
                         continue;
                     }
                     if (open && open->arguments)
@@ -887,10 +914,23 @@ std::string Preprocessor::expand_macros(std::vector<std::string> lines, const So
             continue;
         }
         const auto command = directive(stripped);
+        const auto expand_operand = [&](bool condition) {
+            std::unordered_set<std::string> disabled;
+            const auto runs = command.name == "line" || !item.file->line_directives.empty()
+                ? std::span<const TextRun>(item.runs) : std::span<const TextRun>{};
+            return expand_text(command.operand, disabled, 0, condition ? std::optional(location) : std::nullopt,
+                               location, nullptr, nullptr, runs, line.rfind(command.operand));
+        };
+        const auto evaluate = [&] {
+            const auto errors = diagnostics_.errors();
+            const auto expanded = expand_operand(true);
+            return diagnostics_.errors() == errors &&
+                evaluate_preprocessing_condition(expanded, location, diagnostics_, address_bits);
+        };
         if (command.name == "if" || command.name == "ifdef" || command.name == "ifndef") {
             bool selected = false;
             if (active) {
-                if (command.name == "if") selected = evaluate(command.operand, location);
+                if (command.name == "if") selected = evaluate();
                 else if (!valid_macro_name(command.operand)) {
                     diagnostics_.error(location, "#" + command.name + " requires exactly one macro name");
                 } else {
@@ -923,12 +963,26 @@ std::string Preprocessor::expand_macros(std::vector<std::string> lines, const So
                 group.active = group.parent_active && !group.branch_taken;
             } else {
                 group.active = group.parent_active && !group.branch_taken &&
-                    evaluate(command.operand, location);
+                    evaluate();
             }
             group.branch_taken = group.branch_taken || group.active;
             continue;
         }
         if (!active) continue;
+        if (command.name == "line") {
+            auto control = parse_line_control(command.operand);
+            if (!control) control = parse_line_control(expand_operand(false));
+            if (!control) {
+                diagnostics_.error(location, "#line requires a decimal number from 1 to 2147483647"
+                                             " and an optional string literal");
+            } else {
+                const auto next = item.number + item.physical_lines;
+                const auto* name = control->filename ? sources_.line_filename(*control->filename)
+                                                     : presumed_location(location).file;
+                item.file->line_directives.push_back({next, control->number, name});
+            }
+            continue;
+        }
         if (command.name == "pragma" && command.operand == "once") {
             if (location.file) pragma_once_files_.insert(normalized(location.file->path));
             continue;
@@ -957,22 +1011,13 @@ std::string Preprocessor::expand_macros(std::vector<std::string> lines, const So
                                                  " files deep: " + operand);
                 continue;
             }
-            std::vector<std::string> texts;
-            std::vector<SourceLocation> locations;
-            std::vector<std::vector<TextRun>> runs;
-            if (!load_file(included, texts, locations, runs)) continue;
+            std::vector<PreprocessingLine> texts;
+            if (!load_file(included, texts)) continue;
             const auto at = static_cast<std::ptrdiff_t>(line_number);
             lines.insert(lines.begin() + at, std::make_move_iterator(texts.begin()),
                          std::make_move_iterator(texts.end()));
-            line_locations_.insert(line_locations_.begin() + std::min<std::ptrdiff_t>(
-                                       at, static_cast<std::ptrdiff_t>(line_locations_.size())),
-                                   locations.begin(), locations.end());
-            line_runs_.insert(line_runs_.begin() + std::min<std::ptrdiff_t>(
-                                  at, static_cast<std::ptrdiff_t>(line_runs_.size())),
-                              std::make_move_iterator(runs.begin()),
-                              std::make_move_iterator(runs.end()));
-            for (auto& end : included_ends) end += locations.size();
-            included_ends.push_back(line_number + locations.size());
+            for (auto& end : included_ends) end += texts.size();
+            included_ends.push_back(line_number + texts.size());
             continue;
         }
         if (command.name == "define") {
@@ -1021,17 +1066,15 @@ std::string Preprocessor::expand_macros(std::vector<std::string> lines, const So
             continue;
         }
         if (command.name == "require") {
-            std::unordered_set<std::string> disabled;
             const auto errors = diagnostics_.errors();
-            const auto expanded = expand_text(command.operand, disabled, 0,
-                                              location, location);
+            const auto expanded = expand_operand(true);
             if (diagnostics_.errors() != errors) continue;
             const auto separator = top_level_comma(expanded);
             const auto condition = trim(std::string_view(expanded).substr(
                 0, separator.value_or(expanded.size())));
             std::optional<std::string> reason;
             if (separator) {
-                reason = require_reason(
+                reason = single_string_literal(
                     std::string_view(expanded).substr(*separator + 1));
                 if (!reason) {
                     diagnostics_.error(
@@ -1053,43 +1096,47 @@ std::string Preprocessor::expand_macros(std::vector<std::string> lines, const So
     }
     for (const auto& group : conditions)
         diagnostics_.error(group.location, "unterminated conditional directive");
+    for (const auto comment : unterminated_comments_)
+        diagnostics_.error(comment, "unterminated block comment");
+    unterminated_comments_.clear();
     return output.str();
 }
 
 std::string Preprocessor::process(const std::filesystem::path& input) {
-    line_locations_.clear();
-    line_runs_.clear();
+    unterminated_comments_.clear();
     output_line_locations_.clear();
     output_column_origins_.clear();
     dependencies_.clear();
     dependency_identities_.clear();
-    const auto forced = [&](const std::filesystem::path& name, std::vector<std::string>& lines) {
+    const auto forced = [&](const std::filesystem::path& name, std::vector<PreprocessingLine>& lines) {
         const auto path = find_include({}, name.string(), true);
         if (path.empty()) {
             diagnostics_.command_error("forced include file not found: " + name.string());
             return;
         }
-        load_file(path, lines, line_locations_, line_runs_);
+        load_file(path, lines);
     };
     for (const auto& name : options_.macro_includes) {
-        line_locations_.clear();
-        line_runs_.clear();
-        std::vector<std::string> lines;
+        std::vector<PreprocessingLine> lines;
         forced(name, lines);
-        expand_macros(std::move(lines), nullptr);
+        expand_macros(std::move(lines));
         output_line_locations_.clear();
         output_column_origins_.clear();
     }
-    line_locations_.clear();
-    line_runs_.clear();
-    std::vector<std::string> lines;
+    std::vector<PreprocessingLine> lines;
     for (const auto& name : options_.forced_includes) forced(name, lines);
-    load_file(input, lines, line_locations_, line_runs_);
+    const auto* primary = load_file(input, lines);
     if (diagnostics_.errors() != 0) return {};
     // Namespace canonicalization is represented structurally by the parser in
     // this first implementation stage; macro expansion still observes the
     // required namespace -> macro phase boundary.
-    return expand_macros(std::move(lines), nullptr);
+    auto result = expand_macros(std::move(lines));
+    if (primary && !primary->line_directives.empty()) {
+        output_line_locations_.push_back({primary, primary->text.size(),
+            static_cast<unsigned>(primary->line_starts.size()),
+            static_cast<unsigned>(primary->text.size() - primary->line_starts.back() + 1)});
+    }
+    return result;
 }
 
 } // namespace cross

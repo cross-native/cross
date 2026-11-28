@@ -29,6 +29,10 @@ accept it joined or separate (`-oout.s`, `-o out.s`).
 | `-emit-gimple`, `-emit-gimple=rtl` | GCC GIMPLE text, for comparison with GCC's back end | `input.gimple.c` |
 | `-fstack-usage` | With `-S` or `-c`, also the stack each function uses, in GCC's format | the output's name with `.su` |
 
+With a single input, `cc -E` writes `#line` directives that can be read
+again as Cross source (`.x`). A saved `.i` skips macro expansion and also
+accepts the source-unit boundaries emitted for multiple inputs.
+
 `-o FILE` names the output, and `-o -` writes it to standard output, which an
 object file (`-c`) cannot use; files written beside the output, such as those
 of `-fstack-usage` and `-MD`, then take the names they have without `-o`.
@@ -249,7 +253,7 @@ preset, profile, or command line), and whether it is `implemented` or only
 | `-feval-opportunistic-step-limit=N` | Evaluated instructions after which compile-time evaluation that nothing requires, such as of a call with constant arguments, gives up and leaves the code to run time (default 100000). |
 | `-fgeneric-instance-limit=N`, `-fgeneric-depth-limit=N` | Limits for the instances of generic functions, records, and unions per compilation (default 4096) and for nested instantiation (default 128). |
 | `-fzero-init-in-data` | Put zero-valued static objects with the initialized data instead of zero-filled storage such as `.bss`, so that an image patcher can change them; reads of such an object keep reading memory even when it is `const`. |
-| `-ffile-prefix-map=OLD=NEW` | Spell source paths that start with `OLD` as `NEW` in `$::source::file`, internal symbol names, and debugging information; line markers, dependency files, and diagnostics keep the real paths. Repeatable; the last matching mapping applies. |
+| `-ffile-prefix-map=OLD=NEW` | Spell source paths that start with `OLD` as `NEW` in `$::source::file`, internal symbol names, and debugging information; line markers and diagnostics show the unmapped presumed file name, and dependency files list the actual inputs. Repeatable; the last matching mapping applies. |
 
 With `-fmerge-constants`, the native ELF compiler puts terminated string
 literals in `.rodata.strE.A`, where `E` is the element size and `A` the
@@ -1339,7 +1343,7 @@ call-interface	adjust	private	reason=-	dropped=0,1	constants=1=-7	returned=2=x2,
 ## Diagnostics
 
 Diagnostics have the form `file:line:column: error: message`, followed by the
-source line and a caret. Lines and columns are those of the written source,
+source line and a caret. The file and line follow active `#line` directives. Columns refer to the written source,
 and a token that a preprocessor macro produces is reported at the macro's
 invocation; compiling `cpp` output (`.i`) instead reports columns of the
 preprocessed lines. Errors in generated code also show the macro or

@@ -325,6 +325,7 @@ struct Assembler::Impl {
         std::string name;
         unsigned directory{};
         std::optional<std::array<std::uint8_t, 16>> md5;
+        bool assigned{}; // .file can assign an empty name.
     };
     struct LineRow {
         SymbolId label{};
@@ -3345,7 +3346,7 @@ void Assembler::Impl::file(Statement& statement) {
     };
     if (*number == 0) {
         compilation_directory = directory;
-        root_file = LineFile{name, 0, md5};
+        root_file = LineFile{name, 0, md5, true};
         track_md5(md5.has_value());
         return;
     }
@@ -3355,7 +3356,7 @@ void Assembler::Impl::file(Statement& statement) {
     if (line_files.empty()) track_md5(md5.has_value());
     const auto index = static_cast<std::size_t>(*number);
     if (index >= line_files.size()) line_files.resize(index + 1);
-    if (!line_files[index].name.empty()) {
+    if (line_files[index].assigned) {
         as.error(statement.location, "file number " + std::to_string(index) + " already allocated");
         return;
     }
@@ -3374,7 +3375,7 @@ void Assembler::Impl::file(Statement& statement) {
         if (found == line_directories.end()) line_directories.push_back(directory);
         ++directory_index;
     }
-    line_files[index] = LineFile{name, directory_index, md5};
+    line_files[index] = LineFile{name, directory_index, md5, true};
     track_md5(md5.has_value());
 }
 
@@ -3401,7 +3402,7 @@ void Assembler::Impl::loc(Statement& statement) {
     LineRow row;
     row.file = static_cast<unsigned>(*file_number);
     if (*file_number != 0 && (static_cast<std::size_t>(*file_number) >= line_files.size() ||
-                              line_files[static_cast<std::size_t>(*file_number)].name.empty())) {
+                              !line_files[static_cast<std::size_t>(*file_number)].assigned)) {
         as.error(statement.location, "unassigned file number " + std::to_string(*file_number) +
                                          " in .loc directive");
         return;
@@ -4179,7 +4180,9 @@ void Assembler::Impl::emit_line_table() {
                     [](const auto& entry) { return entry.second.empty(); })) {
         return;
     }
-    const unsigned version = root_file ? 5 : 4;
+    // DWARF 4 uses an empty name to terminate the file list.
+    const unsigned version = root_file || std::ranges::any_of(line_files,
+        [](const LineFile& file) { return file.assigned && file.name.empty(); }) ? 5 : 4;
     const auto facts = as.target_.frame_facts();
     const unsigned address_size = as.object_.elf64 ? 8 : 4;
     const auto id = debug_section(".debug_line");

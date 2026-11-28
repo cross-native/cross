@@ -416,6 +416,7 @@ bool floating_contraction(const CompilerOptions& options);
 // matching -ffile-prefix-map applied.
 std::string mapped_source_path(const CompilerOptions& options,
                                const std::filesystem::path& path);
+std::string mapped_source_path(const CompilerOptions& options, const SourceFile& file);
 std::string_view option_origin_name(OptionOrigin origin);
 std::string option_value_text(const OptionValue& value);
 std::string option_type_text(const OptionDefinition& definition);

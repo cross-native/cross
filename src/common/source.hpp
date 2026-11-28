@@ -11,6 +11,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -329,6 +330,17 @@ struct SourceFile {
     std::filesystem::path path;
     std::string text;
     std::vector<std::size_t> line_starts{0};
+    struct LineDirective {
+        unsigned physical_line;
+        unsigned presumed_line;
+        const SourceFile* presumed_file;
+    };
+    std::vector<LineDirective> line_directives;
+    // A #line name is a string, so preserve even repeated path separators.
+    const std::string* presumed_filename{};
+    [[nodiscard]] std::string filename() const {
+        return presumed_filename ? *presumed_filename : path.generic_string();
+    }
     std::vector<SourceExpansion> expansions;
     // One logical origin per emitted source line; empty for written source.
     std::vector<SourceLocation> line_origins;
@@ -359,10 +371,10 @@ struct SourceFile {
 
 class SourceManager {
 public:
-    const SourceFile* load(const std::filesystem::path& path, std::string& error);
-    const SourceFile* add(std::filesystem::path path, std::string text);
+    SourceFile* load(const std::filesystem::path& path, std::string& error);
+    const SourceFile* line_filename(const std::string& name);
     const SourceFile* add(std::filesystem::path path, std::string text,
-                          std::vector<SourceExpansion> expansions,
+                          std::vector<SourceExpansion> expansions = {},
                           std::vector<SourceTokenOrigin> token_origins = {},
                           std::vector<SourceLocation> line_origins = {},
                           std::vector<std::string> line_units = {},
@@ -370,9 +382,14 @@ public:
     ExpansionId next_expansion() { return {++next_expansion_}; }
 
 private:
+    SourceFile* store(std::unique_ptr<SourceFile> file);
     std::vector<std::unique_ptr<SourceFile>> files_;
+    std::unordered_map<std::string, const SourceFile*> line_filenames_;
     std::uint64_t next_expansion_{};
 };
+
+// Apply active #line directives to a position in the written file.
+[[nodiscard]] SourceLocation presumed_location(SourceLocation written);
 
 // Where `location` is written: a generated token at the outermost invocation
 // that produced it, preprocessed text at the file and line its line marker
