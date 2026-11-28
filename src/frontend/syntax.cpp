@@ -496,27 +496,36 @@ void SyntaxExecution::publish_declarations(const Program& program,
     };
     const auto before = published();
     for (const auto& function : program.functions)
-        if (published_functions_.insert(function.get()).second)
+        if (published_functions_.insert(function.get()).second) {
+            declarations_.published_constant_name(function->name);
+            if (function->attribute("operator")) declarations_.published_constant_name("operator");
             declarations_.functions.push_back(copy_evaluation_declaration(*function));
+        }
     for (const auto& object : program.objects)
-        if (published_objects_.insert(object.get()).second)
+        if (published_objects_.insert(object.get()).second) {
+            declarations_.published_constant_name(object->name);
             declarations_.objects.push_back(copy_evaluation_declaration(*object));
+        }
     const auto publish_record = [&](const RecordDecl& record) {
         const auto prior = published_records_.find(record.nominal_key());
         if (prior != published_records_.end() && (prior->second || !record.complete)) return;
         published_records_[record.nominal_key()] = record.complete;
+        declarations_.published_constant_name(record.name);
         declarations_.records.push_back(copy_evaluation_declaration(record));
     };
     for (const auto& record : program.records) publish_record(record);
     for (const auto& record : pending_records) publish_record(record);
     const auto publish_enumeration = [&](const EnumDecl& enumeration) {
-        if (published_enumerations_.insert(enumeration.nominal_key()).second)
+        if (published_enumerations_.insert(enumeration.nominal_key()).second) {
+            declarations_.published_constant_name(enumeration.name);
+            for (const auto& item : enumeration.enumerators) declarations_.published_constant_name(item.name);
             declarations_.enumerations.push_back(copy_evaluation_declaration(enumeration));
+        }
     };
     for (const auto& enumeration : program.enumerations) publish_enumeration(enumeration);
     for (const auto& enumeration : pending_enumerations) publish_enumeration(enumeration);
-    // A new declaration can complete a type or change what a name in an
-    // initializer means: constant objects read before it start anew.
+    // Private values and incomplete generic instances still use the whole
+    // publication phase. Shared initializers also track individual names.
     if (published() != before) ++declarations_.evaluation_phase;
 }
 

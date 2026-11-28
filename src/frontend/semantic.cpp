@@ -2342,6 +2342,7 @@ EvaluationTask<bool> prepare_generic_record_async(NominalTypeKey key, Program& p
     EvaluationLayoutKind kind = EvaluationLayoutKind::Complete, bool substituted_members = false) {
     GenericResourceFrame resource_frame(state, program);
     if (state.resource_failed(program)) co_return false;
+    program.observe_constant_name(key.name);
     if (key.identity && key.identity->generic_owner) co_return true;
     auto& prepared_records = kind == EvaluationLayoutKind::Alignment
         ? state.required_record_alignments : state.required_records;
@@ -4402,6 +4403,7 @@ std::optional<ResolvedEnumerator> resolve_enumerator(
     if (name.context && name.context->value_binding.kind == ValueBinding::Kind::Enumerator) {
         if (const auto position = program.enumerator_index.bound(program, name.context->value_binding)) {
             const auto& enumeration = program.enumerations[position->declaration];
+            program.observe_constant_name(enumeration.name);
             return ResolvedEnumerator{&enumeration, &enumeration.enumerators[position->enumerator]};
         }
         return {};
@@ -4515,6 +4517,9 @@ public:
 
     void rewrite(std::unique_ptr<Expr>& expression, const FunctionDecl* caller,
                  const GenericExpansionState& state) {
+        if (program_.expansion_constant_reads && expression &&
+            (expression->kind == Expr::Kind::Unary || expression->kind == Expr::Kind::Binary))
+            program_.observe_constant_name("operator");
         if (!expression || bindings_.empty()) return;
         const auto infer = [&](const Expr& operand) {
             return infer_generic_actual(operand, caller, program_, state);
@@ -4757,20 +4762,40 @@ struct EvalValue {
 
 struct EvaluationConstantValues {
     std::map<std::pair<const StringLiteralStorage*, const FunctionScopeIdentity*>, const ObjectDecl*> strings;
+    struct Work {
+        ExpansionConstantReads reads;
+        // Whether nested objects were already paid for in this publication.
+        std::unordered_map<const ObjectDecl*, bool> warm;
+        // Source validation is paid for on the first call in an evaluator.
+        std::unordered_map<const FunctionDecl*, bool> calls;
+        std::uint64_t steps{};
+        std::size_t memory{};
+        unsigned peak_depth{};
+    };
     struct Value {
         EvalValue value;
         // The evaluation phase that last used the value.
         std::uint64_t phase{};
         // A value of literals alone, which outlives its phase.
         bool literal{};
+        std::unique_ptr<Work> work{};
     };
-    // The values of Program::evaluation_phase `phase`, and literal values of
-    // earlier phases; only values whose pointers are all relocatable.
+    // Only names that some saved computation observed need a revision.
+    std::unordered_map<std::string, std::uint64_t> revisions;
+    // Only values whose pointers are relocatable. Literals survive a change
+    // of phase; expansion computations can survive an unrelated publication.
     std::unordered_map<const ObjectDecl*, Value> values;
     std::uint64_t phase{};
     // The objects whose initializers some evaluator is evaluating.
     std::unordered_set<const ObjectDecl*> active;
 };
+
+void Program::published_constant_name(const std::string& name) {
+    if (!evaluation_constant_values) return;
+    auto& revisions = evaluation_constant_values->revisions;
+    if (const auto prior = revisions.find(name); prior != revisions.end())
+        prior->second = evaluation_phase + 1;
+}
 
 namespace {
 const ObjectDecl& lift_string_object(Program& program, std::unique_ptr<Expr> literal,
@@ -8182,6 +8207,8 @@ public:
     // they replace for uninstall to restore.
     void install() {
         installed_ = true;
+        // An isolated proof owns its validation and accounting state.
+        if (program_.expansion_constant_reads) program_.expansion_constant_reads->repeatable = false;
         previous_record_query_ = std::move(program_.evaluation_record_definition);
         inherited_record_query_ = previous_record_query_;
         previous_layout_preparation_ = std::move(program_.evaluation_prepare_layout);
@@ -9274,6 +9301,7 @@ public:
         const auto found = std::find_if(program_.objects.begin(), program_.objects.end(),
             [&](const auto& object) { return object->type == type && object->initializer; });
         if (found == program_.objects.end()) co_return;
+        if (work_) work_->reads.repeatable = false;
         auto* object = found->get();
         const auto* owner = object_lexical_function(program_, *object);
         const auto source_namespace = owner ? owner->source_namespace : namespace_prefix(object->name);
@@ -9377,6 +9405,7 @@ public:
         const auto key = type->nominal_key();
         const auto* owner = record_owner(key);
         if (!owner || !evaluation_only(*owner) || !owner->generic_parameters.empty()) co_return Preparation::Ready;
+        if (work_) work_->reads.repeatable = false;
         auto found = record_views_->find(key);
         if (found == record_views_->end()) {
             // Instantiate required generic calls on the definition graph before
@@ -9680,6 +9709,7 @@ public:
                     if (source->kind == Type::Kind::Record && source->nominal_identity &&
                         source->nominal_identity->function_scope == function.function_scope) {
                         const auto key = source->nominal_key();
+                        if (work_) work_->reads.repeatable = false;
                         auto found = record_views_->find(key);
                         if (found == record_views_->end()) {
                             const auto prepare_type = program_.evaluation_prepare_type;
@@ -9949,6 +9979,11 @@ public:
             selected = prepared.get();
         }
         const auto& function = *selected;
+        if (work_) {
+            work_->peak_depth = std::max(work_->peak_depth, depth_ + 1);
+            work_->calls.try_emplace(&source, source_validated_.contains(&function));
+            if (evaluation_only(source)) work_->reads.repeatable = false;
+        }
         if (++depth_ > program_.evaluation_limits.depth) {
             fail_resource(location,
                  "translation-time recursion depth exceeded " +
@@ -9992,11 +10027,15 @@ public:
                     co_return std::nullopt;
                 }
             }
+            const auto cases = validated_cases_.size();
+            const auto initializers = validated_initializers_.size();
             if (!(co_await validate_source_body_async(function, SourceValidationPhase::Invocation))) {
                 call_stack_.pop_back();
                 --depth_;
                 co_return std::nullopt;
             }
+            if (work_ && (cases != validated_cases_.size() || initializers != validated_initializers_.size()))
+                work_->reads.repeatable = false;
             source_validated_.insert(&function);
         }
         const auto previous_base = frame_base_;
@@ -10470,6 +10509,7 @@ private:
     }
 
     bool charge_input_context(const std::shared_ptr<const SyntaxContext>& context, SourceLocation location) {
+        if (work_) work_->reads.repeatable = false;
         if (!context || !charged_contexts_.insert(context).second) return true;
         auto size = syntax_context_storage(*context);
         if (context->parse_environment &&
@@ -10897,6 +10937,8 @@ private:
                                             const TypePtr& destination) {
         if (!source || !destination || destination->kind != Type::Kind::Pointer ||
             !pointer_resolver_) co_return std::nullopt;
+        // The target resolver has its own symbol and layout lookups.
+        if (work_) work_->reads.repeatable = false;
         std::vector<NameKey> locals;
         for (auto index = frame_base_; index < scopes_.size(); ++index)
             for (const auto& [name, cell] : scopes_[index]) locals.push_back(name);
@@ -13498,35 +13540,92 @@ private:
         return false;
     }
 
-    // The value of a constant object, evaluated once in each evaluation phase
-    // from its initializer, in the object's own scope and without the
+    using ConstantWork = EvaluationConstantValues::Work;
+
+    bool reuse_published_value(const ConstantWork& work, const EvaluationConstantValues& cache,
+                              std::uint64_t last_read) const {
+        for (const auto& name : work.reads.names)
+            if (cache.revisions.at(name) > last_read) return false;
+        for (const auto& [object, warm] : work.warm) {
+            const auto found = cache.values.find(object);
+            if (found == cache.values.end() || cache.active.contains(object)) return false;
+            if ((found->second.literal || found->second.phase == program_.evaluation_phase) != warm)
+                return false;
+        }
+        // Preserve the cold read's charges. If a limit would be crossed,
+        // execute it normally to diagnose the original instruction and stack.
+        return steps_ <= step_limit() && work.steps <= step_limit() - steps_ &&
+            work.memory <= program_.evaluation_limits.memory - meta_bytes_ - token_bytes_ &&
+            work.peak_depth <= program_.evaluation_limits.depth - depth_ &&
+            std::ranges::all_of(work.calls, [&](const auto& call) {
+                return source_validated_.contains(call.first) == call.second;
+            });
+    }
+
+    void include_constant_work(const ConstantWork* nested, bool cold) {
+        if (!work_) return;
+        if (!nested) {
+            work_->reads.repeatable = false;
+            return;
+        }
+        work_->reads.names.insert(nested->reads.names.begin(), nested->reads.names.end());
+        if (!cold) return;
+        work_->warm.insert(nested->warm.begin(), nested->warm.end());
+        work_->calls.insert(nested->calls.begin(), nested->calls.end());
+        work_->peak_depth = std::max(work_->peak_depth, depth_ + nested->peak_depth);
+    }
+
+    // Evaluate an initializer in the object's own scope and without the
     // reader's invocation. A cycle through initializers is an error.
     EvaluationTask<const EvalValue*> constant_value_async(const ObjectDecl& object, SourceLocation location) {
         if (constant_phase_ != program_.evaluation_phase) {
             constant_values_.clear();
             constant_phase_ = program_.evaluation_phase;
         }
-        if (const auto found = constant_values_.find(&object); found != constant_values_.end())
+        if (const auto found = constant_values_.find(&object); found != constant_values_.end()) {
+            if (work_) work_->reads.repeatable = false;
             co_return &found->second;
+        }
         if (!program_.evaluation_constant_values)
             program_.evaluation_constant_values = std::make_shared<EvaluationConstantValues>();
         const auto shared = program_.evaluation_constant_values;
         if (shared->phase != program_.evaluation_phase) {
-            std::erase_if(shared->values, [](const auto& entry) { return !entry.second.literal; });
+            std::erase_if(shared->values, [](const auto& entry) {
+                return !entry.second.literal && !entry.second.work;
+            });
             shared->phase = program_.evaluation_phase;
         }
         const auto found = shared->values.find(&object);
         // A later declaration of the object may still make it unreadable.
-        if (found != shared->values.end() && found->second.phase == program_.evaluation_phase)
+        const bool current = found != shared->values.end() && found->second.phase == program_.evaluation_phase;
+        if (work_) {
+            work_->reads.names.insert(object.name);
+            work_->warm.try_emplace(&object, current || (found != shared->values.end() && found->second.literal));
+        }
+        if (current) {
+            if (!found->second.literal) include_constant_work(found->second.work.get(), false);
             co_return &found->second.value;
+        }
         if (const auto* reason = constant_object_error(program_, object)) {
             fail(location, "runtime/static storage cannot be read during translation-time evaluation: '" +
                 object.name + "' " + reason);
             co_return nullptr;
         }
         if (found != shared->values.end()) {
-            found->second.phase = program_.evaluation_phase;
-            co_return &found->second.value;
+            auto& entry = found->second;
+            if (entry.literal || (entry.work && reuse_published_value(*entry.work, *shared, entry.phase))) {
+                if (!entry.literal) {
+                    include_constant_work(entry.work.get(), true);
+                    steps_ += entry.work->steps;
+                    meta_bytes_ += entry.work->memory;
+                    for (const auto& [callee, warm] : entry.work->calls) source_validated_.insert(callee);
+                    for (const auto& [nested, warm] : entry.work->warm)
+                        shared->values.at(nested).phase = program_.evaluation_phase;
+                }
+                entry.phase = program_.evaluation_phase;
+                co_return &entry.value;
+            }
+            shared->values.erase(found);
         }
         const auto cycle = "the initializer of constant object '" + object.name + "' depends on its own value";
         if (!shared->active.insert(&object).second) {
@@ -13538,6 +13637,7 @@ private:
             const ObjectDecl* object;
             ~Active() { constants.active.erase(object); }
         } active{*shared, &object};
+        const auto entry_depth = depth_;
         if (++depth_ > program_.evaluation_limits.depth) {
             fail_resource(location, "translation-time recursion depth exceeded " +
                 std::to_string(program_.evaluation_limits.depth));
@@ -13545,6 +13645,28 @@ private:
             co_return nullptr;
         }
         const auto phase = program_.evaluation_phase;
+        std::unique_ptr<ConstantWork> measured;
+        if (program_.evaluation_prepare_expression) {
+            measured = std::make_unique<ConstantWork>();
+            measured->peak_depth = depth_;
+            measured->reads.names.insert(object.name);
+        }
+        const auto start_steps = steps_;
+        const auto start_memory = meta_bytes_;
+        const auto start_tokens = token_bytes_;
+        const auto warnings = diagnostics_.warnings();
+        const auto functions = program_.functions.size();
+        const auto records = program_.records.size();
+        struct Recording {
+            Evaluator& evaluator;
+            ConstantWork* outer;
+            ExpansionConstantReads* reads;
+            ~Recording() {
+                evaluator.work_ = outer;
+                evaluator.program_.expansion_constant_reads = reads;
+            }
+        } recording{*this, std::exchange(work_, measured.get()),
+            std::exchange(program_.expansion_constant_reads, measured ? &measured->reads : nullptr)};
         if (program_.evaluation_prepare_object) {
             const auto errors = diagnostics_.errors();
             const auto prepare = program_.evaluation_prepare_object;
@@ -13597,7 +13719,10 @@ private:
         current_function_ = previous_function;
         frame_base_ = previous_base;
         --depth_;
-        if (!value) co_return nullptr;
+        if (!value) {
+            if (recording.outer) recording.outer->reads.repeatable = false;
+            co_return nullptr;
+        }
         // A value with only relocatable addresses serves the other evaluators
         // of its phase.
         const bool relocatable = std::all_of(value->object->pointers.begin(), value->object->pointers.end(),
@@ -13605,9 +13730,23 @@ private:
                 return slot.value->address || slot.value->label_address || slot.value->string ||
                     (slot.value->meta_pointer && slot.value->meta_pointer->constant_object);
             });
-        if (relocatable && phase == program_.evaluation_phase)
+        work_ = recording.outer;
+        if (relocatable && phase == program_.evaluation_phase) {
+            const bool literal = literal_constant(object);
+            if (measured && measured->reads.repeatable && warnings == diagnostics_.warnings() &&
+                functions == program_.functions.size() && records == program_.records.size() &&
+                start_tokens == token_bytes_) {
+                measured->steps = steps_ - start_steps;
+                measured->memory = meta_bytes_ - start_memory;
+                measured->peak_depth -= entry_depth;
+                for (const auto& name : measured->reads.names) shared->revisions.try_emplace(name, phase);
+            } else measured.reset();
+            include_constant_work(measured.get(), true);
+            if (literal) measured.reset();
             co_return &shared->values.emplace(&object, EvaluationConstantValues::Value{
-                std::move(*value), phase, literal_constant(object)}).first->second.value;
+                std::move(*value), phase, literal, std::move(measured)}).first->second.value;
+        }
+        if (work_) work_->reads.repeatable = false;
         co_return &constant_values_.emplace(&object, std::move(*value)).first->second;
     }
 
@@ -13668,6 +13807,7 @@ private:
         }
         auto found = resolve_enumerator(program_, current_function_, current_namespace_, expression);
         if (found && !found->enumerator->value && program_.evaluation_prepare_enumerator) {
+            if (work_) work_->reads.repeatable = false;
             const Program::EnumerationPosition position{
                 static_cast<std::size_t>(found->enumeration - program_.enumerations.data()),
                 static_cast<std::size_t>(found->enumerator - found->enumeration->enumerators.data())};
@@ -17186,6 +17326,7 @@ private:
                 }
                 snapshot.bytes = std::make_shared<const std::string>(std::move(data));
             }
+            if (work_) work_->reads.repeatable = false;
             if (counted_asset_backings_.insert(snapshot.bytes.get()).second &&
                 !charge_meta_bytes(snapshot.bytes->size(), expression.location))
                 co_return std::nullopt;
@@ -17872,6 +18013,7 @@ private:
     // evaluation phase `constant_phase_` that the program cannot share.
     std::unordered_map<const ObjectDecl*, EvalValue> constant_values_;
     std::uint64_t constant_phase_{};
+    EvaluationConstantValues::Work* work_{};
     // The storage of the record value read last, which an assignment from
     // an lvalue compares with its destination.
     struct RecordRead {

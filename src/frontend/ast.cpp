@@ -762,6 +762,7 @@ bool same_type(const TypePtr& left, const TypePtr& right) {
 }
 
 const RecordDecl* RecordSourceIndex::definition(const Program& program, const NominalTypeKey& key) {
+    program.observe_constant_name(key.name);
     if (program_ != &program || records_ != program.records.data() || count_ != program.records.size()) {
         definitions_.clear();
         for (const auto& record : program.records)
@@ -791,6 +792,7 @@ void Program::EnumeratorIndex::extend(const Program& program) {
 
 std::span<const Program::EnumerationPosition>
 Program::EnumeratorIndex::named(const Program& program, std::string_view name) {
+    program.observe_constant_name(name);
     extend(program);
     const auto found = names_.find(name);
     if (found == names_.end()) return {};
@@ -806,6 +808,7 @@ Program::EnumeratorIndex::bound(const Program& program, const ValueBinding& bind
 }
 
 std::shared_ptr<const RecordDecl> Program::record_definition(const NominalTypeKey& key) const {
+    observe_constant_name(key.name);
     if (evaluation_record_definition) {
         // A nested layout query may replace the scoped provider while running.
         const auto query = evaluation_record_definition;

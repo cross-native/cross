@@ -881,6 +881,13 @@ private:
 // share; defined by the evaluator.
 struct EvaluationConstantValues;
 
+// Successful and unsuccessful qualified lookups both matter: publishing a
+// nearer declaration can change which entity an initializer selects.
+struct ExpansionConstantReads {
+    std::unordered_set<std::string> names;
+    bool repeatable{true};
+};
+
 // Declarations keep their spelling once published. Appends extend the index in
 // source order. Callers that erase declarations reset the affected index.
 template<class Decl>
@@ -934,6 +941,11 @@ struct Program {
     // and a lifting pass, which changes how initializers spell addresses.
     std::shared_ptr<EvaluationConstantValues> evaluation_constant_values;
     std::uint64_t evaluation_phase{};
+    ExpansionConstantReads* expansion_constant_reads{};
+    void observe_constant_name(std::string_view name) const {
+        if (expansion_constant_reads) expansion_constant_reads->names.emplace(name);
+    }
+    void published_constant_name(const std::string& name);
     // Published layout can be reused during the final source-evaluation pass.
     // A private record view ends reuse for the rest of that pass.
     std::optional<std::uint64_t> constant_address_layout_revision;
@@ -1044,12 +1056,14 @@ struct Program {
     mutable SourceNameIndex<FunctionDecl> evaluation_definition_index;
     mutable SourceNameIndex<ObjectDecl> object_index;
     std::span<FunctionDecl* const> functions_named(std::string_view name) const {
+        observe_constant_name(name);
         return function_index.named(functions, name);
     }
     std::span<FunctionDecl* const> evaluation_definitions_named(std::string_view name) const {
         return evaluation_definition_index.named(evaluation_definitions, name);
     }
     std::span<ObjectDecl* const> objects_named(std::string_view name) const {
+        observe_constant_name(name);
         return object_index.named(objects, name);
     }
     // Source-unit identities in command-line order; they order emission.
