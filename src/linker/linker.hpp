@@ -3,6 +3,7 @@
 #pragma once
 
 #include "assembler/assembler.hpp"
+#include "common/block_profile.hpp"
 #include "common/diagnostic.hpp"
 
 #include <cstdint>
@@ -48,6 +49,7 @@ struct InputSection {
     // packs up to three types into `type`, the first in the low byte.
     std::vector<assembler::Relocation> relocations;
     bool rela{};
+    std::vector<sample::BlockRange> block_profile;
     // Placement.
     OutputSection* output{};
     std::uint64_t offset{};

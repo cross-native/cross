@@ -15,12 +15,15 @@ namespace cross::linker {
 [[nodiscard]] bool is_elf(std::span<const std::uint8_t> bytes);
 [[nodiscard]] bool is_archive(std::span<const std::uint8_t> bytes);
 
+enum class BlockProfiles { Ignore, Read, Preserve };
+
 // Reads an ELF file's sections, symbols, relocations, and groups. Only a
 // relocatable object is accepted unless `any_type` (for symbol files); null
 // after a diagnostic.
 [[nodiscard]] std::unique_ptr<InputFile> read_object(std::span<const std::uint8_t> bytes,
                                                      std::string path, std::string member,
-                                                     bool any_type, std::uint32_t absolute_relocation,
+                                                     bool any_type, BlockProfiles block_profiles,
+                                                     std::uint32_t absolute_relocation,
                                                      Diagnostics& diagnostics);
 
 struct Archive {

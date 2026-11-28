@@ -79,6 +79,64 @@ foreach(endian big little)
                 "${header}${zero}*(.text.cold_c)\n*(.text.main)\n*(.text.hot_a)\n")
     expect_symbols("direct ${endian}" "${out}/direct.elf" cold_c=80001000 main=80001080 hot_a=800010a0
                    cold_a=80001100 vec_handler=80001200)
+
+    # The handler covers every set. Uniform weights tie at every shift.
+    # Its block counts favor the sets occupied by the rarely used half.
+    file(READ "${sources}/cache_order.s" assembly)
+    string(REPLACE "vec_handler:\n    .space 120" "vec_handler:\n    .space 248" assembly "${assembly}")
+    file(WRITE "${out}/blocks-plain.s" "${assembly}")
+    run_checked("assemble uniform handler ${endian}" "${AS}" -target ${triple} "${out}/blocks-plain.s"
+                -o "${out}/blocks-plain.o")
+    run_checked("uniform handler ${endian}" "${LD}" -T "${sources}/cache_order.ld" "${out}/blocks-plain.o"
+                ${profile} -march=tiny-direct ${model} -o "${out}/blocks-plain.elf")
+    expect_symbols("uniform handler ${endian}" "${out}/blocks-plain.elf" main=80001000 hot_a=80001020)
+    file(WRITE "${out}/blocks.s" "${assembly}
+.pushsection .debug_cross_block_profile,\"e\",@progbits
+.balign 4
+.4byte 1,2,vec_handler
+.4byte 0,128
+.8byte 100
+.4byte 128,128
+.8byte 0
+.popsection
+")
+    run_checked("assemble blocks ${endian}" "${AS}" -target ${triple} "${out}/blocks.s" -o "${out}/blocks.o")
+    run_checked("extract block profile ${endian}" "${LLVM_OBJCOPY}"
+                "--dump-section=.debug_cross_block_profile=${out}/blocks.dat" "${out}/blocks.o")
+    file(READ "${out}/blocks.dat" block_bytes HEX)
+    if(endian STREQUAL big)
+        set(block_header "00000001000000020000000000000000000000800000000000000064")
+    else()
+        set(block_header "01000000020000000000000000000000800000006400000000000000")
+    endif()
+    expect("block profile format ${endian}" "${block_bytes}" "^${block_header}")
+    run_checked("Cross partial link blocks ${endian}" "${LD}" -r --gc-sections --gc-keep-exported
+                "${out}/blocks.o" -o "${out}/blocks-cross-r.o")
+    set(block_objects "${out}/blocks.o" "${out}/blocks-cross-r.o")
+    if(GNU_LD)
+        run_checked("GNU partial link blocks ${endian}" "${GNU_LD}" ${gnu_endian} -r --gc-sections
+                    --gc-keep-exported "${out}/blocks.o" -o "${out}/blocks-r.o")
+        list(APPEND block_objects "${out}/blocks-r.o")
+        run_checked("GNU final link blocks ${endian}" "${GNU_LD}" ${gnu_endian}
+                    -T "${sources}/cache_order.ld" "${out}/blocks-r.o" -o "${out}/blocks-gnu.elf")
+        run_checked("GNU final sections ${endian}" "${LLVM_READELF}" -SW "${out}/blocks-gnu.elf")
+        if(run_stdout MATCHES "debug_cross_block_profile")
+            message(FATAL_ERROR "GNU ld kept the block profile in its image")
+        endif()
+    endif()
+    foreach(block_object IN LISTS block_objects)
+        run_checked("block placement ${block_object}" "${LD}" -T "${sources}/cache_order.ld" "${block_object}"
+                    ${profile} -march=tiny-direct ${model} --print-section-order=${out}/blocks.order
+                    -o "${out}/blocks.elf")
+        expect_file("block order ${block_object}" "${out}/blocks.order"
+                    "${header}/* cache interference score = 125 */\n*(.text.cold_c)\n*(.text.main)\n*(.text.hot_a)\n")
+        expect_symbols("block placement ${block_object}" "${out}/blocks.elf" main=80001080 hot_a=800010a0)
+        run_checked("Cross final sections ${endian}" "${LLVM_READELF}" -SW "${out}/blocks.elf")
+        if(run_stdout MATCHES "debug_cross_block_profile")
+            message(FATAL_ERROR "Cross ld kept the block profile in its image")
+        endif()
+    endforeach()
+
     run_checked("again ${endian}" ${link} ${profile} -march=tiny-direct ${model}
                 --print-section-order=${out}/again.order -o "${out}/again.elf")
     foreach(suffix order elf)

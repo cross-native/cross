@@ -50,6 +50,10 @@ foreach(config "vr4300|-mprofile=vr4300-o32" "x86_64|-target;x86_64-unknown-linu
 
     compile(split -S -O2 -ffunction-sections ${profile} -o "${out}.split.s")
     file(READ "${out}.split.s" assembly)
+    if(NOT assembly MATCHES "\\.pushsection \\.debug_cross_block_profile,\"e\",@progbits" OR
+       NOT assembly MATCHES "\\.[48]byte \\.L[^\n]+\\.profile\\.cold\n")
+        message(FATAL_ERROR "${target}: missing excluded block profile for cold code")
+    endif()
     foreach(function IN LISTS split)
         foreach(text "\n.section \".text.unlikely.${function}\",\"ax\",@progbits\n"
                      "\n.type ${function}.cold,@function\n" "\n${function}.cold:\n"
@@ -96,6 +100,9 @@ foreach(config "vr4300|-mprofile=vr4300-o32" "x86_64|-target;x86_64-unknown-linu
         if(assembly MATCHES "\\.cold")
             message(FATAL_ERROR "${target} ${name}: a function has a cold part\n${assembly}")
         endif()
+        if(name STREQUAL "none" AND assembly MATCHES "debug_cross_block_profile")
+            message(FATAL_ERROR "${target}: emitted block weights without a sample profile")
+        endif()
     endforeach()
     # cold_likely has one inferred execution on the cold arm. An actual
     # observation of one execution is evidence and keeps that arm hot.
@@ -132,6 +139,10 @@ foreach(config "vr4300|-mprofile=vr4300-o32" "x86_64|-target;x86_64-unknown-linu
 
     # Each part has an FDE: nine functions and six cold parts.
     compile(unwind -c -O2 -funwind-tables -ffunction-sections ${profile} -o "${out}.unwind.o")
+    tool(sections "${LLVM_READELF}" -SW "${out}.unwind.o")
+    if(NOT sections MATCHES "\\.debug_cross_block_profile [^\n]* E +0 +0 +[48]")
+        message(FATAL_ERROR "${target}: missing excluded block-profile section\n${sections}")
+    endif()
     tool(frames "${LLVM_DWARFDUMP}" --eh-frame "${out}.unwind.o")
     string(REGEX MATCHALL "\n[0-9a-f]+ [0-9a-f]+ [0-9a-f]+ FDE " fdes "${frames}")
     list(LENGTH fdes count)

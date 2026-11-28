@@ -6,6 +6,7 @@
 #include "middle/mir_profile.hpp"
 #include "middle/mir_transform.hpp"
 #include "middle/shrink_wrap.hpp"
+#include "backend/native/block_profile.hpp"
 #include "backend/native/debug_info.hpp"
 #include "backend/native/frame_cfi.hpp"
 #include "backend/native/jump_tables.hpp"
@@ -25480,6 +25481,10 @@ private:
                     << "; .type 32; .endef\n";
         }
         output_ << symbol << ":\n";
+        native::BlockProfile block_profile(format_ == ObjectFormat::Elf && !options_.profile_sample_use.empty(),
+                                           true);
+        const auto profile_label = ".Lcross.x86." + hir::label_stem(entity) + ".profile";
+        block_profile.begin(output_, profile_label);
         // Mach-O block labels are not temporary symbols, and llvm-mc takes
         // no CFI directive after one; -g describes no Mach-O frames.
         cfi_ = describe_frame_with_cfi();
@@ -25514,6 +25519,7 @@ private:
         for (std::size_t index = 0; index < function.layout.size(); ++index) {
             const auto& current = block(function, function.layout[index]);
             if (current.cold && !cold_part) {
+                block_profile.end(output_);
                 if (locations_) debug_->variable_locations(output_, {});
                 const auto cold_section = assembly_section_directive(
                     format_, {own_section(entity) ? ".text.unlikely." + function.symbol
@@ -25533,8 +25539,10 @@ private:
                     cfi_state_ = frame_cfi().entry();
                     emit_frame_unwind(program.entry_unwind);
                 }
+                block_profile.begin(output_, profile_label + ".cold");
                 cold_part = true;
             }
+            block_profile.block(block_label(function, current.id), current);
             emit_block(function, current);
         }
         if (locations_) debug_->variable_locations(output_, {});
@@ -25595,10 +25603,12 @@ private:
             }
         }
         if (debug_) output_ << debug_->end_function(function.source, symbol, cfi_) << ":\n";
+        block_profile.end(output_);
         if (format_ == ObjectFormat::Elf) {
             const auto& part = cold_part ? cold_symbol : symbol;
             output_ << ".size " << part << ", .-" << part << "\n";
         }
+        block_profile.emit(output_);
         if (entity.retain && format_ == ObjectFormat::Coff &&
             entity.linkage == Linkage::Global) {
             output_ << ".section .drectve\n.ascii \" -include:"

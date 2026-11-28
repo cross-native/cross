@@ -284,6 +284,12 @@ Options that have no meaning without a hosted runtime, such as `-fno-builtin`,
 
 ### Sample profiles
 
+When compiling managed functions to ELF, `-fprofile-sample-use` also
+writes their final block ranges and counts in the excluded section
+described in [Object formats](targets.md#object-formats). A split function
+writes counts for its hot and cold parts. Linkers discard these counts
+from final images.
+
 `-fprofile-sample-use=FILE` reads LLVM's sample profile text format, as
 Clang's option of that name does. Any tool that knows how often code ran,
 such as a sampling profiler or an emulator that counts the instructions it
@@ -790,6 +796,11 @@ ran.
   for the share of intermediate calls made under that ancestor and
   decreases with each additional hop. Samples per line bound the call
   weight and account for interference the call graph leaves unexplained.
+  When an object includes block counts, the linker distributes the
+  section's samples across cache lines in proportion to its blocks'
+  execution counts and their bytes in each line. It keeps a small uniform
+  share for paths missed by the compiler profile. Sections without usable
+  counts use uniform weights.
   The linker tries several shifts of the first cluster with the available
   gap fillers and keeps the complete order with the lowest modeled
   interference score. Without cache facts, the order follows the clusters.

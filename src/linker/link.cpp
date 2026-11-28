@@ -96,6 +96,11 @@ bool debugging_section(std::string_view name) {
            name.starts_with(".mdebug");
 }
 
+BlockProfiles block_profiles(const Options& options) {
+    if (options.relocatable) return BlockProfiles::Preserve;
+    return options.sample_profile ? BlockProfiles::Read : BlockProfiles::Ignore;
+}
+
 bool reserved_section(const InputSection& section) {
     if ((section.flags & elf::shf_gnu_retain) != 0) return true;
     switch (section.type) {
@@ -162,7 +167,8 @@ void Link::fetch_pending() {
                                        "): archive member is not an ELF object");
             continue;
         }
-        auto file = read_object(bytes, archive.path, member.name, false, target_->absolute_relocation(), diagnostics_);
+        auto file = read_object(bytes, archive.path, member.name, false, block_profiles(options_),
+                                target_->absolute_relocation(), diagnostics_);
         if (file) {
             if (!file->has_image_groups) {
                 file->fallback_group = archive.group;
@@ -351,7 +357,8 @@ bool Link::open_input(const Input& input, std::vector<std::uint8_t> bytes, const
         return add_file(std::move(file));
     }
     if (input.kind == Input::Kind::JustSymbols) {
-        auto file = read_object(bytes, path, {}, true, target_->absolute_relocation(), diagnostics_);
+        auto file = read_object(bytes, path, {}, true, BlockProfiles::Ignore,
+                                target_->absolute_relocation(), diagnostics_);
         if (!file) return false;
         if (file->object.elf64 != object_.elf64 || file->object.machine != object_.machine) {
             diagnostics_.command_error(path + ": symbol file is incompatible with the output");
@@ -394,7 +401,8 @@ bool Link::open_input(const Input& input, std::vector<std::uint8_t> bytes, const
         diagnostics_.command_error(path + ": file format not recognized");
         return false;
     }
-    auto file = read_object(bytes, path, {}, false, target_->absolute_relocation(), diagnostics_);
+    auto file = read_object(bytes, path, {}, false, block_profiles(options_),
+                            target_->absolute_relocation(), diagnostics_);
     if (file && !file->has_image_groups) {
         file->fallback_group = input.group;
         for (auto& section : file->sections) if (section) section->image_group = input.group;

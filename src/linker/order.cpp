@@ -63,12 +63,8 @@ struct Edge {
 
 using Affinities = std::vector<std::map<std::size_t, double>>;
 
-double samples_per_line(const Node& node, std::uint64_t line) {
-    return node.density() * static_cast<double>(line);
-}
-
 Affinities interference(const std::vector<Node>& nodes, std::span<const Edge> edges,
-                        std::size_t recorded_count, const std::vector<double>& inflow, std::uint64_t line) {
+                        std::size_t recorded_count, const std::vector<double>& inflow) {
     Affinities weights(nodes.size());
     const auto add = [&](std::size_t a, std::size_t b, double weight) {
         weights[a][b] += weight;
@@ -137,12 +133,6 @@ Affinities interference(const std::vector<Node>& nodes, std::span<const Edge> ed
     for (std::size_t a = 0; a < nodes.size(); ++a) {
         for (const auto& [b, weight] : related[a]) {
             if (!weights[a].contains(b)) add(a, b, weight);
-        }
-    }
-    // A line cannot be displaced more often than it is used.
-    for (std::size_t a = 0; a < nodes.size(); ++a) {
-        for (auto& [b, weight] : weights[a]) {
-            weight = std::min({weight, samples_per_line(nodes[a], line), samples_per_line(nodes[b], line)});
         }
     }
     return weights;
@@ -226,13 +216,11 @@ public:
           sets_(std::max<std::uint64_t>(cache.size / (cache.line * cache.ways), 1)), occupants_(sets_),
           affinity_(affinity), placed_(nodes.size()), position_(start) {}
 
-    // Code outside the description that runs: `samples` over `size` bytes
-    // at `address`.
-    void occupy(std::uint64_t address, std::uint64_t size, double samples) {
-        const auto heat = samples / static_cast<double>(size) * static_cast<double>(line_);
-        for (auto line = address / line_; line <= (address + size - 1) / line_; ++line) {
+    // Hot code outside the description keeps its sets.
+    void occupy(std::uint64_t address, const InputSection& section, double samples) {
+        sample_lines(section, samples, address, [&](std::uint64_t line, double heat) {
             occupants_[line % sets_].push_back({line, used, heat, 0});
-        }
+        });
     }
 
     // The code that never ran, which fills the gaps.
@@ -253,10 +241,10 @@ public:
         for (const auto index : members) {
             const auto& section = *nodes_[index].section;
             position_ = align_up(position_, section.alignment);
-            placed_[index] = {position_ / line_, (position_ + section.size - 1) / line_ + 1};
-            for (auto line = placed_[index].first; line < placed_[index].second; ++line) {
-                occupants_[line % sets_].push_back({line, index, heat(index), nodes_[index].explained});
-            }
+            sample_lines(section, nodes_[index].samples, position_, [&](std::uint64_t line, double heat) {
+                occupants_[line % sets_].push_back({line, index, heat, nodes_[index].explained});
+                placed_[index].emplace_back(line, heat);
+            });
             position_ += section.size;
             order.push_back(index);
         }
@@ -279,7 +267,9 @@ public:
                     result += heat_cost(left.heat, left.explained, right);
                     if (left.node != used && right.node != used) {
                         const auto& row = affinity_[left.node];
-                        if (const auto it = row.find(right.node); it != row.end()) result += it->second;
+                        if (const auto it = row.find(right.node); it != row.end()) {
+                            result += std::min({it->second, left.heat, right.heat});
+                        }
                     }
                 }
             }
@@ -303,9 +293,45 @@ private:
                std::min(heat, other.heat);
     }
 
-    // Samples per cache line.
-    [[nodiscard]] double heat(std::size_t index) const {
-        return samples_per_line(nodes_[index], line_);
+    // Spread each block's executions across its bytes, then scale the
+    // resulting heat to the link profile's samples for the section.
+    template<class Emit>
+    void sample_lines(const InputSection& section, double samples, std::uint64_t address, Emit emit) const {
+        double mass = 0;
+        std::uint64_t covered = 0;
+        for (const auto& block : section.block_profile) {
+            mass += static_cast<double>(block.count) * static_cast<double>(block.size);
+            covered += block.size;
+        }
+        const auto density = samples / static_cast<double>(section.size);
+        if (mass == 0) {
+            const auto heat = density * static_cast<double>(line_);
+            for (auto line = address / line_; line <= (address + section.size - 1) / line_; ++line) {
+                emit(line, heat);
+            }
+            return;
+        }
+        const auto average = mass / static_cast<double>(covered);
+        // The compiler's sample may miss paths in the link profile's
+        // workloads. Leave a small uniform share on the mapped bytes.
+        constexpr double uniform_share = 1.0 / 8;
+        auto block = section.block_profile.begin();
+        std::uint64_t offset = 0;
+        for (auto line = address / line_; offset < section.size; ++line) {
+            const auto limit = offset + std::min(line_ - (address + offset) % line_, section.size - offset);
+            const auto bytes = limit - offset;
+            double heat = 0;
+            while (offset < limit) {
+                const bool in_block = block != section.block_profile.end() && offset >= block->offset;
+                const auto next = block == section.block_profile.end() ? limit
+                                  : std::min(limit, in_block ? block->offset + block->size : block->offset);
+                const auto count = in_block ? static_cast<double>(block->count) : average;
+                heat += count * static_cast<double>(next - offset);
+                offset = next;
+                if (in_block && offset == block->offset + block->size) ++block;
+            }
+            emit(line, (heat * (1 - uniform_share) / average + static_cast<double>(bytes) * uniform_share) * density);
+        }
     }
 
     // The shift whose interference is least, the smallest of equal ones.
@@ -313,34 +339,32 @@ private:
         // The cluster's lines from the current position, and how many of
         // them share each set.
         std::vector<std::pair<std::size_t, std::uint64_t>> lines;
+        std::vector<std::vector<double>> weights;
         std::vector<std::uint64_t> own(sets_);
         auto at = position_;
-        for (std::size_t member = 0; member < members.size(); ++member) {
-            const auto& section = *nodes_[members[member]].section;
+        for (const auto index : members) {
+            const auto& section = *nodes_[index].section;
             at = align_up(at, section.alignment);
-            for (auto line = at / line_; line <= (at + section.size - 1) / line_; ++line) {
-                lines.emplace_back(member, line);
+            std::map<double, std::size_t> by_heat;
+            sample_lines(section, nodes_[index].samples, at, [&](std::uint64_t line, double heat) {
+                const auto [found, inserted] = by_heat.emplace(heat, weights.size());
+                if (inserted) {
+                    auto& row = weights.emplace_back(sets_);
+                    for (std::uint64_t set = 0; set < sets_; ++set) {
+                        for (const auto& occupant : occupants_[set]) {
+                            row[set] += heat_cost(heat, nodes_[index].explained, occupant);
+                        }
+                    }
+                    for (const auto& [other, weight] : affinity_[index]) {
+                        for (const auto& [other_line, other_heat] : placed_[other]) {
+                            row[other_line % sets_] += std::min({weight, heat, other_heat});
+                        }
+                    }
+                }
+                lines.emplace_back(found->second, line);
                 ++own[line % sets_];
-            }
+            });
             at += section.size;
-        }
-        // Each member's interference with each set's occupants.
-        std::vector<std::vector<double>> weights(members.size(), std::vector<double>(sets_));
-        for (std::size_t member = 0; member < members.size(); ++member) {
-            const auto index = members[member];
-            auto& row = weights[member];
-            const auto mine = heat(index);
-            const auto known = nodes_[index].explained;
-            for (std::uint64_t set = 0; set < sets_; ++set) {
-                for (const auto& occupant : occupants_[set]) {
-                    row[set] += heat_cost(mine, known, occupant);
-                }
-            }
-            for (const auto& [other, weight] : affinity_[index]) {
-                for (auto line = placed_[other].first; line < placed_[other].second; ++line) {
-                    row[line % sets_] += weight;
-                }
-            }
         }
         std::uint64_t best = 0;
         double least = 0;
@@ -382,8 +406,8 @@ private:
     // calls the call targets explain.
     std::vector<std::vector<Occupant>> occupants_;
     const Affinities& affinity_;
-    // The lines each placed node takes, [first, end).
-    std::vector<std::pair<std::uint64_t, std::uint64_t>> placed_;
+    // Each placed node's lines and their heat.
+    std::vector<std::vector<std::pair<std::uint64_t, double>>> placed_;
     std::vector<std::size_t> cold_;
     std::uint64_t spare_{};
     std::uint64_t position_;
@@ -538,13 +562,13 @@ bool Link::order_sections() {
             } else {
                 // The code that runs elsewhere in the output section keeps
                 // its sets.
-                const auto affinity = interference(nodes, edges, recorded.size(), inflow, cache->line);
+                const auto affinity = interference(nodes, edges, recorded.size(), inflow);
                 Placer placer(nodes, affinity, *cache, addresses ? placement->output->address + item.offset : 0);
                 for (const auto* section : included) {
                     const auto found = counts.find(section);
                     if (addresses && found != counts.end() && found->second.samples > 0 &&
                         !index.contains(section) && section->output == placement->output) {
-                        placer.occupy(address(*section), section->size, found->second.samples);
+                        placer.occupy(address(*section), *section, found->second.samples);
                     }
                 }
                 placer.fillers(cold);

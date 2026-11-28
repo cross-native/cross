@@ -3,6 +3,7 @@
 
 #include "target/mips/function_plan.hpp"
 
+#include "backend/native/block_profile.hpp"
 #include "backend/native/function_code.hpp"
 #include "target/mips/relaxation.hpp"
 
@@ -1468,6 +1469,10 @@ void FunctionPlanner::build_issued_stream(const machine::Function& function,
         ',' + std::to_string(plan_.frame_size) + ',' + respell_registers("$ra", numeric_gprs_) + '\n';
     plan_.directives << ".type " << symbol << ",@function\n"
             << ".ent " << symbol << '\n' << symbol << ":\n" << frame_directive;
+    native::BlockProfile block_profile(!options_.profile_sample_use.empty(),
+                                       subtarget_.abi_info().address_bits > 32);
+    const auto profile_label = label_prefix(function) + ".profile";
+    block_profile.begin(plan_.directives, profile_label);
     // A naked function has no unwind description.
     plan_.cfi = (options_.unwind_tables || options_.asynchronous_unwind_tables ||
             debug_frames_) &&
@@ -1543,6 +1548,7 @@ void FunctionPlanner::build_issued_stream(const machine::Function& function,
     const auto cold_symbol = assembly_symbol(function.symbol + ".cold");
     const auto begin_cold_part = [&] {
         emit_shared_epilogue();
+        block_profile.end(plan_.directives);
         const auto cold_section = assembly_section_directive(
             format_, {own_section(entity) ? ".text.unlikely." + function.symbol
                                           : std::string(".text.unlikely"),
@@ -1558,6 +1564,7 @@ void FunctionPlanner::build_issued_stream(const machine::Function& function,
                 << '\n' << *cold_section << "\n.p2align 2\n.type " << cold_symbol
                 << ",@function\n.ent " << cold_symbol << '\n' << cold_symbol
                 << ":\n" << frame_directive;
+        block_profile.begin(plan_.directives, profile_label + ".cold");
         if (cfi) {
             plan_.directives << ".cfi_startproc\n";
             for (const auto& record : function.frame.program->entry_unwind)
@@ -1575,6 +1582,7 @@ void FunctionPlanner::build_issued_stream(const machine::Function& function,
         if (found->cold && !plan_.emitting_cold) begin_cold_part();
         plan_.emitting_block = found->id.value;
         code_label(block_label(function, found->id));
+        block_profile.block(block_label(function, found->id), *found);
         // A built-in's HI and LO values do not cross blocks.
         plan_.hilo_state.fill(found->id == function.entry && found->predecessors.empty()
                              ? HiloState::Entry
@@ -1715,6 +1723,7 @@ void FunctionPlanner::build_issued_stream(const machine::Function& function,
     native::finish_function_code(plan_.emitted_instructions != 0, [&](const auto& trap) {
         emit_terminator(function, layout, trap, function.entry, {});
     });
+    block_profile.end(plan_.directives);
     if (cfi) plan_.directives << ".cfi_endproc\n";
     if (debug_) {
         describe_homes(function);
@@ -1723,6 +1732,7 @@ void FunctionPlanner::build_issued_stream(const machine::Function& function,
     const auto& part = plan_.emitting_cold ? cold_symbol : symbol;
     plan_.directives << ".end " << part << "\n.size " << part << ",.-"
             << part << "\n.set reorder\n.set pop\n";
+    block_profile.emit(plan_.directives);
     plan_.active_signature.reset();
 }
 

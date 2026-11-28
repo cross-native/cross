@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "target/aarch64/emission.hpp"
 
+#include "backend/native/block_profile.hpp"
+
 #include "backend/native/debug_info.hpp"
 #include "backend/native/frame_cfi.hpp"
 #include "backend/native/literal_pool.hpp"
@@ -1004,6 +1006,10 @@ private:
         }
         if (!directives->empty()) out_ << *directives << '\n';
         out_ << ".type " << symbol_name << ",@function\n" << symbol_name << ":\n";
+        native::BlockProfile block_profile(format_ == ObjectFormat::Elf && !options_.profile_sample_use.empty(),
+                                           true);
+        const auto profile_label = ".Lcross.a64." + stem_ + ".profile";
+        block_profile.begin(out_, profile_label);
         cfi_ = (options_.unwind_tables || options_.asynchronous_unwind_tables ||
                 (debug_ && debug_->frames())) &&
                assembly_uses_dwarf_cfi(format_);
@@ -1058,6 +1064,7 @@ private:
                     diagnostics_.error(function.location, error);
                     return false;
                 }
+                block_profile.end(out_);
                 if (cfi_) out_ << ".cfi_endproc\n";
                 if (debug_) debug_->split_function(out_, cold_symbol);
                 out_ << ".size " << symbol_name << ", .-" << symbol_name << '\n' << *cold_section
@@ -1066,8 +1073,10 @@ private:
                     out_ << ".cfi_startproc\n";
                     cfi_state_ = cfi_frame_.entry();
                 }
+                block_profile.begin(out_, profile_label + ".cold");
                 cold_part = true;
             }
+            block_profile.block(block_label(id), *found);
             out_ << block_label(id) << ":\n";
             for (const auto& label : function.labels) {
                 if (label.block != id) continue;
@@ -1102,8 +1111,10 @@ private:
             describe_homes(function);
             out_ << debug_->end_function(function.source, symbol_name, cfi_) << ":\n";
         }
+        block_profile.end(out_);
         const auto& part = cold_part ? cold_symbol : symbol_name;
         out_ << ".size " << part << ", .-" << part << '\n';
+        block_profile.emit(out_);
         emit_jump_tables(function);
         return diagnostics_.errors() == 0;
     }

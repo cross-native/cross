@@ -133,6 +133,20 @@ drop it, aligned to the address size, and in the object's byte order:
 | Entries | Each aligned to the address size: a `u32` group index, padding to the address size, and an address-sized word with the target's absolute relocation (`R_X86_64_64`, `R_MIPS_32` or `R_MIPS_64`, `R_AARCH64_ABS64`) against a symbol at offset 0 of one section of that group. |
 | Names | Each group's name, ended by a zero byte. |
 
+An ELF object compiled with a sample profile can carry block counts in
+`.debug_cross_block_profile`. The section is non-allocated and has
+`SHF_EXCLUDE`. It is `SHT_PROGBITS` or, on MIPS, `SHT_MIPS_DWARF`.
+Partial links can concatenate records. Final links discard the section.
+All fields use the object's byte order.
+
+| Part | Contents |
+| --- | --- |
+| Record header | `u32` version 1, `u32` number of entries, then an address-sized word with the target's absolute relocation to the start of the code described by the record. |
+| Each entry | `u32` byte offset from that start, `u32` byte size, and `u64` execution count. Zero counts are valid. An all-ones count marks an unavailable count. Offsets are in increasing order and the ranges do not overlap. |
+
+Records are aligned to the ELF address size and have no internal or
+trailing padding. A split function uses a separate record for each part.
+
 A section that no entry names belongs to the default group.
 
 ## x86-64

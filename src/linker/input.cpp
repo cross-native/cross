@@ -13,6 +13,7 @@ namespace {
 constexpr std::uint16_t em_mips = 8;
 constexpr std::uint32_t sht_symtab_shndx = 18;
 constexpr std::uint32_t sht_llvm_addrsig = 0x6fff4c03;
+constexpr std::uint32_t sht_mips_dwarf = 0x7000001e;
 constexpr std::uint32_t grp_comdat = 1;
 
 class Reader {
@@ -78,6 +79,51 @@ std::string trim(std::string_view text) {
     return std::string(text);
 }
 
+void read_block_profile(InputFile& file, const InputSection& metadata, std::uint32_t absolute_relocation) {
+    if (metadata.type != elf::sht_progbits &&
+        !(file.object.machine == em_mips && metadata.type == sht_mips_dwarf)) return;
+    const Reader table(metadata.data, file.object.big_endian);
+    const unsigned width = file.object.elf64 ? 8 : 4;
+    std::unordered_map<std::uint64_t, const assembler::Relocation*> anchors;
+    for (const auto& relocation : metadata.relocations) {
+        if (relocation.type == absolute_relocation) anchors.emplace(relocation.offset, &relocation);
+    }
+    for (std::uint64_t base = 0; table.contains(base, 8 + width);) {
+        if (table.u32(base) != sample::block_profile_version) break;
+        const auto count = table.u32(base + 4);
+        const auto start = base + 8 + width;
+        const auto length = count * sample::block_profile_entry_size;
+        if (!table.contains(start, length)) break;
+        const auto anchor = anchors.find(base + 8);
+        base = start + length;
+        // Partial links with GC can drop the code a record describes.
+        if (anchor == anchors.end() || anchor->second->symbol.value >= file.symbols.size()) continue;
+        const auto& symbol = file.symbols[anchor->second->symbol.value];
+        if (symbol.shndx >= file.sections.size() || !file.sections[symbol.shndx]) continue;
+        auto& code = *file.sections[symbol.shndx];
+        if ((code.flags & elf::shf_execinstr) == 0) continue;
+        const auto addend = metadata.rela ? static_cast<std::uint64_t>(anchor->second->addend)
+                                         : table.integer(anchor->first, width);
+        const auto address = symbol.value + addend;
+        if (address > code.size) continue;
+        const auto before = code.block_profile.size();
+        std::uint64_t end = 0;
+        for (auto at = start; at < base; at += sample::block_profile_entry_size) {
+            const auto offset = table.u32(at);
+            const auto size = table.u32(at + 4);
+            if (offset < end || offset + size > code.size - address) {
+                code.block_profile.resize(before);
+                break;
+            }
+            end = offset + size;
+            const auto executions = table.u64(at + 8);
+            if (size != 0 && executions != sample::block_profile_unknown) {
+                code.block_profile.push_back({address + offset, size, executions});
+            }
+        }
+    }
+}
+
 } // namespace
 
 bool is_elf(std::span<const std::uint8_t> bytes) {
@@ -90,7 +136,7 @@ bool is_archive(std::span<const std::uint8_t> bytes) {
 }
 
 std::unique_ptr<InputFile> read_object(std::span<const std::uint8_t> bytes, std::string path,
-                                       std::string member, bool any_type,
+                                       std::string member, bool any_type, BlockProfiles block_profiles,
                                        std::uint32_t absolute_relocation,
                                        Diagnostics& diagnostics) {
     auto file = std::make_unique<InputFile>();
@@ -252,7 +298,9 @@ std::unique_ptr<InputFile> read_object(std::span<const std::uint8_t> bytes, std:
             file->executable_stack = (header.flags & elf::shf_execinstr) != 0;
             continue;
         }
-        if ((header.flags & elf::shf_exclude) != 0 && name != ".cross.groups") continue;
+        const bool block_profile = name == sample::block_profile_section && header.flags == elf::shf_exclude &&
+                                   block_profiles != BlockProfiles::Ignore;
+        if ((header.flags & elf::shf_exclude) != 0 && name != ".cross.groups" && !block_profile) continue;
         auto section = std::make_unique<InputSection>();
         section->file = file.get();
         section->name = std::move(name);
@@ -318,6 +366,25 @@ std::unique_ptr<InputFile> read_object(std::span<const std::uint8_t> bytes, std:
             }
             relocation.symbol = assembler::SymbolId{static_cast<std::uint32_t>(symbol)};
             target->relocations.push_back(relocation);
+        }
+    }
+    if (block_profiles == BlockProfiles::Read) {
+        bool found = false;
+        for (auto& section : file->sections) {
+            if (!section || section->name != sample::block_profile_section ||
+                section->flags != elf::shf_exclude) continue;
+            read_block_profile(*file, *section, absolute_relocation);
+            section.reset();
+            found = true;
+        }
+        if (found) {
+            for (auto& section : file->sections) {
+                if (!section || section->block_profile.empty()) continue;
+                auto& blocks = section->block_profile;
+                std::ranges::sort(blocks, {}, &sample::BlockRange::offset);
+                const auto overlaps = [](const auto& a, const auto& b) { return a.offset + a.size > b.offset; };
+                if (std::adjacent_find(blocks.begin(), blocks.end(), overlaps) != blocks.end()) blocks.clear();
+            }
         }
     }
     // Group identity comes from the relocation, not the relocated address.
