@@ -12,6 +12,28 @@ global void copy_variable(in u32 *to, in const u32 *from, in uptr count) { $::me
 global void move_variable(in u32 *to, in const u32 *from, in uptr count) { $::memmove(to, from, count); }
 global void set_variable(in u32 *to, in i32 value, in uptr count) { $::memset(to, value, count); }
 
+[[always_inline]] static void put(in void *to, in const void *from, in uptr count) {
+    $::memcpy(to, from, count);
+}
+global void copy_after_inline(in void *to, in const void *from) {
+    put(to, from, 64);
+}
+global void copy_unknown_alignment(in void *to, in const void *from, in uptr count) {
+    put(to, from, count);
+}
+static u64 aligned_from[8];
+static u64 aligned_to[8];
+global u64 copy_known_alignment() {
+    put(aligned_to, aligned_from, 64);
+    return aligned_to[7];
+}
+typedef u64 byte_aligned [[aligned(1)]];
+global byte_aligned packed_from[8];
+global byte_aligned packed_to[8];
+global void copy_byte_aligned() {
+    put(packed_to, packed_from, 64);
+}
+
 global u32 forwarded(in u32 value) {
     u32 local;
     $::memcpy(&local, &value, sizeof(local));

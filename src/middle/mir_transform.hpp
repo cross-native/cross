@@ -11,6 +11,8 @@
 #include <unordered_map>
 #include <utility>
 
+namespace cross::sample { struct BlockCount; }
+
 namespace cross::mir {
 
 // Target-independent canonical forms consumed by every native target and by
@@ -178,10 +180,13 @@ struct MemoryUnit {
 // a loop is shorter (size goals) or the code grows too large (speed goals).
 [[nodiscard]] unsigned straight_unit_limit(const CompilerOptions& options);
 
+enum class MemoryExpansion { Codegen, Assignment };
 // Expands $::memcpy, $::memmove, and $::memset into unit loads and stores,
 // and loops where the count is not a constant or the run is long.
 bool expand_memory_intrinsics(ManagedFunction& function, hir::Module& module,
-                              const Subtarget& subtarget, const CompilerOptions& options);
+                              const Subtarget& subtarget, const CompilerOptions& options,
+                              MemoryExpansion mode = MemoryExpansion::Codegen,
+                              std::span<const sample::BlockCount> counts = {});
 
 // Copies the records that only stores consume as units, without the
 // temporary that holds a record value (-ftree-sra).

@@ -3,6 +3,8 @@
 
 #include "middle/mir_transform.hpp"
 
+#include "common/sample_profile.hpp"
+
 #include "target/subtarget.hpp"
 #include "target/target.hpp"
 
@@ -182,11 +184,13 @@ unsigned access_alignment(const ManagedFunction& function, const hir::Module& mo
 class AggregateCopyExpansion {
 public:
     AggregateCopyExpansion(ManagedFunction& function, hir::Module& module,
-                           const Subtarget& subtarget, const CompilerOptions& options)
+                           const Subtarget& subtarget, const CompilerOptions& options,
+                           MemoryExpansion mode = MemoryExpansion::Codegen)
         : function_(function), module_(module), subtarget_(subtarget),
           options_(options), target_(subtarget.target()),
           uptr_(*module.builtin(BuiltinType::Uptr)),
-          byte_(module.add_qualifiers(*module.builtin(BuiltinType::U8), false, false, true)) {
+          byte_(module.add_qualifiers(*module.builtin(BuiltinType::U8), false, false, true)),
+          for_assignment_(mode == MemoryExpansion::Assignment) {
         select_memory_intrinsics_ = module_.address_bits == 64 &&
             target_.cost_model.select_memory_intrinsics &&
             target_.cost_model.select_memory_intrinsics(options_) &&
@@ -212,21 +216,20 @@ public:
         return true;
     }
 
-    bool run_memory() {
+    bool run_memory(std::span<const sample::BlockCount> counts) {
         if (std::ranges::none_of(function_.values, [&](const auto& value) {
                 return expand_memory_operation(value);
             })) return false;
-        rebuild();
+        rebuild(counts);
         remove_effectful_values(function_, dropped_);
         return true;
     }
 
 private:
     bool expand_memory_operation(const ManagedValue& value) const {
-        if (value.kind != ValueKind::Intrinsic) return false;
+        if (value.kind != ValueKind::Intrinsic || !memory_intrinsic_operation(value.intrinsic))
+            return false;
         if (value.intrinsic == IntrinsicOperation::Memmove) return true;
-        if (value.intrinsic != IntrinsicOperation::Memcpy &&
-            value.intrinsic != IntrinsicOperation::Memset) return false;
         // Keep the per-cell effects visible to source assignment checking
         // and leave known lengths to the portable straight-line planner.
         const auto local = [&](ValueId pointer) {
@@ -253,6 +256,7 @@ private:
         Strategy strategy{Strategy::Gather};
         // More units than the registers hold: long runs of them loop.
         bool large{};
+        bool price_unit_accesses{};
     };
 
     // A store takes a record of its pointee's type with other qualifiers,
@@ -382,7 +386,8 @@ private:
     std::vector<MemoryUnit> source_units(const ManagedBlock& block, std::size_t position,
                                          const MemoryAccess& source, std::uint64_t size,
                                          unsigned load_alignment, unsigned store_alignment,
-                                         const AccessAnalysis& analysis) const {
+                                         const AccessAnalysis& analysis,
+                                         const CompilerOptions& options) const {
         std::vector<std::optional<std::size_t>> writer(size);
         std::vector<std::pair<std::uint64_t, std::uint64_t>> extents;
         for (auto index = position; index-- > 0;) {
@@ -407,9 +412,9 @@ private:
                 if (!writer[at]) writer[at] = extents.size() - 1;
         }
         if (extents.empty())
-            return plan_memory_units(size, load_alignment, store_alignment, subtarget_, options_);
+            return plan_memory_units(size, load_alignment, store_alignment, subtarget_, options);
         const auto register_bytes = std::max(1U, subtarget_.integer_register_bits() / 8U);
-        const auto vector_bytes = preferred_vector_bits(subtarget_, options_, false, 64) / 8U;
+        const auto vector_bytes = preferred_vector_bits(subtarget_, options, false, 64) / 8U;
         std::vector<MemoryUnit> units;
         for (std::uint64_t offset = 0; offset < size;) {
             if (const auto store = writer[offset]; store && extents[*store].first == offset) {
@@ -420,9 +425,9 @@ private:
                 if (whole && std::has_single_bit(bytes) &&
                     (!vector || (bytes >= 16 && bytes <= vector_bytes)) &&
                     subtarget_.memory_access_instructions(
-                        options_, {static_cast<unsigned>(bytes), aligned_at(load_alignment, offset), false, vector}) &&
+                        options, {static_cast<unsigned>(bytes), aligned_at(load_alignment, offset), false, vector}) &&
                     subtarget_.memory_access_instructions(
-                        options_, {static_cast<unsigned>(bytes), aligned_at(store_alignment, offset), true, vector})) {
+                        options, {static_cast<unsigned>(bytes), aligned_at(store_alignment, offset), true, vector})) {
                     units.push_back({offset, static_cast<unsigned>(bytes), vector});
                     offset += bytes;
                     continue;
@@ -432,7 +437,7 @@ private:
             auto next = offset + 1;
             while (next < size && !(writer[next] && extents[*writer[next]].first == next)) ++next;
             for (auto unit : plan_memory_units(next - offset, aligned_at(load_alignment, offset),
-                                               aligned_at(store_alignment, offset), subtarget_, options_)) {
+                                               aligned_at(store_alignment, offset), subtarget_, options)) {
                 unit.offset += offset;
                 units.push_back(unit);
             }
@@ -530,7 +535,7 @@ private:
                 const auto load_alignment = alignment(value, value.type);
                 copy.units = source && source->address.base == MemoryAddress::Base::Slot
                     ? source_units(block, position, *source, size, load_alignment,
-                                   store_alignment, analysis)
+                                   store_alignment, analysis, options_)
                     : plan_memory_units(size, load_alignment, store_alignment,
                                         subtarget_, options_);
                 if (target_.cost_model.floating_copy_access && limits[1] != 0 &&
@@ -882,14 +887,14 @@ private:
     // group in each pass, or one unit for size.
     void move_units(const Copy& copy, const ManagedValue& load, ValueId source,
                     const ManagedValue& store, ValueId destination,
-                    bool descending = false, std::optional<ValueId> fill = {}) {
+                    const CompilerOptions& options, bool descending = false, std::optional<ValueId> fill = {}) {
         constexpr std::uint64_t group = 4;
         const std::uint64_t pass_units =
-            options_.optimize_for == OptimizationGoal::Size ||
-                    options_.optimize_for == OptimizationGoal::MinimumSize
+            options.optimize_for == OptimizationGoal::Size ||
+                    options.optimize_for == OptimizationGoal::MinimumSize
                 ? 1U : group;
         const auto record_type = load.type;
-        const auto limit = straight_unit_limit(options_);
+        const auto limit = straight_unit_limit(options);
         struct Run {
             std::size_t first, last;
         };
@@ -927,7 +932,15 @@ private:
                                    unit_alignment(store, record_type, *at));
                 }
             };
-            if (!copy.large || count <= limit) {
+            auto straight_limit = limit;
+            if (copy.price_unit_accesses && pass_units == 1) {
+                const auto cost = subtarget_.memory_access_instructions(
+                    options, {unit.bytes, to == 0 ? unit.bytes : to, true, unit.vector}) +
+                    (fill ? 0U : subtarget_.memory_access_instructions(
+                        options, {unit.bytes, from == 0 ? unit.bytes : from, false, unit.vector}));
+                straight_limit = std::min(limit, 1U + 6U / std::max(1U, cost));
+            }
+            if (!copy.large || count <= straight_limit) {
                 straight(0, count);
                 continue;
             }
@@ -1025,15 +1038,36 @@ private:
         open(after);
     }
 
-    unsigned pointee_alignment(ValueId pointer) const {
+    unsigned pointer_alignment(ValueId pointer, const AccessAnalysis& analysis) const {
         const auto& type = module_.type(function_.values[pointer.value].type);
-        return static_cast<unsigned>(hir::layout_alignment(module_, *type.pointee, target_).value_or(1));
+        const auto natural = natural_alignment_of(module_, *type.pointee, target_);
+        const auto requested = module_.type(*type.pointee).alignment;
+        const auto declared = requested ? std::min(natural, requested) : natural;
+        if (for_assignment_) return declared;
+        const auto address = analysis.decompose(pointer);
+        unsigned base_alignment;
+        if (address.base == MemoryAddress::Base::Slot) {
+            const auto& slot = function_.slots[address.id];
+            base_alignment = std::max(slot.minimum_alignment, static_cast<unsigned>(
+                hir::layout_alignment(module_, slot.type, target_).value_or(1)));
+        } else if (address.base == MemoryAddress::Base::Object) {
+            const auto& object = module_.objects[address.id];
+            base_alignment = std::max(object.minimum_alignment, static_cast<unsigned>(
+                hir::layout_alignment(module_, object.type, target_).value_or(1)));
+        } else {
+            return declared;
+        }
+        auto proven = aligned_at(base_alignment, static_cast<std::uint64_t>(address.offset));
+        if (address.index) proven = aligned_at(proven, address.scale);
+        return std::max(declared, proven);
     }
 
-    void expand_memory(const ManagedValue& value, const ManagedBlock& block, std::size_t position) {
+    void expand_memory(const ManagedValue& value, const ManagedBlock& block,
+                       std::size_t position, const CompilerOptions& options) {
         const bool set = value.intrinsic == IntrinsicOperation::Memset;
-        const auto destination_alignment = pointee_alignment(value.operands[0]);
-        const auto source_alignment = set ? destination_alignment : pointee_alignment(value.operands[1]);
+        const AccessAnalysis analysis(function_, module_, target_);
+        const auto destination_alignment = pointer_alignment(value.operands[0], analysis);
+        const auto source_alignment = set ? destination_alignment : pointer_alignment(value.operands[1], analysis);
         const auto bytes_pointer = [&](ValueId pointer_value) {
             return reinterpret(pointer_value, pointer(byte_, function_.values[pointer_value.value].type));
         };
@@ -1042,7 +1076,8 @@ private:
         const auto count = value.operands[2];
         const auto fill = set ? std::optional(value.operands[1]) : std::nullopt;
         const auto amount = function_.values[count.value];
-        const auto direction = [&](bool descending) {
+        const auto direction = [&](bool descending, unsigned width,
+                                   unsigned from_alignment, unsigned to_alignment) {
             if (amount.kind == ValueKind::ConstantInteger) {
                 ManagedValue load;
                 load.type = byte_;
@@ -1050,14 +1085,14 @@ private:
                 ManagedValue store;
                 store.memory_alignment = destination_alignment;
                 const auto widest = std::max(subtarget_.integer_register_bits() / 8U,
-                    preferred_vector_bits(subtarget_, options_, false, 64) / 8U);
-                if (amount.integer > static_cast<std::uint64_t>(straight_unit_limit(options_)) * widest) {
+                    preferred_vector_bits(subtarget_, options, false, 64) / 8U);
+                if (amount.integer > static_cast<std::uint64_t>(straight_unit_limit(options)) * widest) {
                     // Plan one repeating group, rather than a range-sized list.
                     const auto unit = plan_memory_units(widest,
                         set ? std::nullopt : std::optional(source_alignment), destination_alignment,
-                        subtarget_, options_).front();
-                    const auto members = options_.optimize_for == OptimizationGoal::Size ||
-                        options_.optimize_for == OptimizationGoal::MinimumSize ? 1U : 4U;
+                        subtarget_, options).front();
+                    const auto members = options.optimize_for == OptimizationGoal::Size ||
+                        options.optimize_for == OptimizationGoal::MinimumSize ? 1U : 4U;
                     const auto span = static_cast<std::uint64_t>(unit.bytes) * members;
                     const auto passes = amount.integer / span;
                     const auto rest = amount.integer % span;
@@ -1068,11 +1103,12 @@ private:
                         Copy copy;
                         copy.units = plan_memory_units(rest,
                             set ? std::nullopt : std::optional(source_alignment), destination_alignment,
-                            subtarget_, options_);
+                            subtarget_, options);
                         const auto offset = constant(passes * span);
                         const auto source_tail = indexed(source, offset);
                         const auto destination_tail = indexed(destination, offset);
-                        move_units(copy, load, source_tail, store, destination_tail, descending, fill);
+                        move_units(copy, load, source_tail, store, destination_tail, options,
+                                   descending, fill);
                     };
                     if (descending && rest) tail();
                     loop(passes, [&](ValueId pass) {
@@ -1081,7 +1117,8 @@ private:
                         const auto offset = binary(BinaryOperation::Multiply, uptr_, pass, constant(span));
                         const auto source_group = indexed(source, offset);
                         const auto destination_group = indexed(destination, offset);
-                        move_units(group, load, source_group, store, destination_group, descending, fill);
+                        move_units(group, load, source_group, store, destination_group, options,
+                                   descending, fill);
                     });
                     if (!descending && rest) tail();
                     return;
@@ -1091,23 +1128,17 @@ private:
                 access.kind = ValueKind::PointerLoad;
                 access.type = byte_;
                 access.operands = {value.operands[1]};
-                const AccessAnalysis analysis(function_, module_, target_);
                 const auto memory = set ? std::nullopt : analysis.access(access);
                 copy.units = memory && memory->address.base == MemoryAddress::Base::Slot
                     ? source_units(block, position, *memory, amount.integer, source_alignment,
-                                   destination_alignment, analysis)
+                                   destination_alignment, analysis, options)
                     : plan_memory_units(amount.integer, set ? std::nullopt : std::optional(source_alignment),
-                                        destination_alignment, subtarget_, options_);
+                                        destination_alignment, subtarget_, options);
                 copy.large = true;
-                move_units(copy, load, source, store, destination, descending, fill);
+                copy.price_unit_accesses = !for_assignment_;
+                move_units(copy, load, source, store, destination, options, descending, fill);
                 return;
             }
-            auto width = std::bit_floor(std::min({source_alignment, destination_alignment,
-                                                 std::max(1U, subtarget_.integer_register_bits() / 8U)}));
-            while (width > 1 &&
-                (!subtarget_.memory_access_instructions(options_, {width, destination_alignment, true, false}) ||
-                 (!set && !subtarget_.memory_access_instructions(options_, {width, source_alignment, false, false}))))
-                width /= 2;
             const auto shift = constant(static_cast<unsigned>(std::countr_zero(width)));
             const auto whole = width == 1 ? count : binary(BinaryOperation::ShiftRightLogical, uptr_, count, shift);
             const auto tail = width == 1 ? constant(0) : binary(BinaryOperation::BitAnd, uptr_, count, constant(width - 1));
@@ -1127,21 +1158,72 @@ private:
                     const auto address = [&](ValueId base) {
                         return reinterpret(indexed(base, offset), pointer(type, function_.values[base.value].type));
                     };
-                    const auto data = filled ? *filled : load_unit(address(source), type, 0);
-                    store_unit(address(destination), data, 0);
+                    const auto assumed = [&](unsigned alignment) {
+                        return size <= alignment ? 0U : alignment;
+                    };
+                    const auto data = filled ? *filled :
+                        load_unit(address(source), type, assumed(from_alignment));
+                    store_unit(address(destination), data, assumed(to_alignment));
                 });
             };
             if (descending && width > 1) units(true);
             units(false);
             if (!descending && width > 1) units(true);
         };
-        if (value.intrinsic == IntrinsicOperation::Memmove) {
+        const auto move = [&](unsigned width, unsigned from, unsigned to) {
+            if (value.intrinsic != IntrinsicOperation::Memmove) {
+                direction(false, width, from, to);
+                return;
+            }
             const auto destination_integer = reinterpret(destination, uptr_);
             const auto source_integer = reinterpret(source, uptr_);
             const auto upward = binary(BinaryOperation::UnsignedLessEqual, *module_.builtin(BuiltinType::Bool),
                                        destination_integer, source_integer);
-            choose(upward, [&] { direction(false); }, [&] { direction(true); });
-        } else direction(false);
+            choose(upward, [&] { direction(false, width, from, to); },
+                           [&] { direction(true, width, from, to); });
+        };
+        if (amount.kind == ValueKind::ConstantInteger) {
+            move(1, source_alignment, destination_alignment);
+            return;
+        }
+        const auto largest = std::bit_floor(std::max(1U, subtarget_.integer_register_bits() / 8U));
+        const auto access_cost = [&](unsigned width, unsigned from, unsigned to) {
+            const auto stored = subtarget_.memory_access_instructions(options, {width, to, true, false});
+            const auto loaded = set ? 0U :
+                subtarget_.memory_access_instructions(options, {width, from, false, false});
+            return stored == 0 || (!set && loaded == 0) ? 0U : stored + loaded;
+        };
+        const bool speed = !for_assignment_ && options.optimize_for == OptimizationGoal::Speed;
+        const auto width_for = [&](unsigned from, unsigned to) {
+            const auto byte_cost = access_cost(1, from, to);
+            auto width = speed ? largest : std::bit_floor(std::min({largest, from, to}));
+            while (width > 1) {
+                const auto cost = access_cost(width, from, to);
+                if (cost != 0 && cost <= byte_cost) break;
+                width /= 2;
+            }
+            return width;
+        };
+        const auto direct = width_for(source_alignment, destination_alignment);
+        const auto aligned = width_for(largest, largest);
+        // Price the dispatch against the loop iterations it saves over four
+        // aligned units. The narrow path already handles every byte count.
+        if (!speed || aligned <= direct ||
+            4U * (aligned / direct - 1U) <= 4U) {
+            move(direct, source_alignment, destination_alignment);
+            return;
+        }
+        const auto address_bits = [&](ValueId address, unsigned alignment) {
+            return alignment >= aligned ? constant(0) : reinterpret(address, uptr_);
+        };
+        const auto addresses = set ? address_bits(destination, destination_alignment)
+            : binary(BinaryOperation::BitOr, uptr_, address_bits(source, source_alignment),
+                     address_bits(destination, destination_alignment));
+        const auto masked = binary(BinaryOperation::BitAnd, uptr_, addresses, constant(aligned - 1));
+        const auto bool_type = *module_.builtin(BuiltinType::Bool);
+        const auto can_widen = binary(BinaryOperation::Equal, bool_type, masked, constant(0));
+        choose(can_widen, [&] { move(aligned, aligned, aligned); },
+                         [&] { move(direct, source_alignment, destination_alignment); });
     }
 
     void expand_load(const ManagedValue& value, const Copy& copy) {
@@ -1176,14 +1258,29 @@ private:
             const auto upward = binary(BinaryOperation::UnsignedLessEqual, bool_type,
                                        destination_integer, source_integer);
             choose(upward,
-                   [&] { move_units(copy, load, source, value, destination); },
-                   [&] { move_units(copy, load, source, value, destination, true); });
+                   [&] { move_units(copy, load, source, value, destination, options_); },
+                   [&] { move_units(copy, load, source, value, destination, options_, true); });
             return;
         }
-        move_units(copy, load, source, value, destination);
+        move_units(copy, load, source, value, destination, options_);
     }
 
-    void rebuild() {
+    void rebuild(std::span<const sample::BlockCount> counts = {}) {
+        const bool cold = module_.function(function_.source).temperature ==
+                          hir::FunctionTemperature::Cold;
+        const bool can_shrink = !for_assignment_ &&
+            options_.optimize_for != OptimizationGoal::Size &&
+            options_.optimize_for != OptimizationGoal::MinimumSize;
+        std::optional<CompilerOptions> compact;
+        const auto memory_options = [&](std::uint32_t index) -> const CompilerOptions& {
+            if (!can_shrink || (!cold && (counts.empty() || counts[index].executions != 0)))
+                return options_;
+            if (!compact) {
+                compact.emplace(options_);
+                compact->optimize_for = OptimizationGoal::Size;
+            }
+            return *compact;
+        };
         const auto count = static_cast<std::uint32_t>(function_.blocks.size());
         for (std::uint32_t index = 0; index < count; ++index) {
             open(BlockId{index});
@@ -1195,7 +1292,7 @@ private:
                 location_ = value.location;
                 inline_site_ = value.inline_site;
                 if (expand_memory_operation(value)) {
-                    expand_memory(value, original_block, position);
+                    expand_memory(value, original_block, position, memory_options(index));
                     finish(value);
                     continue;
                 }
@@ -1226,6 +1323,7 @@ private:
     const TargetInfo& target_;
     hir::TypeId uptr_;
     hir::TypeId byte_;
+    bool for_assignment_;
     std::vector<Copy> copies_;
     std::unordered_map<std::uint32_t, std::size_t> loads_;
     std::unordered_map<std::uint32_t, std::size_t> stores_;
@@ -1782,8 +1880,9 @@ private:
 } // namespace
 
 bool expand_memory_intrinsics(ManagedFunction& function, hir::Module& module,
-                              const Subtarget& subtarget, const CompilerOptions& options) {
-    return AggregateCopyExpansion(function, module, subtarget, options).run_memory();
+                              const Subtarget& subtarget, const CompilerOptions& options,
+                              MemoryExpansion mode, std::span<const sample::BlockCount> counts) {
+    return AggregateCopyExpansion(function, module, subtarget, options, mode).run_memory(counts);
 }
 
 bool copy_records_by_units(ManagedFunction& function, hir::Module& module,

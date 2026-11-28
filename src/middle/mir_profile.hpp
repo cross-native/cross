@@ -20,6 +20,7 @@ namespace cross::mir {
 // placed at the function's own location, such as its prologue, has zero.
 // The line table writes them (-g) and sample_block_counts reads a profile by
 // them, so both number the same MIR alike.
+void assign_discriminators(ManagedFunction& function);
 void assign_discriminators(ManagedModule& module);
 
 // The execution count of each block of `function`, by position, from the

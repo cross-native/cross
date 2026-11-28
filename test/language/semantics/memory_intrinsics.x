@@ -6,8 +6,10 @@
 #endif
 
 #include "memory_intrinsics_eval.x"
+#include "memory_intrinsics_profile.x"
 
 typedef u64 unaligned_word [[aligned(1)]];
+typedef u8 raised_byte [[aligned(8)]];
 
 // The counts around each unit, group, and loop boundary through 70 bytes.
 #define COUNTS(M,D,S,DT,ST) \
@@ -72,6 +74,33 @@ global const uptr counts[27] = {0uptr, 1uptr, 2uptr, 3uptr, 4uptr, 5uptr, 6uptr,
 static u8 original(in uptr index) { return (u8)(index * 37uptr + 11uptr); }
 global u8 source[128] [[aligned(16)]];
 global u8 actual[128] [[aligned(16)]];
+
+[[always_inline]] static void put(in void *to, in const void *from, in uptr n) {
+    $::memcpy(to, from, n);
+}
+[[always_inline]] static void move(in void *to, in const void *from, in uptr n) {
+    $::memmove(to, from, n);
+}
+[[always_inline]] static void set(in void *to, in i32 byte, in uptr n) {
+    $::memset(to, byte, n);
+}
+[[noinline]] global void copy_raised(in raised_byte *to, in const raised_byte *from, in uptr n) {
+    $::memcpy(to, from, n);
+}
+
+[[noinline]] static i32 check_inlined(in u8 *to, in const u8 *from) {
+    uptr count = 32;
+    count *= 2;
+    put(to + 1, from + 3, count);
+    move(to + 5, to + 1, count - 4);
+    set(to + 1, 255, 4);
+    if (to[0] != original(0) || to[65] != original(65)) return 14;
+    for (uptr i = 1; i < 5; ++i)
+        if (to[i] != 255u8) return 15;
+    for (uptr i = 5; i < 65; ++i)
+        if (to[i] != original(i - 2)) return 16;
+    return 0;
+}
 
 // Each expected byte comes from the original sequence, independent of copy
 // direction, access width, and the implementation's loops.
@@ -165,7 +194,18 @@ global i32 test_entry() {
     if (large_status) return large_status;
     const i32 object_status = check_objects();
     if (object_status) return object_status;
-    for (uptr i = 0uptr; i < 128uptr; ++i) source[i] = original(i);
+    for (uptr i = 0uptr; i < 128uptr; ++i) {
+        source[i] = original(i);
+        actual[i] = original(i);
+    }
+    const i32 inline_status = check_inlined(actual, source);
+    if (inline_status) return inline_status;
+    copy_raised((raised_byte *)(actual + 1), (const raised_byte *)(source + 3), 64);
+    for (uptr i = 1; i < 65; ++i)
+        if (actual[i] != original(i + 2)) return 17;
+    attributed_copy((u64 *)actual, (const u64 *)source);
+    for (uptr i = 0; i < sizeof(actual); ++i)
+        if (actual[i] != original(i)) return 18;
     for (u32 d = 0u32; d < 6u32; ++d) {
         for (u32 s = 0u32; s < 6u32; ++s) {
             const i32 status = check_pair(d, s);

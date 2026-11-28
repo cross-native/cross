@@ -27,6 +27,7 @@
 #include <iterator>
 #include <limits>
 #include <map>
+#include <numeric>
 #include <optional>
 #include <set>
 #include <span>
@@ -9054,8 +9055,7 @@ bool verify_function(const ManagedFunction& function, const hir::Module& hir_mod
                     fail(value.location, "invalid bit-intrinsic MIR operation");
                 }
             } else if (value.kind == ValueKind::Intrinsic &&
-                       (value.intrinsic == IntrinsicOperation::Memcpy ||
-                        value.intrinsic == IntrinsicOperation::Memset)) {
+                       memory_intrinsic_operation(value.intrinsic)) {
                 const auto has_type = [&](std::size_t index, BuiltinType type) {
                     return function.values[value.operands[index].value].type ==
                         *hir_module.builtin(type);
@@ -9068,8 +9068,8 @@ bool verify_function(const ManagedFunction& function, const hir::Module& hir_mod
                     std::ranges::any_of(value.operands, [&](ValueId operand) {
                         return operand.value >= function.values.size();
                     }) || !pointer(0) || !has_type(2, BuiltinType::Uptr) ||
-                    !(value.intrinsic == IntrinsicOperation::Memcpy ? pointer(1) :
-                        has_type(1, BuiltinType::U8))) {
+                    !(value.intrinsic == IntrinsicOperation::Memset
+                          ? has_type(1, BuiltinType::U8) : pointer(1))) {
                     fail(value.location, "invalid memory-intrinsic MIR operation");
                 }
             } else if (value.kind == ValueKind::Intrinsic) {
@@ -9890,6 +9890,12 @@ const ManagedFunction* ManagedModule::find(hir::FunctionId id) const {
     return nullptr;
 }
 
+static bool has_memory_intrinsics(const ManagedFunction& function) {
+    return std::ranges::any_of(function.values, [](const ManagedValue& value) {
+        return value.kind == ValueKind::Intrinsic && memory_intrinsic_operation(value.intrinsic);
+    });
+}
+
 ManagedModule lower_managed(hir::Module& hir_module,
                             const Subtarget& subtarget,
                             const CompilerOptions& options,
@@ -9897,25 +9903,33 @@ ManagedModule lower_managed(hir::Module& hir_module,
     auto module = ManagedLowerer(
         hir_module, subtarget, options, diagnostics).run();
     for (auto& function : module.functions) {
-        if (std::any_of(function.values.begin(), function.values.end(), [](const ManagedValue& value) {
-                return value.kind == ValueKind::Intrinsic &&
-                    (value.intrinsic == IntrinsicOperation::Memcpy ||
-                     value.intrinsic == IntrinsicOperation::Memmove || value.intrinsic == IntrinsicOperation::Memset);
-            })) {
-            (void)fold_constants(function, hir_module, options.floating_environment, subtarget.nan_encoding());
-            (void)expand_memory_intrinsics(function, hir_module, subtarget, options);
-        }
+        if (has_memory_intrinsics(function))
+            (void)fold_constants(function, hir_module, options.floating_environment,
+                                 subtarget.nan_encoding());
         narrow_indirect_branches(function, hir_module);
     }
     if (options.debug_info && options.debug_info->variables) {
         for (auto& function : module.functions) describe_debug_variables(function, hir_module);
     }
     (void)verify(module, hir_module, diagnostics);
+    const auto check_assignment = [&](const ManagedFunction& function) {
+        check_out_assignment(function, hir_module, subtarget.target(), diagnostics);
+        check_automatic_assignment(function, hir_module, subtarget.target(), diagnostics);
+    };
     for (const auto& function : module.functions) {
-        check_out_assignment(function, hir_module, subtarget.target(),
-                             diagnostics);
-        check_automatic_assignment(function, hir_module, subtarget.target(),
-                                   diagnostics);
+        if (has_memory_intrinsics(function) &&
+            std::ranges::any_of(function.values, [](const ManagedValue& value) {
+                return value.kind == ValueKind::SlotAddress;
+            })) {
+            // The source checks use the individual reads and writes to
+            // cells. Keep their view independent of the codegen pipeline.
+            auto assignment = function;
+            (void)expand_memory_intrinsics(assignment, hir_module, subtarget, options,
+                                           MemoryExpansion::Assignment);
+            check_assignment(assignment);
+        } else {
+            check_assignment(function);
+        }
     }
     return module;
 }
@@ -10321,6 +10335,40 @@ std::size_t inline_cost(const ManagedFunction& function, const hir::Module& hir_
                           true);
         case ValueKind::Call: return 1 + value.call_arguments.size();
         case ValueKind::Intrinsic:
+            if (memory_intrinsic_operation(value.intrinsic)) {
+                const auto count = known(value.operands[2]);
+                if (count && *count == UInt128{}) return 0;
+                const bool set = value.intrinsic == IntrinsicOperation::Memset;
+                const auto alignment = [&](ValueId address) {
+                    return access_alignment(hir_module,
+                        *hir_module.type(values[address.value].type).pointee, target);
+                };
+                const auto from = set ? std::nullopt : std::optional(alignment(value.operands[1]));
+                const auto to = alignment(value.operands[0]);
+                const auto limit = straight_unit_limit(options);
+                const auto widest = std::max(register_bits,
+                    preferred_vector_bits(subtarget, options, false, 64)) / 8U;
+                // Count a bounded straight-line plan. A larger or variable
+                // transfer has loop setup, control and a possible tail.
+                std::size_t body = 12;
+                if (count && count->high == 0 && count->low <= limit * widest) {
+                    const auto units = plan_memory_units(count->low, from, to, subtarget, options);
+                    if (units.size() <= limit) {
+                        body = 0;
+                        for (const auto& unit : units) {
+                            const auto aligned = [&](unsigned base) {
+                                return static_cast<unsigned>(std::gcd<std::uint64_t>(base, unit.offset));
+                            };
+                            body += subtarget.memory_access_instructions(
+                                options, {unit.bytes, aligned(to), true, unit.vector});
+                            if (from)
+                                body += subtarget.memory_access_instructions(
+                                    options, {unit.bytes, aligned(*from), false, unit.vector});
+                        }
+                    }
+                }
+                return value.intrinsic == IntrinsicOperation::Memmove ? 2 * body + 2 : body;
+            }
             return value.intrinsic == IntrinsicOperation::Expect ||
                            value.intrinsic == IntrinsicOperation::Assume ||
                            value.intrinsic == IntrinsicOperation::Unreachable
@@ -29945,6 +29993,53 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
             });
         (void)promotion.run(module);
     }
+    std::optional<ConstantObjects> constant_objects;
+    if (options.tree_ccp && data_module)
+        constant_objects.emplace(hir_module, *data_module, options);
+    const auto propagate_constants = [&](ManagedFunction& function) {
+        const auto fold = [&] {
+            return fold_constants(function, hir_module, options.floating_environment,
+                                  subtarget.nan_encoding());
+        };
+        bool changed = fold();
+        if (constant_objects && fold_constant_object_reads(
+                                    function, hir_module, *constant_objects, subtarget.target())) {
+            (void)fold();
+            changed = true;
+        }
+        return changed;
+    };
+    for (auto& function : module.functions) {
+        if (!has_memory_intrinsics(function)) continue;
+        // Inlining and slot promotion may have exposed a count or a base
+        // address. Expand before the memory and loop passes price the result.
+        if (options.tree_copy_prop) propagate_trivial_copies(function);
+        if (options.tree_ccp) {
+            (void)propagate_constants(function);
+            if (fold_constant_branches(function) && options.tree_copy_prop) {
+                propagate_trivial_copies(function);
+                (void)propagate_constants(function);
+            }
+        }
+        std::vector<sample::BlockCount> counts;
+        if (module.sample_profile && !size_goal) {
+            const auto& entity = hir_module.function(function.source);
+            if (!module.sample_profile->find(entity.link_symbol)) {
+                // The sampling run never observed this function.
+                counts.resize(function.blocks.size());
+            } else {
+                // The final numbering belongs to the finished MIR. Number
+                // this sampling view without changing later passes' inputs.
+                auto sampling = function;
+                assign_discriminators(sampling);
+                counts = sample_block_counts(module, sampling, hir_module);
+            }
+        }
+        if (expand_memory_intrinsics(function, hir_module, subtarget, options,
+                                     MemoryExpansion::Codegen, counts))
+            refresh_debug_bindings(function);
+    }
+
     // Record copies move register-wide units instead of record values,
     // before the passes that forward and remove the units, and before any
     // pass forwards a record, which the order of their units relies on.
@@ -30037,33 +30132,14 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
                 return PassResult::changed_values();
             });
     }
-    std::optional<ConstantObjects> constant_objects;
-    if (options.tree_ccp && data_module) {
-        constant_objects.emplace(hir_module, *data_module, options);
-    }
     if (options.tree_ccp) {
         const auto rounds = std::max(1U, options.ccp_rounds);
         for (unsigned round = 0; round < rounds; ++round) {
             pipeline.add(
                 PassId::ConstantFolding,
                 [&](ManagedFunction& function, FunctionAnalysisManager&) {
-                    const auto fold = [&] {
-                        return fold_constants(function, hir_module,
-                                              options.floating_environment,
-                                              subtarget.nan_encoding());
-                    };
-                    bool changed = fold();
-                    // Reads at addresses that folding made constant; the
-                    // loaded constants fold in turn.
-                    if (constant_objects &&
-                        fold_constant_object_reads(function, hir_module,
-                                                   *constant_objects,
-                                                   subtarget.target())) {
-                        (void)fold();
-                        changed = true;
-                    }
-                    return changed ? PassResult::changed_values()
-                                   : PassResult::unchanged();
+                    return propagate_constants(function) ? PassResult::changed_values()
+                                                         : PassResult::unchanged();
                 });
         }
         pipeline.add(

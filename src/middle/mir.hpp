@@ -172,6 +172,11 @@ enum class IntrinsicOperation {
            operation == IntrinsicOperation::Popcount ||
            operation == IntrinsicOperation::Bswap;
 }
+[[nodiscard]] inline bool memory_intrinsic_operation(IntrinsicOperation operation) {
+    return operation == IntrinsicOperation::Memcpy ||
+           operation == IntrinsicOperation::Memmove ||
+           operation == IntrinsicOperation::Memset;
+}
 enum class AtomicOperation {
     Load, Store, Exchange, CompareExchange,
     FetchAdd, FetchSub, FetchAnd, FetchXor, FetchOr,
