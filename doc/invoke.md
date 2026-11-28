@@ -995,7 +995,8 @@ output section. Other commands, such as `STARTUP`, `OUTPUT`, `TARGET`,
 are diagnosed.
 
 **Layout.** Addresses, load addresses, empty sections, and the location
-counter follow GNU ld. An output section that is empty before `.eh_frame`
+counter follow GNU ld. An omitted section still has an address for `ADDR`
+and `LOADADDR`, and its `SIZEOF` is zero. An output section that is empty before `.eh_frame`
 and `.pdr` editing is left out unless a `KEEP` input section or an
 assignment to `.` keeps it (`. = 0`, `. = . + 0`, and
 `. = ALIGN(. != 0 ? EXPRESSION : 1)` do not); a left-out section's address

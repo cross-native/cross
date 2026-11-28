@@ -907,6 +907,17 @@ const OutputSection* Link::nearby_section(const OutputSection& section, std::uin
     // GNU ld's view of the flags: a section of assignments alone has none.
     const bool inputs = std::any_of(removed.items.begin(), removed.items.end(),
                                     [](const Placement::Item& item) { return !item.sections.empty(); });
+    // With no input or contents, BFD creates the section when an
+    // expression first takes its address. Its neighbours are at that point.
+    if (!inputs && std::ranges::all_of(removed.items, [](const auto& item) {
+            return item.item && std::holds_alternative<script::InputPattern>(*item.item);
+        })) {
+        if (const auto where = addressed_sections_.find(section.name); where != addressed_sections_.end()) {
+            const auto* command = &script_.commands[where->second];
+            const auto at = std::ranges::find(steps_, command, &Step::command);
+            if (at != steps_.end()) position = static_cast<std::size_t>(at - steps_.begin());
+        }
+    }
     const auto flags = inputs ? section.flags : 0;
     const auto loaded = [](const Placement& placement) {
         return (placement.attributes & script::region_loaded) != 0;
@@ -1058,7 +1069,7 @@ void Link::lay_out_section(Placement& placement, bool final) {
     const bool image = statement && !statement->image.empty();
     placement.emitted = false;
     if (final) placement.padding.clear();
-    // An address sets `.`, even for a section that does not exist.
+    const auto outer = dot_;
     std::optional<std::uint64_t> fixed;
     if (image) fixed = dot_;
     if (output) {
@@ -1069,8 +1080,8 @@ void Link::lay_out_section(Placement& placement, bool final) {
     if (!fixed && statement && statement->address) {
         if (const auto value = evaluate(*statement->address)) fixed = mask(value->value);
     }
-    if (fixed) dot_ = *fixed;
     if (!output || (!placement.created && !image)) return;
+    if (fixed) dot_ = *fixed;
     const bool alloc = output->alloc();
     const bool loaded = (placement.attributes & script::region_loaded) != 0;
     bool has_inputs = false;
@@ -1140,7 +1151,6 @@ void Link::lay_out_section(Placement& placement, bool final) {
     }
     output->address = start;
     output->alignment = alignment;
-    const auto outer = dot_;
     dot_ = start;
     section_base_ = start;
     current_ = &placement;
@@ -1341,7 +1351,7 @@ bool Link::layout_pass(bool final) {
 
 void Link::compute_output_attributes() {
     for (auto& placement : placements_) {
-        placement->created = false;
+        placement->created = placement->statement && addressed_sections_.contains(placement->statement->name);
         placement->symbols = false;
         placement->attributes = 0;
         if (!placement->output) continue;

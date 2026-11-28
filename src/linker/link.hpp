@@ -278,6 +278,8 @@ private:
     // Symbols the script reads, which garbage collection keeps, and the
     // symbols that relocations of live sections refer to after it.
     std::set<std::string> script_references_;
+    // First script command to initialize a section by taking its address.
+    std::map<std::string, std::size_t> addressed_sections_;
     std::unordered_set<const Symbol*> live_references_;
     std::vector<std::unique_ptr<OutputSection>> outputs_;
     std::vector<std::unique_ptr<Placement>> placements_;

@@ -32,3 +32,17 @@ SECTIONS {
   .bss : { *(.bss) . = ALIGN(. != 0 ? 8 : 1); }
   /DISCARD/ : { *(.reginfo) *(.MIPS.abiflags) *(.pdr) *(.gnu.attributes) *(.comment) }
 }
+
+/* The named section has a layout address even without a matching input. */
+SECTIONS {
+  .unpopulated : ALIGN(64) { *(.missing) }
+  absent_start = ADDR(.unpopulated);
+  absent_load = LOADADDR(.unpopulated);
+  absent_size = SIZEOF(.unpopulated);
+}
+SECTIONS {
+  before_missing = .;
+  .fixed 0x80300000 : { *(.missing) }
+  after_missing = .;
+  ASSERT(ADDR(.fixed) == 0x80300000 && before_missing == after_missing, "empty section moved dot")
+}

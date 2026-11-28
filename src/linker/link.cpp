@@ -30,7 +30,13 @@ std::optional<std::vector<std::uint8_t>> read_file(const std::string& path, Diag
                                      std::istreambuf_iterator<char>());
 }
 
-void collect_references(const script::Expression& expression, std::set<std::string>& names) {
+void collect_references(const script::Expression& expression, std::set<std::string>& names,
+                        std::map<std::string, std::size_t>& addressed_sections, std::size_t command) {
+    if (expression.kind == script::Expression::Kind::Function &&
+        (expression.name == "ADDR" || expression.name == "LOADADDR")) {
+        auto [at, inserted] = addressed_sections.emplace(expression.operands.front()->name, command);
+        if (!inserted) at->second = std::min(at->second, command);
+    }
     if (expression.kind == script::Expression::Kind::Symbol) names.insert(expression.name);
     if (expression.kind == script::Expression::Kind::Function &&
         (expression.name == "DEFINED" || expression.name == "ADDR" ||
@@ -39,11 +45,11 @@ void collect_references(const script::Expression& expression, std::set<std::stri
          expression.name == "LENGTH" || expression.name == "CONSTANT" ||
          expression.name == "SEGMENT_START")) {
         for (std::size_t index = 1; index < expression.operands.size(); ++index) {
-            collect_references(*expression.operands[index], names);
+            collect_references(*expression.operands[index], names, addressed_sections, command);
         }
         return;
     }
-    for (const auto& operand : expression.operands) collect_references(*operand, names);
+    for (const auto& operand : expression.operands) collect_references(*operand, names, addressed_sections, command);
 }
 
 template <typename Visit>
@@ -60,8 +66,10 @@ void each_assignment(const script::Script& script, Visit visit) {
 }
 
 template <typename Visit>
-void each_expression(const script::Script& script, Visit visit) {
-    for (const auto& command : script.commands) {
+void each_expression(const script::Script& script, Visit visitor) {
+    for (std::size_t index = 0; index < script.commands.size(); ++index) {
+        const auto& command = script.commands[index];
+        const auto visit = [&](const script::Expression& value) { visitor(value, index); };
         if (const auto* assignment = std::get_if<script::Assignment>(&command)) {
             if (!assignment->provide || assignment->active) visit(*assignment->value);
         } else if (const auto* assertion = std::get_if<script::Assert>(&command)) {
@@ -697,7 +705,7 @@ void Link::collect_garbage() {
                     if (assignment->exported) {
                         if (inputs.empty()) {
                             std::set<std::string> names;
-                            collect_references(*assignment->value, names);
+                            collect_references(*assignment->value, names, addressed_sections_, index);
                             if (names.contains(".v") || names.contains(".p")) {
                                 for (auto next = index + 1; next < steps_.size(); ++next) {
                                     const auto* placement = steps_[next].placement;
@@ -1022,8 +1030,8 @@ bool Link::run() {
     for (std::size_t index = options_.definitions_before_script; index < options_.definitions.size(); ++index) {
         if (!definition(options_.definitions[index])) return false;
     }
-    if (!script_.images) each_expression(script_, [&](const script::Expression& expression) {
-        collect_references(expression, script_references_);
+    if (!script_.images) each_expression(script_, [&](const script::Expression& expression, std::size_t command) {
+        collect_references(expression, script_references_, addressed_sections_, command);
     });
     // Symbols the script defines need no archive member; the entry, -u, and
     // EXTERN symbols and the symbols the script reads may pull one in.
@@ -1045,8 +1053,8 @@ bool Link::run() {
         const auto* source = sources_.add("<default script>", target_->default_script(kind));
         if (!script::parse(*source, script_, {}, sources_, diagnostics_)) return false;
     }
-    if (!script_.images) each_expression(script_, [&](const script::Expression& expression) {
-        collect_references(expression, script_references_);
+    if (!script_.images) each_expression(script_, [&](const script::Expression& expression, std::size_t command) {
+        collect_references(expression, script_references_, addressed_sections_, command);
     });
     define_script_symbols();
     // An active PROVIDE may reference another provided symbol or an archive.
@@ -1054,8 +1062,8 @@ bool Link::run() {
     do {
         references = script_references_.size();
         define_script_symbols(true);
-        each_expression(script_, [&](const script::Expression& expression) {
-            collect_references(expression, script_references_);
+        each_expression(script_, [&](const script::Expression& expression, std::size_t command) {
+            collect_references(expression, script_references_, addressed_sections_, command);
         });
         for (const auto& name : script_references_) require(name);
     } while (references != script_references_.size());
