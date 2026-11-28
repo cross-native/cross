@@ -21212,6 +21212,7 @@ public:
     void pointer_argument(std::unique_ptr<Expr>& expression,
                           const FunctionDecl* caller) {
         source_unit_ = caller ? caller->source_unit : std::string{};
+        scope_ = caller ? caller->function_scope : nullptr;
         rewrite(expression);
     }
 
@@ -21224,6 +21225,7 @@ public:
             auto* object = program_.objects[index].get();
             if (object->literal || constant_object_error(program_, *object)) continue;
             source_unit_ = object->source_unit;
+            scope_ = object->lexical_function;
             rewrite(object->initializer, object->type);
         }
         static_initializer_ = pointers_ = false;
@@ -21234,16 +21236,19 @@ public:
         for (std::size_t index = 0; index < object_count; ++index) {
             auto* object = program_.objects[index].get();
             source_unit_ = object->source_unit;
+            scope_ = object->lexical_function;
             static_initializer_ = true;
             rewrite(object->initializer, object->type);
         }
         static_initializer_ = false;
         for (auto& assertion : program_.static_assertions) {
             source_unit_.clear();
+            scope_ = assertion.lexical_function;
             rewrite(assertion.condition);
         }
         for (auto& function : program_.functions) {
             source_unit_ = function->source_unit;
+            scope_ = function->function_scope;
             if (function->body) rewrite(*function->body);
         }
     }
@@ -21355,6 +21360,7 @@ private:
             object->source_unit = source_unit_.empty() && expression->location.file
                 ? expression->location.file->source_unit_at(expression->location.line)
                 : source_unit_;
+            object->lexical_function = scope_;
             const auto name = "$string." + unit_ordinal(object->source_unit);
             object->name = name;
             object->type = array_type(
@@ -21399,6 +21405,7 @@ private:
 
     Program& program_;
     std::string source_unit_;
+    std::shared_ptr<const FunctionScopeIdentity> scope_;
     bool static_initializer_{};
     bool pointers_{};
 };

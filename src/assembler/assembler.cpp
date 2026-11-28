@@ -4435,8 +4435,11 @@ bool Assembler::Impl::record_elf(std::size_t section_index, Fragment& fragment, 
     std::int64_t addend = value.constant;
     if (target_symbol.section && local_binding(target_symbol) &&
         target_symbol.type != elf::stt_section) {
+        // A section addend selects a merge entry. Keep an offset from a
+        // particular symbol, including the target's PC-relative field bias.
         const bool keep = choice->keep_symbol ||
-                          ((symbol_section->flags & elf::shf_merge) != 0 && addend != 0);
+                          ((symbol_section->flags & elf::shf_merge) != 0 &&
+                           (addend != 0 || choice->rela_bias != 0));
         if (!keep) {
             relocated = symbol_section->symbol;
             addend += static_cast<std::int64_t>(address(target_symbol));

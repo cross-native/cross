@@ -2779,7 +2779,7 @@ if(BUILD_TESTING)
     # and INSERT, expressions and empty sections), archives, options and
     # diagnostics, relocatable output, and images that GNU ld links the
     # same.
-    foreach(linker_test relocations just_symbols scripts script_flags script_provide overlays regions fills inputs expressions
+    foreach(linker_test relocations just_symbols scripts script_flags merge_strings script_provide overlays regions fills inputs expressions
             archives tool relocatable cache_order)
         add_test(NAME cross_mips_linker_${linker_test}
             COMMAND "${CMAKE_COMMAND}"
@@ -12125,6 +12125,20 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/frontend/local_names.cmake")
     set_tests_properties(cross_local_names PROPERTIES
         LABELS "check.compile;arch.x86_64;arch.mips;frontend;feature.model;feature.object")
+    add_test(NAME cross_merge_strings_sections
+        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/merge-strings-sections
+                -P "${CMAKE_SOURCE_DIR}/test/backend/native/merge_strings_sections.cmake")
+    set_tests_properties(cross_merge_strings_sections PROPERTIES
+        LABELS "check.compile;arch.mips;arch.x86_64;backend.native;feature.object")
+    foreach(arch x86_64 aarch64 mips)
+        add_test(NAME cross_merge_strings_${arch}
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/backend/native/merge_strings.py"
+                    $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld>
+                    ${arch} "${CMAKE_CURRENT_BINARY_DIR}/merge-strings-${arch}")
+        set_tests_properties(cross_merge_strings_${arch} PROPERTIES SKIP_RETURN_CODE 77
+            LABELS "check.runtime;arch.${arch};backend.native;feature.object;feature.linker")
+    endforeach()
     add_test(NAME cross_zero_init_in_data
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>

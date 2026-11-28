@@ -74,6 +74,7 @@ optimization "O0" {
     f.ipa-pure-const = false;
     f.ipa-modref = false;
     f.strict-aliasing = false;
+    f.merge-constants = false;
     f.code-hoisting = false;
     f.ipa-reference-addressable = false;
     f.private-abi = false;
@@ -85,6 +86,7 @@ optimization "O0" {
 # elimination, sibling calls, and delay-slot filling.
 optimization "Og" {
     inherits = "O0";
+    f.merge-constants = true;
     f.tree-ccp = true;
     f.tree-bit-ccp = true;
     f.tree-copy-prop = true;

@@ -848,6 +848,9 @@ std::span<const OptionDefinition> common_option_definitions() {
         {"f.function-sections", {}, OptionValueKind::Boolean, false, {}, 0,
          0, OptionCategory::CodeGeneration, false,
          OptionImplementation::Implemented, "one section per function"},
+        {"f.merge-constants", {}, OptionValueKind::Boolean, false, {}, 0, 0,
+         OptionCategory::Optimization, true, OptionImplementation::Implemented,
+         "share identical string literals and emit mergeable ELF strings"},
         {"f.data-sections", {}, OptionValueKind::Boolean, false, {}, 0, 0,
          OptionCategory::CodeGeneration, false,
          OptionImplementation::Implemented, "one section per data object"},
@@ -1340,6 +1343,7 @@ bool resolve_registered_options(
     }
     options.function_sections =
         resolved_bool(options, "f.function-sections");
+    options.merge_constants = resolved_bool(options, "f.merge-constants");
     options.data_sections = resolved_bool(options, "f.data-sections");
     options.pie = resolved_bool(options, "f.pie");
     options.position_independent = resolved_bool(options, "f.pic") ||

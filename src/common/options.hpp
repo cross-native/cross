@@ -207,6 +207,7 @@ struct CompilerOptions {
     unsigned loop_alignment{};
     bool function_sections{};
     bool data_sections{};
+    bool merge_constants{};
     bool position_independent{};
     bool pie{};
     bool use_plt{true};

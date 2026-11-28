@@ -65,7 +65,7 @@ expect_section(o32 "${text}" "[.]data" initialized_nine)
 expect_section(o32 "${text}" "[.]section \"[.]rodata\",\"a\",@progbits" limit)
 expect_section(o32 "${text}" "${sdata}" table)
 expect_section(o32 "${text}" "[.]data" kept)
-expect_section(o32 "${text}" "[.]section \"[.]rodata\",\"a\",@progbits" "${string}")
+expect_section(o32 "${text}" "[.]section \"[.]rodata[.]str1[.]1\",\"aMS\",@progbits,1" "${string}")
 expect(o32 "${text}"
     "\tlw\t[$][a-z0-9]+,%gp_rel[(]counter[)][(][$]gp[)]\n"
     "\tsw\t[$][a-z0-9]+,%gp_rel[(]counter[)][(][$]gp[)]\n"

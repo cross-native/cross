@@ -13,6 +13,8 @@
 #include <bit>
 #include <cstdint>
 #include <iostream>
+#include <map>
+#include <tuple>
 #include <set>
 #include <sstream>
 #include <string>
@@ -298,8 +300,20 @@ private:
                            options_.position_independent;
         const auto placed =
             data::data_base_section(entity, zero, split_section, options_);
+        unsigned entry_size = 0;
+        std::string string_section;
+        if (options_.merge_constants && format_ == ObjectFormat::Elf && object.string_literal &&
+            !entity.section && !entity.data_base && object.string_literal->find('\0') == std::string_view::npos) {
+            const auto& type = module_.hir().type(entity.type);
+            entry_size = object.size / type.lanes;
+            string_section = ".rodata";
+            if (options_.data_sections && options_.function_sections && object.string_function)
+                string_section += '.' + module_.hir().function(*object.string_function).link_symbol;
+            string_section += ".str" + std::to_string(entry_size) + '.' + std::to_string(object.alignment);
+        }
         const auto section = entity.section ? *entity.section
             : placed ? *placed
+            : entry_size ? string_section
             : object.is_thread_local
                   ? format_ == ObjectFormat::Coff
                         ? std::string(".tls$") +
@@ -363,7 +377,7 @@ private:
         std::string error;
         const auto directive = assembly_section_directive(
             format_, {section, kind, entity.section.has_value(),
-                      object.retain || retained_sections_.contains(section)},
+                      object.retain || retained_sections_.contains(section), {}, false, entry_size},
             error, options_.group_sections.get());
         if (!directive) {
             diagnostics_.error(object.location, error);
@@ -597,6 +611,15 @@ private:
             }
             return;
         }
+        if (options_.merge_constants && format_ == ObjectFormat::Elf && object.string_literal) {
+            const auto element = module_.hir().type(entity.type).element.value();
+            const auto [first, inserted] = strings_.try_emplace(
+                StringKey{entity.unit_index, element.value, *object.string_literal}, name);
+            if (!inserted) {
+                out_ << ".set " << name << ',' << first->second << '\n';
+                return;
+            }
+        }
         if (!select_section(entity, object)) return;
         out_ << ".p2align " << std::countr_zero(object.alignment) << '\n';
         std::string symbol_error;
@@ -635,6 +658,8 @@ private:
     const CompilerOptions& options_;
     Diagnostics& diagnostics_;
     ObjectFormat format_;
+    using StringKey = std::tuple<std::uint32_t, std::uint32_t, std::string_view>;
+    std::map<StringKey, std::string> strings_;
     std::set<std::string> retained_sections_;
     std::ostringstream out_;
 };

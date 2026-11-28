@@ -34,6 +34,7 @@ struct AssemblySectionRequest {
     // has no groups and merges weak definitions instead.
     std::string_view group{};
     bool associated{};
+    unsigned string_entry_size{};
 };
 
 enum class AssemblySymbolVisibility { Default, Hidden, Protected, Internal };

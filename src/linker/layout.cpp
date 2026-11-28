@@ -1152,7 +1152,8 @@ void Link::lay_out_section(Placement& placement, bool final) {
         if (!item.item || std::holds_alternative<script::InputPattern>(*item.item)) {
             item.offset = dot_ - start;
             for (auto* section : item.sections) {
-                if (!section->included()) {
+                // An input folded into another has no placement or padding of its own.
+                if (!section->included() || (section->merged && section->merged != section)) {
                     section->output = output;
                     section->offset = dot_ - start;
                     continue;

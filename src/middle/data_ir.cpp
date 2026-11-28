@@ -1892,6 +1892,10 @@ Module lower(hir::Module& hir_module, const Subtarget& subtarget,
     Module result;
     result.address_bits = subtarget.abi_info().address_bits;
     result.byte_order = subtarget.target().data_layout.byte_order;
+    std::unordered_map<const FunctionScopeIdentity*, hir::FunctionId> scopes;
+    for (const auto& function : hir_module.functions) {
+        if (function.definition) scopes.emplace(function.definition->function_scope.get(), function.id);
+    }
     result.objects.reserve(hir_module.objects.size());
     for (const auto& entity : hir_module.objects) {
         const auto* declaration =
@@ -1910,6 +1914,12 @@ Module lower(hir::Module& hir_module, const Subtarget& subtarget,
         object.source = entity.id;
         object.location = declaration->location;
         object.type = entity.type;
+        if (entity.literal && declaration->initializer &&
+            declaration->initializer->kind == Expr::Kind::String) {
+            object.string_literal = declaration->initializer->string_value;
+            const auto owner = scopes.find(declaration->lexical_function.get());
+            if (owner != scopes.end()) object.string_function = owner->second;
+        }
         object.size = type_size(hir_module, entity.type, subtarget);
         // An imported incomplete array has no storage of its own.
         if (object.size == 0 && entity.definition) {
