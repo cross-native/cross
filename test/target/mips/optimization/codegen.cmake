@@ -76,7 +76,7 @@ compile_variant(no_rotation -fno-tree-loop-rotate)
 compile_variant(grouped_select -fif-conversion-limit=12)
 compile_variant(grouped_select_no_fusion -fif-conversion-limit=12
                 -fno-compare-select-fusion)
-compile_variant(no_delay -fno-schedule-insns2)
+compile_variant(no_delay -fno-delayed-branch)
 compile_variant(no_schedule -fno-schedule-insns)
 compile_variant(no_schedule_rename -fno-schedule-insns -fno-rename-registers)
 compile_variant(no_machine_combine -fno-machine-combine)
@@ -106,7 +106,7 @@ compile_variant(no_extent_bounds -fno-loop-bounds-from-extents)
 compile_size_variant(size)
 compile_size_variant(size_no_machine_combine -fno-machine-combine)
 compile_size_variant(size_no_address_combine -fno-combine-addresses)
-compile_size_variant(size_no_delay -fno-schedule-insns2)
+compile_size_variant(size_no_delay -fno-delayed-branch)
 compile_size_variant(size_r3000 -march=r3000 -mtune=r3000)
 compile_size_variant(size_no_licm -fno-move-loop-invariants)
 compile_reassociation_variant(reassoc_risc 0)
@@ -116,12 +116,12 @@ compile_reassociation_variant(reassoc_cisc_off 100 -fno-unroll-loops
                               -fno-tree-reassoc)
 compile_unroll_variant(unroll_risc 0)
 compile_unroll_variant(unroll_cisc 100)
-compile_unroll_variant(unroll_risc_no_delay 0 -fno-schedule-insns2)
+compile_unroll_variant(unroll_risc_no_delay 0 -fno-delayed-branch)
 compile_unroll_variant(unroll_risc_no_iv 0 -fno-ivopts)
 compile_unroll_variant(unroll_risc_no_reorder 0 -fno-reorder-blocks
                        -fno-tree-loop-rotate)
 compile_unroll_variant(unroll_risc_no_reorder_no_delay 0
-                       -fno-reorder-blocks -fno-schedule-insns2
+                       -fno-reorder-blocks -fno-delayed-branch
                        -fno-tree-loop-rotate)
 # Record loops at the preset's own unrolling.
 foreach(record_variant "record" "record_no_iv;-fno-ivopts"
@@ -286,7 +286,7 @@ if(NOT scheduled_delay MATCHES
 endif()
 if(NOT empty_delay MATCHES "[	 ]b(eq|ne)[^\n]*\n[	 ]+nop")
     message(FATAL_ERROR
-        "-fno-schedule-insns2 did not leave the delay slot empty\n${empty_delay}")
+        "-fno-delayed-branch did not leave the delay slot empty\n${empty_delay}")
 endif()
 
 # A store fills its own arm's jump slot, and an arm of one store runs in
@@ -303,7 +303,7 @@ if(NOT scheduled_store_arm MATCHES
        "[\t ]b(eq|ne)z?l[\t ][^\n]*\n[\t ]+sw[\t ]" OR
    empty_store_arm MATCHES "[\t ]b[a-z]*[\t ][^\n]*\n[\t ]+sw[\t ]")
     message(FATAL_ERROR
-        "a store did not fill its arm's delay slot or -fno-schedule-insns2 "
+        "a store did not fill its arm's delay slot or -fno-delayed-branch "
         "was ignored\n"
         "scheduled:\n${scheduled_store_arm}\nforwarded:\n${forwarded_store_arm}\n"
         "disabled:\n${empty_store_arm}")
@@ -321,7 +321,7 @@ if(NOT scheduled_successor MATCHES
        "[\t ]b[\t ]+\\.Lcross[.]mips[.][0-9_]+[.]bb[.][0-9]+\n[\t ]+nop")
     message(FATAL_ERROR
         "an unconditional edge did not execute a safe successor operation "
-        "in its delay slot or -fno-schedule-insns2 was ignored\n"
+        "in its delay slot or -fno-delayed-branch was ignored\n"
         "scheduled:\n${scheduled_successor}\ndisabled:\n${empty_successor}")
 endif()
 
@@ -337,7 +337,7 @@ if(NOT scheduled_successor_compare MATCHES
        "[\t ]b[\t ]+\\.Lcross[.]mips[.][0-9_]+[.]bb[.][0-9]+\n[\t ]+nop")
     message(FATAL_ERROR
         "a fused successor comparison did not fill an unconditional edge "
-        "delay slot or -fno-schedule-insns2 was ignored\n"
+        "delay slot or -fno-delayed-branch was ignored\n"
         "scheduled:\n${scheduled_successor_compare}\n"
         "disabled:\n${empty_successor_compare}")
 endif()
@@ -463,7 +463,7 @@ if(NOT fp_delay_slot MATCHES
        "[\t ]b(eq|ne)[^\n]*\n[\t ]+add[.]d[\t ]")
     message(FATAL_ERROR
         "MIPS floating arithmetic did not fill a safe branch delay slot or "
-        "-fno-schedule-insns2 was ignored\n"
+        "-fno-delayed-branch was ignored\n"
         "scheduled:\n${fp_delay_slot}\ndisabled:\n${fp_empty_delay}")
 endif()
 
@@ -817,7 +817,7 @@ if(NOT piece_store MATCHES
        "[\t ]li[\t ]+\\$a2,7\n[\t ]+jal[\t ]+mips_piece_callee\n[\t ]+nop\n")
     message(FATAL_ERROR
         "a call's delay slot did not take an earlier constant argument or "
-        "-fno-schedule-insns2 was ignored\n${piece_store}\n"
+        "-fno-delayed-branch was ignored\n${piece_store}\n"
         "${piece_store_no_delay}")
 endif()
 function_body("${OUTPUT}.enabled.s" mips_unread_parameter unread_parameter)
@@ -873,7 +873,7 @@ if(NOT piece_caller MATCHES "[\t ]jal[\t ]+mips_piece_callee\n[\t ]+move[\t ]+\\
         "x32:\n${piece_x32}")
 endif()
 # A loop's top test runs the next pass's multiply in its slot, on MIPS I
-# too, and -fno-schedule-insns2 keeps the slot empty.
+# too, and -fno-delayed-branch keeps the slot empty.
 function_body("${OUTPUT}.size.s" mips_lcg_count lcg_count)
 function_body("${OUTPUT}.size_r3000.s" mips_lcg_count lcg_count_r3000)
 function_body("${OUTPUT}.size_no_delay.s" mips_lcg_count lcg_count_empty)
@@ -882,7 +882,7 @@ if(NOT lcg_count MATCHES "[\t ]beq[\t ][^\n]*\n[\t ]+mult[\t ]" OR
    lcg_count_empty MATCHES "[\t ]beq[\t ][^\n]*\n[\t ]+mult[\t ]")
     message(FATAL_ERROR
         "a loop test's slot did not start the next multiply, or "
-        "-fno-schedule-insns2 was ignored\n"
+        "-fno-delayed-branch was ignored\n"
         "Oz:\n${lcg_count}\nR3000:\n${lcg_count_r3000}\n"
         "without:\n${lcg_count_empty}")
 endif()
@@ -916,7 +916,7 @@ if(NOT unit_exit MATCHES
    unscheduled_exit MATCHES "[\t ]bnel[\t ]")
     message(FATAL_ERROR
         "MIPS successor scheduling did not start HI/LO work in an annulled "
-        "taken-edge slot or honor -fno-schedule-insns2\n"
+        "taken-edge slot or honor -fno-delayed-branch\n"
         "scheduled:\n${unit_exit}\nunscheduled:\n${unscheduled_exit}")
 endif()
 
@@ -1198,7 +1198,7 @@ if(NOT store_loop MATCHES "[\t ]beq[^\n]*\n[\t ]+li[\t ]" OR
    NOT swap_call_empty MATCHES "[\t ]jal[\t ]+mips_global_index\n[\t ]+nop\n")
     message(FATAL_ERROR
         "MIPS cross-block or call delay slots regressed or "
-        "-fno-schedule-insns2 was ignored\n"
+        "-fno-delayed-branch was ignored\n"
         "loop:\n${store_loop}\nloop without delay slots:\n${store_loop_empty}\n"
         "call:\n${swap_call}\ncall without delay slots:\n${swap_call_empty}")
 endif()
@@ -1240,7 +1240,7 @@ if(NOT ring_step MATCHES "[\t ]bnel[\t ][^\n]*\n[\t ]+addiu[\t ]" OR
    ring_step_no_delay MATCHES "[\t ](bnel|bltzl)[\t ]")
     message(FATAL_ERROR
         "MIPS branch-likely arms or loop layout regressed, or "
-        "-fno-schedule-insns2 was ignored\n"
+        "-fno-delayed-branch was ignored\n"
         "enabled:\n${ring_step}\nwithout delay slots:\n${ring_step_no_delay}")
 endif()
 # A loop's register constants, including floating zero, are materialized
@@ -1351,7 +1351,7 @@ if(NOT rounds_sum MATCHES
    rounds_sum64_no_delay MATCHES "[\t ]bnel[\t ]")
     message(FATAL_ERROR
         "a MIPS latch left its back edge's delay slot empty, or "
-        "-fno-schedule-insns2 was ignored\n"
+        "-fno-delayed-branch was ignored\n"
         "${rounds_sum}\n${rounds_sum64}\nwithout:\n${rounds_sum64_no_delay}")
 endif()
 # Elements at `row * 4 + k` share a pointer recurrence that steps by a row
@@ -1419,7 +1419,7 @@ if(NOT fallthrough_delay MATCHES
        "[\t ]and[\t ][^\n]*\n[\t ]+beq[\t ][^\n]*\n[\t ]+nop\n")
     message(FATAL_ERROR
         "a branch did not run its fallthrough's first operation in its "
-        "delay slot, or -fno-schedule-insns2 was ignored\n"
+        "delay slot, or -fno-delayed-branch was ignored\n"
         "enabled:\n${fallthrough_delay}\nwithout:\n${fallthrough_delay_empty}")
 endif()
 # A search bounded by its static array's extent is peeled: seven tests with
@@ -1545,7 +1545,7 @@ if(NOT ring_step_r3000 MATCHES "[\t ]bne[\t ][^\n]*\n[\t ]+addiu[\t ][^\n]*,-1\n
    ring_step_unfilled MATCHES "[\t ]bne[\t ][^\n]*\n[\t ]+addiu[\t ][^\n]*,-1\n")
     message(FATAL_ERROR
         "an R3000 branch did not run its taken arm in its delay slot, or "
-        "-fno-schedule-insns2 was ignored\n"
+        "-fno-delayed-branch was ignored\n"
         "r3000:\n${ring_step_r3000}\nwithout:\n${ring_step_unfilled}")
 endif()
 # A speed goal's load-latency schedule moves arithmetic past a store, and a
@@ -1646,7 +1646,7 @@ if(NOT size_skip MATCHES "[\t ]bne[\t ][^\n]*\n[\t ]+sll[\t ]" OR
    size_skip_no_delay MATCHES "[\t ]bne[\t ][^\n]*\n[\t ]+sll[\t ]")
     message(FATAL_ERROR
         "the latch did not carry the body's first operation into its delay "
-        "slot, or -fno-schedule-insns2 did\nOz:\n${size_skip}\n"
+        "slot, or -fno-delayed-branch did\nOz:\n${size_skip}\n"
         "no delay slots:\n${size_skip_no_delay}")
 endif()
 # A speed goal hoists the loop's multiplier constants into the headroom as
@@ -1673,8 +1673,8 @@ endif()
 # Under -mfix4300, other ready work separates consecutive floating
 # multiplies, which turning off both schedulers leaves to a NOP; the loop
 # branch of a multiply chain runs the load that leads its target in its
-# branch-likely slot, which -fno-schedule-insns2 leaves empty.
-compile_variant(fix4300_no_delay -mfix4300 -fno-schedule-insns2)
+# branch-likely slot, which -fno-delayed-branch leaves empty.
+compile_variant(fix4300_no_delay -mfix4300 -fno-delayed-branch)
 function_body("${OUTPUT}.fix4300.s" fix4300_pair fix_pair)
 function_body("${OUTPUT}.fix4300_no_schedule.s" fix4300_pair fix_pair_plain)
 function_body("${OUTPUT}.fix4300.s" fix4300_chain fix_chain)
@@ -1688,13 +1688,13 @@ if(fix_pair MATCHES "${fix_adjacent}" OR
     message(FATAL_ERROR
         "-mfix4300 multiplies were not separated by other work, a loop "
         "branch did not run its target's load in its slot, or "
-        "-fno-schedule-insns or -fno-schedule-insns2 was ignored\n"
+        "a scheduling or delay-slot switch was ignored\n"
         "pair:\n${fix_pair}\npair unscheduled:\n${fix_pair_plain}\n"
         "chain:\n${fix_chain}\nchain without slots:\n${fix_chain_plain}")
 endif()
 # A comparison chain's branch runs the next arm's first operation, the
 # shift, in its delay slot: its result takes a register that no value live
-# on the taken edge holds. -fno-schedule-insns2 leaves the slot empty.
+# on the taken edge holds. -fno-delayed-branch leaves the slot empty.
 function_body("${OUTPUT}.enabled.s" classify_chain classify_slots)
 function_body("${OUTPUT}.no_delay.s" classify_chain classify_unfilled)
 set(classify_speculated "[\t ]bne[\t ][^\n]*\n[\t ]+sll[\t ]")
@@ -1702,7 +1702,7 @@ if(NOT classify_slots MATCHES "${classify_speculated}" OR
    classify_unfilled MATCHES "${classify_speculated}")
     message(FATAL_ERROR
         "a comparison chain's branch did not run the next arm's shift in "
-        "its delay slot, or -fno-schedule-insns2 did\n"
+        "its delay slot, or -fno-delayed-branch did\n"
         "O2:\n${classify_slots}\nno delay slots:\n${classify_unfilled}")
 endif()
 # A counter that only counts passes counts down to zero; -fno-ivopts keeps

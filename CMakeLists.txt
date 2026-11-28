@@ -2090,6 +2090,28 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/target/mips/optimization/codegen.cmake")
     set_tests_properties(cross_mips_optimization_codegen PROPERTIES
         LABELS "check.compile;arch.mips;backend.native;feature.optimization")
+    add_test(NAME cross_mips_delayed_branch_codegen
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/delayed_branch.x
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-delayed-branch
+            -P "${CMAKE_SOURCE_DIR}/test/target/mips/delayed_branch.cmake")
+    set_tests_properties(cross_mips_delayed_branch_codegen PROPERTIES
+        LABELS "check.codegen;arch.mips;backend.native;feature.optimization;feature.delay_slots;profile.o32;isa.vr4300;endian.big")
+    foreach(mode delayed-branch no-delayed-branch)
+        add_test(NAME cross_mips_delayed_branch_${mode}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/delayed_branch.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-delayed-branch-${mode}
+                -DMIPS_CPUS=vr4300 -DMIPS_ENDIANS=b -DMIPS_SINGLE_CASE=ON
+                -DEXPECTED=P "-DCC_FLAGS=-O1;-f${mode};-fno-eval-calls;-fno-inline"
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_mips_delayed_branch_${mode} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.optimization;feature.delay_slots;profile.o32;isa.vr4300;endian.big;opt.O1"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
     # Multiplies, multiply-highs, divisions, and remainders whose HI and LO
     # reads scheduling separates from their starts, at every level on
     # VR4300 (both byte orders), R3000, MIPS32r2, and n64.

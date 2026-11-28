@@ -283,6 +283,7 @@ struct CompilerOptions {
     bool fold_memory_operands{};
     bool schedule_insns{};
     bool schedule_insns2{};
+    bool delayed_branch{};
     bool rename_registers{};
     bool reorder_blocks{};
     bool reorder_blocks_and_partition{};

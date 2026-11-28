@@ -351,7 +351,7 @@ PhiEdgeProgram FunctionPlanner::select_phi_edge_program(
     // A jump into a block of one operation of its own part runs that
     // operation in its delay slot and continues to the block's successor.
     std::optional<ForwardedOperation> forwarded;
-    if (options_.schedule_insns2 && transfer && transfer->kind == machine::InstructionKind::Branch &&
+    if (options_.delayed_branch && transfer && transfer->kind == machine::InstructionKind::Branch &&
         std::get<machine::BlockOperand>(transfer->operands.front()).target == successor &&
         plan_.framed[predecessor.value] == plan_.framed[successor.value] &&
         found->cold == find_block(function, predecessor)->cold) {

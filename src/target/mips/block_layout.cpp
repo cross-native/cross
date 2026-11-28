@@ -222,7 +222,7 @@ bool FunctionPlanner::profitable_edge_fill(const machine::Function& function,
 }
 
 void FunctionPlanner::lead_branch_targets(machine::Function& function) {
-    if (!options_.schedule_insns2 || !selects_branch_likely()) return;
+    if (!options_.delayed_branch || !selects_branch_likely()) return;
     std::vector<bool> led(function.blocks.size());
     for (const auto& source : function.blocks) {
         if (source.instructions.empty()) continue;

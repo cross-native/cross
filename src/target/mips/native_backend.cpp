@@ -7547,7 +7547,7 @@ private:
         // operation's result is dead on the taken edge
         // (plan_fallthrough_delays). Its result then avoids the registers
         // of the values live on that edge.
-        if (options_.schedule_insns2) {
+        if (options_.delayed_branch) {
             const auto first_operation = [&](const machine::Block& block)
                 -> const machine::Instruction* {
                 for (const auto& instruction : block.instructions) {
@@ -8522,7 +8522,7 @@ private:
                     };
                     const auto hits = weight(pred.id, target_id);
                     const auto word = decode_opcode(split.instructions.front().opcode);
-                    const bool annulled_move = options_.schedule_insns2 &&
+                    const bool annulled_move = options_.delayed_branch &&
                         subtarget_.has_feature(Feature::BranchLikely) && split.instructions.size() == 2 &&
                         (word == Opcode::MoveGpr || word == Opcode::MovS || word == Opcode::MovD);
                     double best = -std::numeric_limits<double>::infinity();
@@ -20935,7 +20935,7 @@ private:
                                             const machine::Instruction& branch) {
                     // One-operation arms can leave the layout by filling a
                     // predecessor's slot. Copying a test would prevent it.
-                    if (options_.schedule_insns2 &&
+                    if (options_.delayed_branch &&
                         subtarget_.has_feature(Feature::BranchLikely) &&
                         std::count_if(
                             source.instructions.begin(), source.instructions.end() - 1,
@@ -21106,8 +21106,8 @@ private:
                 // A computed jump always carries a NOP. With the filler
                 // disabled, so do conditional branches and ordinary calls.
                 bool empty = transfer.kind == Kind::IndirectBranch ||
-                    (!options_.schedule_insns2 && transfer.kind == Kind::ConditionalBranch);
-                if (!options_.schedule_insns2 && transfer.kind == Kind::Call) {
+                    (!options_.delayed_branch && transfer.kind == Kind::ConditionalBranch);
+                if (!options_.delayed_branch && transfer.kind == Kind::Call) {
                     const auto next = after_call(block, i);
                     empty = !transfer.direct_callee ||
                         (!options_.optimize_sibling_calls && !transfer.must_tail) ||
@@ -21176,7 +21176,7 @@ private:
         if (diagnostics_.errors()) return false;
         // Match the original per-word timing where the slot planner can
         // move these integer constants.
-        const bool count_integer_words = options_.schedule_insns2 &&
+        const bool count_integer_words = (options_.schedule_insns2 || options_.delayed_branch) &&
             options_.register_allocation && !naked_ && !has_hazard_forms(function);
         bool changed = false;
         for (auto& block : function.blocks) {
@@ -21823,7 +21823,7 @@ private:
     // move the formation or its consumer. Available recipes live only until
     // their physical register is overwritten; no value crosses a block edge.
     bool materialize_slot_operands(machine::Function& function) const {
-        if (!options_.schedule_insns2 || !options_.rematerialize || naked_)
+        if ((!options_.schedule_insns2 && !options_.delayed_branch) || !options_.rematerialize || naked_)
             return false;
         std::unordered_map<std::uint32_t, machine::Instruction> recipes;
         for (const auto& block : function.blocks) {

@@ -33,7 +33,7 @@ for profile in ("vr4300-o32", "r3000-o32"):
     scheduled = bundles()
     assert re.search(r"^  return [^\n]*\n    delay-slot \$sp:i32 = mips\.frame\.adjust ",
                      scheduled, re.M), scheduled
-    fixed = bundles("-fno-schedule-insns2")
+    fixed = bundles("-fno-delayed-branch")
     for transfer in (r"conditional-branch ", r"(?:[^\n]+ = )?call @mix"):
         assert re.search(rf"^  {transfer}[^\n]*\n    delay-slot mips\.nop$", fixed, re.M), fixed
 

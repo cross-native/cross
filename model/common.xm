@@ -51,6 +51,7 @@ optimization "O0" {
     f.fold-memory-operands = false;
     f.schedule-insns = false;
     f.schedule-insns2 = false;
+    f.delayed-branch = false;
     f.rename-registers = false;
     f.reorder-blocks = false;
     f.reorder-blocks-and-partition = false;
@@ -112,6 +113,7 @@ optimization "Og" {
 optimization "O1" {
     inherits = "Og";
     f.optimize-for = "speed";
+    f.delayed-branch = true;
     f.loop-bounds-from-extents = true;
     f.tree-dse = true;
     f.tree-sink = true;

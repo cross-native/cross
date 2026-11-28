@@ -123,7 +123,7 @@ const machine::Instruction* FunctionPlanner::result_copy(const machine::Block& b
 const machine::Instruction* FunctionPlanner::inlined_return(
     const machine::Function& function, machine::BlockId predecessor,
     machine::BlockId successor, bool candidate) const {
-    if (!options_.schedule_insns2 || !direct_return() ||
+    if (!options_.delayed_branch || !direct_return() ||
         function.frame.prologue_block == successor) {
         return nullptr;
     }
@@ -294,7 +294,7 @@ std::optional<std::size_t> FunctionPlanner::scan_call_slot(
     std::size_t call_index) {
     const auto& call = block.instructions[call_index];
     const bool tail = call.tail_transfer;
-    if (call.delay_slot || !options_.schedule_insns2 || (call.must_tail && !tail) ||
+    if (call.delay_slot || !options_.delayed_branch || (call.must_tail && !tail) ||
         call.kind != machine::InstructionKind::Call ||
         (tail && (plan_.frame_size != 0 || got_call(call) || far_calls()))) {
         return std::nullopt;
@@ -489,7 +489,7 @@ bool FunctionPlanner::trapping_branch(const machine::Instruction& terminator) co
 bool FunctionPlanner::single_delay_slot_instruction(
     const machine::Function& function,
     const machine::Instruction& candidate) const {
-    if (!options_.schedule_insns2 ||
+    if (!options_.delayed_branch ||
         (candidate.kind != machine::InstructionKind::Target &&
          candidate.kind != machine::InstructionKind::Copy) ||
         (candidate.has_side_effects && !trap_only(candidate)) ||
@@ -757,7 +757,7 @@ bool FunctionPlanner::single_delay_slot_instruction(
 // their resume keeps the target's transfer-to-use hazard padding.
 bool FunctionPlanner::successor_zero_transfer(const machine::Function& function,
                              const machine::Instruction& value) const {
-    if (!options_.schedule_insns2 ||
+    if (!options_.delayed_branch ||
         options_.optimize_for != OptimizationGoal::Speed ||
         subtarget_.has_feature(Feature::FixR5900) ||
         value.kind != machine::InstructionKind::Target ||
@@ -783,7 +783,7 @@ bool FunctionPlanner::successor_zero_transfer(const machine::Function& function,
 // across a branch, so functions with registry forms keep stores in place.
 bool FunctionPlanner::slot_store(const machine::Function& function,
                 const machine::Instruction& candidate) const {
-    if (!options_.schedule_insns2 ||
+    if (!options_.delayed_branch ||
         candidate.kind != machine::InstructionKind::Target ||
         candidate.patch || !candidate.defs.empty() ||
         !plan_.hazard_forms.empty()) {
@@ -888,7 +888,7 @@ bool FunctionPlanner::can_fill_delay_slot(const machine::Function& function,
         // the slot. Keep the candidate before stubs for both edges.
         if (yes_copies || no_copies) {
             const bool copy_in_slot =
-                options_.schedule_insns2 && selects_branch_likely() &&
+                options_.delayed_branch && selects_branch_likely() &&
                 ((next == yes && !yes_copies &&
                   single_assigned_gpr_phi_copy(function, predecessor,
                                                no)) ||
@@ -913,7 +913,7 @@ bool FunctionPlanner::can_fill_delay_slot(const machine::Function& function,
 
 bool FunctionPlanner::single_fused_compare_instruction(const machine::Function& function,
                                       const machine::Instruction& candidate) const {
-    return options_.schedule_insns2 && !release6(subtarget_) &&
+    return options_.delayed_branch && !release6(subtarget_) &&
         options_.optimize_for == OptimizationGoal::Speed &&
         candidate.kind == machine::InstructionKind::ConditionalBranch &&
         candidate.uses.size() == 2 &&
@@ -926,7 +926,7 @@ bool FunctionPlanner::single_fused_compare_instruction(const machine::Function& 
 std::optional<DelayPlan> FunctionPlanner::scan_local_slot(
     const machine::Function& function,
     const machine::Block& block, bool allow_saves, bool price_edges) const {
-    if (!options_.schedule_insns2 || block.instructions.empty() ||
+    if (!options_.delayed_branch || block.instructions.empty() ||
         plan_.unfilled_slots.contains(block.id.value)) {
         return std::nullopt;
     }
@@ -1266,7 +1266,7 @@ std::optional<std::pair<std::size_t, std::int64_t>> FunctionPlanner::scan_delay_
 // from the block that falls into it, when that is its only predecessor.
 void FunctionPlanner::plan_cross_block_delays(const machine::Function& function, SlotPlanning& slots) {
     slots.preceding.clear();
-    if (!options_.schedule_insns2) return;
+    if (!options_.delayed_branch) return;
     for (const auto& block : function.blocks) {
         if (block.instructions.empty() || block.id == function.entry ||
             block.predecessors.size() != 1 ||
@@ -1642,7 +1642,7 @@ bool FunctionPlanner::speculative_delay_instruction(
 // stays in it.
 void FunctionPlanner::plan_fallthrough_delays(const machine::Function& function, SlotPlanning& slots) {
     slots.fallthrough.clear();
-    if (!options_.schedule_insns2 || plan_.live_in.empty()) return;
+    if (!options_.delayed_branch || plan_.live_in.empty()) return;
     const auto depths = native::loop_depths(function);
     for (const auto& block : function.blocks) {
         if (block.instructions.empty() ||
@@ -1790,7 +1790,7 @@ machine::Instruction FunctionPlanner::moved_delay_instruction(
 // directly. Planning follows each predecessor's frame state.
 void FunctionPlanner::plan_elided_returns(const machine::Function& function, SlotPlanning& slots) {
     slots.returned.clear();
-    if (!options_.schedule_insns2) return;
+    if (!options_.delayed_branch) return;
     const bool active = plan_.frame_active;
     std::unordered_map<std::uint32_t, unsigned> inlined;
     std::unordered_set<std::uint32_t> returning;
@@ -1873,7 +1873,7 @@ std::optional<ForwardedOperation> FunctionPlanner::forwarded_operation(
 // operation in a branch-likely delay slot and fall through to the other
 // successor directly. Such arms leave the emitted layout.
 void FunctionPlanner::forward_fallthrough_arms(const machine::Function& function, SlotPlanning& slots) {
-    if (!options_.schedule_insns2 || !selects_branch_likely()) return;
+    if (!options_.delayed_branch || !selects_branch_likely()) return;
     for (const auto source_id : function.layout) {
         if (plan_.skipped_layout.contains(source_id.value)) continue;
         const auto arm_id = layout_successor(function, source_id);
@@ -1993,7 +1993,7 @@ void FunctionPlanner::plan_successor_delay_slots(const machine::Function& functi
     slots.edges.clear();
     slots.resume.clear();
     slots.forwarded.clear();
-    if (!options_.schedule_insns2) return;
+    if (!options_.delayed_branch) return;
     // The blocks with an edge to each block.
     std::vector<std::vector<machine::BlockId>> sources(function.blocks.size());
     for (const auto& source : function.blocks) {
@@ -2419,7 +2419,7 @@ void FunctionPlanner::plan_block_slots(machine::Function& function,
             } else if (next == yes) planned.taken_edge = no;
             else if (next == no || !yes_copies) planned.taken_edge = yes;
 
-            if (!terminator.delay_slot && options_.schedule_insns2 &&
+            if (!terminator.delay_slot && options_.delayed_branch &&
                 !plan_.unfilled_slots.contains(id.value) && !straightforward_conditional) {
                 planned.inspect_likely_phi = selects_branch_likely();
                 if ((next == yes && !yes_copies) || (next == no && !no_copies)) {

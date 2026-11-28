@@ -5,7 +5,7 @@ file(MAKE_DIRECTORY "${OUTPUT}")
 
 function(compile cpu code)
     execute_process(COMMAND "${CC}" -S -target mips-unknown-elf -mabi=o32 "-march=${cpu}"
-                            -O2 -fno-schedule-insns2 "${SOURCE}" -o "${OUTPUT}/${cpu}.s"
+                            -O2 -fno-schedule-insns2 -fno-delayed-branch "${SOURCE}" -o "${OUTPUT}/${cpu}.s"
                     RESULT_VARIABLE status ERROR_VARIABLE errors)
     if(NOT status EQUAL 0)
         message(FATAL_ERROR "${cpu}: ${errors}")

@@ -17,7 +17,8 @@ def body(text, name):
 
 def check(flags, relocation, expected):
     obj = output / "materialization.o"
-    machine = run(cc, "-c", "-O2", "-g", "-fno-schedule-insns2", *flags, source, "-o", obj,
+    machine = run(cc, "-c", "-O2", "-g", "-fno-schedule-insns2", "-fno-delayed-branch",
+                  *flags, source, "-o", obj,
                   "--print-machine-after=split-allocated-materializations").stderr
     disassembly = run("llvm-objdump", "-d", "-r", obj).stdout
     word = body(disassembly, "materialization_word")

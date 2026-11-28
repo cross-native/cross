@@ -47,8 +47,9 @@ run_cc(allegrex-eabi-object -c -O2
        -target mipsallegrexel-sony-psp-elf "${SOURCE}" -o "${eabi_object}")
 run_cc(allegrex-o32-object -c -O2 -mprofile=allegrex-o32 "${SOURCE}"
        -o "${o32_object}")
-run_cc(mips1-assembly -S -O1 -mprofile=r3000-o32 "${MIPS1_SOURCE}"
-       -o "${mips1_assembly}")
+# Exercise the explicit load-delay NOP with no useful return slot.
+run_cc(mips1-assembly -S -O1 -fno-delayed-branch -mprofile=r3000-o32
+       "${MIPS1_SOURCE}" -o "${mips1_assembly}")
 run_cc(mips1-object -c -O1 -mprofile=r3000-o32 "${MIPS1_SOURCE}"
        -o "${mips1_object}")
 run_cc(mips2-object -c -O1 -mprofile=r6000-eabi "${MIPS1_SOURCE}"

@@ -14,7 +14,7 @@ out.mkdir(parents=True, exist_ok=True)
 def compare(source, cpu, arch):
     assembly = out / f"{source}-{cpu}-{arch}.s"
     run = subprocess.run(
-        [cc, "-S", "-g", "-O2", "-fno-schedule-insns2", "-fno-eval-calls",
+        [cc, "-S", "-g", "-O2", "-fno-schedule-insns2", "-fno-delayed-branch", "-fno-eval-calls",
          "-mabi=o32", "-march=" + cpu, "-target=" + arch + "-unknown-elf",
          "--print-machine-after=final", Path(sources) / source, "-o", assembly],
         capture_output=True, text=True, check=True)

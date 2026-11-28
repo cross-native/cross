@@ -3,7 +3,7 @@
 
 foreach(mode O2 Os Oz no-slots)
     if(mode STREQUAL "no-slots")
-        set(flags -O2 -fno-schedule-insns2)
+        set(flags -O2 -fno-delayed-branch)
     else()
         set(flags -${mode})
     endif()
