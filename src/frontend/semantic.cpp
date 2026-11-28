@@ -6120,8 +6120,17 @@ const Expr* uncalled_builtin(const Expr& node, bool callee = false) {
     return found;
 }
 
+struct EvaluationError {
+    std::string message;
+    std::string_view note;
+
+    EvaluationError(std::string message, std::string_view note = {})
+        : message(std::move(message)), note(note) {}
+    EvaluationError(const char* message) : message(message) {}
+};
+
 template<class TypeOf>
-std::optional<std::string> source_name_error(const Expr& node, Program& program,
+std::optional<EvaluationError> source_name_error(const Expr& node, Program& program,
                                             const FunctionDecl* caller, const TypeOf& type_of,
                                             bool direct_callee = false) {
     // Required-call preflight can dispatch before visiting its callee leaf.
@@ -6165,7 +6174,10 @@ std::optional<std::string> source_name_error(const Expr& node, Program& program,
     // a differently quoted owner. Preserve the dedicated provenance diagnostic.
     if (resolved_label_binding(NameUse(node)).kind == LabelBinding::Kind::Reference)
         return "label address does not name a visible label in its retained source binding";
-    return "unresolved name '" + node.text + "'";
+    std::string_view note;
+    if (node.text == "__FILE__") note = "use $::source::file for the current source file";
+    if (node.text == "__LINE__") note = "use $::source::line for the current source line";
+    return EvaluationError{"unresolved name '" + node.text + "'", note};
 }
 
 bool source_instruction_call(const Expr& call) {
@@ -7165,7 +7177,7 @@ private:
 
 class SourceTypeValidator {
 public:
-    using Report = std::function<void(SourceLocation, std::string)>;
+    using Report = std::function<void(SourceLocation, EvaluationError)>;
     using Constant = SourceConstantQuery;
     using Probe = std::function<EvaluationTask<SourceConstantProbe>(const Expr&,
         std::span<const std::pair<NameKey, TypePtr>>)>;
@@ -7243,7 +7255,7 @@ public:
     }
 
 private:
-    void error(SourceLocation location, std::string message) {
+    void error(SourceLocation location, EvaluationError message) {
         if (valid_) report_(location, std::move(message));
         valid_ = false;
     }
@@ -9744,7 +9756,7 @@ public:
         // Required constraints share capabilities/resources through isolated
         // probes. A missing invocation context is not an invented constant.
         SourceTypeValidator validator(program_, function,
-            [&](SourceLocation at, std::string message) { fail(at, std::move(message)); },
+            [&](SourceLocation at, EvaluationError message) { fail(at, std::move(message)); },
             [&](const Expr& source, std::span<const std::pair<NameKey, TypePtr>> types,
                 const TypePtr& destination)
                 -> EvaluationTask<SourceConstantProbe> {
@@ -9803,9 +9815,11 @@ public:
     }
 
     void diagnose(Diagnostics& diagnostics, SourceLocation fallback) const {
-        diagnostics.error(
-            failure_location_.valid() ? failure_location_ : fallback,
-            failure_reason_.value_or("expression is not a translation-time value"));
+        const auto location = failure_location_.valid() ? failure_location_ : fallback;
+        diagnostics.error(location, failure_reason_ ? failure_reason_->message
+                                                    : "expression is not a translation-time value");
+        if (failure_reason_ && !failure_reason_->note.empty())
+            diagnostics.note(location, failure_reason_->note);
         for (auto frame = failure_trace_.rbegin();
              frame != failure_trace_.rend(); ++frame) {
             diagnostics.note(frame->location, frame->initializer
@@ -13075,11 +13089,13 @@ private:
         const auto result = checked_integer_operation(operation, left.integer, right.integer, type,
             program_.evaluation_layout.wrap_signed);
         if (result.error != IntegerError::None) {
-            fail(location, result.error == IntegerError::ShiftCount
+            const auto note = result.error == IntegerError::Overflow && operation == IntegerOperation::ShiftLeft
+                ? "an unsigned left operand or -fwrapv defines the result of this shift" : "";
+            fail(location, EvaluationError{result.error == IntegerError::ShiftCount
                 ? "invalid shift count during translation-time evaluation"
                 : result.error == IntegerError::DivisionByZero
                 ? "division by zero during translation-time evaluation"
-                : "signed overflow during translation-time evaluation");
+                : "signed overflow during translation-time evaluation", note});
             return std::nullopt;
         }
         const bool comparison = operation >= IntegerOperation::Equal;
@@ -13174,7 +13190,7 @@ private:
         bool initializer{};
     };
 
-    void fail(SourceLocation location, std::string reason) {
+    void fail(SourceLocation location, EvaluationError reason) {
         if (failure_reason_) return;
         failure_location_ = location;
         failure_reason_ = std::move(reason);
@@ -17727,7 +17743,7 @@ private:
     ResourceReporting resource_reporting_{ResourceReporting::Required};
     bool context_unavailable_{};
     SourceLocation failure_location_;
-    std::optional<std::string> failure_reason_;
+    std::optional<EvaluationError> failure_reason_;
     std::vector<CallFrame> call_stack_;
     std::vector<CallFrame> failure_trace_;
     // The values of the constant objects this evaluator has read in the
