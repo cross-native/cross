@@ -278,6 +278,7 @@ add_library(cross_native_backend
     src/target/mips/backend.cpp
     src/target/mips/machine_description.cpp
     src/target/mips/native_backend.cpp
+    src/target/mips/relaxation.cpp
     src/target/x86_64/backend.cpp
     src/target/x86_64/dynamic_abi_plan.cpp
     src/target/x86_64/machine_description.cpp
@@ -5980,6 +5981,27 @@ if(BUILD_TESTING)
         "${CMAKE_SOURCE_DIR}/test/target/mips/instruction_builtins_runtime.x")
     set_tests_properties(cross_mips_tie_staging PROPERTIES
         LABELS "check.codegen;arch.mips;backend.native;feature.machine_ir;opt.Og")
+    add_executable(cross_mips_relaxation_test test/target/mips/branch_relaxation.cpp)
+    target_link_libraries(cross_mips_relaxation_test PRIVATE cross_native_backend)
+    cross_component(cross_mips_relaxation_test)
+    foreach(cpu vr4300 mips32r6)
+        add_test(NAME cross_mips_relaxation_forms_${cpu} COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_SOURCE_DIR}/test/target/mips/branch_relaxation.py"
+            $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> ${cpu} -O2
+            "${CMAKE_CURRENT_BINARY_DIR}/mips-branch-relaxation/forms-${cpu}" $<TARGET_FILE:cross_mips_relaxation_test>)
+        set_tests_properties(cross_mips_relaxation_forms_${cpu} PROPERTIES SKIP_RETURN_CODE 77
+            LABELS "check.runtime;arch.mips;backend.native;feature.control;feature.relaxation;endian.big")
+    endforeach()
+    foreach(cpu vr4300 mips32r2)
+        foreach(level O0 O2)
+            add_test(NAME cross_mips_branch_relaxation_${cpu}_${level} COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_SOURCE_DIR}/test/target/mips/branch_relaxation.py"
+                $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> ${cpu} -${level}
+                "${CMAKE_CURRENT_BINARY_DIR}/mips-branch-relaxation/${cpu}-${level}")
+            set_tests_properties(cross_mips_branch_relaxation_${cpu}_${level} PROPERTIES SKIP_RETURN_CODE 77
+                LABELS "check.runtime;arch.mips;backend.native;feature.control;feature.relaxation;endian.big;opt.${level}")
+        endforeach()
+    endforeach()
     add_test(NAME cross_mips_issued_stream COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_SOURCE_DIR}/test/target/mips/issued_stream.py" $<TARGET_FILE:cross_cc>
         "${CMAKE_SOURCE_DIR}/test/target/mips" "${CMAKE_CURRENT_BINARY_DIR}/mips-issued-stream")

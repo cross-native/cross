@@ -661,6 +661,8 @@ struct Function {
     // contracts. The target frame lowerer owns the slots and unwind records.
     std::vector<PhysicalRegisterId> callee_saved_registers;
     std::vector<StackSlot> stack_slots;
+    // The target frame must provide an address base for a relaxed local jump.
+    bool needs_branch_base{};
     FrameInfo frame;
     std::vector<Block> blocks;
     std::vector<BlockId> layout;

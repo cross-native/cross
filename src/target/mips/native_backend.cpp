@@ -26,6 +26,7 @@
 #include "target/mips/bit_operations.hpp"
 #include "target/mips/features.hpp"
 #include "target/mips/hazards.hpp"
+#include "target/mips/relaxation.hpp"
 #include "target/mips/instructions.hpp"
 #include "target/mips/machine_description.hpp"
 #include "target/mips/select_operations.hpp"
@@ -24146,6 +24147,19 @@ public:
         }
     }
 
+    std::unordered_set<std::uint32_t> probe_branch_bases(const machine::Module& module, MachineLowerer& scheduler) {
+        scheduler_ = &scheduler;
+        probing_branch_base_ = true;
+        for (const auto& original : module.functions) {
+            if (original.needs_branch_base || !branch_scratch_available(original)) continue;
+            auto function = original;
+            next_label_ = 0;
+            plan_function_code(function);
+            output_.str({});
+        }
+        return std::move(needs_branch_base_);
+    }
+
     mir::ManagedAssembly run(machine::Module& module, MachineLowerer& scheduler) {
         scheduler_ = &scheduler;
         mir::ManagedAssembly result;
@@ -24652,12 +24666,14 @@ private:
         const std::string_view text = directives;
         std::size_t printed = 0;
         for (const auto& record : code) {
-            if (const auto* word = std::get_if<IssuedInstruction>(&record)) {
-                const auto offset = static_cast<std::size_t>(word->directive_offset);
-                output_ << text.substr(printed, offset - printed);
-                print_word(output_, *word);
-                printed = offset;
-            }
+            const auto* word = std::get_if<IssuedInstruction>(&record);
+            const auto* label = std::get_if<PlannedLabel>(&record);
+            if (!word && !label) continue;
+            const auto offset = static_cast<std::size_t>(word ? word->directive_offset : label->directive_offset);
+            output_ << text.substr(printed, offset - printed);
+            if (word) print_word(output_, *word);
+            else output_ << label->name << ":\n";
+            printed = offset;
         }
         output_ << text.substr(printed);
     }
@@ -25026,8 +25042,7 @@ private:
     // Defines a label that code may reach other than from the instruction
     // before it.
     void code_label(std::string_view name, bool external_entry = false) {
-        output_ << name << ":\n";
-        hazards_.place_label(std::string(name), external_entry);
+        hazards_.place_label(std::string(name), external_entry, output_.tellp());
     }
 
     static bool issued_field_boundaries(IssuedInstruction& word) {
@@ -25070,21 +25085,6 @@ private:
         }
         return std::ranges::all_of(std::span(form.operands).subspan(word.field_ends.size()),
             [](const auto& field) { return field.default_operand || field.default_value; });
-    }
-
-    static WordFlow word_flow(const ModelInstruction& form) {
-        if (form.control == InstructionControlEffect::None) return WordFlow::Next;
-        const bool link = form.mnemonic == "jalr" ||
-            std::ranges::any_of(form.writes, [](const ModelEffect& effect) {
-                return effect.kind == ModelEffect::Kind::Register && effect.name == "ra";
-            });
-        if (link) return form.delay_slot ? WordFlow::Call : WordFlow::CompactCall;
-        if (form.control == InstructionControlEffect::ConditionalBranch) {
-            if (!form.delay_slot) return WordFlow::CompactConditional;
-            return form.likely ? WordFlow::Annulled : WordFlow::Conditional;
-        }
-        if (form.delay_slot) return WordFlow::Jump;
-        return form.control == InstructionControlEffect::UnconditionalBranch ? WordFlow::CompactJump : WordFlow::Exit;
     }
 
     static void resolve_form_accesses(WordEffects& effects, const InstructionEntry& form,
@@ -25158,24 +25158,16 @@ private:
         return effects;
     }
 
-    void instruction(const machine::Instruction& selected, std::string_view opcode,
-                     std::string_view operands = {},
-                     bool defer_load_delay = false,
-                     std::optional<std::uint32_t> encoding = {},
-                     const InstructionEntry* form = nullptr,
-                     std::span<const std::uint64_t> immediates = {}) {
-        if (unavailable_.contains(opcode)) diagnose_unavailable(opcode);
-
+    IssuedInstruction issued_word(std::string_view opcode, std::string_view operands) {
         IssuedInstruction word;
         const auto identity = issued_opcodes_.find(opcode);
         if (identity == issued_opcodes_.end()) {
             diagnostics_.error(function_location_, "unregistered issued MIPS opcode '" + std::string(opcode) + "'");
-            return;
+            return word;
         }
         word.opcode = identity->second;
         word.mnemonic = identity->first;
         word.operands = operands;
-        word.encoding = encoding;
         const auto& table = *model_registry().instruction_table(subtarget_.target().architecture);
         if (issued_field_boundaries(word)) {
             if (const auto forms = table.forms.find(opcode); forms != table.forms.end()) {
@@ -25195,6 +25187,20 @@ private:
             if (!word.field_ends.empty() && word.form->operands[word.field_ends.size() - 1].type.kind == OperandKind::Label)
                 word.targets.emplace_back(word.field(word.field_ends.size() - 1));
         }
+        return word;
+    }
+
+    void instruction(const machine::Instruction& selected, std::string_view opcode,
+                     std::string_view operands = {},
+                     bool defer_load_delay = false,
+                     std::optional<std::uint32_t> encoding = {},
+                     const InstructionEntry* form = nullptr,
+                     std::span<const std::uint64_t> immediates = {}) {
+        if (unavailable_.contains(opcode)) diagnose_unavailable(opcode);
+
+        auto word = issued_word(opcode, operands);
+        if (word.mnemonic.empty()) return;
+        word.encoding = encoding;
         word.effects = word_effects(selected, opcode, defer_load_delay);
         if (form) {
             resolve_form_accesses(word.effects, *form, immediates);
@@ -25365,6 +25371,13 @@ private:
             }
         }
         for (const auto& block : function.blocks) scan(block, true);
+        if (function.needs_branch_base) {
+            gp_setup_ = true;
+            for (const auto& block : function.blocks) for (const auto& item : block.instructions) {
+                if (item.kind == machine::InstructionKind::Call && call_clobbers_gp(item))
+                    gp_reloads_.insert(&item);
+            }
+        }
         // A function whose ABI preserves $gp saves the incoming value first.
         gp_after_prologue_ = gp_setup_ && active_signature_ &&
                              !abi_clobbers(*active_signature_->abi, "gp", true);
@@ -26144,7 +26157,7 @@ private:
         }
     }
 
-    void emit_control_word(const machine::Instruction& word, std::string_view mnemonic) {
+    std::string control_operands(const machine::Instruction& word) {
         std::string operands;
         for (const auto& operand : word.operands) {
             if (!operands.empty()) operands += ',';
@@ -26173,6 +26186,11 @@ private:
                 }
             }
         }
+        return operands;
+    }
+
+    void emit_control_word(const machine::Instruction& word, std::string_view mnemonic) {
+        const auto operands = control_operands(word);
         const bool absolute = word.opcode == Opcode::LateJalPic0 || word.opcode == Opcode::LateJPic0;
         if (absolute) output_ << ".option pic0\n";
         instruction(word, mnemonic, operands);
@@ -26906,6 +26924,28 @@ private:
         return compatible_result_pieces(caller_result.pieces, callee_result.pieces);
     }
 
+    void append_jump_address(std::vector<machine::Instruction>& code, machine::Register reg,
+                             const machine::SymbolOperand& destination, bool got) const {
+        using enum Opcode;
+        using enum MipsRelocation;
+        const auto field = [&](Opcode op, std::vector<machine::Register> inputs, MipsRelocation relocation) {
+            code.push_back(control_word(op, {reg}, std::move(inputs), relocated(destination, relocation)));
+        };
+        if (got) {
+            field(wide_addresses_ ? LateLd : LateLw, {control_register("gp")}, wide_addresses_ ? GotPage : Got);
+            field(address_adjustment(), {reg}, wide_addresses_ ? GotOfst : Lo);
+            return;
+        }
+        field(LateLui, {}, large_code_model() ? Highest : Hi);
+        if (large_code_model()) {
+            for (auto half : {Higher, Hi}) {
+                field(LateDaddiu, {reg}, half);
+                code.push_back(control_word(LateDsll, {reg}, {reg}, control_immediate(16)));
+            }
+        }
+        field(address_adjustment(), {reg}, Lo);
+    }
+
     void select_calls(machine::Function& function) {
         using namespace machine;
         using enum Opcode;
@@ -26967,9 +27007,7 @@ private:
                     const auto* entity = call.direct_callee ? &hir_.function(*call.direct_callee) : nullptr;
                     if (pic_ == PicModel::Pic && entity && entity->definition &&
                         entity->linkage != Linkage::Global && !entity->weak && !entity->weakref_target) {
-                        emit(load, {t9}, {gp}, relocated(*symbol, wide_addresses_ ? GotPage : Got));
-                        emit(address_adjustment(), {t9}, {t9},
-                             relocated(*symbol, wide_addresses_ ? GotOfst : Lo));
+                        append_jump_address(code, t9, *symbol, true);
                     } else {
                         emit(load, {t9}, {gp}, relocated(*symbol, Call16));
                     }
@@ -26998,16 +27036,7 @@ private:
                 } else if (through_t9) {
                     emit(tail ? LateJr : LateJalr, link, {t9});
                 } else if (far_calls()) {
-                    if (large_code_model()) {
-                        emit(LateLui, {at}, {}, relocated(*symbol, Highest));
-                        emit(LateDaddiu, {at}, {at}, relocated(*symbol, Higher));
-                        emit(LateDsll, {at}, {at}, control_immediate(16));
-                        emit(LateDaddiu, {at}, {at}, relocated(*symbol, Hi));
-                        emit(LateDsll, {at}, {at}, control_immediate(16));
-                    } else {
-                        emit(LateLui, {at}, {}, relocated(*symbol, Hi));
-                    }
-                    emit(address_adjustment(), {at}, {at}, relocated(*symbol, Lo));
+                    append_jump_address(code, at, *symbol, false);
                     emit(tail ? LateJr : LateJalr, link, {at});
                 } else {
                     const auto op = pic_ == PicModel::None
@@ -29931,6 +29960,21 @@ private:
     void lower_function_code(const machine::Function& function, const FunctionPlan& layout);
     bool may_end_short_loop(const machine::Function& function) const;
     bool plan_function_code(machine::Function& function);
+    // The assembler temporary is outside allocation. A source or ABI can
+    // still bind it explicitly, and a naked function has no GOT frame.
+    bool branch_scratch_available(const machine::Function& function) const {
+        const auto& entity = hir_.function(function.source);
+        const auto& abi = *abi_model(function.abi);
+        const auto at = [](const auto& name) { return name && gpr_id(*name) == machine::PhysicalRegisterId{1}; };
+        if (entity.naked || register_reserved(subtarget_.target(), options_, abi, "at") ||
+            abi_carries_register(subtarget_.target(), abi, "at") || at(entity.result_location) ||
+            std::ranges::any_of(entity.parameters, [&](const auto& p) { return at(p.physical_location); }))
+            return false;
+        const auto* body = managed_.find(function.source);
+        return !body || std::ranges::none_of(body->slots, [&](const auto& slot) { return at(slot.physical_location); });
+    }
+
+    void relax_function_branches(const machine::Function&);
     bool lower_function_plan(machine::Function& function, bool measure);
     void print_final_layout(const machine::Function& function, const FunctionPlan& layout);
     void describe_homes(const machine::Function& function);
@@ -29964,6 +30008,9 @@ private:
     // $gp, which it then sets up at entry or, when its ABI preserves $gp,
     // after saving the incoming value in its prologue; the calls after
     // which it reloads $gp from its frame; and the GOT accesses emitted.
+    unsigned entry_alignment_{4};
+    bool probing_branch_base_{};
+    std::unordered_set<std::uint32_t> needs_branch_base_;
     bool gp_setup_{};
     bool gp_after_prologue_{};
     std::unordered_set<const machine::Instruction*> gp_reloads_;
@@ -30544,10 +30591,12 @@ void AssemblyEmitter::emit_local_word(const machine::Function& function,
         return;
     }
     if (opcode == LateAlign) {
+        hazards_.layout_directive({1U << std::get<machine::ImmediateOperand>(word.operands.front()).value});
         output_ << ".p2align " << std::get<machine::ImmediateOperand>(word.operands.front()).value << '\n';
         return;
     }
     if (opcode >= LateData8 && opcode <= LateData64) {
+        hazards_.layout_directive({1, 1U << (static_cast<unsigned>(opcode) - static_cast<unsigned>(LateData8))});
         static constexpr std::array<std::string_view, 4> directives{".byte", ".short", ".word", ".dword"};
         output_ << '\t' << directives[static_cast<unsigned>(opcode) - static_cast<unsigned>(LateData8)]
                 << ' ' << std::get<machine::ImmediateOperand>(word.operands.front()).value << '\n';
@@ -31639,6 +31688,41 @@ bool AssemblyEmitter::may_end_short_loop(const machine::Function& function) cons
         });
 }
 
+void AssemblyEmitter::relax_function_branches(const machine::Function& function) {
+    const auto make = [&](std::string_view op, std::string_view operands) {
+        auto word = issued_word(op, operands);
+        word.effects = word_effects({}, op, false);
+        return word;
+    };
+    const auto jump = [&](const std::string& dest, bool force_indirect) {
+        std::vector<IssuedInstruction> result;
+        machine::SymbolOperand symbol;
+        symbol.name = dest;
+        if (pic_ == PicModel::None && !far_calls() && !force_indirect) {
+            result.push_back(make("j", dest));
+        } else {
+            if (!branch_scratch_available(function)) return result;
+            if (pic_ == PicModel::Pic && !gp_setup_) {
+                diagnostics_.error(function.location, "internal error: MIPS long branch lacks a GOT base");
+                return result;
+            }
+            const auto at = control_register("at");
+            std::vector<machine::Instruction> code;
+            append_jump_address(code, at, symbol, pic_ == PicModel::Pic);
+            code.push_back(control_word(Opcode::LateJr, {}, {at}));
+            for (const auto& selected : code) {
+                const auto mnemonic = control_mnemonic(decode_opcode(selected.opcode));
+                auto word = issued_word(mnemonic, control_operands(selected));
+                word.effects = word_effects(selected, mnemonic, false);
+                result.push_back(std::move(word));
+            }
+            result.back().targets = {dest};
+        }
+        return result;
+    };
+    relax_issued_branches(hazards_, make, jump, [&] { return local_label(function); }, entry_alignment_);
+}
+
 bool AssemblyEmitter::lower_function_plan(machine::Function& function, bool measure) {
     if (!prepare_function(function)) return false;
     auto layout = plan_function(function);
@@ -31655,7 +31739,13 @@ bool AssemblyEmitter::lower_function_plan(machine::Function& function, bool meas
     lower_function_code(function, layout);
     printing_data_ = nullptr;
     hazards_.pad_edges();
-    if (!measure) {
+    if (probing_branch_base_) {
+        if (!branch_overflows(hazards_.code(), entry_alignment_).empty())
+            needs_branch_base_.insert(function.source.value);
+    } else {
+        relax_function_branches(function);
+    }
+    if (!measure && !probing_branch_base_) {
         const auto error = hazards_.verify([](const IssuedInstruction& word) {
             if (word.padding != HazardGap::None)
                 return (word.nop() || word.opcode == InstructionCostId{Instruction::Ehb}) && word.operands.empty();
@@ -31792,6 +31882,7 @@ void AssemblyEmitter::print_final_layout(const machine::Function& function,
             issued << "    " << label->name << ":\n";
             continue;
         }
+        if (std::holds_alternative<LayoutDirective>(record)) continue;
         const auto& word = std::get<IssuedInstruction>(record);
         issued << "    mips.issued." << word.mnemonic << " (" << word.operands << ")";
         if (word.padding != HazardGap::None) issued << " padding(" << gap_name(word.padding) << ")";
@@ -31933,6 +32024,7 @@ void AssemblyEmitter::lower_function_code(const machine::Function& function,
     alignment_power = std::max(
         alignment_power,
         static_cast<unsigned>(std::countr_zero(entity.minimum_alignment)));
+    entry_alignment_ = 1U << alignment_power;
     output_ << ".p2align " << alignment_power << '\n';
     std::string symbol_error;
     const auto symbol_directives = assembly_symbol_directives(
@@ -32053,6 +32145,7 @@ void AssemblyEmitter::lower_function_code(const machine::Function& function,
             cfi_state_ = frame_cfi().entry();
             if (pinned_frame_) frame_cfi().transition(output_, cfi_state_, cfi_body_);
         }
+        hazards_.layout_directive({1, 0, true});
         emitting_cold_ = true;
         epilogue_label_ += ".cold";
         };
@@ -33228,16 +33321,34 @@ machine::Module lower_managed_machine(
     const mir::ManagedModule& managed, const hir::Module& hir_module,
     const Subtarget& subtarget, const CompilerOptions& options,
     Diagnostics& diagnostics) {
-    AssemblyEmitter frame_lowering(managed, hir_module, subtarget, options, diagnostics);
-    auto module = MachineLowerer(managed, hir_module, subtarget, options, diagnostics,
-        [&](machine::Function& function) {
-            return frame_lowering.lower_frame(function);
-        }).run();
-    if (diagnostics.errors() == 0) {
-        AssemblyEmitter pinned_frames(managed, hir_module, subtarget, options, diagnostics);
-        for (auto& function : module.functions) pinned_frames.select_final_frames_and_calls(function);
+    const auto lower = [&](const std::unordered_set<std::uint32_t>& branch_bases) {
+        AssemblyEmitter frame_lowering(managed, hir_module, subtarget, options, diagnostics);
+        auto module = MachineLowerer(managed, hir_module, subtarget, options, diagnostics,
+            [&](machine::Function& function) {
+                function.needs_branch_base = branch_bases.contains(function.source.value);
+                return frame_lowering.lower_frame(function);
+            }).run();
+        if (diagnostics.errors() == 0) {
+            AssemblyEmitter pinned_frames(managed, hir_module, subtarget, options, diagnostics);
+            for (auto& function : module.functions) {
+                function.needs_branch_base = branch_bases.contains(function.source.value);
+                pinned_frames.select_final_frames_and_calls(function);
+            }
+        }
+        return module;
+    };
+    std::unordered_set<std::uint32_t> bases;
+    for (;;) {
+        auto module = lower(bases);
+        if (diagnostics.errors() || pic_model(subtarget, options) != PicModel::Pic) return module;
+        // A far edge may be a leaf's first GOT read or require a reload
+        // after a call. Include these resources in ordinary frame layout.
+        MachineLowerer scheduler(managed, hir_module, subtarget, options, diagnostics, {});
+        AssemblyEmitter probe(managed, hir_module, subtarget, options, diagnostics);
+        const auto needed = probe.probe_branch_bases(module, scheduler);
+        if (needed.empty() || diagnostics.errors()) return module;
+        bases.insert(needed.begin(), needed.end());
     }
-    return module;
 }
 
 mir::ManagedAssembly emit_managed_machine_assembly(

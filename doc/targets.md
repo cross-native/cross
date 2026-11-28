@@ -549,6 +549,15 @@ options adjust them:
 | `-mabicalls` | SVR4 abicalls code, described below; `-fpic`, `-fPIC`, `-fpie`, and `-fPIE` imply it. |
 | `-mno-shared` | With `-mabicalls` and 32-bit addresses, code for an executable, which reaches the symbols the group defines without the GOT. |
 
+The final instruction layout checks local branch displacements from the
+word after the branch. An out-of-range conditional branches around a long
+jump on the opposite condition. An ordinary delay slot runs on both paths,
+and a branch-likely slot runs only on the taken path. Linking branches keep
+their original return address. Small-model non-PIC code uses `j` within
+the linker's 256 MiB region. Long-call and large-model code materializes the
+address for `jr`, and PIC code loads the local address through the GOT. Code
+that reserves the assembler temporary can use a chain of local branches.
+
 What the CPU entry does not interlock is separated by NOPs, which useful
 work replaces where it can: the result of a load (MIPS I), of a transfer
 between the general registers and the FPU, and the condition of a floating

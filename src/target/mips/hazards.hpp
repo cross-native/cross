@@ -26,6 +26,21 @@ enum class WordFlow : std::uint8_t {
     Next, Conditional, Annulled, Jump, Call, CompactConditional, CompactJump, CompactCall, Exit,
 };
 
+inline WordFlow word_flow(const ModelInstruction& form) {
+    if (form.control == InstructionControlEffect::None) return WordFlow::Next;
+    const bool link = form.mnemonic == "jalr" ||
+        std::ranges::any_of(form.writes, [](const ModelEffect& effect) {
+            return effect.kind == ModelEffect::Kind::Register && effect.name == "ra";
+        });
+    if (link) return form.delay_slot ? WordFlow::Call : WordFlow::CompactCall;
+    if (form.control == InstructionControlEffect::ConditionalBranch) {
+        if (!form.delay_slot) return WordFlow::CompactConditional;
+        return form.likely ? WordFlow::Annulled : WordFlow::Conditional;
+    }
+    if (form.delay_slot) return WordFlow::Jump;
+    return form.control == InstructionControlEffect::UnconditionalBranch ? WordFlow::CompactJump : WordFlow::Exit;
+}
+
 struct HazardAccess {
     std::string resource;
     unsigned stage{};
@@ -101,9 +116,16 @@ struct IssuedInstruction {
 struct PlannedLabel {
     std::string name;
     bool external_entry{};
+    std::streamoff directive_offset{};
 };
 
-using PlannedCode = std::variant<IssuedInstruction, PlannedLabel>;
+struct LayoutDirective {
+    unsigned alignment{1};
+    unsigned bytes{};
+    bool new_part{};
+};
+
+using PlannedCode = std::variant<IssuedInstruction, PlannedLabel, LayoutDirective>;
 
 // An R5900 back edge ending a loop of at most six words, with no earlier
 // transfer in the loop, requires a NOP slot. Labels denote positions before
@@ -121,6 +143,7 @@ inline std::unordered_set<std::uint32_t> filled_short_loops(
             labels[label->name] = position;
             continue;
         }
+        if (std::holds_alternative<LayoutDirective>(record)) continue;
         const auto& word = std::get<IssuedInstruction>(record);
         if (short_back_edge && !word.nop()) filled.insert(short_back_edge->value);
         short_back_edge.reset();
@@ -202,8 +225,10 @@ public:
         return std::span(code_).subspan(first);
     }
 
-    void place_label(std::string name, bool external_entry = false) {
-        code_.emplace_back(PlannedLabel{std::move(name), external_entry});
+    void layout_directive(LayoutDirective directive) { code_.emplace_back(directive); }
+
+    void place_label(std::string name, bool external_entry = false, std::streamoff offset = 0) {
+        code_.emplace_back(PlannedLabel{std::move(name), external_entry, offset});
     }
 
     void add_indirect_target(std::string target) {
@@ -219,6 +244,22 @@ public:
     void resume_delayed_result() {
         last_effects().result_at_resume = true;
         state_.delayed.reset();
+    }
+
+    std::vector<PlannedCode> take_code() { return std::move(code_); }
+
+    void rebuild(std::vector<PlannedCode> code) {
+        begin(forms_);
+        for (auto& item : code) {
+            if (auto* word = std::get_if<IssuedInstruction>(&item)) {
+                const bool resumed = word->effects.result_at_resume;
+                append(std::move(*word));
+                if (resumed) resume_delayed_result();
+            } else {
+                code_.push_back(std::move(item));
+            }
+        }
+        pad_edges();
     }
 
     unsigned hilo_spacing() const { return state_.hilo; }
@@ -444,7 +485,7 @@ private:
                 labels.emplace(label->name, positions.size());
                 entries.insert(positions.size());
                 if (label->external_entry) external_entries.push_back(positions.size());
-            } else positions.push_back(i);
+            } else if (std::holds_alternative<IssuedInstruction>(code_[i])) positions.push_back(i);
         }
         std::unordered_map<std::size_t, State> states;
         std::deque<std::size_t> queue;
@@ -477,7 +518,10 @@ private:
                     break;
                 }
                 if (!has_slot(word.flow)) {
-                    if (word.flow == WordFlow::CompactCall) audit.seed_entry();
+                    if (word.flow == WordFlow::CompactCall) {
+                        destinations(word);
+                        audit.seed_entry();
+                    }
                     if (word.flow == WordFlow::CompactConditional || word.flow == WordFlow::CompactCall)
                         enqueue(i + 1, audit.state_);
                     if (word.flow == WordFlow::CompactConditional || word.flow == WordFlow::CompactJump)
@@ -491,6 +535,7 @@ private:
                 if (slot_gap != HazardGap::None) return EdgeGap{positions[i], slot_gap};
                 audit.advance(slot);
                 if (word.flow == WordFlow::Call) {
+                    destinations(word);
                     audit.seed_entry();
                     enqueue(i + 2, audit.state_);
                 } else {
