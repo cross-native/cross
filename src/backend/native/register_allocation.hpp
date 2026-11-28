@@ -57,6 +57,9 @@ struct AllocationPolicy {
     // With degree priority, price fresh saves and call splits.
     bool price_register_saves{};
     bool amortize_register_saves{};
+    // Additional cost of withdrawing a save from the tentative coloring.
+    std::function<std::uint64_t(std::span<const std::optional<machine::PhysicalRegisterId>>,
+                                std::uint16_t, std::uint64_t)> save_benefit;
     // Prefer cheaper physical encodings when other color costs tie.
     std::function<unsigned(std::uint32_t, RegisterCandidate)> encoding_cost;
     // Whether a value may cross its calls in a register they clobber.

@@ -18382,9 +18382,10 @@ private:
                 }
                 const auto from = operation.uses.front().mode.bits;
                 const auto to = operation.defs.front().mode.bits;
-                // MOVZX can write either register. Prefer the source only
-                // for a removable dword extension or a staged extension.
-                if ((base == Opcode::Zext && std::ranges::any_of(operation.allocation_operands,
+                // A truncation can keep its low bits in the input register.
+                // A widening MOVZX normally writes either register.
+                if ((for_size && base == Opcode::Trunc) ||
+                    (base == Opcode::Zext && std::ranges::any_of(operation.allocation_operands,
                      [](const auto& operand) {
                          return operand.kind == machine::AllocationOperand::Kind::PreserveLowBits;
                      })) ||
@@ -18399,6 +18400,78 @@ private:
                 return {};
             };
             auto problem = native::build_allocation_problem(current_, file, policy);
+            std::vector<std::uint64_t> integer_home_bytes(count);
+            const auto home_effects = for_size ? problem.home_effects
+                                               : std::vector<native::AllocationHomeEffect>{};
+            if (for_size && !preserved_integer_colors.empty()) {
+                // Count each operand once per instruction. Homes used directly
+                // by an instruction only add the address bytes, while a
+                // staged input needs a separate load or materialization.
+                machine::for_each_instruction(current_, [&](const machine::Instruction& inst) {
+                    const auto is_integer = [&](machine::Register reg) {
+                        return reg.kind == machine::RegisterKind::Virtual && general(reg.id) && eligible[reg.id];
+                    };
+                    const auto home_move = [](machine::Register reg) {
+                        return 4U + (reg.mode.bits == 16 || reg.mode.bits == 64);
+                    };
+                    for (std::size_t i = 0; i < inst.uses.size(); ++i) {
+                        const auto reg = inst.uses[i];
+                        const auto earlier = std::span(inst.uses).first(i);
+                        if (!is_integer(reg) || std::ranges::find(earlier, reg) != earlier.end())
+                            continue;
+                        if (const auto& literal = current_.rematerialized_immediates[reg.id]) {
+                            const auto value = static_cast<std::int64_t>(literal->value);
+                            integer_home_bytes[reg.id] += reg.mode.bits == 64
+                                ? (std::in_range<std::int32_t>(value) ? 7 : 10)
+                                : reg.mode.bits <= 8 ? 2 : reg.mode.bits <= 16 ? 4 : 5;
+                            continue;
+                        }
+                        const auto opcode = inst.kind == machine::InstructionKind::ConditionalBranch
+                            ? inst.condition_predicate : inst.opcode;
+                        const auto base = base_opcode(opcode);
+                        const bool memory_source = i == 1 && inst.uses.size() == 2 &&
+                            !has_property(opcode, OpcodeProperty::Memory) &&
+                            !has_property(opcode, OpcodeProperty::Floating) &&
+                            (!scalar_arithmetic(base).empty() ||
+                             has_property(base, OpcodeProperty::Comparison) ||
+                             has_property(base, OpcodeProperty::Test));
+                        integer_home_bytes[reg.id] += memory_source ? 2U : home_move(reg);
+                    }
+                    const auto ties = policy.destructive(inst);
+                    for (std::size_t i = 0; i < inst.defs.size(); ++i) {
+                        const auto reg = inst.defs[i];
+                        if (!is_integer(reg) || current_.rematerialized_immediates[reg.id]) continue;
+                        integer_home_bytes[reg.id] += home_move(reg);
+                        if (std::ranges::any_of(ties, [&](auto tie) {
+                            return tie.definition == i && is_integer(inst.uses[tie.use]);
+                        })) {
+                            // The home gets the result after the tied input
+                            // has been copied to a work register.
+                            integer_home_bytes[reg.id] += 2U + (reg.mode.bits == 16 || reg.mode.bits == 64);
+                        }
+                    }
+                });
+                policy.save_benefit = [&](const auto& assignments, std::uint16_t unit, std::uint64_t bytes) {
+                    if (canonical_storage_view({unit})->register_class != RegisterClass::integer)
+                        return bytes;
+                    for (const auto& effect : home_effects) {
+                        const auto uses_save = [&](auto trigger) {
+                            return assignments[trigger.value] == machine::PhysicalRegisterId{unit};
+                        };
+                        if (!std::ranges::any_of(effect.triggers, uses_save) ||
+                            !std::ranges::all_of(effect.triggers, [&](auto trigger) {
+                                return assignments[trigger.value].has_value();
+                            })) continue;
+                        // Dropping a save can force other operands out of a
+                        // staging register. Price the resulting displacement.
+                        effect.affected.each([&](std::size_t id) {
+                            if (assignments[id] && effect.units.contains(assignments[id]->value))
+                                bytes += 2U + (current_.virtual_registers[id].bits >= 64);
+                        });
+                    }
+                    return bytes;
+                };
+            }
             shared_gpr_ranges_.assign(count, false);
             for (std::uint32_t id = 0; id < count; ++id) {
                 auto& value = problem.values[id];
@@ -18419,11 +18492,8 @@ private:
                     // give those ranges a color as the local selector did.
                     value.active = true;
                 }
-                // Estimate short RSP-relative home moves. Integer spilling
-                // can also introduce call splits and staging in hot loops.
                 if (for_size) value.fresh_save_budget = integer
-                    ? 5 * std::max<std::uint64_t>(value.uses + 1, value.spill_cost)
-                    : 6 * (value.uses + 1);
+                    ? integer_home_bytes[id] : 6 * (value.uses + 1);
                 else if (!integer) value.fresh_save_budget = value.spill_cost;
                 const bool literal = current_.rematerialized_immediates[id].has_value();
                 if (!integer) {

@@ -663,14 +663,15 @@ std::size_t color_degree(machine::Function& function, const RegisterFile& file,
                         return assignments[other] == machine::PhysicalRegisterId{color.first};
                     });
                 const auto edges = policy.parallel_exchange_cost ? edge_cost(id, color, !move_bytes) : 0;
-                const auto copies = move_bytes ? (edges + !tied) * move_bytes + traffic
+                const auto encoding = policy.encoding_cost ? policy.encoding_cost(id, color) : 0U;
+                const auto copies = move_bytes ? (edges + !tied) * move_bytes + traffic + encoding
                     : policy.parallel_exchange_cost ? edges + (!tied ? entry_edge_weight : 0)
                     : static_cast<std::uint64_t>(closes_cycle(id, color));
                 return std::tuple{split(id, color), -static_cast<std::int64_t>(endpoint_rank(value, color.first)),
                                   !move_bytes && !policy.parallel_exchange_cost && !tied, splits_partner(color),
                                   copies, !tied,
                                   traffic, !shares_affinity,
-                                  policy.encoding_cost ? policy.encoding_cost(id, color) : 0U};
+                                  encoding};
             };
             std::vector<std::pair<decltype(cost(RegisterCandidate{})), RegisterCandidate>> ranked;
             for (auto color : preferred) ranked.emplace_back(cost(color), color);
@@ -884,7 +885,10 @@ std::size_t color_degree(machine::Function& function, const RegisterFile& file,
         priced.each([&](std::size_t unit) {
             if (!own.preserved_bits[unit]) return;
             const auto cost = policy.save_cost ? policy.save_cost(saves, static_cast<std::uint16_t>(unit)) : 1U;
-            if (cost > benefits[unit]) rejected_saves.insert(unit);
+            const auto benefit = policy.save_benefit
+                ? policy.save_benefit(assignments, static_cast<std::uint16_t>(unit), benefits[unit])
+                : benefits[unit];
+            if (cost > benefit) rejected_saves.insert(unit);
         });
         std::vector<std::uint32_t> withdrawn;
         for (const auto id : order) if (assignments[id] &&

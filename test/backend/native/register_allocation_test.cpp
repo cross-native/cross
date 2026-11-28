@@ -506,6 +506,12 @@ bool shared_save_cost_test() {
     function.virtual_register_assignments.clear();
     ok &= expect(native::color_registers(function, file, {{64}}, policy, problem) == 1,
                  "one range cannot pay for the same save");
+    policy.save_benefit = [](const auto& colors, std::uint16_t unit, std::uint64_t bytes) {
+        return colors[0] == machine::PhysicalRegisterId{unit} ? bytes + 4 : bytes;
+    };
+    function.virtual_register_assignments.clear();
+    ok &= expect(!native::color_registers(function, file, {{64}}, policy, problem),
+                 "staging activated by withdrawal can pay for a save");
     return ok;
 }
 
