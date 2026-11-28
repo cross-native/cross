@@ -201,6 +201,31 @@ AllocationProblem build_allocation_problem(const machine::Function& function,
                 }
                 auto across = after;
                 for (auto def : instruction.defs) if (virtual_reg(def)) across.erase(def.id);
+                for (const auto& reservation : instruction.register_reservations) {
+                    using Scope = machine::RegisterReservation::Scope;
+                    if (result.reservations.empty())
+                        result.reservations.resize(count, DenseSet(file.units.size()));
+                    const auto reserve = [&](std::size_t id) {
+                        if (reservation.exempt && reservation.exempt->value == id) return;
+                        result.reservations[id].insert(reservation.unit.value);
+                        result.values[id].forbidden.insert(reservation.unit.value);
+                    };
+                    const auto reserve_operands = [&](const std::vector<Register>& regs) {
+                        for (const auto reg : regs) if (virtual_reg(reg)) reserve(reg.id);
+                    };
+                    switch (reservation.scope) {
+                    case Scope::Across: across.each(reserve); break;
+                    case Scope::Uses: reserve_operands(instruction.uses); break;
+                    case Scope::Defs: reserve_operands(instruction.defs); break;
+                    case Scope::PhiUses:
+                    case Scope::PhiDefs:
+                        for (const auto& sibling : block.instructions) {
+                            if (policy.is_phi(sibling))
+                                reserve_operands(reservation.scope == Scope::PhiUses ? sibling.uses : sibling.defs);
+                        }
+                        break;
+                    }
+                }
                 if (instruction.kind == InstructionKind::Call) {
                     const auto call = result.calls.size();
                     result.calls.push_back({b, index, instruction_preservation(file, instruction)});

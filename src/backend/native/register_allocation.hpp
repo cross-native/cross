@@ -107,6 +107,8 @@ struct AllocationCopyEdge {
 struct AllocationProblem {
     std::vector<AllocationValue> values;
     std::vector<AllocationCall> calls;
+    // Exclusions from the selected reservation effects, also included in forbidden.
+    std::vector<DenseSet> reservations;
     MachineLiveness live;
     std::vector<std::vector<AllocationMove>> copies;
     std::vector<AllocationCopyEdge> copy_edges;

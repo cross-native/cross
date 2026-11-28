@@ -868,6 +868,27 @@ bool home_color_test() {
     return ok;
 }
 
+bool reservation_test() {
+    using Scope = machine::RegisterReservation::Scope;
+    auto function = pressure_function(2, true);
+    auto& code = function.blocks.front().instructions;
+    code[2].clobbers.clear();
+    code[2].register_reservations = {{{0}, Scope::Across, machine::VirtualRegisterId{0}}};
+    code[3].register_reservations = {{{1}, Scope::Uses, {}}, {{2}, Scope::Defs, {}}};
+    native::AllocationPolicy policy;
+    policy.is_phi = is_phi;
+    const auto problem = native::build_allocation_problem(function, tiny_file(3), policy);
+    const auto& first = problem.values[0].forbidden;
+    const auto& second = problem.values[1].forbidden;
+    const auto& result = problem.values[2].forbidden;
+    return expect(!first.contains(0) && second.contains(0) && !result.contains(0),
+                  "a parallel transfer reserves a live-through endpoint except for its source") &&
+           expect(first.contains(1) && second.contains(1) && !result.contains(1),
+                  "an input reservation applies to uses") &&
+           expect(!first.contains(2) && !second.contains(2) && result.contains(2),
+                  "an output reservation applies to definitions");
+}
+
 bool preservation_test() {
     native::CallPreservation p{{64, 32, 0, 64}};
     const native::CallPreservation callee{{32, 32, 64, 0}};
@@ -878,4 +899,4 @@ bool preservation_test() {
                   p.preserves({1}, 32) && !p.preserves({2}, 64), "preserved view widths");
 }
 }
-int main() { return liveness_test() && preservation_test() && register_file_test() && pair_candidate_test() && verifier_test() && allocation_test() && constraint_test() && degree_eviction_test() && selection_inputs_test() && edge_program_cost_test() && endpoint_backedge_test() && shared_save_cost_test() && spill_priority_test() && split_eviction_test() && phi_cycle_test(false) && phi_cycle_test(true) && mixed_phi_cycle_test(false) && mixed_phi_cycle_test(true) && unswappable_phi_cycle_test() && parallel_verifier_test() && home_verifier_test() && spill_contract_test() && home_color_test() ? 0 : 1; }
+int main() { return liveness_test() && reservation_test() && preservation_test() && register_file_test() && pair_candidate_test() && verifier_test() && allocation_test() && constraint_test() && degree_eviction_test() && selection_inputs_test() && edge_program_cost_test() && endpoint_backedge_test() && shared_save_cost_test() && spill_priority_test() && split_eviction_test() && phi_cycle_test(false) && phi_cycle_test(true) && mixed_phi_cycle_test(false) && mixed_phi_cycle_test(true) && unswappable_phi_cycle_test() && parallel_verifier_test() && home_verifier_test() && spill_contract_test() && home_color_test() ? 0 : 1; }

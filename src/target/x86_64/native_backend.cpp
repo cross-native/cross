@@ -16569,6 +16569,15 @@ private:
         if (!allocates_registers()) return;
         const auto count = current_.virtual_registers.size();
         if (count == 0) return;
+        const auto incoming = parameter_storage_plan(
+            hir_, current_.source, dynamic_plans_, subtarget_);
+        using Reservation = machine::RegisterReservation;
+        using Scope = Reservation::Scope;
+        const auto reserve = [](machine::Instruction& instruction, machine::PhysicalRegisterId unit,
+                                std::initializer_list<Scope> scopes,
+                                std::optional<machine::VirtualRegisterId> exempt = {}) {
+            for (const auto scope : scopes) instruction.register_reservations.push_back({unit, scope, exempt});
+        };
         std::vector<bool> eligible(count, false);
         const auto homes = boundary_homes();
         const unsigned native_vector_bits =
@@ -16598,8 +16607,8 @@ private:
         };
         std::vector<std::pair<std::uint32_t, std::size_t>>
             parameter_definitions;
-        for (const auto& block : current_.blocks) {
-            for (const auto& instruction : block.instructions) {
+        for (auto& block : current_.blocks) {
+            for (auto& instruction : block.instructions) {
                 const auto vector_register_operand = [&](const auto& reg) {
                     return reg.kind == machine::RegisterKind::Virtual &&
                            reg.id < count &&
@@ -16834,6 +16843,17 @@ private:
                     instruction.opcode == Opcode::AggregateParameter;
                 if (parameter) {
                     const auto parameter_index = MachineLowerer::parameter_index(instruction);
+                    // Captures can share their own endpoint. The incoming
+                    // arguments occupy every other endpoint simultaneously.
+                    const auto own_endpoint = parameter_index < incoming.direct.size()
+                        ? incoming.direct[parameter_index] : std::nullopt;
+                    for (const auto endpoint : incoming.used)
+                        if (own_endpoint != endpoint) reserve(instruction, {endpoint}, {Scope::Defs});
+                    if (incoming.needs_capture_scratch) {
+                        for (const auto name : {"rax", "rdx", "r10", "xmm0"})
+                            if (const auto* view = find_register_view(name))
+                                reserve(instruction, {view->storage_id}, {Scope::Defs});
+                    }
                     for (const auto& reg : instruction.defs) {
                         if (reg.kind == machine::RegisterKind::Virtual &&
                             reg.id < count) {
@@ -17690,7 +17710,7 @@ private:
             return reg.kind == machine::RegisterKind::Physical &&
                    canonical_storage_view({reg.id}) != nullptr;
         };
-        for (const auto& block : current_.blocks) {
+        for (auto& block : current_.blocks) {
             auto live = live_out[block.id.value];
             // Fixed registers that later operands in the block read.
             std::unordered_set<std::uint32_t> physical_live;
@@ -17783,28 +17803,9 @@ private:
                     }
                 }
                 if (!scratch_only_for_homes(*item) && rax && rcx) {
-                    // The emitter may write RAX or RCX before it reads the
-                    // operands or computes the result. A phi's copies run on
-                    // the incoming edge together with the block's other phis.
-                    const auto forbid_scratch = [&](std::uint32_t id) {
-                        if (id >= count) return;
-                        forbidden[id].insert(rax->storage_id);
-                        forbidden[id].insert(rcx->storage_id);
-                    };
-                    const auto forbid_virtual = [&](machine::Register reg) {
-                        if (reg.kind == machine::RegisterKind::Virtual) {
-                            forbid_scratch(reg.id);
-                        }
-                    };
-                    for (const auto id : live) forbid_scratch(id);
-                    for (const auto& use : item->uses) forbid_virtual(use);
-                    if (phi) {
-                        for (const auto& other : block.instructions) {
-                            if (!is_phi(other)) continue;
-                            for (const auto& reg : other.defs) {
-                                forbid_virtual(reg);
-                            }
-                        }
+                    for (const auto* scratch : {rax, rcx}) {
+                        reserve(*item, {scratch->storage_id}, {Scope::Across, Scope::Uses});
+                        if (phi) reserve(*item, {scratch->storage_id}, {Scope::PhiDefs});
                     }
                 }
                 const bool uses_wide_integer_scratch =
@@ -17820,28 +17821,12 @@ private:
                              return reg.mode.bits > 64;
                          }));
                 if (uses_wide_integer_scratch && r8 && r9) {
-                    for (const auto id : live) {
-                        forbidden[id].insert(r8->storage_id);
-                        forbidden[id].insert(r9->storage_id);
-                    }
+                    for (const auto* scratch : {r8, r9})
+                        reserve(*item, {scratch->storage_id}, {Scope::Across});
                 }
                 if (!safe_without_extra_integer_scratch(*item) && r10 && r11) {
-                    const auto forbid_extra_scratch = [&](std::uint32_t id) {
-                        if (id >= count) return;
-                        forbidden[id].insert(r10->storage_id);
-                        forbidden[id].insert(r11->storage_id);
-                    };
-                    for (const auto id : live) forbid_extra_scratch(id);
-                    for (const auto& reg : item->defs) {
-                        if (reg.kind == machine::RegisterKind::Virtual) {
-                            forbid_extra_scratch(reg.id);
-                        }
-                    }
-                    for (const auto& reg : item->uses) {
-                        if (reg.kind == machine::RegisterKind::Virtual) {
-                            forbid_extra_scratch(reg.id);
-                        }
-                    }
+                    for (const auto* scratch : {r10, r11})
+                        reserve(*item, {scratch->storage_id}, {Scope::Across, Scope::Uses, Scope::Defs});
                 }
                 if (item->kind == machine::InstructionKind::Call &&
                     item->direct_callee && !item->fixed_arguments) {
@@ -17873,15 +17858,9 @@ private:
                             const auto* endpoint = find_register_view(
                                 assignment.pieces.front().location.reg);
                             if (!source || !endpoint) continue;
-                            for (const auto id : live) {
-                                if (id >= count ||
-                                    (source->value.kind ==
-                                         machine::RegisterKind::Virtual &&
-                                     source->value.id == id)) {
-                                    continue;
-                                }
-                                forbidden[id].insert(endpoint->storage_id);
-                            }
+                            const auto exempt = source->value.kind == machine::RegisterKind::Virtual
+                                ? std::optional(machine::VirtualRegisterId{source->value.id}) : std::nullopt;
+                            reserve(*item, {endpoint->storage_id}, {Scope::Across}, exempt);
                         }
                     }
                 }
@@ -17890,13 +17869,7 @@ private:
                         if (clobber.kind != machine::RegisterKind::Physical) continue;
                         // A folded comparison uses RDX only when an operand is in its home.
                         if (rdx && clobber.id == rdx->storage_id && folded_compare(*item)) continue;
-                        for (const auto id : live) forbidden[id].insert(clobber.id);
-                        for (const auto* operands : {&item->uses, &item->defs}) {
-                            for (const auto& reg : *operands) {
-                                if (reg.kind == machine::RegisterKind::Virtual)
-                                    forbidden[reg.id].insert(clobber.id);
-                            }
-                        }
+                        reserve(*item, {clobber.id}, {Scope::Across, Scope::Uses, Scope::Defs});
                     }
                 }
                 if (!phi) {
@@ -17911,17 +17884,11 @@ private:
             }
         }
 
-        // Entry captures execute as a sequence while incoming ABI endpoints
-        // are logically simultaneous. A parameter may stay in its own direct
-        // endpoint, and unused endpoint registers are ordinary colors, but it
-        // may not overwrite another live incoming argument.
         const auto& entity = hir_.function(current_.source);
         const auto* function_abi = abi_model(entity.abi);
         if (!function_abi) return;
         const auto* dynamic_function_plan =
             dynamic_plans_.find(current_.source);
-        const auto incoming = parameter_storage_plan(
-            hir_, current_.source, dynamic_plans_, subtarget_);
         std::vector<std::optional<machine::PhysicalRegisterId>>
             parameter_endpoints(count);
         std::vector<std::optional<machine::PhysicalRegisterId>>
@@ -18056,28 +18023,7 @@ private:
                 index < incoming.direct.size()
                     ? incoming.direct[index]
                     : std::optional<std::uint16_t>{};
-            for (const auto endpoint : incoming.used) {
-                // Preserve an independently discovered fixed-register
-                // conflict on the parameter's own ABI endpoint.  In
-                // particular, RDX cannot retain a value across DIV even
-                // when that value originally arrived in RDX.
-                if (!own_endpoint || endpoint != *own_endpoint) {
-                    forbidden[id].insert(endpoint);
-                }
-            }
-            if (own_endpoint) {
-                parameter_endpoints[id] =
-                    machine::PhysicalRegisterId{*own_endpoint};
-            }
-            if (incoming.needs_capture_scratch) {
-                for (const auto scratch_name :
-                     {"rax", "rdx", "r10", "xmm0"}) {
-                    if (const auto* scratch =
-                            find_register_view(scratch_name)) {
-                        forbidden[id].insert(scratch->storage_id);
-                    }
-                }
-            }
+            if (own_endpoint) parameter_endpoints[id] = machine::PhysicalRegisterId{*own_endpoint};
         }
         // The narrow value of a received carrier prefers the register in
         // which the carrier arrives, where its truncation emits nothing.
@@ -18369,12 +18315,6 @@ private:
         // them, even through return-endpoint affinity. Scalar arithmetic
         // reads its left operand in place unless it may fuse into an FMA.
         {
-            std::vector<std::uint32_t> simd_scratches;
-            for (const auto name : {"xmm0", "xmm1", "xmm2"}) {
-                if (const auto* view = find_register_view(name)) {
-                    simd_scratches.push_back(view->storage_id);
-                }
-            }
             const auto never_resident = [&](machine::Register reg) {
                 return is_simd_register(reg) && !eligible[reg.id];
             };
@@ -18404,65 +18344,31 @@ private:
                            (!extra_simd_colors_safe &&
                             touches(is_simd_register));
                 };
-            for (const auto& block : current_.blocks) {
-                auto live = live_out[block.id.value];
-                for (auto item = block.instructions.rbegin();
-                     item != block.instructions.rend(); ++item) {
-                    for (const auto& definition : item->defs) {
-                        if (definition.kind ==
-                            machine::RegisterKind::Virtual) {
-                            live.erase(definition.id);
-                        }
-                    }
-                    if (stages_simd(*item)) {
-                        const auto forbid = [&](std::uint32_t id) {
-                            if (id < count) {
-                                forbidden[id].insert(simd_scratches.begin(),
-                                                     simd_scratches.end());
-                            }
+            for (auto& block : current_.blocks) {
+                for (auto& instruction : block.instructions) {
+                    if (!stages_simd(instruction)) continue;
+                    const auto base = binary_base_opcode(instruction.opcode);
+                    const bool left_in_place =
+                        !emitter_may_form_fma && instruction.kind == machine::InstructionKind::Target &&
+                        (base == Opcode::Fadd || base == Opcode::Fsub ||
+                         base == Opcode::Fmul || base == Opcode::Fdiv) &&
+                        !instruction.uses.empty() && instruction.uses.front().mode.bits <= 64;
+                    std::optional<machine::VirtualRegisterId> exempt;
+                    if (left_in_place && instruction.uses.front().kind == machine::RegisterKind::Virtual) {
+                        const auto id = instruction.uses.front().id;
+                        const auto repeats = [&](machine::Register reg) {
+                            return reg.kind == machine::RegisterKind::Virtual && reg.id == id;
                         };
-                        for (const auto id : live) forbid(id);
-                        const auto base = binary_base_opcode(item->opcode);
-                        const bool left_in_place =
-                            !emitter_may_form_fma &&
-                            item->kind == machine::InstructionKind::Target &&
-                            (base == Opcode::Fadd || base == Opcode::Fsub ||
-                             base == Opcode::Fmul || base == Opcode::Fdiv) &&
-                            !item->uses.empty() &&
-                            item->uses.front().mode.bits <= 64;
-                        for (std::size_t index = left_in_place ? 1U : 0U;
-                             index < item->uses.size(); ++index) {
-                            if (item->uses[index].kind ==
-                                machine::RegisterKind::Virtual) {
-                                forbid(item->uses[index].id);
-                            }
-                        }
-                        // A phi's copies run on each incoming edge, in any
-                        // order, with the block's other phis: no phi result
-                        // or source may occupy a scratch either.
-                        const auto forbid_virtual =
-                            [&](const machine::Register& reg) {
-                                if (reg.kind ==
-                                    machine::RegisterKind::Virtual) {
-                                    forbid(reg.id);
-                                }
-                            };
-                        if (is_phi(*item)) {
-                            for (const auto& other : block.instructions) {
-                                if (!is_phi(other)) continue;
-                                for (const auto& reg : other.defs) {
-                                    forbid_virtual(reg);
-                                }
-                                for (const auto& reg : other.uses) {
-                                    forbid_virtual(reg);
-                                }
-                            }
-                        }
+                        if (std::none_of(instruction.uses.begin() + 1, instruction.uses.end(), repeats))
+                            exempt = machine::VirtualRegisterId{id};
                     }
-                    if (is_phi(*item)) continue;
-                    for (const auto& use : item->uses) {
-                        if (use.kind == machine::RegisterKind::Virtual) {
-                            live.insert(use.id);
+                    for (const auto name : {"xmm0", "xmm1", "xmm2"}) {
+                        if (const auto* view = find_register_view(name)) {
+                            const machine::PhysicalRegisterId unit{view->storage_id};
+                            reserve(instruction, unit, {Scope::Across});
+                            reserve(instruction, unit, {Scope::Uses}, exempt);
+                            if (is_phi(instruction))
+                                reserve(instruction, unit, {Scope::PhiUses, Scope::PhiDefs});
                         }
                     }
                 }
@@ -18931,6 +18837,7 @@ private:
                     // x86 SIMD expansions already supply the physical
                     // exclusions, including their legal scratch endpoints.
                     value.forbidden = file.reserved;
+                    if (!problem.reservations.empty()) value.forbidden.unite(problem.reservations[id]);
                     // Selected code can retain homes for unused SIMD ranges;
                     // give those ranges a color as the local selector did.
                     value.active = true;
@@ -19049,6 +18956,7 @@ private:
                     parameter_endpoints[source] || fixed_result_endpoints[source] ||
                     fixed_argument_endpoints[source] || direct_return_endpoints[source] ||
                     forbidden[source].contains(color->value) ||
+                    (!problem.reservations.empty() && problem.reservations[source].contains(color->value)) ||
                     problem.needs_call_split(source, {static_cast<std::uint16_t>(color->value)},
                                              current_.virtual_registers[source].bits) ||
                     (definition->opcode != Opcode::Load && definition->opcode != Opcode::PointerLoad &&

@@ -139,6 +139,11 @@ bool verify_instruction(const Instruction& instruction, const Function& function
             }
         }
     }
+    for (const auto& reservation : instruction.register_reservations) {
+        if (reservation.exempt && reservation.exempt->value >= function.virtual_registers.size()) {
+            ok = fail(diagnostics, instruction.location, "invalid machine register reservation");
+        }
+    }
     for (const auto& reg : instruction.call_preserved_views) {
         if (reg.kind != RegisterKind::Physical) {
             ok = fail(diagnostics, instruction.location, "machine register effect requires physical storage");

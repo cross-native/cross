@@ -366,6 +366,17 @@ struct OperandTie {
     std::uint16_t use{};
 };
 
+// A physical endpoint or scratch that selection makes unavailable at a
+// particular point, including the parallel copies of the block's PHIs.
+struct RegisterReservation {
+    enum class Scope : std::uint8_t { Across, Uses, Defs, PhiUses, PhiDefs };
+    PhysicalRegisterId unit;
+    Scope scope{Scope::Across};
+    // This value may already occupy the endpoint.
+    std::optional<VirtualRegisterId> exempt;
+    friend bool operator==(const RegisterReservation&, const RegisterReservation&) = default;
+};
+
 struct Instruction {
     InstructionKind kind{InstructionKind::Target};
     TargetOpcodeId opcode;
@@ -378,6 +389,7 @@ struct Instruction {
     std::vector<Register> clobbers;
     std::vector<OperandConstraint> constraints;
     std::vector<OperandTie> ties;
+    std::vector<RegisterReservation> register_reservations;
     std::vector<Register> call_preserved_views;
     // Virtual registers whose assigned physical storage must survive this
     // call. A volatile allocation is split through its spill home immediately

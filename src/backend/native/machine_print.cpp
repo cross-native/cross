@@ -328,6 +328,13 @@ private:
         // Uses that the register operands already show are not repeated.
         if (value.uses != operand_registers) registers(" uses", value.uses);
         if (!value.clobbers.empty()) registers(" clobbers", value.clobbers);
+        for (const auto& reservation : value.register_reservations) {
+            constexpr std::string_view scopes[] = {"across", "uses", "defs", "phi-uses", "phi-defs"};
+            out_ << " reserve(" << physical(reservation.unit, machine::i64) << ' '
+                 << scopes[static_cast<unsigned>(reservation.scope)];
+            if (reservation.exempt) out_ << " except %" << reservation.exempt->value;
+            out_ << ')';
+        }
         if (!value.ties.empty()) {
             out_ << " ties(";
             for (std::size_t index = 0; index < value.ties.size(); ++index) {
