@@ -8685,6 +8685,12 @@ public:
     EvaluationTask<std::optional<StaticValue>> static_conversion_async(StaticValue value, TypePtr destination,
                                                 SourceLocation location, bool explicit_cast = false) {
         if (!destination) co_return std::nullopt;
+        if (explicit_cast && value.value && value.value->string &&
+            is_integer(destination) && destination->builtin != BuiltinType::Bool) {
+            value.address_type = value.type;
+            value.addend = {UInt128{value.value->offset}, false};
+            value.value.reset();
+        }
         if (!value.address_type) {
             if (!value.value) co_return std::nullopt;
             auto converted = (co_await convert_async(*value.value, destination, location, explicit_cast));
@@ -18174,33 +18180,40 @@ bool contains_relocation_candidate(const Expr& expression,
         const auto element = type->kind == Type::Kind::Array ? qualified_element_type(type) : type->pointee;
         return offset ? pointer_type(element) : element;
     };
-    // Whether `node` is a pointer, in the forms whose type is plain.
-    const auto pointer_valued = [&](const auto& self, const Expr* node) -> bool {
+    // The base of a pointer-valued expression, in the forms whose type is plain.
+    const auto pointer_base = [&](const auto& self, const Expr* node) -> const Expr* {
         while (node->kind == Expr::Kind::Parenthesized && node->left) node = node->left.get();
         switch (node->kind) {
-        case Expr::Kind::String: return true;
+        case Expr::Kind::String: return node;
         case Expr::Kind::Cast:
-        case Expr::Kind::Address: return node->type && node->type->kind == Type::Kind::Pointer;
+            if (!node->type || node->type->kind != Type::Kind::Pointer) return nullptr;
+            if (node->left)
+                if (const auto* base = self(self, node->left.get())) return base;
+            return node;
+        case Expr::Kind::Address: return node->type && node->type->kind == Type::Kind::Pointer ? node : nullptr;
         case Expr::Kind::Unary:
-            if (node->text == "&") return true;
+            if (node->text == "&") return node;
             break;
         case Expr::Kind::Binary:
             if ((node->text == "+" || node->text == "-") && node->left && node->right) {
-                const bool left = self(self, node->left.get()), right = self(self, node->right.get());
-                return node->text == "+" ? left != right : left && !right;
+                const auto* left = self(self, node->left.get());
+                const auto* right = self(self, node->right.get());
+                if (!right) return left;
+                return node->text == "+" && !left ? right : nullptr;
             }
             break;
         case Expr::Kind::Name:
             if (const auto selected = value_namespace(program, nullptr, *node, source_namespace))
                 for (const auto* object : program.objects_named(*selected))
                     if (object->type)
-                        return object->type->kind == Type::Kind::Array || object->type->kind == Type::Kind::Pointer;
-            return false;
+                        return object->type->kind == Type::Kind::Array || object->type->kind == Type::Kind::Pointer
+                            ? node : nullptr;
+            return nullptr;
         default: break;
         }
         std::vector<const Expr*> indices;
         const auto type = constant_part(constant_part, node, indices);
-        return type && (type->kind == Type::Kind::Array || type->kind == Type::Kind::Pointer);
+        return type && (type->kind == Type::Kind::Array || type->kind == Type::Kind::Pointer) ? node : nullptr;
     };
     std::vector<const Expr*> pending{&expression};
     while (!pending.empty()) {
@@ -18218,8 +18231,8 @@ bool contains_relocation_candidate(const Expr& expression,
              (node->text == "==" || node->text == "!=" || node->text == "<" || node->text == "<=" ||
               node->text == ">" || node->text == ">=" || node->text == "&&" || node->text == "||" ||
               (node->text == "-" && node->left && node->right &&
-               pointer_valued(pointer_valued, node->left.get()) &&
-               pointer_valued(pointer_valued, node->right.get()))))) continue;
+               pointer_base(pointer_base, node->left.get()) &&
+               pointer_base(pointer_base, node->right.get()))))) continue;
         // Unevaluated layout operands and already classified addresses are opaque.
         if (node->kind == Expr::Kind::Sizeof || node->kind == Expr::Kind::Alignof ||
             node->kind == Expr::Kind::Offsetof ||
@@ -18251,6 +18264,9 @@ bool contains_relocation_candidate(const Expr& expression,
         if (node->kind == Expr::Kind::Cast && node->left) {
             const auto* operand = node->left.get();
             while (operand->kind == Expr::Kind::Parenthesized && operand->left) operand = operand->left.get();
+            if (is_integer(node->type) && node->type->builtin != BuiltinType::Bool)
+                if (const auto* base = pointer_base(pointer_base, operand); base && base->kind == Expr::Kind::String)
+                    return true;
             const auto selected = operand->kind == Expr::Kind::Name
                 ? value_namespace(program, nullptr, *operand, source_namespace) : std::nullopt;
             if (selected && !program.functions_named(*selected).empty()) return true;

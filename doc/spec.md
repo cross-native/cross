@@ -474,10 +474,11 @@ target/object-format relocatable address expressions. A subscript in an
 address constant may be a translation-time integer expression, including
 in an aggregate initializer. A pointer derived from
 an integer translation-time value initializes static storage with its address
-bits, without a relocation. Conversions of a relocatable address constant
-between a pointer and `uptr`, and back to a pointer, preserve the address
-constant and its relocation. No initializer invokes a hidden initialization
-routine. A static-duration object whose value is all
+bits, without a relocation. In a static initializer, an explicit conversion
+of a relocatable pointer to a signed or unsigned integer of address width
+preserves its relocation, as does conversion back to a pointer. This rule
+also applies to the address of a string literal. No initializer invokes a
+hidden initialization routine. A static-duration object whose value is all
 zero bits may be placed in storage the loader zeroes; `-fzero-init-in-data`
 places every such object, including a thread-local one, with the initialized
 data instead, so an image patcher can change it.
