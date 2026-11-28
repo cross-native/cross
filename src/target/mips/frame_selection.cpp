@@ -1,0 +1,1523 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include "target/mips/function_plan.hpp"
+
+#include "backend/native/machine_transform.hpp"
+#include "middle/shrink_wrap.hpp"
+
+namespace cross::mips::detail {
+
+std::uint32_t align_up(std::uint32_t value, std::uint32_t alignment) {
+    return (value + alignment - 1U) & ~(alignment - 1U);
+}
+
+void FunctionPlanner::prepare_tail_returns(machine::Function& function) {
+    if (!options_.optimize_sibling_calls || hir_.function(function.source).naked) return;
+    plan_.dynamic_stack = has_dynamic_stack(function);
+    plan_.active_signature = classify_entity(
+        hir_.function(function.source), function.location, {}, true);
+    if (!plan_.active_signature) return;
+    (void)native::duplicate_tail_returns(function, phi_instruction,
+        [&](auto left, auto right) {
+            return same_physical_assignment(function, left, right);
+        },
+        [&](const auto& code, std::size_t index) {
+            return can_emit_tail_call(function, code[index], code[index + 1]);
+        });
+    plan_.active_signature.reset();
+}
+
+bool FunctionPlanner::explicit_unwind() const {
+    return options_.unwind_tables || options_.asynchronous_unwind_tables ||
+           options_.unwind_model != UnwindModel::None;
+}
+
+bool FunctionPlanner::pinned_frame(const machine::Function& function) const {
+    return function.frame.program &&
+        (function.frame.program->target_stack_effects || explicit_unwind());
+}
+
+void FunctionPlanner::prepare_frame(machine::Function& function) {
+    if (explicit_unwind()) return;
+    // Only fixed frames participate in shrink-wrapping and frame motion.
+    if (has_dynamic_stack(function) || frame_realignment(function) ||
+        hir_.function(function.source).naked) {
+        return;
+    }
+    plan_.dynamic_stack = false;
+    index_layout(function);
+    index_spill_homes(function);
+    plan_.active_signature = classify_entity(
+        hir_.function(function.source), function.location, {}, true);
+    if (!plan_.active_signature) return;
+    if (!finalize_frame(function)) return;
+    select_frame_program(function);
+    if (can_shrink_wrap(function)) {
+        function.frame.prologue_block = machine::place_prologue(
+            function, machine::frame_blocks(function, phi_instruction));
+        if (options_.shrink_wrap_separate) wrap_components(function);
+    }
+}
+
+bool FunctionPlanner::lower_frame(machine::Function& function) {
+    prepare_tail_returns(function);
+    prepare_frame(function);
+    partition_function(function);
+    if (!function.frame.program) return false;
+    materialize_frame(function);
+    plan_.active_signature.reset();
+    return true;
+}
+
+void FunctionPlanner::select_final_frames_and_calls(machine::Function& function) {
+    const bool naked = hir_.function(function.source).naked;
+    plan_.frame_active = true;
+    plan_.dynamic_stack = has_dynamic_stack(function);
+    index_layout(function);
+    index_spill_homes(function);
+    plan_.active_signature = classify_entity(hir_.function(function.source), function.location, {}, true);
+    if (!plan_.active_signature) return;
+    if (!naked && !function.frame.program) {
+        if (!finalize_frame(function)) return;
+        select_frame_program(function, true);
+    }
+    if (!naked && plan_.dynamic_stack) select_dynamic_frames(function);
+    select_calls(function);
+    select_boundary_locations(function);
+    if (function.frame.program) select_entry_unwind(function);
+    plan_.active_signature.reset();
+}
+
+// Block entry and exit sequences preserve the ABI work that still
+// expands at those boundaries. Only saves after entry setup and a
+// restore on a local return path take part in instruction motion.
+void FunctionPlanner::materialize_frame(machine::Function& function) {
+    using namespace machine;
+    const auto& program = *function.frame.program;
+    if (program.prologue.empty() && program.epilogue.empty()) return;
+    const auto head = function.frame.prologue_block.value_or(function.entry);
+    const auto framed = framed_blocks(function);
+    const auto* head_block = find_block(function, head);
+    const auto& entity = hir_.function(function.source);
+    const bool safe = !frame_motion_barrier(function);
+    const bool movable = options_.schedule_insns2 && pic_ == PicModel::None &&
+        (function.frame.prologue_block ||
+         (head_block->predecessors.empty() && !function.layout.empty() &&
+          function.layout.front() == head &&
+          !binds_variadic_state(entity))) && safe;
+    auto pinned = program.prologue.size();
+    if (movable) {
+        while (pinned != 0 && program.prologue[pinned - 1].may_store) --pinned;
+    }
+    std::array<unsigned, 2> returns{};
+    for (const auto& block : function.blocks) {
+        if (block.reachable && framed[block.id.value] &&
+            !block.instructions.empty() &&
+            block.instructions.back().kind == InstructionKind::Return)
+            ++returns[block.cold];
+    }
+    const bool can_schedule_reload = options_.schedule_insns2 && safe &&
+        !program.epilogue.empty() && program.epilogue.front().may_load &&
+        program.epilogue.front().frame_effect->base.id == 29 &&
+        program.epilogue.front().defs.front().id == 31;
+    const bool duplicate_short = short_epilogue(function);
+    if (can_schedule_reload) index_layout(function);
+    for (auto& block : function.blocks) {
+        if (!block.reachable) continue;
+        auto& code = block.instructions;
+        if (block.id == head) {
+            const auto first = std::find_if_not(code.begin(), code.end(), phi_instruction);
+            auto placed = code.insert(first, program.prologue.begin(),
+                                      program.prologue.end());
+            for (std::size_t index = 0; index < program.prologue.size(); ++index) {
+                auto& effect = *placed++->frame_effect;
+                if (index >= pinned) effect.region = FrameRegion::Prologue;
+                else if (function.frame.prologue_block)
+                    effect.region = FrameRegion::PinnedPrologue;
+                else effect.region = FrameRegion::Entry;
+            }
+        }
+        if (!framed[block.id.value] || code.empty() ||
+            code.back().kind != InstructionKind::Return) continue;
+        bool reload = false;
+        if (can_schedule_reload && code.size() >= 2 &&
+            (duplicate_short ||
+             (returns[block.cold] == 1 && last_in_layout(function, block.id))) &&
+            !can_emit_tail_call(function, code[code.size() - 2], code.back())) {
+            const auto body = std::find_if_not(
+                code.rbegin() + 1, code.rend(), [&](const auto& value) {
+                    return frame_schedule_silent(function, value);
+                });
+            if (body != code.rend() && independent_of_ra_reload(function, *body)) {
+                // A non-fallthrough predecessor may run a target
+                // operation from the start of this block in its slot.
+                const auto first = std::find_if_not(code.begin(), body.base() - 1,
+                    [&](const auto& value) {
+                        return phi_instruction(value) || frame_schedule_silent(function, value);
+                    });
+                reload = body->kind != InstructionKind::Target || body->frame_effect ||
+                    first != body.base() - 1 ||
+                    std::ranges::all_of(block.predecessors, [&](auto id) {
+                        return find_block(function, id)->cold != block.cold ||
+                            layout_successor(function, id) == block.id;
+                    });
+            }
+        }
+        auto placed = code.insert(code.end() - 1, program.epilogue.begin(),
+                                  program.epilogue.end());
+        for (std::size_t index = 0; index < program.epilogue.size(); ++index) {
+            auto& effect = *placed++->frame_effect;
+            effect.region = index == 0 && reload ? FrameRegion::SchedulableRestore
+                                                 : FrameRegion::Epilogue;
+        }
+    }
+}
+
+// Symbol addresses default to the sym32 model: `lui`/`%lo` yields a
+// sign-extended 32-bit address, which is complete for 32-bit ABIs and
+// covers the low 2 GB plus KSEG0/KSEG1 under n64.  The large code model
+// materializes every 64-bit address from all four relocation halves.
+bool FunctionPlanner::large_code_model() const {
+    return wide_addresses_ && options_.code_model == CodeModel::Large;
+}
+
+// A direct call or tail jump names only the caller's 256 MB region;
+// the large code model and -mlong-calls go through a register.
+bool FunctionPlanner::far_calls() const {
+    return large_code_model() || resolved_bool(options_, "m.long-calls");
+}
+
+// Whether an abicalls call to a symbol reaches it through the GOT and
+// $t9: every such call of PIC code, and calls of -mno-shared code to
+// functions the group does not define, or defines weak.
+bool FunctionPlanner::got_call(const machine::Instruction& call) const {
+    if (pic_ == PicModel::None ||
+        !std::holds_alternative<machine::SymbolOperand>(call.operands.front())) {
+        return false;
+    }
+    if (pic_ == PicModel::Pic || !call.direct_callee) return true;
+    const auto& callee = hir_.function(*call.direct_callee);
+    return !callee.definition || callee.weak || callee.weakref_target;
+}
+
+// Whether a call may change $gp: the callee's ABI may, also through its
+// pic_call_clobbers; a naked callee keeps it.
+bool FunctionPlanner::call_clobbers_gp(const machine::Instruction& call) const {
+    if (call.direct_callee && hir_.function(*call.direct_callee).naked) return false;
+    const auto site = classify_call_site(hir_, subtarget_, options_, call);
+    return !site || abi_clobbers(*site->first, "gp", true);
+}
+
+// Whether emitting `value` reads $gp, the GOT pointer.
+bool FunctionPlanner::reads_gp(const machine::Function& function, const machine::Instruction& value) const {
+    if (value.kind == machine::InstructionKind::Call) return got_call(value);
+    if (value.kind != machine::InstructionKind::Target || value.operands.empty()) {
+        return false;
+    }
+    switch (decode_opcode(value.opcode)) {
+    case Opcode::LoadGot:
+    case Opcode::LoadGotPage:
+    case Opcode::LoadGotDisp:
+        return true;
+    case Opcode::GlobalAddress:
+    case Opcode::GlobalLoadSigned:
+    case Opcode::GlobalLoadUnsigned:
+    case Opcode::FglobalLoad:
+    case Opcode::GlobalStore:
+    case Opcode::FglobalStore:
+    case Opcode::AggregateLoad:
+    case Opcode::AggregateStore: {
+        const auto* symbol = std::get_if<machine::SymbolOperand>(&value.operands.front());
+        if (!symbol) return false;
+        if (const auto* object = thread_local_object(hir_, *symbol)) {
+            return initial_exec(pic_, *object);
+        }
+        return got_symbol(pic_, hir_, *symbol);
+    }
+    case Opcode::LabelAddress:
+    case Opcode::Patch:
+        return pic_ == PicModel::Pic;
+    case Opcode::Constant:
+    case Opcode::Fconstant:
+        return pic_ == PicModel::Pic && loads_literal(function, value);
+    default:
+        return false;
+    }
+}
+
+// Finds where a function reads $gp and the calls after which it
+// reloads $gp: those that may change it and that a read follows on
+// some path before another such call.
+void FunctionPlanner::analyze_gp(const machine::Function& function) {
+    plan_.gp_setup = plan_.gp_after_prologue = plan_.gp_used = false;
+    plan_.gp_reloads.clear();
+    if (pic_ == PicModel::None) return;
+    std::unordered_map<std::uint32_t, bool> live_in;
+    const auto scan = [&](const machine::Block& block, bool record) {
+        bool live = false;
+        for (const auto successor : block.successors) live = live || live_in[successor.value];
+        for (auto item = block.instructions.rbegin(); item != block.instructions.rend();
+             ++item) {
+            if (item->kind == machine::InstructionKind::Call && call_clobbers_gp(*item)) {
+                if (live && record) plan_.gp_reloads.insert(&*item);
+                live = false;
+            }
+            if (reads_gp(function, *item)) {
+                live = true;
+                if (record) plan_.gp_setup = true;
+            }
+        }
+        return live;
+    };
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (auto block = function.blocks.rbegin(); block != function.blocks.rend(); ++block) {
+            const bool live = scan(*block, false);
+            auto& known = live_in[block->id.value];
+            if (live && !known) {
+                known = true;
+                changed = true;
+            }
+        }
+    }
+    for (const auto& block : function.blocks) scan(block, true);
+    if (function.needs_branch_base) {
+        plan_.gp_setup = true;
+        for (const auto& block : function.blocks) for (const auto& item : block.instructions) {
+            if (item.kind == machine::InstructionKind::Call && call_clobbers_gp(item))
+                plan_.gp_reloads.insert(&item);
+        }
+    }
+    // A function whose ABI preserves $gp saves the incoming value first.
+    plan_.gp_after_prologue = plan_.gp_setup && plan_.active_signature &&
+                         !abi_clobbers(*plan_.active_signature->abi, "gp", true);
+}
+
+// The frame homes of $gp: the incoming value, which the prologue saves
+// and the epilogue restores, and the function's own, which it reloads
+// after calls.
+void FunctionPlanner::prepare_gp_frame(machine::Function& function) {
+    if (plan_.gp_after_prologue && !function.frame.elide_incoming_saves) {
+        const machine::PhysicalRegisterId gp{28};
+        if (std::find(function.callee_saved_registers.begin(),
+                      function.callee_saved_registers.end(),
+                      gp) == function.callee_saved_registers.end()) {
+            function.callee_saved_registers.push_back(gp);
+        }
+        if (!named_slot(function, "$callee.save.gp")) {
+            machine::StackSlot save;
+            save.id = {static_cast<std::uint32_t>(function.stack_slots.size())};
+            save.kind = machine::StackSlotKind::CalleeSave;
+            save.size = subtarget_.has_feature(Feature::Mips3) ? 8U : 4U;
+            save.saved_register = machine::Register::physical_register(
+                gp, machine::IntegerMode{static_cast<std::uint16_t>(save.size * 8U)});
+            save.alignment = save.size;
+            save.location = function.location;
+            save.name = "$callee.save.gp";
+            function.stack_slots.push_back(std::move(save));
+        }
+    }
+    if (!plan_.gp_reloads.empty() && !named_slot(function, "$gp.home")) {
+        machine::StackSlot home;
+        home.id = {static_cast<std::uint32_t>(function.stack_slots.size())};
+        home.kind = machine::StackSlotKind::Spill;
+        home.size = address_bytes();
+        home.alignment = home.size;
+        home.location = function.location;
+        home.name = "$gp.home";
+        function.stack_slots.push_back(std::move(home));
+    }
+}
+
+machine::FrameAddressOperand FunctionPlanner::call_frame_address(
+    const machine::Function& function, std::string_view name) const {
+    auto address = function.frame.program->addresses->local;
+    const auto* slot = named_slot(function, name);
+    if (!slot || !slot->frame_offset) {
+        diagnostics_.error(function.location, name == "$gp.home"
+            ? "internal error: MIPS $gp has no frame home"
+            : "missing MIPS dynamic call stack home");
+    } else {
+        address.offset += *slot->frame_offset;
+    }
+    return address;
+}
+
+void FunctionPlanner::select_gp_entry(machine::Function& function) {
+    if (!plan_.gp_setup || !function.frame.program) return;
+    using enum MipsRelocation;
+    using enum Opcode;
+    const auto gp = control_register("gp");
+    const auto t9 = control_register("t9");
+    auto& frame = *function.frame.program;
+    auto& setup = plan_.gp_after_prologue ? frame.after_prologue : frame.before_prologue;
+    if (pic_ == PicModel::Executable || !wide_addresses_) {
+        machine::SymbolOperand base;
+        base.name = pic_ == PicModel::Executable ? "__gnu_local_gp" : "_gp_disp";
+        setup.push_back(control_word(LateLui, {gp}, {}, relocated(base, Hi)));
+        setup.push_back(control_word(LateAddiu, {gp}, {gp}, relocated(base, Lo)));
+        if (pic_ != PicModel::Executable)
+            setup.push_back(control_word(LateAddu, {gp}, {gp, t9}));
+    } else {
+        machine::SymbolOperand base;
+        base.name = function.symbol;
+        setup.push_back(control_word(LateLui, {gp}, {}, relocated(base, GpRelNegHi)));
+        setup.push_back(control_word(LateDaddu, {gp}, {gp, t9}));
+        setup.push_back(control_word(LateDaddiu, {gp}, {gp}, relocated(base, GpRelNegLo)));
+    }
+    if (!plan_.gp_reloads.empty()) {
+        const auto address = call_frame_address(function, "$gp.home");
+        frame.after_prologue.push_back(
+            control_word(wide_addresses_ ? LateSd : LateSw, {}, {gp, address.base}, address));
+    }
+}
+
+std::uint32_t FunctionPlanner::address_bytes() const {
+    return (hir_.address_bits + 7U) / 8U;
+}
+
+// Shrink-wrap placement keeps frame storage inside the framed region.
+void FunctionPlanner::require_frame() const {
+    if (!plan_.frame_active) {
+        diagnostics_.error(
+            plan_.function_location,
+            "MIPS code outside a shrink-wrapped frame uses frame storage");
+    }
+}
+
+// Returns before a shrink-wrapped prologue, or from a frameless
+// function, jump back directly instead of through the epilogue.
+bool FunctionPlanner::direct_return() const { return plan_.frame_size == 0 || !plan_.frame_active; }
+
+std::string_view FunctionPlanner::frame_base() const {
+    require_frame();
+    return plan_.local_frame_base;
+}
+
+// Records the first home slot of each virtual register (spill_slot);
+// the emitter adds slots but no homes.
+void FunctionPlanner::index_spill_homes(const machine::Function& function) {
+    plan_.spill_homes.assign(function.virtual_registers.size(), std::nullopt);
+    for (std::size_t slot = function.stack_slots.size(); slot-- > 0;) {
+        const auto& owner = function.stack_slots[slot].spill_for;
+        if (owner && owner->value < plan_.spill_homes.size()) {
+            plan_.spill_homes[owner->value] = slot;
+        }
+    }
+}
+
+const machine::StackSlot* FunctionPlanner::spill_slot(
+    const machine::Function& function,
+    machine::Register value) const {
+    if (value.kind != machine::RegisterKind::Virtual ||
+        value.id >= plan_.spill_homes.size() || !plan_.spill_homes[value.id]) {
+        return nullptr;
+    }
+    return &function.stack_slots[*plan_.spill_homes[value.id]];
+}
+
+const machine::StackSlot* FunctionPlanner::named_slot(
+    const machine::Function& function,
+    std::string_view name) const {
+    const auto found = std::find_if(
+        function.stack_slots.begin(), function.stack_slots.end(),
+        [&](const machine::StackSlot& slot) { return slot.name == name; });
+    return found == function.stack_slots.end() ? nullptr : &*found;
+}
+
+std::int32_t FunctionPlanner::slot_offset(const machine::Function& function,
+                         machine::StackSlotId slot,
+                         SourceLocation location) {
+    if (slot.value >= function.stack_slots.size() ||
+        !function.stack_slots[slot.value].frame_offset) {
+        diagnostics_.error(location,
+                           "MIPS frame references an unassigned stack slot");
+        return 0;
+    }
+    return *function.stack_slots[slot.value].frame_offset;
+}
+
+// A definition's interface (`definition`) names the parameter its ABI
+// cannot place; a call names the argument.
+std::optional<ActiveSignature> FunctionPlanner::classify_entity(
+    const hir::Function& entity, SourceLocation location,
+    std::span<const hir::TypeId> actual_types,
+    bool definition) {
+    const auto* abi = managed_abi_model(hir_, entity, subtarget_, options_);
+    const auto signature =
+        *hir::call_signature(hir_, entity.id, std::nullopt);
+    // A call to a naked function uses its register interface, which a
+    // naked body reaches through its bound registers instead.
+    if (entity.naked && abi && !definition) {
+        auto layout =
+            naked_signature_layout(hir_, subtarget_, *abi, signature);
+        if (!layout) {
+            diagnostics_.error(location,
+                               "MIPS naked function has an interface "
+                               "outside registers that hold its values");
+            return std::nullopt;
+        }
+        return ActiveSignature{abi, std::move(*layout)};
+    }
+    auto active = classify_interface(signature, abi, location, actual_types,
+                                     definition);
+    if (active) apply_dynamic_plan(hir_, entity, active->layout);
+    return active;
+}
+
+std::optional<ActiveSignature>
+FunctionPlanner::classify_call(const machine::Instruction& call) {
+    if (call.direct_callee) {
+        return classify_entity(hir_.function(*call.direct_callee),
+                               call.location, call.call_argument_types);
+    }
+    const auto signature =
+        hir::call_signature(hir_, std::nullopt, call.call_signature);
+    if (!signature) {
+        diagnostics_.error(call.location,
+                           "MIPS call has no typed interface");
+        return std::nullopt;
+    }
+    return classify_interface(*signature, abi_model(signature->abi),
+                              call.location, call.call_argument_types);
+}
+
+std::optional<ActiveSignature>
+FunctionPlanner::classify_interface(const hir::FunctionSignature& entity,
+                   const AbiEntry* abi, SourceLocation location,
+                   std::span<const hir::TypeId> actual_types,
+                   bool definition) {
+    if (!abi) {
+        diagnostics_.error(location,
+                           "MIPS function has no registered ABI model");
+        return std::nullopt;
+    }
+    auto classified = classify_signature_layout(hir_, subtarget_, entity,
+                                                *abi, actual_types);
+    if (!classified) {
+        // The first value no rule of the entry places, as x86-64 names it.
+        std::string value = "the result";
+        auto type = entity.result_type;
+        const auto index = classified.error_value;
+        if (!classified.error_in_results) {
+            type = index < actual_types.size()
+                       ? actual_types[index]
+                       : entity.parameters[index].type;
+            if (definition && index < entity.parameters.size()) {
+                location = entity.parameters[index].location;
+                value = "parameter '" + entity.parameters[index].name + "'";
+            } else {
+                value = "argument " + std::to_string(index + 1);
+            }
+        }
+        // Frame layout and emission classify a call again.
+        if (unplaceable_.insert({location.file, location.offset}).second) {
+            diagnostics_.error(location, "ABI '" + abi->canonical_name +
+                                             "' cannot place " + value +
+                                             " of type '" +
+                                             hir::type_name(hir_, type) +
+                                             "'");
+        }
+        return std::nullopt;
+    }
+    return ActiveSignature{abi, std::move(classified.layout)};
+}
+
+// The bytes directly below the incoming arguments that a negative
+// variadic_home_base reserves for a definition's unnamed home slots.
+std::uint32_t FunctionPlanner::variadic_home_reserve(
+    const machine::Function& function) const {
+    if (!plan_.active_signature ||
+        !binds_variadic_kind(hir_.function(function.source),
+                             *plan_.active_signature->abi,
+                             AbiVariadicStateKind::CursorAddress)) {
+        return 0;
+    }
+    const auto& abi = *plan_.active_signature->abi;
+    const auto* bank = abi_bank(abi, abi.variadic_home_bank);
+    if (!bank || abi.variadic_home_base >= 0) return 0;
+    const auto first =
+        abi.variadic_home_base +
+        static_cast<std::int64_t>(abi_cursor_count(
+            plan_.active_signature->layout.call.named_cursors, bank->cursor)) *
+            abi.variadic_home_stride;
+    return first < 0 ? static_cast<std::uint32_t>(-first) : 0U;
+}
+
+void FunctionPlanner::select_frame_program(machine::Function& function, bool pinned) {
+    using namespace machine;
+    const IntegerMode address_mode{static_cast<std::uint16_t>(address_bytes() * 8U)};
+    const auto sp = Register::physical_register({29}, address_mode);
+    const auto fp = Register::physical_register({30}, address_mode);
+    const auto ra = Register::physical_register({31}, address_mode);
+    FrameProgram program;
+    program.stack_pointer = sp;
+    program.stack_size = plan_.frame_size;
+    program.entry_alignment = function.frame.stack_alignment;
+    program.body_alignment = plan_.realignment ? plan_.realignment : program.entry_alignment;
+    program.target_stack_effects = plan_.dynamic_stack || plan_.realignment != 0;
+    const auto base = function.frame.has_frame_pointer ? fp : sp;
+    const auto fixed = !plan_.realignment ? base : plan_.anchor.empty() ? sp
+        : Register::physical_register(*function.frame.cfa_anchor_register, address_mode);
+    const auto return_address = plan_.saves_ra
+        ? FrameAddressOperand{fixed, static_cast<std::int32_t>(plan_.saved_ra_offset)}
+        : FrameAddressOperand{ra, 0};
+    program.addresses = FrameAddresses{
+        {base, 0}, return_address,
+        0, plan_.frame_size, plan_.dynamic_stack, fixed};
+    const auto add_slot = [&](Register reg, std::uint32_t offset, std::string name) {
+        StackSlot slot;
+        slot.id = {static_cast<std::uint32_t>(function.stack_slots.size())};
+        slot.kind = StackSlotKind::CalleeSave;
+        slot.size = reg.mode.bits / 8U;
+        slot.alignment = slot.size;
+        slot.frame_offset = static_cast<std::int32_t>(offset);
+        slot.saved_register = reg;
+        slot.location = function.location;
+        slot.name = std::move(name);
+        function.stack_slots.push_back(std::move(slot));
+    };
+    const auto saved_fp = Register::physical_register(
+        {30}, {static_cast<std::uint16_t>(plan_.saved_fp_bytes * 8U)});
+    const auto saved_anchor = Register::physical_register(
+        {fixed.id}, {static_cast<std::uint16_t>(
+            subtarget_.has_feature(Feature::Mips3) ? 64 : 32)});
+    if (plan_.saves_fp) add_slot(saved_fp, plan_.saved_fp_offset, "$frame.fp");
+    if (plan_.saves_ra) add_slot(ra, plan_.saved_ra_offset, "$frame.ra");
+    if (!plan_.anchor.empty()) add_slot(saved_anchor, plan_.saved_anchor_offset, "$frame.anchor");
+
+    const auto adjustment = [&](std::int32_t delta) {
+        FrameEffect effect;
+        effect.operation = FrameOperation::AdjustStack;
+        effect.base = sp;
+        effect.stack_delta = delta;
+        return frame_instruction(Opcode::FrameAdjust, std::move(effect), function.location);
+    };
+    const auto copy = [&](Register destination, Register source) {
+        FrameEffect effect;
+        effect.operation = FrameOperation::CopyBase;
+        effect.base = source;
+        effect.destination = destination;
+        return frame_instruction(Opcode::FrameCopy, std::move(effect), function.location);
+    };
+    const auto transfer = [&](Register reg, Register origin, bool load) {
+        const auto slot = std::find_if(function.stack_slots.begin(), function.stack_slots.end(),
+            [&](const StackSlot& item) { return item.saved_register == reg; });
+        FrameEffect effect;
+        effect.operation = load ? FrameOperation::Restore : FrameOperation::Save;
+        effect.base = origin;
+        if (slot == function.stack_slots.end() || !slot->frame_offset) {
+            diagnostics_.error(function.location, "MIPS frame register has no typed save slot");
+        } else {
+            effect.transfers.push_back({reg, *slot->frame_offset, slot->id});
+        }
+        auto word = frame_instruction(load ? Opcode::FrameRestore : Opcode::FrameSave,
+                                      std::move(effect), function.location);
+        if (pinned && reg.id != 29 && slot != function.stack_slots.end() && slot->frame_offset) {
+            word.frame_unwind.push_back({
+                load ? FrameUnwindKind::Restore : FrameUnwindKind::Offset, reg.id,
+                load ? 0 : static_cast<std::int64_t>(*slot->frame_offset) - plan_.frame_size});
+        }
+        return word;
+    };
+    const auto saved = [&](PhysicalRegisterId reg) {
+        return std::find_if(function.stack_slots.begin(), function.stack_slots.end(),
+            [&](const StackSlot& item) {
+                return item.saved_register && item.saved_register->id == reg.value;
+            });
+    };
+    auto& entry = program.prologue;
+    if (plan_.frame_size != 0) {
+        entry.push_back(adjustment(-static_cast<std::int32_t>(plan_.frame_size)));
+        if (pinned) entry.back().frame_unwind.push_back({FrameUnwindKind::CfaOffset, 0, plan_.frame_size});
+    }
+    if (plan_.saves_ra) entry.push_back(transfer(ra, sp, false));
+    if (plan_.saves_fp) entry.push_back(transfer(saved_fp, sp, false));
+    if (!plan_.anchor.empty()) {
+        entry.push_back(transfer(saved_anchor, sp, false));
+        entry.push_back(copy(fixed, sp));
+        entry.back().frame_unwind.push_back({FrameUnwindKind::CfaRegister, fixed.id});
+    }
+    if (plan_.realignment) {
+        const auto at = Register::physical_register({1}, address_mode);
+        const auto zero = Register::physical_register({0}, address_mode);
+        entry.push_back(control_word(address_adjustment(), {fp}, {sp},
+                                     control_immediate(plan_.realignment - 1U)));
+        entry.push_back(control_word(Opcode::LateAddiu, {at}, {zero},
+                                     control_immediate(-static_cast<std::int64_t>(plan_.realignment))));
+        entry.push_back(control_word(Opcode::LateAnd, {fp}, {fp, at}));
+    } else if (function.frame.has_frame_pointer) {
+        entry.push_back(copy(fp, sp));
+        if (pinned) entry.back().frame_unwind.push_back({FrameUnwindKind::CfaRegister, fp.id});
+    }
+    for (const auto reg : function.callee_saved_registers) {
+        const auto slot = saved(reg);
+        if (slot != function.stack_slots.end()) {
+            entry.push_back(transfer(*slot->saved_register, fixed, false));
+        } else if (pinned) {
+            diagnostics_.error(function.location,
+                               "MIPS allocated callee-save register has no frame home");
+        }
+    }
+    if (!function.frame.elide_incoming_saves) {
+        auto& exit = program.epilogue;
+        const bool moves_sp = function.frame.has_frame_pointer &&
+            (!plan_.realignment || !plan_.anchor.empty());
+        // Reload RA early when it already has an SP-relative address.
+        const bool early_ra = plan_.saves_ra && !moves_sp;
+        if (early_ra) exit.push_back(transfer(ra, sp, true));
+        for (auto reg = function.callee_saved_registers.rbegin();
+             reg != function.callee_saved_registers.rend(); ++reg) {
+            const auto slot = saved(*reg);
+            if (slot != function.stack_slots.end()) {
+                exit.push_back(transfer(*slot->saved_register, fixed, true));
+            }
+        }
+        if (moves_sp) {
+            exit.push_back(copy(sp, fixed));
+            if (pinned) exit.back().frame_unwind.push_back({FrameUnwindKind::CfaRegister, sp.id});
+        }
+        if (plan_.saves_ra && !early_ra) exit.push_back(transfer(ra, sp, true));
+        if (plan_.saves_fp) exit.push_back(transfer(saved_fp, sp, true));
+        if (!plan_.anchor.empty()) exit.push_back(transfer(saved_anchor, sp, true));
+        if (plan_.frame_size != 0) {
+            exit.push_back(adjustment(static_cast<std::int32_t>(plan_.frame_size)));
+            if (pinned) exit.back().frame_unwind.push_back({FrameUnwindKind::CfaOffset, 0, 0});
+        }
+    }
+    function.frame.program = std::move(program);
+}
+
+// Saves of preserved registers that blocks need on some paths only move
+// into those blocks (separate shrink-wrapping), priced by the blocks'
+// estimated frequencies, a run of the function counting 1024, with each
+// save or restore instruction weighing a quarter of a run, or, under a
+// size goal, by their instructions. The frame pointer's and return address's
+// saves and $gp's stay in the program; one doubleword save of an even
+// FPR covers its odd half.
+void FunctionPlanner::wrap_components(machine::Function& function) {
+    const bool size = options_.optimize_for == OptimizationGoal::Size ||
+        options_.optimize_for == OptimizationGoal::MinimumSize;
+    constexpr std::uint64_t run = 1024;
+    const auto frequency = size
+        ? std::vector<std::uint64_t>(function.blocks.size(), 1U)
+        : native::estimated_block_frequencies(function, run, 8U);
+    const bool pairs = subtarget_.has_feature(Feature::Mips2) &&
+        !subtarget_.has_feature(Feature::Fp64) &&
+        !subtarget_.has_feature(Feature::SingleFloat);
+    machine::ComponentRules rules;
+    rules.separable = [&](machine::PhysicalRegisterId reg) {
+        return reg.value != 28 && reg.value != 29 && reg.value != 31 &&
+            !(reg.value == 30 && function.frame.has_frame_pointer) &&
+            !(function.frame.cfa_anchor_register &&
+              function.frame.cfa_anchor_register->value == reg.value) &&
+            std::find(function.callee_saved_registers.begin(),
+                      function.callee_saved_registers.end(), reg) !=
+                function.callee_saved_registers.end();
+    };
+    rules.covers = [&](machine::PhysicalRegisterId reg) {
+        const auto any = [](std::uint32_t id) {
+            return machine::Register::physical_register({id}, {1});
+        };
+        std::vector<machine::Register> result{any(reg.value)};
+        if (reg.value < fpr_physical_base) return result;
+        const bool odd = (reg.value - fpr_physical_base) % 2U != 0;
+        if (pairs && !odd) {
+            // One doubleword save keeps both halves of the pair.
+            result.push_back(any(reg.value + 1U));
+        } else if (odd && !subtarget_.has_feature(Feature::Fp64) &&
+                   !subtarget_.has_feature(Feature::SingleFloat)) {
+            // A doubleword in the even register below reaches this one.
+            result.push_back(machine::Register::physical_register(
+                {reg.value - 1U}, {33}));
+        }
+        return result;
+    };
+    rules.kept_bits = [&](machine::PhysicalRegisterId reg) -> std::uint16_t {
+        return reg.value >= fpr_physical_base
+            ? 0 : kept_register_bits(hir_, subtarget_, options_, function, reg);
+    };
+    rules.is_phi = phi_instruction;
+    rules.size = size;
+    rules.instruction_weight = size ? 0 : run / 4U;
+    (void)machine::wrap_components_separately(function, frequency, rules);
+}
+
+// Shrink-wrapping moves only the fixed frame program. Entry work that
+// uses the frame (incoming homes and stack pieces, output pointers,
+// indirect or stack results) keeps it at function entry, as do externally
+// visible labels.
+bool FunctionPlanner::can_shrink_wrap(const machine::Function& function) const {
+    const auto& entity = hir_.function(function.source);
+    if (!options_.shrink_wrap || !plan_.active_signature ||
+        function.frame.elide_incoming_saves || plan_.gp_after_prologue ||
+        function.frame.program->prologue.empty() ||
+        returns_twice_or_interrupt(entity) ||
+        binds_variadic_state(entity) ||
+        std::any_of(entity.parameters.begin(), entity.parameters.end(),
+                    [](const hir::Parameter& parameter) {
+                        return parameter.mode != ParameterMode::In;
+                    }) ||
+        std::any_of(function.labels.begin(), function.labels.end(),
+                    [&](const machine::Function::LocalLabel& label) {
+                        return hir_.labels.at(label.label.value).is_global;
+                    }) ||
+        std::any_of(function.stack_slots.begin(),
+                    function.stack_slots.end(),
+                    [](const machine::StackSlot& slot) {
+                        return !slot.elided &&
+                               slot.kind ==
+                                   machine::StackSlotKind::IncomingArgument;
+                    })) {
+        return false;
+    }
+    return register_interface(plan_.active_signature->layout);
+}
+
+// The register that holds `value`, or its home register.
+std::optional<std::uint32_t> FunctionPlanner::storage_id(
+    const machine::Function& function, machine::Register value) {
+    if (value.kind == machine::RegisterKind::Physical) return value.id;
+    if (value.kind != machine::RegisterKind::Virtual) return std::nullopt;
+    const auto storage = machine::storage_register(function, value.id);
+    return storage ? std::optional<std::uint32_t>{storage->value} : std::nullopt;
+}
+
+// A frame that skips the saves of a function that never returns loses
+// the incoming values of the preserved registers it overwrites, and so
+// does a planned function, which saves only the frame pointer.
+void FunctionPlanner::select_entry_unwind(machine::Function& function) {
+    if (!explicit_unwind() && !(options_.debug_info && options_.debug_info->frames)) return;
+    const bool planned = hir_.function(function.source).dynamic_registers.has_value();
+    if ((!function.frame.elide_incoming_saves && !planned) || !plan_.active_signature) return;
+    const auto& clobbers = plan_.active_signature->abi->call_clobbers;
+    std::vector<std::uint32_t> overwritten;
+    auto& program = *function.frame.program;
+    const auto add = [&](std::uint32_t id) {
+        const auto name = id < fpr_physical_base ? gpr_name({id}) : fpr_name({id});
+        if (!name.empty() && id != 0 && id != 29 && id != 31 &&
+            std::find(clobbers.begin(), clobbers.end(), name) == clobbers.end() &&
+            std::find(function.callee_saved_registers.begin(),
+                      function.callee_saved_registers.end(),
+                      machine::PhysicalRegisterId{id}) ==
+                function.callee_saved_registers.end() &&
+            std::ranges::none_of(program.prologue, [&](const auto& word) {
+                const auto& effect = word.frame_effect;
+                return effect && effect->operation == machine::FrameOperation::Save &&
+                    std::ranges::any_of(effect->transfers,
+                        [&](const auto& transfer) { return transfer.reg.id == id; });
+            }) &&
+            std::find(overwritten.begin(), overwritten.end(), id) == overwritten.end())
+            overwritten.push_back(id);
+    };
+    for (const auto& assignment : function.virtual_register_assignments)
+        if (assignment) add(assignment->value);
+    for (std::uint32_t id = 0; id < function.virtual_register_homes.size(); ++id)
+        if (const auto home = machine::home_register(function, id)) add(home->value);
+    machine::for_each_instruction(function, [&](const machine::Instruction& value) {
+        for (const auto reg : value.defs)
+            if (reg.kind == machine::RegisterKind::Physical) add(reg.id);
+        // A callee under another ABI may change more than this one does.
+        for (const auto reg : value.clobbers)
+            if (reg.kind == machine::RegisterKind::Physical) add(reg.id);
+    });
+    if (function.frame.has_frame_pointer) add(30);
+    std::sort(overwritten.begin(), overwritten.end());
+    for (const auto reg : overwritten) {
+        program.entry_unwind.push_back({machine::FrameUnwindKind::Undefined, reg});
+    }
+}
+
+// Doubles transferred between FPRs and word-sized ABI carriers.
+bool FunctionPlanner::doubleword_transfer(machine::Register value) const {
+    return value.mode.bits > 32 && value.mode.bits <= 64 &&
+           !subtarget_.has_feature(Feature::Mips3);
+}
+
+std::uint32_t FunctionPlanner::outgoing_size(const machine::Function& function) {
+    std::uint32_t size{};
+    for (const auto& block : function.blocks) {
+        for (std::size_t index = 0; index < block.instructions.size(); ++index) {
+            const auto& value = block.instructions[index];
+            if (value.kind != machine::InstructionKind::Call) continue;
+            if (index + 1 < block.instructions.size() &&
+                can_emit_tail_call(function, value, block.instructions[index + 1])) continue;
+            auto classified = classify_call(value);
+            if (!classified) continue;
+            if (classified->layout.call.outgoing_area_size >
+                std::numeric_limits<std::uint32_t>::max()) {
+                diagnostics_.error(value.location,
+                                   "MIPS outgoing call frame is too large");
+                continue;
+            }
+            size = std::max(
+                size, static_cast<std::uint32_t>(
+                          classified->layout.call.outgoing_area_size));
+        }
+    }
+    return size;
+}
+
+bool FunctionPlanner::finalize_frame(machine::Function& function) {
+    auto offset = outgoing_size(function);
+    function.frame.outgoing_argument_size = offset;
+    if (has_dynamic_stack(function)) offset = 0;
+    // A realigned frame keeps $sp at the fixed frame bottom, which also
+    // addresses incoming arguments and register saves, and rounds $fp up
+    // to the largest slot alignment as the base of every other slot.
+    plan_.realignment = frame_realignment(function);
+    if (plan_.realignment > 32768U) {
+        diagnostics_.error(function.location,
+                           "MIPS frame alignment exceeds 32768 bytes");
+        return false;
+    }
+    plan_.anchor = {};
+    if (plan_.realignment && has_dynamic_stack(function)) {
+        if (!function.frame.cfa_anchor_register) {
+            diagnostics_.error(function.location,
+                               "MIPS realigned dynamic frame has no anchor");
+            return false;
+        }
+        plan_.anchor = gpr_name(*function.frame.cfa_anchor_register);
+    }
+    bool has_call = false;
+    for (const auto& block : function.blocks) {
+        for (std::size_t index = 0;
+             index < block.instructions.size(); ++index) {
+            const auto& instruction = block.instructions[index];
+            if (instruction.kind != machine::InstructionKind::Call) {
+                continue;
+            }
+            const bool tail = index + 1 < block.instructions.size() &&
+                              can_emit_tail_call(
+                                  function, instruction,
+                                  block.instructions[index + 1]);
+            has_call = has_call || !tail;
+        }
+    }
+    analyze_gp(function);
+    prepare_gp_frame(function);
+    const auto realigned_save = [&](const machine::StackSlot& slot) {
+        return plan_.realignment && slot.name.starts_with("$callee.save.");
+    };
+    std::vector<machine::StackSlotId> order;
+    for (const auto& slot : function.stack_slots) {
+        if (!slot.elided && !realigned_save(slot)) order.push_back(slot.id);
+    }
+    offset = machine::place_frame_slots(function, order, offset);
+    if (plan_.realignment) {
+        offset += plan_.realignment - std::max(8U, function.frame.stack_alignment);
+        for (auto& slot : function.stack_slots) {
+            if (slot.elided || !realigned_save(slot)) continue;
+            offset = align_up(offset, slot.alignment);
+            slot.frame_offset = static_cast<std::int32_t>(offset);
+            offset += slot.size;
+        }
+    }
+    bool incoming_stack = false;
+    if (plan_.active_signature) {
+        for (const auto& assignment :
+             plan_.active_signature->layout.call.arguments) {
+            incoming_stack = incoming_stack || std::any_of(
+                assignment.pieces.begin(), assignment.pieces.end(),
+                [](const ValuePiece& piece) {
+                    return piece.location.kind == LocationKind::Stack;
+                });
+        }
+    }
+    plan_.has_call = has_call;
+    const auto home = variadic_home_reserve(function);
+    if (!has_dynamic_stack(function) && offset == 0 && !has_call && !incoming_stack &&
+        function.callee_saved_registers.empty() && home == 0) {
+        plan_.saved_fp_offset = 0;
+        plan_.saved_ra_offset = 0;
+        plan_.saves_fp = false;
+        plan_.saves_ra = false;
+        plan_.frame_size = 0;
+        function.frame.has_frame_pointer = false;
+        function.frame.local_size = 0;
+        function.frame.finalized = true;
+        return true;
+    }
+    function.frame.has_frame_pointer = has_dynamic_stack(function) ||
+        plan_.realignment || !options_.omit_frame_pointer;
+    // $fp and $ra carry addresses, so their homes are as wide as the
+    // ABI's address model: one word under o32/EABI, a doubleword under
+    // n64. The home of $fp also keeps all the bits that the ABI
+    // preserves of the caller's $fp, which may hold a value: a
+    // doubleword under x64 with 32-bit addresses.
+    const auto pointer_bytes = address_bytes();
+    plan_.saved_fp_bytes = std::max(pointer_bytes,
+        preserved_integer_bits(*abi_model(function.abi),
+                               subtarget_.integer_register_bits()) / 8U);
+    offset = align_up(offset, pointer_bytes);
+    plan_.saves_fp = function.frame.has_frame_pointer &&
+                !function.frame.elide_incoming_saves;
+    if (plan_.saves_fp) {
+        offset = align_up(offset, plan_.saved_fp_bytes);
+        plan_.saved_fp_offset = offset;
+        offset += plan_.saved_fp_bytes;
+    } else {
+        plan_.saved_fp_offset = 0;
+    }
+    plan_.saves_ra = has_call && !function.frame.elide_incoming_saves;
+    if (plan_.saves_ra) {
+        plan_.saved_ra_offset = offset;
+        offset += pointer_bytes;
+    } else {
+        plan_.saved_ra_offset = 0;
+    }
+    // The anchor is preserved like a callee-saved register.
+    if (!plan_.anchor.empty()) {
+        const auto bytes =
+            subtarget_.has_feature(Feature::Mips3) ? 8U : 4U;
+        offset = align_up(offset, bytes);
+        plan_.saved_anchor_offset = offset;
+        offset += bytes;
+    }
+    // A callee variadic home area ends at the incoming arguments.
+    plan_.frame_size = align_up(
+        offset + home, std::max(8U, function.frame.stack_alignment));
+    if (plan_.frame_size > 32760U) {
+        diagnostics_.error(
+            function.location,
+            "MIPS fixed frame exceeds the first backend slice's 16-bit "
+            "frame-offset range");
+        return false;
+    }
+    function.frame.local_size = plan_.frame_size;
+    function.frame.finalized = true;
+    return true;
+}
+
+bool FunctionPlanner::can_emit_tail_call(const machine::Function& function,
+                        const machine::Instruction& call,
+                        const machine::Instruction& result) {
+    if (plan_.dynamic_stack ||
+        (!options_.optimize_sibling_calls && !call.must_tail) ||
+        !plan_.active_signature ||
+        !call.direct_callee || call.operands.empty() ||
+        call.kind != machine::InstructionKind::Call ||
+        result.kind != machine::InstructionKind::Return) {
+        return false;
+    }
+    const auto& caller = hir_.function(function.source);
+    const auto& callee = hir_.function(*call.direct_callee);
+    // Variadic state may address this frame or the incoming argument
+    // area, which a sibling callee may reuse.
+    if (callee.variadic || binds_variadic_state(caller) ||
+        std::any_of(caller.parameters.begin(), caller.parameters.end(),
+                    [](const hir::Parameter& parameter) {
+                        return parameter.mode != ParameterMode::In;
+                    }) ||
+        std::any_of(callee.parameters.begin(), callee.parameters.end(),
+                    [](const hir::Parameter& parameter) {
+                        return parameter.mode != ParameterMode::In;
+                    })) {
+        return false;
+    }
+    const auto permits_clobber = [&](const std::vector<std::string>& names,
+                                     std::uint32_t physical) {
+        return std::any_of(
+            names.begin(), names.end(), [&](const std::string& name) {
+                const auto id = physical_register_id(name);
+                return id && id->value == physical;
+            });
+    };
+    const auto caller_changes = [&](std::uint32_t physical) {
+        const auto name = physical < fpr_physical_base
+            ? gpr_name({physical}) : fpr_name({physical});
+        return (caller.dynamic_registers && !planned_preserves(caller, name)) ||
+               permits_clobber(plan_.active_signature->abi->call_clobbers, physical) ||
+               permits_clobber(caller.clobbers, physical);
+    };
+    for (const auto& clobber : call.clobbers) {
+        if (clobber.kind != machine::RegisterKind::Physical) continue;
+        if (!caller_changes(clobber.id)) return false;
+    }
+    // Nor may a callee that keeps a register only in part, as an o32
+    // callee keeps words, leave in place of a caller that keeps more.
+    const unsigned register_bits = subtarget_.has_feature(Feature::Mips3) ? 64U : 32U;
+    const unsigned promised = caller.dynamic_registers
+        ? register_bits
+        : preserved_integer_bits(*plan_.active_signature->abi, register_bits);
+    for (const auto& view : call.call_preserved_views) {
+        // A planned caller keeps its s-registers, and a frame pointer
+        // that holds words, only as far as its calls do, and this is
+        // one of them.
+        if (view.id == 29 || caller_changes(view.id) ||
+            (caller.dynamic_registers &&
+             !keeps_whole(gpr_name({view.id}), hir_.address_bits == 32))) {
+            continue;
+        }
+        if (view.mode.bits < promised) return false;
+    }
+    auto signature = classify_entity(
+        callee, call.location, call.call_argument_types);
+    if (!signature) return false;
+    if (signature->layout.call.outgoing_area_size >
+            plan_.active_signature->layout.call.outgoing_area_size ||
+        signature->abi->return_address_bytes != plan_.active_signature->abi->return_address_bytes ||
+        plan_.active_signature->layout.call.outgoing_area_alignment %
+            signature->layout.call.outgoing_area_alignment != 0)
+        return false;
+    // A sibling may write its scalar stack arguments into our incoming
+    // area before releasing the frame. Record copies can still read
+    // that area, and indirect arguments can point into this frame.
+    const bool stack_arguments = std::any_of(
+        signature->layout.call.arguments.begin(), signature->layout.call.arguments.end(),
+        [](const ArgumentAssignment& argument) { return argument.stack_size != 0; });
+    if (stack_arguments &&
+        (signature->layout.call.outgoing_area_size > 32767 ||
+         signature->abi->return_address_bytes != 0 ||
+         !call.call_memory_alignments.empty() || !caller_changes(8) ||
+         std::any_of(call.uses.begin(), call.uses.end(), [&](machine::Register use) {
+             return storage_id(function, use) == 8U;
+         }) ||
+         std::any_of(options_.data_bases.begin(), options_.data_bases.end(),
+                     [](const DataBaseOptions& base) {
+                         return gpr_id(base.base) == machine::PhysicalRegisterId{8};
+                     }))) return false;
+    for (std::size_t index = 0; index < signature->layout.call.arguments.size(); ++index) {
+        const auto& assignment = signature->layout.call.arguments[index];
+        if (assignment.indirect) return false;
+        if (assignment.stack_size != 0 && !call.fixed_arguments) {
+            const auto operands = machine::call_argument_operands(call, index);
+            if (is_aggregate(hir_, call.call_argument_types[index]) ||
+                operands.count != 1 ||
+                !std::holds_alternative<machine::RegisterOperand>(call.operands[operands.first])) {
+                return false;
+            }
+        }
+        for (const auto& piece : assignment.pieces) {
+            if (piece.location.kind != LocationKind::Register) continue;
+            const auto physical = physical_register_id(piece.location.reg);
+            if (physical && std::find(
+                    function.callee_saved_registers.begin(),
+                    function.callee_saved_registers.end(), *physical) !=
+                                  function.callee_saved_registers.end()) {
+                return false;
+            }
+        }
+    }
+
+    const bool caller_void = is_void(hir_, caller.result_type);
+    const bool callee_void = is_void(hir_, callee.result_type);
+    if (caller_void != callee_void) return false;
+    if (caller_void) {
+        return call.defs.empty() && result.uses.empty();
+    }
+    // The return reads the call's result, or the result register a
+    // copy left it in.
+    if (caller.result_type != callee.result_type ||
+        result.result_extension != machine::ExtensionKind::None ||
+        call.defs.empty() || call.defs.size() != result.uses.size() ||
+        !std::equal(call.defs.begin(), call.defs.end(), result.uses.begin(),
+            [&](auto left, auto right) { return same_physical_assignment(function, left, right); }) ||
+        plan_.active_signature->layout.results.size() != 1 ||
+        signature->layout.results.size() != 1) {
+        return false;
+    }
+    const auto& caller_result =
+        plan_.active_signature->layout.results.front();
+    const auto& callee_result = signature->layout.results.front();
+    if (caller_result.indirect || callee_result.indirect ||
+        caller_result.stack_size != 0 || callee_result.stack_size != 0 ||
+        caller_result.pieces.size() != callee_result.pieces.size()) {
+        return false;
+    }
+    return compatible_result_pieces(caller_result.pieces, callee_result.pieces);
+}
+
+void FunctionPlanner::append_jump_address(std::vector<machine::Instruction>& code, machine::Register reg,
+                         const machine::SymbolOperand& destination, bool got) const {
+    using enum Opcode;
+    using enum MipsRelocation;
+    const auto field = [&](Opcode op, std::vector<machine::Register> inputs, MipsRelocation relocation) {
+        code.push_back(control_word(op, {reg}, std::move(inputs), relocated(destination, relocation)));
+    };
+    if (got) {
+        field(wide_addresses_ ? LateLd : LateLw, {control_register("gp")}, wide_addresses_ ? GotPage : Got);
+        field(address_adjustment(), {reg}, wide_addresses_ ? GotOfst : Lo);
+        return;
+    }
+    field(LateLui, {}, large_code_model() ? Highest : Hi);
+    if (large_code_model()) {
+        for (auto half : {Higher, Hi}) {
+            field(LateDaddiu, {reg}, half);
+            code.push_back(control_word(LateDsll, {reg}, {reg}, control_immediate(16)));
+        }
+    }
+    field(address_adjustment(), {reg}, Lo);
+}
+
+void FunctionPlanner::select_calls(machine::Function& function) {
+    using namespace machine;
+    using enum Opcode;
+    using enum MipsRelocation;
+    analyze_gp(function);
+    select_gp_entry(function);
+    const auto at = control_register("at"), t9 = control_register("t9");
+    const auto gp = control_register("gp"), sp = control_register("sp");
+    const auto ra = control_register("ra");
+    const auto load = wide_addresses_ ? LateLd : LateLw;
+    const auto framed = framed_blocks(function);
+    for (auto& block : function.blocks) {
+        if (!block.reachable) continue;
+        for (std::size_t index = 0; index < block.instructions.size(); ++index) {
+            auto& call = block.instructions[index];
+            if (call.kind != InstructionKind::Call) continue;
+            const auto result = after_call(block, index);
+            call.tail_transfer = result < block.instructions.size() &&
+                can_emit_tail_call(function, call, block.instructions[result]);
+            const bool tail = call.tail_transfer;
+            if (!tail && call.must_tail) {
+                diagnostics_.error(call.location,
+                    "MIPS cannot satisfy musttail for this ABI, argument layout, or frame state");
+                continue;
+            }
+            auto signature = classify_call(call);
+            if (!signature) continue;
+            const auto& arguments = signature->layout.call.arguments;
+            if (arguments.size() != call.call_argument_types.size() ||
+                std::any_of(arguments.begin(), arguments.end(), [&](const auto& assignment) {
+                    const auto operands = call_argument_operands(
+                        call, static_cast<std::size_t>(&assignment - arguments.data()));
+                    return operands.count != 1 && operands.count != assignment.pieces.size();
+                })) {
+                diagnostics_.error(call.location, "MIPS call operands disagree with ABI layout");
+                continue;
+            }
+            const auto* symbol = std::get_if<SymbolOperand>(&call.operands.front());
+            const auto* reg = std::get_if<RegisterOperand>(&call.operands.front());
+            if (!symbol && !reg) continue;
+            const bool through_t9 = reg ? pic_ != PicModel::None : got_call(call);
+            if (through_t9 && layout_uses_register(signature->layout, "t9")) {
+                diagnostics_.error(call.location,
+                    "the call passes a value in $t9, which an -mabicalls "
+                    "call takes for the callee's address");
+                continue;
+            }
+            if (tail && !symbol) {
+                diagnostics_.error(call.location, "indirect MIPS tail calls are not selected");
+                continue;
+            }
+
+            std::vector<machine::Instruction> code;
+            auto emit = [&](Opcode op, std::vector<Register> defs = {},
+                            std::vector<Register> uses = {}, std::optional<Operand> field = {}) {
+                code.push_back(control_word(op, std::move(defs), std::move(uses), std::move(field)));
+            };
+            if (through_t9 && symbol) {
+                const auto* entity = call.direct_callee ? &hir_.function(*call.direct_callee) : nullptr;
+                if (pic_ == PicModel::Pic && entity && entity->definition &&
+                    entity->linkage != Linkage::Global && !entity->weak && !entity->weakref_target) {
+                    append_jump_address(code, t9, *symbol, true);
+                } else {
+                    emit(load, {t9}, {gp}, relocated(*symbol, Call16));
+                }
+            }
+
+            auto epilogue = block_epilogue(block);
+            if (pinned_frame(function))
+                epilogue = std::span{std::as_const(function.frame.program->epilogue)};
+            std::shared_ptr<const machine::Instruction> release;
+            if (tail && function.frame.local_size != 0 && framed[block.id.value]) {
+                if (!epilogue.empty() && epilogue.back().opcode == FrameAdjust) {
+                    release = std::make_shared<const machine::Instruction>(epilogue.back());
+                    epilogue = epilogue.first(epilogue.size() - 1);
+                } else {
+                    release = std::make_shared<const machine::Instruction>(
+                        control_word(address_adjustment(), {sp}, {sp},
+                                     control_immediate(function.frame.local_size)));
+                }
+                code.insert(code.end(), epilogue.begin(), epilogue.end());
+            }
+            const std::vector<Register> link = tail ? std::vector<Register>{} : std::vector{ra};
+            if (reg) {
+                const auto target = control_register(gpr_operand(function, reg->value));
+                if (through_t9 && target != t9) emit(LateMove, {t9}, {target});
+                emit(LateJalr, link, {through_t9 ? t9 : target});
+            } else if (through_t9) {
+                emit(tail ? LateJr : LateJalr, link, {t9});
+            } else if (far_calls()) {
+                append_jump_address(code, at, *symbol, false);
+                emit(tail ? LateJr : LateJalr, link, {at});
+            } else {
+                const auto op = pic_ == PicModel::None
+                    ? (tail ? LateJ : LateJal) : (tail ? LateJPic0 : LateJalPic0);
+                emit(op, link, {}, relocated(*symbol, Jump26));
+            }
+            code.back().delay_slot = std::move(release);
+            if (!tail && plan_.gp_reloads.contains(&call)) {
+                const auto address = call_frame_address(function, "$gp.home");
+                emit(load, {gp}, {address.base}, address);
+            }
+            if (!tail && plan_.dynamic_stack && !call.deferred_frame_restore) {
+                const auto address = call_frame_address(function, "$dynamic.call.sp");
+                emit(load, {sp}, {address.base}, address);
+            }
+            call.local_program = std::make_shared<const std::vector<machine::Instruction>>(std::move(code));
+        }
+    }
+}
+
+void FunctionPlanner::select_boundary_locations(machine::Function& function) const {
+    using namespace machine;
+    const auto sp = control_register("sp");
+    const auto fixed = function.frame.program ? *function.frame.program->addresses->fixed_save_base : sp;
+    const auto framed = framed_blocks(function);
+    for (auto& block : function.blocks) {
+        const bool active = framed[block.id.value] && function.frame.local_size != 0;
+        bool sibling = false;
+        for (auto it = block.instructions.rbegin(); it != block.instructions.rend(); ++it) {
+            auto& value = *it;
+            if (value.kind == InstructionKind::Call) {
+                sibling = value.fixed_arguments && value.tail_transfer;
+                continue;
+            }
+            auto base = sp;
+            std::uint64_t extra = 0;
+            switch (decode_opcode(value.opcode)) {
+            case Opcode::IncomingAddress:
+            case Opcode::IncomingLoad:
+                base = fixed;
+                extra = function.frame.local_size;
+                break;
+            case Opcode::IncomingStore:
+                base = active ? fixed : sp;
+                extra = plan_.active_signature->abi->return_address_bytes;
+                [[fallthrough]];
+            case Opcode::OutgoingStore:
+                if (active && (sibling || value.opcode == Opcode::IncomingStore))
+                    extra += function.frame.local_size;
+                break;
+            case Opcode::OutgoingLoad:
+                break;
+            default:
+                continue;
+            }
+            const auto& logical = std::get<ImmediateOperand>(value.operands.back());
+            const auto displacement = logical.value + extra;
+            value.operands.emplace_back(RegisterOperand{base});
+            value.operands.emplace_back(ImmediateOperand{displacement, 0, base.mode});
+        }
+    }
+}
+
+// The aligned lower stack address is in T0. Each iteration keeps SP
+// pointing at allocated storage and touches the page just acquired.
+void FunctionPlanner::select_stack_probe(std::vector<machine::Instruction>& code, unsigned first_label) {
+    using namespace machine;
+    using enum Opcode;
+    const auto sp = control_register("sp");
+    const auto at = control_register("at");
+    const auto zero = control_register("zero");
+    const auto t0 = control_register("t0");
+    const auto t1 = control_register("t1");
+    const auto loop = first_label, finish = loop + 1, done = loop + 2;
+    append_control_branch(code, LateBeq, done, {sp, t0});
+    code.push_back(control_word(LateLabel, {}, {}, BlockOperand{{loop}}));
+    code.push_back(control_word(wide_addresses_ ? LateDsubu : LateSubu, {t1}, {sp, t0}));
+    code.push_back(control_word(LateSltiu, {at}, {t1}, control_immediate(4096)));
+    append_control_branch(code, LateBne, finish, {at, zero});
+    code.push_back(control_word(address_adjustment(), {sp}, {sp}, control_immediate(-4096)));
+    code.push_back(control_word(LateSw, {}, {zero, sp}, FrameAddressOperand{sp, 0}));
+    append_control_branch(code, LateB, loop);
+    code.push_back(control_word(LateLabel, {}, {}, BlockOperand{{finish}}));
+    code.push_back(control_word(LateMove, {sp}, {t0}));
+    code.push_back(control_word(LateSw, {}, {zero, sp}, FrameAddressOperand{sp, 0}));
+    code.push_back(control_word(LateLabel, {}, {}, BlockOperand{{done}}));
+}
+
+void FunctionPlanner::append_control_branch(std::vector<machine::Instruction>& code,
+                                  Opcode opcode, unsigned label,
+                                  std::vector<machine::Register> inputs) {
+    auto branch = control_word(opcode, {}, std::move(inputs), machine::BlockOperand{{label}});
+    branch.delay_slot = std::make_shared<const machine::Instruction>(control_word(Opcode::LateNop));
+    code.push_back(std::move(branch));
+}
+
+void FunctionPlanner::append_stack_immediate(std::vector<machine::Instruction>& code,
+                                   machine::Register dst, std::uint64_t value) {
+    auto& word = code.emplace_back();
+    word.opcode = Opcode::StackImmediate;
+    word.defs = {dst};
+    word.operands.emplace_back(machine::ImmediateOperand{value, 0, dst.mode});
+}
+
+void FunctionPlanner::append_stack_copy(std::vector<machine::Instruction>& code,
+                              machine::Register to, machine::Register from) {
+    machine::Instruction copy;
+    copy.kind = machine::InstructionKind::Copy;
+    copy.defs = {to};
+    copy.uses = {from};
+    code.push_back(std::move(copy));
+}
+
+std::vector<machine::Instruction> FunctionPlanner::select_dynamic_stack(
+    const machine::Function& function, const machine::Instruction& value) {
+    using namespace machine;
+    using enum Opcode;
+    std::vector<machine::Instruction> code;
+    const auto sp = control_register("sp");
+    const auto at = control_register("at");
+    const auto zero = control_register("zero");
+    const auto t0 = control_register("t0");
+    const auto t1 = control_register("t1");
+    const auto t2 = control_register("t2");
+    if (value.opcode == StackSave) {
+        append_stack_copy(code, value.defs.front(), sp);
+        return code;
+    }
+    append_stack_copy(code, t0, value.uses.front());
+    if (value.opcode == StackRestore) {
+        code.push_back(control_word(LateMove, {sp}, {t0}));
+        return code;
+    }
+
+    const auto& element = std::get<ImmediateOperand>(value.operands[value.operands.size() - 2]);
+    const auto& requested = std::get<ImmediateOperand>(value.operands.back());
+    const auto alignment = std::max<std::uint64_t>(requested.value, function.frame.stack_alignment);
+    constexpr unsigned invalid = 0, done = 1, probe = 2;
+    const auto normalize = [&](Register reg, unsigned bits, bool sign) {
+        auto input = reg;
+        input.mode = {static_cast<std::uint16_t>(bits)};
+        code.push_back(control_word(sign ? Sext : Zext, {reg}, {input}));
+    };
+    normalize(t0, value.uses.front().mode.bits, element.is_signed);
+    append_control_branch(code, LateBeq, invalid, {t0, zero});
+    if (element.is_signed) append_control_branch(code, LateBltz, invalid, {t0});
+    normalize(t0, hir_.address_bits, false);
+    append_stack_immediate(code, t1, element.value);
+    if (release6(subtarget_)) {
+        code.push_back(control_word(wide_addresses_ ? LateDmuhu : LateMuhu, {t2}, {t0, t1}));
+        append_control_branch(code, LateBne, invalid, {t2, zero});
+        code.push_back(control_word(wide_addresses_ ? LateDmulu : LateMulu, {t1}, {t0, t1}));
+    } else {
+        const auto hi = Register::physical_register({hi_storage.value}, sp.mode);
+        const auto lo = Register::physical_register({lo_storage.value}, sp.mode);
+        code.push_back(control_word(wide_addresses_ ? LateDmultu : LateMultu, {hi, lo}, {t0, t1}));
+        code.push_back(control_word(LateMfhi, {t1}, {hi}));
+        append_control_branch(code, LateBne, invalid, {t1, zero});
+        code.push_back(control_word(LateMflo, {t1}, {lo}));
+    }
+    normalize(t1, hir_.address_bits, false);
+    code.push_back(control_word(LateMove, {t2}, {sp}));
+    normalize(t2, hir_.address_bits, false);
+    code.push_back(control_word(LateSltu, {at}, {t2, t1}));
+    append_control_branch(code, LateBne, invalid, {at, zero});
+    code.push_back(control_word(wide_addresses_ ? LateDsubu : LateSubu, {t0}, {sp, t1}));
+    append_stack_immediate(code, t1, -alignment);
+    code.push_back(control_word(LateAnd, {t0}, {t0, t1}));
+    select_stack_probe(code, probe);
+    append_stack_copy(code, value.defs.front(), sp);
+    append_control_branch(code, LateB, done);
+    code.push_back(control_word(LateLabel, {}, {}, BlockOperand{{invalid}}));
+    code.push_back(control_word(LateBreak));
+    code.push_back(control_word(LateLabel, {}, {}, BlockOperand{{done}}));
+    return code;
+}
+
+void FunctionPlanner::select_dynamic_frames(machine::Function& function) {
+    using namespace machine;
+    const auto sp = control_register("sp");
+    const auto t0 = control_register("t0");
+    const auto t1 = control_register("t1");
+    const auto* mark = named_slot(function, "$dynamic.call.sp");
+    for (auto& block : function.blocks) {
+        for (auto& word : block.instructions) {
+            std::vector<machine::Instruction> code;
+            switch (decode_opcode(word.opcode)) {
+            case Opcode::StackSave:
+            case Opcode::StackAllocate:
+            case Opcode::StackRestore:
+                code = select_dynamic_stack(function, word);
+                break;
+            case Opcode::OutgoingFrame:
+            case Opcode::CloseOutgoingFrame: {
+                if (!mark || !mark->frame_offset) {
+                    diagnostics_.error(word.location, "missing MIPS dynamic call stack home");
+                    continue;
+                }
+                auto address = function.frame.program->addresses->local;
+                address.offset += *mark->frame_offset;
+                if (word.opcode == Opcode::CloseOutgoingFrame) {
+                    code.push_back(control_word(wide_addresses_ ? Opcode::LateLd : Opcode::LateLw,
+                                                {sp}, {address.base}, address));
+                    break;
+                }
+                const auto size = std::get<ImmediateOperand>(word.operands[0]).value;
+                const auto alignment = std::get<ImmediateOperand>(word.operands[1]).value;
+                if (size > 32760 || alignment > 32768) {
+                    diagnostics_.error(word.location, "MIPS dynamic outgoing call frame is too large");
+                    continue;
+                }
+                code.push_back(control_word(wide_addresses_ ? Opcode::LateSd : Opcode::LateSw,
+                                            {}, {sp, address.base}, address));
+                code.push_back(control_word(address_adjustment(), {t0}, {sp},
+                                            control_immediate(-static_cast<std::int64_t>(size))));
+                append_stack_immediate(code, t1, -alignment);
+                code.push_back(control_word(Opcode::LateAnd, {t0}, {t0, t1}));
+                select_stack_probe(code, 0);
+                break;
+            }
+            default: continue;
+            }
+            word.local_program = std::make_shared<const std::vector<machine::Instruction>>(std::move(code));
+        }
+    }
+}
+
+bool FunctionPlanner::frame_motion_barrier(const machine::Function& function) const {
+    return std::ranges::any_of(function.blocks, [&](const auto& block) {
+        return std::ranges::any_of(block.instructions, [&](const auto& value) {
+            if (decode_opcode(value.opcode) != Opcode::Machine) return false;
+            const auto& form = machine_form(value);
+            const auto physical = [](std::string_view name) {
+                return physical_register_id(name).has_value();
+            };
+            return !form.hazard_uses.empty() || !form.hazard_writes.empty() ||
+                std::ranges::any_of(form.implicit_reads, physical) ||
+                std::ranges::any_of(form.implicit_writes, physical);
+        });
+    });
+}
+
+bool FunctionPlanner::independent_of_ra_reload(
+    const machine::Function& function,
+    const machine::Instruction& value) const {
+    if (value.frame_effect) {
+        const auto& effect = *value.frame_effect;
+        return effect.operation == machine::FrameOperation::Restore &&
+            effect.base.id == 29 &&
+            std::none_of(effect.transfers.begin(), effect.transfers.end(),
+                         [](const auto& transfer) {
+                             return transfer.reg.id == 29 || transfer.reg.id == 31;
+                         });
+    }
+    if (value.patch ||
+        (value.has_side_effects && !slot_store(function, value)) ||
+        (!single_delay_slot_instruction(function, value) &&
+         !slot_store(function, value) &&
+         !(value.may_load && load_latency(subtarget_, value) != 0 &&
+           value.defs.size() == 1 &&
+           (assigned_gpr(function, value.defs.front()) ||
+            assigned_fpr(function, value.defs.front()))))) {
+        return false;
+    }
+    const auto touches_ra = [&](machine::Register reg) {
+        const auto assigned = assigned_gpr(function, reg);
+        return assigned && *assigned == "ra";
+    };
+    const auto changes_frame = [&](machine::Register reg) {
+        const auto assigned = assigned_gpr(function, reg);
+        return assigned && (*assigned == "ra" || *assigned == "sp");
+    };
+    return std::none_of(value.uses.begin(), value.uses.end(), touches_ra) &&
+        std::none_of(value.defs.begin(), value.defs.end(), changes_frame) &&
+        std::none_of(value.clobbers.begin(), value.clobbers.end(), changes_frame);
+}
+
+} // namespace cross::mips::detail

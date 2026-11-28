@@ -1,0 +1,314 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include "target/mips/function_plan.hpp"
+
+#include "middle/shrink_wrap.hpp"
+#include "target/mips/relaxation.hpp"
+
+namespace cross::mips::detail {
+
+FunctionPlanner::FunctionPlanner(const mir::ManagedModule& managed,
+                const hir::Module& hir_module,
+                const Subtarget& subtarget,
+                const CompilerOptions& options,
+                Diagnostics& diagnostics,
+                FunctionPlan& plan,
+                native::DebugInfo* debug)
+    : managed_(managed), hir_(hir_module), subtarget_(subtarget), options_(options),
+      diagnostics_(diagnostics), plan_(plan), format_(subtarget.object_format()),
+      debug_(debug && debug->active() ? debug : nullptr),
+      debug_frames_(debug_ && debug_->frames()),
+      // Assemblers read the n32/n64 and EABI register names for a 64-bit
+      // address model and for an EABI object tag: $t0-$t3 denote
+      // registers 12-15 and 8-11 are $a4-$a7. Numeric GPR operands read
+      // identically under every naming convention; FPR names are shared.
+      numeric_gprs_(hir_module.address_bits > 32 ||
+                    elf_abi_tag(subtarget.abi_info()) !=
+                        ElfAbiTag::Default),
+      wide_addresses_(hir_module.address_bits > 32),
+      pic_(pic_model(subtarget, options)) {
+    const auto& instructions = subtarget.target().instruction_costs;
+    for (std::size_t index = 0; index < instructions.size(); ++index) {
+        issued_opcodes_.emplace(instructions[index].name, InstructionCostId{static_cast<std::uint16_t>(index)});
+        if (subtarget.lacks_instructions() && !subtarget.has_instruction(
+                InstructionCostId{static_cast<std::uint16_t>(index)})) {
+            unavailable_.insert(instructions[index].name);
+        }
+    }
+}
+
+std::unordered_set<std::uint32_t> FunctionPlanner::probe_branch_bases(const machine::Module& module, const BoundScheduler& scheduler) {
+    std::unordered_set<std::uint32_t> bases;
+    for (const auto& original : module.functions) {
+        if (original.needs_branch_base || !branch_scratch_available(original)) continue;
+        auto function = original;
+        plan_.next_label = 0;
+        bool needs_branch_base = false;
+        plan_function_code(function, scheduler, &needs_branch_base);
+        if (needs_branch_base) bases.insert(function.source.value);
+        plan_.directives.str({});
+    }
+    return bases;
+}
+
+mir::ManagedAssembly FunctionPlanner::run(machine::Module& module, const BoundScheduler& scheduler) {
+    mir::ManagedAssembly result;
+    if (format_ != ObjectFormat::Elf && !module.functions.empty()) {
+        diagnostics_.error(
+            module.functions.front().location,
+            "native MIPS assembly currently requires an ELF target");
+        return result;
+    }
+    // EF_MIPS_NAN2008 tells linkers and loaders the NaN encoding, also of
+    // an object without functions.
+    if (subtarget_.has_feature(Feature::Nan2008)) result.header = ".nan 2008\n";
+    // SVR4 abicalls code: EF_MIPS_PIC and EF_MIPS_CPIC, as GNU as and
+    // LLVM MC set them for both directives.
+    if (pic_ != PicModel::None) result.header += ".abicalls\n.option pic2\n";
+    if (elf_abi_tag(subtarget_.abi_info()) == ElfAbiTag::Eabi32) {
+        // GNU MIPS linkers use this conventional empty marker in addition
+        // to EF_MIPS_ABI_EABI32.
+        result.header += ".section .mdebug.eabi32\n.previous\n"
+                         ".section .gcc_compiled_long32\n.previous\n";
+    }
+    for (auto& function : module.functions) {
+        plan_.next_label = 0;
+        const auto& entity = hir_.function(function.source);
+        plan_.shared_literals = entity.section || !own_section(entity)
+            ? &unit_literals_[entity.unit_index] : nullptr;
+        plan_.stack_usage = {};
+        if (!plan_function_code(function, scheduler)) continue;
+        std::ostringstream out;
+        print_function_code(out, std::move(plan_.directives).str(), plan_.hazards.code(), numeric_gprs_);
+        plan_.directives.str({});
+        emit_literal_pools(function, out);
+        emit_jump_tables(function, out);
+        result.functions.push_back({function.source, std::move(out).str(), plan_.stack_usage});
+    }
+    return result;
+}
+
+// The assembler temporary is outside allocation. A source or ABI can
+// still bind it explicitly, and a naked function has no GOT frame.
+bool FunctionPlanner::branch_scratch_available(const machine::Function& function) const {
+    const auto& entity = hir_.function(function.source);
+    const auto& abi = *abi_model(function.abi);
+    const auto at = [](const auto& name) { return name && gpr_id(*name) == machine::PhysicalRegisterId{1}; };
+    if (entity.naked || register_reserved(subtarget_.target(), options_, abi, "at") ||
+        abi_carries_register(subtarget_.target(), abi, "at") || at(entity.result_location) ||
+        std::ranges::any_of(entity.parameters, [&](const auto& p) { return at(p.physical_location); }))
+        return false;
+    const auto* body = managed_.find(function.source);
+    return !body || std::ranges::none_of(body->slots, [&](const auto& slot) { return at(slot.physical_location); });
+}
+
+bool FunctionPlanner::prepare_function(machine::Function& function) {
+    const auto& entity = hir_.function(function.source);
+    plan_.frame_active = true;
+    plan_.emitting_cold = false;
+    plan_.dynamic_stack = has_dynamic_stack(function);
+    plan_.active_signature = classify_entity(entity, function.location, {}, true);
+    if (!plan_.active_signature) return false;
+    plan_.anchor = {};
+    plan_.pinned_frame = pinned_frame(function);
+    plan_.emitted_instructions = 0;
+    index_layout(function);
+    index_spill_homes(function);
+    plan_.hazard_forms.clear();
+    plan_.opaque_forms = false;
+    for (const auto& block : function.blocks) {
+        for (const auto& instruction : block.instructions) {
+            if (decode_opcode(instruction.opcode) != Opcode::Machine) continue;
+            const auto& form = machine_form(instruction);
+            if (!form.hazard_uses.empty() || !form.hazard_writes.empty()) {
+                plan_.hazard_forms.push_back(&form);
+            }
+            // General or floating registers that a form reads or writes
+            // without operands.
+            for (const auto* names : {&form.implicit_reads, &form.implicit_writes}) {
+                plan_.opaque_forms = plan_.opaque_forms ||
+                    std::any_of(names->begin(), names->end(),
+                                [](std::string_view name) {
+                                    return physical_register_id(name).has_value();
+                                });
+            }
+        }
+    }
+    plan_.issued_function = &function;
+    plan_.hazards.begin(plan_.hazard_forms);
+    plan_.naked_writable.reset();
+    if (entity.naked) {
+        // No frame: every value must already live in a register.
+        if (!check_naked_storage(function)) return false;
+        plan_.frame_size = 0;
+        plan_.realignment = 0;
+        plan_.saves_fp = false;
+        plan_.saves_ra = false;
+        plan_.naked_writable = naked_registers(function);
+    } else if (function.frame.program) {
+        const auto& frame = *function.frame.program;
+        plan_.frame_size = frame.stack_size;
+        plan_.realignment = frame.body_alignment > frame.entry_alignment ? frame.body_alignment : 0;
+        if (plan_.realignment && function.frame.cfa_anchor_register)
+            plan_.anchor = gpr_name(*function.frame.cfa_anchor_register);
+    } else {
+        return false;
+    }
+    analyze_gp(function);
+    if (pic_ != PicModel::None) {
+        if (layout_uses_register(plan_.active_signature->layout, "t9")) {
+            diagnostics_.error(function.location,
+                               "the function takes a value in $t9, which -mabicalls "
+                               "callers set to its address");
+            return false;
+        }
+        if (entity.naked && plan_.gp_setup) {
+            diagnostics_.error(function.location,
+                               "a naked function cannot reach symbols through the GOT "
+                               "under -mabicalls");
+            return false;
+        }
+        if (plan_.gp_after_prologue && !wide_addresses_) {
+            diagnostics_.error(function.location,
+                               "the ABI preserves $gp, which -mabicalls code with 32-bit "
+                               "addresses sets up at entry");
+            return false;
+        }
+    }
+    plan_.framed = machine::framed_blocks(function);
+    plan_.component_entry_saves.assign(function.blocks.size(), {});
+    if (!function.frame.components.empty()) {
+        std::vector<machine::FrameEffect> saves(function.frame.components.size());
+        for (const auto& block : function.blocks) {
+            for (const auto& instruction : block.instructions) {
+                if (!instruction.frame_effect ||
+                    instruction.frame_effect->operation != machine::FrameOperation::Save) {
+                    continue;
+                }
+                for (std::size_t index = 0; index < saves.size(); ++index) {
+                    if (instruction.frame_effect->transfers.front().reg ==
+                        function.frame.components[index].saved) {
+                        saves[index] = *instruction.frame_effect;
+                    }
+                }
+            }
+        }
+        const auto states = machine::component_entry_states(function);
+        for (std::size_t block = 0; block < states.size() && block < function.blocks.size();
+             ++block) {
+            for (const auto index : states[block]) {
+                plan_.component_entry_saves[block].push_back(saves[index]);
+            }
+        }
+    }
+    plan_.stack_usage = {plan_.frame_size, has_dynamic_stack(function)};
+    plan_.function_location = function.location;
+    plan_.frame_pointer_active = function.frame.has_frame_pointer;
+    plan_.local_frame_base = "sp";
+    if (function.frame.program) {
+        const auto& addresses = *function.frame.program->addresses;
+        plan_.local_frame_base = gpr_name({addresses.local.base.id});
+    }
+    return true;
+}
+
+bool FunctionPlanner::may_end_short_loop(const machine::Function& function) const {
+    if (!subtarget_.has_feature(Feature::FixR5900)) return false;
+    std::unordered_map<std::uint32_t, std::size_t> position;
+    for (const auto block : function.layout) {
+        position.emplace(block.value, position.size());
+    }
+    return std::ranges::any_of(
+        function.blocks, [&](const machine::Block& block) {
+            if (block.instructions.empty() ||
+                block.instructions.back().kind !=
+                    machine::InstructionKind::ConditionalBranch) {
+                return false;
+            }
+            const auto at = position.find(block.id.value);
+            return at != position.end() &&
+                   std::ranges::any_of(
+                       block.successors, [&](machine::BlockId successor) {
+                           const auto target = position.find(successor.value);
+                           return target != position.end() &&
+                                  target->second <= at->second;
+                       });
+        });
+}
+
+bool FunctionPlanner::lower_function_plan(machine::Function& function, const BoundScheduler& scheduler,
+                                          bool measure, bool* needs_branch_base) {
+    plan_.data.clear();
+    if (!prepare_function(function)) return false;
+    auto layout = plan_function(function);
+    if (options_.schedule_insns2 && options_.register_allocation &&
+        options_.optimize_for == OptimizationGoal::Speed &&
+        !subtarget_.has_feature(Feature::FixR5900)) {
+        schedule_bound_transfers(function, layout, scheduler);
+    }
+    plan_.next_label = layout.resume_labels;
+    select_transfer_templates(function, layout);
+    select_local_labels(function, layout);
+    select_data_words(function, layout);
+    build_issued_stream(function, layout);
+    plan_.hazards.pad_edges();
+    if (needs_branch_base) {
+        if (!branch_overflows(plan_.hazards.code(), plan_.entry_alignment).empty())
+            *needs_branch_base = true;
+    } else {
+        relax_function_branches(function);
+    }
+    if (!measure && !needs_branch_base) {
+        const auto error = plan_.hazards.verify([](const IssuedInstruction& word) {
+            if (word.padding != HazardGap::None)
+                return (word.nop() || word.opcode == InstructionCostId{Instruction::Ehb}) && word.operands.empty();
+            return word.form && word.form->mnemonic == word.mnemonic && issued_fields_match(word, *word.form);
+        });
+        if (!error.empty()) diagnostics_.error(function.location, "invalid MIPS issued stream: " + error);
+        print_final_layout(function, layout);
+    }
+    // Keep the donor stream available to the next short-loop plan.
+    if (measure) {
+        for (const auto& binding : layout.bindings) {
+            function.blocks[binding.block.value].instructions[binding.index].delay_slot.reset();
+        }
+    }
+    return true;
+}
+
+bool FunctionPlanner::plan_function_code(machine::Function& function, const BoundScheduler& scheduler,
+                                         bool* needs_branch_base) {
+    plan_.unfilled_slots.clear();
+    if (may_end_short_loop(function)) {
+        const auto cells = plan_.emitted_patch_cells;
+        auto* const debug = std::exchange(debug_, nullptr);
+        const auto errors = diagnostics_.errors();
+        for (;;) {
+            const bool lowered = lower_function_plan(function, scheduler, true, needs_branch_base);
+            plan_.directives.str({});
+            plan_.next_label = 0;
+            plan_.stack_usage = {};
+            plan_.emitted_patch_cells = cells;
+            if (!lowered || diagnostics_.errors() != errors) break;
+
+            const auto loops = filled_short_loops(plan_.hazards.code());
+            const auto before = plan_.unfilled_slots.size();
+            plan_.unfilled_slots.insert(loops.begin(), loops.end());
+            if (plan_.unfilled_slots.size() == before) break;
+        }
+        debug_ = debug;
+        if (diagnostics_.errors() != errors) return false;
+    }
+    if (!lower_function_plan(function, scheduler, false, needs_branch_base)) return false;
+    if (subtarget_.has_feature(Feature::FixR5900) &&
+        !filled_short_loops(plan_.hazards.code()).empty()) {
+        diagnostics_.error(function.location,
+                           "internal error: -mfix-r5900 left an "
+                           "instruction in the delay slot of a "
+                           "branch that ends a short loop");
+    }
+    return true;
+}
+
+} // namespace cross::mips::detail

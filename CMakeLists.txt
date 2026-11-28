@@ -276,10 +276,18 @@ add_library(cross_native_backend
     src/target/aarch64/relaxation.cpp
     src/target/aarch64/selection.cpp
     src/target/backend.cpp
+    src/target/mips/assembly_printer.cpp
     src/target/mips/backend.cpp
+    src/target/mips/block_layout.cpp
+    src/target/mips/delay_slots.cpp
+    src/target/mips/frame_selection.cpp
+    src/target/mips/function_plan.cpp
+    src/target/mips/issued_stream.cpp
     src/target/mips/machine_description.cpp
     src/target/mips/native_backend.cpp
     src/target/mips/relaxation.cpp
+    src/target/mips/transfer_selection.cpp
+    src/target/mips/word_selection.cpp
     src/target/x86_64/backend.cpp
     src/target/x86_64/dynamic_abi_plan.cpp
     src/target/x86_64/machine_description.cpp

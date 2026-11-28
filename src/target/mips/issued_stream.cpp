@@ -1,0 +1,1783 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include "target/mips/function_plan.hpp"
+
+#include "backend/native/function_code.hpp"
+#include "target/mips/relaxation.hpp"
+
+#include <charconv>
+#include <cassert>
+
+namespace cross::mips::detail {
+
+static AssemblySymbolVisibility assembly_visibility(
+    hir::SymbolVisibility visibility) {
+    switch (visibility) {
+    case hir::SymbolVisibility::Default:
+        return AssemblySymbolVisibility::Default;
+    case hir::SymbolVisibility::Hidden:
+        return AssemblySymbolVisibility::Hidden;
+    case hir::SymbolVisibility::Protected:
+        return AssemblySymbolVisibility::Protected;
+    case hir::SymbolVisibility::Internal:
+        return AssemblySymbolVisibility::Internal;
+    }
+    return AssemblySymbolVisibility::Default;
+}
+
+const FloatLiteral& FunctionPlanner::float_literal(
+    const machine::Function& function,
+    const machine::ImmediateOperand& immediate) {
+    const auto matches = [&](const FloatLiteral& candidate) {
+        return candidate.bits == immediate.value &&
+               candidate.width == immediate.mode.bits;
+    };
+    const auto found = std::ranges::find_if(plan_.float_literals, matches);
+    if (found != plan_.float_literals.end()) return *found;
+    if (plan_.shared_literals) {
+        const auto shared =
+            std::ranges::find_if(plan_.shared_literals->floats, matches);
+        if (shared != plan_.shared_literals->floats.end()) return *shared;
+    }
+    const auto index = plan_.float_literals.size();
+    plan_.float_literals.push_back(
+        {immediate.value, immediate.mode.bits,
+         label_prefix(function) + ".float." + std::to_string(index)});
+    return plan_.float_literals.back();
+}
+
+const IntegerLiteral& FunctionPlanner::integer_literal(
+    const machine::Function& function,
+    const machine::ImmediateOperand& immediate) {
+    const auto matches = [&](const IntegerLiteral& candidate) {
+        return candidate.bits == immediate.value;
+    };
+    const auto found = std::ranges::find_if(plan_.integer_literals, matches);
+    if (found != plan_.integer_literals.end()) return *found;
+    if (plan_.shared_literals) {
+        const auto shared =
+            std::ranges::find_if(plan_.shared_literals->integers, matches);
+        if (shared != plan_.shared_literals->integers.end()) return *shared;
+    }
+    const auto index = plan_.integer_literals.size();
+    plan_.integer_literals.push_back(
+        {immediate.value,
+         label_prefix(function) + ".integer." + std::to_string(index)});
+    return plan_.integer_literals.back();
+}
+
+// Save the instruction's position among directives and source rows.
+void FunctionPlanner::append_word(IssuedInstruction word) {
+    word.block = {plan_.emitting_block};
+    for (auto& record : plan_.hazards.append(std::move(word))) {
+        if (debug_) debug_->row(plan_.directives, plan_.pending_location, plan_.pending_site);
+        std::get<IssuedInstruction>(record).directive_offset = plan_.directives.tellp();
+    }
+}
+
+bool FunctionPlanner::writes_hilo(std::string_view opcode) const {
+    // MUL leaves HI and LO unpredictable; Release 6 has neither.
+    if (release6(subtarget_)) return false;
+    return opcode == "mul" || opcode == "mult" || opcode == "multu" ||
+           opcode == "dmult" || opcode == "dmultu" ||
+           opcode == "div" || opcode == "divu" ||
+           opcode == "ddiv" || opcode == "ddivu" ||
+           opcode == "mthi" || opcode == "mtlo";
+}
+
+bool FunctionPlanner::memory_load(std::string_view opcode) {
+    return opcode == "lb" || opcode == "lbu" || opcode == "lh" ||
+           opcode == "lhu" || opcode == "lw" || opcode == "lwu" ||
+           opcode == "ld" || opcode == "lwc1" || opcode == "ldc1" ||
+           opcode == "ll" || opcode == "lld";
+}
+
+std::optional<std::string> FunctionPlanner::register_operand(
+    std::string_view operands, std::size_t wanted) {
+    std::size_t current = 0;
+    for (std::size_t offset = 0; offset < operands.size(); ++offset) {
+        if (operands[offset] != '$') continue;
+        const auto begin = offset + 1;
+        auto end = begin;
+        while (end < operands.size()) {
+            const auto ch = static_cast<unsigned char>(operands[end]);
+            if (!std::isalnum(ch) && ch != '_') break;
+            ++end;
+        }
+        if (current++ == wanted) {
+            return std::string(operands.substr(begin, end - begin));
+        }
+        offset = end == 0 ? end : end - 1;
+    }
+    return std::nullopt;
+}
+
+const InstructionEntry& FunctionPlanner::machine_form(
+    const machine::Instruction& instruction) const {
+    return subtarget_.target().instructions.at(
+        std::get<machine::ImmediateOperand>(instruction.operands.front())
+            .value);
+}
+
+// The ISA level of a function's `.set` directive: the CPU's, except
+// that MIPS II code with odd single-precision registers, which MIPS II
+// lacks, leaves the ISA to the assembler's CPU.
+std::string_view FunctionPlanner::set_level() const {
+    static constexpr std::array<std::pair<Feature, std::string_view>, 11> levels{{
+        {Feature::Mips64r6, "mips64r6"}, {Feature::Mips32r6, "mips32r6"},
+        {Feature::Mips64r2, "mips64r2"}, {Feature::Mips64, "mips64"},
+        {Feature::Mips5, "mips5"},       {Feature::Mips4, "mips4"},
+        {Feature::Mips3, "mips3"},       {Feature::Mips32r2, "mips32r2"},
+        {Feature::Mips32, "mips32"},     {Feature::Mips2, "mips2"},
+        {Feature::Mips1, "mips1"}}};
+    for (const auto& [feature, name] : levels) {
+        if (!subtarget_.has_feature(feature)) continue;
+        if (feature == Feature::Mips2 && odd_single_fprs(subtarget_)) return {};
+        return name;
+    }
+    return "mips1";
+}
+
+// Whether ISA level `level` has `feature` through its prerequisites.
+bool FunctionPlanner::level_gives(std::string_view level, std::string_view feature) const {
+    if (level == feature) return true;
+    for (const auto& item : subtarget_.target().subtargets->features) {
+        if (item.name != level) continue;
+        return std::any_of(item.prerequisites.begin(), item.prerequisites.end(),
+                           [&](std::string_view next) {
+                               return level_gives(next, feature);
+                           });
+    }
+    return false;
+}
+
+// Whether the function's ISA level lacks `entry`, which the CPU then
+// has through an extension such as Allegrex's: the form is a word, as
+// an assembler of that level needs.
+bool FunctionPlanner::extension_entry(const ModelInstruction& entry) const {
+    auto level = set_level();
+    if (level.empty()) level = "mips2";
+    return !entry.features.empty() &&
+        std::none_of(entry.features.begin(), entry.features.end(),
+                     [&](const std::string& feature) {
+                         return level_gives(level, feature);
+                     });
+}
+
+void FunctionPlanner::emit_machine_form(const machine::Function& function,
+                       const machine::Instruction& value) {
+    const auto& form = machine_form(value);
+    const auto& entry = registry_entry(subtarget_.target(), form);
+    std::vector<std::string> texts;
+    std::vector<std::uint64_t> immediates(form.operands.size());
+    std::vector<std::int64_t> numbers, bases;
+    std::optional<std::string_view> output;
+    std::size_t next = 1;
+    for (const auto& field : form.operands) {
+        const auto& operand = value.operands.at(next++);
+        std::int64_t number = 0, base = 0;
+        if (const auto* r = std::get_if<machine::RegisterOperand>(&operand)) {
+            const auto id = r->value.kind == machine::RegisterKind::Physical
+                ? machine::PhysicalRegisterId{r->value.id} : *machine::storage_register(function, r->value.id);
+            const bool floating = field.register_class == "floating";
+            const auto name = floating ? fpr_name(id) : gpr_name(id);
+            number = floating ? id.value - fpr_physical_base : id.value;
+            if (field.allow_memory) {
+                base = number;
+                number = static_cast<std::int64_t>(std::get<machine::ImmediateOperand>(value.operands.at(next++)).value);
+                texts.push_back(memory(number, name));
+            } else {
+                texts.push_back(reg_name(name));
+                if (field.role != InstructionOperandRole::Input) output = name;
+                if (field.role == InstructionOperandRole::InOut) ++next;
+            }
+        } else {
+            const auto& imm = std::get<machine::ImmediateOperand>(operand);
+            const unsigned shift = imm.mode.bits && imm.mode.bits < 64 ? 64 - imm.mode.bits : 0;
+            number = imm.is_signed ? static_cast<std::int64_t>(imm.value << shift) >> shift :
+                                     static_cast<std::int64_t>(imm.value);
+            immediates[texts.size()] = static_cast<std::uint64_t>(number);
+            const auto text = imm.is_signed ? std::to_string(number) : std::to_string(imm.value);
+            texts.push_back(field.assembly_register_number ? "$" + text : text);
+        }
+        numbers.push_back(number);
+        bases.push_back(base);
+    }
+    std::string operands;
+    const auto literals = [&](std::size_t position) {
+        for (const auto& literal : form.assembly_literals) {
+            if (literal.position != position) continue;
+            if (!operands.empty()) operands += ',';
+            operands += literal.text;
+        }
+    };
+    for (std::size_t index = 0; index < texts.size(); ++index) {
+        literals(index);
+        if (!operands.empty()) operands += ',';
+        operands += texts[index];
+    }
+    literals(texts.size());
+    // A naked function writes only its contract's registers.
+    if (plan_.naked_writable) {
+        std::vector<std::string> written;
+        if (output) written.emplace_back(*output);
+        for (const auto name : form.implicit_writes) {
+            if (find_register(subtarget_.target(), name)) written.emplace_back(name);
+        }
+        audit_naked_registers(written, form.assembly_mnemonic, operands);
+    }
+    std::optional<std::uint32_t> word;
+    if (extension_entry(entry)) {
+        // The entry's operands in order: literals, the form's operands,
+        // and the defaults of those it leaves out.
+        std::vector<std::int64_t> values(entry.operands.size());
+        std::vector<std::int64_t> entry_bases(entry.operands.size());
+        std::size_t position = 0;
+        for (std::size_t slot = 0; slot < entry.operands.size(); ++slot) {
+            const auto& operand = entry.operands[slot];
+            if (operand.name.empty()) {
+                values[slot] = static_cast<std::int64_t>(std::get<machine::ImmediateOperand>(value.operands.at(next++)).value);
+            } else if (position < numbers.size()) {
+                values[slot] = numbers[position];
+                entry_bases[slot] = bases[position];
+                ++position;
+            } else if (operand.default_operand) {
+                values[slot] = values[std::get<machine::ImmediateOperand>(value.operands.at(next++)).value];
+            } else {
+                values[slot] = static_cast<std::int64_t>(std::get<machine::ImmediateOperand>(value.operands.at(next++)).value);
+            }
+        }
+        word = encode_entry(entry, values, entry_bases);
+    }
+    // HI and LO hold a built-in's value only until compiled code, a
+    // call, or the end of the block.
+    const auto names = [](const std::vector<std::string_view>& resources,
+                          std::string_view name) {
+        return std::find(resources.begin(), resources.end(), name) !=
+               resources.end();
+    };
+    for (const auto [index, name] :
+         {std::pair<std::size_t, std::string_view>{0, "hi"}, {1, "lo"}}) {
+        if (names(form.implicit_reads, name) &&
+            plan_.hilo_state[index] == HiloState::Changed) {
+            diagnostics_.error(
+                value.location,
+                "target instruction '" + std::string(form.name) +
+                    "' reads '" + std::string(name) +
+                    "', which a multiplication, division, call, or "
+                    "branch of the function may change after the "
+                    "built-in that writes it");
+        }
+    }
+    instruction(value, form.assembly_mnemonic, operands, false, word, &form, immediates);
+    for (const auto [index, name] :
+         {std::pair<std::size_t, std::string_view>{0, "hi"}, {1, "lo"}}) {
+        if (names(form.implicit_writes, name)) {
+            plan_.hilo_state[index] = HiloState::Kept;
+        }
+    }
+    // A load without load interlocks: the next instruction must not read
+    // the register (memory_load's instructions follow this already).
+    if (output && !subtarget_.has_feature(Feature::LoadInterlocks) &&
+        !memory_load(form.assembly_mnemonic) &&
+        std::find(entry.hazards.begin(), entry.hazards.end(), "load") !=
+            entry.hazards.end()) {
+        mark_delayed_result(*output);
+    }
+}
+
+// A naked function has no frame: every value it computes must be in a
+// register, and no instruction may address a stack slot.
+bool FunctionPlanner::check_naked_storage(const machine::Function& function) {
+    bool valid = true;
+    for (const auto& block : function.blocks) {
+        for (const auto& instruction : block.instructions) {
+            // Object lifetimes emit nothing.
+            if (decode_opcode(instruction.opcode) ==
+                    Opcode::LifetimeStart ||
+                decode_opcode(instruction.opcode) ==
+                    Opcode::LifetimeEnd) {
+                continue;
+            }
+            const bool slot = std::any_of(
+                instruction.operands.begin(), instruction.operands.end(),
+                [](const machine::Operand& operand) {
+                    return std::holds_alternative<
+                        machine::StackSlotOperand>(operand);
+                });
+            // HI/LO dependency tokens are not storage.
+            const auto unassigned = [&](const machine::Register& value) {
+                return value.kind == machine::RegisterKind::Virtual &&
+                       (value.id >=
+                            function.virtual_register_assignments.size() ||
+                        !function.virtual_register_assignments[value.id]) &&
+                       !(value.mode == machine::i1 &&
+                         function.virtual_register_classes[value.id] ==
+                             machine::VirtualRegisterClass::Memory);
+            };
+            if (slot ||
+                std::any_of(instruction.defs.begin(),
+                            instruction.defs.end(), unassigned) ||
+                std::any_of(instruction.uses.begin(),
+                            instruction.uses.end(), unassigned)) {
+                // The first value is enough to locate the shortage.
+                diagnostics_.error(
+                    instruction.location,
+                    slot ? "a naked function cannot use stack storage"
+                         : "a naked function value needs a register; "
+                           "declare more registers in its clobber "
+                           "contract");
+                return false;
+            }
+        }
+    }
+    return valid;
+}
+
+// Registers a naked function may write: its declared clobbers, its
+// interface, and its hard-bound objects.
+std::unordered_set<std::string> FunctionPlanner::naked_registers(
+    const machine::Function& function) const {
+    const auto& entity = hir_.function(function.source);
+    std::unordered_set<std::string> result{"zero"};
+    for (const auto& name : entity.clobbers) result.insert(name);
+    if (entity.result_location) result.insert(*entity.result_location);
+    for (const auto& parameter : entity.parameters) {
+        if (parameter.physical_location) {
+            result.insert(*parameter.physical_location);
+        }
+    }
+    // Selected instructions also name the physical temporaries used by
+    // their expansion. Only source bindings grant permission to write.
+    const auto body = std::ranges::find(managed_.functions, function.source,
+                                        &mir::ManagedFunction::source);
+    if (body != managed_.functions.end()) {
+        for (const auto& slot : body->slots) {
+            if (slot.physical_location) result.insert(*slot.physical_location);
+        }
+    }
+    return result;
+}
+
+// Registers an emitted instruction writes implicitly or through its
+// first operand. Explicit coprocessor writes belong to the program.
+std::vector<std::string> FunctionPlanner::written_registers(
+    std::string_view opcode, std::string_view operands) const {
+    if (opcode == "jal" || opcode == "bal" || opcode == "bgezal" ||
+        opcode == "bltzal") {
+        return {"ra"};
+    }
+    if (writes_hilo(opcode)) return {"hi", "lo"};
+    if (opcode.starts_with("c.")) return {"fcsr"};
+    if (hazard_store(opcode) || control_transfer(opcode) ||
+        opcode == "nop" || opcode == "ehb" || opcode == "sync" ||
+        opcode == "cache" || opcode == "break" ||
+        opcode == "syscall" || opcode.starts_with("tlb") ||
+        opcode == "mtc0" || opcode == "dmtc0" || opcode == "ctc1") {
+        return {};
+    }
+    const auto destination = register_operand(
+        operands, opcode == "mtc1" || opcode == "dmtc1" ? 1 : 0);
+    if (!destination) return {};
+    return {*destination};
+}
+
+void FunctionPlanner::audit_naked_write(std::string_view opcode,
+                       std::string_view operands) {
+    if (!plan_.naked_writable) return;
+    audit_naked_registers(written_registers(opcode, operands), opcode,
+                          operands);
+}
+
+void FunctionPlanner::audit_naked_registers(const std::vector<std::string>& written,
+                           std::string_view opcode,
+                           std::string_view operands) {
+    for (const auto& name : written) {
+        if (plan_.naked_writable->contains(name)) continue;
+        diagnostics_.error(
+            plan_.function_location,
+            "naked function writes '$" + name + "' in '" +
+                std::string(opcode) + ' ' + std::string(operands) +
+                "', outside its clobber contract");
+        plan_.naked_writable->insert(name);
+    }
+}
+
+// Hazard event classes of an emitted mnemonic.
+bool FunctionPlanner::hazard_load(std::string_view opcode) {
+    return memory_load(opcode) || opcode == "lwl" || opcode == "lwr" ||
+           opcode == "ldl" || opcode == "ldr";
+}
+
+bool FunctionPlanner::hazard_store(std::string_view opcode) {
+    return opcode == "sb" || opcode == "sh" || opcode == "sw" ||
+           opcode == "sd" || opcode == "swc1" || opcode == "sdc1" ||
+           opcode == "sc" || opcode == "scd" || opcode == "swl" ||
+           opcode == "swr" || opcode == "sdl" || opcode == "sdr";
+}
+
+bool FunctionPlanner::in_hazard_event(std::string_view opcode, HazardEvent event) {
+    switch (event) {
+    case HazardEvent::Instruction: return true;
+    case HazardEvent::Load: return hazard_load(opcode);
+    case HazardEvent::Store: return hazard_store(opcode);
+    case HazardEvent::Cache: return opcode == "cache";
+    case HazardEvent::Coprocessor:
+        return opcode.find('.') != std::string_view::npos ||
+               opcode.ends_with("c0") || opcode.ends_with("c1") ||
+               opcode.starts_with("bc1") || opcode.starts_with("tlb") ||
+               opcode == "eret" || opcode == "cache";
+    }
+    return false;
+}
+
+bool FunctionPlanner::control_transfer(std::string_view opcode) {
+    return (opcode.starts_with('b') && opcode != "break") ||
+           opcode.starts_with('j') || opcode == "eret";
+}
+
+// Defines a label that code may reach other than from the instruction
+// before it.
+void FunctionPlanner::code_label(std::string_view name, bool external_entry) {
+    plan_.hazards.place_label(std::string(name), external_entry, plan_.directives.tellp());
+}
+
+bool FunctionPlanner::issued_field_boundaries(IssuedInstruction& word) {
+    if (word.operands.empty()) return true;
+    bool quoted = false, escaped = false;
+    unsigned parentheses = 0;
+    std::size_t begin = 0;
+    for (std::size_t i = 0; i < word.operands.size(); ++i) {
+        const char c = word.operands[i];
+        if (escaped) { escaped = false; continue; }
+        if (quoted && c == '\\') escaped = true;
+        else if (c == '"') quoted = !quoted;
+        else if (!quoted) {
+            if (c == '(') ++parentheses;
+            if (c == ')') {
+                if (!parentheses) return false;
+                --parentheses;
+            }
+            if (c == ',' && !parentheses) {
+                if (i == begin) return false;
+                word.field_ends.push_back(i);
+                begin = i + 1;
+            }
+        }
+    }
+    if (quoted || parentheses || begin == word.operands.size()) return false;
+    word.field_ends.push_back(word.operands.size());
+    return true;
+}
+
+bool FunctionPlanner::issued_fields_match(const IssuedInstruction& word, const ModelInstruction& form) {
+    if (word.field_ends.size() > form.operands.size()) return false;
+    for (std::size_t i = 0; i < word.field_ends.size(); ++i) {
+        const auto text = word.field(i);
+        const auto& field = form.operands[i];
+        if (text.empty()) return false;
+        if (field.type.kind == OperandKind::Register && text.front() != '$') return false;
+        if (field.type.kind == OperandKind::Memory &&
+            (!text.ends_with(')') || text.rfind("($") == text.npos)) return false;
+    }
+    return std::ranges::all_of(std::span(form.operands).subspan(word.field_ends.size()),
+        [](const auto& field) { return field.default_operand || field.default_value; });
+}
+
+void FunctionPlanner::resolve_form_accesses(WordEffects& effects, const InstructionEntry& form,
+                                  std::span<const std::uint64_t> immediates) {
+    const auto immediate = [&](unsigned index) {
+        return index < immediates.size() ? immediates[index] : 0;
+    };
+    const auto collect = [&](const HazardFact& fact, bool writes) {
+        if (fact.when_operand &&
+            std::ranges::find(fact.when_values, immediate(*fact.when_operand)) ==
+                fact.when_values.end()) return;
+        auto name = std::string(fact.resource);
+        if (fact.operand) name += '.' + std::to_string(immediate(*fact.operand));
+        effects.resources.push_back({std::move(name), fact.stage, writes});
+    };
+    for (const auto& fact : form.hazard_uses) collect(fact, false);
+    for (const auto& fact : form.hazard_writes) collect(fact, true);
+}
+
+void FunctionPlanner::mark_delayed_result(std::string_view name) {
+    plan_.hazards.finish_delayed_result(physical_register_id(name));
+}
+
+WordEffects FunctionPlanner::word_effects(const machine::Instruction& selected, std::string_view opcode,
+                         bool defer_load_delay) const {
+    WordEffects effects;
+    for (const auto event : {HazardEvent::Instruction, HazardEvent::Load,
+                             HazardEvent::Store, HazardEvent::Cache,
+                             HazardEvent::Coprocessor}) {
+        effects.events.set(static_cast<unsigned>(event), in_hazard_event(opcode, event));
+    }
+    const auto collect = [&](const auto& regs, auto& units) {
+        for (auto reg : regs)
+            allocated_register_units(subtarget_, *plan_.issued_function, reg, true, [&](unsigned unit) {
+                if (unit < units.size()) units.set(unit);
+            });
+    };
+    collect(selected.uses, effects.reads);
+    collect(selected.defs, effects.writes);
+    collect(selected.clobbers, effects.writes);
+    // An ordering effect (e.g. CACHE) is wider than the class of
+    // instructions that writes a pipeline resource on an actual store.
+    effects.may_load = selected.may_load || effects.in(HazardEvent::Load);
+    effects.may_store = selected.may_store || effects.in(HazardEvent::Store);
+    const bool loads = !subtarget_.has_feature(Feature::LoadInterlocks);
+    const bool transfers = !subtarget_.has_feature(Feature::FpuTransferInterlocks);
+    if (loads || transfers) {
+        const bool from_fpu = transfers &&
+            (opcode == "mfc1" || opcode == "dmfc1" || opcode == "cfc1");
+        const bool to_fpu = transfers && (opcode == "mtc1" || opcode == "dmtc1");
+        effects.transfer_delay = from_fpu || to_fpu || opcode == "mfc0" || opcode == "dmfc0";
+        const bool load = loads && ((!defer_load_delay && memory_load(opcode)) ||
+                                   opcode == "mfc0" || opcode == "dmfc0");
+        if ((load || from_fpu || to_fpu) && !selected.defs.empty()) {
+            if (const auto id = storage_id(*plan_.issued_function, selected.defs.front()); id && *id < 64)
+                effects.delayed_result = machine::PhysicalRegisterId{*id};
+        }
+    }
+    effects.writes_fcsr = transfers && opcode == "ctc1";
+    if (!subtarget_.has_feature(Feature::FpuCompareInterlocks)) {
+        effects.reads_fcc = opcode.starts_with("bc1") || opcode == "cfc1" ||
+            opcode.starts_with("movt") || opcode.starts_with("movf");
+        effects.writes_fcc = opcode.starts_with("c.");
+    }
+    if (!subtarget_.has_feature(Feature::HiloInterlocks)) {
+        effects.reads_hilo = opcode == "mfhi" || opcode == "mflo";
+        effects.writes_hilo = writes_hilo(opcode);
+    }
+    effects.fp_multiply = subtarget_.has_feature(Feature::Fix4300) &&
+        (opcode == "mul.s" || opcode == "mul.d" || opcode == "mul.ps");
+    return effects;
+}
+
+IssuedInstruction FunctionPlanner::issued_word(std::string_view opcode, std::string_view operands) {
+    IssuedInstruction word;
+    const auto identity = issued_opcodes_.find(opcode);
+    if (identity == issued_opcodes_.end()) {
+        diagnostics_.error(plan_.function_location, "unregistered issued MIPS opcode '" + std::string(opcode) + "'");
+        return word;
+    }
+    word.opcode = identity->second;
+    word.mnemonic = identity->first;
+    word.operands = operands;
+    const auto& table = *model_registry().instruction_table(subtarget_.target().architecture);
+    if (issued_field_boundaries(word)) {
+        if (const auto forms = table.forms.find(opcode); forms != table.forms.end()) {
+            for (auto i : forms->second) {
+                if (issued_fields_match(word, table.entries[i])) {
+                    word.form = &table.entries[i];
+                    break;
+                }
+            }
+        }
+    }
+    if (!word.form) {
+        diagnostics_.error(plan_.function_location, "invalid issued operands for '" + std::string(opcode) +
+                           " " + word.operands + "'");
+    } else {
+        word.flow = word_flow(*word.form);
+        if (!word.field_ends.empty() && word.form->operands[word.field_ends.size() - 1].type.kind == OperandKind::Label)
+            word.targets.emplace_back(word.field(word.field_ends.size() - 1));
+    }
+    return word;
+}
+
+void FunctionPlanner::instruction(const machine::Instruction& selected, std::string_view opcode,
+                 std::string_view operands,
+                 bool defer_load_delay,
+                 std::optional<std::uint32_t> encoding,
+                 const InstructionEntry* form,
+                 std::span<const std::uint64_t> immediates) {
+    if (unavailable_.contains(opcode)) diagnose_unavailable(opcode);
+
+    auto word = issued_word(opcode, operands);
+    if (word.mnemonic.empty()) return;
+    word.encoding = encoding;
+    word.effects = word_effects(selected, opcode, defer_load_delay);
+    if (form) {
+        resolve_form_accesses(word.effects, *form, immediates);
+        const auto implicit = [](const auto& resources, auto& units) {
+            for (auto name : resources) {
+                if (name == "hi") units.set(hi_storage.value);
+                else if (name == "lo") units.set(lo_storage.value);
+                else if (const auto id = physical_register_id(name)) units.set(id->value);
+            }
+        };
+        implicit(form->implicit_reads, word.effects.reads);
+        implicit(form->implicit_writes, word.effects.writes);
+    } else {
+        audit_naked_write(opcode, operands);
+        if (writes_hilo(opcode) || word.flow == WordFlow::Call)
+            plan_.hilo_state.fill(HiloState::Changed);
+    }
+    if (opcode == "li" && word.form) {
+        const auto text = word.field(word.field_ends.size() - 1);
+        std::int64_t value{};
+        std::from_chars(text.data(), text.data() + text.size(), value);
+        word.width = word_instructions(static_cast<std::uint32_t>(value));
+    }
+    ++plan_.emitted_instructions;
+    append_word(std::move(word));
+}
+
+// An instruction without an alternative that the -march CPU lacks.
+void FunctionPlanner::diagnose_unavailable(std::string_view opcode) {
+    if (!reported_unavailable_.insert(std::string(opcode)).second) return;
+    diagnostics_.error(plan_.function_location,
+                       "function needs instruction '" +
+                           std::string(opcode) + "', which CPU '" +
+                           std::string(subtarget_.cpu()) +
+                           "' does not have");
+}
+
+bool FunctionPlanner::selects_rotate() const {
+    return subtarget_.has_feature(Feature::Rotate) &&
+           subtarget_.has_instruction(Instruction::Rotrv);
+}
+
+bool FunctionPlanner::selects_branch_likely() const {
+    using I = Instruction;
+    if (!subtarget_.has_feature(Feature::BranchLikely)) return false;
+    for (const auto likely : {I::Beql, I::Bnel, I::Beqzl, I::Bnezl,
+                              I::Bltzl, I::Bgezl, I::Blezl, I::Bgtzl,
+                              I::Bc1tl, I::Bc1fl}) {
+        if (!subtarget_.has_instruction(likely)) return false;
+    }
+    return true;
+}
+
+std::string FunctionPlanner::reg_name(std::string_view name) {
+    return "$" + std::string(name);
+}
+
+std::string FunctionPlanner::memory(std::int64_t offset,
+                          std::string_view base) {
+    return std::to_string(offset) + "(" + reg_name(base) + ")";
+}
+
+void FunctionPlanner::emit_gp_frame_entry(const machine::Function& function) {
+    for (const auto& word : function.frame.program->after_prologue)
+        emit_control_word(word, control_mnemonic(decode_opcode(word.opcode)));
+}
+
+std::optional<std::string_view> FunctionPlanner::assigned_fpr(
+    const machine::Function& function,
+    machine::Register value) const {
+    if (value.kind == machine::RegisterKind::Physical && value.id >= fpr_physical_base &&
+        value.id < fcc0.value) return fpr_name({value.id});
+    if (value.kind != machine::RegisterKind::Virtual ||
+        value.id >= function.virtual_register_assignments.size() ||
+        !function.virtual_register_assignments[value.id]) {
+        return std::nullopt;
+    }
+    const auto name = fpr_name(
+        *function.virtual_register_assignments[value.id]);
+    return name.empty() ? std::nullopt
+                        : std::optional<std::string_view>{name};
+}
+
+std::string_view FunctionPlanner::gpr_operand(const machine::Function& function, machine::Register reg) const {
+    if (const auto name = assigned_gpr(function, reg)) return *name;
+    diagnostics_.error(function.location, "MIPS instruction requires an allocated GPR");
+    return "zero";
+}
+
+// Frame programs are described in DWARF register numbers, which are the
+// physical register numbers.
+native::FrameCfi FunctionPlanner::frame_cfi() {
+    return {29, 0, [](machine::Register reg) { return reg.id; },
+            [](unsigned reg) { return std::to_string(reg); }};
+}
+
+void FunctionPlanner::emit_frame_unwind(const machine::Instruction& word) {
+    if (!plan_.cfi) return;
+    for (const auto& record : word.frame_unwind) {
+        frame_cfi().emit(plan_.directives, record);
+        frame_cfi().apply(plan_.cfi_state, record);
+    }
+}
+
+std::string FunctionPlanner::control_operands(const machine::Instruction& word) {
+    std::string operands;
+    for (const auto& operand : word.operands) {
+        if (!operands.empty()) operands += ',';
+        if (const auto* reg = std::get_if<machine::RegisterOperand>(&operand)) {
+            const auto id = machine::PhysicalRegisterId{reg->value.id};
+            operands += reg_name(id.value < fpr_physical_base ? gpr_name(id) : fpr_name(id));
+        } else if (const auto* imm = std::get_if<machine::ImmediateOperand>(&operand)) {
+            operands += std::to_string(static_cast<std::int64_t>(imm->value));
+        } else if (const auto* address = std::get_if<machine::FrameAddressOperand>(&operand)) {
+            operands += memory(address->offset, gpr_name({address->base.id}));
+        } else if (const auto* symbol = std::get_if<machine::SymbolOperand>(&operand)) {
+            using enum MipsRelocation;
+            const auto name = symbol_expression(*symbol);
+            switch (static_cast<MipsRelocation>(symbol->relocation.value)) {
+            case GpRelNegHi: operands += "%hi(%neg(%gp_rel(" + name + ")))"; break;
+            case GpRelNegLo: operands += "%lo(%neg(%gp_rel(" + name + ")))"; break;
+            case Jump26: case Unspecified: operands += name; break;
+            default:
+                operands += "%" + std::string(mips_relocation_name(symbol->relocation)) +
+                            "(" + name + ")";
+                break;
+            }
+            if (word.may_load) {
+                operands += "(" + reg_name(gpr_name({word.uses.back().id})) + ")";
+                plan_.gp_used = true;
+            }
+        }
+    }
+    return operands;
+}
+
+void FunctionPlanner::emit_control_word(const machine::Instruction& word, std::string_view mnemonic) {
+    const auto operands = control_operands(word);
+    const bool absolute = word.opcode == Opcode::LateJalPic0 || word.opcode == Opcode::LateJPic0;
+    if (absolute) plan_.directives << ".option pic0\n";
+    instruction(word, mnemonic, operands);
+    if (absolute) plan_.directives << ".option pic2\n";
+    emit_frame_unwind(word);
+}
+
+// Prints a frame-program instruction and, unless it fills the delay slot
+// of a transfer that leaves the function, the call-frame state after it.
+void FunctionPlanner::emit_frame_instruction(const machine::Function& function, const machine::Instruction& value,
+                            bool describe) {
+    if (!issue_data_words(function, value)) {
+        diagnostics_.error(value.location, "MIPS frame operation lacks selected words");
+        return;
+    }
+    if (plan_.cfi && describe) {
+        if (plan_.pinned_frame) emit_frame_unwind(value);
+        else frame_cfi().transition(plan_.directives, plan_.cfi_state,
+                                    frame_cfi().after(plan_.cfi_state, *value.frame_effect));
+    }
+}
+
+void FunctionPlanner::emit_frame_entry(const machine::Function& function, const machine::Block& block) {
+    const auto first = std::find_if_not(block.instructions.begin(),
+                                        block.instructions.end(), phi_instruction);
+    for (auto item = first;
+         item != block.instructions.end() && is_frame_entry(*item); ++item) {
+        emit_frame_instruction(function, *item);
+    }
+}
+
+// Whether two registers share storage; FR=0 FPR pairs count as one.
+bool FunctionPlanner::same_storage(std::uint32_t left, std::uint32_t right) const {
+    if (left >= fpr_physical_base && right >= fpr_physical_base &&
+        !subtarget_.has_feature(Feature::Fp64)) {
+        return (left - fpr_physical_base) / 2 == (right - fpr_physical_base) / 2;
+    }
+    return left == right;
+}
+
+// A frame-program function describes each block with the entry state
+// or, once its prologue has run, the body state.
+void FunctionPlanner::cfi_enter_block(const machine::Function& function, machine::BlockId id) {
+    if (!plan_.cfi || !function.frame.program) return;
+    // Entry setup and the ordinary entry block share a CFA state.
+    if (!function.frame.prologue_block && id == function.entry) return;
+    if (!plan_.framed[id.value] || function.frame.prologue_block == id) {
+        frame_cfi().transition(plan_.directives, plan_.cfi_state, frame_cfi().entry());
+        return;
+    }
+    // The body's state with the separately wrapped registers saved on
+    // the way here.
+    auto state = plan_.cfi_body;
+    if (id.value < plan_.component_entry_saves.size()) {
+        for (const auto& save : plan_.component_entry_saves[id.value]) {
+            state = frame_cfi().after(state, save);
+        }
+    }
+    frame_cfi().transition(plan_.directives, plan_.cfi_state, state);
+}
+
+std::string_view FunctionPlanner::control_mnemonic(Opcode opcode) {
+    switch (opcode) {
+#define CONTROL(name, spelling, mnemonic) case Opcode::name: return mnemonic;
+#include "target/mips/control_opcodes.def"
+#undef CONTROL
+    default: return {};
+    }
+}
+
+// BC1T or BC1F on the condition of floating_compare: BC1NEZ or BC1EQZ
+// on release6_condition_fpr on Release 6, which has no branch-likely
+// forms.
+void FunctionPlanner::floating_branch(const machine::Instruction& word, bool on_condition, std::string_view target,
+                     bool likely, std::string_view condition) {
+    if (!release6(subtarget_)) {
+        instruction(word, std::string(on_condition ? "bc1t" : "bc1f") + (likely ? "l" : ""),
+                    target);
+        return;
+    }
+    instruction(word, on_condition ? "bc1nez" : "bc1eqz",
+                reg_name(condition.empty() ? release6_condition_fpr(subtarget_) : condition) + "," +
+                    std::string(target));
+}
+
+// The branch forms are already bundled in the block's transfer plan.
+void FunctionPlanner::condition_value(const machine::Function& function, const ConditionMaterialization& plan) {
+    if (plan.before) issue_target(function, *plan.before);
+    const auto& target = std::get<machine::SymbolOperand>(plan.branch->operands.front());
+    floating_branch(*plan.branch, plan.branch->opcode == Opcode::BranchFloatTrue, target.name, plan.likely);
+    issue_target(function, *plan.branch->delay_slot);
+    if (plan.after) issue_target(function, *plan.after);
+    emit_local_word(function, plan.label);
+}
+
+// A planned delay-slot instruction: one move or one target operation,
+// with its own source position.
+void FunctionPlanner::emit_delay_slot(const machine::Function& function,
+                     const machine::Instruction& value,
+                     const machine::Instruction* call) {
+    // A debugger looks up the caller at the return PC minus one,
+    // inside the delay slot. Attribute that address to the call site.
+    const auto& origin = call ? *call : value;
+    const auto location = std::exchange(plan_.pending_location, origin.location);
+    const auto site = std::exchange(plan_.pending_site, origin.inline_site);
+    if (value.kind == machine::InstructionKind::Copy) {
+        emit_copy(function, value);
+    } else {
+        issue_target(function, value);
+    }
+    plan_.pending_location = location;
+    plan_.pending_site = site;
+}
+
+void FunctionPlanner::emit_successor_delay_instruction(
+    const machine::Function& function, const machine::Instruction& value) {
+    issue_target(function, value);
+    // The target retains its transfer and the padding after its resume
+    // label. The textual fallthrough of an unconditional or annulled
+    // edge does not execute the copied transfer.
+    if (successor_zero_transfer(function, value))
+        plan_.hazards.resume_delayed_result();
+}
+
+void FunctionPlanner::emit_copy(const machine::Function& function, const machine::Instruction& value) {
+    if (!issue_data_words(function, value))
+        diagnostics_.error(value.location, "MIPS copy lacks selected data words");
+}
+
+// -g: where the variables are before each instruction, from the
+// registers allocation assigned and the homes of the values without one.
+void FunctionPlanner::prepare_variable_locations(const machine::Function& function) {
+    plan_.locations.reset();
+    plan_.deferred_locations.clear();
+    if (!debug_ || !debug_->variables() || function.debug_states.empty() ||
+        hir_.function(function.source).naked)
+        return;
+    // Homes are given from the CFA where it is exact, and otherwise from
+    // the frame register, which a shrink-wrapped frame moves.
+    const unsigned base = plan_.frame_pointer_active ? 30 : 29;
+    std::vector<std::optional<native::DebugLocation>> homes(function.virtual_registers.size());
+    std::vector<bool> shared(function.virtual_registers.size());
+    if ((plan_.cfi && !plan_.realignment) || !function.frame.prologue_block) {
+        for (const auto& slot : function.stack_slots) {
+            if (!slot.spill_for || slot.spill_for->value >= homes.size() || slot.elided ||
+                !slot.frame_offset)
+                continue;
+            homes[slot.spill_for->value] = native::DebugLocation{
+                native::DebugLocation::Kind::Memory, base, *slot.frame_offset, false};
+            shared[slot.spill_for->value] = slot.frame_color.has_value();
+        }
+    }
+    // A home register holds its value only while the value lives, and
+    // not while a call that splits the value runs, whose cell holds it
+    // only from the first store: such a value has no location.
+    for (std::uint32_t id = 0; id < homes.size(); ++id) {
+        if (const auto home = machine::home_register(function, id)) {
+            const auto* cell = spill_slot(function, machine::Register::virtual_register(
+                {id}, function.virtual_registers[id]));
+            if (cell && !cell->elided) {
+                homes[id].reset();
+            } else {
+                homes[id] = native::DebugLocation{native::DebugLocation::Kind::Register,
+                                                  home->value, 0, false};
+            }
+            shared[id] = true;
+        }
+    }
+    native::VariableLocations::Target target;
+    target.is_phi = phi_instruction;
+    target.reg = [&function](machine::Register value) -> std::optional<unsigned> {
+        if (value.kind == machine::RegisterKind::Physical) {
+            if (value.id < fpr_physical_base + 32) return value.id;
+            return std::nullopt;
+        }
+        if (value.id < function.virtual_register_assignments.size() &&
+            function.virtual_register_assignments[value.id])
+            return function.virtual_register_assignments[value.id]->value;
+        return std::nullopt;
+    };
+    target.home = [homes = std::move(homes)](machine::Register value)
+        -> std::optional<native::DebugLocation> {
+        if (value.kind != machine::RegisterKind::Virtual || value.id >= homes.size())
+            return std::nullopt;
+        return homes[value.id];
+    };
+    target.shared_home = [shared = std::move(shared)](machine::Register value) {
+        return value.kind == machine::RegisterKind::Virtual && value.id < shared.size() &&
+               shared[value.id];
+    };
+    target.splits = [](const machine::Instruction& call) { return call.live_across_call; };
+    plan_.locations.emplace(function, std::move(target));
+}
+
+native::VariableLocations::State FunctionPlanner::common_locations(
+    const native::VariableLocations::State& left,
+    const native::VariableLocations::State& right) {
+    native::VariableLocations::State result;
+    std::set_intersection(left.begin(), left.end(), right.begin(), right.end(),
+                          std::back_inserter(result),
+                          [](const auto& a, const auto& b) {
+                              return a.first != b.first ? a.first < b.first
+                                   : std::tie(a.second.kind, a.second.reg, a.second.offset,
+                                              a.second.is_signed) <
+                                         std::tie(b.second.kind, b.second.reg, b.second.offset,
+                                                  b.second.is_signed);
+                          });
+    return result;
+}
+
+// The locations before instruction `index` of `block` are `state` as
+// if each deferred instruction had run; until its slot runs it, what it
+// writes is stale, and a variable whose value it leaves in place is
+// still where it was before it.
+void FunctionPlanner::show_locations(const machine::Function& function, native::VariableLocations::State state,
+                    machine::BlockId block, std::size_t index,
+                    std::optional<native::VariableLocations::State> writing) {
+    defer_locations(function, state, block, index);
+    if (writing) defer_locations(function, *writing, block, index);
+    debug_->variable_locations(plan_.directives, state, writing ? &*writing : nullptr);
+}
+
+void FunctionPlanner::defer_locations(const machine::Function& function, native::VariableLocations::State& state,
+                     machine::BlockId block, std::size_t index) {
+    using Kind = native::DebugLocation::Kind;
+    for (const auto& deferred : plan_.deferred_locations) {
+        const auto stale = [&](const native::DebugLocation& location) {
+            return location.kind != Kind::Constant &&
+                   std::find(deferred.written.begin(), deferred.written.end(), location) !=
+                       deferred.written.end();
+        };
+        std::erase_if(state, [&](const auto& entry) { return stale(entry.second); });
+        // What the instructions between the deferred one and this one
+        // write.
+        std::vector<native::DebugLocation> between;
+        const auto collect = [&](machine::BlockId owner, std::size_t first, std::size_t last) {
+            const auto* source = find_block(function, owner);
+            for (auto at = first; source && at < last && at < source->instructions.size(); ++at) {
+                const auto written = plan_.locations->written(source->instructions[at]);
+                between.insert(between.end(), written.begin(), written.end());
+            }
+        };
+        if (deferred.source_block == block.value) {
+            collect(block, deferred.source + 1, index);
+        } else {
+            collect({deferred.source_block}, deferred.source + 1, std::numeric_limits<std::size_t>::max());
+            collect(block, 0, index);
+        }
+        const auto* earlier = plan_.locations->bindings({deferred.source_block}, deferred.source);
+        const auto* now = plan_.locations->bindings(block, index);
+        const auto bound = [](const std::vector<machine::DebugValue>* values, std::uint32_t variable)
+            -> const machine::DebugValue* {
+            if (!values) return nullptr;
+            const auto found = std::find_if(values->begin(), values->end(),
+                [&](const machine::DebugValue& value) { return value.variable == variable; });
+            return found == values->end() ? nullptr : &*found;
+        };
+        for (const auto& entry : plan_.locations->before({deferred.source_block}, deferred.source)) {
+            const auto* was = bound(earlier, entry.first);
+            const auto* is = bound(now, entry.first);
+            if (!was || !is || was->value != is->value || was->constant != is->constant ||
+                stale(entry.second) ||
+                std::find(between.begin(), between.end(), entry.second) != between.end() ||
+                std::any_of(state.begin(), state.end(),
+                            [&](const auto& held) { return held.first == entry.first; }))
+                continue;
+            state.insert(std::lower_bound(state.begin(), state.end(), entry,
+                                          [](const auto& a, const auto& b) { return a.first < b.first; }),
+                         entry);
+        }
+    }
+}
+
+void FunctionPlanner::emit_selected_call(const machine::Function& function, const machine::Instruction& call,
+                        std::span<const machine::Instruction> code) {
+    if (!call.tail_transfer && plan_.locations) {
+        show_locations(function, plan_.locations->during_call({plan_.emitting_block}, plan_.emitting_index),
+                       {plan_.emitting_block}, plan_.emitting_index);
+    }
+    const auto remembered = plan_.cfi_state;
+    bool remembers = false;
+    for (const auto& word : code) {
+        const auto opcode = decode_opcode(word.opcode);
+        const bool transfer = selected_call_transfer(opcode);
+        if (call.tail_transfer && !remembers && (word.frame_effect || transfer)) {
+            if (plan_.cfi) plan_.directives << ".cfi_remember_state\n";
+            if (plan_.locations) debug_->variable_locations(plan_.directives, {});
+            remembers = true;
+        }
+        issue_target(function, word);
+        if (!transfer) continue;
+
+        const auto& slot = *word.delay_slot;
+        if (slot.frame_effect) {
+            emit_frame_instruction(function, slot, false);
+        } else if (word.delay_slot == call.delay_slot) {
+            emit_delay_slot(function, slot, &call);
+        } else {
+            issue_target(function, slot);
+        }
+    }
+    if (remembers && plan_.cfi) {
+        plan_.directives << ".cfi_restore_state\n";
+        plan_.cfi_state = remembered;
+    }
+}
+
+bool FunctionPlanner::emit_phi_edge_copies(
+    const machine::Function& function, const BlockTransfers& layout,
+    machine::BlockId predecessor, machine::BlockId successor, bool emit_transfer) {
+    const auto found = layout.phi_edges.find(edge_key(predecessor, successor));
+    if (found == layout.phi_edges.end()) return false;
+    const auto& program = found->second;
+    if (!program.transfer || !emit_transfer) return false;
+    const auto& transfer = *program.transfer;
+    issue_target(function, transfer);
+    if (program.forwarded) emit_delay_slot(function, *transfer.delay_slot);
+    else issue_target(function, *transfer.delay_slot);
+    return true;
+}
+
+void FunctionPlanner::issue_target(const machine::Function& function,
+                                  const machine::Instruction& value,
+                                  const ConditionMaterialization* materialization) {
+    if (value.frame_effect) {
+        emit_frame_instruction(function, value);
+        return;
+    }
+    const auto control = control_mnemonic(decode_opcode(value.opcode));
+    if (!control.empty()) {
+        emit_control_word(value, control);
+        return;
+    }
+    if (value.defs.size() == 1 && formed_value(function, value.defs.front())) return;
+    const auto opcode = decode_opcode(value.opcode);
+    const auto physical_storage = [&](machine::Register reg) {
+        return reg.kind == machine::RegisterKind::Physical ? machine::PhysicalRegisterId{reg.id}
+                                                           : *machine::storage_register(function, reg.id);
+    };
+    if (opcode >= Opcode::MemoryLb && opcode <= Opcode::MemoryOr) {
+        const auto name = opcode_name(value.opcode).substr(std::string_view("mips.word.").size());
+        const auto gpr = [&](machine::Register r) { return reg_name(gpr_name(physical_storage(r))); };
+        if (opcode == Opcode::MemoryOr) {
+            instruction(value, name, gpr(value.defs.front()) + "," + gpr(value.uses[0]) + "," + gpr(value.uses[1]));
+        } else {
+            const auto imm = static_cast<std::int64_t>(std::get<machine::ImmediateOperand>(value.operands.front()).value);
+            if (opcode == Opcode::MemorySrl) {
+                instruction(value, name, gpr(value.defs.front()) + "," + gpr(value.uses[0]) + "," + std::to_string(imm));
+            } else {
+                const auto data = value.may_load ? value.defs.front() : value.uses[1];
+                instruction(value, name, gpr(data) + "," + memory(imm, gpr_name(physical_storage(value.uses.front()))));
+                if ((opcode == Opcode::MemoryLwr || opcode == Opcode::MemoryLdr) &&
+                    !subtarget_.has_feature(Feature::LoadInterlocks))
+                    mark_delayed_result(gpr_name(physical_storage(data)));
+            }
+        }
+        return;
+    }
+    if (issue_data_words(function, value)) return;
+    if (materialization) {
+        issue_target(function, materialization->compare);
+        condition_value(function, *materialization);
+        return;
+    }
+    if (opcode == Opcode::ImmediateOne) {
+        instruction(value, "li", reg_name(gpr_name({value.defs.front().id})) + ",1");
+        return;
+    }
+    if (opcode == Opcode::Sync) {
+        instruction(value, "sync");
+        return;
+    }
+    if (opcode == Opcode::Ll || opcode == Opcode::Sc) {
+        const auto data = value.defs.front();
+        instruction(value, opcode == Opcode::Ll ? "ll" : "sc",
+                    reg_name(gpr_operand(function, data)) + ",0(" +
+                    reg_name(gpr_operand(function, value.uses.front())) + ")");
+        return;
+    }
+    if (opcode == Opcode::MoveGpr || opcode == Opcode::MovS || opcode == Opcode::MovD) {
+        const auto dst = physical_storage(value.defs.front());
+        const auto src = physical_storage(value.uses.front());
+        const bool integer = opcode == Opcode::MoveGpr;
+        instruction(value, integer ? "move" : opcode == Opcode::MovS ? "mov.s" : "mov.d",
+                    reg_name(integer ? gpr_name(dst) : fpr_name(dst)) + "," +
+                    reg_name(integer ? gpr_name(src) : fpr_name(src)));
+        return;
+    }
+    if (opcode >= Opcode::Lui && opcode <= Opcode::Sltiu) {
+        const auto out = assigned_gpr(function, value.defs.front());
+        auto mnemonic = integer_word_mnemonic(opcode);
+        std::string operands = reg_name(*out);
+        for (const auto use : value.uses) operands += "," + reg_name(*assigned_gpr(function, use));
+        if (!value.operands.empty()) {
+            const auto& imm = std::get<machine::ImmediateOperand>(value.operands.front());
+            operands += "," + std::to_string(static_cast<std::int64_t>(imm.value));
+        }
+        instruction(value, mnemonic, operands);
+        return;
+    }
+    if (opcode == Opcode::UnalignedLoadSigned || opcode == Opcode::UnalignedLoadUnsigned ||
+        opcode == Opcode::UnalignedStore) {
+        diagnostics_.error(value.location, "unaligned MIPS access needs selected memory words");
+        return;
+    }
+    if (opcode == Opcode::Nop) {
+        instruction(value, "nop");
+        return;
+    }
+    if (opcode == Opcode::Phi || opcode == Opcode::LifetimeStart ||
+        opcode == Opcode::LifetimeEnd || opcode == Opcode::IntrinsicNoop) {
+        return;
+    }
+    if (opcode == Opcode::Machine) {
+        emit_machine_form(function, value);
+        return;
+    }
+    if (opcode == Opcode::Parameter || opcode == Opcode::Fparameter) {
+        diagnostics_.error(value.location, "unselected MIPS parameter reached assembly emission");
+        return;
+    }
+
+    if (opcode == Opcode::Invalid) {
+        diagnostics_.error(value.location,
+                           "unsupported operation reached the MIPS assembly emitter");
+        return;
+    }
+    diagnostics_.error(value.location,
+                       "unknown MIPS target opcode in assembly emission");
+}
+
+void FunctionPlanner::emit_condition_transfer(const machine::Function& function,
+    const machine::Instruction& word, const std::string& destination, bool likely) {
+    const auto test = decode_opcode(word.condition_predicate);
+    if (test == Opcode::BranchFloatTrue || test == Opcode::BranchFloatFalse) {
+        floating_branch(word, test == Opcode::BranchFloatTrue, destination, likely,
+                        fpr_name({word.uses.front().id}));
+    } else {
+        auto mnemonic = std::string(opcode_name(word.condition_predicate).substr(5));
+        std::string inputs;
+        for (const auto use : word.uses) inputs += reg_name(gpr_operand(function, use)) + ",";
+        if (likely) mnemonic += 'l';
+        instruction(word, mnemonic, inputs + destination);
+    }
+}
+
+void FunctionPlanner::emit_local_word(const machine::Function& function,
+                                       const machine::Instruction& word) {
+    using enum Opcode;
+    const auto opcode = decode_opcode(word.opcode);
+    if (opcode == LateLabel) {
+        code_label(std::get<machine::SymbolOperand>(word.operands.front()).name);
+        return;
+    }
+    if (opcode == LateAlign) {
+        plan_.hazards.layout_directive({1U << std::get<machine::ImmediateOperand>(word.operands.front()).value});
+        plan_.directives << ".p2align " << std::get<machine::ImmediateOperand>(word.operands.front()).value << '\n';
+        return;
+    }
+    if (opcode >= LateData8 && opcode <= LateData64) {
+        plan_.hazards.layout_directive({1, 1U << (static_cast<unsigned>(opcode) - static_cast<unsigned>(LateData8))});
+        static constexpr std::array<std::string_view, 4> directives{".byte", ".short", ".word", ".dword"};
+        plan_.directives << '\t' << directives[static_cast<unsigned>(opcode) - static_cast<unsigned>(LateData8)]
+                << ' ' << std::get<machine::ImmediateOperand>(word.operands.front()).value << '\n';
+        return;
+    }
+    if (word.kind == machine::InstructionKind::ConditionalBranch) {
+        const auto& target = std::get<machine::SymbolOperand>(word.operands.front());
+        emit_condition_transfer(function, word, target.name, false);
+    } else if (word.kind == machine::InstructionKind::Copy) {
+        emit_copy(function, word);
+    } else {
+        issue_target(function, word);
+    }
+    if (word.delay_slot) issue_target(function, *word.delay_slot);
+}
+
+void FunctionPlanner::emit_edge_jump(
+    const machine::Function& function, const EdgeJump& jump) {
+    issue_target(function, jump.transfer);
+    const auto& slot = *jump.transfer.delay_slot;
+    if (jump.successor_slot) {
+        const auto location = std::exchange(plan_.pending_location, slot.location);
+        const auto site = std::exchange(plan_.pending_site, slot.inline_site);
+        emit_successor_delay_instruction(function, slot);
+        plan_.pending_location = location;
+        plan_.pending_site = site;
+    } else {
+        issue_target(function, slot);
+    }
+}
+
+void FunctionPlanner::emit_terminator(
+    const machine::Function& function,
+    const BlockTransfers& layout,
+    const machine::Instruction& value,
+    machine::BlockId predecessor,
+    ExitSlot slot,
+    std::string_view resume_after_compare) {
+    const auto& planned_block = layout.block(predecessor);
+    const auto* delay = slot.occupant;
+    const auto emit_delay = [&] {
+        if (delay) emit_delay_slot(function, *delay);
+        else instruction({}, "nop");
+    };
+    if (value.kind == machine::InstructionKind::Return) {
+        switch (planned_block.return_route) {
+        case ReturnRoute::InlineFrame:
+            emit_frame_exit(function, *planned_block.epilogue);
+            break;
+        case ReturnRoute::Direct:
+        case ReturnRoute::SharedJump:
+            issue_target(function, *planned_block.exit_word);
+            emit_delay();
+            break;
+        case ReturnRoute::SharedFallthrough:
+            break;
+        }
+        return;
+    }
+    if (value.kind == machine::InstructionKind::Branch) {
+        const auto successor =
+            std::get<machine::BlockOperand>(value.operands.front()).target;
+        if (planned_block.returns_on_edge) {
+            const auto* copy = planned_block.edge_result;
+            if (copy || planned_block.return_edge_copies) {
+                if (delay) emit_delay_slot(function, *delay);
+            }
+            if (copy) {
+                emit_phi_edge_copies(function, layout, predecessor, successor);
+                issue_target(function, *planned_block.exit_word);
+                emit_copy(function, *copy);
+            } else if (planned_block.return_edge_copies) {
+                emit_phi_edge_copies(function, layout, predecessor, successor, true);
+            } else {
+                issue_target(function, *planned_block.exit_word);
+                if (delay) emit_delay_slot(function, *delay);
+                else instruction({}, "nop");
+            }
+            return;
+        }
+        if (emit_phi_edge_copies(function, layout, predecessor, successor, true)) return;
+        if (planned_block.edge_jump) {
+            if (delay) {
+                issue_target(function, planned_block.edge_jump->ordinary);
+                emit_delay_slot(function, *delay);
+            } else {
+                emit_edge_jump(function, *planned_block.edge_jump);
+            }
+        } else if (delay) {
+            emit_delay_slot(function, *delay);
+        }
+        return;
+    }
+    if (value.kind == machine::InstructionKind::ConditionalBranch) {
+        const auto* phi = planned_block.branch_slot == BranchSlot::Phi
+            ? value.delay_slot.get() : (planned_block.inspect_likely_phi || !delay)
+            ? planned_block.phi_slot.get() : nullptr;
+        const auto& selected = phi ? *planned_block.phi_branch : *planned_block.primary;
+        const auto& destination = std::get<machine::SymbolOperand>(selected.word.operands.front()).name;
+        if (!resume_after_compare.empty()) code_label(resume_after_compare);
+        emit_condition_transfer(function, selected.word, destination, selected.likely);
+        if (phi) {
+            emit_delay_slot(function, *phi);
+            return;
+        }
+        if (selected.successor_slot) emit_successor_delay_instruction(function, *value.delay_slot);
+        else emit_delay();
+        if (planned_block.edge_jump) emit_edge_jump(function, *planned_block.edge_jump);
+        else if (selected.after_slot)
+            emit_phi_edge_copies(function, layout, predecessor, *selected.after_slot, true);
+        if (selected.copy_stub) {
+            code_label(destination);
+            emit_phi_edge_copies(function, layout, predecessor, *selected.copy_stub, true);
+        }
+        return;
+    }
+    if (value.kind == machine::InstructionKind::IndirectBranch) {
+        issue_target(function, *planned_block.exit_word);
+        for (const auto& operand : value.operands) {
+            if (const auto* block = std::get_if<machine::BlockOperand>(&operand))
+                plan_.hazards.add_indirect_target(block_label(function, block->target));
+        }
+        emit_delay();
+        return;
+    }
+    if (value.kind == machine::InstructionKind::Trap) {
+        instruction({}, "break", "7");
+        return;
+    }
+    // `unreachable` deliberately emits no hidden trap: reaching it is outside
+    // the source contract, whereas the explicit trap intrinsic uses BREAK.
+}
+
+void FunctionPlanner::emit_frame_exit(const machine::Function& function, const FrameExit& epilogue) {
+    for (const auto& restore : epilogue.restores) emit_frame_instruction(function, restore);
+    issue_target(function, epilogue.transfer);
+    const auto& slot = *epilogue.transfer.delay_slot;
+    if (slot.frame_effect) emit_frame_instruction(function, slot, false);
+    else issue_target(function, slot);
+}
+
+void FunctionPlanner::relax_function_branches(const machine::Function& function) {
+    const auto make = [&](std::string_view op, std::string_view operands) {
+        auto word = issued_word(op, operands);
+        word.effects = word_effects({}, op, false);
+        return word;
+    };
+    const auto jump = [&](const std::string& dest, bool force_indirect) {
+        std::vector<IssuedInstruction> result;
+        machine::SymbolOperand symbol;
+        symbol.name = dest;
+        if (pic_ == PicModel::None && !far_calls() && !force_indirect) {
+            result.push_back(make("j", dest));
+        } else {
+            if (!branch_scratch_available(function)) return result;
+            if (pic_ == PicModel::Pic && !plan_.gp_setup) {
+                diagnostics_.error(function.location, "internal error: MIPS long branch lacks a GOT base");
+                return result;
+            }
+            const auto at = control_register("at");
+            std::vector<machine::Instruction> code;
+            append_jump_address(code, at, symbol, pic_ == PicModel::Pic);
+            code.push_back(control_word(Opcode::LateJr, {}, {at}));
+            for (const auto& selected : code) {
+                const auto mnemonic = control_mnemonic(decode_opcode(selected.opcode));
+                auto word = issued_word(mnemonic, control_operands(selected));
+                word.effects = word_effects(selected, mnemonic, false);
+                result.push_back(std::move(word));
+            }
+            result.back().targets = {dest};
+        }
+        return result;
+    };
+    relax_issued_branches(plan_.hazards, make, jump, [&] { return local_label(function); }, plan_.entry_alignment);
+}
+
+void FunctionPlanner::build_issued_stream(const machine::Function& function,
+                                    const BlockTransfers& layout) {
+    const auto& entity = hir_.function(function.source);
+    if (!safe_assembly_text(function.symbol) ||
+        (entity.section && !safe_assembly_text(*entity.section))) {
+        diagnostics_.error(function.location,
+                           "MIPS symbol or section is not representable by the assembler");
+        return;
+    }
+    const auto symbol = assembly_symbol(function.symbol);
+    const bool patch_function = std::ranges::any_of(
+        function.blocks, [](const machine::Block& block) {
+            return std::ranges::any_of(
+                block.instructions, [](const machine::Instruction& instruction) {
+                    return instruction.patch.has_value();
+                });
+        });
+    const auto split_function = own_section(entity);
+    const auto section = entity.section
+        ? *entity.section
+        : patch_function
+              ? ".text.cross.patch." + function.symbol
+        : split_function
+              ? std::string(
+                    entity.temperature == hir::FunctionTemperature::Hot
+                        ? ".text.hot."
+                        : entity.temperature == hir::FunctionTemperature::Cold
+                              ? ".text.unlikely."
+                              : ".text.") + function.symbol
+              : ".text";
+    std::string section_error;
+    const auto directive = assembly_section_directive(
+        format_, {section, AssemblySectionKind::Code,
+                  entity.section.has_value(),
+                  entity.retain || hir_.retained_code_sections.contains(section),
+                  entity.mergeable ? std::string_view(symbol)
+                                   : std::string_view{}},
+        section_error, options_.group_sections.get());
+    if (!directive) {
+        diagnostics_.error(function.location, section_error);
+        return;
+    }
+    plan_.directives << *directive << '\n';
+    // ISA directives are scoped to the function, so an assembler's own ISA
+    // and floating-point options apply again after it.
+    plan_.directives << ".set push\n.set noreorder\n.set noat\n";
+    if (pic_ == PicModel::None) plan_.directives << ".option pic0\n";
+    if (const auto level = set_level(); !level.empty()) {
+        plan_.directives << ".set " << level << '\n';
+        // `.set mips32r2` also selects 32-bit FPRs, as in GNU as.
+        if (level == "mips32r2" && subtarget_.has_feature(Feature::Fp64)) {
+            plan_.directives << ".set fp=64\n";
+        }
+    }
+    unsigned alignment_power = 2;
+    if (options_.function_alignment != 0) {
+        alignment_power = static_cast<unsigned>(
+            std::countr_zero(options_.function_alignment));
+    } else if (const auto preferred = subtarget_.function_alignment();
+               preferred &&
+               options_.optimize_for != OptimizationGoal::Size &&
+               options_.optimize_for != OptimizationGoal::MinimumSize) {
+        // The -mtune CPU's alignment for speed.
+        alignment_power = std::max(
+            alignment_power,
+            static_cast<unsigned>(std::countr_zero(*preferred)));
+    }
+    alignment_power = std::max(
+        alignment_power,
+        static_cast<unsigned>(std::countr_zero(entity.minimum_alignment)));
+    plan_.entry_alignment = 1U << alignment_power;
+    plan_.directives << ".p2align " << alignment_power << '\n';
+    std::string symbol_error;
+    const auto symbol_directives = assembly_symbol_directives(
+        format_, {symbol, entity.linkage == Linkage::Global, true,
+                  entity.weak, assembly_visibility(entity.visibility),
+                  entity.mergeable},
+        symbol_error);
+    if (!symbol_directives) {
+        diagnostics_.error(function.location, symbol_error);
+        return;
+    }
+    if (!symbol_directives->empty()) {
+        plan_.directives << *symbol_directives << '\n';
+    }
+    const auto frame_directive =
+        "\t.frame\t" +
+        respell_registers(!plan_.anchor.empty() ? reg_name(plan_.anchor)
+                          : function.frame.has_frame_pointer && !plan_.realignment
+                              ? std::string("$fp")
+                              : std::string("$sp"), numeric_gprs_) +
+        ',' + std::to_string(plan_.frame_size) + ',' + respell_registers("$ra", numeric_gprs_) + '\n';
+    plan_.directives << ".type " << symbol << ",@function\n"
+            << ".ent " << symbol << '\n' << symbol << ":\n" << frame_directive;
+    // A naked function has no unwind description.
+    plan_.cfi = (options_.unwind_tables || options_.asynchronous_unwind_tables ||
+            debug_frames_) &&
+           assembly_uses_dwarf_cfi(format_) && !entity.naked;
+    const bool cfi = plan_.cfi;
+    plan_.cfi_state = frame_cfi().entry();
+    plan_.cfi_body = plan_.cfi_state;
+    if (function.frame.program) {
+        for (const auto& word : function.frame.program->prologue) {
+            if (plan_.pinned_frame) {
+                for (const auto& record : word.frame_unwind) frame_cfi().apply(plan_.cfi_body, record);
+            } else {
+                plan_.cfi_body = frame_cfi().after(plan_.cfi_body, *word.frame_effect);
+            }
+        }
+    }
+    if (debug_) debug_->begin_function(function.source);
+    plan_.pending_location = function.location;
+    plan_.pending_site.reset();
+    plan_.epilogue_location = function.location;
+    plan_.epilogue_site.reset();
+    if (cfi) {
+        plan_.directives << ".cfi_startproc\n";
+        if (function.frame.program) {
+            for (const auto& record : function.frame.program->entry_unwind)
+                frame_cfi().emit(plan_.directives, record);
+        }
+    }
+    if (function.frame.program) {
+        for (const auto& word : function.frame.program->before_prologue) issue_target(function, word);
+    }
+    if (function.frame.program && !function.frame.prologue_block) {
+        if (plan_.pinned_frame) {
+            for (const auto& word : function.frame.program->prologue) issue_target(function, word);
+        } else {
+            emit_frame_entry(function, *find_block(function, function.entry));
+        }
+        emit_gp_frame_entry(function);
+    }
+    // Entry homes run before a shrink-wrapped prologue.
+    plan_.frame_active = !function.frame.prologue_block;
+    if (!entity.naked) {
+
+    }
+    if (debug_) debug_->end_prologue();
+    plan_.epilogue_label = label_prefix(function) + ".return";
+    prepare_variable_locations(function);
+
+    // Each part ends with its own copy of the shared epilogue, if its
+    // returns reach one.
+    const auto emit_shared_epilogue = [&] {
+        plan_.frame_active = true;
+        // The epilogue keeps what the return leaves in registers it does
+        // not restore.
+        if (plan_.locations) {
+            debug_->variable_locations(plan_.directives, plan_.locations->at_exit([&](unsigned reg) {
+                return reg != 29 && reg != 30 && reg != 31 &&
+                       std::none_of(function.callee_saved_registers.begin(),
+                                    function.callee_saved_registers.end(),
+                                    [&](machine::PhysicalRegisterId saved) { return saved.value == reg; });
+            }));
+        }
+        const auto& shared_epilogue = layout.shared_epilogues[plan_.emitting_cold];
+        if (!shared_epilogue) return;
+        code_label(plan_.epilogue_label);
+        plan_.pending_location = plan_.epilogue_location;
+        plan_.pending_site = plan_.epilogue_site;
+        if (cfi) frame_cfi().transition(plan_.directives, plan_.cfi_state, plan_.cfi_body);
+        emit_frame_exit(function, *shared_epilogue);
+    };
+    // The cold part (-freorder-blocks-and-partition) is a local function
+    // of its own in .text.unlikely, with its own FDE.
+    const auto cold_symbol = assembly_symbol(function.symbol + ".cold");
+    const auto begin_cold_part = [&] {
+        emit_shared_epilogue();
+        const auto cold_section = assembly_section_directive(
+            format_, {own_section(entity) ? ".text.unlikely." + function.symbol
+                                          : std::string(".text.unlikely"),
+                      AssemblySectionKind::Code, false, false, {}},
+            section_error, options_.group_sections.get());
+        if (!cold_section) {
+            diagnostics_.error(function.location, section_error);
+            return;
+        }
+        if (cfi) plan_.directives << ".cfi_endproc\n";
+        if (debug_) debug_->split_function(plan_.directives, cold_symbol);
+        plan_.directives << ".end " << symbol << "\n.size " << symbol << ",.-" << symbol
+                << '\n' << *cold_section << "\n.p2align 2\n.type " << cold_symbol
+                << ",@function\n.ent " << cold_symbol << '\n' << cold_symbol
+                << ":\n" << frame_directive;
+        if (cfi) {
+            plan_.directives << ".cfi_startproc\n";
+            for (const auto& record : function.frame.program->entry_unwind)
+                frame_cfi().emit(plan_.directives, record);
+            plan_.cfi_state = frame_cfi().entry();
+            if (plan_.pinned_frame) frame_cfi().transition(plan_.directives, plan_.cfi_state, plan_.cfi_body);
+        }
+        plan_.hazards.layout_directive({1, 0, true});
+        plan_.emitting_cold = true;
+        plan_.epilogue_label += ".cold";
+        };
+
+    for (const auto block_id : layout.emitted_blocks) {
+        const auto* found = find_block(function, block_id);
+        if (found->cold && !plan_.emitting_cold) begin_cold_part();
+        plan_.emitting_block = found->id.value;
+        code_label(block_label(function, found->id));
+        // A built-in's HI and LO values do not cross blocks.
+        plan_.hilo_state.fill(found->id == function.entry && found->predecessors.empty()
+                             ? HiloState::Entry
+                             : HiloState::Changed);
+        for (const auto& label : function.labels) {
+            if (label.block == found->id) {
+                const auto& label_entity =
+                    hir_.labels.at(label.label.value);
+                code_label(hir::local_label_symbol(hir_, label_entity), label_entity.is_global);
+                if (!label_entity.is_global) continue;
+                const auto label_symbol =
+                    assembly_symbol(label_entity.link_symbol);
+                plan_.directives << ".globl " << label_symbol << '\n'
+                        << ".type " << label_symbol << ",@function\n"
+                        << label_symbol << ":\n";
+            }
+        }
+        plan_.frame_active = plan_.framed[found->id.value];
+        cfi_enter_block(function, found->id);
+        if (function.frame.prologue_block == found->id) {
+            const auto first = std::find_if_not(found->instructions.begin(),
+                found->instructions.end(), [](const auto& value) {
+                    return is_frame_entry(value) || prologue_save(value);
+                });
+            if (first != found->instructions.end()) {
+                plan_.pending_location = first->location;
+                plan_.pending_site = first->inline_site;
+            }
+            emit_frame_entry(function, *found);
+            emit_gp_frame_entry(function);
+        }
+        const auto& planned = layout.block(block_id);
+        const auto* resume = planned.resume ? &*planned.resume : nullptr;
+        for (std::size_t index = 0;
+             index < found->instructions.size(); ++index) {
+            const auto& value = found->instructions[index];
+            if (is_frame_entry(value) ||
+                in_frame_region(value, machine::FrameRegion::Epilogue)) continue;
+            std::erase_if(plan_.deferred_locations, [&](const DeferredLocations& deferred) {
+                return deferred.block == found->id.value && deferred.consumer < index;
+            });
+            if (const auto moved = planned.moved.find(index); moved != planned.moved.end()) {
+                // Keep a moved operation's variable writes pending until
+                // its planned consumer runs.
+                if (plan_.locations && moved->second) {
+                    const auto& consumer = *moved->second;
+                    plan_.deferred_locations.push_back(
+                        {consumer.block.value, consumer.index,
+                         plan_.locations->written(value), found->id.value, index});
+                }
+                continue;
+            }
+            plan_.pending_location = value.location;
+            plan_.pending_site = value.inline_site;
+            plan_.emitting_index = index;
+            if (plan_.locations) {
+                auto state = plan_.locations->before(found->id, index);
+                auto writing = plan_.locations->writing(found->id, index);
+                // A group of selects is emitted together.
+                if (options_.compare_select_fusion && value.kind == machine::InstructionKind::Target &&
+                    decode_opcode(value.opcode) == Opcode::Select) {
+                    for (auto next = index + 1; next < found->instructions.size() &&
+                         found->instructions[next].kind == machine::InstructionKind::Target &&
+                         decode_opcode(found->instructions[next].opcode) == Opcode::Select;
+                         ++next) {
+                        state = common_locations(state, plan_.locations->before(found->id, next));
+                        writing = common_locations(writing, plan_.locations->writing(found->id, next));
+                    }
+                }
+                show_locations(function, std::move(state), found->id, index, std::move(writing));
+            }
+            if (value.kind == machine::InstructionKind::Return &&
+                !direct_return()) {
+                plan_.epilogue_location = value.location;
+                plan_.epilogue_site = value.inline_site;
+            }
+            if (value.kind == machine::InstructionKind::Target) {
+                // A forwarded edge resumes at another block's label.
+                const bool resumes_here = resume && resume->instruction == index &&
+                    !resume->fused_compare && !resume->forward;
+                if (resumes_here && resume->elide_original) {
+                    code_label(planned.resume_name);
+                    continue;
+                }
+                if (const auto selected = planned.programs.find(index); selected != planned.programs.end()) {
+                    for (const auto& word : selected->second.selected) emit_local_word(function, word);
+                    if (value.opcode != Opcode::Patch) {
+                        index += selected->second.consumed - 1;
+                        continue;
+                    }
+                }
+                const auto condition = planned.conditions.find(index);
+                issue_target(function, value,
+                            condition == planned.conditions.end() ? nullptr : &condition->second);
+                if (resumes_here) {
+                    code_label(planned.resume_name);
+                }
+            } else if (value.kind == machine::InstructionKind::Call) {
+                emit_selected_call(function, value, planned.calls.at(index));
+                if (value.tail_transfer) index = after_call(*found, index);
+            } else if (value.kind == machine::InstructionKind::Copy) {
+                emit_copy(function, value);
+            } else {
+                const auto& transfer = planned.condition_branch ? *planned.condition_branch : value;
+                if (planned.condition_branch) {
+                    for (const auto& prefix : planned.before_exit) {
+                        plan_.pending_location = prefix.location;
+                        plan_.pending_site = prefix.inline_site;
+                        if (prefix.kind == machine::InstructionKind::Copy) {
+                            emit_copy(function, prefix);
+                        } else {
+                            issue_target(function, prefix);
+                        }
+                    }
+                    plan_.pending_location = transfer.location;
+                    plan_.pending_site = transfer.inline_site;
+                }
+                const auto resume_after_compare =
+                    resume && resume->instruction == index && resume->fused_compare
+                        ? planned.resume_name : std::string{};
+                const auto slot = plan_exit_slot(function, planned, transfer);
+                emit_terminator(function, layout, transfer, found->id, slot,
+                                resume_after_compare);
+            }
+        }
+        std::erase_if(plan_.deferred_locations, [&](const DeferredLocations& deferred) {
+            return deferred.block == found->id.value;
+        });
+    }
+
+    emit_shared_epilogue();
+    plan_.locations.reset();
+    plan_.deferred_locations.clear();
+    if (plan_.gp_used && !plan_.gp_setup) {
+        diagnostics_.error(function.location,
+                           "internal error: MIPS function reads $gp it did not set up");
+    }
+    native::finish_function_code(plan_.emitted_instructions != 0, [&](const auto& trap) {
+        emit_terminator(function, layout, trap, function.entry, {});
+    });
+    if (cfi) plan_.directives << ".cfi_endproc\n";
+    if (debug_) {
+        describe_homes(function);
+        plan_.directives << debug_->end_function(function.source, symbol, cfi) << ":\n";
+    }
+    const auto& part = plan_.emitting_cold ? cold_symbol : symbol;
+    plan_.directives << ".end " << part << "\n.size " << part << ",.-"
+            << part << "\n.set reorder\n.set pop\n";
+    plan_.active_signature.reset();
+}
+
+// Reports the frame homes that hold variables in all of the body: the
+// slots of MIR objects and the spill homes of unassigned parameter values.
+// With exact call-frame information they are given from the CFA, so they
+// also hold around a shrink-wrapped frame.
+void FunctionPlanner::describe_homes(const machine::Function& function) {
+    if (!debug_->variables() || hir_.function(function.source).naked) return;
+    const unsigned base = plan_.frame_pointer_active ? 30 : 29;
+    // A realigned $fp has no fixed distance from the CFA.
+    if (plan_.cfi && !plan_.realignment) debug_->frame_base(base, plan_.frame_size);
+    else if (function.frame.prologue_block) return;
+    for (std::uint32_t index = 0; index < function.stack_slots.size(); ++index) {
+        const auto& slot = function.stack_slots[index];
+        if (slot.address_home) {
+            const auto& home = function.stack_slots[slot.address_home->value];
+            if (!home.elided && home.frame_offset)
+                debug_->slot_home(index, slot.name, base, *home.frame_offset, false, true);
+        } else if (slot.kind == machine::StackSlotKind::Local && !slot.elided &&
+                   slot.frame_offset && !slot.frame_color) {
+            // A shared local holds others outside its lifetime.
+            debug_->slot_home(index, slot.name, base, *slot.frame_offset);
+        }
+    }
+    const auto* entry = find_block(function, function.entry);
+    if (!entry) return;
+    for (const auto& instruction : entry->instructions) {
+        // A stack argument captured after a call only occupies its spill
+        // home from that capture on. VariableLocations tracks that range.
+        if (instruction.kind == machine::InstructionKind::Call) break;
+        if (instruction.source_parameter && !instruction.parameter_byte_offset && instruction.may_store &&
+            !instruction.operands.empty()) {
+            if (const auto* cell = std::get_if<machine::StackSlotOperand>(&instruction.operands.front())) {
+                const auto& slot = function.stack_slots[cell->slot.value];
+                if (slot.spill_for && !slot.elided && slot.frame_offset)
+                    debug_->parameter_home(*instruction.source_parameter, base, *slot.frame_offset, instruction.parameter_address);
+            }
+            continue;
+        }
+        if ((!instruction.source_parameter &&
+             (instruction.opcode != Opcode::Parameter && instruction.opcode != Opcode::Fparameter)) ||
+            instruction.parameter_byte_offset || instruction.defs.empty())
+            continue;
+        const auto value = instruction.defs.front();
+        if (value.kind != machine::RegisterKind::Virtual ||
+            (value.id < function.virtual_register_assignments.size() &&
+             function.virtual_register_assignments[value.id]))
+            continue;
+        const auto* home = spill_slot(function, value);
+        if (!home || home->elided || !home->frame_offset) continue;
+        debug_->parameter_home(
+            instruction.source_parameter ? *instruction.source_parameter : std::get<machine::ImmediateOperand>(instruction.operands.front()).value,
+            base, *home->frame_offset, instruction.parameter_address);
+    }
+}
+
+} // namespace cross::mips::detail
