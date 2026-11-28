@@ -171,6 +171,7 @@ private:
     bool check_cross_references();
     bool add_file(std::unique_ptr<InputFile> file);
     void add_symbols(InputFile& file);
+    void resolve_definition(Symbol& target, InputFile& file, const FileSymbol& entry, InputSection* section);
     Symbol& symbol(const std::string& name);
     [[nodiscard]] Symbol* find(const std::string& name) const;
     void reference(Symbol& symbol, bool weak, InputFile* file);

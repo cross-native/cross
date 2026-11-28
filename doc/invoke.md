@@ -817,11 +817,12 @@ that run most.
 **Symbols.** Repeated strong definitions of an absolute symbol are accepted
 when their values agree. A definition in a section discarded by a symbols-only input
 does not cause a multiple-definition error. Other strong definitions must be
-unique. A strong definition
-replaces weak and common ones, a common symbol replaces a weak definition,
-and common symbols of one name merge to the largest size and alignment; they
-are allocated in an input section named `COMMON` (MIPS small commons in
-`.scommon`) of the file that defines them. An undefined weak symbol is zero.
+unique. A strong definition replaces a weak one in either input order,
+including when either or both definitions come from `--just-symbols`.
+A common symbol takes precedence over weak definitions and yields to strong
+ones. Common symbols of one name merge to the largest size and alignment
+and are allocated in an input section named `COMMON` (MIPS small commons
+in `.scommon`) of the file that defines them. An undefined weak symbol is zero.
 Of several COMDAT groups with one signature, the first is linked. An archive
 member is linked when it defines a symbol that a strong reference needs,
 wherever the archive and the reference appear on the command line; the first

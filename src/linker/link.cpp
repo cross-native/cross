@@ -191,6 +191,33 @@ void Link::report_duplicate(const Symbol& existing, const InputFile& file, const
                                where(existing.file, existing.section, existing.value));
 }
 
+void Link::resolve_definition(Symbol& target, InputFile& file, const FileSymbol& entry, InputSection* section) {
+    const bool weak = entry.binding == elf::stb_weak;
+    switch (target.kind) {
+    case Symbol::Kind::Undefined:
+    case Symbol::Kind::Lazy:
+        break;
+    case Symbol::Kind::Common:
+        if (weak) return;
+        break;
+    case Symbol::Kind::Defined:
+        if (weak || target.script) return;
+        if (!target.weak) {
+            report_duplicate(target, file, entry);
+            return;
+        }
+        break;
+    }
+    target.kind = Symbol::Kind::Defined;
+    target.weak = weak;
+    target.imported_section = file.just_symbols && entry.shndx != shn_abs;
+    target.section = section;
+    target.value = entry.value;
+    target.size = entry.size;
+    target.type = entry.type;
+    target.file = &file;
+}
+
 void Link::add_symbols(InputFile& file) {
     for (std::size_t index = 1; index < file.symbols.size(); ++index) {
         auto& entry = file.symbols[index];
@@ -267,33 +294,7 @@ void Link::add_symbols(InputFile& file) {
             }
             continue;
         }
-        const auto take = [&] {
-            target.kind = Symbol::Kind::Defined;
-            target.weak = weak;
-            target.imported_section = false;
-            target.section = section;
-            target.value = entry.value;
-            target.size = entry.size;
-            target.type = entry.type;
-            target.file = &file;
-        };
-        switch (target.kind) {
-        case Symbol::Kind::Undefined:
-        case Symbol::Kind::Lazy:
-            take();
-            break;
-        case Symbol::Kind::Common:
-            if (!weak) take();
-            break;
-        case Symbol::Kind::Defined:
-            if (target.script) break;
-            if (target.weak && !weak) {
-                take();
-            } else if (!target.weak && !weak) {
-                report_duplicate(target, file, entry);
-            }
-            break;
-        }
+        resolve_definition(target, file, entry, section);
     }
 }
 
@@ -360,27 +361,13 @@ bool Link::open_input(const Input& input, std::vector<std::uint8_t> bytes, const
         file->just_symbols = true;
         auto& owner = *file;
         files_.push_back(std::move(file));
-        for (auto& entry : owner.symbols) {
+        for (const auto& entry : owner.symbols) {
             if ((entry.binding != elf::stb_global && entry.binding != elf::stb_weak) ||
                 entry.shndx == 0 || entry.shndx == shn_common || entry.name.empty() ||
                 entry.type == elf::stt_section || entry.type == elf::stt_file) {
                 continue;
             }
-            auto& target = symbol(entry.name);
-            if (target.defined()) {
-                if (!target.weak && !target.script && entry.binding != elf::stb_weak) {
-                    report_duplicate(target, owner, entry);
-                }
-                continue;
-            }
-            target.kind = Symbol::Kind::Defined;
-            target.weak = entry.binding == elf::stb_weak;
-            target.section = nullptr;
-            target.imported_section = entry.shndx != shn_abs;
-            target.value = mask(entry.value);
-            target.size = entry.size;
-            target.type = entry.type;
-            target.file = &owner;
+            resolve_definition(symbol(entry.name), owner, entry, nullptr);
         }
         return true;
     }
