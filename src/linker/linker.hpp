@@ -150,6 +150,7 @@ struct Symbol {
     std::string_view common_section;
     std::uint32_t common_index{};
     bool script{};
+    bool imported_section{}; // Defined in a discarded section of a symbols-only input.
     bool referenced{};
     bool hidden{};
     [[nodiscard]] bool defined() const {

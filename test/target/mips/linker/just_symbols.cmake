@@ -72,3 +72,47 @@ run_failing("region" "${LD}" -T "${sources}/just_symbols.ld" --defsym TEXT_START
             -o "${OUTPUT}/region.elf")
 expect("region error" "${run_stderr}"
        "big-consumer.o:[(][.]text[+]0x0[)]: jump to 'imported' [(]0x80000400[)] leaves the 256 MiB region")
+
+# Both ordinary definitions and imported image symbols can be absolute.
+foreach(value 17 19)
+    file(WRITE "${OUTPUT}/limit-${value}.s" ".globl limit\nlimit = ${value}\n")
+    run_checked("absolute symbol" "${AS}" -target mips-unknown-elf
+                "${OUTPUT}/limit-${value}.s" -o "${OUTPUT}/limit-${value}.o")
+endforeach()
+foreach(linker IN ITEMS "${LD}" "${GNU_LD}")
+    if(NOT linker)
+        continue()
+    endif()
+    foreach(option IN ITEMS "" "-R")
+        run_checked("equal absolute definitions" "${linker}" "${OUTPUT}/big-provider.o"
+                    ${option} "${OUTPUT}/limit-17.o" ${option} "${OUTPUT}/limit-17.o"
+                    -o "${OUTPUT}/equal.elf")
+        symbol_value("${OUTPUT}/equal.elf" limit value)
+        if(NOT value STREQUAL "11")
+            message(FATAL_ERROR "unexpected absolute symbol value ${value}")
+        endif()
+        run_failing("conflicting absolute definitions" "${linker}" "${OUTPUT}/big-provider.o"
+                    ${option} "${OUTPUT}/limit-17.o" ${option} "${OUTPUT}/limit-19.o"
+                    -o "${OUTPUT}/conflict.elf")
+        expect("conflicting definitions" "${run_stderr}" "multiple definition of .limit")
+    endforeach()
+endforeach()
+
+# The middle image contains an absolute copy of the provider's section symbol.
+file(WRITE "${OUTPUT}/leaf.s" ".data\n.long imported\n")
+run_checked("leaf" "${AS}" -target mips-unknown-elf "${OUTPUT}/leaf.s" -o "${OUTPUT}/leaf.o")
+foreach(linker IN ITEMS "${LD}" "${GNU_LD}")
+    if(NOT linker)
+        continue()
+    endif()
+    run_checked("first image" "${linker}" -Ttext=0x10000 "${OUTPUT}/big-provider.o"
+                -o "${OUTPUT}/first.elf")
+    run_checked("middle image" "${linker}" -Ttext=0x20000 "${OUTPUT}/big-consumer.o"
+                -R "${OUTPUT}/first.elf" -o "${OUTPUT}/middle.elf")
+    run_checked("last image" "${linker}" -Ttext=0x30000 "${OUTPUT}/leaf.o"
+                -R "${OUTPUT}/first.elf" -R "${OUTPUT}/middle.elf" -o "${OUTPUT}/last.elf")
+    symbol_value("${OUTPUT}/last.elf" imported value)
+    if(NOT value STREQUAL "10000")
+        message(FATAL_ERROR "last image imported ${value}")
+    endif()
+endforeach()

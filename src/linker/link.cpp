@@ -175,6 +175,10 @@ void Link::fetch_pending() {
 }
 
 void Link::report_duplicate(const Symbol& existing, const InputFile& file, const FileSymbol& symbol) {
+    // A symbols-only input discards the sections behind its section symbols.
+    if (existing.imported_section || (file.just_symbols && symbol.shndx != shn_abs)) return;
+    if (existing.kind == Symbol::Kind::Defined && !existing.section &&
+        symbol.shndx == shn_abs && existing.value == mask(symbol.value)) return;
     const auto where = [](const InputFile* owner, const InputSection* section, std::uint64_t value) {
         if (section) return section->location(value);
         return owner ? owner->name() : std::string("the linker script");
@@ -250,6 +254,7 @@ void Link::add_symbols(InputFile& file) {
             case Symbol::Kind::Defined:
                 if (target.weak && !target.script) {
                     target.kind = Symbol::Kind::Common;
+                    target.imported_section = false;
                     target.section = nullptr;
                     target.size = entry.size;
                     target.common_alignment = alignment;
@@ -265,6 +270,7 @@ void Link::add_symbols(InputFile& file) {
         const auto take = [&] {
             target.kind = Symbol::Kind::Defined;
             target.weak = weak;
+            target.imported_section = false;
             target.section = section;
             target.value = entry.value;
             target.size = entry.size;
@@ -370,6 +376,7 @@ bool Link::open_input(const Input& input, std::vector<std::uint8_t> bytes, const
             target.kind = Symbol::Kind::Defined;
             target.weak = entry.binding == elf::stb_weak;
             target.section = nullptr;
+            target.imported_section = entry.shndx != shn_abs;
             target.value = mask(entry.value);
             target.size = entry.size;
             target.type = entry.type;

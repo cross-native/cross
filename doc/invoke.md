@@ -813,7 +813,10 @@ one:
 it. The order sees code by sections and functions, not the lines within them
 that run most.
 
-**Symbols.** A symbol has at most one strong definition. A strong definition
+**Symbols.** Repeated strong definitions of an absolute symbol are accepted
+when their values agree. A definition in a section discarded by a symbols-only input
+does not cause a multiple-definition error. Other strong definitions must be
+unique. A strong definition
 replaces weak and common ones, a common symbol replaces a weak definition,
 and common symbols of one name merge to the largest size and alignment; they
 are allocated in an input section named `COMMON` (MIPS small commons in
