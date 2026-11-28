@@ -167,7 +167,7 @@ private:
     bool open_input(const Input& input, std::vector<std::uint8_t> bytes, const std::string& path);
     std::optional<std::string> find_library(const std::string& name);
     std::optional<std::string> find_script_input(const script::ScriptInput& input);
-    void require(const std::string& name);
+    void require(const std::string& name, bool forced = false);
     bool check_cross_references();
     bool add_file(std::unique_ptr<InputFile> file);
     void add_symbols(InputFile& file);

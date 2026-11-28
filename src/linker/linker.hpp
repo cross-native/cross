@@ -154,6 +154,7 @@ struct Symbol {
     bool script{};
     bool imported_section{}; // Defined in a discarded section of a symbols-only input.
     bool referenced{};
+    bool forced_undefined{}; // -u or EXTERN
     bool hidden{};
     [[nodiscard]] bool defined() const {
         return kind == Kind::Defined || kind == Kind::Common;

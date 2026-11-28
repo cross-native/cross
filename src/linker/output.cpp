@@ -336,7 +336,7 @@ bool Link::write_executable() {
             for (const auto& entry : symbols_) {
                 // Undefined symbols that an object refers to stay, except
                 // weak ones, which GNU ld drops from executables.
-                if (!entry.defined() && (!entry.referenced || !entry.file || entry.weak ||
+                if (!entry.defined() && !entry.forced_undefined && (!entry.referenced || !entry.file || entry.weak ||
                                          target_->implicit_symbol(entry.name) ||
                                          (options_.gc_sections && !live_references_.contains(&entry)))) {
                     continue;

@@ -429,8 +429,9 @@ std::optional<std::string> Link::find_script_input(const script::ScriptInput& in
     return std::nullopt;
 }
 
-void Link::require(const std::string& name) {
+void Link::require(const std::string& name, bool forced) {
     auto& target = symbol(name);
+    target.forced_undefined |= forced;
     if (!target.defined()) reference(target, false, nullptr);
 }
 
@@ -505,7 +506,7 @@ bool Link::read_inputs() {
                 continue;
             }
             for (std::size_t other = first_extern; other < script_.externs.size(); ++other) {
-                require(script_.externs[other]);
+                require(script_.externs[other], true);
             }
             script_inputs(first_input, index + 1, true);
             continue;
@@ -1027,8 +1028,8 @@ bool Link::run() {
     // Symbols the script defines need no archive member; the entry, -u, and
     // EXTERN symbols and the symbols the script reads may pull one in.
     define_script_symbols();
-    for (const auto& name : options_.undefined) require(name);
-    for (const auto& name : script_.externs) require(name);
+    for (const auto& name : options_.undefined) require(name, true);
+    for (const auto& name : script_.externs) require(name, true);
     if (options_.entry || script_.entry) require(options_.entry.value_or(script_.entry.value_or("")));
     for (const auto& name : script_references_) require(name);
     if (!read_inputs()) return false;

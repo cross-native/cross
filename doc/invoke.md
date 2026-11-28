@@ -951,6 +951,8 @@ directories), `SEARCH_DIR`, `EXTERN`, `INSERT AFTER` and `INSERT BEFORE`,
 symbol only when it is referenced and defined nowhere else; an object or
 `--defsym` definition takes precedence regardless of which side of `-T` the
 option appears on. `PROVIDE_HIDDEN` also gives the symbol hidden visibility.
+An unresolved name requested by `EXTERN` or `-u` stays undefined in the
+executable symbol table.
 Ordinary assignments and `--defsym` expressions are evaluated in command-line
 and script order: an assignment after `-T` replaces the final symbol value,
 while earlier script expressions use the value at their position.
