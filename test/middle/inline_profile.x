@@ -11,7 +11,7 @@
 // inlined relay into twice when it was profiled, but not reach into
 // reached (defined first, so that it inlines reach before reach inlines
 // scramble), so the call that reach makes counts by reach's own record.
-// Hot calls inline, the rare call keeps the static rules, the never-run
+// Hot calls inline, the rare call stays when it grows the caller, the never-run
 // call stays, and pick, no larger than its call, inlines anyway. bits_once
 // inlines count_bits, whose loop then counts by count_bits's own record and
 // stays out of a cold part. The profile inlined scramble into kept_call,
@@ -121,6 +121,17 @@ global u32 kept_call(in u32 value, in u32 salt) {
     return result;
 }
 
+[[link_name("mix_word")]]
+static u32 mix_word(in u32 value) {
+    value ^= value >> 5u32;
+    value *= 7u32;
+    return value ^ (value >> 3u32);
+}
+
+global u32 cold_once(in u32 value) {
+    return mix_word(value) + 1u32;
+}
+
 global u32 test_entry() {
     if (hot_once($::runtime(5u32), $::runtime(7u32)) != 2202847813u32) return 1u32;
     if (warm_once($::runtime(5u32), $::runtime(7u32)) != 2202847814u32) return 2u32;
@@ -132,6 +143,7 @@ global u32 test_entry() {
     if (bits_once($::runtime(0xf0f0u32), $::runtime(0x0ff0u32)) != 24u32) return 8u32;
     if (kept_call($::runtime(5u32), $::runtime(7u32)) != 2202847812u32) return 9u32;
     if (kept_call($::runtime(0u32), $::runtime(7u32)) != 21u32) return 10u32;
+    if (cold_once($::runtime(7u32)) != 56u32) return 11u32;
     return 0u32;
 }
 

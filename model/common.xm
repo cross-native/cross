@@ -64,6 +64,7 @@ optimization "O0" {
     f.inline-functions = false;
     f.inline-functions-called-once = false;
     f.inline-once-insns = 2700;
+    f.inline-cold-ws-permille = 0;
     f.inline-once-growth = 10;
     f.inline-limit = 36;
     f.omit-frame-pointer = false;

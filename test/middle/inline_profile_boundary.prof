@@ -1,0 +1,9 @@
+hot_once:900:900
+ 1: 900 scramble:90
+warm_once:90:90
+ 1: 90 scramble:89
+cold_once:0:0
+ 1: 0
+rare_loop:10:9
+ 0: 9
+ 8: 1

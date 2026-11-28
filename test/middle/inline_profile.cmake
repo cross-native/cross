@@ -6,7 +6,8 @@
 # -finline-hot-limit wherever they are, also inside the code of a call that
 # the profiled program inlined (its nested record) or did not (the callee's
 # own record, scaled to the call); a call that its line's call targets
-# give few calls keeps the static rules, a call that never ran stays
+# give few calls keeps the static rules (with -finline-cold-ws-permille, it
+# stays when it would grow its caller), a call that never ran stays
 # unless it shrinks the code; code inlined where the profiled program kept
 # a call counts by the callee's record, and a call kept where it inlined
 # one by the inlined call's entries, so hot/cold splitting leaves both in
@@ -95,6 +96,28 @@ foreach(config "x86_64|call|jmp|-target;x86_64-unknown-linux-gnu"
     check(${name}-no-hot "${pattern}" FLAGS -O2 ${fields} ${profile} -finline-hot-limit=0
           CALLS ${static_kept} rare_loop:scramble kept_call:scramble INLINED rare_loop:pick
           WHOLE bits_once kept_call)
+    # The 990-permille cutoff is 90, and the two target counts are 90
+    # and 89. Allow static growth so only the cold-call veto can prevent
+    # these inlines. rare_loop has no sample at its call of scramble.
+    set(boundary "-fprofile-sample-use=${CMAKE_CURRENT_LIST_DIR}/inline_profile_boundary.prof")
+    set(flags -O2 ${fields} -finline-growth-outside-loops=1000 -finline-hot-limit=0
+        -fno-inline-functions-called-once)
+    check(${name}-boundary "${pattern}" FLAGS ${flags} ${boundary} -finline-cold-ws-permille=990
+          CALLS warm_once:scramble rare_loop:scramble cold_once:mix_word
+          INLINED hot_once:scramble rare_loop:pick reach:scramble)
+    foreach(permille 999 0)
+        check(${name}-boundary-${permille} "${pattern}" FLAGS ${flags} ${boundary}
+              -finline-cold-ws-permille=${permille}
+              CALLS rare_loop:scramble INLINED hot_once:scramble warm_once:scramble)
+    endforeach()
+    # The presets keep the zero-count rule.
+    check(${name}-boundary-preset "${pattern}" FLAGS ${flags} ${boundary}
+          CALLS rare_loop:scramble INLINED hot_once:scramble warm_once:scramble cold_once:mix_word)
+    # At zero the single private body offsets growth at its only call.
+    check(${name}-legacy-group "${pattern}" FLAGS ${flags} ${boundary} -finline-cold-ws-permille=0
+          INLINED cold_once:mix_word)
+    check(${name}-boundary-unprofiled "${pattern}" FLAGS ${flags} -finline-cold-ws-permille=1
+          INLINED hot_once:scramble warm_once:scramble rare_loop:scramble)
     check(${name}-Os "${pattern}" FLAGS -Os ${fields} ${profile}
           CALLS hot_once:scramble widen_loop:widen rare_loop:scramble
           INLINED rare_loop:pick)

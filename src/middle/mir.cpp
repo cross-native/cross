@@ -11170,14 +11170,14 @@ void inline_managed_calls(ManagedModule& module,
         static_cast<std::size_t>(options.inline_growth_outside_loops);
     const auto callee_limit = static_cast<std::size_t>(options.inline_callee_growth);
     const auto large = std::max<std::size_t>(1, options.inline_large_function);
-    // With a sample profile, a call that ran at least as often as the lines
-    // that hold 99% of the profile's counts (LLVM's and GCC's hot working
-    // set) is hot: it inlines a callee within -finline-hot-limit wherever
-    // it is, without spending the expansion budget. A call that never ran
-    // inlines only where that shrinks the code.
     const auto hot_limit = static_cast<std::size_t>(options.inline_hot_limit);
-    const auto hot_count = module.sample_profile && hot_limit
-        ? module.sample_profile->working_set_count(990) : 0;
+    const auto cold_ws = options.inline_cold_ws_permille;
+    const auto working_set_count = [&](unsigned permille) {
+        return module.sample_profile && permille
+            ? module.sample_profile->working_set_count(permille) : 0;
+    };
+    const auto cold_count = working_set_count(cold_ws);
+    const auto hot_count = cold_ws == 990 ? cold_count : working_set_count(hot_limit ? 990 : 0);
     // A call's own instructions: the call, and the transport of its
     // arguments and result through the callee's interface.
     std::unordered_map<std::uint32_t, std::size_t> call_costs;
@@ -11331,8 +11331,8 @@ void inline_managed_calls(ManagedModule& module,
                     entity.definition && entity.definition->inline_hint ? 2 : 1;
                 const auto sampled = mandatory || !module.sample_profile
                     ? std::nullopt : sampled_call_count(module, caller, call, hir_module);
-                const bool hot = hot_count && sampled && *sampled >= hot_count;
-                const bool never = sampled && *sampled == 0;
+                const bool hot = hot_limit && hot_count && sampled && *sampled >= hot_count;
+                const bool cold = sampled && (*sampled == 0 || *sampled < cold_count);
                 // Like a frame of its own, an inlined variable-length array
                 // is released at the call's end; only a mandatory call pays
                 // for the dynamic frame this gives the caller. A call outside
@@ -11343,7 +11343,7 @@ void inline_managed_calls(ManagedModule& module,
                 if (!mandatory &&
                     (deferred ||
                      leaves_recursive_requirement(*call.callee, frame_of[call_id.value]) ||
-                     (never && growth > 0 && overall > 0) ||
+                     (cold && growth > 0 && (cold_ws || overall > 0)) ||
                      weighted(cost) > (hot ? std::max(hot_limit, ordinary_limit)
                                            : ordinary_limit) * hint ||
                      (!hot && expanded_units + cost > expansion_limit) ||
