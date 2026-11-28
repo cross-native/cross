@@ -103,14 +103,15 @@ MachineLiveness unit_liveness(const machine::Function& function, std::size_t uni
 
 void walk_liveness(const machine::Block& block, const BlockLiveness& live,
     const LivenessIdentity& identity, const InstructionPredicate& is_phi,
-    const std::function<void(std::size_t, const LiveSet&, const LiveSet&)>& visit) {
+    const std::function<void(std::size_t, const LiveSet&, const LiveSet&)>& visit,
+    bool include_clobbers) {
     LiveSet after(live.out), before;
     for (std::size_t i = block.instructions.size(); i-- > 0;) {
         const auto& instruction = block.instructions[i];
         before = after;
-        for (const auto* writes : {&instruction.defs, &instruction.clobbers}) {
-            for (auto def : *writes) if (auto id = identity(def)) before.erase(*id);
-        }
+        for (auto def : instruction.defs) if (auto id = identity(def)) before.erase(*id);
+        if (include_clobbers)
+            for (auto def : instruction.clobbers) if (auto id = identity(def)) before.erase(*id);
         if (!is_phi(instruction)) {
             for (auto use : instruction.uses) if (auto id = identity(use)) before.insert(*id);
         }

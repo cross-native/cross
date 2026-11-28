@@ -104,6 +104,7 @@ struct MachineLiveness {
 // instruction. This avoids retaining one dense set per program point.
 void walk_liveness(const machine::Block& block, const BlockLiveness& live,
     const LivenessIdentity& identity, const InstructionPredicate& is_phi,
-    const std::function<void(std::size_t, const LiveSet&, const LiveSet&)>& visit);
+    const std::function<void(std::size_t, const LiveSet&, const LiveSet&)>& visit,
+    bool include_clobbers = true);
 
 } // namespace cross::native

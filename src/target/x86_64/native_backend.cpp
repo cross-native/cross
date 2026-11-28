@@ -16586,6 +16586,10 @@ private:
         };
         const auto late = [&](std::uint16_t use) { add(Kind::ReadAfterWrite, use); };
         const auto op = instruction.opcode;
+        if (op == Opcode::ScalarMove) {
+            add(Kind::StorageCopy, 0);
+            return;
+        }
         const auto base = binary_base_opcode(op);
         const bool commute = base == Opcode::Add || base == Opcode::Mul ||
                              base == Opcode::And || base == Opcode::Or || base == Opcode::Xor;
@@ -17389,48 +17393,10 @@ private:
                        instruction.opcode == Opcode::FglobalStore;
             };
         std::vector<std::unordered_set<std::uint32_t>> forbidden(count);
-        // A general or SSE register that an explicit operand names.
-        const auto fixed_register = [](const machine::Register& reg) {
-            return reg.kind == machine::RegisterKind::Physical &&
-                   canonical_storage_view({reg.id}) != nullptr;
-        };
         for (auto& block : current_.blocks) {
-            // Fixed registers that later operands in the block read.
-            std::unordered_set<std::uint32_t> physical_live;
-            native::walk_liveness(block, liveness.blocks[liveness.index(block.id)], virtual_id, is_phi,
-                [&](std::size_t position, const native::LiveSet&, const native::LiveSet& after) {
-                auto* item = &block.instructions[position];
+            for (auto& instruction : block.instructions) {
+                auto* item = &instruction;
                 const bool phi = is_phi(*item);
-                auto live = after;
-                for (const auto& definition : item->defs) {
-                    if (definition.kind != machine::RegisterKind::Virtual) {
-                        // Values live across a write of a fixed register
-                        // keep out of it.
-                        if (fixed_register(definition)) {
-                            live.each([&](std::size_t id) {
-                                // The same value can keep its endpoint across
-                                // a copy that then emits no write.
-                                if (copy_into_fixed_register(*item) &&
-                                    item->uses.front().kind == machine::RegisterKind::Virtual &&
-                                    item->uses.front().id == id) return;
-                                forbidden[id].insert(definition.id);
-                            });
-                            physical_live.erase(definition.id);
-                        }
-                        continue;
-                    }
-                    forbidden[definition.id].insert(physical_live.begin(),
-                                                    physical_live.end());
-                    live.erase(definition.id);
-                }
-                for (const auto& tie : item->ties) {
-                    const auto target = item->defs[tie.definition];
-                    if (target.kind != machine::RegisterKind::Virtual) continue;
-                    for (std::size_t index = 0; index < item->uses.size(); ++index) {
-                        if (index != tie.use && fixed_register(item->uses[index]))
-                            forbidden[target.id].insert(item->uses[index].id);
-                    }
-                }
                 if (!scratch_only_for_homes(*item) && rax && rcx) {
                     for (const auto* scratch : {rax, rcx}) {
                         reserve(*item, {scratch->storage_id}, {Scope::Across, Scope::Uses});
@@ -17501,12 +17467,7 @@ private:
                         reserve(*item, {clobber.id}, {Scope::Across, Scope::Uses, Scope::Defs});
                     }
                 }
-                if (!phi) {
-                    for (const auto& use : item->uses) {
-                        if (fixed_register(use)) physical_live.insert(use.id);
-                    }
-                }
-            });
+            }
         }
 
         const auto& entity = hir_.function(current_.source);
@@ -18397,6 +18358,7 @@ private:
             policy.is_phi = is_phi;
             policy.copy_affinities = options_.cprop_registers;
             policy.stack_home_interference = true;
+            policy.track_fixed_operands = true;
             policy.encoding_cost = [&](std::uint32_t id, native::RegisterCandidate color) {
                 // Avoid reshuffling long-lived address and integer ranges
                 // for prefix bytes at speed. A qword data form already has W.

@@ -159,7 +159,8 @@ AllocationProblem build_allocation_problem(const machine::Function& function,
                 const auto use = instruction.uses[operand.pair.use];
                 if (operand.kind == OperandKind::PreserveLowBits && virtual_reg(def) && virtual_reg(use))
                     low_bits[def.id] = use.id;
-                if (operand.kind != OperandKind::ReadAfterWrite) link(preferred, def, use);
+                if (operand.kind == OperandKind::Prefer || operand.kind == OperandKind::PreserveLowBits)
+                    link(preferred, def, use);
             }
             if (!stack_homes || !policy.copy_affinities || !policy.is_phi(instruction)) continue;
             const auto target = instruction.defs.front();
@@ -185,6 +186,16 @@ AllocationProblem build_allocation_problem(const machine::Function& function,
         } else if (virtual_reg(a)) result.values[a.id].endpoints.push_back(static_cast<std::uint16_t>(b.id));
         else if (virtual_reg(b)) result.values[b.id].endpoints.push_back(static_cast<std::uint16_t>(a.id));
     };
+    const auto fixed_unit = [&](Register reg) -> std::optional<std::size_t> {
+        if (!virtual_reg(reg) && reg.id < file.units.size() && file.units[reg.id].bits) return reg.id;
+        return std::nullopt;
+    };
+    const auto forbid = [&](std::size_t id, std::size_t unit) {
+        if (result.reservations.empty())
+            result.reservations.resize(count, DenseSet(file.units.size()));
+        result.reservations[id].insert(unit);
+        result.values[id].forbidden.insert(unit);
+    };
     for (std::size_t b = 0; b < function.blocks.size(); ++b) {
         const auto& block = function.blocks[b];
         std::map<std::size_t, std::vector<AllocationMove>> copies;
@@ -198,6 +209,13 @@ AllocationProblem build_allocation_problem(const machine::Function& function,
         }, policy.is_phi, [&](std::size_t i, const LiveSet&, const LiveSet& after) {
             after.each([&](std::size_t unit) { physical_after[i].insert(unit); });
         });
+        std::vector<LiveSet> fixed_after;
+        if (policy.track_fixed_operands) {
+            fixed_after.resize(block.instructions.size());
+            // A scratch clobber cannot stand in for an explicit transport write.
+            walk_liveness(block, {}, fixed_unit, policy.is_phi,
+                [&](std::size_t i, const LiveSet&, const LiveSet& after) { fixed_after[i] = after; }, false);
+        }
         walk_liveness(block, result.live.blocks[b], virtual_identity, policy.is_phi,
             [&](std::size_t index, const LiveSet& before, const LiveSet& after) {
                 const auto& instruction = block.instructions[index];
@@ -243,6 +261,7 @@ AllocationProblem build_allocation_problem(const machine::Function& function,
                     edge(instruction.defs[operand.pair.definition], instruction.uses[operand.pair.use]);
                 }
                 auto across = after;
+                auto fixed = policy.track_fixed_operands ? fixed_after[index] : LiveSet{};
                 for (std::size_t i = 0; i < instruction.defs.size(); ++i) {
                     const auto def = instruction.defs[i];
                     for (std::size_t j = 0; j < i; ++j) {
@@ -258,6 +277,22 @@ AllocationProblem build_allocation_problem(const machine::Function& function,
                         if (instruction.kind == InstructionKind::Call && !virtual_reg(def)) return;
                         edge(def, other);
                     });
+                    if (policy.track_fixed_operands) {
+                        if (virtual_reg(def)) {
+                            fixed.each([&](std::size_t unit) { forbid(def.id, unit); });
+                        } else if (const auto unit = fixed_unit(def)) {
+                            auto preserved = source;
+                            for (const auto& operand : instruction.allocation_operands) {
+                                if (operand.kind == OperandKind::StorageCopy && operand.pair.definition == i)
+                                    preserved = instruction.uses[operand.pair.use];
+                            }
+                            across.each([&](std::size_t id) {
+                                if (!preserved || !virtual_reg(*preserved) || preserved->id != id)
+                                    forbid(id, *unit);
+                            });
+                            fixed.erase(*unit);
+                        }
+                    }
                     if (virtual_reg(def)) {
                         across.erase(def.id);
                         physical_after[index].each([&](std::size_t unit) {
@@ -265,14 +300,19 @@ AllocationProblem build_allocation_problem(const machine::Function& function,
                         });
                     }
                 }
+                if (policy.track_fixed_operands) for (const auto& tie : instruction.ties) {
+                    const auto def = instruction.defs[tie.definition];
+                    if (!virtual_reg(def)) continue;
+                    for (std::size_t use = 0; use < instruction.uses.size(); ++use) {
+                        const auto unit = fixed_unit(instruction.uses[use]);
+                        if (unit && use != tie.use) forbid(def.id, *unit);
+                    }
+                }
                 for (const auto& reservation : instruction.register_reservations) {
                     using Scope = machine::RegisterReservation::Scope;
-                    if (result.reservations.empty())
-                        result.reservations.resize(count, DenseSet(file.units.size()));
                     const auto reserve = [&](std::size_t id) {
                         if (reservation.exempt && reservation.exempt->value == id) return;
-                        result.reservations[id].insert(reservation.unit.value);
-                        result.values[id].forbidden.insert(reservation.unit.value);
+                        forbid(id, reservation.unit.value);
                     };
                     const auto reserve_operands = [&](const std::vector<Register>& regs) {
                         for (const auto reg : regs) if (virtual_reg(reg)) reserve(reg.id);

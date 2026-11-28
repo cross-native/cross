@@ -47,6 +47,8 @@ struct AllocationPolicy {
     bool copy_affinities{true};
     // Retain simultaneous values even when their only storage is a stack home.
     bool stack_home_interference{};
+    // Track fixed operands of selected, block-local transport sequences.
+    bool track_fixed_operands{};
     InstructionPredicate is_rematerializable;
     // The uses whose register an instruction's result preferably shares,
     // as an operation that copies one of them into its result first.
@@ -111,7 +113,7 @@ struct AllocationCopyEdge {
 struct AllocationProblem {
     std::vector<AllocationValue> values;
     std::vector<AllocationCall> calls;
-    // Exclusions from the selected reservation effects, also included in forbidden.
+    // Exclusions from selected reservations and fixed operands, also included in forbidden.
     std::vector<DenseSet> reservations;
     MachineLiveness live;
     std::vector<std::vector<AllocationMove>> copies;

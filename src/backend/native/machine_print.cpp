@@ -330,7 +330,7 @@ private:
         if (!value.clobbers.empty()) registers(" clobbers", value.clobbers);
         for (const auto id : value.required_homes) out_ << " needs-home(%" << id.value << ')';
         for (const auto& operand : value.allocation_operands) {
-            constexpr std::string_view kinds[] = {"prefer", "preserve-low-bits", "read-after-write"};
+            constexpr std::string_view kinds[] = {"prefer", "preserve-low-bits", "read-after-write", "storage-copy"};
             out_ << ' ' << kinds[static_cast<unsigned>(operand.kind)] << "(def"
                  << operand.pair.definition << ", use" << operand.pair.use;
             if (operand.when_dead) out_ << " if dead use" << *operand.when_dead;

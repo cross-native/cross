@@ -929,6 +929,30 @@ bool allocation_operands_test() {
     return ok;
 }
 
+bool fixed_operands_test() {
+    using Kind = machine::AllocationOperand::Kind;
+    auto function = pressure_function(2, true);
+    auto& code = function.blocks.front().instructions;
+    machine::Instruction transport, tied, read;
+    transport.defs = {phys(0)};
+    transport.uses = {reg(0)};
+    transport.allocation_operands = {{{0, 0}, Kind::StorageCopy, {}}};
+    tied.defs = {reg(2)};
+    tied.uses = {reg(1), phys(0)};
+    tied.ties = {{0, 0}};
+    read.uses = {reg(0), reg(1), reg(2)};
+    code = {code[0], code[1], transport, tied, read};
+    native::AllocationPolicy policy;
+    policy.is_phi = is_phi;
+    policy.track_fixed_operands = true;
+    const auto file = tiny_file(3);
+    const auto problem = native::build_allocation_problem(function, file, policy);
+    return expect(!problem.reservations[0].contains(0) && problem.reservations[1].contains(0),
+                  "a storage-preserving transport exempts only its own live source") &&
+           expect(problem.reservations[2].contains(0),
+                  "a destructive definition cannot take its distinct fixed input's storage");
+}
+
 bool preservation_test() {
     native::CallPreservation p{{64, 32, 0, 64}};
     const native::CallPreservation callee{{32, 32, 64, 0}};
@@ -939,4 +963,4 @@ bool preservation_test() {
                   p.preserves({1}, 32) && !p.preserves({2}, 64), "preserved view widths");
 }
 }
-int main() { return liveness_test() && allocation_operands_test() && reservation_test() && preservation_test() && register_file_test() && pair_candidate_test() && verifier_test() && allocation_test() && constraint_test() && degree_eviction_test() && selection_inputs_test() && edge_program_cost_test() && endpoint_backedge_test() && shared_save_cost_test() && spill_priority_test() && split_eviction_test() && phi_cycle_test(false) && phi_cycle_test(true) && mixed_phi_cycle_test(false) && mixed_phi_cycle_test(true) && unswappable_phi_cycle_test() && parallel_verifier_test() && home_verifier_test() && spill_contract_test() && home_color_test() ? 0 : 1; }
+int main() { return liveness_test() && allocation_operands_test() && fixed_operands_test() && reservation_test() && preservation_test() && register_file_test() && pair_candidate_test() && verifier_test() && allocation_test() && constraint_test() && degree_eviction_test() && selection_inputs_test() && edge_program_cost_test() && endpoint_backedge_test() && shared_save_cost_test() && spill_priority_test() && split_eviction_test() && phi_cycle_test(false) && phi_cycle_test(true) && mixed_phi_cycle_test(false) && mixed_phi_cycle_test(true) && unswappable_phi_cycle_test() && parallel_verifier_test() && home_verifier_test() && spill_contract_test() && home_color_test() ? 0 : 1; }

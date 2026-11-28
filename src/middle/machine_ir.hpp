@@ -370,7 +370,7 @@ struct OperandTie {
 // Relationships between a selected definition and input. An input read
 // after the result is written must retain its storage until that read.
 struct AllocationOperand {
-    enum class Kind : std::uint8_t { Prefer, PreserveLowBits, ReadAfterWrite };
+    enum class Kind : std::uint8_t { Prefer, PreserveLowBits, ReadAfterWrite, StorageCopy };
     OperandTie pair;
     Kind kind;
     // The selected form writes first only when this input dies here.
