@@ -7924,6 +7924,25 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
     set_tests_properties(cross_runtime_x86_64_zero_test PROPERTIES
         LABELS "check.runtime;arch.x86_64;backend.native;feature.optimization;opt.O2")
+    add_test(NAME cross_x86_64_schedule_pressure_codegen
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/x86_schedule_pressure.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/x86-schedule-pressure
+                -P "${CMAKE_SOURCE_DIR}/test/backend/native/x86_schedule_pressure.cmake")
+    set_tests_properties(cross_x86_64_schedule_pressure_codegen PROPERTIES
+        LABELS "check.codegen;arch.x86_64;backend.native;feature.register_allocation;opt.O2")
+    add_test(NAME cross_runtime_x86_64_schedule_pressure
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/x86_schedule_pressure.x
+                -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-x86-schedule-pressure
+                -DENTRY=test_entry -DEXPECTED=0
+                "-DCC_FLAGS=-O2;-fno-eval-calls"
+                -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+    set_tests_properties(cross_runtime_x86_64_schedule_pressure PROPERTIES
+        LABELS "check.runtime;arch.x86_64;backend.native;feature.register_allocation;opt.O2")
     # RAX and RCX as ordinary allocation colors under pressure.
     foreach(scratch_mode O0 O1 O2 O3 Os Oz O2-avx2 O2-no-register-allocation)
         string(REGEX MATCH "^O[0-9sz]" scratch_level "${scratch_mode}")

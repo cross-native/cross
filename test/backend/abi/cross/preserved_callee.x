@@ -10,7 +10,7 @@ global u64 cross_leaf(u64 a, u64 b) {
     return (a ^ (b << 7)) + (b >> 3) + 0x9e3779b97f4a7c15u64;
 }
 
-// A leaf with twelve live lanes, enough to need every preserved register.
+// A leaf with twelve live lanes that put pressure on preserved registers.
 global u64 cross_lanes(u64 rounds, u64 seed) {
     u64 a = seed; u64 b = seed ^ 1; u64 c = seed + 2; u64 d = seed * 3;
     u64 e = seed ^ 4; u64 f = seed + 5; u64 g = seed * 7; u64 h = seed ^ 8;

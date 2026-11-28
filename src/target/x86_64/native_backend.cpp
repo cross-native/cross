@@ -15208,9 +15208,29 @@ private:
         return false;
     }
 
+    using BankPressure = std::array<unsigned, 2>;
+    static constexpr BankPressure ordinary_bank_colors{12, 13};
+
+    std::optional<unsigned> scheduling_bank(machine::Register reg) const {
+        if (reg.kind != machine::RegisterKind::Virtual) return std::nullopt;
+        switch (current_.virtual_register_classes[reg.id]) {
+        case machine::VirtualRegisterClass::Integer:
+            if (reg.mode.bits <= 64) return 0;
+            break;
+        case machine::VirtualRegisterClass::Floating:
+            if (reg.mode.bits <= 64) return 1;
+            break;
+        case machine::VirtualRegisterClass::Vector:
+            return 1;
+        default:
+            break;
+        }
+        return std::nullopt;
+    }
+
     void schedule_region(std::vector<machine::Instruction>& instructions,
                          std::size_t begin, std::size_t end,
-                         machine::BlockId owner) {
+                         machine::BlockId owner, const native::LiveSet& live_out) {
         const auto count = end - begin;
         if (count < 2) return;
         std::unordered_map<std::uint32_t, std::uint32_t>
@@ -15480,12 +15500,69 @@ private:
                    function_uses_[reg.id] == found->second.count &&
                    found->second.last < end;
         };
+        // Use the allocator's ordinary GPR and SIMD colors, leaving its
+        // scratch registers free. Above that budget the original order's
+        // peak bounds a region that already has pressure.
+        BankPressure pressure{};
+        auto live = live_out;
+        live.each([&](std::size_t id) {
+            const auto reg = machine::Register::virtual_register(
+                {static_cast<std::uint32_t>(id)}, current_.virtual_registers[id]);
+            if (const auto bank = scheduling_bank(reg)) ++pressure[*bank];
+        });
+        auto limit = ordinary_bank_colors;
+        const auto record_peak = [&] {
+            for (std::size_t bank = 0; bank < limit.size(); ++bank)
+                limit[bank] = std::max(limit[bank], pressure[bank]);
+        };
+        record_peak();
+        for (std::size_t i = end; i > begin; --i) {
+            const auto& instruction = instructions[i - 1];
+            for (const auto reg : instruction.defs) {
+                if (const auto bank = scheduling_bank(reg); bank && live.contains(reg.id)) {
+                    live.erase(reg.id);
+                    --pressure[*bank];
+                }
+            }
+            for (const auto reg : instruction.uses) {
+                if (const auto bank = scheduling_bank(reg); bank && !live.contains(reg.id)) {
+                    live.insert(reg.id);
+                    ++pressure[*bank];
+                }
+            }
+            record_peak();
+        }
+        const auto projected_pressure = [&](const machine::Instruction& candidate) {
+            auto next = pressure;
+            for (std::size_t i = 0; i < candidate.uses.size(); ++i) {
+                const auto reg = candidate.uses[i];
+                const auto bank = scheduling_bank(reg);
+                if (!bank || live_out.contains(reg.id)) continue;
+                const auto same_value = [reg](machine::Register use) {
+                    return use.kind == machine::RegisterKind::Virtual && use.id == reg.id;
+                };
+                const auto earlier = std::span(candidate.uses).first(i);
+                if (std::ranges::none_of(earlier, same_value) &&
+                    std::cmp_equal(remaining_uses[reg.id], std::ranges::count_if(candidate.uses, same_value)))
+                    --next[*bank];
+            }
+            for (const auto reg : candidate.defs) {
+                if (const auto bank = scheduling_bank(reg); bank &&
+                    (live_out.contains(reg.id) || remaining_uses[reg.id] != 0))
+                    ++next[*bank];
+            }
+            return next;
+        };
         while (order.size() != count) {
             std::optional<std::size_t> best;
+            BankPressure best_pressure{};
             int best_score = std::numeric_limits<int>::min();
             for (std::size_t index = 0; index < count; ++index) {
                 if (emitted[index] || indegree[index] != 0) continue;
                 const auto& candidate = instructions[begin + index];
+                const auto next_pressure = projected_pressure(candidate);
+                if (next_pressure[0] > limit[0] || next_pressure[1] > limit[1])
+                    continue;
                 // Advance the longest remaining dependency chain, then use
                 // last-use pressure as the tie breaker.  This is deliberately
                 // a target-local heuristic: Machine IR itself carries no
@@ -15567,10 +15644,14 @@ private:
                 if (!best || score > best_score ||
                     (score == best_score && index < *best)) {
                     best = index;
+                    best_pressure = next_pressure;
                     best_score = score;
                 }
             }
+            // A greedy prefix can make every ready instruction too
+            // expensive. Keep the original order in that case.
             if (!best) return;
+            pressure = best_pressure;
             emitted[*best] = true;
             order.push_back(*best);
             for (const auto& use : instructions[begin + *best].uses) {
@@ -15667,6 +15748,12 @@ private:
                 }
             }
         }
+        const auto identity = [&](machine::Register reg) -> std::optional<std::size_t> {
+            if (scheduling_bank(reg)) return reg.id;
+            return std::nullopt;
+        };
+        const auto liveness = native::compute_liveness(
+            current_, current_.virtual_registers.size(), identity, phi_instruction);
         for (auto& block : current_.blocks) {
             block_reads_.clear();
             for (std::size_t index = 0; index < block.instructions.size();
@@ -15684,8 +15771,8 @@ private:
                     reads.last = index;
                 }
             }
-            std::size_t begin = 0;
-            while (begin < block.instructions.size()) {
+            std::vector<std::pair<std::size_t, std::size_t>> regions;
+            for (std::size_t begin = 0; begin < block.instructions.size();) {
                 if (scheduling_barrier(block.instructions[begin])) {
                     ++begin;
                     continue;
@@ -15695,8 +15782,20 @@ private:
                        !scheduling_barrier(block.instructions[end])) {
                     ++end;
                 }
-                schedule_region(block.instructions, begin, end, block.id);
+                if (end - begin > 1) regions.emplace_back(begin, end);
                 begin = end;
+            }
+            if (regions.empty()) continue;
+            std::vector<native::LiveSet> exits(regions.size());
+            auto next_region = regions.size();
+            native::walk_liveness(block, liveness.blocks[liveness.index(block.id)],
+                identity, phi_instruction, [&](std::size_t i, const auto&, const auto& after) {
+                    if (next_region != 0 && i + 1 == regions[next_region - 1].second)
+                        exits[--next_region] = after;
+                });
+            for (std::size_t i = 0; i < regions.size(); ++i) {
+                const auto [begin, end] = regions[i];
+                schedule_region(block.instructions, begin, end, block.id, exits[i]);
             }
         }
     }
@@ -15851,7 +15950,7 @@ private:
         // Twelve general and thirteen SSE colors, with headroom for the
         // registers that expansions stage through.
         policy.capacity = {9U, 11U};
-        policy.colors = {12U, 13U};
+        policy.colors.assign(ordinary_bank_colors.begin(), ordinary_bank_colors.end());
         (void)native::hoist_loop_constants(current_, policy);
     }
 
