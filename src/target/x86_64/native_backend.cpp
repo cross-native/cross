@@ -21449,6 +21449,7 @@ public:
             index_storage(function);
             const auto align = aligned_loop_headers(function);
             const bool wide = uses_wide_vectors(function);
+            if (share_return_tails(function, wide)) index_storage(function);
             const auto framed = machine::framed_blocks(function);
             const auto depths = options_.cprop_registers && options_.optimize_for == OptimizationGoal::Speed
                 ? native::loop_depths(function) : std::vector<unsigned>{};
@@ -24443,6 +24444,100 @@ private:
         });
     }
 
+    void select_return_transfer(const machine::Function& function, const machine::Instruction& transfer,
+                                std::vector<machine::Instruction>& code, bool in_frame, bool wide) {
+        if (transfer.result_slot || transfer.returned_memory_alignment ||
+            std::ranges::any_of(transfer.uses, [](machine::Register reg) {
+                return reg.kind != machine::RegisterKind::Physical;
+            })) {
+            diagnostics_.error(transfer.location, "x86-64 cannot select the automatic return transport");
+            return;
+        }
+        if (wide && needs_upper_clear(transfer, function.source))
+            code.push_back(layout_step(transfer, Opcode::LayoutVzeroupper));
+        if (in_frame) code.push_back(layout_step(transfer, Opcode::LayoutFrameExit));
+        auto& ret = code.emplace_back(layout_step(transfer, Opcode::LayoutReturn));
+        ret.operands = transfer.operands;
+        ret.uses = transfer.uses;
+        ret.has_side_effects = true;
+    }
+
+    bool share_return_tails(machine::Function& function, bool wide) {
+        if (!options_.crossjumping ||
+            (options_.optimize_for != OptimizationGoal::Size &&
+             options_.optimize_for != OptimizationGoal::MinimumSize) ||
+            !function.frame.program || function.frame.program->addresses->dynamic ||
+            std::ranges::any_of(function.blocks, &machine::Block::cold)) return false;
+
+        unsigned bytes = 0;
+        for (const auto& op : function.frame.program->epilogue) {
+            switch (decode_opcode(op.opcode)) {
+            case Opcode::FramePop:
+                bytes += 1U + (canonical_storage_view(
+                    {op.frame_effect->transfers.front().reg.id})->encoding_number >= 8);
+                break;
+            case Opcode::FrameAdjust:
+                bytes += std::in_range<std::int8_t>(op.frame_effect->stack_delta) ? 4U : 7U;
+                break;
+            case Opcode::FrameCopy:
+                // Win64 recognizes an ADD or a frame-register LEA as
+                // stack deallocation in an epilogue, not a register MOV.
+                if (format_ == ObjectFormat::Coff) return false;
+                bytes += 3;
+                break;
+            case Opcode::FrameRestore:
+                bytes += 3;
+                break;
+            default:
+                break;
+            }
+        }
+        // A branch to a return tail may require the full rel32 encoding.
+        constexpr unsigned jump_bytes = 5;
+        if (bytes == 0) return false;
+        const auto framed = machine::framed_blocks(function);
+        std::vector<machine::BlockId> exits;
+        for (const auto& block : function.blocks) {
+            const auto& code = block.instructions;
+            if (block.reachable && framed[block.id.value] && !code.empty() &&
+                code.back().kind == machine::InstructionKind::Return &&
+                !std::ranges::any_of(code, &machine::Instruction::tail_transfer))
+                exits.push_back(block.id);
+        }
+        if (exits.size() < 2) return false;
+        for (const auto id : exits) {
+            auto& code = function.blocks[id.value].instructions;
+            auto transfer = std::move(code.back());
+            code.pop_back();
+            select_return_transfer(function, transfer, code, true, wide);
+            code.push_back(std::move(transfer));
+        }
+
+        // Whole-block redirection must keep the destinations of already
+        // lowered edge copies. Their blocks may still branch to a shared tail.
+        std::vector<bool> edge_destinations(function.blocks.size());
+        for (const auto& block : function.blocks)
+            for (const auto& program : block.edge_programs)
+                if (program.target) edge_destinations[program.target->value] = true;
+        native::CrossjumpPolicy policy;
+        policy.is_phi = phi_instruction;
+        policy.is_addressable = [&](machine::BlockId id) {
+            return id.value < edge_destinations.size() &&
+                (edge_destinations[id.value] || !framed[id.value]);
+        };
+        policy.eligible = [](const auto& op) {
+            return op.kind == machine::InstructionKind::Return ||
+                op.opcode == Opcode::LayoutReturn || op.opcode == Opcode::LayoutFrameExit;
+        };
+        policy.instruction_cost = [&](const auto& op) {
+            if (op.opcode == Opcode::LayoutFrameExit) return bytes;
+            if (op.opcode == Opcode::LayoutReturn) return op.operands.empty() ? 1U : 3U;
+            return 0U;
+        };
+        policy.jump_cost = jump_bytes;
+        return native::crossjump_allocated_tails(function, policy);
+    }
+
     void select_block_transfer(machine::Function& function, const machine::Block& owner,
                                const machine::Instruction& transfer, std::optional<machine::BlockId> next,
                                const std::vector<std::optional<machine::StackSlotId>>& homes,
@@ -24472,23 +24567,10 @@ private:
             return id;
         };
         switch (transfer.kind) {
-        case machine::InstructionKind::Return: {
-            if (transfer.result_slot || transfer.returned_memory_alignment ||
-                std::ranges::any_of(transfer.uses, [](machine::Register reg) {
-                    return reg.kind != machine::RegisterKind::Physical;
-                })) {
-                diagnostics_.error(transfer.location, "x86-64 cannot select the automatic return transport");
-                return;
-            }
-            if (wide && needs_upper_clear(transfer, function.source))
-                code.push_back(layout_step(transfer, Opcode::LayoutVzeroupper));
-            if (in_frame) code.push_back(layout_step(transfer, Opcode::LayoutFrameExit));
-            auto& ret = code.emplace_back(layout_step(transfer, Opcode::LayoutReturn));
-            ret.operands = transfer.operands;
-            ret.uses = transfer.uses;
-            ret.has_side_effects = true;
+        case machine::InstructionKind::Return:
+            if (code.empty() || code.back().opcode != Opcode::LayoutReturn)
+                select_return_transfer(function, transfer, code, in_frame, wide);
             return;
-        }
         case machine::InstructionKind::Trap:
             code.push_back(layout_step(transfer, Opcode::FrameTrap));
             code.back().has_side_effects = true;

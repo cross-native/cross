@@ -13640,6 +13640,17 @@ if(BUILD_TESTING)
                     --output "${CMAKE_CURRENT_BINARY_DIR}/frame-program-${frame_abi}")
             set_tests_properties(cross_x86_64_frame_program_${frame_abi} PROPERTIES
                 LABELS "check.runtime;arch.x86_64;backend.native;feature.frame;feature.debug;opt.O2")
+            foreach(frame_level Os Oz)
+                set(frame_test cross_x86_64_shared_returns_${frame_abi}_${frame_level})
+                add_test(NAME ${frame_test}
+                    COMMAND "${Python3_EXECUTABLE}"
+                        "${CMAKE_SOURCE_DIR}/test/backend/machine/shared_returns.py"
+                        --cc $<TARGET_FILE:cross_cc> --cxx "${CMAKE_CXX_COMPILER}"
+                        --abi "${frame_abi}" --level "${frame_level}"
+                        --output "${CMAKE_CURRENT_BINARY_DIR}/${frame_test}")
+                set_tests_properties(${frame_test} PROPERTIES
+                    LABELS "check.runtime;arch.x86_64;backend.native;feature.frame;feature.optimization;abi.${frame_abi};opt.${frame_level}")
+            endforeach()
         endforeach()
     endif()
     add_test(NAME cross_runtime_native_dynamic_call_alignment
