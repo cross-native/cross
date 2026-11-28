@@ -149,3 +149,16 @@ static i32 stale() {
 }
 $::static_assert(stale() == 0, "previous iteration");
 ]=])
+
+# File-scope assertions cannot introduce a runtime compound-literal object.
+foreach(target x86_64-unknown-linux-gnu mips-unknown-elf aarch64-none-elf)
+    accept(assertion_storage_${target} [=[
+struct pair { i32 first; i32 second; };
+$::static_assert((&(struct pair){ 13, 19 })->second == 19, "assertion object");
+global i32 anchor;
+]=] -O0 -target ${target})
+    file(READ "${OUTPUT}/assertion_storage_${target}.s" assembly)
+    if(assembly MATCHES "_compound_")
+        message(FATAL_ERROR "${target}: emitted a translation-only compound literal")
+    endif()
+endforeach()

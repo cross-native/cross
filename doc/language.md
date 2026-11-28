@@ -276,9 +276,9 @@ An entry whose value is a record, union, or array, rather than a brace list,
 initializes that member or element as a whole, and later entries of the same
 list may replace parts of it, as in C. A list may also start from a value of
 its own type, its base: the first entry, without a designator, after which
-only designated entries may follow. Any other overlap, such as naming one
-member twice, is an error. Interface records that differ from a common one in
-a few function pointers derive from it:
+only designated entries may follow; a variable-length array has no base. Any
+other overlap, such as naming one member twice, is an error. Interface records
+that differ from a common one in a few function pointers derive from it:
 
 ```x
 struct entity { i32 hp; i32 x; };
@@ -471,9 +471,10 @@ Statements are C99's. The differences in expressions:
 - A compound literal `(T){ ... }` is an unnamed object initialized like a
   declaration of `T`, as in C99; an omitted array bound comes from the
   initializer. In a function it lives until its enclosing block exits and is
-  initialized anew each time it is evaluated; outside a function it is a static
-  object. `T` is an array, record, or union type, or a scalar type whose value
-  the braces enclose: `(u32){ x }`.
+  initialized anew each time it is evaluated. In a file-scope static
+  initializer it has static storage duration, and in a file-scope assertion it
+  exists only during translation. `T` is an array, record, or union type, or a
+  scalar type whose value the braces enclose: `(u32){ x }`.
 
 ```x
 struct range { u32 low; u32 high; };

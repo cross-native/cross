@@ -82,8 +82,10 @@ reject(member_wrong_array 2:61 "aggregate initializer requires a brace list or a
     "struct row { i32 v[3]; };\nglobal i32 f() { i32 a[2] = { 1, 2 }; struct row r = { .v = a }; return r.v[0]; }")
 reject(array_declaration_value 1:47 "aggregate initializer requires a brace list"
     "global i32 f() { i32 a[4] = { 1 }; i32 b[4] = a; return b[0]; }")
-reject(variable_length_base 1:60 "a variable-length array cannot take its initial value from an expression"
-    "global i32 f(in i32 n) { i32 a[2] = { 1, 2 }; i32 v[n] = { a, [0] = 1 }; return v[0]; }")
+foreach(target x86_64-unknown-linux-gnu mips-unknown-elf aarch64-none-elf)
+    reject(variable_length_base_${target} 1:60 "a variable-length array cannot take its initial value from an expression"
+        "global i32 f(in i32 n) { i32 a[2] = { 1, 2 }; i32 v[n] = { a, [0] = 1 }; return v[0]; }" -target ${target})
+endforeach()
 reject(literal_positional_after_base 5:31 "excess entry in aggregate initializer" "${types}global i32 f(in struct pair x) {
     return ((struct pair){ x, 7 }).l; }")
 # A base in a static initializer is a translation-time value.
