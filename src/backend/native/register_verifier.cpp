@@ -74,9 +74,38 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
     std::vector<std::uint32_t> groups(function.virtual_registers.size());
     std::iota(groups.begin(), groups.end(), 0);
     const auto group = [&](std::uint32_t id) {
-        while (groups[id] != id) id = groups[id];
+        while (groups[id] != id) {
+            groups[id] = groups[groups[id]];
+            id = groups[id];
+        }
         return id;
     };
+    // A PHI that carries one value through a loop is another name for it.
+    // Joining one such PHI can expose a self-edge in the next.
+    std::vector<const machine::Instruction*> phis;
+    for (const auto& block : function.blocks) for (const auto& instruction : block.instructions)
+        if (is_phi(instruction) && instruction.defs.size() == 1 &&
+            instruction.defs.front().kind == RegisterKind::Virtual)
+            phis.push_back(&instruction);
+    bool changed;
+    do {
+        changed = false;
+        for (const auto* phi : phis) {
+            const auto result = group(phi->defs.front().id);
+            std::optional<std::uint32_t> input;
+            for (const auto reg : phi->uses) {
+                if (reg.kind != RegisterKind::Virtual) { input.reset(); break; }
+                const auto source = group(reg.id);
+                if (source == result) continue;
+                if (input && *input != source) { input.reset(); break; }
+                input = source;
+            }
+            if (input) {
+                groups[result] = *input;
+                changed = true;
+            }
+        }
+    } while (changed);
     if (policy.constraints) for (const auto& block : function.blocks) for (const auto& instruction : block.instructions) {
         if (policy.constraints(instruction).same_bits && instruction.defs.size() == 1 && instruction.uses.size() == 1 &&
             instruction.defs[0].kind == RegisterKind::Virtual && instruction.uses[0].kind == RegisterKind::Virtual) {
@@ -126,6 +155,11 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
     const auto assigned = [&](Register reg) -> std::optional<RegisterCandidate> {
         if (const auto color = colored(reg)) return color;
         return reg.kind == RegisterKind::Virtual && reg.id < home_colors.size() ? home_colors[reg.id] : std::nullopt;
+    };
+    const auto same_storage_value = [&](std::uint32_t a, std::uint32_t b) {
+        return group(a) == group(b) &&
+            (virtual_colors[a] ? virtual_colors[a] : home_colors[a]) ==
+            (virtual_colors[b] ? virtual_colors[b] : home_colors[b]);
     };
     const auto overlap = [&](Register left, Register right) {
         const auto a = assigned(left), b = assigned(right);
@@ -200,7 +234,7 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
                     values.each([&](std::size_t id) {
                         const auto color = virtual_colors[id] ? virtual_colors[id] : home_colors[id];
                         if (color) file.each_unit(*color, [&](unsigned unit) {
-                            if (occupied[unit] && group(*occupied[unit]) != group(static_cast<std::uint32_t>(id))) {
+                            if (occupied[unit] && !same_storage_value(*occupied[unit], static_cast<std::uint32_t>(id))) {
                                 fail(instruction.location, "live values share storage");
                             }
                             occupied[unit] = static_cast<std::uint32_t>(id);
@@ -242,7 +276,7 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
                         }
                     }
                     after.each([&](std::size_t id) {
-                        if (def.kind == RegisterKind::Virtual && group(def.id) == group(static_cast<std::uint32_t>(id))) return;
+                        if (def.kind == RegisterKind::Virtual && same_storage_value(def.id, static_cast<std::uint32_t>(id))) return;
                         const auto value = Register::virtual_register({static_cast<std::uint32_t>(id)},
                                                                       function.virtual_registers[id]);
                         const bool copied_source = instruction.kind == machine::InstructionKind::Copy &&
@@ -260,7 +294,7 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
                         for (std::size_t j = 0; j < i; ++j) {
                             if (instruction.uses[i] != instruction.uses[j] &&
                                 !(instruction.uses[i].kind == RegisterKind::Virtual && instruction.uses[j].kind == RegisterKind::Virtual &&
-                                  group(instruction.uses[i].id) == group(instruction.uses[j].id)) &&
+                                  same_storage_value(instruction.uses[i].id, instruction.uses[j].id)) &&
                                 overlap(instruction.uses[i], instruction.uses[j])) {
                                 fail(instruction.location, "different inputs share storage");
                             }

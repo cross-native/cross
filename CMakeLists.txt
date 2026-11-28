@@ -4575,6 +4575,17 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.mips;backend.native;feature.register_allocation;feature.calls;profile.o32;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${split_level}"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endforeach()
+    add_test(NAME cross_mips_split_loop_views
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/split_loop_views.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-split-loop-views
+                -DEXPECTED=P "-DCC_FLAGS=-O2;-fno-move-loop-invariants"
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+    set_tests_properties(cross_mips_split_loop_views PROPERTIES
+        LABELS "check.runtime;arch.mips;backend.native;feature.register_allocation;feature.calls;profile.o32;isa.vr4300;isa.r3000;endian.big;endian.little;opt.O2"
+        SKIP_REGULAR_EXPRESSION "skipping MIPS")
     add_test(NAME cross_mips_call_splits_codegen
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>

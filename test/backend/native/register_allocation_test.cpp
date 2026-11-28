@@ -187,6 +187,41 @@ native::RegisterFile tiny_file(unsigned colors) {
     file.reserved = native::DenseSet(colors);
     return file;
 }
+bool phi_value_test() {
+    const auto file = tiny_file(2);
+    machine::Function f;
+    f.virtual_registers.assign(3, machine::i64);
+    f.virtual_register_classes.assign(3, machine::VirtualRegisterClass::Integer);
+    f.virtual_register_assignments = {machine::PhysicalRegisterId{0}, machine::PhysicalRegisterId{0},
+                                      machine::PhysicalRegisterId{1}};
+    f.blocks.resize(2);
+    f.blocks[0].successors = {{1}};
+    f.blocks[1].id = {1};
+    f.blocks[1].predecessors = {{0}, {1}};
+    f.blocks[1].successors = {{1}};
+    machine::Instruction initial, other, phi, use;
+    initial.defs = {reg(0)};
+    other.defs = {reg(2)};
+    f.blocks[0].instructions = {initial, other};
+    phi.opcode = 1;
+    phi.defs = {reg(1)};
+    phi.uses = {reg(0), reg(1)};
+    phi.operands = {machine::BlockOperand{{0}}, machine::RegisterOperand{reg(0)},
+                    machine::BlockOperand{{1}}, machine::RegisterOperand{reg(1)}};
+    use.uses = {reg(0), reg(1)};
+    f.blocks[1].instructions = {phi, use};
+    const auto verify = [&] {
+        std::ostringstream errors;
+        Diagnostics diagnostics(errors);
+        return native::verify_allocation(f, file, {{0, 0}}, is_phi, diagnostics);
+    };
+    bool ok = expect(verify(), "a self-edge carries the same value through a PHI");
+    auto& merge = f.blocks[1].instructions.front();
+    merge.uses.back() = reg(2);
+    merge.operands.back() = machine::RegisterOperand{reg(2)};
+    ok &= expect(!verify(), "a different backedge value interferes with the live input");
+    return ok;
+}
 machine::Function pressure_function(unsigned width, bool call) {
     machine::Function f;
     f.entry = {0}; f.symbol = "pressure"; f.abi = {0}; f.layout = {{0}};
@@ -1000,4 +1035,4 @@ bool preservation_test() {
                   p.preserves({1}, 32) && !p.preserves({2}, 64), "preserved view widths");
 }
 }
-int main() { return liveness_test() && allocation_operands_test() && home_register_effect_test() && fixed_operands_test() && reservation_test() && preservation_test() && register_file_test() && pair_candidate_test() && verifier_test() && allocation_test() && constraint_test() && degree_eviction_test() && selection_inputs_test() && edge_program_cost_test() && endpoint_backedge_test() && shared_save_cost_test() && spill_priority_test() && split_eviction_test() && phi_cycle_test(false) && phi_cycle_test(true) && mixed_phi_cycle_test(false) && mixed_phi_cycle_test(true) && unswappable_phi_cycle_test() && parallel_verifier_test() && home_verifier_test() && spill_contract_test() && home_color_test() ? 0 : 1; }
+int main() { return liveness_test() && allocation_operands_test() && home_register_effect_test() && fixed_operands_test() && reservation_test() && preservation_test() && register_file_test() && pair_candidate_test() && verifier_test() && phi_value_test() && allocation_test() && constraint_test() && degree_eviction_test() && selection_inputs_test() && edge_program_cost_test() && endpoint_backedge_test() && shared_save_cost_test() && spill_priority_test() && split_eviction_test() && phi_cycle_test(false) && phi_cycle_test(true) && mixed_phi_cycle_test(false) && mixed_phi_cycle_test(true) && unswappable_phi_cycle_test() && parallel_verifier_test() && home_verifier_test() && spill_contract_test() && home_color_test() ? 0 : 1; }
