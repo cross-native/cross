@@ -128,6 +128,15 @@ if args.isa == "selection":
     model_text = (source / "models.xm").read_text().split('abi "views" {', 1)[1].split('abi "strong_views"', 1)[0]
     model_text = 'abi "encoding" {' + model_text
     model_text = model_text.replace('"zmm4", ', '')
+    encoding_model.write_text(re.sub(r'call_preserved_views = \[.*?\];',
+                                     'call_preserved_views = ["xmm4"];', model_text))
+    call = args.output / "call-view.x"
+    call.write_text('[[abi("encoding")]] void callee();\n'
+                    '[[abi("ms_abi")]] global void caller() { callee(); }\n')
+    selected = run(base + ["-S", "-O2", "-mno-avx", f"--model={encoding_model}",
+                           "--print-machine-after=selection", call,
+                           "-o", call.with_suffix(".s")])
+    assert "preserved($xmm4:i128)" in selected.stderr, selected.stderr
     leaf = args.output / "encoding.x"
     leaf_text = ('global f64 input; global f64 output;\n'
                  '[[abi("encoding")]] global void leaf() {\n'

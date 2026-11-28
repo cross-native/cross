@@ -10252,6 +10252,20 @@ private:
                     manual_plans_.find(value.callee, value.call_signature)) {
                 append_clobbers(manual_call_registers(*manual));
             }
+            const auto preserved = call_preserved_ranges(hir_, dynamic_plans_, instruction);
+            for (const auto* view : canonical_register_views()) {
+                const auto range = preserved[view->storage_id];
+                const auto bits = view->register_class == RegisterClass::simd ? 512U : 64U;
+                if (range.begin == 0 && range.end != 0 && range.end < bits) {
+                    instruction.call_preserved_views.push_back(
+                        machine::Register::physical_register({view->storage_id},
+                            {static_cast<std::uint16_t>(range.end)}));
+                } else if ((range.begin != 0 || range.end == 0) &&
+                           !seen_clobbers.contains(view->storage_id)) {
+                    instruction.clobbers.push_back(machine::Register::physical_register(
+                        {view->storage_id}, {static_cast<std::uint16_t>(range.begin ? range.begin : bits)}));
+                }
+            }
             instruction.has_side_effects = true;
             return instruction;
         }
@@ -17671,9 +17685,6 @@ private:
                        instruction.opcode == Opcode::FglobalStore;
             };
         std::vector<std::unordered_set<std::uint32_t>> forbidden(count);
-        // Colors a crossed call clobbers. A value may still take one and be
-        // split through its home around that call.
-        std::vector<std::unordered_set<std::uint32_t>> call_forbidden(count);
         // A general or SSE register that an explicit operand names.
         const auto fixed_register = [](const machine::Register& reg) {
             return reg.kind == machine::RegisterKind::Physical &&
@@ -17874,49 +17885,16 @@ private:
                         }
                     }
                 }
-                for (const auto& clobber : item->clobbers) {
-                    if (clobber.kind != machine::RegisterKind::Physical) {
-                        continue;
-                    }
-                    // A folded comparison stages only a spilled value in
-                    // RDX; the post-coloring scratch audit handles that case.
-                    if (rdx && clobber.id == rdx->storage_id &&
-                        folded_compare(*item)) continue;
-                    auto& excluded =
-                        item->kind == machine::InstructionKind::Call
-                            ? call_forbidden : forbidden;
-                    for (const auto id : live) {
-                        if (id < count) excluded[id].insert(clobber.id);
-                    }
-                    if (item->kind != machine::InstructionKind::Call) {
-                        for (const auto& use : item->uses) {
-                            if (use.kind ==
-                                    machine::RegisterKind::Virtual &&
-                                use.id < count) {
-                                forbidden[use.id].insert(clobber.id);
-                            }
-                        }
-                        for (const auto& definition : item->defs) {
-                            if (definition.kind ==
-                                    machine::RegisterKind::Virtual &&
-                                definition.id < count) {
-                                forbidden[definition.id].insert(clobber.id);
-                            }
-                        }
-                    }
-                }
-                if (item->kind == machine::InstructionKind::Call) {
-                    const auto ranges = call_preserved_ranges(hir_, dynamic_plans_, *item);
-                    for (const auto* view : canonical_register_views()) {
-                        const auto range = ranges[view->storage_id];
-                        const auto maximum = view->register_class == RegisterClass::simd ? 512U : 64U;
-                        // Whole-storage clobbers were handled above. Only
-                        // partial promises add width-dependent exclusions.
-                        if (range.begin == range.end || range.contains({0, maximum})) continue;
-                        for (const auto id : live) {
-                            if (id < count && !range.contains(
-                                    {0, current_.virtual_registers[id].bits})) {
-                                call_forbidden[id].insert(view->storage_id);
+                if (item->kind != machine::InstructionKind::Call) {
+                    for (const auto& clobber : item->clobbers) {
+                        if (clobber.kind != machine::RegisterKind::Physical) continue;
+                        // A folded comparison uses RDX only when an operand is in its home.
+                        if (rdx && clobber.id == rdx->storage_id && folded_compare(*item)) continue;
+                        for (const auto id : live) forbidden[id].insert(clobber.id);
+                        for (const auto* operands : {&item->uses, &item->defs}) {
+                            for (const auto& reg : *operands) {
+                                if (reg.kind == machine::RegisterKind::Virtual)
+                                    forbidden[reg.id].insert(clobber.id);
                             }
                         }
                     }
@@ -18200,52 +18178,6 @@ private:
                             direct_result_view->storage_id};
                 }
             }
-        }
-
-        std::vector<bool> crosses_call(count);
-        std::vector<unsigned> crossed_calls(count);
-        for (const auto& block : current_.blocks) {
-            auto live = live_out[block.id.value];
-            for (auto item = block.instructions.rbegin();
-                 item != block.instructions.rend(); ++item) {
-                const bool phi = is_phi(*item);
-                for (const auto& definition : item->defs) {
-                    if (definition.kind == machine::RegisterKind::Virtual) {
-                        live.erase(definition.id);
-                    }
-                }
-                if (item->kind == machine::InstructionKind::Call) {
-                    for (const auto id : live) {
-                        if (id < count) {
-                            crosses_call[id] = true;
-                            ++crossed_calls[id];
-                        }
-                    }
-                }
-                if (!phi) {
-                    for (const auto& use : item->uses) {
-                        if (use.kind == machine::RegisterKind::Virtual) {
-                            live.insert(use.id);
-                        }
-                    }
-                }
-            }
-        }
-        // A value crossing calls may take a volatile color that a crossed
-        // call clobbers; the emitter then stores and reloads it around that
-        // call. Prefer this over a memory-resident value when its uses and
-        // definition would cost at least as much home traffic.
-        std::vector<bool> split_allowed(count);
-        for (std::size_t id = 0; id < count; ++id) {
-            split_allowed[id] = crosses_call[id] && eligible[id] &&
-                !current_.rematerialized_immediates[id] &&
-                (current_.virtual_register_classes[id] ==
-                     machine::VirtualRegisterClass::Integer ||
-                 current_.virtual_register_classes[id] ==
-                     machine::VirtualRegisterClass::Floating ||
-                 current_.virtual_register_classes[id] ==
-                     machine::VirtualRegisterClass::Vector) &&
-                register_use_counts[id] + 1 >= 2 * crossed_calls[id];
         }
 
         const auto function_may_clobber =
@@ -18984,15 +18916,6 @@ private:
                 return {};
             };
             auto problem = native::build_allocation_problem(current_, file, policy);
-            for (auto& record : problem.calls) {
-                const auto& op = current_.blocks[record.block].instructions[record.instruction];
-                const auto preserved = call_preserved_ranges(hir_, dynamic_plans_, op);
-                for (const auto* view : canonical_register_views()) {
-                    const auto range = preserved[view->storage_id];
-                    record.preservation.preserved_bits[view->storage_id] =
-                        range.begin == 0 ? static_cast<std::uint16_t>(range.end) : 0;
-                }
-            }
             shared_gpr_ranges_.assign(count, false);
             for (std::uint32_t id = 0; id < count; ++id) {
                 auto& value = problem.values[id];
@@ -19033,8 +18956,8 @@ private:
                 }
                 const bool literal = current_.rematerialized_immediates[id].has_value();
                 if (!integer) {
-                    if (literal && (crosses_call[id] || current_.virtual_register_classes[id] ==
-                                                    machine::VirtualRegisterClass::Vector)) {
+                    if (literal && (!value.calls.empty() || current_.virtual_register_classes[id] ==
+                                                           machine::VirtualRegisterClass::Vector)) {
                         value.active = false;
                         value.candidates.clear();
                         continue;
@@ -19064,9 +18987,12 @@ private:
                             value.candidates.end();
                     });
                 }
-                std::erase_if(value.candidates, [&](auto color) {
-                    return ((!split_allowed[id] || literal) && call_forbidden[id].contains(color.first));
-                });
+                // A split stores and reloads the home at each call.
+                if (literal || value.uses + 1 < 2 * value.calls.size()) {
+                    std::erase_if(value.candidates, [&](auto color) {
+                        return problem.needs_call_split(id, color, current_.virtual_registers[id].bits);
+                    });
+                }
             }
             policy.price_register_saves = !current_.frame.elide_incoming_saves;
             policy.amortize_register_saves = for_size;
@@ -19103,8 +19029,9 @@ private:
                 return cost;
             };
             (void)native::color_registers(current_, file, own, policy, problem);
+            return problem;
         };
-        color_ranges();
+        const auto problem = color_ranges();
         // A forward phi can take a load directly in its own register after
         // coloring, without reserving low-priority colors ahead of loop webs.
         std::vector<const machine::Instruction*> defining(count);
@@ -19122,7 +19049,8 @@ private:
                     parameter_endpoints[source] || fixed_result_endpoints[source] ||
                     fixed_argument_endpoints[source] || direct_return_endpoints[source] ||
                     forbidden[source].contains(color->value) ||
-                    call_forbidden[source].contains(color->value) ||
+                    problem.needs_call_split(source, {static_cast<std::uint16_t>(color->value)},
+                                             current_.virtual_registers[source].bits) ||
                     (definition->opcode != Opcode::Load && definition->opcode != Opcode::PointerLoad &&
                      definition->opcode != Opcode::IndexedLoad && definition->opcode != Opcode::Constant)) continue;
                 if (std::none_of(interference[source].begin(), interference[source].end(),
@@ -19330,56 +19258,12 @@ private:
                 }
             }
         }
-        // Record the volatile assignments that cross each call. Their homes
-        // stay in the frame, and the call records which values it holds there.
-        std::vector<bool> split_home(count);
-        for (auto& block : current_.blocks) {
-            auto live = live_out[block.id.value];
-            for (auto item = block.instructions.rbegin();
-                 item != block.instructions.rend(); ++item) {
-                const bool phi = is_phi(*item);
-                for (const auto& definition : item->defs) {
-                    if (definition.kind == machine::RegisterKind::Virtual) {
-                        live.erase(definition.id);
-                    }
-                }
-                if (item->kind == machine::InstructionKind::Call) {
-                    const auto ranges = call_preserved_ranges(hir_, dynamic_plans_, *item);
-                    std::vector<std::uint32_t> ids(live.begin(), live.end());
-                    std::sort(ids.begin(), ids.end());
-                    for (const auto id : ids) {
-                        if (id >= count ||
-                            !current_.virtual_register_assignments[id]) {
-                            continue;
-                        }
-                        const auto assigned =
-                            *current_.virtual_register_assignments[id];
-                        const auto* view = canonical_storage_view(assigned);
-                        const bool call_clobbers_assignment = view &&
-                            !ranges[view->storage_id].contains(
-                                {0, current_.virtual_registers[id].bits});
-                        if (call_clobbers_assignment) {
-                            split_home[id] = true;
-                            item->live_across_call.push_back(
-                                machine::Register::virtual_register(
-                                    {id}, current_.virtual_registers[id]));
-                        }
-                    }
-                }
-                if (!phi) {
-                    for (const auto& use : item->uses) {
-                        if (use.kind == machine::RegisterKind::Virtual) {
-                            live.insert(use.id);
-                        }
-                    }
-                }
-            }
-        }
+        const auto split_home = native::mark_call_splits(current_, problem);
 
         // Color the homes that can see spills or call splits.
         std::vector<std::uint32_t> spill_order;
         for (std::uint32_t id = 0; id < count; ++id) {
-            if (split_home[id] || (!current_.virtual_register_assignments[id] &&
+            if (split_home.contains(id) || (!current_.virtual_register_assignments[id] &&
                                    !current_.rematerialized_immediates[id])) {
                 spill_order.push_back(id);
             }
