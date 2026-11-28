@@ -23138,7 +23138,7 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
             if (found != indices.end()) sites_of[found->second].push_back(call);
         }
     }
-    const std::array<std::string_view, 8> preserved_registers{
+    static constexpr std::array<std::string_view, 8> preserved_registers{
         "s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7"};
     std::vector<std::vector<std::size_t>> callers(count);
     for (std::size_t index = 0; index < count; ++index) {
@@ -23150,8 +23150,43 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
         }
     }
 
+    // Keep the original callee-first estimate so we can price the fixed
+    // callers once their callees' feasible interfaces are known.
+    struct PreservationChoice {
+        std::array<std::uint64_t, preserved_registers.size() + 1> cost{};
+        std::array<std::size_t, preserved_registers.size()> rank{};
+        std::size_t kept{};
+    };
+    using RegisterMask = std::bitset<preserved_registers.size()>;
+    struct FixedCharge {
+        RegisterMask registers;
+        std::uint64_t runs;
+        std::size_t spare;
+    };
+    const auto spill_need = [](const CallLiveness& site, bool leaf) {
+        return leaf ? site.live - std::min(site.live, 6U) : site.live;
+    };
+    std::vector<PreservationChoice> choices(count);
+    const auto choose = [&](const PreservationChoice& choice, std::span<const FixedCharge> charges) {
+        std::size_t kept = 0;
+        std::uint64_t best = std::numeric_limits<std::uint64_t>::max();
+        RegisterMask free;
+        free.set();
+        for (std::size_t trial = 0; trial < choice.cost.size(); ++trial) {
+            auto cost = choice.cost[trial];
+            for (const auto& charge : charges) {
+                cost += charge.runs * std::min((free & charge.registers).count(), charge.spare);
+            }
+            if (cost < best || (cost == best && size_goal)) {
+                best = cost;
+                kept = trial;
+            }
+            if (trial < choice.rank.size()) free.reset(choice.rank[trial]);
+        }
+        return kept;
+    };
     bool changed = false;
-    for (const auto index : order) {
+    const auto plan = [&](std::size_t index, bool replan) {
         const auto& function = managed.functions[index];
         auto& entity = module.function(function.source);
         if (excluded[index] || entity.abi_contract != hir::AbiContract::Dynamic ||
@@ -23162,7 +23197,7 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
                         [](const hir::Parameter& parameter) {
                             return parameter.physical_location.has_value();
                         })) {
-            continue;
+            return;
         }
         // Record pieces have already been selected for the private base
         // layout. Scalar boundaries can still use the resolved ABI.
@@ -23179,17 +23214,17 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
                 classify_managed_interface(module, entity, subtarget, *registered_abi)) {
                 entity.dynamic_registered_abi = true;
                 changed = true;
-                continue;
+                return;
             }
         }
-        if (recursive[index]) continue;
+        if (recursive[index]) return;
         const auto* abi = managed_abi_model(module, entity, subtarget, options);
         const auto layout =
             abi ? classify_managed_interface(module, entity, subtarget, *abi)
                 : std::optional<SignatureLayout>{};
         if (!layout || !layout->call.implicit_register_values.empty() ||
             layout->call.arguments.size() != entity.parameters.size()) {
-            continue;
+            return;
         }
 
         // Each parameter that travels whole in one GPR may move; the others
@@ -23363,7 +23398,7 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
                 parameter_of[id.value] = value.parameter_index;
             }
         }
-        if (unusual) continue;
+        if (unusual) return;
         const auto read = [&](mir::ValueId operand, bool late) -> Reads* {
             if (operand.value >= parameter_of.size() || !parameter_of[operand.value]) {
                 return nullptr;
@@ -23437,69 +23472,58 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
             }
         }
 
-        // How many s-registers the function keeps for its callers, as the
-        // cheapest balance of saves in the function against spills in its
-        // callers, each two accesses for every run of the code that pays
-        // (only the static code under a size goal). A caller's value that
-        // lives across a call to it takes one of the kept registers or a
-        // spill; a leaf leaves its callers most volatile registers too. The
-        // function's own values across calls that change every volatile
-        // register take the s-registers that it changes freely and that its
-        // planned callees leave alone, or saved ones.
+        // Balance the callee's saves against its callers' spills, as
+        // save/restore pairs per run (per definition or site for size).
         std::unordered_set<std::string> callee_free;
         for (const auto callee : callees[index]) {
             const auto& planned_callee = module.function(managed.functions[callee].source);
             for (const auto& name : planned_callee.dynamic_free) callee_free.insert(name);
         }
-        unsigned own_need = 0;
-        for (const auto& call : calls_of[index]) {
-            const auto found =
-                call.callee ? indices.find(call.callee->value) : indices.end();
-            const bool wide = found == indices.end() ||
-                !summarized(module.function(*call.callee), false) ||
-                !calls_of[found->second].empty();
-            if (wide) own_need = std::max(own_need, call.live);
-        }
-        std::uint64_t runs = 0;
-        for (const auto& site : sites_of[index]) runs += site.frequency;
-        runs = std::max<std::uint64_t>(runs, 1);
-        const bool leaf = calls_of[index].empty();
-        const auto available =
-            static_cast<unsigned>(preserved_registers.size() - callee_free.size());
-        unsigned kept = 0;
-        std::uint64_t best = std::numeric_limits<std::uint64_t>::max();
-        for (unsigned trial = 0; trial <= preserved_registers.size(); ++trial) {
-            const unsigned own_free = available > trial ? available - trial : 0;
-            const unsigned saves = (own_need > own_free ? own_need - own_free : 0) +
-                                   (trial > available ? trial - available : 0);
-            std::uint64_t cost = 2U * runs * saves;
-            for (const auto& site : sites_of[index]) {
-                const unsigned need = leaf ? (site.live > 6 ? site.live - 6 : 0) : site.live;
-                if (need > trial) cost += 2U * site.frequency * (need - trial);
+        auto& choice = choices[index];
+        if (!replan) {
+            unsigned own_need = 0;
+            for (const auto& call : calls_of[index]) {
+                const auto found =
+                    call.callee ? indices.find(call.callee->value) : indices.end();
+                const bool wide = found == indices.end() ||
+                    !summarized(module.function(*call.callee), false) ||
+                    !calls_of[found->second].empty();
+                if (wide) own_need = std::max(own_need, call.live);
             }
-            // Ties keep fewer registers for speed, as the spills of a
-            // caller's straight-line code often go to its own preserved
-            // registers, and more under a size goal, as the saves of one
-            // definition serve all its calls.
-            if (cost < best || (cost == best && size_goal)) {
-                best = cost;
-                kept = trial;
-            }
-        }
-        // Callers allocate s0 upward: keep the lowest s-registers that the
-        // planned callees leave alone, then the lowest that they change.
-        std::vector<std::string> keep;
-        for (const bool changed_by_callees : {false, true}) {
-            for (const auto name : preserved_registers) {
-                if (keep.size() < kept &&
-                    callee_free.contains(std::string(name)) == changed_by_callees) {
-                    keep.emplace_back(name);
+            std::uint64_t runs = 0;
+            for (const auto& site : sites_of[index]) runs += site.frequency;
+            runs = std::max<std::uint64_t>(runs, 1);
+            const bool leaf = calls_of[index].empty();
+            const auto available =
+                static_cast<unsigned>(preserved_registers.size() - callee_free.size());
+            for (unsigned trial = 0; trial < choice.cost.size(); ++trial) {
+                const unsigned own_free = available > trial ? available - trial : 0;
+                const unsigned saves = (own_need > own_free ? own_need - own_free : 0) +
+                                       (trial > available ? trial - available : 0);
+                auto& cost = choice.cost[trial];
+                cost = runs * saves;
+                for (const auto& site : sites_of[index]) {
+                    const unsigned need = spill_need(site, leaf);
+                    if (need > trial) cost += site.frequency * (need - trial);
                 }
             }
+            // Callers allocate s0 upward. Keep the lowest registers that the
+            // planned callees leave alone, then the lowest that they change.
+            auto next_rank = choice.rank.begin();
+            for (const bool clobbered : {false, true}) {
+                for (std::size_t reg = 0; reg < preserved_registers.size(); ++reg) {
+                    if (callee_free.contains(std::string(preserved_registers[reg])) == clobbered) {
+                        *next_rank++ = reg;
+                    }
+                }
+            }
+            choice.kept = choose(choice, {});
         }
+        RegisterMask keep;
+        for (std::size_t rank = 0; rank < choice.kept; ++rank) keep.set(choice.rank[rank]);
         std::vector<std::string> free;
-        for (const auto name : preserved_registers) {
-            if (std::find(keep.begin(), keep.end(), name) == keep.end()) free.emplace_back(name);
+        for (std::size_t reg = 0; reg < preserved_registers.size(); ++reg) {
+            if (!keep.test(reg)) free.emplace_back(preserved_registers[reg]);
         }
         // Parameters that outlive opaque calls take the free registers that
         // the planned callees leave alone, from the top.
@@ -23651,7 +23675,7 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
                 return name.empty() &&
                        movable[static_cast<std::size_t>(&name - planned.data())];
             })) {
-            continue;
+            return;
         }
         // A returned `inout` cell leaves in the volatile register it came
         // in; the others take, in turn, v0 and v1 beside the result, then
@@ -23687,6 +23711,138 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
         entity.dynamic_registers = std::move(planned);
         entity.dynamic_free = std::move(free);
         changed = true;
+    };
+    for (const auto index : order) plan(index, false);
+
+    // A save in a fixed function protects its caller's register for every
+    // call site in that function. Track it once, even through a diamond of
+    // planned calls. A planned function stops the charge where it keeps
+    // the register itself; cycles already keep a fixed interface.
+    using Claims = std::array<std::size_t, preserved_registers.size()>;
+    struct FixedCaller {
+        std::uint64_t runs{};
+        std::size_t demand{};
+        Claims claims{};
+    };
+    struct CallerPath {
+        RegisterMask registers;
+        Claims claims{};
+    };
+    std::vector<std::map<std::size_t, CallerPath>> fixed_callers(count);
+    std::vector<FixedCaller> fixed(count);
+    std::vector<std::vector<std::size_t>> planned_callees(count);
+    std::vector<bool> planned(count);
+    const auto entity_at = [&](std::size_t index) -> hir::Function& {
+        return module.function(managed.functions[index].source);
+    };
+    for (std::size_t index = 0; index < count; ++index) {
+        planned[index] = entity_at(index).dynamic_registers.has_value();
+        for (const auto& call : calls_of[index]) {
+            if (!call.callee) continue;
+            const auto callee = indices.find(call.callee->value);
+            if (callee != indices.end() && entity_at(callee->second).dynamic_registers &&
+                std::ranges::find(planned_callees[index], callee->second) ==
+                    planned_callees[index].end()) {
+                planned_callees[index].push_back(callee->second);
+            }
+        }
+        if (planned[index] || planned_callees[index].empty() || entity_at(index).naked) continue;
+        const auto& entity = entity_at(index);
+        const auto* abi = managed_abi_model(module, entity, subtarget, options);
+        const auto file = native::build_register_file(
+            subtarget.target(), options, *abi, physical_register_id);
+        const auto own = native::call_preservation(
+            file, subtarget.target(), *abi, false, physical_register_id);
+        RegisterMask preserves;
+        for (std::size_t reg = 0; reg < preserved_registers.size(); ++reg) {
+            const auto name = preserved_registers[reg];
+            preserves[reg] = own.preserved_bits[gpr_id(name)->value] != 0 &&
+                             std::ranges::find(entity.clobbers, name) == entity.clobbers.end();
+        }
+        if (preserves.none()) continue;
+        std::uint64_t runs = 1;
+        if (!size_goal) {
+            const auto& function = managed.functions[index];
+            const auto samples = mir::sample_block_counts(managed, function, module);
+            if (!samples.empty()) {
+                runs = samples[function.entry.value].executions;
+            } else {
+                runs = 0;
+                for (const auto& site : sites_of[index]) runs += site.frequency;
+                runs = std::max<std::uint64_t>(runs, 1);
+            }
+        }
+        auto& caller = fixed[index];
+        caller.runs = runs;
+        for (const auto& call : calls_of[index]) {
+            const auto callee = call.callee ? indices.find(call.callee->value) : indices.end();
+            const bool leaf = callee != indices.end() && calls_of[callee->second].empty();
+            caller.demand = std::max<std::size_t>(caller.demand, spill_need(call, leaf));
+        }
+        for (const auto callee : planned_callees[index]) {
+            fixed_callers[callee][index].registers = preserves;
+        }
+    }
+
+    bool replan = false;
+    std::size_t visit = 0;
+    for (auto current = order.rbegin(); current != order.rend(); ++current) {
+        const auto index = *current;
+        if (!planned[index] || fixed_callers[index].empty()) continue;
+        ++visit;
+        auto& choice = choices[index];
+        std::vector<FixedCharge> charges;
+        for (const auto& [caller, path] : fixed_callers[index]) {
+            const auto& entry = fixed[caller];
+            auto chargeable = path.registers;
+            for (std::size_t reg = 0; reg < preserved_registers.size(); ++reg) {
+                if (entry.claims[reg] != path.claims[reg]) chargeable.reset(reg);
+            }
+            charges.push_back({chargeable, entry.runs,
+                chargeable.count() - std::min(chargeable.count(), entry.demand)});
+        }
+        const auto kept = choose(choice, charges);
+        replan |= kept != choice.kept;
+        choice.kept = kept;
+        RegisterMask free;
+        free.set();
+        for (std::size_t rank = 0; rank < kept; ++rank) free.reset(choice.rank[rank]);
+        for (const auto& [caller, path] : fixed_callers[index]) {
+            const auto passed = path.registers & free;
+            if (passed.none()) continue;
+            auto& claims = fixed[caller].claims;
+            // An earlier sibling shares the fixed caller's save. Its
+            // descendants can still price it along that same path.
+            Claims inherited{};
+            for (std::size_t reg = 0; reg < preserved_registers.size(); ++reg) {
+                if (passed.test(reg) && claims[reg] == path.claims[reg]) {
+                    claims[reg] = inherited[reg] = visit;
+                }
+            }
+            for (const auto callee : planned_callees[index]) {
+                auto& next_path = fixed_callers[callee][caller];
+                next_path.registers |= passed;
+                for (std::size_t reg = 0; reg < preserved_registers.size(); ++reg) {
+                    next_path.claims[reg] = std::max(next_path.claims[reg], inherited[reg]);
+                }
+            }
+        }
+    }
+
+    if (replan) {
+        // Parameter placement depends on the final free sets of both the
+        // function and its callees. Rebuild those layouts in callee order.
+        for (std::size_t index = 0; index < count; ++index) {
+            if (!planned[index]) continue;
+            auto& entity = entity_at(index);
+            entity.dynamic_registers.reset();
+            entity.dynamic_free.clear();
+            entity.dynamic_outputs.clear();
+            entity.dynamic_unread.clear();
+        }
+        for (const auto index : order) {
+            if (planned[index]) plan(index, true);
+        }
     }
     return changed;
 }

@@ -4897,6 +4897,32 @@ if(BUILD_TESTING)
             endforeach()
         endif()
     endforeach()
+    foreach(cpu vr4300 r3000)
+        foreach(level O2 Os)
+            set(name cross_mips_private_callee_saves_${cpu}_${level})
+            add_test(NAME ${name}
+                COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc>
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/private_callee_saves.x
+                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${name}
+                    -DMIPS_CPUS=${cpu} -DMIPS_ENDIANS=b -DMIPS_SINGLE_CASE=ON -DEXPECTED=P
+                    "-DCC_FLAGS=-${level};-fno-eval-calls"
+                    -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+            set_tests_properties(${name} PROPERTIES
+                LABELS "check.runtime;arch.mips;endian.big;backend.native;feature.calls;feature.abi;isa.${cpu};opt.${level}"
+                SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        endforeach()
+    endforeach()
+    add_test(NAME cross_mips_private_callee_saves_codegen
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/private_callee_saves.x
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-private-callee-saves
+            -P "${CMAKE_SOURCE_DIR}/test/target/mips/private_callee_saves.cmake")
+    set_tests_properties(cross_mips_private_callee_saves_codegen PROPERTIES
+        LABELS "check.compile;arch.mips;backend.native;feature.calls;feature.abi;feature.frame;isa.vr4300;endian.big;opt.Os")
+
     add_test(NAME cross_mips_private_tail_codegen
         COMMAND "${CMAKE_COMMAND}"
             -DCC=$<TARGET_FILE:cross_cc>
