@@ -30759,6 +30759,16 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
             });
     }
 
+    if (options.tree_cfg_cleanup) {
+        pipeline.add(
+            PassId::ForwardingBlockElimination,
+            [](ManagedFunction& function, FunctionAnalysisManager&) {
+                return merge_block_chains(function, /*test_only=*/true)
+                    ? PassResult::changed_cfg()
+                    : PassResult::unchanged();
+            });
+    }
+
     (void)pipeline.run(module);
 }
 

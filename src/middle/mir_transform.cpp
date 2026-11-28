@@ -2321,7 +2321,7 @@ bool eliminate_forwarding_blocks(ManagedFunction& function) {
     return true;
 }
 
-bool merge_block_chains(ManagedFunction& function) {
+bool merge_block_chains(ManagedFunction& function, bool test_only) {
     std::vector<bool> labeled(function.blocks.size());
     for (const auto& label : function.labels) labeled[label.block.value] = true;
     std::vector<bool> merged(function.blocks.size());
@@ -2334,7 +2334,9 @@ bool merge_block_chains(ManagedFunction& function) {
             const auto next_id = head.terminator.successors.front();
             auto& next = function.blocks[next_id.value];
             if (next_id == head.id || next_id == function.entry ||
-                labeled[next_id.value] || next.predecessors.size() != 1) {
+                labeled[next_id.value] || next.predecessors.size() != 1 ||
+                (test_only && (!next.values.empty() ||
+                               next.terminator.kind != TerminatorKind::ConditionalBranch))) {
                 break;
             }
             // What the merged block bound follows its values; what it bound
