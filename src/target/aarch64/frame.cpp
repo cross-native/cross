@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "target/aarch64/frame.hpp"
 
-#include "target/aarch64/machine.hpp"
+#include "target/aarch64/final_words.hpp"
 
 #include <algorithm>
 #include <set>
@@ -28,27 +28,6 @@ bool returns_twice_or_interrupt(const hir::Function& entity) {
     };
     return special(entity.definition) ||
            std::any_of(entity.declarations.begin(), entity.declarations.end(), special);
-}
-
-// The bytes a frame-slot access of `opcode` transfers; zero for an address.
-unsigned access_bytes(Opcode opcode) {
-    switch (opcode) {
-    case Opcode::LoadU8:
-    case Opcode::LoadS8:
-    case Opcode::Store8: return 1;
-    case Opcode::LoadU16:
-    case Opcode::LoadS16:
-    case Opcode::Store16: return 2;
-    case Opcode::Load32:
-    case Opcode::LoadS32:
-    case Opcode::Store32: return 4;
-    case Opcode::Load64:
-    case Opcode::Store64: return 8;
-    case Opcode::VariadicSave128:
-    case Opcode::Load128:
-    case Opcode::Store128: return 16;
-    default: return 0;
-    }
 }
 
 class FrameLowering {
@@ -317,10 +296,12 @@ private:
         effect.stack_delta = delta;
         effect.update = update;
         effect.transfers = std::move(transfers);
-        return machine::frame_instruction(
-            machine_opcode(operation == FrameOperation::Save ? Opcode::FrameSave
-                                                             : Opcode::FrameRestore),
-            std::move(effect), function_.location);
+        const bool pair = effect.transfers.size() == 2;
+        const auto opcode = operation == FrameOperation::Save
+            ? (pair ? Opcode::FrameStp : Opcode::FrameStr)
+            : (pair ? Opcode::FrameLdp : Opcode::FrameLdr);
+        return machine::frame_instruction(machine_opcode(opcode), std::move(effect),
+                                          function_.location);
     }
 
     machine::Instruction copy(const Register& destination, const Register& source) const {
@@ -328,7 +309,7 @@ private:
         effect.operation = FrameOperation::CopyBase;
         effect.base = source;
         effect.destination = destination;
-        return machine::frame_instruction(machine_opcode(Opcode::FrameCopy), std::move(effect),
+        return machine::frame_instruction(machine_opcode(Opcode::FrameMov), std::move(effect),
                                           function_.location);
     }
 
@@ -343,7 +324,8 @@ private:
             effect.base = gpr(stack_pointer, 64);
             effect.stack_delta = delta < 0 ? -static_cast<std::int32_t>(part)
                                            : static_cast<std::int32_t>(part);
-            program.push_back(machine::frame_instruction(machine_opcode(Opcode::FrameAdjust),
+            const auto opcode = delta < 0 ? Opcode::FrameSub : Opcode::FrameAdd;
+            program.push_back(machine::frame_instruction(machine_opcode(opcode),
                                                          std::move(effect), function_.location));
         }
     }
@@ -360,6 +342,27 @@ private:
 
 } // namespace
 
+// The bytes a frame-slot access of `opcode` transfers; zero for an address.
+unsigned memory_access_bytes(Opcode opcode) {
+    switch (opcode) {
+    case Opcode::LoadU8:
+    case Opcode::LoadS8:
+    case Opcode::Store8: return 1;
+    case Opcode::LoadU16:
+    case Opcode::LoadS16:
+    case Opcode::Store16: return 2;
+    case Opcode::Load32:
+    case Opcode::LoadS32:
+    case Opcode::Store32: return 4;
+    case Opcode::Load64:
+    case Opcode::Store64: return 8;
+    case Opcode::VariadicSave128:
+    case Opcode::Load128:
+    case Opcode::Store128: return 16;
+    default: return 0;
+    }
+}
+
 bool mark_frame_accesses(machine::Function& function, const AbiEntry& abi,
     const CompilerOptions& options, Diagnostics& diagnostics) {
     const auto scratch = gpr(frame_scratch, 64);
@@ -372,9 +375,7 @@ bool mark_frame_accesses(machine::Function& function, const AbiEntry& abi,
             const auto offset = static_cast<std::int64_t>(*slot.frame_offset) + stack.offset -
                 (function.frame.dynamic_stack && slot.kind != machine::StackSlotKind::OutgoingArgument
                     ? function.frame.local_size : 0U);
-            const bool near = (offset >= -256 && offset <= 255) ||
-                (offset >= 0 && offset % bytes == 0 && offset / bytes <= 4095);
-            if (near) return;
+            if (encodable_memory_offset(offset, bytes)) return;
             far = true;
             if (std::find(instruction.clobbers.begin(), instruction.clobbers.end(), scratch) != instruction.clobbers.end()) return;
             if (!predicted && register_reserved(*target_for_triple(options.target), options, abi, "x16")) {
@@ -382,14 +383,10 @@ bool mark_frame_accesses(machine::Function& function, const AbiEntry& abi,
             }
             instruction.clobbers.push_back(scratch);
         };
-        auto bytes = access_bytes(decode_opcode(instruction.opcode));
+        auto bytes = memory_access_bytes(decode_opcode(instruction.opcode));
         if (instruction.kind == machine::InstructionKind::Copy && (instruction.may_load || instruction.may_store)) {
             const auto reg = instruction.defs.empty() ? instruction.uses.front() : instruction.defs.front();
-            bytes = reg.mode.bits <= 8    ? 1U
-                    : reg.mode.bits <= 16 ? 2U
-                    : reg.mode.bits <= 32 ? 4U
-                    : reg.mode.bits <= 64 ? 8U
-                                          : 16U;
+            bytes = scalar_access_bytes(reg);
         }
         if (bytes) for (const auto& operand : instruction.operands) {
             if (const auto* stack = std::get_if<machine::StackSlotOperand>(&operand)) check(*stack, bytes);

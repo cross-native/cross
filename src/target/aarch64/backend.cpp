@@ -8,6 +8,7 @@
 #include "middle/mir_transform.hpp"
 #include "target/aarch64/abi.hpp"
 #include "target/aarch64/emission.hpp"
+#include "target/aarch64/final_words.hpp"
 #include "target/aarch64/frame.hpp"
 #include "target/aarch64/jump_tables.hpp"
 #include "target/aarch64/machine.hpp"
@@ -609,6 +610,8 @@ public:
                 };
                 (void)native::partition_cold_blocks(function, policy);
             }
+            select_final_words(function, options.debug_info.has_value(), diagnostics);
+            if (diagnostics.errors()) return false;
             relax_branches(function);
         }
         return diagnostics.errors() == 0;
@@ -631,15 +634,19 @@ public:
             }
             machine::for_each_instruction(function, [&](const machine::Instruction& instruction) {
                 const auto opcode = decode_opcode(instruction.opcode);
-                if (instruction.kind == machine::InstructionKind::Target &&
-                    (opcode == Opcode::None || opcode == Opcode::Phi || opcode == Opcode::AtomicRmw)) {
+                if (instruction.kind == machine::InstructionKind::Copy ||
+                    (instruction.kind == machine::InstructionKind::Target &&
+                     (opcode == Opcode::None || opcode == Opcode::Phi || opcode == Opcode::AtomicRmw ||
+                      opcode == Opcode::MovImmediate || opcode == Opcode::StackAddress ||
+                      opcode == Opcode::ReadStackPointer || opcode == Opcode::StackSave ||
+                      opcode == Opcode::StackRestore || opcode == Opcode::StackAllocate ||
+                      opcode == Opcode::VectorConstant || opcode == Opcode::VectorSelect))) {
                     diagnostics.error(instruction.location,
                                       "AArch64 Machine IR contains an unselected opcode '" +
                                           std::string(opcode_name(instruction.opcode)) + "'");
                     valid = false;
                 }
-                const bool frame = opcode == Opcode::FrameAdjust || opcode == Opcode::FrameCopy ||
-                                   opcode == Opcode::FrameSave || opcode == Opcode::FrameRestore;
+                const bool frame = opcode >= Opcode::FrameAdd && opcode <= Opcode::FrameLdp;
                 if (frame != instruction.frame_effect.has_value()) {
                     diagnostics.error(instruction.location,
                                       "AArch64 frame opcode and effects disagree");

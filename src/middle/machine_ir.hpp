@@ -478,6 +478,8 @@ struct Instruction {
     // the variables hold before the instruction; zero for an instruction
     // that a pass adds. Nothing else reads it.
     std::uint32_t debug_state{};
+    // This word continues the previous source instruction's debug row.
+    bool debug_continuation{};
     bool may_load{};
     bool may_store{};
     bool has_side_effects{};

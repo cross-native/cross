@@ -94,7 +94,10 @@ bool verify_instruction(const Instruction& instruction, const Function& function
     if (instruction.kind == InstructionKind::Target && instruction.opcode.empty()) {
         ok = fail(diagnostics, instruction.location, "target machine instruction has no opcode");
     }
-    if (instruction.kind != InstructionKind::Target && !instruction.opcode.empty()) {
+    // Final control words may retain a generic kind for their CFG or call
+    // semantics while naming the exact target encoding.
+    if (instruction.kind != InstructionKind::Target && !instruction.opcode.empty() &&
+        instruction.kind != InstructionKind::Call && !is_terminator(instruction.kind)) {
         ok = fail(diagnostics, instruction.location, "generic machine instruction must not carry a target opcode");
     }
     if (instruction.kind != InstructionKind::ConditionalBranch &&

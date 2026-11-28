@@ -6,6 +6,6 @@
 
 namespace cross::aarch64 {
 
-void relax_branches(machine::Function& function);
+void relax_branches(machine::Function& function, std::int64_t jump_reach = 1 << 27);
 
 } // namespace cross::aarch64

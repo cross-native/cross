@@ -1,10 +1,13 @@
 // The AArch64 Machine IR opcodes: name, diagnostic spelling. Each prints
 // as the instruction forms of the selection contract (instructions.def);
 // the frame and pseudo opcodes are listed first.
-X(FrameAdjust, "aarch64.frame.adjust")
-X(FrameCopy, "aarch64.frame.copy")
-X(FrameSave, "aarch64.frame.save")
-X(FrameRestore, "aarch64.frame.restore")
+X(FrameAdd, "aarch64.frame.add")
+X(FrameSub, "aarch64.frame.sub")
+X(FrameMov, "aarch64.frame.mov")
+X(FrameStr, "aarch64.frame.str")
+X(FrameStp, "aarch64.frame.stp")
+X(FrameLdr, "aarch64.frame.ldr")
+X(FrameLdp, "aarch64.frame.ldp")
 // PHIs, which register allocation turns into copies on the incoming edges.
 X(Phi, "aarch64.phi")
 // A constant: movz or movn and movk, or orr from the zero register.
@@ -304,3 +307,31 @@ X(VectorMinMaxPair, "aarch64.vector.min.max.pair")
 // bits and its bytes' arrangement (8b or 16b), and a general register for
 // the pool's page (adrp and ldr).
 X(VectorConstant, "aarch64.vector.constant")
+
+// Final words and zero-width records.
+X(Mov, "aarch64.mov")
+X(Movz, "aarch64.movz")
+X(Movn, "aarch64.movn")
+X(Movk, "aarch64.movk")
+X(Fmov, "aarch64.fmov")
+X(VectorMov, "aarch64.vector.mov")
+X(VectorBsl, "aarch64.vector.bsl")
+X(VectorBit, "aarch64.vector.bit")
+X(VectorBif, "aarch64.vector.bif")
+X(LdrScalar, "aarch64.ldr.scalar")
+X(PoolPage, "aarch64.pool.page")
+X(PoolLoad, "aarch64.pool.load")
+X(B, "aarch64.b")
+X(BCond, "aarch64.b.cond")
+X(Cbz, "aarch64.cbz")
+X(Cbnz, "aarch64.cbnz")
+X(Tbz, "aarch64.tbz")
+X(Tbnz, "aarch64.tbnz")
+X(Br, "aarch64.br")
+X(Bl, "aarch64.bl")
+X(Blr, "aarch64.blr")
+X(Ret, "aarch64.ret")
+X(LocalLabel, "aarch64.local.label")
+X(VlaStart, "aarch64.vla.start")
+X(DebugAnchor, "aarch64.debug.anchor")
+X(DebugExit, "aarch64.debug.exit")

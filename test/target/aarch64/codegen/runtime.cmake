@@ -51,7 +51,11 @@ if(DEFINED C_SOURCE AND NOT "${C_SOURCE}" STREQUAL "")
 endif()
 # EXTRA_ASSEMBLY, an assembly file of the test's own.
 if(DEFINED EXTRA_ASSEMBLY AND NOT "${EXTRA_ASSEMBLY}" STREQUAL "")
-    run_checked(extra "${AS}" -target aarch64-none-elf "${EXTRA_ASSEMBLY}" -o "${OUTPUT}/extra.o")
+    if(DEFINED EXTRA_ASSEMBLER)
+        run_checked(extra "${EXTRA_ASSEMBLER}" "${EXTRA_ASSEMBLY}" -o "${OUTPUT}/extra.o")
+    else()
+        run_checked(extra "${AS}" -target aarch64-none-elf "${EXTRA_ASSEMBLY}" -o "${OUTPUT}/extra.o")
+    endif()
     list(APPEND objects "${OUTPUT}/extra.o")
 endif()
 # LD_FLAGS: further options for the linker.

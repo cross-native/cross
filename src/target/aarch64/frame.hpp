@@ -15,6 +15,9 @@ namespace cross::aarch64 {
 // add immediate reaches; an instruction that needs it lists it as a clobber.
 inline constexpr std::uint32_t frame_scratch = 16;
 
+enum class Opcode : std::uint16_t;
+[[nodiscard]] unsigned memory_access_bytes(Opcode opcode);
+
 [[nodiscard]] bool mark_frame_accesses(machine::Function& function, const AbiEntry& abi,
     const CompilerOptions& options, Diagnostics& diagnostics);
 

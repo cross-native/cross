@@ -114,7 +114,7 @@ elseif(ARCH STREQUAL "aarch64")
     expect("${selected}" "\n  %1:i32 = aarch64.sxtb %0:i8\n")
     expect("${allocated}" "\n  %0:i8 integer -> $w0\n")
     # Finalization rewrites every register to its physical one.
-    expect("${final}" "\n  return uses($w0:i32)\n")
+    expect("${final}" "\n  return [aarch64.ret] uses($w0:i32)\n")
     expect("${final}" "\n  frame-program stack-pointer $sp:i64 ")
     expect("${sum}" " = aarch64.add ")
     expect("${sum}" " = aarch64.cmp ")

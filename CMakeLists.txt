@@ -269,6 +269,7 @@ add_library(cross_native_backend
     src/target/aarch64/atomic.cpp
     src/target/aarch64/backend.cpp
     src/target/aarch64/emission.cpp
+    src/target/aarch64/final_words.cpp
     src/target/aarch64/frame.cpp
     src/target/aarch64/jump_tables.cpp
     src/target/aarch64/machine.cpp

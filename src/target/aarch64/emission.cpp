@@ -3,11 +3,10 @@
 #include "target/aarch64/emission.hpp"
 
 #include "backend/native/debug_info.hpp"
-#include "backend/native/function_code.hpp"
 #include "backend/native/frame_cfi.hpp"
 #include "backend/native/literal_pool.hpp"
 #include "backend/native/variable_locations.hpp"
-#include "target/aarch64/frame.hpp"
+#include "target/aarch64/final_words.hpp"
 #include "target/aarch64/abi.hpp"
 #include "target/aarch64/instructions.hpp"
 #include "target/aarch64/jump_tables.hpp"
@@ -20,6 +19,7 @@
 #include <charconv>
 #include <sstream>
 #include <string>
+#include <unordered_map>
 
 namespace cross::aarch64 {
 namespace {
@@ -64,47 +64,6 @@ std::string floating_text(std::uint64_t bits_value, unsigned bits) {
     std::string text(std::begin(buffer), end);
     if (text.find_first_of(".e") == std::string::npos) text += ".0";
     return text;
-}
-
-// The instructions that put `value` of `bits` (32 or 64) in `rd`: one
-// movz, movn, or orr where one does, otherwise movz or movn and movk.
-std::vector<std::string> materialize(const std::string& rd, std::uint64_t value, unsigned bits) {
-    value &= low_mask(bits);
-    const unsigned pieces = bits / 16U;
-    unsigned zeros = 0;
-    unsigned ones = 0;
-    for (unsigned piece = 0; piece < pieces; ++piece) {
-        const auto chunk = (value >> (16U * piece)) & 0xffffU;
-        zeros += chunk == 0;
-        ones += chunk == 0xffffU;
-    }
-    const auto zero = bits > 32 ? std::string("xzr") : std::string("wzr");
-    const auto piece_text = [](std::uint64_t chunk, unsigned piece) {
-        return "#" + hex(chunk) + (piece != 0 ? ", lsl #" + std::to_string(16U * piece) : "");
-    };
-    std::vector<std::string> result;
-    if (zeros < pieces - 1U && ones < pieces - 1U && logical_immediate(value, bits)) {
-        result.push_back("orr " + rd + ", " + zero + ", #" + hex(value));
-        return result;
-    }
-    const bool inverted = ones > zeros;
-    const auto skip = inverted ? 0xffffU : 0U;
-    bool first = true;
-    for (unsigned piece = 0; piece < pieces; ++piece) {
-        const auto chunk = (value >> (16U * piece)) & 0xffffU;
-        if (chunk == skip) continue;
-        if (first) {
-            result.push_back((inverted ? "movn " : "movz ") + rd + ", " +
-                             piece_text(inverted ? (~chunk & 0xffffU) : chunk, piece));
-            first = false;
-        } else {
-            result.push_back("movk " + rd + ", " + piece_text(chunk, piece));
-        }
-    }
-    if (first) {
-        result.push_back((inverted ? "movn " : "movz ") + rd + ", #0");
-    }
-    return result;
 }
 
 class Emitter {
@@ -165,8 +124,6 @@ private:
     }
     // The element bits of an arrangement.
     static unsigned element_bits(std::uint64_t arrangement) { return 8U << (arrangement / 2U); }
-    // The bytes of the register a vector of `bits` occupies: 16b or 8b.
-    static std::uint64_t byte_arrangement(unsigned bits) { return bits > 64 ? 1U : 0U; }
     std::string name(const Register& value) { return name(value, value.mode.bits); }
     std::string wide(const Register& value) { return name(value, 64); }
     std::string narrow(const Register& value) { return name(value, 32); }
@@ -187,19 +144,6 @@ private:
 
     std::string block_label(machine::BlockId block) const {
         return ".Lcross.a64." + stem_ + ".bb." + std::to_string(block.value);
-    }
-
-    std::int64_t frame_offset(const machine::StackSlotOperand& operand) const {
-        const auto& slot = function_->stack_slots[operand.slot.value];
-        return static_cast<std::int64_t>(slot.frame_offset.value_or(0)) + operand.offset -
-            (function_->frame.dynamic_stack && slot.kind != machine::StackSlotKind::OutgoingArgument
-                ? function_->frame.local_size : 0U);
-    }
-
-    std::string frame_base(const machine::StackSlotOperand& operand) const {
-        return function_->frame.dynamic_stack &&
-            function_->stack_slots[operand.slot.value].kind != machine::StackSlotKind::OutgoingArgument
-                ? "x29" : "sp";
     }
 
     // --- Output ---
@@ -273,29 +217,6 @@ private:
         out_ << '\t' << text << '\n';
     }
 
-    // `add rd, base, #offset` for offsets up to 24 bits.
-    void add_offset(const std::string& rd, const std::string& base, std::int64_t offset) {
-        const auto magnitude = static_cast<std::uint64_t>(offset < 0 ? -offset : offset);
-        const auto* mnemonic = offset < 0 ? "sub " : "add ";
-        if (magnitude > 0xffffffU) {
-            diagnostics_.error(function_->location,
-                               "internal error: AArch64 frame offset exceeds 24 bits");
-            return;
-        }
-        if (magnitude == 0) {
-            if (rd != base) line("mov " + rd + ", " + base);
-            return;
-        }
-        auto from = base;
-        if (const auto high = magnitude & 0xfff000U; high != 0) {
-            line(mnemonic + rd + ", " + from + ", #" + std::to_string(high));
-            from = rd;
-        }
-        if (const auto low = magnitude & 0xfffU; low != 0) {
-            line(mnemonic + rd + ", " + from + ", #" + std::to_string(low));
-        }
-    }
-
     // Prints a load or store whose address starts at operand `first`.
     void memory(const Instruction& instruction, std::string_view scaled,
                 std::string_view unscaled, const std::string& data, std::size_t first,
@@ -316,24 +237,9 @@ private:
             }
             return true;
         };
-        if (const auto* stack = std::get_if<machine::StackSlotOperand>(&address)) {
-            const auto offset = frame_offset(*stack);
-            if (immediate(frame_base(*stack), offset)) return;
-            // A far slot: its address in the frame scratch register, which
-            // the instruction clobbers.
-            const auto scratch = gpr(frame_scratch, 64);
-            if (std::find(instruction.clobbers.begin(), instruction.clobbers.end(), scratch) ==
-                instruction.clobbers.end()) {
-                diagnostics_.error(instruction.location,
-                                   "internal error: AArch64 far frame access has no scratch");
-                return;
-            }
-            const auto base = register_name(frame_scratch, 64);
-            const auto low = offset & 0xfff;
-            add_offset(base, frame_base(*stack), offset - low);
-            if (!immediate(base, low)) {
-                add_offset(base, base, low);
-                (void)immediate(base, 0);
+        if (const auto* frame = std::get_if<machine::FrameAddressOperand>(&address)) {
+            if (!immediate(wide(frame->base), frame->offset)) {
+                diagnostics_.error(instruction.location, "internal error: AArch64 memory offset out of range");
             }
             return;
         }
@@ -383,9 +289,9 @@ private:
               std::size_t first) {
         const auto& address = instruction.operands[first];
         std::string text;
-        if (const auto* stack = std::get_if<machine::StackSlotOperand>(&address)) {
-            const auto offset = frame_offset(*stack);
-            text = "[" + frame_base(*stack) + (offset != 0 ? ", #" + std::to_string(offset) : std::string{}) + "]";
+        if (const auto* frame = std::get_if<machine::FrameAddressOperand>(&address)) {
+            text = "[" + wide(frame->base) +
+                   (frame->offset != 0 ? ", #" + std::to_string(frame->offset) : "") + "]";
         } else if (instruction.operands.size() > first + 2) {
             text = writeback(instruction, wide(register_at(instruction, first)), first);
         } else {
@@ -445,15 +351,6 @@ private:
             }
             line(text + std::string(rest));
         };
-        // The copy of a vector into the result that an operation which
-        // keeps the rest of its result needs where they differ.
-        const auto copy_into_result = [&](std::size_t source) {
-            const auto& from = register_at(instruction, source);
-            const auto& to = instruction.defs.front();
-            if (physical(from) == physical(to)) return;
-            const auto bytes = byte_arrangement(to.mode.bits);
-            line("mov " + vector(to, bytes) + ", " + vector(from, bytes));
-        };
         // Widening and narrowing by the result's arrangement: the source has
         // the same lanes of half or twice the bits.
         const auto resize = [&](std::string_view mnemonic, int source_offset) {
@@ -463,57 +360,51 @@ private:
                         static_cast<std::uint64_t>(static_cast<int>(arrangement) + source_offset)));
         };
         switch (opcode) {
-        case Opcode::MovImmediate:
-            for (const auto& text :
-                 materialize(def(width), immediate_at(instruction, 0), width)) {
-                line(text);
-            }
+        case Opcode::None:
+        case Opcode::DebugAnchor: return;
+        case Opcode::DebugExit: leave_locations(); return;
+        case Opcode::VlaStart:
+            vla_starts_.emplace(immediate_at(instruction, 0), emitted_instructions_);
             return;
-        case Opcode::StackAddress:
-            add_offset(def(64), frame_base(std::get<machine::StackSlotOperand>(instruction.operands[0])),
-                       frame_offset(std::get<machine::StackSlotOperand>(instruction.operands[0])));
+        case Opcode::LocalLabel:
+            out_ << branch_target(instruction.operands[0]) << ":\n";
             return;
-        case Opcode::ReadStackPointer:
-        case Opcode::StackSave:
-            line("mov " + def(64) + ", sp");
-            return;
-        case Opcode::StackRestore:
-            line("mov sp, " + operand(0, 64));
-            return;
-        case Opcode::StackAllocate: {
-            const auto trap = ".Lcross.a64." + stem_ + ".vla.trap." + std::to_string(emitted_instructions_);
-            const auto done = trap + ".done";
-            const auto bound = register_at(instruction, 0);
-            const bool sign = immediate_at(instruction, 3) != 0;
-            if (bound.mode.bits <= 32) line(std::string(sign ? "sxtw x16, " : "mov w16, ") + narrow(bound));
-            else line("mov x16, " + wide(bound));
-            line("cmp x16, #0");
-            line(std::string(sign ? "b.le " : "b.eq ") + trap);
-            for (const auto& text : materialize("x17", immediate_at(instruction, 1), 64)) line(text);
-            line("umulh " + def(64) + ", x16, x17");
-            line("cbnz " + def(64) + ", " + trap);
-            line("mul x16, x16, x17");
-            line("mov x17, sp");
-            line("cmp x17, x16");
-            line("b.lo " + trap);
-            line("sub x16, x17, x16");
-            const auto alignment = std::max<std::uint64_t>(16, immediate_at(instruction, 2));
-            line("and x16, x16, #" + hex(~(alignment - 1U)));
-            const auto outgoing = function_->frame.outgoing_argument_size;
-            if (outgoing != 0) {
-                for (const auto& text : materialize("x17", (outgoing + 15U) & ~15U, 64)) line(text);
-                line("cmp x16, x17");
-                line("b.lo " + trap);
-                line("sub x17, x16, x17");
-                line("mov sp, x17");
-            } else line("mov sp, x16");
-            line("mov " + def(64) + ", x16");
-            line("b " + done);
-            out_ << trap << ":\n";
-            line("brk #0");
-            out_ << done << ":\n";
+        case Opcode::Mov: two("mov", width, width); return;
+        case Opcode::Fmov: two("fmov", width, width); return;
+        case Opcode::Movz:
+        case Opcode::Movn:
+        case Opcode::Movk: {
+            const auto value = immediate_at(instruction, 0);
+            const auto shift = immediate_at(instruction, 1);
+            line(std::string(opcode == Opcode::Movz ? "movz " : opcode == Opcode::Movn ? "movn " : "movk ") +
+                 def(width) + ", #" + (value != 0 || opcode == Opcode::Movk ? hex(value) : "0") +
+                 (shift ? ", lsl #" + std::to_string(shift) : ""));
             return;
         }
+        case Opcode::B: line("b " + branch_target(instruction.operands[0])); return;
+        case Opcode::Bl: line("bl " + branch_target(instruction.operands[0])); return;
+        case Opcode::Br: line("br " + operand(0, 64)); return;
+        case Opcode::Blr: line("blr " + operand(0, 64)); return;
+        case Opcode::Ret: line("ret"); return;
+        case Opcode::BCond: {
+            const auto code = static_cast<Condition>(immediate_at(instruction, 0));
+            const auto& target = instruction.operands[1];
+            const auto mnemonic = std::holds_alternative<machine::ImmediateOperand>(target)
+                ? "b." + std::string(condition_name(code)) : std::string(branch_mnemonic(code));
+            line(mnemonic + ' ' + branch_target(target));
+            return;
+        }
+        case Opcode::Cbz:
+        case Opcode::Cbnz:
+            line(std::string(opcode == Opcode::Cbz ? "cbz " : "cbnz ") + name(register_at(instruction, 0)) +
+                 ", " + branch_target(instruction.operands[1]));
+            return;
+        case Opcode::Tbz:
+        case Opcode::Tbnz:
+            line(std::string(opcode == Opcode::Tbz ? "tbz " : "tbnz ") + name(register_at(instruction, 0)) +
+                 ", #" + std::to_string(immediate_at(instruction, 1)) + ", " +
+                 branch_target(instruction.operands[2]));
+            return;
         case Opcode::Adrp:
             line("adrp " + def(64) + ", " +
                  symbol(std::get<machine::SymbolOperand>(instruction.operands[0])));
@@ -727,13 +618,9 @@ private:
             return;
         case Opcode::Brk: line("brk #" + std::to_string(immediate_at(instruction, 0))); return;
         case Opcode::Nop: line("nop"); return;
-        case Opcode::FmovImmediate: {
-            const auto value = immediate_at(instruction, 0);
-            line("fmov " + def(width) + ", " +
-                 (value == 0 ? register_name(zero_register, width)
-                             : "#" + floating_text(value, width)));
+        case Opcode::FmovImmediate:
+            line("fmov " + def(width) + ", #" + floating_text(immediate_at(instruction, 0), width));
             return;
-        }
         case Opcode::FmovToGeneral:
         case Opcode::FmovFromGeneral: two("fmov", width, width); return;
         case Opcode::Fadd: floating("fadd", 2); return;
@@ -809,14 +696,12 @@ private:
         }
         case Opcode::VectorInsert: {
             const auto bits = immediate_at(instruction, 3);
-            copy_into_result(0);
             line("ins " + lane(instruction.defs.front(), bits, immediate_at(instruction, 2)) + ", " +
                  operand(1, bits > 32 ? 64 : 32));
             return;
         }
         case Opcode::VectorInsertLane: {
             const auto bits = immediate_at(instruction, 4);
-            copy_into_result(0);
             line("ins " + lane(instruction.defs.front(), bits, immediate_at(instruction, 2)) + ", " +
                  lane(register_at(instruction, 1), bits, immediate_at(instruction, 3)));
             return;
@@ -886,32 +771,16 @@ private:
         case Opcode::VectorXtn: resize("xtn", 3); return;
         case Opcode::VectorFcvtl: resize("fcvtl", -3); return;
         case Opcode::VectorFcvtn: resize("fcvtn", 3); return;
-        case Opcode::VectorSelect: {
-            const auto bytes = immediate_at(instruction, 3);
-            const auto& to = instruction.defs.front();
-            const auto& mask = register_at(instruction, 0);
-            const auto& truth = register_at(instruction, 1);
-            const auto& falsity = register_at(instruction, 2);
-            const auto text = [&](const Register& value) { return vector(value, bytes); };
-            if (physical(to) == physical(mask)) {
-                line("bsl " + text(to) + ", " + text(truth) + ", " + text(falsity));
-            } else if (physical(to) == physical(falsity)) {
-                line("bit " + text(to) + ", " + text(truth) + ", " + text(mask));
-            } else if (physical(to) == physical(truth)) {
-                line("bif " + text(to) + ", " + text(falsity) + ", " + text(mask));
-            } else {
-                line("mov " + text(to) + ", " + text(mask));
-                line("bsl " + text(to) + ", " + text(truth) + ", " + text(falsity));
-            }
-            return;
-        }
+        case Opcode::VectorMov: lanes("mov", 1); return;
+        case Opcode::VectorBsl: lanes("bsl", 2); return;
+        case Opcode::VectorBit: lanes("bit", 2); return;
+        case Opcode::VectorBif: lanes("bif", 2); return;
         case Opcode::VectorCmtst: lanes("cmtst", 2); return;
         case Opcode::VectorFmla:
         case Opcode::VectorFmls:
         case Opcode::VectorMla:
         case Opcode::VectorMls: {
             const auto arrangement = immediate_at(instruction, 3);
-            copy_into_result(0);
             line(std::string(opcode == Opcode::VectorFmla   ? "fmla "
                              : opcode == Opcode::VectorFmls ? "fmls "
                              : opcode == Opcode::VectorMla  ? "mla "
@@ -927,7 +796,6 @@ private:
             const bool accumulates = opcode != Opcode::VectorFmulElement;
             const auto first = accumulates ? 1U : 0U;
             const auto arrangement = immediate_at(instruction, first + 3);
-            if (accumulates) copy_into_result(0);
             line(std::string(opcode == Opcode::VectorFmulElement   ? "fmul "
                              : opcode == Opcode::VectorFmlaElement ? "fmla "
                                                                    : "fmls ") +
@@ -961,12 +829,16 @@ private:
             }
             return;
         }
-        case Opcode::VectorConstant: {
-            const auto bytes = immediate_at(instruction, 2) != 0 ? 16U : 8U;
-            const auto label = literal({immediate_at(instruction, 0), immediate_at(instruction, 1)}, bytes);
-            const auto page = name(instruction.defs[1], 64);
-            line("adrp " + page + ", " + label);
-            line("ldr " + name(instruction.defs[0], bytes * 8U) + ", [" + page + ", :lo12:" + label + "]");
+        case Opcode::PoolPage:
+            line("adrp " + def(64) + ", " + literal(instruction.operands[0]));
+            return;
+        case Opcode::PoolLoad:
+            line("ldr " + def(std::get<machine::LiteralPoolOperand>(instruction.operands[1]).value.mode.bits) +
+                 ", [" + operand(0, 64) + ", :lo12:" + literal(instruction.operands[1]) + "]");
+            return;
+        case Opcode::LdrScalar: {
+            const auto bytes = scalar_access_bytes(instruction.defs.front());
+            memory(instruction, "ldr", "ldur", def(bytes * 8U), 0, bytes);
             return;
         }
         case Opcode::VectorAddv: {
@@ -1007,21 +879,26 @@ private:
         emitted_ = &instruction;
         const auto& effect = *instruction.frame_effect;
         const auto reg = [](const Register& value) { return register_name(value.id, value.mode.bits); };
-        switch (effect.operation) {
-        case machine::FrameOperation::AdjustStack:
-            add_offset("sp", "sp", effect.stack_delta);
+        const auto opcode = decode_opcode(instruction.opcode);
+        switch (opcode) {
+        case Opcode::FrameAdd:
+        case Opcode::FrameSub:
+            line(std::string(opcode == Opcode::FrameSub ? "sub" : "add") +
+                 " sp, sp, #" + std::to_string(std::abs(effect.stack_delta)));
             break;
-        case machine::FrameOperation::CopyBase:
+        case Opcode::FrameMov:
             line("mov " + reg(*effect.destination) + ", " + reg(effect.base));
             break;
-        case machine::FrameOperation::Save:
-        case machine::FrameOperation::Restore: {
-            const bool save = effect.operation == machine::FrameOperation::Save;
+        case Opcode::FrameStr:
+        case Opcode::FrameStp:
+        case Opcode::FrameLdr:
+        case Opcode::FrameLdp: {
+            const bool pair = opcode == Opcode::FrameStp || opcode == Opcode::FrameLdp;
             const auto& transfers = effect.transfers;
-            const bool pair = transfers.size() == 2;
             const auto registers = pair ? reg(transfers[0].reg) + ", " + reg(transfers[1].reg)
                                         : reg(transfers[0].reg);
-            const auto* mnemonic = pair ? (save ? "stp " : "ldp ") : (save ? "str " : "ldr ");
+            const auto* mnemonic = opcode == Opcode::FrameStp ? "stp " : opcode == Opcode::FrameStr ? "str "
+                                 : opcode == Opcode::FrameLdp ? "ldp " : "ldr ";
             std::string address;
             if (effect.update == machine::FrameUpdate::BeforeMemory) {
                 address = "[sp, #" + std::to_string(effect.stack_delta) + "]!";
@@ -1033,6 +910,9 @@ private:
             line(mnemonic + registers + ", " + address);
             break;
         }
+        default:
+            diagnostics_.error(instruction.location, "internal error: invalid AArch64 frame opcode");
+            return;
         }
         if (cfi_) {
             cfi_frame_.transition(out_, cfi_state_, cfi_frame_.after(cfi_state_, effect));
@@ -1040,127 +920,27 @@ private:
         emitted_ = parent;
     }
 
-    void emit_epilogue() {
-        if (!function_->frame.program) return;
-        // The epilogue keeps what is in registers it does not restore.
-        if (locations_) {
-            debug_->variable_locations(out_, locations_->leaving(emitting_block_, emitting_index_,
-                [&](unsigned reg) {
-                    return reg != 29 && reg != 30 && reg != 31 &&
-                           std::none_of(function_->callee_saved_registers.begin(),
-                                        function_->callee_saved_registers.end(),
-                                        [&](machine::PhysicalRegisterId saved) {
-                                            return dwarf_register(saved.value) == reg;
-                                        });
-                }));
-        }
-        for (const auto& instruction : function_->frame.program->epilogue) emit_frame(instruction);
+    void leave_locations() {
+        if (!locations_) return;
+        debug_->variable_locations(out_, locations_->leaving(emitting_block_, emitting_index_,
+            [&](unsigned reg) {
+                return reg != 29 && reg != 30 && reg != 31 &&
+                       std::none_of(function_->callee_saved_registers.begin(),
+                                    function_->callee_saved_registers.end(),
+                                    [&](machine::PhysicalRegisterId saved) {
+                           return dwarf_register(saved.value) == reg;
+                       });
+            }));
     }
 
-    // --- Control ---
-
-    void emit_branch_to(machine::BlockId target, std::optional<machine::BlockId> next) {
-        if (next && *next == target) return;
-        line("b " + block_label(target));
-    }
-
-    void emit_control(const Instruction& instruction, std::optional<machine::BlockId> next) {
-        emitted_ = &instruction;
-        switch (instruction.kind) {
-        case machine::InstructionKind::Copy: {
-            if (instruction.defs.empty() || instruction.uses.empty()) {
-                const bool load = !instruction.defs.empty();
-                const auto value = load ? instruction.defs.front() : instruction.uses.front();
-                const auto bytes = value.mode.bits <= 8    ? 1U
-                                   : value.mode.bits <= 16 ? 2U
-                                   : value.mode.bits <= 32 ? 4U
-                                   : value.mode.bits <= 64 ? 8U
-                                                           : 16U;
-                // A SIMD and floating-point register moves the view of the
-                // access's width.
-                if (vector_register(physical(value))) {
-                    memory(instruction, load ? "ldr" : "str", load ? "ldur" : "stur",
-                           register_name(physical(value), bytes * 8U), 0, bytes);
-                    return;
-                }
-                const auto data = register_name(physical(value), bytes > 4 ? 64 : 32);
-                memory(instruction, load ? (bytes == 1 ? "ldrb" : bytes == 2 ? "ldrh" : "ldr")
-                                         : (bytes == 1 ? "strb" : bytes == 2 ? "strh" : "str"),
-                       load ? (bytes == 1 ? "ldurb" : bytes == 2 ? "ldurh" : "ldur")
-                            : (bytes == 1 ? "sturb" : bytes == 2 ? "sturh" : "stur"), data, 0, bytes);
-                return;
-            }
-            const auto to = physical(instruction.defs.front());
-            const auto from = physical(instruction.uses.front());
-            if (to != from && instruction.defs.front().mode.bits > 64) {
-                // A whole vector register.
-                line("mov " + vector(instruction.defs.front(), 1) + ", " + vector(instruction.uses.front(), 1));
-            } else if (to != from) {
-                const auto bits = instruction.defs.front().mode.bits > 32 ? 64U : 32U;
-                line((vector_register(to) || vector_register(from) ? "fmov " : "mov ") +
-                     register_name(to, bits) + ", " + register_name(from, bits));
-            }
-            return;
-        }
-        case machine::InstructionKind::Call: {
-            const auto& callee = instruction.operands.front();
-            const auto* direct = std::get_if<machine::SymbolOperand>(&callee);
-            if (instruction.must_tail) {
-                emit_epilogue();
-                if (direct) line("b " + symbol(*direct));
-                else line("br " + wide(std::get<machine::RegisterOperand>(callee).value));
-                tail_transfer_ = true;
-                return;
-            }
-            if (direct) line("bl " + symbol(*direct));
-            else line("blr " + wide(std::get<machine::RegisterOperand>(callee).value));
-            return;
-        }
-        case machine::InstructionKind::Branch:
-            emit_branch_to(std::get<machine::BlockOperand>(instruction.operands.front()).target,
-                           next);
-            return;
-        case machine::InstructionKind::ConditionalBranch: {
-            if (instruction.condition_predicate == Opcode::BranchZero || instruction.condition_predicate == Opcode::BranchBit) {
-                const bool bit = instruction.condition_predicate == Opcode::BranchBit;
-                const auto truth = std::get<machine::BlockOperand>(instruction.operands[bit ? 3 : 2]).target;
-                const auto falsity = std::get<machine::BlockOperand>(instruction.operands[bit ? 4 : 3]).target;
-                const bool inverted = next && *next == truth;
-                const bool nonzero = (immediate_at(instruction, bit ? 2 : 1) != 0) != inverted;
-                line(std::string(bit ? (nonzero ? "tbnz " : "tbz ") : (nonzero ? "cbnz " : "cbz ")) +
-                     name(register_at(instruction, 0)) +
-                     (bit ? ", #" + std::to_string(immediate_at(instruction, 1)) : "") + ", " +
-                     block_label(inverted ? falsity : truth));
-                if (!inverted) emit_branch_to(falsity, next);
-                return;
-            }
-            const auto condition = static_cast<Condition>(immediate_at(instruction, 0));
-            const auto truth = std::get<machine::BlockOperand>(instruction.operands[1]).target;
-            const auto falsity = std::get<machine::BlockOperand>(instruction.operands[2]).target;
-            if (next && *next == truth) {
-                line(std::string(branch_mnemonic(invert(condition))) + ' ' +
-                     block_label(falsity));
-                return;
-            }
-            line(std::string(branch_mnemonic(condition)) + ' ' + block_label(truth));
-            emit_branch_to(falsity, next);
-            return;
-        }
-        case machine::InstructionKind::IndirectBranch:
-            line("br " + wide(register_at(instruction, 0)));
-            return;
-        case machine::InstructionKind::Return:
-            if (tail_transfer_) return;
-            emit_epilogue();
-            line("ret");
-            return;
-        case machine::InstructionKind::Unreachable: return;
-        case machine::InstructionKind::Trap: line("brk #1000"); return;
-        case machine::InstructionKind::Scratch:
-            diagnostics_.error(instruction.location, "unmaterialized allocation scratch");
-            return;
-        case machine::InstructionKind::Target: emit_target(instruction); return;
-        }
+    std::string branch_target(const machine::Operand& operand) const {
+        if (const auto* block = std::get_if<machine::BlockOperand>(&operand)) return block_label(block->target);
+        if (const auto* target = std::get_if<machine::SymbolOperand>(&operand)) return symbol(*target);
+        const auto id = std::get<machine::ImmediateOperand>(operand).value;
+        if (id & island_label_bit)
+            return ".Lcross.a64." + stem_ + ".island." + std::to_string(id & ~island_label_bit);
+        return ".Lcross.a64." + stem_ + ".vla.trap." +
+               std::to_string(vla_starts_.at(id & ~std::uint64_t{1})) + (id & 1U ? ".done" : "");
     }
 
     // --- Functions ---
@@ -1174,6 +954,7 @@ private:
         emitted_instructions_ = 0;
         function_ = &function;
         literals_.clear();
+        vla_starts_.clear();
         const auto& entity = hir_.function(function.source);
         emitted_ = nullptr;
         if (audit_writes_) audit_reserved_ = allocation_register_file(subtarget_, options_, *abi_model(entity.abi)).reserved;
@@ -1285,10 +1066,6 @@ private:
                 }
                 cold_part = true;
             }
-            const auto next = index + 1 < function.layout.size() &&
-                                      find(function.layout[index + 1])->cold == found->cold
-                                  ? std::optional<machine::BlockId>(function.layout[index + 1])
-                                  : std::nullopt;
             out_ << block_label(id) << ":\n";
             for (const auto& label : function.labels) {
                 if (label.block != id) continue;
@@ -1301,23 +1078,23 @@ private:
                      << label_symbol << ":\n";
             }
             if (cfi_) cfi_frame_.transition(out_, cfi_state_, cfi_body_);
-            tail_transfer_ = false;
             for (std::size_t at = 0; at < found->instructions.size(); ++at) {
                 const auto& instruction = found->instructions[at];
                 emitting_block_ = id;
                 emitting_index_ = at;
-                if (locations_) {
-                    debug_->variable_locations(out_, locations_->before(id, at),
-                                               &locations_->writing(id, at));
+                if (!instruction.debug_continuation) {
+                    if (locations_) {
+                        debug_->variable_locations(out_, locations_->before(id, at),
+                                                   &locations_->writing(id, at));
+                    }
+                    row(instruction);
                 }
-                row(instruction);
-                emit_control(instruction, next);
+                emitted_ = &instruction;
+                if (instruction.frame_effect) emit_frame(instruction);
+                else emit_target(instruction);
             }
         }
         locations_.reset();
-        native::finish_function_code(emitted_instructions_ != 0, [&](const auto& trap) {
-            emit_control(trap, std::nullopt);
-        });
         if (cfi_) out_ << ".cfi_endproc\n";
         if (debug_) {
             describe_homes(function);
@@ -1331,8 +1108,10 @@ private:
 
     // The label of a vector literal of `bytes` (8 or 16) with `words`, the
     // low and high 64 bits, in the function's literal pool.
-    std::string literal(std::array<std::uint64_t, 2> words, unsigned bytes) {
-        if (bytes == 8) words[1] = 0;
+    std::string literal(const machine::Operand& operand) {
+        const auto& value = std::get<machine::LiteralPoolOperand>(operand).value;
+        const auto bytes = value.mode.bits / 8U;
+        const std::array words{value.value, value.high};
         const auto found = std::find_if(literals_.begin(), literals_.end(), [&](const Literal& entry) {
             return entry.words == words && entry.bytes == bytes;
         });
@@ -1408,9 +1187,7 @@ private:
     native::DenseSet audit_reserved_;
     std::string stem_;
     std::ostringstream out_;
-    // A [[musttail]] transfer left the function; the return after it emits
-    // nothing.
-    bool tail_transfer_{};
+    std::unordered_map<std::uint64_t, std::size_t> vla_starts_;
     // The function's vector literals, by their index in its pool.
     struct Literal {
         std::array<std::uint64_t, 2> words{};
