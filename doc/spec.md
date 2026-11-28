@@ -467,7 +467,9 @@ An array of `u8` may be initialized by a UTF-8 string, optionally enclosed in
 braces, when the array is large enough for its bytes and terminating zero; an
 omitted bound is inferred.
 Static-duration initializers must be translation-time values or
-target/object-format relocatable address expressions; a pointer derived from
+target/object-format relocatable address expressions. A subscript in an
+address constant may be a translation-time integer expression, including
+in an aggregate initializer. A pointer derived from
 an integer translation-time value initializes static storage with its address
 bits, without a relocation. Conversions of a relocatable address constant
 between a pointer and `uptr`, and back to a pointer, preserve the address

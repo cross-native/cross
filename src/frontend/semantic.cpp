@@ -18207,6 +18207,10 @@ bool contains_relocation_candidate(const Expr& expression,
         const auto* node = pending.back();
         pending.pop_back();
         if (!node) continue;
+        if (node->kind == Expr::Kind::AggregateInitializer) {
+            for (const auto& entry : node->initializer_entries) pending.push_back(entry.value.get());
+            continue;
+        }
         // A comparison or a logical operation, or the difference of two
         // pointers, gives an integer that is never an address.
         if ((node->kind == Expr::Kind::Unary && node->text == "!") ||
@@ -18451,7 +18455,7 @@ EvaluationTask<void> fold_relocation_offsets_async(std::unique_ptr<Expr>& expres
                              Program& program, Diagnostics& diagnostics,
                              const LayoutQuery& size_of, const LayoutQuery& align_of,
                              std::string_view source_namespace,
-                             const FunctionDecl* caller = nullptr) {
+                             const FunctionDecl* caller = nullptr, bool designator = false) {
     if (!expression) co_return;
     const auto epoch = program.evaluation_resource_errors;
     const auto stopped = [&] { return program.evaluation_resource_errors != epoch; };
@@ -18463,8 +18467,12 @@ EvaluationTask<void> fold_relocation_offsets_async(std::unique_ptr<Expr>& expres
         }
         co_return;
     }
+    const bool left_designator = (expression->kind == Expr::Kind::Unary && expression->text == "&") ||
+        (designator && (expression->kind == Expr::Kind::Parenthesized ||
+                        (expression->kind == Expr::Kind::Binary &&
+                         (expression->text == "member" || expression->text == "index"))));
     co_await fold_relocation_offsets_async(expression->left, program, diagnostics,
-        size_of, align_of, source_namespace, caller);
+        size_of, align_of, source_namespace, caller, left_designator);
     if (stopped()) co_return;
     co_await fold_relocation_offsets_async(expression->right, program, diagnostics,
         size_of, align_of, source_namespace, caller);
@@ -18486,7 +18494,7 @@ EvaluationTask<void> fold_relocation_offsets_async(std::unique_ptr<Expr>& expres
         else evaluator.diagnose(operand->location);
     };
     if (expression->text == "index" && expression->left && expression->right &&
-        contains_relocation_candidate(*expression->left, program, source_namespace)) {
+        (designator || contains_relocation_candidate(*expression->left, program, source_namespace))) {
         co_await fold_integer(expression->right);
     } else if ((expression->text == "+" || expression->text == "-") &&
                expression->left && expression->right) {

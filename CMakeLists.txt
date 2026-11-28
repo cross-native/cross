@@ -13294,9 +13294,9 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.mips;backend.native;middle;feature.optimization;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${rotation_mode}"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endforeach()
-    function(add_loop_edge_runtime fixture output_prefix)
-        set(edge_source "${CMAKE_SOURCE_DIR}/test/middle/${fixture}.x")
-        set(edge_labels "check.runtime;middle;backend.native;feature.optimization;opt.O2")
+    function(add_native_matrix_runtime fixture output_prefix area features)
+        set(edge_source "${CMAKE_SOURCE_DIR}/test/${area}/${fixture}.x")
+        set(edge_labels "check.runtime;backend.native;${features};opt.O2")
         add_test(NAME cross_runtime_${fixture}_host
             COMMAND "${CMAKE_COMMAND}"
                     -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
@@ -13353,9 +13353,10 @@ if(BUILD_TESTING)
             LABELS "${edge_labels};arch.mips;isa.mips64;profile.n64;endian.big"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endfunction()
-    add_loop_edge_runtime(loop_test_reload loop-test-reload)
-    add_loop_edge_runtime(loop_edge_facts loop-edge-facts)
-    add_loop_edge_runtime(partial_load_joins partial-load-joins)
+    add_native_matrix_runtime(loop_test_reload loop-test-reload middle "middle;feature.optimization")
+    add_native_matrix_runtime(loop_edge_facts loop-edge-facts middle "middle;feature.optimization")
+    add_native_matrix_runtime(partial_load_joins partial-load-joins middle "middle;feature.optimization")
+    add_native_matrix_runtime(static_index_addresses static-index-addresses frontend "frontend;feature.initializer")
     add_test(NAME cross_loop_edge_codegen
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/middle/loop_edge_codegen.py"
                 $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/loop_edge_probes.x")
