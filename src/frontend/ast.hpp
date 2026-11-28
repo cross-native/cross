@@ -264,6 +264,12 @@ struct Attribute {
     std::vector<VariadicBinding> variadic_bindings{};
 };
 
+struct StringLiteralStorage {
+    SourceLocation location;
+    std::string spelling;
+    std::string bytes; // Includes the terminator.
+};
+
 struct Expr {
     Expr() = default;
     Expr(Expr&&) = default;
@@ -318,6 +324,7 @@ struct Expr {
     SourceLocation location;
     std::string text;
     std::string string_value;
+    mutable std::shared_ptr<const StringLiteralStorage> literal_storage;
     struct IntegerConstant {
         UInt128 value;
         BuiltinType type;

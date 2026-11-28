@@ -265,7 +265,9 @@ data.
 Exported names are the qualified source names (`net::send`) unless
 `-mmangling` selects another encoding or `[[link_name("send")]]` gives an exact
 spelling. Initializers support C99 designators; missing members are zero, and
-static initializers must be constants or relocatable addresses. As in C,
+static initializers must be constants or relocatable addresses. A function
+computed during translation may return a string address for a pointer
+initializer or a member of a constant record. As in C,
 braces may enclose a scalar's initializer, `u32 n = { 5 };`, and the string
 that initializes a `u8` array, `u8 name[] = { "abc" };`. No initialization
 code runs before your entry point.

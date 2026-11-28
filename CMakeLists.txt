@@ -13433,6 +13433,7 @@ if(BUILD_TESTING)
     add_native_matrix_runtime(required_pointer_truth required-pointer-truth frontend "frontend;feature.evaluation")
     add_native_matrix_runtime(static_index_addresses static-index-addresses frontend "frontend;feature.initializer")
     add_native_matrix_runtime(qualified_array_members qualified-array-members frontend "frontend;feature.types")
+    add_native_matrix_runtime(evaluated_string_addresses evaluated-string-addresses frontend "frontend;feature.initializer")
     add_native_matrix_runtime(string_address_integers string-address-integers frontend "frontend;feature.initializer")
     add_test(NAME cross_loop_edge_codegen
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/middle/loop_edge_codegen.py"

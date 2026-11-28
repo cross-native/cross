@@ -23,6 +23,7 @@
 #include <cctype>
 #include <fstream>
 #include <limits>
+#include <map>
 #include <memory>
 #include <optional>
 #include <set>
@@ -599,6 +600,18 @@ ContinuationTask<TypePtr> clone_type_async(const TypePtr& source,
 void instantiate_token_bindings(TokenSequence& tokens, const TypeSubstitutions& types,
                                 const ValueSubstitutions& values);
 
+std::shared_ptr<const StringLiteralStorage> string_literal_storage(const Expr& source) {
+    if (!source.literal_storage) {
+        auto decoded = source.string_value.empty() ? decode_string_literal(source.text)
+                                                   : std::optional<std::string>(source.string_value);
+        if (!decoded) return {};
+        decoded->push_back('\0');
+        source.literal_storage = std::make_shared<StringLiteralStorage>(
+            StringLiteralStorage{source.location, source.text, std::move(*decoded)});
+    }
+    return source.literal_storage;
+}
+
 ContinuationTask<std::unique_ptr<Expr>> clone_expr_async(const Expr& source,
                                  const TypeSubstitutions& types,
                                  const ValueSubstitutions& values) {
@@ -637,6 +650,7 @@ ContinuationTask<std::unique_ptr<Expr>> clone_expr_async(const Expr& source,
             copy->name_context = std::move(context);
         }
         copy->string_value = node->string_value;
+        if (node->kind == Expr::Kind::String && !types.nominal) copy->literal_storage = string_literal_storage(*node);
         copy->quote_fragments = node->quote_fragments;
         if (types.nominal)
             for (auto& fragment : copy->quote_fragments)
@@ -4666,7 +4680,9 @@ struct EvalValue {
     UInt128 integer{};
     TypePtr type;
     std::optional<floating::Value> floating;
-    std::shared_ptr<std::string> string{};
+    std::shared_ptr<const std::string> string{};
+    std::shared_ptr<const StringLiteralStorage> literal;
+    std::shared_ptr<const FunctionScopeIdentity> literal_scope;
     std::size_t offset{};
     std::optional<AddressConstant> address;
     // Target representation for this typed address's null value. Opaque meta
@@ -4702,7 +4718,7 @@ struct EvalValue {
 
     EvalValue() = default;
     EvalValue(UInt128 integer_value, TypePtr value_type,
-              std::shared_ptr<std::string> string_value = {},
+              std::shared_ptr<const std::string> string_value = {},
               std::size_t string_offset = 0)
         : integer(integer_value), type(std::move(value_type)),
           string(std::move(string_value)), offset(string_offset) {}
@@ -4723,6 +4739,7 @@ struct EvalValue {
 } // namespace
 
 struct EvaluationConstantValues {
+    std::map<std::pair<const StringLiteralStorage*, const FunctionScopeIdentity*>, const ObjectDecl*> strings;
     struct Value {
         EvalValue value;
         // The evaluation phase that last used the value.
@@ -4739,6 +4756,51 @@ struct EvaluationConstantValues {
 };
 
 namespace {
+const ObjectDecl& lift_string_object(Program& program, std::unique_ptr<Expr> literal,
+    std::string unit, std::shared_ptr<const FunctionScopeIdentity> scope) {
+    auto object = std::make_unique<ObjectDecl>();
+    object->location = literal->location;
+    if (unit.empty() && literal->location.file) unit = literal->location.file->source_unit_at(literal->location.line);
+    object->source_unit = std::move(unit);
+    object->lexical_function = std::move(scope);
+    object->name = "$string." + std::to_string(stable_hash(object->source_unit)) + '.' +
+        std::to_string(program.literal_ordinals[object->source_unit]++);
+    object->type = array_type(builtin_type(BuiltinType::U8, true),
+                              static_cast<std::uint32_t>(literal->string_value.size() + 1));
+    object->initializer = std::move(literal);
+    object->linkage = Linkage::Static;
+    object->literal = true;
+    program.objects.push_back(std::move(object));
+    return *program.objects.back();
+}
+
+const ObjectDecl* emitted_string(Program& program, const StringLiteralStorage* literal,
+                                 const FunctionScopeIdentity* scope) {
+    if (!literal || !program.evaluation_constant_values) return nullptr;
+    const auto& objects = program.evaluation_constant_values->strings;
+    const auto it = objects.find({literal, scope});
+    return it != objects.end() ? it->second : nullptr;
+}
+
+AddressConstant string_address(Program& program, const EvalValue& value) {
+    const auto& storage = value.literal;
+    const auto* object = emitted_string(program, storage.get(), value.literal_scope.get());
+    if (!object) {
+        auto literal = std::make_unique<Expr>();
+        literal->kind = Expr::Kind::String;
+        literal->location = storage->location;
+        literal->text = storage->spelling;
+        literal->string_value.assign(storage->bytes, 0, storage->bytes.size() - 1);
+        literal->literal_storage = storage;
+        object = &lift_string_object(program, std::move(literal), {}, value.literal_scope);
+        if (!program.evaluation_constant_values)
+            program.evaluation_constant_values = std::make_shared<EvaluationConstantValues>();
+        program.evaluation_constant_values->strings.emplace(std::pair{storage.get(), value.literal_scope.get()}, object);
+    }
+    return {AddressConstant::Kind::Object, {}, object, nullptr, static_cast<std::int64_t>(value.offset)};
+}
+
+
 
 BuiltinType floating_literal_type(std::string_view text) {
     if (text.ends_with("f32")) return BuiltinType::F32;
@@ -5232,7 +5294,7 @@ std::optional<std::uint32_t> fixed_array_bound_value(Expr::IntegerConstant value
     return static_cast<std::uint32_t>(value.value.low);
 }
 
-void replace_eval_value(std::unique_ptr<Expr>& expression, const EvalValue& value);
+void replace_eval_value(std::unique_ptr<Expr>& expression, const EvalValue& value, Program* static_program = nullptr);
 std::string literal_suffix(const TypePtr& type);
 
 // Source object designators are independent of whether their effects may be
@@ -9033,7 +9095,8 @@ public:
         if (resource_exhausted_ || context_unavailable_) co_return std::nullopt;
         if (!(co_await validate_required_tree_async(source))) co_return std::nullopt;
         auto value = co_await expression_async(source);
-        if (value) relocate_constant_view(*value);
+        if (value && value->literal) value->address = string_address(program_, *value);
+        else if (value) relocate_constant_view(*value);
         if (!value || !value->address || !value->type || value->type->kind != Type::Kind::Pointer)
             co_return std::nullopt;
         co_return value;
@@ -10188,14 +10251,12 @@ public:
                              builtin_type(BuiltinType::U32)};
         }
         case Expr::Kind::String: {
-            auto decoded = expression.string_value.empty()
-                               ? decode_string_literal(expression.text)
-                               : std::optional<std::string>(
-                                     expression.string_value);
-            if (!decoded) co_return std::nullopt;
-            decoded->push_back('\0');
-            co_return EvalValue{{}, pointer_type(builtin_type(BuiltinType::U8, true)),
-                             std::make_shared<std::string>(std::move(*decoded)), 0};
+            const auto literal = string_literal_storage(expression);
+            if (!literal) co_return std::nullopt;
+            EvalValue value{{}, pointer_type(builtin_type(BuiltinType::U8, true)), {literal, &literal->bytes}};
+            value.literal = literal;
+            if (current_function_) value.literal_scope = current_function_->function_scope;
+            co_return value;
         }
         case Expr::Kind::Name:
             co_return (co_await lookup_async(expression));
@@ -14760,7 +14821,8 @@ private:
             place.offset = pointer.view_offset + pointer.position;
             place.size = pointer.immutable ? pointer.immutable->size() : pointer.mutable_buffer->data.size();
         } else if (value.string) {
-            place.kind = AddressPlace::Kind::String;
+            place.object = emitted_string(program_, value.literal.get(), value.literal_scope.get());
+            place.kind = place.object ? AddressPlace::Kind::Object : AddressPlace::Kind::String;
             place.backing = value.string.get();
             place.offset = value.offset;
             place.size = value.string->size();
@@ -15557,6 +15619,20 @@ private:
                 co_return std::nullopt;
             }
             co_return read_string_byte(*left, right->integer, expression.location);
+        }
+        if (((operation == "+" || operation == "-") && left->string) || (operation == "+" && right->string)) {
+            auto base = left->string ? *left : *right;
+            const auto& index = left->string ? *right : *left;
+            base.meta_pointer.emplace();
+            base.meta_pointer->immutable = base.string;
+            base.meta_pointer->view_length = base.string->size();
+            base.meta_pointer->position = base.offset;
+            auto value = co_await meta_pointer_offset_async(std::move(base), index, operation == "-", expression.location);
+            if (value) {
+                value->offset = value->meta_pointer->position;
+                value->meta_pointer.reset();
+            }
+            co_return value;
         }
         if ((operation == "+" || operation == "-") && left->meta_pointer)
             co_return (co_await meta_pointer_offset_async(*left, *right, operation == "-",
@@ -18350,7 +18426,16 @@ bool runtime_only(const FunctionDecl& function) {
 }
 
 void replace_eval_value(std::unique_ptr<Expr>& expression,
-                        const EvalValue& value) {
+                        const EvalValue& value, Program* static_program) {
+    if (value.address) {
+        auto result = std::make_unique<Expr>();
+        result->kind = Expr::Kind::Address;
+        result->location = expression->location;
+        result->type = clone_type(value.type);
+        result->evaluated_address = value.address;
+        expression = std::move(result);
+        return;
+    }
     if (value.label_address) {
         expression = label_constant_expression(value.label_address, expression->location);
         return;
@@ -18370,6 +18455,8 @@ void replace_eval_value(std::unique_ptr<Expr>& expression,
         for (const auto& slot : value.object->pointers) {
             if (slot.value->address) replacement->object_relocations.push_back(
                 {slot.offset, slot.length, clone_type(slot.value->type), *slot.value->address});
+            else if (static_program && slot.value->literal) replacement->object_relocations.push_back(
+                {slot.offset, slot.length, clone_type(slot.value->type), string_address(*static_program, *slot.value)});
             else if (slot.value->label_address) replacement->object_relocations.push_back(
                 {slot.offset, slot.length, clone_type(slot.value->type), *slot.value->label_address});
             else if (const auto& pointer = slot.value->meta_pointer; pointer && pointer->constant_object)
@@ -18399,19 +18486,20 @@ void replace_eval_value(std::unique_ptr<Expr>& expression,
     expression = std::move(replacement);
 }
 
-bool materializable_eval_value(const EvalValue& value, SourceLocation location,
-                               Diagnostics& diagnostics, bool required) {
-    if (!value.object) return true;
-    for (const auto& slot : value.object->pointers) {
-        if (slot.value->meta_pointer && slot.value->meta_pointer->constant_object) continue;
-        if (slot.value->meta_pointer || slot.value->string ||
-            (!slot.value->address && !slot.value->label_address)) {
-            if (required) diagnostics.error(location,
-                "a translation-time pointer cannot escape inside an evaluated object");
-            return false;
+void materialize_eval_value(std::unique_ptr<Expr>& expression, const EvalValue& value,
+                            Diagnostics& diagnostics, bool required, Program* static_program = nullptr) {
+    if (value.object) {
+        for (const auto& slot : value.object->pointers) {
+            if (static_program && slot.value->literal) continue;
+            if (slot.value->meta_pointer && slot.value->meta_pointer->constant_object) continue;
+            if (slot.value->meta_pointer || slot.value->string || (!slot.value->address && !slot.value->label_address)) {
+                if (required) diagnostics.error(expression->location,
+                    "a translation-time pointer cannot escape inside an evaluated object");
+                return;
+            }
         }
     }
-    return true;
+    replace_eval_value(expression, value, static_program);
 }
 
 void replace_required_integer(std::unique_ptr<Expr>& expression,
@@ -19070,6 +19158,11 @@ EvaluationTask<void> rewrite_eval_expr_async(std::unique_ptr<Expr>& expression,
             evaluator.diagnose(expression->location);
             co_return;
         }
+        if (value->literal) {
+            value->address = string_address(program, *value);
+            replace_eval_value(expression, *value);
+            co_return;
+        }
         if (value->pointer()) {
             diagnostics.error(
                 expression->location,
@@ -19081,8 +19174,7 @@ EvaluationTask<void> rewrite_eval_expr_async(std::unique_ptr<Expr>& expression,
                 "meta byte values cannot enter runtime expressions");
             co_return;
         }
-        if (materializable_eval_value(*value, expression->location, diagnostics, true))
-            replace_eval_value(expression, *value);
+        materialize_eval_value(expression, *value, diagnostics, true, &program);
         co_return;
     }
 
@@ -19174,7 +19266,10 @@ EvaluationTask<void> rewrite_eval_expr_async(std::unique_ptr<Expr>& expression,
         co_return;
     }
     if (value->pointer()) {
-        if (required) {
+        if (required && value->literal) {
+            value->address = string_address(program, *value);
+            replace_eval_value(expression, *value);
+        } else if (required) {
             diagnostics.error(
                 expression->location,
                 "an evaluation-only call cannot return a translation-time "
@@ -19187,8 +19282,7 @@ EvaluationTask<void> rewrite_eval_expr_async(std::unique_ptr<Expr>& expression,
             "meta byte values cannot enter runtime expressions");
         co_return;
     }
-    if (materializable_eval_value(*value, expression->location, diagnostics, required))
-        replace_eval_value(expression, *value);
+    materialize_eval_value(expression, *value, diagnostics, required, required ? &program : nullptr);
 }
 
 // `type_of` gives the type of a base, which gives the bound.
@@ -19380,8 +19474,7 @@ EvaluationTask<void> fold_static_initializer_async(Expr& initializer, TypePtr ty
             Evaluator evaluator(program, diagnostics, caller, std::string(source_namespace), size_of, align_of);
             const auto value = co_await evaluator.required_object_async(*entry.value, destination);
             if (!value) evaluator.diagnose(entry.value->location);
-            else if (materializable_eval_value(*value, entry.value->location, diagnostics, true))
-                replace_eval_value(entry.value, *value);
+            else materialize_eval_value(entry.value, *value, diagnostics, true, &program);
         } else if (is_label_type(destination)) {
             Evaluator evaluator(program, diagnostics, caller,
                                 std::string(source_namespace), size_of, align_of);
@@ -20995,8 +21088,7 @@ EvaluationTask<bool> expand_evaluation_impl_async(Program& program, Diagnostics&
                 Evaluator evaluator(program, diagnostics, owner, source_namespace);
                 const auto value = co_await evaluator.required_object_async(*object->initializer, object->type);
                 if (!value) evaluator.diagnose(object->initializer->location);
-                else if (materializable_eval_value(*value, object->initializer->location, diagnostics, true))
-                    replace_eval_value(object->initializer, *value);
+                else materialize_eval_value(object->initializer, *value, diagnostics, true, &program);
                 if (stopped()) co_return false;
             }
             if (object->type && object->type->kind == Type::Kind::Array && !object->type->lanes) {
@@ -21386,26 +21478,12 @@ private:
         }
         if (pointers_ && (!destination || destination->kind != Type::Kind::Pointer)) return;
         if (expression->kind == Expr::Kind::String) {
-            auto object = std::make_unique<ObjectDecl>();
-            object->location = expression->location;
-            object->source_unit = source_unit_.empty() && expression->location.file
-                ? expression->location.file->source_unit_at(expression->location.line)
-                : source_unit_;
-            object->lexical_function = scope_;
-            const auto name = "$string." + unit_ordinal(object->source_unit);
-            object->name = name;
-            object->type = array_type(
-                builtin_type(BuiltinType::U8, true),
-                static_cast<std::uint32_t>(expression->string_value.size() + 1));
-            object->initializer = std::move(expression);
-            object->linkage = Linkage::Static;
-            object->literal = true;
-            program_.objects.push_back(std::move(object));
-
+            const auto* object = emitted_string(program_, expression->literal_storage.get(), scope_.get());
+            if (!object) object = &lift_string_object(program_, std::move(expression), source_unit_, scope_);
             expression = std::make_unique<Expr>();
             expression->kind = Expr::Kind::Name;
-            expression->location = program_.objects.back()->location;
-            bind_exact_name(*expression, name);
+            expression->location = object->location;
+            bind_exact_name(*expression, object->name);
             return;
         }
         rewrite(expression->left);
